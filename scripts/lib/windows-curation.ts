@@ -658,6 +658,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes Bun directly; verifies Windows job containment at the standalone CLI boundary',
   },
   {
+    file: 'test/review-convergence.test.ts',
+    reason: 'runs the pure 30-vector convergence parity suite, 10 behavioral scenarios, and platform-neutral shadow telemetry tests on Windows while gating POSIX bin/gstack-review-dispatch shebang CLI and symlink checks behind skipIf(win32)',
+  },
+  {
     file: 'test/claude-code-runner.test.ts',
     // The bin/ path is launched through process.execPath (Bun), never as a shebang; keep taskkill supervision in the Windows lane.
     reason: 'invokes the runner via Bun argv; fake CLI and timeout descendant assertions cover native Windows taskkill',
