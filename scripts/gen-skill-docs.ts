@@ -208,14 +208,22 @@ function excludesSection(filter: ModuleFilter | null, skillDir: string, tmpl: st
 /** Install roots are spliced into shell lines unquoted, so only plain absolute paths. */
 const INSTALL_ROOT_PATTERN = /^\/[A-Za-z0-9_.@+\/-]*$/;
 
+/** Strip trailing forward/back slashes; return null for empty or bare filesystem/drive roots. */
+function normalizeInstallRoot(installRoot: string | null | undefined): string | null {
+  if (!installRoot) return null;
+  const trimmed = installRoot.replace(/[\\/]+$/, '');
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 /**
  * Install-context render contract (docs/ADDING_A_HOST.md): a per-install render
  * names its own install root instead of the host's default global root. Null
  * keeps the committed bytes.
  */
 function rewriteInstallRoot(content: string, hostConfig: HostConfig, installRoot: string | null): string {
-  if (!installRoot) return content;
-  const root = installRoot.replace(/\/+$/, '');
+  const root = normalizeInstallRoot(installRoot);
+  if (!root) return content;
   const defaults = hostConfig.usesEnvVars
     ? [
         `\${HOME}/${hostConfig.globalRoot}`,
@@ -747,7 +755,23 @@ function rewriteGeminiReviewShellCommands(content: string): string {
     .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
 }
 
-function applyHostRewrites(content: string, hostConfig: HostConfig): string {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildInstallRootMatcher(normalizedRoot: string): RegExp | null {
+  const isUnc = /^(?:\/\/|\\\\)[^\\/]/.test(normalizedRoot);
+  const uncPrefix = isUnc ? '[\\\\/]{2}' : '';
+  const body = isUnc ? normalizedRoot.slice(2) : normalizedRoot;
+  const leadingSep = !isUnc && /^[\\/]/.test(body) ? '[\\\\/]+' : '';
+  const rest = body.replace(/^[\\/]+/, '');
+  const parts = rest.split(/[\\/]+/).filter(Boolean).map(escapeRegExp);
+  if (parts.length === 0) return null;
+  const pattern = `${uncPrefix}${leadingSep}${parts.join('[\\\\/]+')}`;
+  return new RegExp(`(?<![A-Za-z0-9_.~$})\\]\\\\/])${pattern}(?![A-Za-z0-9_@+-]|\\.[A-Za-z0-9_])`, 'g');
+}
+
+function applyRawHostRewrites(content: string, hostConfig: HostConfig): string {
   let result = content;
   for (const rewrite of hostConfig.pathRewrites) {
     result = result.replaceAll(rewrite.from, rewrite.to);
@@ -756,6 +780,77 @@ function applyHostRewrites(content: string, hostConfig: HostConfig): string {
     for (const [from, to] of Object.entries(hostConfig.toolRewrites)) {
       result = result.replaceAll(from, to);
     }
+  }
+  return result;
+}
+
+function pickMaskAlphabet(content: string, hostConfig: HostConfig): [string, string, string, string] | null {
+  const used = new Set<number>();
+  const mark = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xE000 && code <= 0xF8FF) used.add(code);
+    }
+  };
+  mark(content);
+  for (const rewrite of hostConfig.pathRewrites) {
+    mark(rewrite.from);
+    mark(rewrite.to);
+  }
+  if (hostConfig.toolRewrites) {
+    for (const [from, to] of Object.entries(hostConfig.toolRewrites)) {
+      mark(from);
+      mark(to);
+    }
+  }
+  const picked: string[] = [];
+  for (let code = 0xE000; code <= 0xF8FF && picked.length < 4; code++) {
+    if (!used.has(code)) picked.push(String.fromCharCode(code));
+  }
+  return picked.length === 4 ? [picked[0], picked[1], picked[2], picked[3]] : null;
+}
+
+function encodeMaskPlaceholder(index: number, [open, close, d0, d1]: [string, string, string, string]): string {
+  return open + index.toString(2).replace(/0/g, d0).replace(/1/g, d1) + close;
+}
+
+export function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
+  const normalizedRoot = normalizeInstallRoot(installRoot);
+  if (!normalizedRoot) return applyRawHostRewrites(content, hostConfig);
+
+  const matcher = buildInstallRootMatcher(normalizedRoot);
+  if (!matcher || !matcher.test(content)) return applyRawHostRewrites(content, hostConfig);
+  matcher.lastIndex = 0;
+
+  const alphabet = pickMaskAlphabet(content, hostConfig);
+  if (!alphabet) {
+    const out: string[] = [];
+    let last = 0;
+    for (const match of content.matchAll(matcher)) {
+      const start = match.index ?? 0;
+      if (start > last) out.push(applyRawHostRewrites(content.slice(last, start), hostConfig));
+      out.push(match[0]);
+      last = start + match[0].length;
+    }
+    if (last < content.length) out.push(applyRawHostRewrites(content.slice(last), hostConfig));
+    return out.join('');
+  }
+
+  const maskedByOriginal = new Map<string, string>();
+  const originalsByPlaceholder: Array<[string, string]> = [];
+  const masked = content.replace(matcher, (matched) => {
+    let placeholder = maskedByOriginal.get(matched);
+    if (!placeholder) {
+      placeholder = encodeMaskPlaceholder(originalsByPlaceholder.length, alphabet);
+      maskedByOriginal.set(matched, placeholder);
+      originalsByPlaceholder.push([placeholder, matched]);
+    }
+    return placeholder;
+  });
+
+  let result = applyRawHostRewrites(masked, hostConfig);
+  for (const [placeholder, original] of originalsByPlaceholder) {
+    result = result.split(placeholder).join(original);
   }
   return result;
 }
@@ -908,7 +1003,7 @@ function processExternalHost(
 
   // Config-driven path + tool rewrites (shared with processSectionTemplate so
   // section cross-references get the same per-host treatment as SKILL.md).
-  result = applyHostRewrites(result, hostConfig);
+  result = applyHostRewrites(result, hostConfig, options.installRoot);
 
   // Config-driven: generate metadata (e.g., openai.yaml for Codex). The
   // default_prompt comes from the template's codex_default_prompt: key when set.
@@ -924,7 +1019,7 @@ function processExternalHost(
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
   const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig, options.installRoot);
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (ctx.host === 'gemini') content = rewriteGeminiRuntimeRoot(content);
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
@@ -1086,7 +1181,7 @@ function processSectionTemplate(
 
   // External hosts: rewrite cross-reference paths/tools (no frontmatter to transform).
   if (host !== 'claude') {
-    content = applyHostRewrites(content, hostConfig);
+    content = applyHostRewrites(content, hostConfig, options.installRoot);
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
@@ -1130,7 +1225,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     outputRoot: path.resolve(settings.outputRoot ?? ROOT),
     contentLinkRoot: settings.contentLinkRoot ?? null,
     explicitLinkRoot: settings.explicitLinkRoot ?? null,
-    installRoot: settings.installRoot ?? null,
+    installRoot: settings.installRoot ? (normalizeInstallRoot(settings.installRoot) ?? settings.installRoot) : null,
     disabledSkills: settings.disabledSkills ?? [],
     model: settings.model ?? null,
     implicitModel: settings.implicitModel ?? false,
@@ -1249,7 +1344,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             for (const name of fs.readdirSync(refsDir).sort()) {
               if (!name.endsWith('.md')) continue;
               const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
-              let renderedRef = applyHostRewrites(body, hostConfig);
+              let renderedRef = applyHostRewrites(body, hostConfig, options.installRoot);
               if (host === 'gemini') renderedRef = rewriteGeminiReviewLocalRefs(renderedRef);
               renderedRef = rewriteInstallRoot(renderedRef, hostConfig, options.installRoot);
               emit(path.join(path.dirname(result.outputPath), 'references', name),
@@ -1261,7 +1356,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
               const srcPath = path.join(ROOT, 'review', name);
               if (!fs.existsSync(srcPath)) continue;
               const body = fs.readFileSync(srcPath, 'utf-8').replace(/\r\n/g, '\n');
-              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig)), hostConfig, options.installRoot);
+              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig, options.installRoot)), hostConfig, options.installRoot);
               emit(path.join(path.dirname(result.outputPath), 'references', name),
                 GENERATED_HEADER.replace('{{SOURCE}}', `review/${name}`) + renderedRef, 'asset', host);
             }
@@ -1321,7 +1416,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           operationalLearnings: options.operationalLearnings,
         };
         let refContent = generateFullPreambleReference(refCtx);
-        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig);
+        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig, options.installRoot);
         refContent = rewriteInstallRoot(insertRuntimePreludes(refContent, refCtx), hostConfig, options.installRoot);
         const refOut = host === 'claude'
           ? path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH)
