@@ -1923,16 +1923,16 @@ beside the branch's hunks or an uncommitted change reads `STALE` and says which.
 final review stops finish (`behavior, tests or build inputs changed since review`),
 and `gstack-review-plan --post-review` then stops for the owner: ship the edit as
 a ruled note, or keep it and run /gstack-ship again for one more read-only full review.
-The owner's "ship it with the note" is a ruling per edited path, with `edit:<path>`
-as the finding and the stop head as the head; the stop line prints the edited
-paths and the head:
+The owner's "ship it with the note" is a ruling per changed path (a deleted path
+and both paths of a rename included), with `edit:<path>` as the finding and the stop
+head as the head; the stop line prints the changed paths and the head:
 
 ```bash
 gstack-approvals rule --finding 'edit:<path>' --head <stop head> --reason '<why it ships as a note>' \
   --by '<the owner>' --words '<their exact words>' --owner-ref <thread code>:<message id>
 ```
 
-The stop line prints one such command per edited path, with each `edit:<path>`
+The stop line prints one such command per changed path, with each `edit:<path>`
 shell-quoted, so a path with quotes, `$`, `;` or backticks pastes as one argument.
 
 finish then routes a changed path as `RULED_EDIT: <path> (ruled at <head12> by <who>,
