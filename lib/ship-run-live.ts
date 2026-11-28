@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { mutateLedger } from './ship-budget';
-import { changeRunRecord, ownerGone, readRunRecord, type RunRecord } from './ship-run-record';
+import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
 
 export const LEDGER_HOLD_MS = 360 * 60_000;
@@ -47,14 +47,18 @@ const owns = (ledgers: Ledgers, l: Record<string, any>) => (r: RunRecord) => {
 
 /**
  * Bind the ledger of the /ship whose preflight just opened `run`'s record (GST-4132): the one newest parent ledger for the checkout that is
- * open, unsuperseded and unbound, and started at most PREFLIGHT_AFTER_START_MS before the record opened (/ship's start-then-preflight).
+ * open, unsuperseded and unbound, and started at most PREFLIGHT_AFTER_START_MS before this preflight began (/ship's start-then-preflight;
+ * measured from the preflight's start, so a slow fetch or merge never pushes its own ledger out of the window), and not started under
+ * another harness process than this preflight's `owner` (a harness every session shares, such as capy-server, proves nothing).
  * No such ledger (an unmetered /ship, a start long before its preflight, two started at once) binds nothing, so its close ends no record.
  * A bind that cannot take the ledger's lock is skipped: the record then stays open until skill-end, stop or abandon end it.
  */
-export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, run: string, openedAt: string): void {
-  const opened = Date.parse(openedAt);
+export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, run: string, preflightAt: string, owner: RunOwner | null = null): void {
+  const began = Date.parse(preflightAt);
+  const otherSession = (o: RunOwner | undefined) => !!o && !!owner && !o.shared && !owner.shared
+    && (o.machine !== owner.machine || o.boot !== owner.boot || o.pid !== owner.pid || o.start !== owner.start);
   const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => l.checkout === checkout && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
-    && created(l) <= opened && opened - created(l) <= PREFLIGHT_AFTER_START_MS);
+    && created(l) <= began && began - created(l) <= PREFLIGHT_AFTER_START_MS && !otherSession(l.owner));
   const newest = Math.max(...candidates.map(x => created(x.l)));
   const mine = candidates.filter(x => created(x.l) === newest);
   if (mine.length !== 1) return;

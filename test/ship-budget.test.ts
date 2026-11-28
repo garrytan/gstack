@@ -794,7 +794,8 @@ describe('start, resume and close follow one state table of run record, ledger a
 
   // Value: protects=a start while the record block names a running handoff child re-attaches the child's root parent run; fails_when=start takes
   //   the child's ledger as the earlier run, so it re-attaches or supersedes the child and the parent's open run keeps its cap out of reach and
-  //   holds gstack upgrades (review p1 red-team#1); why_new=no start case had a child on the record; seam=a child ledger written with writeLedger;
+  //   holds gstack upgrades (review p1 red-team#1), or the re-attach leaves the record naming the parent, so the running child's --record
+  //   commands meter the parent (review v2 outside-voice#4); why_new=no start case had a child on the record; seam=a child ledger written with writeLedger;
   //   no_claim=the handoff commands themselves (test/ship-budget-chain.test.ts)
   test('a start while the record names a handoff child re-attaches the parent run', async () => {
     const { changeRunRecord } = await import('../lib/ship-run-record');
@@ -816,6 +817,7 @@ describe('start, resume and close follow one state table of run record, ledger a
     expect(h.field(again.out, 'BUDGET_RUN', 'id')).toBe(a);
     expect(again.out).not.toContain('SUPERSEDED:');
     expect(h.ledger(child.file).superseded_by).toBeUndefined();
+    expect(fs.readFileSync(record, 'utf8')).toContain('run=ship-child-1 ');
   });
 
   // Value: protects=resume --run walks past a closed run in the middle of the supersede chain to the newest run; fails_when=the walk stops at the
@@ -835,5 +837,109 @@ describe('start, resume and close follow one state table of run record, ledger a
     expect(resumed.code, resumed.out + resumed.err).toBe(0);
     expect(resumed.out).toMatch(new RegExp(`^SUPERSEDED: run ${c} `, 'm'));
     expect(h.ledger(path.join(h.state, 'ship-runs', c, 'budget.json')).superseded_by).toBe(a);
+  });
+  // Value: protects=a re-attaching start applies a stricter cap (lower, or one where the run had none) at once, checking the run against it,
+  //   while a higher cap or none still needs resume with the owner's words; fails_when=a run started uncapped stays uncapped after a start
+  //   that asks for a cap, because re-attach ignores every --token-cap (review v2 targeted#1); why_new=the cap cases above only ask for
+  //   a higher cap or none; seam=none; no_claim=the default subagent cap, which applies only to a new run
+  test('a re-attaching start applies a lower cap, and records a stop when the run is already past it', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', 'none', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(h.ledger(ledger).cap).toBeNull();
+    expect(changeRunRecord(h.repo, 'preflight', 'r1').ok).toBe(true);
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
+    const lower = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '8M', '--reading', '6000000']);
+    expect([lower.code, h.field(lower.out, 'BUDGET_RUN', 'id')]).toEqual([0, a]);
+    expect(lower.out).toMatch(/^CAP: lowered admission_cap=8000000 \(from none:/m);
+    expect(h.ledger(ledger).cap).toBe(8_000_000);
+    const past = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '3M', '--reading', '6500000']);
+    expect([past.code, h.field(past.out, 'BUDGET_RUN', 'id')]).toEqual([3, a]);
+    expect(past.out).toMatch(/^STOP: reason=budget_exhausted /m);
+    expect(h.ledger(ledger)).toMatchObject({ cap: 3_000_000, stopped: { reason: 'budget_exhausted' } });
+  });
+
+  // Value: protects=two starts racing to supersede the same earlier run open one new run between them: the second re-reads the record after the
+  //   lock and joins the run the first opened; fails_when=both mint a run, the second overwrites the earlier run's superseded_by and the first
+  //   new run is left open and unsuperseded, holding gstack upgrades (review v2 outside-voice#3, adversarial-native#1); why_new=the lock case
+  //   above raced a note; seam=the earlier ledger's lock file, held by this test while both starts wait; no_claim=two hosts sharing a state root
+  test('two starts racing to supersede the same run open one new run between them', async () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const lock = `${ledger}.lock`;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString() }));
+    const launch = (reading: string) => {
+      const child = spawn(process.execPath, [...bunIsolationArgs(), BUDGET_BIN, 'start', '--record', record, '--mode', 'observe', '--reading', reading], { cwd: h.repo, env: h.env });
+      let out = '';
+      child.stdout.on('data', d => { out += d; });
+      child.stderr.on('data', d => { out += d; });
+      return new Promise<{ code: number | null; out: string }>(resolve => child.on('close', code => resolve({ code, out })));
+    };
+    const runs = [launch('3000000'), launch('3100000')];
+    await Bun.sleep(2000);
+    fs.unlinkSync(lock);
+    const [x, y] = await Promise.all(runs);
+    expect([x.code, y.code], x.out + y.out).toEqual([0, 0]);
+    const ids = new Set([h.field(x.out, 'BUDGET_RUN', 'id'), h.field(y.out, 'BUDGET_RUN', 'id')]);
+    expect(ids.size).toBe(1);
+    const b = [...ids][0]!;
+    expect(b).not.toBe(a);
+    expect(fs.readdirSync(path.join(h.state, 'ship-runs')).sort()).toEqual([a, b].sort());
+    expect(h.ledger(ledger).superseded_by).toBe(b);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+  }, 30_000);
+
+  // Value: protects=preflight binds its run's ledger by the time the preflight began, so a slow fetch or merge never leaves its own ledger
+  //   unbound (and its record stuck open after Step 22's close); fails_when=the window is measured to the record's opening at preflight's
+  //   end, so a preflight that takes over 5 minutes binds nothing (review v2 outside-voice#2, adversarial-native#2); why_new=the bind cases
+  //   above passed the record's own time; seam=the ledger's created_at, backdated, and the time lib/ship-preflight.ts passes (its own start);
+  //   no_claim=a start run long before its preflight, or the preflight bin passing its start (this case drives the bind's contract only)
+  test('a ledger started 8 minutes before a slow preflight opened its record is still bound', async () => {
+    const { bindPreflightLedger } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const ledger = h.field(h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const l = h.ledger(ledger);
+    fs.writeFileSync(ledger, JSON.stringify({ ...l, created_at: new Date(Date.now() - 8 * 60_000).toISOString() }, null, 2));
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date(Date.now() - 7 * 60_000).toISOString());
+    expect(h.ledger(ledger).ship_run).toBe('r1');
+  });
+  // Value: protects=resume --run finds a successor started with --ledger <custom path> through the record block that names it; fails_when=the
+  //   walk looks only under ship-runs/<id>/budget.json, so the custom-path successor stays open and holds gstack upgrades (review v2
+  //   outside-voice#5, adversarial-native#4); why_new=every chain case above used the default path; seam=start --ledger; no_claim=a custom-path
+  //   run in the middle of a chain, which the record block no longer names
+  test('resume --run supersedes a successor that start --ledger put at a custom path', () => {
+    const h = fresh();
+    const record = h.record();
+    const a = h.field(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'id');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const custom = path.join(h.root, 'custom', 'budget.json');
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000', '--ledger', custom]);
+    expect(second.code, second.out + second.err).toBe(0);
+    const b = h.field(second.out, 'BUDGET_RUN', 'id');
+    const resumed = h.sb(['resume', '--run', a, '--reading', '4000000']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    expect(resumed.out).toMatch(new RegExp(`^SUPERSEDED: run ${b} `, 'm'));
+    expect(h.ledger(custom).superseded_by).toBe(a);
+  });
+  // Value: protects=preflight never binds a ledger another harness session started, so that session's late close never ends this run's record;
+  //   fails_when=an unmetered /ship binds an earlier session's unbound ledger started within 5 minutes and that ledger's close ends the newer
+  //   run (review v2 outside-voice#1); why_new=the bind cases above had one session; seam=the ledger's owner, rewritten to another pid;
+  //   no_claim=a shared harness (capy-server), whose sessions the owner cannot tell apart
+  test('a bind skips a ledger another harness session started', async () => {
+    const { bindPreflightLedger } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const ledger = h.field(h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const l = h.ledger(ledger);
+    const me = { machine: 'm', boot: 'b', pid: 4242, start: 7, comm: 'claude' };
+    fs.writeFileSync(ledger, JSON.stringify({ ...l, owner: { ...me, pid: 4343 } }, null, 2));
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date().toISOString(), me);
+    expect(h.ledger(ledger).ship_run).toBeUndefined();
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date().toISOString(), { ...me, shared: true });
+    expect(h.ledger(ledger).ship_run).toBe('r1');
   });
 });

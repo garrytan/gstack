@@ -20,7 +20,7 @@ import {
   BudgetError, DEFAULT_TAIL, SUBAGENT_DEFAULT_CAP, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
   aboveFloor, admits, applyCredits, applyReading, budgetError, creditsUsed, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
   parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
-  runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger,
+  runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writeRecordBlock,
   type Ledger, type MeterKind, type Next, type Note,
 } from './ship-budget';
 import { callLogFile, countLoggedCalls, loggedCallsLine, readCallLog } from './ship-call-log';
@@ -263,18 +263,27 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   const callFloor = tokensOpt(o, 'call-floor');
   const delegate = str(o, 'delegate') ?? 'auto';
   if (delegate !== 'auto' && delegate !== 'never') throw usageError(`--delegate '${delegate}' is not auto or never`);
-  const existing = parseRecordBlock(record);
-  let priorFile = existing?.ledger && fs.existsSync(existing.ledger) ? existing.ledger : undefined;
-  for (const seen = new Set<string>(); priorFile && !seen.has(priorFile);) {
-    seen.add(priorFile);
-    const up = readLedger(priorFile);
-    if (up.role !== 'child' || !up.parent || !fs.existsSync(up.parent.ledger)) break;
-    priorFile = up.parent.ledger;
-  }
+  const recordLedger = () => {
+    const block = parseRecordBlock(record);
+    let file = block?.ledger && fs.existsSync(block.ledger) ? block.ledger : undefined;
+    const named = file;
+    for (const seen = new Set<string>(); file && !seen.has(file);) {
+      seen.add(file);
+      const up = readLedger(file);
+      if (up.role !== 'child' || !up.parent || !fs.existsSync(up.parent.ledger)) break;
+      file = up.parent.ledger;
+    }
+    return { file, child: file !== named ? named : undefined };
+  };
+  let child: string | undefined;
   const begin = (prior: Ledger | undefined): Outcome => {
     const open = prior && !prior.closed_at ? prior : undefined;
     const newer = open && !open.stopped && !liveRecord(open, ctx.cwd) ? newerRun(open, ctx.cwd) : undefined;
-    if (open && !newer) return reattach(open, o, ctx, rawCap === undefined ? undefined : cap, scope === 'tree' || parentCounter);
+    if (open && !newer) {
+      const out = reattach(open, o, ctx, rawCap === undefined ? undefined : cap, scope === 'tree' || parentCounter);
+      if (child && open.record) writeRecordBlock(open.record, readLedger(child));
+      return out;
+    }
     const ledgerOpt = str(o, 'ledger');
     if (prior && ledgerOpt !== undefined && sameFile(ledgerOpt, prior.file)) throw usageError(`--ledger ${ledgerOpt} is the earlier run ${prior.run}'s ledger (${prior.file}); a new run never writes over it: pass a new path, or omit --ledger`);
     const meter = pickMeter(o);
@@ -312,7 +321,13 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     const note = defaultCap ? [`BUDGET_DEFAULT_CAP: ${SUBAGENT_DEFAULT_CAP / 1e6}M (a /ship run metering its own counter; --token-cap <n> or none to change it)`] : [];
     return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...note, ...out.stdout], exit: out.exit });
   };
-  return priorFile ? withFileLock(priorFile, () => begin(readLedger(priorFile))) : begin(undefined);
+  for (let tries = 0; ; tries++) {
+    const { file: priorFile, child: running } = recordLedger();
+    child = running;
+    if (!priorFile) return begin(undefined);
+    const out = withFileLock(priorFile, () => { const prior = readLedger(priorFile); return prior.superseded_by && tries < 5 ? null : begin(prior); });
+    if (out) return out;
+  }
 }
 
 const sameFile = (a: string, b: string) => {
@@ -326,13 +341,16 @@ const sameFile = (a: string, b: string) => {
 /**
  * Re-attach the record's open run instead of opening a new one (GST-4132): a stopped run exits 3 until resume lifts its stop, and any other
  * run is first checked against its limits at this start's reading (lapsed), so one already past its cap or 100 active minutes records that
- * stop and exits 3. A re-attached run keeps its own cap: this start's --token-cap never applies (asked: the cap it asked for), since a cap
- * change is resume's, with the owner's words.
+ * stop and exits 3. A re-attached run keeps its own cap unless this start asks for a stricter one (asked: the cap it asked for), which
+ * applies before that check; raising or removing a cap is resume's, with the owner's words.
  */
 function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined, tree: boolean): Outcome {
   if (tree) l.meter_scope = 'tree';
   const head = [`BUDGET_RUN: id=${l.run} ledger=${l.file}`];
-  const kept = asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; a cap change is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
+  const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
+  const kept = stricter ? [`CAP: lowered admission_cap=${asked} (from ${l.cap ?? 'none'}: this start re-attached run ${l.run}, and a lower cap needs no owner's words)`]
+    : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
+  if (stricter) l.cap = asked;
   let out: Outcome;
   if (!l.stopped && lapsed(l, o, ctx.env)) {
     try { readMeter(l, o, false); } catch { /* as in lapsed */ }
@@ -344,6 +362,7 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
       ...(l.stopped ? [`STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; this record's run stopped, and a new start never lifts a stop: resume first (gstack-ship-budget resume --record ${l.record}; a cap raise needs --token-cap <n> --approved-by <who> --words <their words>)`] : []), ...kept], exit: l.stopped ? 3 : 0 };
   }
   writeLedger(l, ctx.env);
+  if (stricter) pointMarker(l.marker, l);
   return labelScope(l, out);
 }
 
@@ -357,7 +376,8 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
  * exits 3, so only resume (with the owner's words for a cap raise) lifts a stop. Start decides and writes holding the earlier ledger's
  * lock (GST-4132), so a note on that run lands before the supersede (which then points the record at the new run) or after it (when the
  * superseded run writes no record); the state table is in docs/ship-budget.md. A record block that names a handoff child's ledger (the child
- * writes it while it runs) is followed to its root parent's ledger, the run start re-attaches or supersedes.
+ * writes it while it runs) is followed to its root parent's ledger, the run start re-attaches or supersedes; a re-attach then points the
+ * record back at that child, whose --record commands keep metering it until it returns.
  */
 const RESTART_MS = 5 * 60_000;
 /**
@@ -594,14 +614,15 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
 /**
  * resume --run of a superseded run (GST-4132): follow superseded_by to the newest run in the chain and mark it superseded by the resumed
  * run, so that open ledger stops holding gstack upgrades and writing the record; a closed newest run is left as it was (a closed run in
- * the middle of the chain is walked past). Runs while the resumed
+ * the middle of the chain is walked past). A run the record block names is found at the ledger it names (a start --ledger path). Runs while the resumed
  * run's ledger is locked, before it points the record back at itself.
  */
 function supersedeSuccessor(l: Ledger, env: NodeJS.ProcessEnv): string[] {
   const seen = new Set([l.run]);
   for (let id = l.superseded_by; id && !seen.has(id);) {
     seen.add(id);
-    const file = ledgerFileFor({ run: id }, env);
+    const block = l.record ? parseRecordBlock(l.record) : undefined;
+    const file = block?.run === id && block.ledger ? block.ledger : ledgerFileFor({ run: id }, env);
     if (!fs.existsSync(file)) return [];
     const next = mutateLedger(file, env, n => {
       if (n.superseded_by) return n.superseded_by;

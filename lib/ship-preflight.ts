@@ -89,6 +89,7 @@ function shipRunClear(cwd: string, base: string, run: string | undefined, r: Rep
 }
 
 function integrate(cwd: string, base: string, run: string | undefined, r: Report): boolean {
+  const began = new Date().toISOString();
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   r.add(`BRANCH: ${branch || '(detached)'} base=${base}`);
   if (!branch || branch === base) { r.stop(`on the base branch (${branch || 'detached HEAD'}): ship from a feature branch`); return false; }
@@ -141,7 +142,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (!run) return true;
   const owner = thisRunOwner();
   const opened = changeRunRecord(cwd, 'preflight', run, { ...(/^[1-9]\d*$/.test(n) ? { pr: Number(n) } : {}), ...(owner ? { owner } : {}) });
-  if (opened.ok) { bindPreflightLedger(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), process.env, run, opened.record!.started_at); return true; }
+  if (opened.ok) { bindPreflightLedger(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), process.env, run, began, owner); return true; }
   r.stop(`cannot record /ship run ${run} on this checkout (${opened.why}): the base is merged, but a later full preflight could merge again under this run's reviews; check gstack-ship-run status, then rerun`);
   return false;
 }

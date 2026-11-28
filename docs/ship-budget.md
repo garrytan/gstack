@@ -321,8 +321,9 @@ stops holding gstack upgrades and never writes the record or removes the marker 
 `SUPERSEDED: run <id> …`, so an earlier /gstack-ship in the same thread never counts against this run's cap or
 clock (GST-4109). While the checkout's /gstack-ship run record is that ledger's and still open (preflight bound the
 ledger to its run id, or for an older ledger the record opened after it), `start` always re-attaches the run, however far it
-got and whatever `--token-cap` it passes: `CAP: kept admission_cap=<n> …` says the new cap did not apply, since only
-`resume --token-cap` with the owner's words changes it (GST-4132). A start never lifts a stop: on a stopped ledger it
+got: a stricter `--token-cap` (lower, or a cap where the run had none) applies and prints `CAP: lowered …`, while a higher
+cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` with the owner's words raises or removes
+one (GST-4132). A start never lifts a stop: on a stopped ledger it
 re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run (a cap raise with the
 owner's `--approved-by` and `--words`). Every re-attach first checks the run's limits at this start's reading (an observe
 run stops only at its next note): a run past its cap, or past 100 active minutes, records the stop, exits 3 and prints a
@@ -335,7 +336,8 @@ run stops only at its next note): a run past its cap, or past 100 active minutes
 | None, or another run's | a rerun within 5 minutes and before any progress re-attaches (exit 3 past a limit); otherwise supersede, exit 0 | the same | re-attach, exit 3 | new run |
 
 `start` decides and writes while holding the earlier ledger's lock, so a `note --run <old>` racing it lands before the
-supersede (which then points the record at the new run) or finds the old run superseded; and it refuses `--ledger <path>`
+supersede (which then points the record at the new run) or finds the old run superseded, and a second `start` racing it
+re-reads the record and joins the run the first one opened; and it refuses `--ledger <path>`
 when the path is the earlier ledger's file (by path, symlink or hard link), which a new run would overwrite.
 Continue an earlier run with `resume --run <id>`, which clears `superseded_by` and marks the newest run that had
 superseded it superseded in turn (`SUPERSEDED: run <id> superseded run <id>, and this resume …`), so that run stops
