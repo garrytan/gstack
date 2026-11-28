@@ -1,0 +1,1 @@
+**The unattended guide now names the line a controller reads from `/canary` and `/land-and-deploy`.** Neither skill prints `GSTACK_RESULT`; both end with `SKILL_END: recorded outcome=<outcome> duration_s=<seconds>`. docs/unattended.md says so, says that the outcome is self-reported, and points to the CI gate's `VERDICT` line and the canary report for evidence (#4771).
