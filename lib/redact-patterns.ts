@@ -467,12 +467,13 @@ export function isNumericMetadataValue(span: string, match: RegExpExecArray): bo
  * reports. The id must end the value (a closing quote matching an opening
  * one, else the line end, a space, `,`, `;`, `)`, `}` or `]`), so
  * `runId: '<n>-<stamp>'` reports. `runner`, `brunId` and `myRunnerPhone`
- * exempt nothing, and neither does a phone word anywhere in the key or call,
- * read as a substring of the lowercased text (phone, tel, mobile, cell, fax,
- * sms, contact, msisdn, whatsapp, call, dial: `phoneRun`, `cellphoneRunId`,
- * `contactRunId`, `resolveRunDetection(t, phone, <n>`), nor a key or call
- * whose name the 80-character window cuts off, since the cut part could hold
- * one.
+ * exempt nothing, and neither does a phone word anywhere on the line within
+ * 80 characters either side of the id, read as a substring of the lowercased
+ * text (phone, tel, mobile, cell, fax, sms, contact, msisdn, whatsapp, call,
+ * dial: `phoneRun`, `cellphoneRunId`, `user.phone.lastRun`,
+ * `"phone-lastRunId"`, `resolveRunDetection(t, phone, <n>`,
+ * `lastRun = <n>; // mobile`), nor a key or call whose name the
+ * 80-character window cuts off, since the cut part could hold one.
  */
 const CI_ID_POSITION_BEFORE =
   /(?:--(?:run|job)(?:-id)?(?:[ \t]+|[ \t]*=[ \t]*)|\bgh[ \t]+run[ \t]+(?:view|watch|rerun|download|cancel)[ \t]+|(?:^|[\s\/(\[<"'])actions\/runs\/|\/jobs?\/|(?:run|job)_id["']?[ \t]*[:=][ \t]*["']?)$/i;
@@ -484,14 +485,14 @@ const RUN_CALL_BEFORE = /(?<![\w$])([A-Za-z_$][\w$]*)\((?:[ \t]*[A-Za-z_$][\w$.]
 const RUN_KEY_NAME = /(?:[a-z\d]Run(?:(?:Git[Hh]ub|Actions?|Workflow)?I[Dd])?|^[rR]un(?:Git[Hh]ub|Actions?|Workflow)?I[Dd])$/;
 const RUN_CALL_NAME = /(?:^[rR]|[a-z\d]R)un(?:I[Dd]s?|Detection|Status|Results?|Attempts?|Logs?|Jobs?|Artifacts?)$/;
 const PHONE_WORD = /phone|tel|mobile|cell|fax|sms|contact|msisdn|whatsapp|call|dial/;
-function isCamelCaseRunIdPosition(before: string, next: string, truncated: boolean): boolean {
+function isCamelCaseRunIdPosition(before: string, after: string, truncated: boolean): boolean {
   const key = RUN_KEY_BEFORE.exec(before);
   const call = RUN_CALL_BEFORE.exec(before);
   const hit = key && RUN_KEY_NAME.test(key[1]!) ? key : call && RUN_CALL_NAME.test(call[1]!) ? call : null;
   if (!hit || (truncated && hit.index === 0)) return false;
   const quote = hit === key ? key[2]! : "";
-  if (quote ? next !== quote : !/^(?:$|[\s,;)}\]])/.test(next)) return false;
-  return !PHONE_WORD.test(hit[0].toLowerCase());
+  if (quote ? after[0] !== quote : !/^(?:$|[\s,;)}\]])/.test(after)) return false;
+  return !PHONE_WORD.test((before + after).toLowerCase());
 }
 export function isCiRunIdentifier(span: string, match: RegExpExecArray): boolean {
   if (!/^\d+$/.test(span)) return false;
@@ -499,8 +500,9 @@ export function isCiRunIdentifier(span: string, match: RegExpExecArray): boolean
   const { start } = spanBounds(match);
   const lineStart = input.lastIndexOf("\n", start - 1) + 1;
   const before = input.slice(Math.max(lineStart, start - 80), start);
-  if (CI_ID_POSITION_BEFORE.test(before) || (span.length === 11 && (CI_RUN_WORD_BEFORE.test(before) || isCamelCaseRunIdPosition(before, input.charAt(start + span.length), start - 80 > lineStart)))) return true;
   const lineEnd = input.indexOf("\n", start);
+  const after = input.slice(start + span.length, Math.min(lineEnd < 0 ? input.length : lineEnd, start + span.length + 80));
+  if (CI_ID_POSITION_BEFORE.test(before) || (span.length === 11 && (CI_RUN_WORD_BEFORE.test(before) || isCamelCaseRunIdPosition(before, after, start - 80 > lineStart)))) return true;
   const line = input.slice(lineStart, lineEnd < 0 ? input.length : lineEnd);
   const at = start - lineStart;
   return [...line.matchAll(CI_RUN_LIST)].some(m => m.index! < at && at + span.length <= m.index! + m[0].length);
