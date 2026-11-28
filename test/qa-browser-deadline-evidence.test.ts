@@ -237,7 +237,10 @@ test.each(['extra-option', 'suffix-option', 'operator', 'newline', 'foreign-cwd'
 // "unsupported outer shell composition" after joining reads with an exact bookkeeping call, as in
 // `ls -la; git -C <fixture> branch --show-current`. Every non-guard Bash command from those three
 // attempts and from the eight passing attempts beside them replays inside a real guarded attempt.
-const bookkeepingReplay = (f: ReturnType<typeof fixture>, command: string) => command
+const currentReadiness = fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md'), 'utf8').match(/```bash\n(_gs_d\(\)[\s\S]*?)\n```/)![1];
+const publicOnlySkip = /^elif case \$\{BROWSE_PUBLIC_ONLY-\} in ''\|0\|false\|off\) false;; esac; then echo "ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY"\n/m;
+const recordedReadiness = currentReadiness.replace(publicOnlySkip, '');
+const bookkeepingReplay = (f: ReturnType<typeof fixture>, command: string) => (command === recordedReadiness ? currentReadiness : command)
   .replaceAll('__QA_FIXTURE__', f.directory).replaceAll('__QA_GUARD__', guard).replaceAll('__QA_BROWSE__', browse);
 test.each(capturedBookkeeping.attempts.map(attempt => [attempt.source, attempt.passed, attempt.commands] as const))
   ('captured non-guard Bash commands replay as bookkeeping: %s (passed %p)', (_, __, commands) => {
@@ -248,6 +251,13 @@ test.each(capturedBookkeeping.attempts.map(attempt => [attempt.source, attempt.p
     f.run();
     expect(f.check()).toEqual({ launchedRuns: 1, completedRuns: 1, refusedRuns: 0, timedOutRuns: 0 });
   });
+
+test('captured readiness blocks differ from the current block only by the public-only skip line', () => {
+  expect(recordedReadiness).not.toBe(currentReadiness);
+  const recorded = capturedBookkeeping.attempts.flatMap(attempt => attempt.commands.filter(command => command.startsWith('_gs_d()')));
+  expect(recorded.length).toBe(capturedBookkeeping.attempts.length);
+  expect([...new Set(recorded)]).toEqual([recordedReadiness]);
+});
 
 test('the captured joins are the three failing attempts\' only unaccepted commands', () => {
   const failing = capturedBookkeeping.attempts.filter(attempt => !attempt.passed);
