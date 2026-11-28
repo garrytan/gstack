@@ -264,7 +264,13 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   const delegate = str(o, 'delegate') ?? 'auto';
   if (delegate !== 'auto' && delegate !== 'never') throw usageError(`--delegate '${delegate}' is not auto or never`);
   const existing = parseRecordBlock(record);
-  const priorFile = existing?.ledger && fs.existsSync(existing.ledger) ? existing.ledger : undefined;
+  let priorFile = existing?.ledger && fs.existsSync(existing.ledger) ? existing.ledger : undefined;
+  for (const seen = new Set<string>(); priorFile && !seen.has(priorFile);) {
+    seen.add(priorFile);
+    const up = readLedger(priorFile);
+    if (up.role !== 'child' || !up.parent || !fs.existsSync(up.parent.ledger)) break;
+    priorFile = up.parent.ledger;
+  }
   const begin = (prior: Ledger | undefined): Outcome => {
     const open = prior && !prior.closed_at ? prior : undefined;
     const newer = open && !open.stopped && !liveRecord(open, ctx.cwd) ? newerRun(open, ctx.cwd) : undefined;
@@ -350,7 +356,8 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
  * tokens and minutes never count against this run's cap and clock. A stopped ledger is never superseded: start re-attaches it and
  * exits 3, so only resume (with the owner's words for a cap raise) lifts a stop. Start decides and writes holding the earlier ledger's
  * lock (GST-4132), so a note on that run lands before the supersede (which then points the record at the new run) or after it (when the
- * superseded run writes no record); the state table is in docs/ship-budget.md.
+ * superseded run writes no record); the state table is in docs/ship-budget.md. A record block that names a handoff child's ledger (the child
+ * writes it while it runs) is followed to its root parent's ledger, the run start re-attaches or supersedes.
  */
 const RESTART_MS = 5 * 60_000;
 /**
@@ -586,7 +593,8 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
 
 /**
  * resume --run of a superseded run (GST-4132): follow superseded_by to the newest run in the chain and mark it superseded by the resumed
- * run, so that open ledger stops holding gstack upgrades and writing the record; a closed one is left as it was. Runs while the resumed
+ * run, so that open ledger stops holding gstack upgrades and writing the record; a closed newest run is left as it was (a closed run in
+ * the middle of the chain is walked past). Runs while the resumed
  * run's ledger is locked, before it points the record back at itself.
  */
 function supersedeSuccessor(l: Ledger, env: NodeJS.ProcessEnv): string[] {
@@ -596,8 +604,8 @@ function supersedeSuccessor(l: Ledger, env: NodeJS.ProcessEnv): string[] {
     const file = ledgerFileFor({ run: id }, env);
     if (!fs.existsSync(file)) return [];
     const next = mutateLedger(file, env, n => {
-      if (n.closed_at) return null;
       if (n.superseded_by) return n.superseded_by;
+      if (n.closed_at) return null;
       n.superseded_by = l.run;
       return '';
     });
