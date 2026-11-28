@@ -1884,6 +1884,9 @@ browse/
 │   ├── socks-bridge.ts          # Local 127.0.0.1 SOCKS5 bridge that handles auth handshakes Chromium can't speak
 │   ├── proxy-config.ts          # --proxy URL parsing + cred resolution (URL vs env, fail-fast on both); direct:// launch switch + proxy-mode log line
 │   ├── proxy-redact.ts          # Cred-redaction helper for any proxy URL surfaced to logs/errors
+│   ├── public-only.ts           # Public-only mode: BROWSE_PUBLIC_ONLY switch, destination check, refusal messages, launch invariant
+│   ├── public-only-proxy.ts     # Public-only daemon startup: guard (or trusted upstream) as Chromium's only proxy
+│   ├── address-guard.ts         # Public-only SOCKS5 guard on 127.0.0.1: refuses non-public destinations, connects to the checked address
 │   ├── xvfb.ts                  # Xvfb auto-spawn + orphan cleanup with PID + start-time validation
 │   ├── stealth.ts               # Layer C: webdriver mask + window.chrome.* + Notification/Permissions + per-install hardware + toString proxy + automation-global sweep; buildGStackLaunchArgs (GSTACK_* cmdline switches); GSTACK_STEALTH=extended opt-in
 │   ├── browse-client.ts         # Canonical SDK — what skills import as _lib/browse-client.ts
@@ -1913,7 +1916,7 @@ browse/
 │   ├── pty-session-cookie.ts    # Separate scope: live Claude PTY auth
 │   ├── tunnel-denial-log.ts     # ~/.gstack/security/attempts.jsonl writer (salted)
 │   ├── path-security.ts         # validateOutputPath / validateReadPath / validateTempPath
-│   ├── url-validation.ts        # URL safety checks for goto
+│   ├── url-validation.ts        # URL safety checks for goto (plus the non-public address ranges public-only mode refuses)
 │   ├── content-security.ts      # L1-L3: datamarking, hidden strip, ARIA, URL blocklist, envelopes
 │   ├── security.ts              # L5 canary + L6 verdict combiner + thresholds
 │   ├── security-classifier.ts   # L4 ML classifier (TestSavantAI, runs in the security sidecar)
