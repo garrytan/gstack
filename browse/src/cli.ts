@@ -1121,7 +1121,7 @@ function refusePublicOnlyMismatch(state: ServerState, flags: Partial<Pick<Global
 }
 
 export async function sendCommand(state: ServerState, command: string, args: string[], retries = 0): Promise<void> {
-  if (_globalFlags?.configHash) refusePublicOnlyMismatch(state, _globalFlags);
+  if (_globalFlags?.configHash && command !== 'stop') refusePublicOnlyMismatch(state, _globalFlags);
   // Precedence: CLI --tab-id flag > BROWSE_TAB env var > --session > BROWSE_SESSION > agent harness.
   // make-pdf always passes --tab-id; human users typically rely on BROWSE_TAB
   // or the active tab.

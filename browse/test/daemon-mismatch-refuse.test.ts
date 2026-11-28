@@ -234,4 +234,10 @@ describe('#4812 public-only daemon mismatch (CLI integration)', () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('started without public-only mode, so it was not reused');
   }, 15000);
+  test('plain stop still stops a public-only daemon', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const guardedHash = computeConfigHash({ proxyUrl: null, headed: false, publicOnly: true });
+    const result = await runAgainstFakeDaemon({ publicOnly: true, configHash: guardedHash }, ['stop']);
+    expect(result.stderr).not.toContain('so it was not reused');
+  }, 15000);
 });

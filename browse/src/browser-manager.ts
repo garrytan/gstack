@@ -348,6 +348,8 @@ export class BrowserManager {
   private proxyConfig: { server: string; bypass?: string; username?: string; password?: string } | null = null;
   /** Public-only mode (#4812): the guard's (or trusted upstream's) proxy server, or null when off. */
   private publicOnlyServer: string | null = null;
+  /** Public-only with the guard as Chromium's proxy (a SOCKS5 server there is always the guard), not a trusted HTTP(S) upstream. */
+  private publicOnlyGuarded = false;
   private pages: Map<number, Page> = new Map();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
@@ -616,6 +618,7 @@ export class BrowserManager {
    */
   setPublicOnly(): void {
     this.publicOnlyServer = this.proxyConfig?.server ?? null;
+    this.publicOnlyGuarded = this.publicOnlyServer?.startsWith('socks5://') ?? false;
   }
 
   isPublicOnly(): boolean {
@@ -2426,7 +2429,7 @@ export class BrowserManager {
     this.navigationGuards.set(page, guard);
     page.on('request', (req) => {
       if (!req.isNavigationRequest()) return;
-      if (this.publicOnlyServer !== null && req.frame() !== page.mainFrame()) return; // #4812: the guard refuses a frame's connection; blanking the tab would let any page hide itself
+      if (this.publicOnlyGuarded && req.frame() !== page.mainFrame()) return; // #4812: the guard refuses a frame's connection; blanking the tab would let any page hide itself
       const check: Promise<void> = blockedNavigationReason(req.url()).then(async (reason) => {
         if (!reason || page.isClosed()) return;
         guard.blocked = reason;
