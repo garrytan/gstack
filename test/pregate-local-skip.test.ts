@@ -80,7 +80,24 @@ describe('local_skip: server-backed Playwright specs outside a test folder', () 
       const r = lanes(repo, shim(repo).env);
       expect(r.status).not.toBe(EXIT.ok);
       expect(r.out).toContain('unit test ran here');
-      expect(recorded(repo).join('\n')).toContain('local_skip ' + glob + ': 1 selected test file(s) under it are not Playwright specs and still run');
+      expect(recorded(repo).join('\n')).toContain('local_skip ' + glob + ': 1 selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane');
+    }
+  });
+
+  // Value: protects=local_skip needs positive evidence that Playwright owns a file; fails_when=a unit test that only borrows a Playwright helper,
+  //   or a fixture string shaped like a Playwright import, is skipped and pregate goes green without running it
+  test('a unit test that imports a Playwright helper, or quotes a Playwright import in a string, is not skipped', () => {
+    const files = {
+      'apps/web/e2e/borrows-expect.test.ts': "import { test } from 'vitest';\nimport { expect } from '@playwright/test';\ntest('unit', () => { expect(1).toBe(2); });\n",
+      'apps/web/e2e/fixture-text.spec.ts': "const FIXTURE = `\nimport { test } from '@playwright/test';\n`;\nexport default FIXTURE;\n",
+    };
+    for (const [file, text] of Object.entries(files)) {
+      const repo = fixture(policy({ local_skip: ['apps/web/e2e/**'] }), { [file]: text });
+      commit(repo, { [file]: text + '// touched\n' });
+      const r = lanes(repo, shim(repo).env);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.out).not.toContain('declared test tree');
+      expect(recorded(repo).join('\n')).toContain('local_skip apps/web/e2e/**: 1 selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane');
     }
   });
 

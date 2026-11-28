@@ -16,7 +16,7 @@ import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildGraph, isTestFile, listRepoFiles, testsFor, type Graph } from './import-graph';
-import { playwrightSpec } from './playwright-spec';
+import { playwrightOwned } from './playwright-spec';
 import { stampFileKind, versionStampOnly } from './stamp-only';
 import type { PregateContext, RemoteObligation } from './types';
 import type { Lane } from './workflows';
@@ -62,15 +62,15 @@ export function alwaysRunTests(repoRoot: string, testFiles: Iterable<string>, ba
 export interface DeclaredTier { glob: string; source: 'dependencies' | 'local_skip'; tests: string[] }
 
 /**
- * The policy's `local_skip` globs as declared tiers (none for a bootstrap head policy) and a cached Playwright-spec test, the same
- * predicate that routes a file to `playwright test`, so a local_skip glob never leaves out any other test. A glob matching no test
- * file is named in `provenance`.
+ * The policy's `local_skip` globs as declared tiers (none for a bootstrap head policy) and a cached test for positive evidence that
+ * Playwright owns a file (playwrightOwned, stricter than the check that routes a file to `playwright test`), so a local_skip glob never
+ * leaves out a unit test or an ambiguous file. A glob matching no test file is named in `provenance`.
  */
 function localSkipTiers(ctx: PregateContext, testFiles: readonly string[], provenance: string[]): { tiers: DeclaredTier[]; isSpec: (t: string) => boolean } {
   const globs = ctx.headBootstrap ? [] : ctx.config.local_skip ?? [];
   for (const glob of globs) if (!testFiles.some(t => matchesAny([glob], t))) provenance.push(`local_skip ${glob} matches no test file`);
   const cache = new Map<string, boolean>();
-  const isSpec = (t: string) => { if (!cache.has(t)) cache.set(t, playwrightSpec(ctx.repoRoot, t)); return cache.get(t)!; };
+  const isSpec = (t: string) => { if (!cache.has(t)) cache.set(t, playwrightOwned(ctx.repoRoot, t)); return cache.get(t)!; };
   return { tiers: globs.map(glob => ({ glob, source: 'local_skip' as const, tests: [] })), isSpec };
 }
 
@@ -382,7 +382,8 @@ export function selectLanes(ctx: PregateContext): Selection {
     local.delete(t);
     provenance.push(tier.source === 'local_skip' ? `${t}: not run in the local lane; ${tier.glob} is listed in local_skip in ${ctx.configLabel} (a Playwright spec, its own tier)` : `${t}: not run in the local lane; ${tier.glob} is declared [] in ${PREGATE_CONFIG_PATH} (its own tier)`);
   }
-  const localSkipKept = skip.tiers.map(d => ({ glob: d.glob, tests: gateTests.filter(t => !alwaysRun.has(t) && !tierOf(t) && matchesAny([d.glob], t)) })).filter(k => k.tests.length);
+  const kept = skip.tiers.length ? [...local].filter(t => !alwaysRun.has(t)) : [];
+  const localSkipKept = skip.tiers.map(d => ({ glob: d.glob, tests: kept.filter(t => matchesAny([d.glob], t)) })).filter(k => k.tests.length);
   if (local.size && tiers.size === 0) tiers.add('unit');
   return { noLane: noLane.sort(), removed: removed.sort((a, b) => a.file.localeCompare(b.file)), emptyLane: emptyLane.sort(), inert: inert.sort(), stampOnly: stampOnly.sort(), declaredTier: declaredTier.filter(d => d.tests.length), localSkipKept, tests: selected, localTests: [...local].sort(), gateTests, remote, tiersRan: [...tiers].sort(), laneSets, provenance };
 }

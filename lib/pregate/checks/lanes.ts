@@ -478,7 +478,7 @@ function describe(ctx: PregateContext, sel: Selection, mode: NoLaneMode): string
   if (sel.emptyLane.length) lines.push(`docs/no-tests (empty lane): ${sel.emptyLane.join(' ')}`);
   if (sel.inert.length) lines.push(`no-tests (assets and tool config): ${sel.inert.join(' ')}`);
   for (const d of sel.declaredTier) lines.push(`declared test tree ${d.glob}: ${d.tests.length} test file(s) not run in the local lane (${d.source === 'local_skip' ? 'listed in local_skip' : 'declared []'} in ${ctx.configLabel}; the repo runs them in their own tier)`);
-  for (const k of sel.localSkipKept) lines.push(`local_skip ${k.glob}: ${k.tests.length} selected test file(s) under it are not Playwright specs and still run (${k.tests.slice(0, 8).join(' ')}${k.tests.length > 8 ? ' …' : ''})`);
+  for (const k of sel.localSkipKept) lines.push(`local_skip ${k.glob}: ${k.tests.length} selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane (${k.tests.slice(0, 8).join(' ')}${k.tests.length > 8 ? ' …' : ''})`);
   if (sel.stampOnly.length) lines.push(`version-stamp-only (no lane needed): ${sel.stampOnly.join(' ')} — only version values changed against the merge base; a manifest whose other content changed still needs a lane`);
   for (const r of sel.remote) lines.push(`requires-remote ${r.lane} (${r.platform}): ${r.tests.length} test(s) — ${r.tests.slice(0, 8).join(' ')}${r.tests.length > 8 ? ' …' : ''}`);
   lines.push(`Tiers ran: ${sel.tiersRan.join(' ') || '(none)'}; requires-remote: ${[...new Set(sel.remote.map(r => r.platform))].join(' ') || 'none'}`);

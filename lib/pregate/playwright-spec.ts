@@ -2,6 +2,7 @@
  * pregate/playwright-spec — whether a JS/TS test file is a Playwright spec, the one predicate that routes a test to
  * `playwright test` in the lanes check and lets a policy's `local_skip` leave it out of the local lane (#4709).
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readRepoFile } from './import-graph';
 
@@ -29,7 +30,7 @@ function testSources(text: string): string[] {
  * `test` from a unit runner, directly or through further such modules, up to 8 deep (Playwright's fixtures pattern: `base.extend(…)`, `mergeTests(…)`).
  * Only the modules `test` comes from are followed, so a unit test whose helper or vitest fixture uses other Playwright APIs keeps its runner (#4347).
  */
-export function playwrightSpec(repoRoot: string, file: string): boolean {
+export function playwrightSpec(repoRoot: string, file: string, owned = false): boolean {
   const exts = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
   const seen = new Set<string>();
   let level = [file];
@@ -37,8 +38,8 @@ export function playwrightSpec(repoRoot: string, file: string): boolean {
     const next: string[] = [];
     for (const mod of level.filter(m => !seen.has(m))) {
       seen.add(mod);
-      const text = readRepoFile(repoRoot, mod) ?? '', sources = testSources(text);
-      if (depth === 0 ? importsPlaywright(text) : sources.includes('@playwright/test') || (importsPlaywright(text) && !/^[\t ]*import\b[^;]*\btest\b[^;]*\bfrom[\t ]*['"](?:vitest|@jest\/globals|bun:test|node:test)['"]/m.test(text))) return true;
+      const raw = readRepoFile(repoRoot, mod) ?? '', text = owned ? raw.replace(TEMPLATE_LITERAL, '') : raw, sources = testSources(text);
+      if (depth === 0 ? (owned ? sources.includes('@playwright/test') : importsPlaywright(text)) : sources.includes('@playwright/test') || (importsPlaywright(text) && !/^[\t ]*import\b[^;]*\btest\b[^;]*\bfrom[\t ]*['"](?:vitest|@jest\/globals|bun:test|node:test)['"]/m.test(text))) return true;
       for (const base of sources.filter(s => s.startsWith('.')).map(spec => path.posix.normalize(path.posix.join(path.posix.dirname(mod), spec))).filter(b => b !== '..' && !b.startsWith('../'))) {
         const stem = base.replace(/\.[cm]?jsx?$/, '');
         const hit = [base, ...exts.map(e => stem + e), ...exts.map(e => `${base}/index${e}`)].find(c => readRepoFile(repoRoot, c) !== null);
@@ -48,4 +49,21 @@ export function playwrightSpec(repoRoot: string, file: string): boolean {
     level = next;
   }
   return false;
+}
+
+const TEMPLATE_LITERAL = /`(?:\\[\s\S]|[^\\`])*`/g;
+const UNIT_RUNNER = /^[\t ]*(?:import\b[^;'"`]*?\bfrom[\t ]*|import[\t ]*|(?:const|let|var)\b[^=\n]*=[\t ]*require\([\t ]*)['"](?:vitest|@jest\/globals|bun:test|node:test)['"]/m;
+/**
+ * Whether a policy's `local_skip` may leave a test out of the local lane (#4709): positive evidence that Playwright owns it, stricter than
+ * playwrightSpec so an ambiguous file keeps running. A JS/TS file under a package.json whose own `test` comes from `@playwright/test`,
+ * directly or through repo fixture modules, and that loads no unit runner; import-shaped text in a template literal or comment does not count.
+ */
+export function playwrightOwned(repoRoot: string, file: string): boolean {
+  if (!/\.[cm]?[jt]sx?$/.test(file)) return false;
+  const code = (readRepoFile(repoRoot, file) ?? '').replace(TEMPLATE_LITERAL, '').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+  if (UNIT_RUNNER.test(code)) return false;
+  for (let d = path.posix.dirname(file); ; d = path.posix.dirname(d)) {
+    if (fs.existsSync(path.join(repoRoot, d === '.' ? '' : d, 'package.json'))) return playwrightSpec(repoRoot, file, true);
+    if (d === '.' || d === '/' || d === '') return false;
+  }
 }
