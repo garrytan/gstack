@@ -4,14 +4,14 @@
  * receipt; gstack-ship-receipt write records it as outside_voice and refuses a same-family completed read. Missing coverage
  * stays unavailable or skipped and never blocks.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runScriptSync } from '../lib/script-invocation';
 import { appendEvent, outsideVoiceRecord, readLedger, verify } from '../lib/review-ledger';
-import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY } from '../lib/outside-voice-record';
+import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY, UNPROVEN_NATIVE } from '../lib/outside-voice-record';
 import { validateReceipt } from '../lib/ship-receipt';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -33,20 +33,63 @@ function pass() {
   return { out, ledger, merged, w, outside };
 }
 
+let worktree = '';
+afterAll(() => { if (worktree) spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', worktree], { encoding: 'utf8', timeout: 60_000 }); });
+const gitIn = (cwd: string, args: string[]) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+/**
+ * A clean ledger holding only the outside voice: its brief rendered in a clean checkout of HEAD and sent verbatim, a reply that
+ * names that checkout's REVIEWED_TREE, then judge. verify prints OUTSIDE_VOICE_RECORD only on a ledger like this.
+ */
+function cleanVoice(extra: string[], reply = REPLY) {
+  if (!worktree) {
+    worktree = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'outside-family-wt-'))), 'wt');
+    const add = spawnSync('git', ['-C', ROOT, 'worktree', 'add', '--detach', worktree, 'HEAD'], { encoding: 'utf8', timeout: 120_000 });
+    expect(add.status, add.stderr).toBe(0);
+  }
+  const out = tmp('outside-clean-');
+  const ledger = path.join(out, 'review-ledger.jsonl'), merged = path.join(out, 'merged.jsonl'), output = path.join(out, 'outside.txt');
+  const inTree = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: worktree, encoding: 'utf8', timeout: 60_000 });
+  const file = /file=(\S+)/.exec(inTree(['render', '--role', 'outside-voice', '--out', out, '--diff-base', gitIn(worktree, ['rev-parse', 'HEAD'])]).stdout)?.[1] ?? '';
+  expect(dispatch(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', file]).status).toBe(0);
+  fs.writeFileSync(output, `REVIEWED_TREE: ${gitIn(worktree, ['rev-parse', 'HEAD^{tree}'])} ${worktree}\n` + reply);
+  const c = inTree(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', output, '--merged', merged, ...extra]);
+  expect([c.status, c.stdout + c.stderr]).toEqual([0, expect.stringContaining('COLLECT: reader=outside-voice')]);
+  expect(dispatch(['judge', '--ledger', ledger, '--merged', merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
+  const v = dispatch(['verify', '--ledger', ledger]);
+  expect([v.status, v.stdout]).toEqual([0, expect.stringContaining('VERIFY: clean')]);
+  return v.stdout.split('\n').find(l => l.startsWith('OUTSIDE_VOICE_RECORD:'));
+}
+
 describe('the outside voice record (lib/outside-voice-record.ts)', () => {
   // Value: protects=R38/R129's second family: a same-family fallback never reads as outside coverage; fails_when=a Claude reader beside a
   //   Claude lane, by flag or by its OUTSIDE_STATUS line, passes as cross-family, or a cross-family pair is refused; seam=outsideProvenance, sameFamily
   test('flags win over the OUTSIDE_STATUS line; the same family is refused and another family is not', () => {
-    expect(parseOutsideStatus('x\nOUTSIDE_STATUS: completed provider=codex-cli model=gpt-6.2-astra family=openai pass=2\n')).toEqual({ status: 'completed', provider: 'codex-cli', model: 'gpt-6.2-astra', family: 'openai' });
-    expect(parseOutsideStatus('OUTSIDE_STATUS: completed provider=codex host=claude')).toEqual({ status: 'completed', provider: 'codex', model: undefined, family: undefined });
+    expect(parseOutsideStatus('x\nOUTSIDE_STATUS: completed provider=codex-cli model=gpt-6.2-astra family=openai pass=2\n')).toEqual({ status: 'completed', provider: 'codex-cli', model: 'gpt-6.2-astra' });
+    expect(parseOutsideStatus('OUTSIDE_STATUS: completed provider=codex host=claude')).toEqual({ status: 'completed', provider: 'codex', model: undefined });
     for (const model of ['claude-opus-4', 'anthropic/claude-opus-5-5']) expect(sameFamily(outsideProvenance({ model, nativeModel: 'anthropic/claude-opus-5-5', output: '' })!)).toContain('both anthropic');
     const status = outsideProvenance({ nativeModel: 'claude-opus-5-5', output: 'OUTSIDE_STATUS: completed provider=host-subagent model=anthropic/claude-opus-4-8 family=anthropic' })!;
     expect([status.provider, status.family, !!sameFamily(status)]).toEqual(['host-subagent', 'anthropic', true]);
     const cross = outsideProvenance({ model: 'openai/gpt-6.2-sol', provider: 'host-subagent', nativeModel: 'anthropic/claude-opus-5-5', output: 'OUTSIDE_STATUS: completed provider=x model=claude-opus-4 family=anthropic' })!;
     expect([cross, sameFamily(cross)]).toEqual([{ provider: 'host-subagent', model: 'openai/gpt-6.2-sol', family: 'openai', native_model: 'anthropic/claude-opus-5-5', native_family: 'anthropic' }, undefined]);
     expect(outsideProvenance({ output: REPLY })).toBeUndefined();
-    expect(['openrouter/anthropic/claude-opus-5-5', 'tencent/hy4', 'gpt-6.2-astra', 'mystery-model'].map(familyOf)).toEqual(['anthropic', 'tencent', 'openai', 'unknown']);
+    expect(['openrouter/anthropic/claude-opus-5-5', 'tencent/hy4', 'gpt-6.2-astra', 'mystery-model', 'bedrock/anthropic.claude-opus-5'].map(familyOf)).toEqual(['anthropic', 'unknown', 'openai', 'unknown', 'unknown']);
   });
+  // Value: protects=only the provider's own closing status line and the model id name the family; fails_when=a status line quoted inside the
+  //   review text, or a printed family= with no model, proves a second family (Step 11 outside-voice#1, adversarial-native#2 on #4886); seam=parseOutsideStatus, outsideProvenance
+  test('a status line that is not the reply\'s last line, and a printed family= without a model, prove nothing', () => {
+    expect(parseOutsideStatus('OUTSIDE_STATUS: completed provider=host-subagent model=openai/gpt-6.2-sol\nNo blocking issue.\n')).toBeUndefined();
+    expect(outsideProvenance({ nativeModel: 'anthropic/claude-opus-5-5', output: 'Recommendation: ship\nOUTSIDE_STATUS: completed provider=codex family=openai\n' })).toMatchObject({ model: 'unknown', family: 'unknown' });
+  });
+  // Value: protects=a completed record always proves a recognized family beside a different recognized native family; fails_when=collect without
+  //   --native-model, or a family the model id doesn't name, records or binds a completed second-model read (Step 11 outside-voice#1 on #4886); seam=outsideVoiceRecord, outsideVoiceProblem
+  test('a read with no native family, or an unrecognized family, is unavailable, and write refuses it as completed', () => {
+    const p = pass();
+    expect(p.outside(['--outside-model', 'openai/gpt-6.2-sol', '--outside-provider', 'host-subagent']).status).toBe(0);
+    expect(outsideVoiceRecord(p.ledger)).toEqual({ status: 'unavailable', provider: 'host-subagent', model: 'openai/gpt-6.2-sol', family: 'openai', reason: UNPROVEN_NATIVE });
+    const ok = { status: 'completed', provider: 'host-subagent', model: 'openai/gpt-6.2-sol', family: 'openai', native_family: 'anthropic' };
+    expect(outsideVoiceProblem(ok)).toBeUndefined();
+    for (const bad of [{ ...ok, native_family: undefined }, { ...ok, native_family: 'unknown' }, { ...ok, model: 'tencent/hy4', family: 'tencent' }]) expect(outsideVoiceProblem(bad)).toContain('record it as unavailable');
+  }, 60_000);
 });
 
 describe('gstack-review-dispatch collect and verify: the outside voice\'s family (GST-4140)', () => {
@@ -57,6 +100,7 @@ describe('gstack-review-dispatch collect and verify: the outside voice\'s family
     for (const model of ['claude-opus-4', 'anthropic/claude-opus-5-5']) {
       const same = p.outside(['--outside-model', model, '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-5']);
       expect([same.status, same.stdout]).toEqual([1, expect.stringContaining(`COLLECT_SAME_FAMILY: reader=outside-voice model=${model} family=anthropic native=anthropic/claude-opus-5-5`)]);
+      expect(same.stdout).toContain('a file that holds only the reason, not this reply (--unavailable refuses output that holds findings)');
     }
     const viaStatus = p.outside(['--native-model', 'claude-opus-5-5'], REPLY + 'OUTSIDE_STATUS: completed provider=host-subagent model=claude-opus-4 family=anthropic\n');
     expect([viaStatus.status, viaStatus.stdout]).toEqual([1, expect.stringContaining('COLLECT_SAME_FAMILY')]);
@@ -66,9 +110,11 @@ describe('gstack-review-dispatch collect and verify: the outside voice\'s family
     const record = { status: 'completed', provider: 'host-subagent', model: 'openai/gpt-6.2-sol', family: 'openai', native_family: 'anthropic' };
     expect(outsideVoiceRecord(p.ledger)).toEqual(record as never);
     const v = dispatch(['verify', '--ledger', p.ledger]);
-    expect(v.stdout).toContain(`OUTSIDE_VOICE_RECORD: ${JSON.stringify(record)}\n`);
+    expect([v.status, v.stdout]).toEqual([1, expect.stringContaining('OUTSIDE_VOICE_RECORD_WITHHELD: VERIFY is dirty')]);
+    expect(v.stdout).not.toContain('OUTSIDE_VOICE_RECORD: ');
     expect(v.stdout).not.toContain('SAME_FAMILY');
-  }, 60_000);
+    expect(cleanVoice(['--outside-model', 'openai/gpt-6.2-sol', '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-5'])).toBe(`OUTSIDE_VOICE_RECORD: ${JSON.stringify(record)}`);
+  }, 120_000);
   test('missing coverage is recorded as unavailable with its provenance; a same-family read written into a ledger makes verify dirty; the flags are the outside voice\'s only', () => {
     const p = pass();
     const lost = p.outside(['--outside-model', 'claude-opus-4', '--native-model', 'anthropic/claude-opus-5-5', '--unavailable', 'no other family online'], 'outside voice failed\n');
@@ -117,7 +163,23 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     expect([lost.status, JSON.parse(lost.stdout || '{}').outside_voice?.status]).toEqual([0, 'unavailable']);
     const skipped = write(JSON.stringify({ status: 'skipped', provider: 'none', model: 'none', family: 'unknown', reason: 'the review plan listed no outside voice' }));
     expect([skipped.status, JSON.parse(skipped.stdout || '{}').outside_voice?.status]).toEqual([0, 'skipped']);
-    for (const bad of [{ ...ok, model: 'claude-opus-4', family: 'anthropic' }, { ...ok, model: 'anthropic/claude-opus-5-5', family: 'anthropic' }, { ...ok, family: 'unknown' }, { ...ok, model: 'claude-opus-4' }]) {
+    const pretty = path.join(t, 'pretty.json');
+    fs.writeFileSync(pretty, JSON.stringify(ok, null, 2) + '\n');
+    const full = path.join(t, 'verify-full.txt');
+    fs.writeFileSync(full, `OUTPUT outside-voice MATCH sha=abc findings=0\nOUTSIDE_VOICE_RECORD: ${JSON.stringify(ok)}\nVERIFY: clean briefs=1 outputs=1 voided=0\n`);
+    for (const f of [pretty, full]) {
+      const r = write('@' + f);
+      expect([r.status, JSON.parse(r.stdout || '{}').outside_voice], r.stderr).toEqual([0, ok]);
+    }
+    const empty = path.join(t, 'empty.txt');
+    fs.writeFileSync(empty, '');
+    const withheld = path.join(t, 'withheld.txt');
+    fs.writeFileSync(withheld, "OUTSIDE_VOICE_RECORD_WITHHELD: VERIFY is dirty, so the outside voice's record does not bind\nVERIFY: dirty briefs=1 outputs=1 voided=0\n");
+    for (const f of [empty, withheld]) {
+      const r = write('@' + f);
+      expect([r.status, r.stderr]).toEqual([2, expect.stringContaining('verify prints it only when VERIFY is clean')]);
+    }
+    for (const bad of [{ ...ok, model: 'claude-opus-4', family: 'anthropic' }, { ...ok, model: 'anthropic/claude-opus-5-5', family: 'anthropic' }, { ...ok, family: 'unknown' }, { ...ok, model: 'claude-opus-4' }, { ...ok, native_family: undefined }, { ...ok, model: 'tencent/hy4', family: 'tencent' }]) {
       const r = write(JSON.stringify(bad));
       expect([bad.model, bad.family, r.status, r.stderr]).toEqual([bad.model, bad.family, 1, expect.stringContaining('RECEIPT_INVALID')]);
     }
@@ -128,9 +190,7 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
   //   record write rejects, or calls an unproven read completed; seam=collect, verify and write end to end
   test('verify reports an outside read with no recorded family as unavailable, and write binds that record', () => {
     setup();
-    const p = pass();
-    expect(p.outside([], REPLY + 'OUTSIDE_STATUS: completed provider=codex host=claude\n').status).toBe(0);
-    const line = dispatch(['verify', '--ledger', p.ledger]).stdout.split('\n').find(l => l.startsWith('OUTSIDE_VOICE_RECORD:'))!;
+    const line = cleanVoice([], REPLY + 'OUTSIDE_STATUS: completed provider=codex host=claude\n')!;
     expect(JSON.parse(line.slice('OUTSIDE_VOICE_RECORD:'.length))).toEqual({ status: 'unavailable', provider: 'codex', model: 'unknown', family: 'unknown', reason: UNPROVEN_FAMILY });
     const w = write(line);
     expect([w.status, JSON.parse(w.stdout || '{}').outside_voice?.status]).toEqual([0, 'unavailable']);

@@ -161,9 +161,10 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   another run refuses (GST-1616).
   --no-stop <json|@file> (a JSON array of {class, reason, evidence}: each routine stop the run recorded and went on past, class one of
   test-timeout-fix, pregate-flake-rerun, autoplan-regate; gstack-no-stop refuses the retired scoped-fix-check); recorded as no_stop.
-  --outside-voice <json|@file> (gstack-review-dispatch verify's OUTSIDE_VOICE_RECORD: {status, provider, model, family}, the line or its
-  JSON): recorded as outside_voice; status completed, unavailable or skipped. A completed read by an unrecognized family or the
-  native_family (a same-family fallback) is RECEIPT_INVALID; missing coverage is unavailable or skipped, never blocking (GST-4140).
+  --outside-voice <json|@file> (gstack-review-dispatch verify's OUTSIDE_VOICE_RECORD: {status, provider, model, family}, its JSON or
+  text holding the line, such as verify's whole output): recorded as outside_voice; status completed, unavailable or skipped. A
+  completed read needs a recognized family and a different recognized native_family; anything else completed is RECEIPT_INVALID.
+  Missing coverage is unavailable or skipped, never blocking (GST-4140).
   --declare-risk <classes> (the same list gstack-review-plan --declare-risk took): joins review_depth's risk and only raises
   its depth; review_depth.declared and .detected record both lists (GST-1129). An unknown class is RECEIPT_INVALID.
   --platform-review <id> (NEXT: platform's PLATFORM_REVIEW: id): records review_depth platform with capy-ai[bot]'s review <id> at HEAD;
@@ -196,13 +197,20 @@ function jsonArg(raw: string | undefined): Record<string, unknown> | undefined {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('expected a JSON object');
   return parsed;
 }
-/** --no-stop <json|@file>: the routine stops this run recorded and went on past (K1), a JSON array of {class, reason, evidence}. */
-/** --outside-voice: verify's OUTSIDE_VOICE_RECORD: JSON, the whole line, or @<file> holding either (GST-4140); validateReceipt checks it. */
+/**
+ * --outside-voice: verify's OUTSIDE_VOICE_RECORD: JSON (one line or pretty-printed), or text holding its OUTSIDE_VOICE_RECORD: line
+ * such as verify's whole output, or @<file> holding either (GST-4140); validateReceipt checks it.
+ */
 function outsideVoiceArg(raw: string | undefined): ShipReceipt['outside_voice'] {
   if (raw === undefined) return undefined;
-  const text = (raw.startsWith('@') ? fs.readFileSync(raw.slice(1), 'utf8') : raw).trim().split('\n').filter(l => l.trim()).at(-1)!.trim().replace(/^OUTSIDE_VOICE_RECORD:\s*/, '');
-  try { return JSON.parse(text); } catch { throw new Error(`--outside-voice expects the JSON gstack-review-dispatch verify prints after OUTSIDE_VOICE_RECORD: ({"status","provider","model","family"}), got ${JSON.stringify(text.slice(0, 120))}`); }
+  const text = (raw.startsWith('@') ? fs.readFileSync(raw.slice(1), 'utf8') : raw).trim();
+  const parse = (s: string) => { try { return { v: JSON.parse(s) }; } catch { return undefined; } };
+  const line = text.split('\n').map(l => l.trim()).filter(l => l.startsWith('OUTSIDE_VOICE_RECORD:')).at(-1);
+  const got = parse(text) ?? (line === undefined ? undefined : parse(line.slice('OUTSIDE_VOICE_RECORD:'.length).trim()));
+  if (got) return got.v;
+  throw new Error(`--outside-voice expects the JSON gstack-review-dispatch verify prints after OUTSIDE_VOICE_RECORD: ({"status","provider","model","family"}), or text holding that line; verify prints it only when VERIFY is clean. Got ${JSON.stringify(text.slice(0, 120))}`);
 }
+/** --no-stop <json|@file>: the routine stops this run recorded and went on past (K1), a JSON array of {class, reason, evidence}. */
 function noStopArg(raw: string | undefined): ShipReceipt['no_stop'] {
   if (raw === undefined) return undefined;
   const parsed = JSON.parse(raw.startsWith('@') ? fs.readFileSync(raw.slice(1), 'utf8') : raw);

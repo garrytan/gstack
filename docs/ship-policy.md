@@ -1364,13 +1364,18 @@ itself is accepted too, as is `@<file>`): `{ status, provider, model, family }`,
 `status` is `completed` (a review the outside model returned), `unavailable`
 (Codex or the host reader was down, disabled, rate-limited or refused under
 `cyber_policy` on every attempt) or `skipped` (the review plan listed no outside
-voice). A `completed` record needs a recognized model family that is not
-`native_family`; a same-family fallback (a Claude reader beside a Claude lane) or
-an unrecognized family is `RECEIPT_INVALID` and nothing is written. Missing
-coverage never blocks: record it as `unavailable` or `skipped`, never as a
-completed read by the lane's own family. `verify` itself reports an outside read
-whose family was never recorded (no `--outside-model` and no `model=` on its
-`OUTSIDE_STATUS:` line) as `unavailable`, so its record always binds. The field is
+voice). A `completed` record needs the family its model id names (a bare router
+prefix such as `bedrock/` names none) and a recognized `native_family` that
+differs; a same-family fallback (a Claude reader beside a Claude lane), an
+unrecognized family or a missing native family is `RECEIPT_INVALID` and nothing
+is written. Missing coverage never blocks: record it as `unavailable` or
+`skipped`, never as a completed read by the lane's own family. `verify` itself
+reports an outside read it cannot prove cross-family (no model from
+`--outside-model` or the reply's closing `OUTSIDE_STATUS:` line, or no
+`--native-model`) as `unavailable`, so its record always binds, and it prints
+the record only when `VERIFY` is clean (`OUTSIDE_VOICE_RECORD_WITHHELD:`
+otherwise). `--outside-voice` also takes pretty-printed JSON or `verify`'s whole
+output. The field is
 optional, so receipts written before it stay valid, and `/gstack-ship`'s Step 19
 write does not pass `--outside-voice` yet: a receipt carries it only when the run
 passes the flag (GST-4140).

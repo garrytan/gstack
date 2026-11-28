@@ -583,7 +583,7 @@ Later full passes rerun the specialists on the range only. Step 11.5 binds a pla
 skip through the Step 9 record's `CURRENT` freshness instead of a native record.
 An outside voice from the lane's own model family is never outside coverage:
 `gstack-review-dispatch collect` refuses it and records the family of every
-outside read, and `verify` prints `OUTSIDE_VOICE_RECORD:` for the receipt
+outside read, and on a clean ledger `verify` prints `OUTSIDE_VOICE_RECORD:` for the receipt
 ([ship-policy.md](ship-policy.md#the-ship-receipt)).
 
 **Effort.** The core checklist, the Red Team, the native adversarial pass and
