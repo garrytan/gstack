@@ -15,8 +15,11 @@ export const UNPROVEN_NATIVE = 'the outside read recorded no recognizable native
 export const OUTSIDE_VOICE_STATUSES = ['completed', 'unavailable', 'skipped'] as const;
 export type OutsideVoiceStatus = typeof OUTSIDE_VOICE_STATUSES[number];
 export interface OutsideVoiceRecord { status: OutsideVoiceStatus; provider: string; model: string; family: ModelFamily | string; native_family?: ModelFamily | string; reason?: string }
-/** Who read: recorded on a collected outside voice's output event. */
-export interface OutsideProvenance { provider: string; model: string; family: ModelFamily | string; native_model?: string; native_family?: ModelFamily | string }
+/** Who read: recorded on a collected outside voice's output event; `reported` is a closing OUTSIDE_STATUS other than completed (unverified). */
+export interface OutsideProvenance { provider: string; model: string; family: ModelFamily | string; native_model?: string; native_family?: ModelFamily | string; reported?: string }
+
+/** The reason verify records a read whose own closing line said it is not a completed review (GST-4148): findings still merge, coverage is missing. */
+export const unverifiedRead = (status: string) => `the outside voice's closing line reported OUTSIDE_STATUS: ${status}, so its read is missing coverage, never a completed review`;
 
 /**
  * A model id's family: lib/outside-voice-runner.ts's rules on the whole id, then on its last path segment (a router prefix such as
@@ -51,7 +54,7 @@ export function outsideProvenance(o: { model?: string; provider?: string; native
   const model = o.model ?? status?.model ?? 'unknown';
   const family = familyOf(model);
   const native = o.nativeModel ? familyOf(o.nativeModel) : undefined;
-  return { provider: o.provider ?? status?.provider ?? 'unknown', model, family, ...(o.nativeModel ? { native_model: o.nativeModel, native_family: native } : {}) };
+  return { provider: o.provider ?? status?.provider ?? 'unknown', model, family, ...(o.nativeModel ? { native_model: o.nativeModel, native_family: native } : {}), ...(status && status.status !== 'completed' ? { reported: status.status } : {}) };
 }
 
 /** Why a read with this provenance is not outside coverage: the same family as the lane's native model. undefined when it may count. */

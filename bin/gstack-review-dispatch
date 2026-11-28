@@ -734,6 +734,8 @@ function main(): number {
     return r.ok ? EXIT.ok : EXIT.fail;
   }
   if (cmd === 'verify') {
+    const outs = ['--targeted-out', '--outside-voice-out'].filter(f => flag(f)).map(f => path.resolve(flag(f)!));
+    if (outs.includes(path.resolve(ledger)) || new Set(outs).size < outs.length) { process.stderr.write('gstack-review-dispatch verify: --targeted-out and --outside-voice-out must name two files other than --ledger\n'); return EXIT.usage; }
     if (flag('--targeted-out')) fs.rmSync(flag('--targeted-out')!, { force: true });
     const v = verify(ledger);
     for (const r of v.rows) process.stdout.write(`${r.kind} ${r.reader} ${r.status} ${r.detail}\n`);
