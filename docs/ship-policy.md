@@ -1334,7 +1334,7 @@ The ```` ```gstack-ship-receipt ```` block is the handoff record: identifiers
 first (`pr`, `head`, `version`, `base`), then the evidence (`gate`, `ci`,
 `head_tree`, `product_patch_id`, `gstack_version`, `review_depth`, `pregate`,
 `issues`, `approval`, `docs`, `review_loop`, `review_loop_exception`, `design`,
-`carry`, `no_stop`), validated
+`carry`, `no_stop`, `outside_voice`), validated
 against the `ship-receipt` schema (`gstack-artifact schema ship-receipt`) and
 read back by `gstack-ship-receipt read`, `result`, `carry` and the queue.
 Since GST-3562 (H), write and the queue's binding check need none of the
@@ -1355,6 +1355,21 @@ and `read`, `result`, `gstack-ship-queue ready`, `train build` and `verify
 --train` accept the receipt like any other. A repository that has a CHANGELOG
 but no version source records no `version` at all (the audit still says what
 it looked for); pass `--version` to name one.
+
+**`outside_voice`.** The second-model read the review ran, from
+`gstack-ship-receipt write --outside-voice '<json>'`, where the JSON is the line
+`gstack-review-dispatch verify` prints after `OUTSIDE_VOICE_RECORD:` (the line
+itself is accepted too, as is `@<file>`): `{ status, provider, model, family }`, with
+`native_family` when the lane's family is known and `reason` for missing coverage.
+`status` is `completed` (a review the outside model returned), `unavailable`
+(Codex or the host reader was down, disabled, rate-limited or refused under
+`cyber_policy` on every attempt) or `skipped` (the review plan listed no outside
+voice). A `completed` record needs a recognized model family that is not
+`native_family`; a same-family fallback (a Claude reader beside a Claude lane) or
+an unrecognized family is `RECEIPT_INVALID` and nothing is written. Missing
+coverage never blocks: record it as `unavailable` or `skipped`, never as a
+completed read by the lane's own family. The field is optional, so receipts
+written before it stay valid (GST-4140).
 
 **`design`.** On a rendered-UI diff (`gstack-diff-scope` reports
 `SCOPE_FRONTEND=true` for the committed range, which counts CSS, views,

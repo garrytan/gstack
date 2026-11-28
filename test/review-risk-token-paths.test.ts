@@ -15,6 +15,7 @@ import { depthOfCommitInput, isGatePath, planReview, ROLE_EFFORT, scanNumbers } 
 import { matchRisk, secretPath } from '../lib/review-risk';
 import { targetedClasses } from '../lib/review-targeted';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
+import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
 
 const GODOT_TOKENS = ['class_name UIToken', 'extends RefCounted', 'const COLOR_PRIMARY := Color("#ff6a00")', 'const SPACING_MD := 12', 'const LABEL_PLAY := "Play"'];
 const BENIGN: Record<string, string[]> = {
@@ -158,6 +159,7 @@ describe('GST-1350 no-loss check', () => {
       'tokens-db': ['cache/tokens.db', 'cache/tokens.db', []],
     };
     const gst3562: Record<string, number> = {};
+    const gst4140: Record<string, number> = {};
     type Row = { name: string; fullPasses: number; last: string; bits: number; adversarialRan: boolean; targeted: string[]; class: string; depth: string; step: string; dispatches: { role: string; name: string; effort: string; checklists: string[] }[] };
     const grid = (pick: 0 | 1) => {
       const rows: Row[] = [];
@@ -170,7 +172,9 @@ describe('GST-1350 no-loss check', () => {
           const input = { paths, added, removed: {}, scope: {}, gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan, targeted: { classes: t } };
           const replay = asMainBeforeGst3562(input, planReview(input));
           if (replay.kind) gst3562[`${pick}:${replay.kind}`] = (gst3562[`${pick}:${replay.kind}`] ?? 0) + 1;
-          let p = replay.plan;
+          const back = asMainBeforeGst4140(input, replay.plan);
+          if (back.kind) gst4140[`${pick}:${back.kind}`] = (gst4140[`${pick}:${back.kind}`] ?? 0) + 1;
+          let p = back.plan;
           if (pick && last === 'full' && bits === 8) {
             expect(['full', 'stop', 'voices']).toContain(p.next.step);
             p = planReview({ ...input, history: { ...history, touchedGate: false } });
@@ -209,5 +213,6 @@ describe('GST-1350 no-loss check', () => {
       'token-json: gate/full -> gate/full': 288, 'tokens-db: gate/full -> gate/full': 288,
     }]);
     expect(gst3562).toEqual(GST3562_1350_CASES);
+    expect(gst4140).toEqual({ '0:outside': 398, '1:outside': 388 });
   });
 });

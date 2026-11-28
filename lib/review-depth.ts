@@ -412,7 +412,9 @@ export interface History {
  * keepReader (GST-3562 A): this step stands where main's table planned a fix-check, or is the read-only final review, so its
  * dispatch keeps one full-effort reader that excludes nothing (the reader the fix-check was). The table sets it; prCapped's
  * spreads carry it; the dispatch reads it, never the reason text. readOnly marks the read-only final review: the dispatcher
- * stages it on the PR's merge base whatever --diff-base the driver passes, and Step 3's edit guard applies no fix on it.
+ * stages it on the PR's merge base whatever --diff-base the driver passes, and Step 3's edit guard applies no fix on it. On
+ * code and gate class it lists both Step 11 voices again, and every later full pass lists the outside voice again, after
+ * Step 11 ran (GST-4140): the final head is never shipped without a second-model read of it.
  * rangeReaders (GST-3562 part 3): this full pass stands where main planned a scoped pass after a small blocking fix, so it
  * also dispatches the readers that pass ran: the Red Team, and the native adversarial when the fix range has runtime lines,
  * even after Step 11 ran it.
@@ -647,6 +649,7 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
   const numbersChanged = i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint;
   const firstVoices = h.fullPasses === 0 || !i.adversarialRan;
+  let finalAdversarial = false;
   const specialist: Effort = i.tiers === false ? 'host' : ROLE_EFFORT.specialist;
   if (next.step === 'full' && stepDepth === 'light') {
     const forced = forcedBy(i);
@@ -682,6 +685,13 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
       else skipped.push(`adversarial-native (${dcls} class)`);
       if (codeLike || i.numbers.publishes) add('outside-voice', 'outside-voice', 'host');
       else skipped.push(`outside-voice (${dcls} class, no numeric claims)`);
+    } else if (codeLike) {
+      if (rangeAdversarial) add('adversarial-native', 'adversarial', 'full');
+      else if (next.readOnly) finalAdversarial = true;
+      else skipped.push('adversarial-native (run once per invocation)');
+      if (next.readOnly || h.rangeRuntimeLines !== 0) add('outside-voice', 'outside-voice', 'host');
+      else if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      else skipped.push('outside-voice (run once per invocation: the fix range changes no runtime lines)');
     } else {
       if (rangeAdversarial) add('adversarial-native', 'adversarial', 'full');
       skipped.push(rangeAdversarial ? 'outside-voice (run once per invocation)' : 'adversarial-native and outside-voice (run once per invocation)');
@@ -707,6 +717,7 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
     add('outside-voice', 'outside-voice', 'host');
   }
   if (next.keepReader && !dispatches.some(d => d.effort === 'full' && d.exclude.length === (x?.specs.length ?? 0))) add('red-team', 'red-team', 'full');
+  if (finalAdversarial) add('adversarial-native', 'adversarial', 'full');
   if (i.targeted?.classes.length && ['full', 'scoped', 'fix-check', 'voices'].includes(next.step)) {
     if (i.targeted.ran) skipped.push('targeted (already read this product patch)');
     else add('targeted', 'targeted', ROLE_EFFORT.targeted);

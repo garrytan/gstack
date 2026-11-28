@@ -562,11 +562,29 @@ counts and score, rate or speed claims (`NUMBERS: yes`). The claims' fingerprint
 (`fingerprint=`) is passed back as `--reviewed-numbers`; when a later fix changes a
 claim, only the outside voice reruns, on the numbers. It always reads the whole diff.
 
-**The adversarial and outside voices run once per invocation** (Step 11, on the
-final tree), as the last full-pass plan lists them; after they ran, decision 2
-passes `--adversarial-ran` so a repeat lists them no more. Later full passes rerun the
-specialists on the range only. Step 11.5 binds a planned skip through the Step 9
-record's `CURRENT` freshness instead of a native record.
+**The adversarial and outside voices run in Step 11** (on the final tree), as the
+last full-pass plan lists them; after they ran, decision 2 passes `--adversarial-ran`.
+What a later full pass lists then depends on the class (GST-4140), so a code or gate
+PR never ships with no second-model read of the code its fixes changed:
+
+- **Code or gate class at standard or full depth, pass 2 and later:** the outside
+  voice is listed again, because the fixes changed code it has not read. The native
+  adversarial is not, unless the pass reads the readers of a small fix range
+  (`rangeReaders`, a range with runtime lines). A fix range with no runtime lines
+  keeps the earlier outside read (`SKIP: outside-voice (run once per invocation: the
+  fix range changes no runtime lines)`), and changed published numbers still add it.
+- **Code or gate class, the read-only final review** (R51's one full review of the
+  whole PR diff at the final head): both voices are listed again.
+- **Docs or tests class, and light depth:** unchanged. The voices are not listed
+  again (`run once per invocation`); the outside voice reruns only when a published
+  number changes.
+
+Later full passes rerun the specialists on the range only. Step 11.5 binds a planned
+skip through the Step 9 record's `CURRENT` freshness instead of a native record.
+An outside voice from the lane's own model family is never outside coverage:
+`gstack-review-dispatch collect` refuses it and records the family of every
+outside read, and `verify` prints `OUTSIDE_VOICE_RECORD:` for the receipt
+([ship-policy.md](ship-policy.md#the-ship-receipt)).
 
 **Effort.** The core checklist, the Red Team, the native adversarial pass and
 fix-checks run at `full` effort (the lane's reasoning); specialists run at
