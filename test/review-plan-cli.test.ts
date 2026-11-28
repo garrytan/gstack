@@ -307,10 +307,10 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
 //   says "ship with it as a ruled note" and names no command finish reads; seam=bin/gstack-review-plan --post-review
 describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)', () => {
   test('a fix after the read-only final review prints gstack-approvals rule --finding edit:<path> at the stop head', () => {
-    const r = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/gone.ts': 'export const g = 0;\n' });
+    const r = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/gone.ts': 'export const g = 0;\n', 'src/old b.ts': 'export const s = 0;\n' });
     const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     const passHead = git('rev-parse', 'HEAD');
-    fs.rmSync(path.join(r.dir, 'src/gone.ts'));
+    fs.rmSync(path.join(r.dir, 'src/gone.ts')); fs.rmSync(path.join(r.dir, 'src/old b.ts'));
     const odd = "src/q'$(id)`;x|y.ts";
     fs.appendFileSync(path.join(r.dir, 'src/a.ts'), 'export const b = 2;\n'); fs.writeFileSync(path.join(r.dir, 'src/a b.ts'), 'export const c = 3;\n');
     fs.writeFileSync(path.join(r.dir, odd), 'export const d = 4;\n');
@@ -319,13 +319,13 @@ describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)
     const p = run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--post-review']);
     expect(p.status, p.stderr).toBe(0);
     expect(p.stdout).toContain("a fix followed the read-only final review: the lane's Captain decides (R51)");
-    expect(p.stdout).toContain(`record that ruling once per edited path (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): gstack-approvals rule --finding 'edit:src/a.ts' --head ${head} --reason '<why`);
-    expect(p.stdout).toContain("'src/a b.ts' cannot be ruled (a finding holds no whitespace), so an edit there keeps the fix and runs /gstack-ship again");
-    expect(p.stdout).toContain("; a deletion ('src/gone.ts') cannot be ruled, so it keeps the fix and runs /gstack-ship again");
+    expect(p.stdout).toContain(`record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): gstack-approvals rule --finding 'edit:src/a.ts' --head ${head} --reason '<why`);
+    expect(p.stdout).toContain("'src/a b.ts', 'src/old b.ts' cannot be ruled (a finding holds no whitespace), so a change there keeps the fix and runs /gstack-ship again");
+    expect(p.stdout).not.toContain('a deletion (');
     const findings = [...p.stdout.split('\n').find(l => l.startsWith('NEXT: '))!.matchAll(/gstack-approvals rule --finding ('(?:[^']|'\\'')*') --head /g)].map(m => m[1]!);
-    expect(findings).toHaveLength(2);
+    expect(findings).toHaveLength(3);
     const parsed = spawnSync('sh', ['-c', `printf '%s\\n' ${findings.join(' ')}`], { cwd: r.dir, encoding: 'utf8', timeout: 10_000 });
-    expect(parsed.stdout).toBe(`edit:src/a.ts\nedit:${odd}\n`);
+    expect(parsed.stdout).toBe(`edit:src/a.ts\nedit:src/gone.ts\nedit:${odd}\n`);
     expect(run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--fixed-below']).stdout).not.toContain('--finding edit:');
   }, 30_000);
 });

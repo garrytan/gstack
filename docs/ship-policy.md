@@ -1941,18 +1941,31 @@ ancestor of it, the path's entry in the tree finish routes (mode and bytes, untr
 files included) equals that head's, and no commit after that head touches the path.
 Both trees must hold the path as one file under exactly the spelling finish routes:
 a path git cannot read (`git ls-tree` fails) or holds under another spelling (a
-filename that is not UTF-8 reaches finish with a replacement character), a path
+filename that is not UTF-8 reaches finish with a replacement character), and a path
 whose spelling holds a replacement character (U+FFFD) at all, since it may name
-another file than the one git changed, and a deleted path never match, so a
-ruling cannot clear them. A ruling that does not
-clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)` and finish stops.
-A gate-class path, and a test the gate scan promotes to a behavior change, can be
-ruled like any other: the ruling is the owner's call on that exact edit. The stop
-line lists only the PR's own edits since the final review, never a path only a
-base merge moved, and names deletions apart, because a deletion cannot be ruled.
-One ruling never covers another path, and a path edited again after its ruling
-stops finish again, even when a later commit restores the ruled bytes. A path with
-whitespace cannot be ruled, so an edit there keeps the fix and runs /gstack-ship again.
+another file than the one git changed, never match, so a ruling cannot clear them.
+
+A deletion is ruled the same way, with `edit:<the deleted path>` at the stop head.
+The ruling clears it only when neither the ruled head nor the tree finish routes
+holds the path, a commit on the branch up to the ruled head deleted a file git held
+under exactly that spelling, and no commit after the ruled head touches the path.
+So a ruling on a path no commit deleted (a typo, or a directory) never clears, a
+file deleted after its edit was ruled stops finish (rule the deletion at the head
+that deleted it), and a file re-created after its deletion was ruled, or re-created
+and deleted again, stops finish too. A rename is a deletion and an addition (git
+compares with `--no-renames`), so it takes two rulings, one for the old path and one
+for the new. A ruled deletion still counts toward the targeted read: deleting money, auth, secret
+or gate code, or a docs claim, gets one targeted reader on HEAD before the receipt
+carries, as a ruled edit to it would.
+
+A ruling that does not clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)`
+and finish stops. A gate-class path, and a test the gate scan promotes to a behavior
+change, can be ruled like any other: the ruling is the owner's call on that exact
+edit. The stop line lists only the PR's own edits and deletions since the final
+review, never a path only a base merge moved. One ruling never covers another path,
+and a path edited again after its ruling stops finish again, even when a later commit
+restores the ruled bytes. A path with whitespace cannot be ruled, so a change there
+keeps the fix and runs /gstack-ship again.
 A ruled path the documentation audit hashed also stays fresh at stage 3
 (`DOCS: fresh … ruled=<n>`, GBRA-108); an unruled doc edit still needs the
 stage 3 recovery finish's stop names. The ruling is an ordinary

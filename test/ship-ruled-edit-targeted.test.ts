@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ledgerPass, summarizeReviewLoop } from '../lib/review-scope';
-import { parseReviewTargeted, plainDocsSince, ruledChangeSince, targetedClassesSince } from '../lib/ship-receipt-depth';
+import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledChangeSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { spawnSync } from '../lib/spawn-sync';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -27,17 +27,17 @@ const ENV = { GSTACK_APPROVALS_MIRROR: '0' };
 const run = (repo: FixtureRepo, name: string, args: string[]) => { const r = runBin(repo, name, args, ENV); return { status: r.status, stdout: r.out, stderr: r.err }; };
 
 /** A money-class PR whose final review (and its targeted reader) read `passHead`, then Step 12's stamps, then one more edit. */
-function shipped(edit: Record<string, string>) {
+function shipped(edit: Record<string, string | null>, atPass: Record<string, string> = {}) {
   const repo = makeFixtureRepo({ policy: BASE_POLICY });
   repos.push(repo);
-  const write = (files: Record<string, string>, msg: string) => {
-    for (const [p, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo.work, p)), { recursive: true }); fs.writeFileSync(path.join(repo.work, p), text); }
+  const write = (files: Record<string, string | null>, msg: string) => {
+    for (const [p, text] of Object.entries(files)) { if (text === null) { fs.rmSync(path.join(repo.work, p)); continue; } fs.mkdirSync(path.dirname(path.join(repo.work, p)), { recursive: true }); fs.writeFileSync(path.join(repo.work, p), text); }
     repo.git('add', '-A'); repo.git('commit', '-q', '-m', msg);
     return repo.git('rev-parse', 'HEAD');
   };
   const log = fs.readFileSync(path.join(repo.work, 'CHANGELOG.md'), 'utf8');
   repo.git('checkout', '-q', '-b', 'feat');
-  const passHead = write({ 'src/billing.ts': MONEY_CODE, 'src/util.ts': UTIL, 'CHANGELOG.md': log.replace('## [1.2.3.0]', '## [Unreleased]\n\n- charge() caps spend\n\n## [1.2.3.0]') }, 'feat');
+  const passHead = write({ ...atPass, 'src/billing.ts': MONEY_CODE, 'src/util.ts': UTIL, 'CHANGELOG.md': log.replace('## [1.2.3.0]', '## [Unreleased]\n\n- charge() caps spend\n\n## [1.2.3.0]') }, 'feat');
   write({ VERSION: '1.2.4.0\n', 'CHANGELOG.md': log.replace('## [1.2.3.0]', '## [1.2.4.0] - 2026-11-27\n\n- charge() caps spend\n\n## [1.2.3.0]') }, 'release stamps');
   const head = write(edit, 'edit after the read-only final review');
   return { repo, passHead, head };
@@ -125,6 +125,73 @@ describe('a Captain-ruled edit after the read-only final review (HARN-1)', () =>
     expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
     expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
     expect(bind(repo, head, head).ok).toBe(true);
+  });
+});
+
+const FRAGMENT = '- Ruled edits now cover a file deleted or renamed after the final review.\n';
+const LEGACY_BILLING = 'export const legacyCapUsd = 50;\nexport function legacyCharge(amountUsd: number) { if (amountUsd > legacyCapUsd) throw new Error("over cap"); return amountUsd; }\n';
+
+// Value: protects=a deletion or rename after the read-only final review rules like an edit (gbrain#10623: a changelog.d fragment
+//   renamed after review failed RULED_EDIT_REFUSED and RECEIPT_INVALID), and a deletion that removes money code or a docs claim
+//   still gets its targeted reader; fails_when=the plan refuses deleted paths as unrulable, the receipt refuses the record across a
+//   ruled rename, or a ruled deletion of targeted-class code or a claim carries the old record; seam=bin/gstack-review-plan
+//   --range-base, ruledChangeSince, targetedClassesSince and docsChangeSince
+describe('a ruled deletion or rename after the read-only final review (GST-4139)', () => {
+  test('a ruled code edit and a renamed changelog fragment: the stop prints every ruling, and with all three the plan is done and the receipt carries', () => {
+    const { repo, passHead, head } = shipped({ 'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'), 'changelog.d/feat.md': null, 'changelog.d/ruled-deletions.md': FRAGMENT }, { 'changelog.d/feat.md': FRAGMENT });
+    const ran = patchAt(repo, passHead);
+    const stop = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(next(stop.stdout)).toStartWith('NEXT: stop (');
+    for (const p of ['src/util.ts', 'changelog.d/feat.md', 'changelog.d/ruled-deletions.md']) expect(stop.stdout).toContain(`--finding 'edit:${p}' --head ${head}`);
+    expect(stop.stdout).not.toContain('cannot be ruled');
+    for (const p of ['src/util.ts', 'changelog.d/ruled-deletions.md']) expect(rule(repo, p, head).status).toBe(0);
+    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: stop (');
+    expect(bind(repo, passHead, head).ok).toBe(false);
+    expect(ruledChangeSince(repo.work, passHead, head, 'main')).toBeNull();
+    expect(rule(repo, 'changelog.d/feat.md', head).status).toBe(0);
+    const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toContain(`FIX_RANGE: runtime_lines=0 base=${passHead} ruled=3`);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(dispatches(p.stdout)).toEqual([]);
+    expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual([]);
+    expect(ruledChangeSince(repo.work, passHead, head, 'main')?.map(n => n.finding).sort()).toEqual(['edit:changelog.d/feat.md', 'edit:changelog.d/ruled-deletions.md', 'edit:src/util.ts']);
+    expect(bind(repo, passHead, head)).toMatchObject({ ok: true, targeted: { read: passHead, ruled_edits: [{ path: 'changelog.d/feat.md' }, { path: 'changelog.d/ruled-deletions.md' }, { path: 'src/util.ts' }] } });
+  });
+
+  test('a ruled plain doc deletion: the plan is done and the record carries', () => {
+    const { repo, passHead, head } = shipped({ 'guide/notes.md': null }, { 'guide/notes.md': '# Notes\n\nHow the label helper trims.\n' });
+    const ran = patchAt(repo, passHead);
+    expect(rule(repo, 'guide/notes.md', head).status).toBe(0);
+    const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(bind(repo, passHead, head).ok).toBe(true);
+    expect(ruledChangeSince(repo.work, passHead, head, 'main')?.map(n => n.finding)).toEqual(['edit:guide/notes.md']);
+  });
+
+  test('a ruled deletion of money code names money: one targeted reader on HEAD, and the old record does not carry', () => {
+    const { repo, passHead, head } = shipped({ 'src/legacy-billing.ts': null }, { 'src/legacy-billing.ts': LEGACY_BILLING });
+    const ran = patchAt(repo, passHead);
+    expect(rule(repo, 'src/legacy-billing.ts', head).status).toBe(0);
+    expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual(['money']);
+    const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(p.stdout).toContain(`FIX_RANGE: runtime_lines=0 base=${passHead} ruled=1`);
+    expect(next(p.stdout)).toStartWith('NEXT: targeted (the loop is done and every edit since --range-base is ruled a note');
+    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
+    expect(bind(repo, head, head).ok).toBe(true);
+  });
+
+  test('a ruled deletion of a docs claim is read fresh: the receipt refuses the old record', () => {
+    const { repo, passHead, head } = shipped({ 'guide/pricing.md': null }, { 'guide/pricing.md': '# Pricing\n\ncharge() caps spend at 25 USD per run.\n' });
+    const ran = patchAt(repo, passHead);
+    expect(rule(repo, 'guide/pricing.md', head).status).toBe(0);
+    const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(next(p.stdout)).toStartWith('NEXT: targeted (');
+    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
+    expect(docsChangeSince(repo.work, passHead, head, 'main')?.verdict).toBe('claim');
+    expect(ruledChangeSince(repo.work, passHead, head, 'main')).toBeNull();
   });
 });
 
