@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { resolveStateRoot } from '../../../lib/state-root';
 import { json, type RouteEntry } from './table';
+import { refusalCount } from '../public-only';
 import { handleCookiePickerRoute } from '../cookie-picker-routes';
 import { sanitizeReplacer } from '../sanitize';
 
@@ -93,6 +94,8 @@ export const coreRoutes: RouteEntry[] = [
         mode: browserManager.getConnectionMode(),
         uptime: Math.floor((Date.now() - ctx.startTime) / 1000),
         tabs: browserManager.getTabCount(),
+        // Public-only mode (#4812): how many connections the guard refused.
+        ...(browserManager.isPublicOnly() ? { publicOnly: { refused: refusalCount() } } : {}),
         // No `security` field (#2557): the live defenses report through
         // their own call sites, not through /health.
         // Terminal-agent discovery. ONLY a port number — never a token.

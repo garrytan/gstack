@@ -28,6 +28,7 @@ import { ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
 import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
+import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
 import { withCdpSession } from './cdp-bridge';
 import { applyDevice } from './device-emulation';
@@ -345,6 +346,10 @@ export class BrowserManager {
   // points this at the local bridge (socks5://127.0.0.1:<bridgePort>); for
   // HTTP/HTTPS or unauth SOCKS5, it's the upstream URL directly.
   private proxyConfig: { server: string; bypass?: string; username?: string; password?: string } | null = null;
+  /** Public-only mode (#4812): the guard's (or trusted upstream's) proxy server, or null when off. */
+  private publicOnlyServer: string | null = null;
+  /** Public-only with the guard as Chromium's proxy (a SOCKS5 server there is always the guard), not a trusted HTTP(S) upstream. */
+  private publicOnlyGuarded = false;
   private pages: Map<number, Page> = new Map();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
@@ -608,6 +613,19 @@ export class BrowserManager {
   }
 
   /**
+   * Public-only mode (#4812): pin the proxy server.ts just set as the only
+   * one every later launch may use (proxyLaunchArgs checks it).
+   */
+  setPublicOnly(): void {
+    this.publicOnlyServer = this.proxyConfig?.server ?? null;
+    this.publicOnlyGuarded = this.publicOnlyServer?.startsWith('socks5://') ?? false;
+  }
+
+  isPublicOnly(): boolean {
+    return this.publicOnlyServer !== null;
+  }
+
+  /**
    * Playwright passes a configured proxy explicitly as --proxy-server, so only
    * a session browse resolved to direct was exposed: `BROWSE_PROXY_URL=direct`
    * on a machine with HTTPS_PROXY set still routed every `goto` through that
@@ -616,6 +634,10 @@ export class BrowserManager {
    * would otherwise pick a proxy browse did not resolve (forcesDirect).
    */
   private proxyLaunchArgs(): string[] {
+    if (this.publicOnlyServer !== null) {
+      assertPublicOnlyLaunch(this.proxyConfig, this.publicOnlyServer);
+      return [WEBRTC_PROXIED_ONLY_ARG];
+    }
     return !this.proxyConfig && forcesDirect(process.env) ? [DIRECT_PROXY_ARG] : [];
   }
 
@@ -2161,6 +2183,7 @@ export class BrowserManager {
    *   If step 2 fails → return error, headless browser untouched
    */
   async handoff(message: string): Promise<string> {
+    if (this.publicOnlyServer !== null) throw new Error("public-only mode cannot hand off to the headed browser yet. fix: run 'browse disconnect' and start browse without --public-only or BROWSE_PUBLIC_ONLY to hand off");
     if (this.handoffPending) return this.handoffPending;
     this.handoffPending = this.promoteToHeaded(message);
     try { return await this.handoffPending; }
@@ -2372,7 +2395,7 @@ export class BrowserManager {
   }
 
   getFailureHint(): string | null {
-    if (this.consecutiveFailures >= 3 && !this.isHeaded) {
+    if (this.consecutiveFailures >= 3 && !this.isHeaded && this.publicOnlyServer === null) {
       return `HINT: ${this.consecutiveFailures} consecutive failures. Consider using 'handoff' to let the user help.`;
     }
     return null;
@@ -2406,6 +2429,7 @@ export class BrowserManager {
     this.navigationGuards.set(page, guard);
     page.on('request', (req) => {
       if (!req.isNavigationRequest()) return;
+      if (this.publicOnlyGuarded && req.frame() !== page.mainFrame()) return; // #4812: the guard refuses a frame's connection; blanking the tab would let any page hide itself
       const check: Promise<void> = blockedNavigationReason(req.url()).then(async (reason) => {
         if (!reason || page.isClosed()) return;
         guard.blocked = reason;

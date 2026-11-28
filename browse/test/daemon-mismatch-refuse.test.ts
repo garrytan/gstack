@@ -176,3 +176,68 @@ describe('D2 daemon-mismatch refuse (CLI integration)', () => {
     }
   }, 15000);
 });
+
+describe('#4812 public-only daemon mismatch (CLI integration)', () => {
+  async function runAgainstFakeDaemon(state: Record<string, unknown>, args: string[]) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-mismatch-public-only-'));
+    const stateFile = path.join(tmpDir, 'browse.json');
+    const fakeServer = await startFakeHealthServer('fake-token');
+    fs.writeFileSync(stateFile, JSON.stringify({
+      pid: process.pid,
+      port: fakeServer.port,
+      token: 'fake-token',
+      startedAt: new Date().toISOString(),
+      serverPath: '',
+      mode: 'launched',
+      ...state,
+    }, null, 2));
+    const cliEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && !k.startsWith('BROWSE_PUBLIC_ONLY')) cliEnv[k] = v;
+    }
+    cliEnv.BROWSE_STATE_FILE = stateFile;
+    try {
+      return await runCli(args, cliEnv);
+    } finally {
+      await fakeServer.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  test('a public-only command refuses a running daemon started without the guard', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const plainHash = computeConfigHash({ proxyUrl: null, headed: false });
+    const result = await runAgainstFakeDaemon({ configHash: plainHash }, ['--public-only', 'status']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('started without public-only mode, so it was not reused');
+    expect(result.stderr).toContain("run 'browse disconnect'");
+  }, 15000);
+
+  test('a public-only command refuses an older daemon that recorded no config hash', async () => {
+    const result = await runAgainstFakeDaemon({}, ['--public-only', 'status']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('started without public-only mode, so it was not reused');
+  }, 15000);
+
+  test('a plain command refuses a running public-only daemon with the same hint', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const guardedHash = computeConfigHash({ proxyUrl: null, headed: false, publicOnly: true });
+    const result = await runAgainstFakeDaemon({ configHash: guardedHash, publicOnly: true }, ['status']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('started in public-only mode, so it was not reused');
+    expect(result.stderr).toContain("run 'browse disconnect'");
+  }, 15000);
+  test('a daemon found with a matching hash but in the other mode is still refused before dispatch', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const guardedHash = computeConfigHash({ proxyUrl: null, headed: false, publicOnly: true });
+    const result = await runAgainstFakeDaemon({ configHash: guardedHash }, ['--public-only', 'status']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('started without public-only mode, so it was not reused');
+  }, 15000);
+  test('plain stop still stops a public-only daemon', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const guardedHash = computeConfigHash({ proxyUrl: null, headed: false, publicOnly: true });
+    const result = await runAgainstFakeDaemon({ publicOnly: true, configHash: guardedHash }, ['stop']);
+    expect(result.stderr).not.toContain('so it was not reused');
+  }, 15000);
+});
