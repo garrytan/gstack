@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
+import { UNPROVEN_FAMILY, unprovenCoverage, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 
 export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
@@ -434,7 +435,7 @@ const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/
  * review: false. With unavailable (the outside voice only) the output is its failure text, recorded as missing coverage. With a
  * failed tree check (GST-482: the reply reviewed another checkout, or names none) nothing is merged and the output is no review.
  */
-export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck } {
+export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck } {
   const sha = promptHash(output);
   const events = readLedger(ledger);
   const prior = events.filter(e => e.event === 'output' && e.reader === reader).length;
@@ -449,12 +450,32 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
   const review = !unavailable && !wrongTree && (lines.length > 0 || hasCleanMarker(reader, output));
   fs.appendFileSync(mergedFile, lines.map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
   appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(raises ? {} : { fixable_raises: false }),
-    ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}) });
+    ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(outside ? { outside } : {}) });
   return { sha, lines, review, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}) };
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
 const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && mayBeUnavailable(String(o.reader));
+const provenance = (o: LedgerEvent) => (o.outside && typeof o.outside === 'object' ? o.outside as OutsideProvenance : undefined);
+/** A collected read by the lane's own family (GST-4140): never outside coverage, so verify fails it. */
+const sameFamilyOutput = (o: LedgerEvent) => { const p = provenance(o); return !unavailableOutput(o) && !!p?.native_family && p.native_family !== 'unknown' && p.family !== 'unknown' && p.family === p.native_family; };
+
+/**
+ * The outside voice's record for the receipt (GST-4140): its last collected output, a review (completed) or missing coverage
+ * (unavailable), with the provider, model and family collect recorded. A review is completed only when its recognized family differs
+ * from a recognized native family (unprovenCoverage); any other review is unavailable with the reason, never a completed read the
+ * receipt would refuse. undefined when no outside voice output was collected; the plan that skipped it is recorded as skipped by the
+ * caller. verify prints it only on a clean ledger.
+ */
+export function outsideVoiceRecord(ledger: string): OutsideVoiceRecord | undefined {
+  const o = readLedger(ledger).filter(e => e.event === 'output' && mayBeUnavailable(String(e.reader)) && (e.review === true || unavailableOutput(e))).at(-1);
+  if (!o) return undefined;
+  const p = provenance(o);
+  const family = p?.family ?? 'unknown';
+  const reason = unavailableOutput(o) ? String(o.unavailable) : p ? unprovenCoverage(p) : UNPROVEN_FAMILY;
+  return { status: reason ? 'unavailable' : 'completed', provider: p?.provider ?? 'unknown', model: p?.model ?? 'unknown', family,
+    ...(p?.native_family ? { native_family: p.native_family } : {}), ...(reason ? { reason } : {}) };
+}
 
 export function readJsonl<T>(file: string): T[] {
   return fs.readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as T);
@@ -600,7 +621,7 @@ const collectedIds = (events: LedgerEvent[]) => {
   return events.filter(e => e.event === 'output').flatMap(idsOf).filter(id => !gone.has(id));
 };
 
-export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE'; reader: string; status: string; detail: string }
+export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
 /** Replay every check from a finished run's ledger: briefs dispatched as rendered, outputs merged as returned, judgment without loss. */
 export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; verdicts: { asked: number; agree: number } } {
@@ -734,6 +755,10 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const resolved = s.verdict === 'violation' && sweeps.some(t => t.pass === s.pass && t.stage === s.stage && Number(t.attempt) > Number(s.attempt) && t.verdict !== 'violation');
     const found = Array.isArray(s.found) ? (s.found as Array<{ path: string }>) : [];
     rows.push({ kind: 'FETCH', reader: `${String(s.pass)}/${String(s.stage)}#${String(s.attempt)}`, status: s.verdict === 'violation' ? (resolved ? 'RESOLVED' : 'VIOLATION') : String(s.verdict).toUpperCase(), detail: `found=${found.length}${found.length ? ` paths=${JSON.stringify(found.map(x => x.path))}` : ''}${s.partial ? ` partial=${JSON.stringify(s.partial)}` : ''}` });
+  }
+  for (const o of events.filter(e => e.event === 'output' && sameFamilyOutput(e))) {
+    const p = provenance(o)!;
+    rows.push({ kind: 'OUTSIDE', reader: String(o.reader), status: 'SAME_FAMILY', detail: `model=${p.model} family=${p.family} native_family=${p.native_family} (a same-family read is never outside coverage)` });
   }
   const clean = episodes.length > 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);

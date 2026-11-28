@@ -8,6 +8,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { sectionTexts } from '../lib/review-brief';
 import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
+import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
 
 const ROOT = path.join(import.meta.dir, '..');
 const none = scanNumbers({});
@@ -183,6 +184,11 @@ const R51_CASES = 28;
  * step was a fix-check are histories gstack-review-plan no longer accepts (GST-3562 part 4) and read back as main's plan.
  */
 const GST3562_967_CASES = { a: 20, d: 10, e: 60, h: 480 };
+/**
+ * GST-4140 adds readers and drops none (test/helpers/gst4140-replay.ts): after Step 11 ran, a full pass at standard or full depth
+ * on code or gate class lists the outside voice again, and the read-only final review lists the native adversarial again too.
+ */
+const GST4140_967_CASES = { 'gate:outside': 38, 'light:outside': 28, 'standard:outside': 38 };
 const MAIN_SECTIONS = '0608589f33d7cc47f27ccf98538d1c76edc1a475075b419de12c76ba9c433518';
 describe('GST-967 dispatch-superset no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: GST-967 drops, renames and re-efforts no reviewer main dispatches on any grid case, changes no brief body, and GST-3562 A changes only the kinds its replay allows; fails_when=a non-stop plan changes outside those kinds, a voices step appears off gate class or after Step 11, it dispatches anything but the three voices, or a brief body moves;
@@ -201,11 +207,14 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     let r51 = 0;
     const gst3187: Record<string, number> = {};
     const gst3562: Record<string, number> = {};
+    const gst4140: Record<string, number> = {};
     for (const [name, f] of Object.entries(fixtures)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
       const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
       const input = { ...f, numbers: none, history, adversarialRan } as PlanInput;
-      const { plan: main0408128, kind } = asMainBeforeGst3562(input, planReview(input));
+      const { plan: branch, kind } = asMainBeforeGst3562(input, planReview(input));
       if (kind) gst3562[kind] = (gst3562[kind] ?? 0) + 1;
+      const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
+      if (added) gst4140[`${name}:${added}`] = (gst4140[`${name}:${added}`] ?? 0) + 1;
       const { plan: p, changed } = asMainBeforeGst3187(input, main0408128);
       if (changed) gst3187[`${name}:${changed}`] = (gst3187[`${name}:${changed}`] ?? 0) + 1;
       let { step, reason } = p.next;
@@ -224,6 +233,7 @@ describe('GST-967 dispatch-superset no-loss check', () => {
       'docs:full': 4, 'docs:stop': 2, 'gate:full': 4, 'gate:stop': 1, 'gate:voices': 1, 'light:full': 4, 'light:stop': 2, 'standard:full': 4, 'standard:stop': 2, 'tests:full': 4, 'tests:stop': 2,
     });
     expect(gst3562).toEqual(GST3562_967_CASES);
+    expect(gst4140).toEqual(GST4140_967_CASES);
     expect(sha(sectionTexts(ROOT))).toBe(MAIN_SECTIONS);
   });
 });
@@ -279,13 +289,16 @@ describe('GST-972 follow-up no-loss check', () => {
       pin: [['scripts/harness-pins/scripts/lib/paid-plan.ts.json'], ['scripts/lib/paid-plan.ts.json'], {}],
     };
     const gst3562: Record<string, number> = {};
+    const gst4140: Record<string, number> = {};
     const grid = (pick: 0 | 1) => {
       const rows: { name: string; fullPasses: number; last: string; bits: number; adversarialRan: boolean; class: string; depth: string; step: string; dispatches: { role: string; name: string; effort: string; checklists: string[] }[] }[] = [];
       for (const [name, c] of Object.entries(cases)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
         const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
         const input = { paths: c[pick], scope: c[2], gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan } as PlanInput;
-        const { plan: main0408128, kind } = asMainBeforeGst3562(input, planReview(input));
+        const { plan: branch, kind } = asMainBeforeGst3562(input, planReview(input));
         if (kind) gst3562[`${pick}:${kind}`] = (gst3562[`${pick}:${kind}`] ?? 0) + 1;
+        const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
+        if (added) gst4140[`${pick}:${added}`] = (gst4140[`${pick}:${added}`] ?? 0) + 1;
         const p = pick ? asMainBeforeGst3187(input, main0408128).plan : main0408128;
         rows.push({ name, fullPasses, last, bits, adversarialRan, class: p.class, depth: p.depth, step: p.next.step, dispatches: (pick ? asMainBeforeR51(p).dispatches : p.dispatches).map(d => ({ role: d.role, name: d.name, effort: d.effort, checklists: d.checklists ?? [] })) });
       }
@@ -314,6 +327,7 @@ describe('GST-972 follow-up no-loss check', () => {
       'review-exclude: code/light -> gate/full': 288, 'default-base: code/light -> gate/full': 288, 'helper+pin: tests/light -> code/light': 288, 'pin: docs/light -> code/light': 288,
     }]);
     expect(gst3562).toEqual(GST3562_972_CASES);
+    expect(gst4140).toEqual({ '0:outside': 132, '1:outside': 56 });
   });
 });
 
@@ -412,10 +426,39 @@ describe('planReview', () => {
     expect(gated.skipped).toContain('state-machines (gated by hit rate)');
     expect(planReview(base({ diffLines: 20 })).dispatches.filter(d => d.role === 'specialist').map(d => d.name)).toEqual(['batched']);
   });
-  test('pass 2 reruns the army on the range but not the adversarial or outside voice once Step 11 ran', () => {
+  // Value: protects=R51's second-model read of the final head (GST-4140): code that fixes changed after Step 11 ran is read again
+  //   by the outside voice; fails_when=a code or gate full pass 2 or read-only final review drops the outside voice after
+  //   --adversarial-ran, the read-only review drops the native adversarial, or a light docs or tests diff without numbers gains one; seam=planReview
+  test('pass 2 reruns the army on the range and the outside voice, but not the native adversarial, once Step 11 ran (GST-4140)', () => {
     const p = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect(p.next.step).toBe('full');
-    expect(roles(p).some(r => r.startsWith('outside-voice') || r.startsWith('adversarial'))).toBe(false);
+    expect([p.next.step, p.stepDepth, p.class]).toEqual(['full', 'standard', 'code']);
+    expect(roles(p).filter(r => r.startsWith('outside-voice') || r.startsWith('adversarial'))).toEqual(['outside-voice:outside-voice:host']);
+    expect(p.skipped).toContain('adversarial-native (run once per invocation)');
+    expect(p.skipped.some(s => s.includes('outside-voice'))).toBe(false);
+  });
+  test('a gate-class pass 2 lists the outside voice again after Step 11 ran (GST-4140)', () => {
+    const p = planReview(base({ gateTagged: 1, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } }));
+    expect([p.next.step, p.class]).toEqual(['full', 'gate']);
+    expect(roles(p)).toContain('outside-voice:outside-voice:host');
+  });
+  test('the read-only final review of a code or gate diff lists both voices again after Step 11 ran (GST-4140)', () => {
+    for (const o of [{}, { gateTagged: 1 }]) {
+      const p = planReview(base({ ...o, adversarialRan: true, history: { fullPasses: 2, last: 'full', fixedBlocking: true } }));
+      expect([p.next.step, p.next.readOnly]).toEqual(['full', true]);
+      expect(roles(p)).toEqual(expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']));
+      expect(p.skipped.some(s => s.includes('run once per invocation'))).toBe(false);
+    }
+    const priorFull = planReview(base({ gateTagged: 1, adversarialRan: true, history: { fullPasses: 0, last: 'none', priorFull: 2 } }));
+    expect([priorFull.next.readOnly, roles(priorFull)]).toEqual([true, expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host'])]);
+  });
+  test('a pass 2 whose fix range changes no runtime lines keeps the earlier outside read; light docs and tests diffs without numbers never gain one (GST-4140)', () => {
+    const quiet = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, touchedGate: true, rangeRuntimeLines: 0 } }));
+    expect([quiet.next.step, roles(quiet).some(r => r.startsWith('outside-voice'))]).toEqual(['full', false]);
+    expect(quiet.skipped).toContain('outside-voice (run once per invocation: the fix range changes no runtime lines)');
+    for (const paths of [['docs/a.md'], ['test/a.test.ts']]) for (const history of [{ fullPasses: 1, last: 'full', fixedBelow: true }, { fullPasses: 2, last: 'full', fixedBlocking: true }] as const) {
+      const p = planReview(base({ paths, scope: {}, diffLines: 30, adversarialRan: true, history }));
+      expect([paths, history.fullPasses, roles(p).some(r => r.startsWith('outside-voice'))]).toEqual([paths, history.fullPasses, false]);
+    }
   });
   test('a repeat that became code class keeps the adversarial pass Step 11 has not run yet', () => {
     const p = planReview(base({ history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
@@ -644,7 +687,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   test('the #19 shape plans a full pass with the full-effort Red Team and the native adversarial again, never a fix-check', () => {
     const p = planReview(n19());
     expect(p.next).toMatchObject({ step: 'full', keepReader: true, rangeReaders: true, reason: expect.stringContaining('24 runtime lines in the fix range: full pass on the range, never a scoped pass') });
-    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full']);
+    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
     expect(fixCheck(p)).toBe(false);
     expect(p.dispatches.some(d => d.role === 'red-team' && d.effort === 'full' && d.exclude.length === 0)).toBe(true);
   });
@@ -667,7 +710,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   test('a force-included specialist and changed published numbers keep their reviewers', () => {
     expect(batch(planReview(n19({ force: ['security'] })))).toContain('security');
     const numbers = scanNumbers({ 'docs/bench.md': ['3x faster'] });
-    expect(roles(planReview(n19({ numbers, reviewedNumbers: 'old' })))).toContain('outside-voice:outside-voice (numbers changed):host');
+    expect(roles(planReview(n19({ numbers, reviewedNumbers: 'old' })))).toContain('outside-voice:outside-voice:host');
     expect(roles(planReview(n19({ numbers, reviewedNumbers: numbers.fingerprint })))).not.toContain('outside-voice:outside-voice (numbers changed):host');
   });
   // Value: protects=main's scoped pass dispatched a forced specialist on its own with no exclusion, so a forced checklist keeps reading the docs and outputs the batched reader would exclude; fails_when=a docs-only blocking fix with --force security plans a batched security reader that excludes the docs it should read;
@@ -692,7 +735,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   test('a light diff with a fixed blocker gets the full pass at standard: the raise adds the Red Team', () => {
     const p = planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), history: fixed(12), adversarialRan: true }));
     expect([p.next.step, p.stepDepth, fixCheck(p)]).toEqual(['full', 'standard', false]);
-    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full']);
+    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
   });
   test('the full round 2 counts toward the cap: a fix after it gets the read-only full review, a blocker it leaves stops for the owner, and an old scoped row still counts as a round', () => {
     expect(nextStep(fixed(10, { fullPasses: FULL_PASS_CAP }), 'standard')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });

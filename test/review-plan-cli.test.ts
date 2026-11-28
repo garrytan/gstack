@@ -151,7 +151,7 @@ describe('gstack-review-plan', () => {
     expect(spawnSync(BIN, [], { encoding: 'utf8', timeout: 10_000 }).status).toBe(2);
     expect(run(repo({ 'a.md': 'x' }), ['--last', 'later']).status).toBe(2);
   });
-  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat adversarial pass', () => {
+  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat adversarial pass but keeps the outside voice on code (GST-4140)', () => {
     const r = repo({ 'docs/a.md': '# a\n' });
     fs.mkdirSync(path.join(r.dir, '.gstack', 'tmp'), { recursive: true });
     fs.writeFileSync(path.join(r.dir, '.gstack', 'tmp', 'fix-check-list.ts'), 'export const x = 1;\n');
@@ -165,7 +165,8 @@ describe('gstack-review-plan', () => {
     expect(run(code, repeat).stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
     const ran = run(code, [...repeat, '--adversarial-ran']).stdout;
     expect(ran).not.toContain('DISPATCH: adversarial-native');
-    expect(ran).toContain('SKIP: adversarial-native and outside-voice (run once per invocation)');
+    expect(ran).toContain('SKIP: adversarial-native (run once per invocation)');
+    expect(ran).toContain('DISPATCH: outside-voice outside-voice effort=host');
   });
 });
 
@@ -228,10 +229,11 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
   }
   const pass2 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'standard'];
   const full1 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'full'];
-  test('--range-base with a small fix range plans a full pass 2 with the batched specialist, the Red Team and the native adversarial, and no fix-check', () => {
+  test('--range-base with a small fix range plans a full pass 2 with the batched specialist, the Red Team, the native adversarial and the outside voice, and no fix-check', () => {
     const { r, rangeBase } = fixed(24);
     const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
-    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=3 /m);
+    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=4 /m);
+    expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
     expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
     expect(out).not.toContain('DISPATCH: fix-check');
