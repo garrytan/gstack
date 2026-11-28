@@ -222,6 +222,7 @@ describe('/gstack-ship Step 11: the Codex block\'s closing OUTSIDE_STATUS line (
   //   non-OpenAI Codex model is labelled openai; seam=the rendered ship section, collect and verify end to end
   test('both Codex passes print model= and family=, and collect records a Codex read as a completed cross-family review', () => {
     expect([id.length, echo('completed').length, echo('unverified').length]).toEqual([2, 2, 2]);
+    expect(rendered.join('\n')).toContain('Collect the outside voice with `--native-model <your model id>`');
     expect(statusLine('gpt-6.2-astra', 'completed')).toBe('OUTSIDE_STATUS: completed provider=codex host=claude model=gpt-6.2-astra family=openai');
     expect(parseOutsideStatus(statusLine('gpt-6.2-astra', 'unverified'))).toEqual({ status: 'unverified', provider: 'codex', model: 'gpt-6.2-astra' });
     expect(statusLine('claude-opus-5-5', 'completed')).toEndWith('model=claude-opus-5-5 family=anthropic');
@@ -230,10 +231,15 @@ describe('/gstack-ship Step 11: the Codex block\'s closing OUTSIDE_STATUS line (
     const same = pass().outside(['--native-model', 'anthropic/claude-opus-5-5'], REPLY + statusLine('claude-opus-5-5', 'completed') + '\n');
     expect([same.status, same.stdout]).toEqual([1, expect.stringContaining('COLLECT_SAME_FAMILY: reader=outside-voice model=claude-opus-5-5 family=anthropic')]);
   }, 120_000);
-  // Value: protects=Step 19 never binds a stale or unverified record; fails_when=verify --outside-voice-out keeps an older file or writes one
-  //   beside a dirty ledger (the clean write is checked in cleanVoice); seam=the bin
-  test('verify --outside-voice-out removes a stale file first and writes nothing beside a dirty ledger', () => {
+  // Value: protects=Step 19 never binds a stale or unverified record, and a later verify of a ledger with no outside voice (Step 19's
+  //   targeted-only rerun) keeps the earlier record; fails_when=verify --outside-voice-out keeps an older file beside a dirty ledger, writes
+  //   one there, or deletes the record on a ledger with no outside voice (the clean write is checked in cleanVoice); seam=the bin
+  test('verify --outside-voice-out removes a stale file beside a dirty ledger and leaves it alone on a ledger with no outside voice', () => {
     const p = pass();
+    const kept = path.join(p.out, 'kept.json');
+    fs.writeFileSync(kept, '{"earlier":true}\n');
+    dispatch(['verify', '--ledger', p.ledger, '--outside-voice-out', kept]);
+    expect(fs.readFileSync(kept, 'utf8')).toBe('{"earlier":true}\n');
     expect(p.outside(['--outside-model', 'openai/gpt-6.2-sol', '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-5']).status).toBe(0);
     const file = path.join(p.out, 'outside-voice.json');
     fs.writeFileSync(file, '{"stale":true}\n');

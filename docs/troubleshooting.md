@@ -4333,7 +4333,7 @@ unavailable and never blocks shipping.
 
 **Meaning.** `gstack-review-dispatch verify` found a dirty ledger (a row above
 the verdict line is not `MATCH`, or `VERIFY: dirty`), so it did not print
-`OUTSIDE_VOICE_RECORD:` and `--outside-voice-out` wrote no file. A record from a
+`OUTSIDE_VOICE_RECORD:`, and `--outside-voice-out` removed any saved file. A record from a
 ledger that does not verify would not prove who read the diff.
 
 **Fix.** Fix the rows `verify` printed (resend a mismatched brief, collect a
