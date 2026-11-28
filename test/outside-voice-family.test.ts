@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runScriptSync } from '../lib/script-invocation';
 import { appendEvent, outsideVoiceRecord, readLedger, verify } from '../lib/review-ledger';
-import { outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily } from '../lib/outside-voice-record';
+import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY } from '../lib/outside-voice-record';
 import { validateReceipt } from '../lib/ship-receipt';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -45,6 +45,7 @@ describe('the outside voice record (lib/outside-voice-record.ts)', () => {
     const cross = outsideProvenance({ model: 'openai/gpt-6.2-sol', provider: 'host-subagent', nativeModel: 'anthropic/claude-opus-5-5', output: 'OUTSIDE_STATUS: completed provider=x model=claude-opus-4 family=anthropic' })!;
     expect([cross, sameFamily(cross)]).toEqual([{ provider: 'host-subagent', model: 'openai/gpt-6.2-sol', family: 'openai', native_model: 'anthropic/claude-opus-5-5', native_family: 'anthropic' }, undefined]);
     expect(outsideProvenance({ output: REPLY })).toBeUndefined();
+    expect(['openrouter/anthropic/claude-opus-5-5', 'tencent/hy4', 'gpt-6.2-astra', 'mystery-model'].map(familyOf)).toEqual(['anthropic', 'tencent', 'openai', 'unknown']);
   });
 });
 
@@ -121,6 +122,18 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
       expect([bad.model, bad.family, r.status, r.stderr]).toEqual([bad.model, bad.family, 1, expect.stringContaining('RECEIPT_INVALID')]);
     }
     expect(write('not json').status).toBe(2);
+  }, 120_000);
+  // Value: protects=verify's record always binds: a cross-family read whose family was never recorded (the Codex block's
+  //   OUTSIDE_STATUS line names no model) is missing coverage, never a completed read write refuses; fails_when=verify prints a
+  //   record write rejects, or calls an unproven read completed; seam=collect, verify and write end to end
+  test('verify reports an outside read with no recorded family as unavailable, and write binds that record', () => {
+    setup();
+    const p = pass();
+    expect(p.outside([], REPLY + 'OUTSIDE_STATUS: completed provider=codex host=claude\n').status).toBe(0);
+    const line = dispatch(['verify', '--ledger', p.ledger]).stdout.split('\n').find(l => l.startsWith('OUTSIDE_VOICE_RECORD:'))!;
+    expect(JSON.parse(line.slice('OUTSIDE_VOICE_RECORD:'.length))).toEqual({ status: 'unavailable', provider: 'codex', model: 'unknown', family: 'unknown', reason: UNPROVEN_FAMILY });
+    const w = write(line);
+    expect([w.status, JSON.parse(w.stdout || '{}').outside_voice?.status]).toEqual([0, 'unavailable']);
   }, 120_000);
   test('a receipt without outside_voice stays valid; validateReceipt rejects a same-family completed record', () => {
     const base = { schema_version: 1, head: 'a'.repeat(40), base: 'main' };

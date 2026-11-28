@@ -1368,8 +1368,12 @@ voice). A `completed` record needs a recognized model family that is not
 `native_family`; a same-family fallback (a Claude reader beside a Claude lane) or
 an unrecognized family is `RECEIPT_INVALID` and nothing is written. Missing
 coverage never blocks: record it as `unavailable` or `skipped`, never as a
-completed read by the lane's own family. The field is optional, so receipts
-written before it stay valid (GST-4140).
+completed read by the lane's own family. `verify` itself reports an outside read
+whose family was never recorded (no `--outside-model` and no `model=` on its
+`OUTSIDE_STATUS:` line) as `unavailable`, so its record always binds. The field is
+optional, so receipts written before it stay valid, and `/gstack-ship`'s Step 19
+write does not pass `--outside-voice` yet: a receipt carries it only when the run
+passes the flag (GST-4140).
 
 **`design`.** On a rendered-UI diff (`gstack-diff-scope` reports
 `SCOPE_FRONTEND=true` for the committed range, which counts CSS, views,

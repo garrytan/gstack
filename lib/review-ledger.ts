@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
-import type { OutsideProvenance, OutsideVoiceRecord } from './outside-voice-record';
+import { UNPROVEN_FAMILY, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 
 export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
@@ -462,15 +462,18 @@ const sameFamilyOutput = (o: LedgerEvent) => { const p = provenance(o); return !
 
 /**
  * The outside voice's record for the receipt (GST-4140): its last collected output, a review (completed) or missing coverage
- * (unavailable), with the provider, model and family collect recorded (unknown when it recorded none). undefined when no
- * outside voice output was collected; the plan that skipped it is recorded as skipped by the caller.
+ * (unavailable), with the provider, model and family collect recorded. A review whose family was never recorded is unavailable
+ * (UNPROVEN_FAMILY), never a completed read the receipt would refuse. undefined when no outside voice output was collected; the
+ * plan that skipped it is recorded as skipped by the caller.
  */
 export function outsideVoiceRecord(ledger: string): OutsideVoiceRecord | undefined {
   const o = readLedger(ledger).filter(e => e.event === 'output' && mayBeUnavailable(String(e.reader)) && (e.review === true || unavailableOutput(e))).at(-1);
   if (!o) return undefined;
   const p = provenance(o);
-  return { status: unavailableOutput(o) ? 'unavailable' : 'completed', provider: p?.provider ?? 'unknown', model: p?.model ?? 'unknown', family: p?.family ?? 'unknown',
-    ...(p?.native_family ? { native_family: p.native_family } : {}), ...(unavailableOutput(o) ? { reason: String(o.unavailable) } : {}) };
+  const family = p?.family ?? 'unknown';
+  const reason = unavailableOutput(o) ? String(o.unavailable) : family === 'unknown' ? UNPROVEN_FAMILY : undefined;
+  return { status: reason ? 'unavailable' : 'completed', provider: p?.provider ?? 'unknown', model: p?.model ?? 'unknown', family,
+    ...(p?.native_family ? { native_family: p.native_family } : {}), ...(reason ? { reason } : {}) };
 }
 
 export function readJsonl<T>(file: string): T[] {
