@@ -7,12 +7,13 @@
  * guard as Chromium's only proxy the private service must see no connection;
  * the same page without the guard reaches it (negative control). Then the
  * daemon itself: a public-only goto to loopback is refused with the code and
- * fix, and the CLI refuses an unguardable setup and a mismatched daemon.
+ * fix (goto and download), the CLI refuses an unguardable setup and a mismatched
+ * daemon, and BrowserManager's own launch carries the public-only switches.
  *
  * Value: protects=no Chromium connection (subresource, fetch, WebSocket, frame, form, redirect, page.request) reaches a non-public address in public-only mode, loopback included, and the daemon wires the mode end to end;
- *   fails_when=Chromium gets a bypass list, Playwright stops proxying loopback, the guard lets a loopback port through, page.request skips the proxy, the daemon starts without the guard, or the CLI reuses a daemon in the other mode;
+ *   fails_when=Chromium gets a bypass list or loses the WebRTC switch, Playwright stops proxying loopback, the guard lets a loopback port through, page.request skips the proxy, the daemon starts without the guard, or the CLI reuses a daemon in the other mode;
  *   why_new=address-guard.test.ts drives the guard with a SOCKS client, which cannot show what Chromium routes around a proxy;
- *   seam=the guard's reason hook counts one fixture port as public; no_claim=service workers, WebRTC and real DNS rebinding are not exercised here (the WebRTC switch and single lookup are unit-tested); Windows is skipped
+ *   seam=the guard's reason hook counts one fixture port as public; no_claim=service workers, WebRTC traffic and real DNS rebinding are not exercised here (the WebRTC switch is checked on the command line; the single lookup is unit-tested); Windows is skipped
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -23,6 +24,8 @@ import * as path from 'node:path';
 import { chromium } from 'playwright';
 import { startAddressGuard } from '../src/address-guard';
 import { addressRefusalReason, WEBRTC_PROXIED_ONLY_ARG } from '../src/public-only';
+import { BrowserManager } from '../src/browser-manager';
+import { readPidCmdline } from '../src/xvfb';
 
 let publicServer: http.Server;
 let publicPort = 0;
@@ -106,6 +109,56 @@ describe.skipIf(process.platform === 'win32')('#4812 public-only: Chromium throu
   }, 60_000);
 });
 
+describe.skipIf(process.platform === 'win32')('#4812 public-only: the Chromium command line BrowserManager launches', () => {
+  let saved: string | undefined;
+  let dir = '';
+  beforeAll(() => {
+    saved = process.env.BROWSE_STATE_FILE;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-public-only-args-'));
+    process.env.BROWSE_STATE_FILE = path.join(dir, 'state', 'browse.json');
+  });
+  afterAll(() => {
+    if (saved === undefined) delete process.env.BROWSE_STATE_FILE;
+    else process.env.BROWSE_STATE_FILE = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function switchesOf(manager: BrowserManager): Promise<string[]> {
+    try {
+      await manager.launch();
+      const info = manager.getChromiumProcInfo();
+      if (!info) throw new Error('BrowserManager recorded no Chromium pid');
+      return readPidCmdline(info.pid).split(' ').filter(arg => arg.startsWith('--'));
+    } finally {
+      await Promise.race([manager.close(), new Promise(resolve => setTimeout(resolve, 5000))]).catch(() => {});
+    }
+  }
+
+  test('public-only adds the WebRTC switch and keeps the guard as the only proxy with Playwright\'s <-loopback> rule; default mode has no WebRTC switch', async () => {
+    const guard = await startAddressGuard({ reason });
+    try {
+      const guarded = new BrowserManager();
+      guarded.setProxyConfig({ server: `socks5://127.0.0.1:${guard.port}` });
+      guarded.setPublicOnly();
+      const on = await switchesOf(guarded);
+      expect(on).toContain(WEBRTC_PROXIED_ONLY_ARG);
+      expect(on).toContain(`--proxy-server=socks5://127.0.0.1:${guard.port}`);
+      expect(on.filter(arg => arg.startsWith('--proxy-bypass-list='))).toEqual(['--proxy-bypass-list=<-loopback>']);
+    } finally {
+      await guard.close();
+    }
+    expect(await switchesOf(new BrowserManager())).not.toContain(WEBRTC_PROXIED_ONLY_ARG);
+  }, 90_000);
+
+  test('a bypass list refuses the launch before Chromium starts', async () => {
+    const manager = new BrowserManager();
+    manager.setProxyConfig({ server: 'socks5://127.0.0.1:9', bypass: 'localhost' });
+    manager.setPublicOnly();
+    await expect(manager.launch()).rejects.toThrow('its proxy bypass list is set');
+    expect(manager.getChromiumProcInfo()).toBeNull();
+  }, 30_000);
+});
+
 const CLI = path.resolve(import.meta.dir, '../src/cli.ts');
 let scratch = '';
 let stateFile = '';
@@ -150,6 +203,10 @@ describe.skipIf(process.platform === 'win32')('#4812 public-only: the daemon and
     expect(r.out).toContain("run 'browse disconnect'");
     expect(privateHits).toBe(0);
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).publicOnly).toBe(true);
+    const download = await browse(['--public-only', 'download', `http://127.0.0.1:${privatePort}/x`, path.join(scratch, 'x.bin')], {});
+    expect(download.code).not.toBe(0);
+    expect(download.out).toContain('[PUBLIC_ONLY_REFUSED]');
+    expect(privateHits).toBe(0);
     const plain = await browse(['url'], {});
     expect(plain.code).toBe(1);
     expect(plain.out).toContain('started in public-only mode, so it was not reused');

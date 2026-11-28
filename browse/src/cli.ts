@@ -966,6 +966,11 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // --proxy/--headed. Refuse for the same reason — apply explicitly via
     // disconnect+reconnect.
     if (desiredHash && !state.configHash && (flags?.proxyUrl || flags?.headed || flags?.explicitDirect || flags?.publicOnly)) {
+      if (flags?.publicOnly) {
+        console.error(`[browse] the running browse daemon was started without public-only mode, so it was not reused.`);
+        console.error(`[browse] fix: run 'browse disconnect', then run this command again.`);
+        process.exit(1);
+      }
       console.error(`[browse] existing daemon was started without --proxy/--headed${flags?.explicitDirect ? ' or BROWSE_PROXY_URL=direct' : ''}.`);
       console.error(`[browse] run 'browse disconnect' first to apply new flags.`);
       process.exit(1);
