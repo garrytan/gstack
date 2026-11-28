@@ -1177,12 +1177,17 @@ An HTTP(S) upstream is refused, because browse can't see what goes through it,
 unless you set `BROWSE_PUBLIC_ONLY_UPSTREAM=trusted` to say that proxy blocks
 private addresses itself. Then nothing skips the proxy (loopback included),
 the CLI prints that the proxy is doing the blocking, and browse's own checks on
-navigations and downloads are a second line, not a guarantee.
+navigations and downloads are a second line, not a guarantee. Those checks
+still look names up on this machine and refuse a name it cannot resolve, so on
+a network where only the proxy can resolve outside names, every navigation is
+refused.
 
-**Not covered.** `--headed` and `$B connect` are refused in public-only mode
-for now, because the sidebar talks to local ports pages must not reach. Skills
-that drive the Aside browser first skip it when `BROWSE_PUBLIC_ONLY` is on and
-use browse's own browser, because Aside is not guarded. A page can still make
+**Not covered.** `--headed`, `$B connect` and `handoff` are refused in
+public-only mode for now, because the sidebar talks to local ports pages must
+not reach, and `pair-agent` keeps the headless browser. A frame that loads a
+refused address fails inside the page; the tab is not reset. Skills that drive
+the Aside browser first skip it unless `BROWSE_PUBLIC_ONLY` is unset, empty, 0,
+false or off, and use browse's own browser, because Aside is not guarded. A page can still make
 this machine look a name up in DNS (it can't connect to the answer). `file://`
 URLs follow browse's usual path rules. Chromium's sandbox is unchanged; on a
 root container with `--no-sandbox`, add an egress firewall as well. A public

@@ -227,4 +227,11 @@ describe('#4812 public-only daemon mismatch (CLI integration)', () => {
     expect(result.stderr).toContain('started in public-only mode, so it was not reused');
     expect(result.stderr).toContain("run 'browse disconnect'");
   }, 15000);
+  test('a daemon found with a matching hash but in the other mode is still refused before dispatch', async () => {
+    const { computeConfigHash } = await import('../src/proxy-config');
+    const guardedHash = computeConfigHash({ proxyUrl: null, headed: false, publicOnly: true });
+    const result = await runAgainstFakeDaemon({ configHash: guardedHash }, ['--public-only', 'status']);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('started without public-only mode, so it was not reused');
+  }, 15000);
 });

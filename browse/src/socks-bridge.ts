@@ -176,7 +176,10 @@ export async function serveSocks5(
         killBoth('handshake timeout');
       }
     }, 30000);
-    clientSocket.once('close', () => clearTimeout(handshakeTimeout));
+    clientSocket.once('close', () => {
+      clearTimeout(handshakeTimeout);
+      if (state !== 'piped') killBoth('client closed');
+    });
 
     const onData = (chunk: Buffer) => {
       if (state === 'closed' || state === 'piped') return;

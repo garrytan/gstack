@@ -943,11 +943,7 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // hint. No silent restart — that would drop tab state, cookies, and
     // logged-in sessions without warning.
     if (desiredHash && state.configHash && state.configHash !== desiredHash) {
-      if (!!state.publicOnly !== !!flags?.publicOnly) {
-        console.error(`[browse] the running browse daemon was started ${state.publicOnly ? 'in' : 'without'} public-only mode, so it was not reused.`);
-        console.error(`[browse] fix: run 'browse disconnect', then run this command again.`);
-        process.exit(1);
-      }
+      refusePublicOnlyMismatch(state, flags);
       const proxyLines = flags && proxyMismatchLines(flags, state);
       if (proxyLines) {
         for (const line of proxyLines) console.error(`[browse] ${line}`);
@@ -966,11 +962,7 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // --proxy/--headed. Refuse for the same reason — apply explicitly via
     // disconnect+reconnect.
     if (desiredHash && !state.configHash && (flags?.proxyUrl || flags?.headed || flags?.explicitDirect || flags?.publicOnly)) {
-      if (flags?.publicOnly) {
-        console.error(`[browse] the running browse daemon was started without public-only mode, so it was not reused.`);
-        console.error(`[browse] fix: run 'browse disconnect', then run this command again.`);
-        process.exit(1);
-      }
+      refusePublicOnlyMismatch(state, flags);
       console.error(`[browse] existing daemon was started without --proxy/--headed${flags?.explicitDirect ? ' or BROWSE_PROXY_URL=direct' : ''}.`);
       console.error(`[browse] run 'browse disconnect' first to apply new flags.`);
       process.exit(1);
@@ -1027,7 +1019,10 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     const start = Date.now();
     while (Date.now() - start < MAX_START_WAIT) {
       const freshState = readState();
-      if (freshState && await isServerHealthy(freshState.port)) return freshState;
+      if (freshState && await isServerHealthy(freshState.port)) {
+        if (desiredHash) refusePublicOnlyMismatch(freshState, flags);
+        return freshState;
+      }
       await Bun.sleep(200);
     }
     throw new Error('Timed out waiting for another instance to start the server');
@@ -1037,6 +1032,7 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // Re-read state under lock in case another process just started the server
     const freshState = readState();
     if (freshState && await isServerHealthy(freshState.port)) {
+      if (desiredHash) refusePublicOnlyMismatch(freshState, flags);
       return freshState;
     }
 
@@ -1112,7 +1108,20 @@ export async function commandTimeoutReport(state: { pid: number; port: number } 
 }
 
 // ─── Command Dispatch ──────────────────────────────────────────
+/**
+ * #4812: a command never runs on a daemon in the other public-only mode,
+ * whichever path found that daemon (first read, a concurrent start, a
+ * restart or an auth retry). stop clears configHash and is exempt.
+ */
+function refusePublicOnlyMismatch(state: ServerState, flags: Partial<Pick<GlobalFlags, 'publicOnly'>> | null | undefined): void {
+  if (!!state.publicOnly === !!flags?.publicOnly) return;
+  console.error(`[browse] the running browse daemon was started ${state.publicOnly ? 'in' : 'without'} public-only mode, so it was not reused.`);
+  console.error(`[browse] fix: run 'browse disconnect', then run this command again.`);
+  process.exit(1);
+}
+
 export async function sendCommand(state: ServerState, command: string, args: string[], retries = 0): Promise<void> {
+  if (_globalFlags?.configHash) refusePublicOnlyMismatch(state, _globalFlags);
   // Precedence: CLI --tab-id flag > BROWSE_TAB env var > --session > BROWSE_SESSION > agent harness.
   // make-pdf always passes --tab-id; human users typically rely on BROWSE_TAB
   // or the active tab.
@@ -2296,7 +2305,9 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
   if (command === 'pair-agent') {
     // Ensure headed mode — the user should see the browser window
     // when sharing it with another agent. Feels safer, more impressive.
-    if (state.mode !== 'headed' && !hasFlag(commandArgs, '--headless')) {
+    if (globalFlags.publicOnly) {
+      console.log('[browse] public-only: pairing keeps the headless guarded browser (headed mode is not available in public-only mode yet).');
+    } else if (state.mode !== 'headed' && !hasFlag(commandArgs, '--headless')) {
       if (pairAgentPreexistingDaemonAlive && !globalFlags.forceRestart) {
         // #2219 IRON RULE: only an explicit --force-restart may kill a live
         // daemon. The headed switch is nice-to-have; the user's open tabs,

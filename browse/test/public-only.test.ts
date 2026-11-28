@@ -18,6 +18,9 @@ import {
 import { computeConfigHash, resolveProxy } from '../src/proxy-config';
 import { buildRestartEnv, extractGlobalFlags } from '../src/cli';
 import { isCdpMethodAllowed } from '../src/cdp-allowlist';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { BrowserManager } from '../src/browser-manager';
 
 describe('nonPublicAddressReason', () => {
   const refused = [
@@ -169,4 +172,36 @@ describe('CLI flags', () => {
 
 test('raw CDP cannot create a browser context with its own proxy', () => {
   expect(isCdpMethodAllowed('Target.createBrowserContext')).toBe(false);
+});
+
+describe('#4812 review fixes', () => {
+  test("a mapped IPv6 address is judged against this machine's IPv4 networks", () => {
+    const nets = [{ bytes: [8, 8, 8, 0], bits: 24, cidr: '8.8.8.0/24' }];
+    expect(addressRefusalReason('::ffff:8.8.8.8', nets)).toBe("address on this machine's own network (8.8.8.0/24)");
+    expect(addressRefusalReason('::ffff:8.8.4.4', nets)).toBeNull();
+  });
+
+  test('a refusal leads only an error that names its exact host', () => {
+    const before = Date.now();
+    recordRefusal('a.example:443', 'DNS lookup failed');
+    expect(withRefusal('net::ERR_FAILED at https://data.a.example/', before)).not.toContain(PUBLIC_ONLY_CODE);
+    expect(withRefusal('net::ERR_FAILED at https://xa.example/', before)).not.toContain(PUBLIC_ONLY_CODE);
+    expect(withRefusal('net::ERR_FAILED at https://a.example/x', before)).toContain(PUBLIC_ONLY_CODE);
+  });
+
+  test('handoff is refused, and never suggested, in public-only mode', async () => {
+    const saved = process.env.BROWSE_STATE_FILE;
+    process.env.BROWSE_STATE_FILE = path.join(os.tmpdir(), 'browse-public-only-handoff', 'browse.json');
+    try {
+      const bm = new BrowserManager();
+      bm.setProxyConfig({ server: 'socks5://127.0.0.1:9' });
+      bm.setPublicOnly();
+      await expect(bm.handoff('help')).rejects.toThrow('public-only mode cannot hand off');
+      for (let i = 0; i < 3; i++) bm.incrementFailures();
+      expect(bm.getFailureHint()).toBeNull();
+    } finally {
+      if (saved === undefined) delete process.env.BROWSE_STATE_FILE;
+      else process.env.BROWSE_STATE_FILE = saved;
+    }
+  });
 });

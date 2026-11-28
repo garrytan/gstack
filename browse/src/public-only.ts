@@ -93,8 +93,10 @@ function localNetworks(): LocalNetwork[] {
 export function addressRefusalReason(address: string, networks: LocalNetwork[] = localNetworks()): string | null {
   const reason = nonPublicAddressReason(address);
   if (reason) return reason;
-  const bytes = ipBytes(address);
-  if (!bytes) return 'not an IP address';
+  const raw = ipBytes(address);
+  if (!raw) return 'not an IP address';
+  const mapped = raw.length === 16 && raw.slice(0, 10).every(b => b === 0) && raw[10] === 0xff && raw[11] === 0xff;
+  const bytes = mapped ? raw.slice(12) : raw;
   const own = networks.find(n => inPrefix(bytes, n.bytes, n.bits));
   return own ? `address on this machine's own network (${own.cidr})` : null;
 }
@@ -185,7 +187,14 @@ export function refusalCount(): number {
  */
 export function withRefusal(message: string, since: number): string {
   if (message.includes(PUBLIC_ONLY_CODE)) return message;
-  const refusal = refusalsSince(since).find(r => message.includes(r.target.replace(/:\d+$/, '')));
+  const names = (r: Refusal) => {
+    const host = r.target.replace(/:\d+$/, '');
+    for (let i = message.indexOf(host); i !== -1; i = message.indexOf(host, i + 1)) {
+      if (!/[\w.-]/.test(message[i - 1] ?? '') && !/[\w-]/.test(message[i + host.length] ?? '')) return true;
+    }
+    return false;
+  };
+  const refusal = refusalsSince(since).find(names);
   return refusal ? `${refusalMessage(refusal.target, refusal.reason)}\n(${message})` : message;
 }
 

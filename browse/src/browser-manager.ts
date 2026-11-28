@@ -2180,6 +2180,7 @@ export class BrowserManager {
    *   If step 2 fails → return error, headless browser untouched
    */
   async handoff(message: string): Promise<string> {
+    if (this.publicOnlyServer !== null) throw new Error("public-only mode cannot hand off to the headed browser yet. fix: run 'browse disconnect' and start browse without --public-only or BROWSE_PUBLIC_ONLY to hand off");
     if (this.handoffPending) return this.handoffPending;
     this.handoffPending = this.promoteToHeaded(message);
     try { return await this.handoffPending; }
@@ -2391,7 +2392,7 @@ export class BrowserManager {
   }
 
   getFailureHint(): string | null {
-    if (this.consecutiveFailures >= 3 && !this.isHeaded) {
+    if (this.consecutiveFailures >= 3 && !this.isHeaded && this.publicOnlyServer === null) {
       return `HINT: ${this.consecutiveFailures} consecutive failures. Consider using 'handoff' to let the user help.`;
     }
     return null;
@@ -2425,6 +2426,7 @@ export class BrowserManager {
     this.navigationGuards.set(page, guard);
     page.on('request', (req) => {
       if (!req.isNavigationRequest()) return;
+      if (this.publicOnlyServer !== null && req.frame() !== page.mainFrame()) return; // #4812: the guard refuses a frame's connection; blanking the tab would let any page hide itself
       const check: Promise<void> = blockedNavigationReason(req.url()).then(async (reason) => {
         if (!reason || page.isClosed()) return;
         guard.blocked = reason;
