@@ -1947,8 +1947,9 @@ another file than the one git changed, never match, so a ruling cannot clear the
 
 A deletion is ruled the same way, with `edit:<the deleted path>` at the stop head.
 The ruling clears it only when neither the ruled head nor the tree finish routes
-holds the path, a commit on the branch up to the ruled head deleted a file git held
-under exactly that spelling, and no commit after the ruled head touches the path.
+holds the path, a commit in the ruled head's first-parent history deleted a file (or
+a submodule) git held under exactly that spelling, and no commit after the ruled head
+touches the path.
 So a ruling on a path no commit deleted (a typo, or a directory) never clears, a
 file deleted after its edit was ruled stops finish (rule the deletion at the head
 that deleted it), and a file re-created after its deletion was ruled, or re-created

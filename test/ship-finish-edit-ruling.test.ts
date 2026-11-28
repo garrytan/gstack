@@ -325,6 +325,17 @@ describe('ruledEdits on deleted paths (GST-4139)', () => {
     expect(ruledAt(r.dir, ['src/gone.ts'], [note('src/gone.ts', head)], '0'.repeat(40)).refused[0]).toStartWith('src/gone.ts (git ls-tree could not read it at the tree finish routes');
   });
 
+  test('a deleted submodule clears like a file, even with log.showSignature on', () => {
+    const r = gitRepo();
+    r.git('config', 'log.showSignature', 'true');
+    r.git('update-index', '--add', '--cacheinfo', `160000,${r.git('rev-parse', 'HEAD')},vendor/sub`);
+    r.git('commit', '-qm', 'add a submodule');
+    r.git('rm', '-q', '--cached', 'vendor/sub');
+    r.git('commit', '-qm', 'remove the submodule');
+    const head = r.git('rev-parse', 'HEAD');
+    expect(ruledAt(r.dir, ['vendor/sub'], [note('vendor/sub', head)])).toEqual({ ruled: ['vendor/sub'], refused: [] });
+  });
+
   test('a base merge between the review and the deletion: the deletion still clears', () => {
     const r = gitRepo();
     r.git('checkout', '-q', '-b', 'feat');
