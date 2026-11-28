@@ -118,7 +118,9 @@ export const ruledEditLine = (p: string, n: RuledNote) => `RULED_EDIT: ${p} (rul
 /**
  * Which of `paths` an owner's `edit:<path>` ruling clears at `now` (a commit or tree; docs/ship-policy.md#ruled-edits): the ruling
  * names HEAD or an ancestor of it, both trees hold the path as one file under exactly this spelling with the same mode and bytes,
- * and no first-parent commit after the ruled head touches it. finish routes the cleared paths as RULED_EDIT and gstack-review-plan
+ * or neither holds it and a first-parent commit up to the ruled head deleted a file (or submodule) git held under exactly this spelling (a
+ * deletion, and each side of a rename, which git's --no-renames diff splits into a deletion and an addition), and no first-parent
+ * commit after the ruled head touches it. finish routes the cleared paths as RULED_EDIT and gstack-review-plan
  * leaves them out of the fix range (GST-3814), so both read a ruling the same way; `refused` names each ruled path that did not
  * clear, with why.
  */
@@ -129,11 +131,16 @@ export function ruledEdits(cwd: string, paths: readonly string[], now: string, e
   const entry = (tree: string, p: string) => { const ls = git(cwd, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', tree, '--', p]); const rows = ls.stdout.split('\0').filter(Boolean);
     return ls.status !== 0 || rows.length > 1 || rows.some(e => e.slice(e.indexOf('\t') + 1) !== p) ? null : rows[0] ?? ''; };
   const untouched = (head: string, p: string) => { const log = git(top, ['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${head}..HEAD`, '--', p]); return log.status === 0 && !log.stdout.trim(); };
+  const deleted = (head: string, p: string) => { const log = git(top, ['--literal-pathspecs', 'log', '--no-show-signature', '--first-parent', '--no-renames', '--diff-filter=D', '-1', '--format=%H', head, '--', p]); const c = log.stdout.trim();
+    return log.status === 0 && /^[0-9a-f]{40,64}$/.test(c) && entry(c, p) === '' && /^\d{6} (?:blob|commit) /.test(entry(`${c}^1`, p) ?? ''); };
   const refusal = (n: RuledNote, p: string) => {
-    if (!ancestor(n.head, 'HEAD')) return `ruled at ${n.head.slice(0, 12)}, which is not HEAD or an ancestor of it`;
-    const [at, cur] = [entry(n.head, p), entry(now, p)], where = (e: string | null) => e === at ? n.head.slice(0, 12) : 'the tree finish routes';
-    if (at === null || cur === null) return `git ls-tree could not read it at ${where(null)}`;
-    if (!at || !cur) return `no file at ${where('')}: a ruling covers a file git holds under this spelling, never a deletion`;
+    const h = n.head.slice(0, 12);
+    if (!ancestor(n.head, 'HEAD')) return `ruled at ${h}, which is not HEAD or an ancestor of it`;
+    const [at, cur] = [entry(n.head, p), entry(now, p)];
+    if (at === null || cur === null) return `git ls-tree could not read it at ${at === null ? h : 'the tree finish routes'}`;
+    if (!at && !cur && !(top && deleted(n.head, p))) return `no file at ${h} or in the tree finish routes, and no commit up to ${h} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling`;
+    if (!at && cur) return `no file at ${h}, but the tree finish routes holds one: a ruling on a deletion never covers re-creating the file`;
+    if (at && !cur) return `no file in the tree finish routes: a ruling on an edit never covers deleting the file; rule the deletion at the head that deleted it`;
     if (p.includes('\uFFFD')) return 'its spelling holds a replacement character (U+FFFD), so the file git changed may have another name';
     if (at !== cur) return `its mode or bytes differ from the ruled head ${n.head.slice(0, 12)}`;
     return top && untouched(n.head, p) ? '' : `a commit after ${n.head.slice(0, 12)} touches it, or git could not list them`;
