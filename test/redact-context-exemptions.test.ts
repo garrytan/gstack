@@ -462,6 +462,56 @@ describe("pii.phone.e164: GitHub Actions run and job ids in their id positions",
   );
 });
 
+// #4861: Go and TypeScript fixtures name the run id with a camelCase identifier, not a plain run word.
+describe("pii.phone.e164: an 11-digit run id after a camelCase run identifier (#4861)", () => {
+  table(
+    "pii.phone.e164",
+    "MEDIUM",
+    [
+      "\tRunGithubID: 12345678901,",
+      "  runId: 12345678901,",
+      "\tresolveRunDetection(t, db, d, 12345678901, createdAt)",
+      '{"runId":38969924945,"pr":3225}',
+      "const workflowRunID = 40477638211;",
+      "lastRun := 40477638211",
+      "RunGitHubId: 40477638211",
+      "s.getRunStatus(ctx, 40477638211)",
+    ],
+    [
+      // A phone-shaped value under a phone-named key, or a Run that is not a whole camelCase word, still reports.
+      "userPhone: 14155551234",
+      "phoneNumber: 14155551234",
+      "myRunnerPhone: 14155551234",
+      "callRunPhone: 14155551234",
+      "runPhone: 14155551234",
+      "RunTel: 14155551234",
+      "runMobile = 14155551234",
+      "runContact: 14155551234",
+      "phoneRun: 14155551234",
+      "contactRunId: 14155551234",
+      "runner: 14155551234",
+      "rerunnerId: 14155551234",
+      "brunId: 14155551234",
+      // A call that only mentions a run, or passes a phone-named argument, still reports.
+      "callRun(14155551234)",
+      "sendRunNotification(user, 14155551234)",
+      "resolveRunDetection(t, phone, 14155551234)",
+      "resolveRunDetection(t, db, \"x\", 14155551234)",
+      // Separated from the identifier, not 11 digits, or written with a + or separators.
+      "runId: 1, phone: 14155551234",
+      "runId 14155551234",
+      "runId: 4155550123",
+      "runId: +14155551234",
+      "runId: 1-415-555-1234",
+      // A plain run key in quoted JSON stays with the run-word rule, and the id must be the whole value.
+      '{"run": 14155551234}',
+      "runId: '14155551234-20261109173601'",
+      '"sourceRun": "14155551234 slice 4"',
+      "lastRun = 14155551234/2",
+    ],
+  );
+});
+
 describe("pii.phone.e164: run ids in a runs= list or an actions/runs/ path (GST-1227)", () => {
   table(
     "pii.phone.e164",
