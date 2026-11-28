@@ -319,7 +319,11 @@ stops holding gstack upgrades and never writes the record or removes the marker 
 `SUPERSEDED: run <id> …`, so an earlier /gstack-ship in the same thread never counts against this run's cap or
 clock (GST-4109); a rerun of the same start inside the same open run re-attaches. A start never lifts a stop:
 on a stopped ledger it re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a
-stopped run (a cap raise with the owner's `--approved-by` and `--words`).
+stopped run (a cap raise with the owner's `--approved-by` and `--words`). The same holds for a run that is past its
+limit but not yet stopped (an observe run stops only at its next note): while the checkout's /gstack-ship run record that
+opened after the ledger is still open, a `start` whose reading puts that ledger over its cap, or whose clock is past 100
+active minutes, records the stop, re-attaches, exits 3 and prints a `RESUME:` line instead of minting a new run. A
+/gstack-ship that has ended is superseded untouched.
 Continue an earlier run with `resume --run <id>`, which clears `superseded_by`. A `resume --meter capy` that moves a run onto the Capy counter needs `--reading`, the new
 epoch's baseline, or it would count the thread's whole counter as the run's use. The ledger and record are
 mirrored to a private Drive checkpoint (`GSTACK_SHIP_BUDGET_CHECKPOINT_DIR`, else the
