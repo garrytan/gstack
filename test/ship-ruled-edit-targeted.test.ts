@@ -52,9 +52,9 @@ const next = (stdout: string) => stdout.split('\n').find(l => l.startsWith('NEXT
 const dispatches = (stdout: string) => stdout.split('\n').filter(l => l.startsWith('DISPATCH: '));
 
 /** parseReviewTargeted with the receipt's own predicates (bin/gstack-ship-receipt write), for a record the reader made at `read`. */
+const useRepo = (repo: FixtureRepo) => { Object.assign(process.env, repo.env, ENV); delete process.env.GSTACK_APPROVALS_DIR; };
 function bind(repo: FixtureRepo, read: string, head: string) {
-  Object.assign(process.env, repo.env, ENV);
-  delete process.env.GSTACK_APPROVALS_DIR;
+  useRepo(repo);
   const productOf = (c: string) => spawnSync('git', ['patch-id', '--verbatim'], { input: spawnSync('git', ['diff', 'main', c, '--', '.', ':(exclude)VERSION', ':(exclude)CHANGELOG.md'], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).stdout, cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).stdout.split(' ')[0];
   const record = { classes: ['money'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head: read };
   return parseReviewTargeted(record, productOf(head)!, productOf, from => targetedClassesSince(repo.work, from, head, 'main'), from => plainDocsSince(repo.work, from, head, 'main'), undefined, from => ruledChangeSince(repo.work, from, head, 'main'));
@@ -139,6 +139,7 @@ const LEGACY_BILLING = 'export const legacyCapUsd = 50;\nexport function legacyC
 describe('a ruled deletion or rename after the read-only final review (GST-4139)', () => {
   test('a ruled code edit and a renamed changelog fragment: the stop prints every ruling, and with all three the plan is done and the receipt carries', () => {
     const { repo, passHead, head } = shipped({ 'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'), 'changelog.d/feat.md': null, 'changelog.d/ruled-deletions.md': FRAGMENT }, { 'changelog.d/feat.md': FRAGMENT });
+    useRepo(repo);
     const ran = patchAt(repo, passHead);
     const stop = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(next(stop.stdout)).toStartWith('NEXT: stop (');
@@ -161,6 +162,7 @@ describe('a ruled deletion or rename after the read-only final review (GST-4139)
 
   test('a ruled plain doc deletion: the plan is done and the record carries', () => {
     const { repo, passHead, head } = shipped({ 'guide/notes.md': null }, { 'guide/notes.md': '# Notes\n\nHow the label helper trims.\n' });
+    useRepo(repo);
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'guide/notes.md', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
@@ -171,6 +173,7 @@ describe('a ruled deletion or rename after the read-only final review (GST-4139)
 
   test('a ruled deletion of money code names money: one targeted reader on HEAD, and the old record does not carry', () => {
     const { repo, passHead, head } = shipped({ 'src/legacy-billing.ts': null }, { 'src/legacy-billing.ts': LEGACY_BILLING });
+    useRepo(repo);
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'src/legacy-billing.ts', head).status).toBe(0);
     expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual(['money']);
@@ -184,6 +187,7 @@ describe('a ruled deletion or rename after the read-only final review (GST-4139)
 
   test('a ruled deletion of a docs claim is read fresh: the receipt refuses the old record', () => {
     const { repo, passHead, head } = shipped({ 'guide/pricing.md': null }, { 'guide/pricing.md': '# Pricing\n\ncharge() caps spend at 25 USD per run.\n' });
+    useRepo(repo);
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'guide/pricing.md', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
