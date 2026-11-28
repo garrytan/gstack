@@ -110,6 +110,8 @@ export interface Ledger {
   clock_from?: string;
   /** The run a later start on the same record opened instead of re-attaching this one (GST-4109); resume clears it. */
   superseded_by?: string;
+  /** The /ship run id whose preflight opened the checkout's run record right after this ledger's start (GST-4132, lib/ship-run-live.ts bindPreflightLedger). */
+  ship_run?: string;
 }
 
 /** A refusal: exit 2 for usage and validation (stderr), exit 3 for a stop. */

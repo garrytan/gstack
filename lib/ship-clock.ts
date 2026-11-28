@@ -26,20 +26,33 @@ export const PARKED_AFTER_MS = 300_000;
 
 export const clockFrom = (l: Pick<Ledger, 'created_at' | 'clock_from'>) => l.clock_from ?? l.created_at;
 
+/** The canonical git toplevel of `cwd` (the form a ledger's checkout records), or '' where git cannot resolve one (a deleted directory, no checkout). */
+export function gitToplevel(cwd: string): string {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 10_000 });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
+
 /**
  * The run's clock in minutes since clockFrom: wall, parked (each stretch between call-log rows, or from the clock's start to the first
  * row and from the last row to now, past PARKED_AFTER_MS) and active (wall minus parked), which the 100-minute stop compares. A row
- * counts when it ran in the run's checkout (a row from before rows carried a cwd counts too), lasting as long as it ran, and so does this
- * process's own pending row. With no row in the window (no call log: off Capy) the clock is wall time and source is wall.
+ * counts when it ran in the run's checkout, lasting as long as it ran, and so does this process's own pending row (a row from before rows
+ * carried a cwd counts too). In the checkout means the row's cwd has the checkout as its git toplevel (GST-4132): a plain subdirectory
+ * counts, a nested checkout or submodule under it does not; a cwd git cannot resolve (since deleted) falls back to the path prefix. With no row in the window (no call log: off Capy) the clock is wall time and source is wall.
  */
 export function runClock(l: Pick<Ledger, 'created_at' | 'clock_from' | 'checkout'>, env: NodeJS.ProcessEnv, now = Date.now()): { active: number; wall: number; parked: number; source: 'log' | 'wall' } {
   const from = Date.parse(clockFrom(l));
   const wall = Math.max(0, now - from);
   const self = pendingRow();
-  const here = (cwd: string | undefined) => !cwd || !l.checkout || cwd === l.checkout || cwd.startsWith(l.checkout + path.sep);
-  const spans = [...readCallLog(callLogFile(env)), ...(self ? [self] : [])].filter(r => here(r.cwd))
-    .map(r => [Date.parse(r.start), Date.parse(r.start) + Math.max(0, r.ms)] as const)
-    .filter(([s, e]) => e >= from && s <= now).map(([s, e]) => [Math.max(s, from), Math.min(e, now)] as const).sort((a, b) => a[0] - b[0]);
+  const tops = new Map<string, string>();
+  const here = (cwd: string | undefined) => {
+    if (!cwd || !l.checkout || cwd === l.checkout) return true;
+    if (!tops.has(cwd)) tops.set(cwd, gitToplevel(cwd));
+    const top = tops.get(cwd)!;
+    return top ? top === l.checkout : cwd.startsWith(l.checkout + path.sep);
+  };
+  const spans = [...readCallLog(callLogFile(env)), ...(self ? [self] : [])]
+    .map(r => ({ cwd: r.cwd, s: Date.parse(r.start), e: Date.parse(r.start) + Math.max(0, r.ms) }))
+    .filter(r => r.e >= from && r.s <= now && here(r.cwd)).map(r => [Math.max(r.s, from), Math.min(r.e, now)] as const).sort((a, b) => a[0] - b[0]);
   if (!spans.length) return { active: wall / 60_000, wall: wall / 60_000, parked: 0, source: 'wall' };
   let parked = 0, cursor = from;
   for (const [s, e] of [...spans, [now, now] as const]) {

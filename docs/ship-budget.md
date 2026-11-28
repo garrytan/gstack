@@ -84,7 +84,9 @@ ship/DRIVER.md stops a run past 100 minutes. Measured conductors ran past it in 
 line of prose (handoffs/ship-conductor-cost-2026-11-16), so it is now code (`lib/ship-clock.ts`). The clock counts
 active minutes, not wall time (GST-4109): any stretch longer than 5 minutes with no gstack call in the call log
 (below) is the lane parked on CI, a reviewer it ended its turn on, or a Captain's ruling, so only its first 5 minutes
-count. Only calls made in the run's own checkout count, so another lane on the same machine never keeps it running. A run that keeps calling gstack, such as a pass or phase loop that never settles, never parks, so it still
+count. Only calls made in the run's own checkout count (a call whose working directory has that checkout as its git
+toplevel; a nested checkout or submodule inside it is another checkout, GST-4132), so another lane on the same machine
+never keeps it running. A run that keeps calling gstack, such as a pass or phase loop that never settles, never parks, so it still
 stops at 100 minutes. With no call log (off Capy) the clock is wall time. In observe mode the first `note`, or
 `gstack-ship-phase run --record`, past 100 active minutes from the ledger's start prints
 
@@ -317,14 +319,29 @@ ledger has already gone past its start (a note, a check or a handoff), whose /gs
 ended, or that started over 5 minutes ago mints a new run, marks the earlier ledger `superseded_by` it (so it
 stops holding gstack upgrades and never writes the record or removes the marker again) and prints
 `SUPERSEDED: run <id> …`, so an earlier /gstack-ship in the same thread never counts against this run's cap or
-clock (GST-4109); a rerun of the same start inside the same open run re-attaches. A start never lifts a stop:
-on a stopped ledger it re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a
-stopped run (a cap raise with the owner's `--approved-by` and `--words`). The same holds for a run that is past its
-limit but not yet stopped (an observe run stops only at its next note): while the checkout's /gstack-ship run record that
-opened after the ledger is still open, a `start` whose reading puts that ledger over its cap, or whose clock is past 100
-active minutes, records the stop, re-attaches, exits 3 and prints a `RESUME:` line instead of minting a new run. A
-/gstack-ship that has ended is superseded untouched.
-Continue an earlier run with `resume --run <id>`, which clears `superseded_by`. A `resume --meter capy` that moves a run onto the Capy counter needs `--reading`, the new
+clock (GST-4109). While the checkout's /gstack-ship run record is that ledger's and still open (preflight bound the
+ledger to its run id, or for an older ledger the record opened after it), `start` always re-attaches the run, however far it
+got: a stricter `--token-cap` (lower, or a cap where the run had none) applies and prints `CAP: lowered …`, while a higher
+cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` with the owner's words raises or removes
+one (GST-4132). A start never lifts a stop: on a stopped ledger it
+re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run (a cap raise with the
+owner's `--approved-by` and `--words`). Every re-attach first checks the run's limits at this start's reading (an observe
+run stops only at its next note): a run past its cap, or past 100 active minutes, records the stop, exits 3 and prints a
+`RESUME:` line. A /gstack-ship that has ended is superseded untouched. In full:
+
+| The checkout's run record | Ledger open, within its limits | Open, past a limit | Stopped | Closed |
+|---|---|---|---|---|
+| Open, and this ledger's | re-attach, exit 0 | record the stop, re-attach, exit 3 | re-attach, exit 3 | new run |
+| Ended after the ledger started | supersede, exit 0 | supersede untouched, exit 0 | re-attach, exit 3 | new run |
+| None, or another run's | a rerun within 5 minutes and before any progress re-attaches (exit 3 past a limit); otherwise supersede, exit 0 | the same | re-attach, exit 3 | new run |
+
+`start` decides and writes while holding the earlier ledger's lock, so a `note --run <old>` racing it lands before the
+supersede (which then points the record at the new run) or finds the old run superseded, and a second `start` racing it
+re-reads the record and joins the run the first one opened; and it refuses `--ledger <path>`
+when the path is the earlier ledger's file (by path, symlink or hard link), which a new run would overwrite.
+Continue an earlier run with `resume --run <id>`, which clears `superseded_by` and marks the newest run that had
+superseded it superseded in turn (`SUPERSEDED: run <id> superseded run <id>, and this resume …`), so that run stops
+holding gstack upgrades; a closed one is left as it was (GST-4132). A `resume --meter capy` that moves a run onto the Capy counter needs `--reading`, the new
 epoch's baseline, or it would count the thread's whole counter as the run's use. The ledger and record are
 mirrored to a private Drive checkpoint (`GSTACK_SHIP_BUDGET_CHECKPOINT_DIR`, else the
 project-user Drive folder on Capy) bound to the run id and their hashes, so after a machine

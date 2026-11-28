@@ -9,12 +9,15 @@
  * stamped). A stopped run can still claim its fix-check grant and resume, so it keeps
  * the hold, and so does a record that is missing, open, legacy, unreadable, older than the ledger or another ledger's.
  * A ledger a later start superseded (superseded_by) no longer holds either.
- * The same ownership ends a finished run (endClosedRun, GST-4109): an open record whose own ledger closed (Step 22's close) is marked
- * finished, so it no longer blocks the next /ship on the checkout, while a record whose ledger is still open keeps blocking.
+ * A finished run ends (endClosedRun, GST-4109): an open record whose own ledger closed (Step 22's close) is marked finished, so it no
+ * longer blocks the next /ship on the checkout, while a record whose ledger is still open keeps blocking. Its own ledger is the one its
+ * preflight bound to its run id (bindPreflightLedger, GST-4132), never one picked by timing.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { changeRunRecord, ownerGone, readRunRecord, type RunRecord } from './ship-run-record';
+import { mutateLedger } from './ship-budget';
+import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
+import { resolveStateRoot } from './state-root';
 
 export const LEDGER_HOLD_MS = 360 * 60_000;
 export const REVIEW_START_HOLD_MS = 120 * 60_000;
@@ -43,22 +46,37 @@ const owns = (ledgers: Ledgers, l: Record<string, any>) => (r: RunRecord) => {
 };
 
 /**
- * End a finished run: when the checkout's record is open and its own ledger (owns) closed after the record opened and belongs to that
- * record's run (the record opened within PREFLIGHT_AFTER_START_MS of the ledger's start, as /ship's start-then-preflight does, or the
- * ledger noted or reserved after the record opened), mark it finished (ended_by gstack-ship-budget close) and return the RUN_ENDED
- * line; null when there is nothing to end. Any other ledger belongs to an earlier run (a later run that wrote no ledger of its own,
- * such as an unmetered start, sits behind it), so its late close never ends that record. `checkout` is the git toplevel a ledger records.
+ * Bind the ledger of the /ship whose preflight just opened `run`'s record (GST-4132): the one newest parent ledger for the checkout that is
+ * open, unsuperseded and unbound, and started at most PREFLIGHT_AFTER_START_MS before this preflight began (/ship's start-then-preflight;
+ * measured from the preflight's start, so a slow fetch or merge never pushes its own ledger out of the window), and not started under
+ * another harness process than this preflight's `owner` (a harness every session shares, such as capy-server, proves nothing).
+ * No such ledger (an unmetered /ship, a start long before its preflight, two started at once) binds nothing, so its close ends no record.
+ * A bind that cannot take the ledger's lock is skipped: the record then stays open until skill-end, stop or abandon end it.
+ */
+export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, run: string, preflightAt: string, owner: RunOwner | null = null): void {
+  const began = Date.parse(preflightAt);
+  const otherSession = (o: RunOwner | undefined) => !!o && !!owner && !o.shared && !owner.shared
+    && (o.machine !== owner.machine || o.boot !== owner.boot || o.pid !== owner.pid || o.start !== owner.start);
+  const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => l.checkout === checkout && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
+    && created(l) <= began && began - created(l) <= PREFLIGHT_AFTER_START_MS && !otherSession(l.owner));
+  const newest = Math.max(...candidates.map(x => created(x.l)));
+  const mine = candidates.filter(x => created(x.l) === newest);
+  if (mine.length !== 1) return;
+  try { mutateLedger(mine[0]!.file, env, l => { if (!l.closed_at && !l.superseded_by && !l.ship_run) l.ship_run = run; }); } catch { /* unbound: fails closed */ }
+}
+
+/**
+ * End a finished run: when the checkout's record is open and the ledger its preflight bound to its run (bindPreflightLedger) has closed,
+ * mark it finished (ended_by gstack-ship-budget close) and return the RUN_ENDED line; null when there is nothing to end. Any other
+ * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
+ * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
 export function endClosedRun(checkout: string, stateRoot: string): string | null {
   const read = readRunRecord(checkout);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
-  const ledgers = shipLedgers(stateRoot).filter(x => x.l.checkout === checkout);
-  const mine = ledgers.find(x => owns(ledgers, x.l)(read.record));
-  const opened = Date.parse(read.record.started_at);
-  const worked = mine && (opened - created(mine.l) <= PREFLIGHT_AFTER_START_MS
-    || [...(mine.l.notes ?? []), ...(mine.l.reservations ?? [])].some((x: { at?: string }) => Date.parse(String(x.at)) >= opened));
-  if (!mine?.l.closed_at || opened > Date.parse(mine.l.closed_at) || !worked) return null;
   const run = read.record.run;
+  const mine = shipLedgers(stateRoot).find(x => x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
+  if (!mine) return null;
   const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' });
   return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(mine.file))} closed at ${mine.l.closed_at})` : null;
 }
