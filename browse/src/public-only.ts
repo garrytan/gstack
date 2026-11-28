@@ -177,13 +177,15 @@ export function refusalCount(): number {
 }
 
 /**
- * A command error during which the guard refused a connection names that
- * refusal, so the agent sees what was refused and the fix instead of a bare
- * ERR_SOCKS_CONNECTION_FAILED. Refusals exist only in public-only mode.
+ * A command error that names a host the guard refused while the command ran
+ * leads with that refusal, so the agent sees what was refused and the fix
+ * instead of a bare ERR_SOCKS_CONNECTION_FAILED. A refusal of some other host
+ * (another session's, or a page's tracker) is left out. Refusals exist only in
+ * public-only mode.
  */
 export function withRefusal(message: string, since: number): string {
   if (message.includes(PUBLIC_ONLY_CODE)) return message;
-  const refusal = refusalsSince(since)[0];
+  const refusal = refusalsSince(since).find(r => message.includes(r.target.replace(/:\d+$/, '')));
   return refusal ? `${refusalMessage(refusal.target, refusal.reason)}\n(${message})` : message;
 }
 

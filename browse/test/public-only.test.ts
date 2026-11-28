@@ -117,11 +117,13 @@ describe('refusal errors', () => {
     const before = Date.now();
     expect(withRefusal('net::ERR_SOCKS_CONNECTION_FAILED', before)).toBe('net::ERR_SOCKS_CONNECTION_FAILED');
     recordRefusal('10.0.0.5:80', 'private address');
-    const message = withRefusal('net::ERR_SOCKS_CONNECTION_FAILED', before);
+    expect(withRefusal('net::ERR_SOCKS_CONNECTION_FAILED at http://203.0.114.1/', before)).toBe('net::ERR_SOCKS_CONNECTION_FAILED at http://203.0.114.1/');
+    expect(withRefusal('locator.click: Timeout 5000ms exceeded', before)).toBe('locator.click: Timeout 5000ms exceeded');
+    const message = withRefusal('net::ERR_SOCKS_CONNECTION_FAILED at http://10.0.0.5/', before);
     expect(message).toStartWith(`public-only refused 10.0.0.5:80 (private address) [${PUBLIC_ONLY_CODE}]. fix:`);
     expect(message).toContain("run 'browse disconnect'");
     expect(message).toContain('BROWSER.md#public-only-mode');
-    expect(message).toEndWith('(net::ERR_SOCKS_CONNECTION_FAILED)');
+    expect(message).toEndWith('(net::ERR_SOCKS_CONNECTION_FAILED at http://10.0.0.5/)');
     expect(withRefusal('net::ERR_FAILED', Date.now() + 1000)).toBe('net::ERR_FAILED');
   });
 });

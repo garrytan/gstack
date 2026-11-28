@@ -15,7 +15,7 @@ const launchers = {
   perl: Bun.which('perl'),
 };
 
-function run(shell: string, arm: keyof typeof launchers | 'none', mode = 'ready', skip = false, platform = 'Darwin') {
+function run(shell: string, arm: keyof typeof launchers | 'none', mode = 'ready', skip = false, platform = 'Darwin', extraEnv: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'aside-probe-'));
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -42,7 +42,7 @@ esac
     const script = mode === 'hang' ? probe.replaceAll('30 "$@"', '1 "$@"') : probe;
     const result = spawnSync(executable, ['-c', script], {
       encoding: 'utf8', timeout: 5000,
-      env: { HOME: root, PATH: bin, MODE: mode, CALLS: join(root, 'calls'), GSTACK_SKIP_ASIDE: skip ? '1' : '', ...(platform ? { GSTACK_PLATFORM: platform } : {}) },
+      env: { HOME: root, PATH: bin, MODE: mode, CALLS: join(root, 'calls'), GSTACK_SKIP_ASIDE: skip ? '1' : '', ...(platform ? { GSTACK_PLATFORM: platform } : {}), ...extraEnv },
     });
     let calls = '';
     try { calls = readFileSync(join(root, 'calls'), 'utf8'); } catch {}
@@ -111,5 +111,21 @@ describe('emitted Aside readiness probe', () => {
         expect(run(shell, arm, 'hang').output).toBe('ASIDE_TIMEOUT: probe deadline exceeded\n');
       });
     }
+  }
+});
+
+describe('the Aside probe under BROWSE_PUBLIC_ONLY (#4812)', () => {
+  for (const shell of shells) {
+    const shellTest = Bun.which(shell) && launchers.timeout ? test : test.skip;
+    shellTest(`${shell}: on, or any value browse rejects, skips Aside without calling it; off and unset keep the probe`, () => {
+      for (const value of ['1', 'true', 'on', 'TRUE', 'yes', ' 1']) {
+        const r = run(shell, 'timeout', 'ready', false, 'Darwin', { BROWSE_PUBLIC_ONLY: value });
+        expect(r.output).toBe('ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY\n');
+        expect(r.calls).toBe('');
+      }
+      for (const value of ['', '0', 'false', 'off']) {
+        expect(run(shell, 'timeout', 'ready', false, 'Darwin', { BROWSE_PUBLIC_ONLY: value }).output).toStartWith('READY: ');
+      }
+    });
   }
 });
