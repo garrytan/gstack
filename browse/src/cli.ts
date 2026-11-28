@@ -17,6 +17,7 @@ import { readPidStartTime, readPidCmdline } from './xvfb';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { resolveConfig, ensureStateDir, readVersionHash, isPairAgentEnabled, resolveChromiumProfile } from './config';
 import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING } from './proxy-config';
+import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
 import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
@@ -197,6 +198,8 @@ interface ServerState {
   proxyBypass?: string;
   /** #3440: started with BROWSE_PROXY_URL=direct where that bypasses the system proxy settings. */
   proxyDirect?: boolean;
+  /** #4812: started in public-only mode. */
+  publicOnly?: boolean;
   /** Xvfb child PID for cleanup on disconnect. */
   xvfbPid?: number;
   xvfbStartTime?: string;
@@ -527,9 +530,11 @@ export function proxyMismatchLines(flags: GlobalFlags, state: ServerState, env: 
  * BROWSE_PROXY_USER/PASS, so those are blanked for the daemon, which inherits
  * this environment and would otherwise see the creds twice (#3457).
  */
-function proxyServerEnv(flags: Partial<Pick<GlobalFlags, 'proxyUrl' | 'proxySource' | 'proxyBypass' | 'explicitDirect'>> | null | undefined): Record<string, string> {
-  if (!flags?.proxyUrl) return flags?.explicitDirect ? { BROWSE_PROXY_URL: 'direct' } : {};
+function proxyServerEnv(flags: Partial<Pick<GlobalFlags, 'proxyUrl' | 'proxySource' | 'proxyBypass' | 'explicitDirect' | 'publicOnly' | 'trustedUpstream'>> | null | undefined): Record<string, string> {
+  const publicOnly = flags?.publicOnly ? { BROWSE_PUBLIC_ONLY: '1', ...(flags.trustedUpstream ? { BROWSE_PUBLIC_ONLY_UPSTREAM: 'trusted' } : {}) } : {};
+  if (!flags?.proxyUrl) return { ...(flags?.explicitDirect ? { BROWSE_PROXY_URL: 'direct' } : {}), ...publicOnly };
   return {
+    ...publicOnly,
     BROWSE_PROXY_URL: flags.proxyUrl,
     BROWSE_PROXY_USER: '',
     BROWSE_PROXY_PASS: '',
@@ -564,7 +569,7 @@ export function buildRestartEnv(
  * the same port, watchdog setting, proxy and config hash. Pure + exported for tests.
  */
 export function buildHeadedServerEnv(
-  globalFlags: Pick<GlobalFlags, 'proxyUrl' | 'configHash' | 'explicitDirect'> & Partial<Pick<GlobalFlags, 'proxySource' | 'proxyBypass'>>,
+  globalFlags: Pick<GlobalFlags, 'proxyUrl' | 'configHash' | 'explicitDirect'> & Partial<Pick<GlobalFlags, 'proxySource' | 'proxyBypass' | 'publicOnly' | 'trustedUpstream'>>,
 ): Record<string, string> {
   return {
     BROWSE_HEADED: '1',
@@ -938,6 +943,11 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // hint. No silent restart — that would drop tab state, cookies, and
     // logged-in sessions without warning.
     if (desiredHash && state.configHash && state.configHash !== desiredHash) {
+      if (!!state.publicOnly !== !!flags?.publicOnly) {
+        console.error(`[browse] the running browse daemon was started ${state.publicOnly ? 'in' : 'without'} public-only mode, so it was not reused.`);
+        console.error(`[browse] fix: run 'browse disconnect', then run this command again.`);
+        process.exit(1);
+      }
       const proxyLines = flags && proxyMismatchLines(flags, state);
       if (proxyLines) {
         for (const line of proxyLines) console.error(`[browse] ${line}`);
@@ -955,7 +965,7 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
     // Same path: existing daemon is plain (no flags) but caller passes
     // --proxy/--headed. Refuse for the same reason — apply explicitly via
     // disconnect+reconnect.
-    if (desiredHash && !state.configHash && (flags?.proxyUrl || flags?.headed || flags?.explicitDirect)) {
+    if (desiredHash && !state.configHash && (flags?.proxyUrl || flags?.headed || flags?.explicitDirect || flags?.publicOnly)) {
       console.error(`[browse] existing daemon was started without --proxy/--headed${flags?.explicitDirect ? ' or BROWSE_PROXY_URL=direct' : ''}.`);
       console.error(`[browse] run 'browse disconnect' first to apply new flags.`);
       process.exit(1);
@@ -1036,6 +1046,11 @@ async function ensureServer(flags?: GlobalFlags): Promise<ServerState> {
       console.error('[browse] Starting server in headed mode...');
     } else {
       console.error('[browse] Starting server...');
+    }
+    if (flags?.publicOnly) {
+      console.error(flags.trustedUpstream
+        ? `[browse] public-only: on, trusting the HTTP(S) proxy ${flags.redactedProxyUrl} to block private addresses for page traffic (BROWSE_PUBLIC_ONLY_UPSTREAM=trusted)`
+        : '[browse] public-only: on (loopback, private and other non-public addresses are refused)');
     }
     return await startServer(extraEnv);
   } finally {
@@ -1373,6 +1388,10 @@ export interface GlobalFlags {
   explicitDirect: boolean;
   /** Whether --headed was passed. */
   headed: boolean;
+  /** Public-only mode (#4812): --public-only or BROWSE_PUBLIC_ONLY. */
+  publicOnly: boolean;
+  /** BROWSE_PUBLIC_ONLY_UPSTREAM=trusted with public-only on. */
+  trustedUpstream: boolean;
   /** Hash of (proxy + headed + explicit direct) for daemon-mismatch check. */
   configHash: string;
   /** Redacted form of proxyUrl, safe for logs. */
@@ -1393,6 +1412,7 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
   const out: string[] = [];
   let proxyUrl: string | null = null;
   let headed = false;
+  let publicOnlyFlag = false;
   let forceRestart = false;
   const leadingSession: string[] = [];
 
@@ -1420,6 +1440,7 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
       continue;
     }
     if (arg === '--headed') { headed = true; continue; }
+    if (arg === '--public-only') { publicOnlyFlag = true; continue; }
     out.push(arg);
   }
   out.splice(1, 0, ...leadingSession);
@@ -1427,8 +1448,18 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
   // Resolve --proxy, BROWSE_PROXY_URL or the standard proxy variables, with
   // creds embedded (server reads BROWSE_PROXY_URL from env, which passes to
   // the child without ps-aux exposure).
-  const proxy = resolveProxy(proxyUrl, env);
+  const publicOnly = publicOnlyFromEnv(env, publicOnlyFlag);
+  const proxy = resolveProxy(proxyUrl, env, publicOnly.on);
   const direct = !proxy.url && explicitDirect(env, platform);
+  if (publicOnly.on && headed) {
+    throw new PublicOnlyConfigError('drop --headed, or run without --public-only and BROWSE_PUBLIC_ONLY', '--public-only cannot be combined with --headed yet');
+  }
+  if (publicOnly.on && proxy.url && /^https?:/.test(proxy.url) && !publicOnly.trustedUpstream) {
+    throw new PublicOnlyConfigError(
+      `use a socks5:// proxy, unset ${proxy.source}, or set BROWSE_PUBLIC_ONLY_UPSTREAM=trusted if that proxy blocks private addresses itself`,
+      `public-only mode cannot guard page traffic through the HTTP(S) proxy from ${proxy.source}`,
+    );
+  }
 
   return {
     args: out,
@@ -1438,7 +1469,9 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
     proxyWarning: proxy.warning,
     explicitDirect: direct,
     headed,
-    configHash: computeConfigHash({ proxyUrl: proxy.url, headed, noProxyRules: proxy.noProxyRules, explicitDirect: direct }),
+    publicOnly: publicOnly.on,
+    trustedUpstream: publicOnly.trustedUpstream,
+    configHash: computeConfigHash({ proxyUrl: proxy.url, headed, noProxyRules: proxy.noProxyRules, explicitDirect: direct, publicOnly: publicOnly.on, trustedUpstream: publicOnly.trustedUpstream }),
     redactedProxyUrl: redactProxyUrl(proxy.url),
     forceRestart,
   };
@@ -1843,7 +1876,7 @@ async function main() {
     if (err instanceof ProxyConfigError) {
       console.error(`[browse] error: ${err.message}`);
       console.error(`[browse] hint: ${err.hint}`);
-      process.exit(1);
+      process.exit(err instanceof PublicOnlyConfigError ? 2 : 1);
     }
     throw err;
   }
@@ -1909,6 +1942,11 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
   // connect must be handled BEFORE ensureServer() because it needs
   // to restart the server in headed mode with the Chrome extension.
   if (command === 'connect') {
+    if (globalFlags.publicOnly) {
+      console.error('[browse] error: public-only mode cannot drive the headed browser (connect) yet');
+      console.error('[browse] hint: run connect without --public-only and BROWSE_PUBLIC_ONLY, or use headless browse commands');
+      process.exit(2);
+    }
     // Check if already in headed mode and healthy
     const existingState = readState();
     if (existingState && existingState.mode === 'headed' && isProcessAlive(existingState.pid)) {

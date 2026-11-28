@@ -28,6 +28,7 @@ import { ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
 import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
+import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
 import { withCdpSession } from './cdp-bridge';
 import { applyDevice } from './device-emulation';
@@ -345,6 +346,8 @@ export class BrowserManager {
   // points this at the local bridge (socks5://127.0.0.1:<bridgePort>); for
   // HTTP/HTTPS or unauth SOCKS5, it's the upstream URL directly.
   private proxyConfig: { server: string; bypass?: string; username?: string; password?: string } | null = null;
+  /** Public-only mode (#4812): the guard's (or trusted upstream's) proxy server, or null when off. */
+  private publicOnlyServer: string | null = null;
   private pages: Map<number, Page> = new Map();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
@@ -608,6 +611,18 @@ export class BrowserManager {
   }
 
   /**
+   * Public-only mode (#4812): pin the proxy server.ts just set as the only
+   * one every later launch may use (proxyLaunchArgs checks it).
+   */
+  setPublicOnly(): void {
+    this.publicOnlyServer = this.proxyConfig?.server ?? null;
+  }
+
+  isPublicOnly(): boolean {
+    return this.publicOnlyServer !== null;
+  }
+
+  /**
    * Playwright passes a configured proxy explicitly as --proxy-server, so only
    * a session browse resolved to direct was exposed: `BROWSE_PROXY_URL=direct`
    * on a machine with HTTPS_PROXY set still routed every `goto` through that
@@ -616,6 +631,10 @@ export class BrowserManager {
    * would otherwise pick a proxy browse did not resolve (forcesDirect).
    */
   private proxyLaunchArgs(): string[] {
+    if (this.publicOnlyServer !== null) {
+      assertPublicOnlyLaunch(this.proxyConfig, this.publicOnlyServer);
+      return [WEBRTC_PROXIED_ONLY_ARG];
+    }
     return !this.proxyConfig && forcesDirect(process.env) ? [DIRECT_PROXY_ARG] : [];
   }
 

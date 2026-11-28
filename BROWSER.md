@@ -312,7 +312,7 @@ $B connect                       # headed Chromium + Side Panel extension
 5. [Snapshot system + ref-based selection](#snapshot-system)
 6. [Browser-skills runtime](#browser-skills-runtime)
 7. [Domain-skills (per-site agent notes)](#domain-skills)
-8. [Real-browser mode (`$B connect`)](#real-browser-mode) — including [`--headed` + `--proxy` + `--navigate` (v1.28.0.0)](#headed-mode--proxy--browser-native-downloads-v12800) and [Aside and third-party drives (v1.72.0.0+)](#aside-and-third-party-drives-v17200)
+8. [Real-browser mode (`$B connect`)](#real-browser-mode) — including [`--headed` + `--proxy` + `--navigate` (v1.28.0.0)](#headed-mode--proxy--browser-native-downloads-v12800), [Aside and third-party drives (v1.72.0.0+)](#aside-and-third-party-drives-v17200) and [Public-only mode](#public-only-mode)
 9. [Side Panel + sidebar agent](#side-panel--sidebar-agent)
 10. [Pair-agent — remote agents over an ngrok tunnel](#pair-agent)
 11. [Authentication + tokens](#authentication)
@@ -1126,6 +1126,68 @@ startup with a redacted error after 3 retries (5s budget). Mid-stream
 upstream drop — bridge kills the affected client connection only; no
 transport retries that could corrupt browser traffic.
 
+### Public-only mode
+
+Turn this on when an agent reads pages you don't trust (social posts, vendor
+sites, search results) and those pages must not reach the machine browse runs
+on or the network around it:
+
+```bash
+$B --public-only goto https://example.com
+# or, for every command in a session or harness:
+export BROWSE_PUBLIC_ONLY=1
+```
+
+It is off by default, and with it off nothing changes: `localhost:3000` and
+RFC 1918 dev servers work exactly as before. `BROWSE_PUBLIC_ONLY` takes `1`,
+`true` or `on` (and `0`, `false`, `off` or empty for off); any other value
+stops the command with exit code 2, so a typo never leaves the guard off.
+Like `--proxy`, it is daemon-startup config: a public-only command never reuses
+a daemon started without it (and the reverse), and says so; run
+`$B disconnect` to switch.
+
+**What it does.** browse starts a small SOCKS5 guard on 127.0.0.1 and makes it
+Chromium's only proxy, with no bypass list, so every connection Chromium makes
+goes through it: navigations, redirects, popups, frames, images and scripts,
+`fetch`, WebSockets, workers, downloads, and browse's own `download` and
+`scrape` fetches. For each connection the guard refuses the destination when
+the address, or any address its name resolves to, is not a public internet
+address: loopback (`127.0.0.0/8`, `::1`, `localhost`, `*.localhost`),
+private (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), carrier-grade NAT
+(`100.64/10`), link-local and cloud metadata (`169.254/16`, `fe80::/10`), and
+every other range IANA marks as not globally reachable, plus anything on this
+machine's own networks (each interface address with its prefix). It refuses
+when DNS fails. An allowed name is connected to the exact address that was
+checked, so a DNS answer that changes between the check and the connection
+(DNS rebinding) cannot redirect it. WebRTC may not send UDP outside the proxy.
+Before every launch browse checks that the guard is still the only proxy, that
+no bypass list is set, and that `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK`
+is unset; otherwise Chromium does not start.
+
+**What you see.** A refused navigation, download or redirect fails with
+`public-only refused <host:port> (<reason>) [PUBLIC_ONLY_REFUSED]` and the fix.
+Refused subresources fail inside the page. The daemon log has one
+`[browse] [public-only] refused ...` line per destination a minute, and
+`/health` reports `publicOnly.refused`, the number refused so far.
+
+**Upstream proxies.** A `socks5://` upstream (from `--proxy` or the
+environment) is chained behind the guard, which hands it the checked address,
+never the name; so a name is resolved on this machine, not by the upstream.
+An HTTP(S) upstream is refused, because browse can't see what goes through it,
+unless you set `BROWSE_PUBLIC_ONLY_UPSTREAM=trusted` to say that proxy blocks
+private addresses itself. Then nothing skips the proxy (loopback included),
+the CLI prints that the proxy is doing the blocking, and browse's own checks on
+navigations and downloads are a second line, not a guarantee.
+
+**Not covered.** `--headed` and `$B connect` are refused in public-only mode
+for now, because the sidebar talks to local ports pages must not reach. Skills
+that drive the Aside browser first skip it when `BROWSE_PUBLIC_ONLY` is on and
+use browse's own browser, because Aside is not guarded. A page can still make
+this machine look a name up in DNS (it can't connect to the answer). `file://`
+URLs follow browse's usual path rules. Chromium's sandbox is unchanged; on a
+root container with `--no-sandbox`, add an egress firewall as well. A public
+server that forwards to its own internal network is outside browse's reach.
+
 ---
 
 ## Side Panel + sidebar agent
@@ -1785,6 +1847,8 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 | `BROWSE_CDP_URL` | (none) | Set to `channel:chrome` for real-browser mode |
 | `BROWSE_CDP_PORT` | 0 | CDP port (used internally) |
 | `BROWSE_HEADLESS_SKIP` | 0 | Skip Chromium launch entirely (test harness only) |
+| `BROWSE_PUBLIC_ONLY` | unset | `1`, `true` or `on`: refuse loopback, private and other non-public addresses for every page load ([Public-only mode](#public-only-mode)) |
+| `BROWSE_PUBLIC_ONLY_UPSTREAM` | unset | `trusted`: allow public-only behind an HTTP(S) proxy that blocks private addresses itself |
 | `BROWSE_TUNNEL` | 0 | Activate the dual-listener tunnel architecture (requires `NGROK_AUTHTOKEN`) |
 | `BROWSE_TUNNEL_LOCAL_ONLY` | 0 | Test-only — bind both listeners locally without ngrok |
 | `BROWSE_SESSION` | unset (agent harness calls get `agent-<pid>`) | CLI side: this caller's session name; empty or `off` turns sessions off |
