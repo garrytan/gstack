@@ -326,6 +326,26 @@ describe('the 100-minute stop', () => {
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     expect(ok.stdout).not.toContain('past 100 minutes');
   });
+
+  // Value: protects=gstack calls in a nested checkout or submodule under the run's checkout never count as the parent run's active time, while a
+  //   plain subdirectory of the checkout still does; fails_when=a lane working in a nested checkout keeps the parent checkout's parked run ticking
+  //   until it stops at 100 minutes, because the clock compared path prefixes (GSTA-892 ruled note at lib/ship-clock.ts:39);
+  //   why_new=the case above used a sibling directory; seam=the call log's cwd field; no_claim=a cwd deleted since its row, which falls back to the prefix
+  test("a nested checkout's gstack calls do not keep the parent checkout's clock running; a subdirectory's do", () => {
+    for (const [where, stops] of [['nested', false], ['src', true]] as const) {
+      const b = box();
+      start(b);
+      backdate(b, 180, false);
+      const dir = path.join(b.repo, where === 'nested' ? 'vendor/nested' : 'src');
+      fs.mkdirSync(dir, { recursive: true });
+      if (where === 'nested') expect(spawnSync('git', ['init', '-q'], { cwd: dir, timeout: 30_000 }).status).toBe(0);
+      calls(b, 180, 150, b.repo);
+      calls(b, 148, 22, dir);
+      calls(b, 20, 0, b.repo);
+      const r = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '16', '--reading', '2000', '--credits', '2']);
+      expect([where, r.status, r.stdout.includes('past 100 minutes')]).toEqual([where, stops ? 3 : 0, stops]);
+    }
+  });
 });
 
 describe('calls per phase and calls= in the receipt', () => {

@@ -18,7 +18,7 @@ import { classifyDiff } from './review-depth';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
-import { endClosedRun } from './ship-run-live';
+import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { bin, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, recordCiTimeout, Report, runLanes, shipPolicy, short } from './ship-bin-common';
 
@@ -141,7 +141,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (!run) return true;
   const owner = thisRunOwner();
   const opened = changeRunRecord(cwd, 'preflight', run, { ...(/^[1-9]\d*$/.test(n) ? { pr: Number(n) } : {}), ...(owner ? { owner } : {}) });
-  if (opened.ok) return true;
+  if (opened.ok) { bindPreflightLedger(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), process.env, run, opened.record!.started_at); return true; }
   r.stop(`cannot record /ship run ${run} on this checkout (${opened.why}): the base is merged, but a later full preflight could merge again under this run's reviews; check gstack-ship-run status, then rerun`);
   return false;
 }

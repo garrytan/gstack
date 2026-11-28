@@ -452,4 +452,29 @@ describe('a finished run no longer blocks the next /ship, and abandon never hint
     expect(next.status, next.stdout + next.stderr).toBe(0);
     expect(next.stdout).toMatch(/^SUPERSEDED: run \S+ on this record belongs to \/ship run r1, which passed preflight and is finished and stays as it was; /m);
   });
+
+  // Value: protects=preflight binds the ledger its /ship started to that run id, and close ends only the record of the run its ledger is bound to,
+  //   so an earlier run's late close never ends a later unmetered run, even one that opened within 5 minutes; fails_when=endClosedRun takes the
+  //   earlier ledger as the later record's owner by timing (it started within 5 minutes, or noted after the record opened) and marks the live run
+  //   finished (GSTA-892 ruled note at lib/ship-run-live.ts:56); why_new=the late-close case above backdated the earlier ledger past the window;
+  //   seam=an unmetered start; no_claim=a ledger bound by an older gstack, which never ends a record (skill-end, stop or abandon do)
+  test("preflight binds its run's ledger, and an earlier run's late close never ends a later run opened right after it", () => {
+    const f = fx();
+    const rec = startBudget(f, 'r1');
+    expect(preflight(f, 'r1').status).toBe(0);
+    const ledger = /ledger=(\S+)/.exec(fs.readFileSync(rec, 'utf8'))![1]!;
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).ship_run).toBe('r1');
+    fs.writeFileSync(recordFile(f), JSON.stringify({ ...record(f), state: 'abandoned' }) + '\n');
+    f.advanceBase({ 'docs/a.md': 'a\n' });
+    const bare = path.join(f.root, 'r2.md');
+    fs.writeFileSync(bare, '# /ship record\n');
+    expect(BUDGET(f, ['start', '--record', bare]).stdout).toContain('BUDGET: unmetered');
+    expect(preflight(f, 'r2').status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).ship_run).toBe('r1');
+    expect(BUDGET(f, ['note', '--record', rec, '--step', '9', '--reading', '1500', '--credits', '1']).status).toBe(0);
+    const late = BUDGET(f, ['close', '--record', rec, '--reading', '2000', '--credits', '2']);
+    expect(late.status, late.stdout + late.stderr).toBe(0);
+    expect(late.stdout).not.toContain('RUN_ENDED:');
+    expect(record(f)).toMatchObject({ run: 'r2', state: 'open' });
+  });
 });
