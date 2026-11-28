@@ -616,8 +616,8 @@ export const plainDocsSince = (root: string, from: string, head: string, base: s
 
 /**
  * The owner's `edit:<path>` rulings (docs/ship-policy.md#ruled-edits) that clear every path the PR's own change moved from `from`
- * to `head`, release stamps aside (productChangeSince), each at its ruled bytes as finish and gstack-review-plan read them
- * (ruledEdits); null when a path has no clearing ruling, is deleted, the change cannot be built, or it is a docs claim
+ * to `head`, release stamps aside (productChangeSince), each at its ruled bytes, or as a ruled deletion, as finish and
+ * gstack-review-plan read them (ruledEdits); null when a path has no clearing ruling, the change cannot be built, or it is a docs claim
  * (docsChangeSince), which gstack-review-plan's targeted-only read still reads fresh (lib/review-targeted-delta.ts), so a ruling
  * never carries the record past it. A targeted record carries across such a change only when nothing in it carries a targeted
  * class (parseReviewTargeted, HARN-1 #638).
