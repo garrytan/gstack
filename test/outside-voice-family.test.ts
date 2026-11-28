@@ -55,9 +55,12 @@ function cleanVoice(extra: string[], reply = REPLY) {
   const c = inTree(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', output, '--merged', merged, ...extra]);
   expect([c.status, c.stdout + c.stderr]).toEqual([0, expect.stringContaining('COLLECT: reader=outside-voice')]);
   expect(dispatch(['judge', '--ledger', ledger, '--merged', merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
-  const v = dispatch(['verify', '--ledger', ledger]);
+  const saved = path.join(out, 'outside-voice.json');
+  const v = dispatch(['verify', '--ledger', ledger, '--outside-voice-out', saved]);
   expect([v.status, v.stdout]).toEqual([0, expect.stringContaining('VERIFY: clean')]);
-  return v.stdout.split('\n').find(l => l.startsWith('OUTSIDE_VOICE_RECORD:'));
+  const line = v.stdout.split('\n').find(l => l.startsWith('OUTSIDE_VOICE_RECORD:'));
+  expect(fs.existsSync(saved) ? `OUTSIDE_VOICE_RECORD: ${fs.readFileSync(saved, 'utf8').trim()}` : undefined).toBe(line);
+  return line;
 }
 
 describe('the outside voice record (lib/outside-voice-record.ts)', () => {
@@ -202,4 +205,39 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     expect(outsideVoiceProblem({ status: 'unavailable', provider: 'codex-cli', model: 'unknown', family: 'unknown' })).toBeUndefined();
     expect(outsideVoiceProblem({ status: 'done', provider: 'x', model: 'y', family: 'z' })).toContain('status must be one of');
   });
+});
+
+describe('/gstack-ship Step 11: the Codex block\'s closing OUTSIDE_STATUS line (GST-4148)', () => {
+  const rendered = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8').split('\n');
+  const id = rendered.filter(l => l.startsWith('_OUTSIDE_ID='));
+  const echo = (s: string) => rendered.filter(l => l.includes(`echo "OUTSIDE_STATUS: ${s} provider=codex`));
+  const statusLine = (model: string, s: 'completed' | 'unverified') => {
+    const script = [id[0]!.split('"$HOME/.claude/skills/gstack/bin/').join(`"${path.join(ROOT, 'bin')}/`), echo(s)[0]!.replace(/^.*?(echo "[^"]*").*$/, '$1')].join('\n');
+    const r = spawnSync('bash', ['-c', script], { env: { ...process.env, _CODEX_SEL: model }, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout.trim();
+  };
+  // Value: protects=a Codex CLI read in /gstack-ship counts as second-model coverage once collect has the lane's model; fails_when=the
+  //   rendered Codex block's OUTSIDE_STATUS line names no model, so collect records a cross-family Codex read as unavailable, or a
+  //   non-OpenAI Codex model is labelled openai; seam=the rendered ship section, collect and verify end to end
+  test('both Codex passes print model= and family=, and collect records a Codex read as a completed cross-family review', () => {
+    expect([id.length, echo('completed').length, echo('unverified').length]).toEqual([2, 2, 2]);
+    expect(statusLine('gpt-6.2-astra', 'completed')).toBe('OUTSIDE_STATUS: completed provider=codex host=claude model=gpt-6.2-astra family=openai');
+    expect(parseOutsideStatus(statusLine('gpt-6.2-astra', 'unverified'))).toEqual({ status: 'unverified', provider: 'codex', model: 'gpt-6.2-astra' });
+    expect(statusLine('claude-opus-5-5', 'completed')).toEndWith('model=claude-opus-5-5 family=anthropic');
+    const line = cleanVoice(['--native-model', 'anthropic/claude-opus-5-5'], REPLY + statusLine('gpt-6.2-astra', 'completed') + '\n')!;
+    expect(JSON.parse(line.slice('OUTSIDE_VOICE_RECORD:'.length))).toEqual({ status: 'completed', provider: 'codex', model: 'gpt-6.2-astra', family: 'openai', native_family: 'anthropic' });
+    const same = pass().outside(['--native-model', 'anthropic/claude-opus-5-5'], REPLY + statusLine('claude-opus-5-5', 'completed') + '\n');
+    expect([same.status, same.stdout]).toEqual([1, expect.stringContaining('COLLECT_SAME_FAMILY: reader=outside-voice model=claude-opus-5-5 family=anthropic')]);
+  }, 120_000);
+  // Value: protects=Step 19 never binds a stale or unverified record; fails_when=verify --outside-voice-out keeps an older file or writes one
+  //   beside a dirty ledger (the clean write is checked in cleanVoice); seam=the bin
+  test('verify --outside-voice-out removes a stale file first and writes nothing beside a dirty ledger', () => {
+    const p = pass();
+    expect(p.outside(['--outside-model', 'openai/gpt-6.2-sol', '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-5']).status).toBe(0);
+    const file = path.join(p.out, 'outside-voice.json');
+    fs.writeFileSync(file, '{"stale":true}\n');
+    const v = dispatch(['verify', '--ledger', p.ledger, '--outside-voice-out', file]);
+    expect([v.status, v.stdout, fs.existsSync(file)]).toEqual([1, expect.stringContaining('docs/troubleshooting.md#outside-voice-record-withheld'), false]);
+  }, 60_000);
 });
