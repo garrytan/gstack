@@ -489,6 +489,9 @@ describe("pii.phone.e164: an 11-digit run id after a camelCase run identifier (#
       "runContact: 14155551234",
       "phoneRun: 14155551234",
       "contactRunId: 14155551234",
+      "cellphoneRunId: 14155551234",
+      "homephoneRun = 14155551234",
+      "msisdnRunId: 14155551234",
       "runner: 14155551234",
       "rerunnerId: 14155551234",
       "brunId: 14155551234",
@@ -497,6 +500,8 @@ describe("pii.phone.e164: an 11-digit run id after a camelCase run identifier (#
       "sendRunNotification(user, 14155551234)",
       "resolveRunDetection(t, phone, 14155551234)",
       "resolveRunDetection(t, db, \"x\", 14155551234)",
+      // A call name the 80-character window cuts off could hide a phone word in the cut part.
+      "phoneRunStatus(alphaBetaGammaDeltaArg1, alphaBetaGammaDeltaArg2, alphaBetaGamma3, 14155551234)",
       // Separated from the identifier, not 11 digits, or written with a + or separators.
       "runId: 1, phone: 14155551234",
       "runId 14155551234",
