@@ -299,9 +299,11 @@ describe('the 100-minute stop', () => {
   // Value: protects=a start on a run past 100 active minutes that no note stopped yet records the stop and re-attaches instead of
   //   handing out a fresh clock; fails_when=a rerun of start supersedes a run past its time limit (targeted money reader, ship-1-p4);
   //   why_new=the stop was only driven through note; seam=the ledger's created_at and the call log; no_claim=admit mode
-  test('a start on a run past 100 active minutes records the time stop instead of opening a new run', () => {
+  test('a start on a run past 100 active minutes records the time stop instead of opening a new run', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
     const b = box();
     start(b);
+    expect(changeRunRecord(b.repo, 'preflight', 'r1').ok).toBe(true);
     backdate(b, 110);
     const again = bin(b, 'gstack-ship-budget', ['start', '--record', b.record, '--mode', 'observe', '--reading', '2000', '--credits', '2']);
     expect(again.status, again.stdout + again.stderr).toBe(3);

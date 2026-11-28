@@ -500,11 +500,13 @@ describe('a new /ship on a reused record meters only itself (GST-4109)', () => {
 
   // Value: protects=a start on a run already past its cap at this start's reading, but not yet stopped (observe mode stops at the next note), records the stop and re-attaches instead of handing out a fresh cap; fails_when=a rerun of start after compaction supersedes an over-cap run with used=0 and no owner words (targeted money reader, ship-1-p4);
   //   why_new=the stopped case above only covers a stop a note already recorded; seam=none; no_claim=admit mode, whose check stops before the cap
-  test('a start on a run past its cap that no note stopped yet records the stop and exits 3', () => {
+  test('a start on a run past its cap that no note stopped yet records the stop and exits 3', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
     const h = fresh();
     const record = h.record();
     const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
     const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(changeRunRecord(h.repo, 'preflight', a).ok).toBe(true);
     expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
     const second = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '20000000']);
     expect(second.code, second.out + second.err).toBe(3);
@@ -513,6 +515,24 @@ describe('a new /ship on a reused record meters only itself (GST-4109)', () => {
     expect(second.out).toMatch(/^STOP: reason=budget_exhausted /m);
     expect(second.out).toMatch(/^RESUME: run \S+ on this record was past its limit/m);
     expect(h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger')).stopped?.reason).toBe('budget_exhausted');
+  });
+
+  // Value: protects=a /ship that ended without Step 22's close never blocks or is charged by the next one; fails_when=the over-limit check reads the later thread counter into the ended run's ledger, stops it and refuses the new start (red-team, ship-2-p1);
+  //   why_new=the case above keeps the run record open; seam=the run record moved by changeRunRecord; no_claim=a run whose record was removed by a crash
+  test('a start after an earlier /ship ended unclosed supersedes it untouched, even past its cap', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(changeRunRecord(h.repo, 'preflight', a).ok).toBe(true);
+    expect(changeRunRecord(h.repo, 'skill-end', a, { ended_by: 'skill-end' }).ok).toBe(true);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '150000000']);
+    expect(second.code, second.out + second.err).toBe(0);
+    expect(second.out).toContain(`SUPERSEDED: run ${a} on this record`);
+    const old = h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger'));
+    expect(old.stopped).toBeUndefined();
+    expect(old.meter.last).toBe(1_000_000);
   });
 
   // Value: protects=a rerun of the same start before any progress stays one run; fails_when=every start mints a run, so a restarted Phase 2 splits one /ship into two ledgers;

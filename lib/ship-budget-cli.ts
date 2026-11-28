@@ -268,7 +268,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   const existing = parseRecordBlock(record);
   const prior = existing?.ledger && fs.existsSync(existing.ledger) ? readLedger(existing.ledger) : undefined;
   const newer = prior && !prior.closed_at && !prior.stopped ? newerRun(prior, ctx.cwd) : undefined;
-  if (newer && lapsed(prior!, o, ctx.env)) {
+  if (newer && liveRecord(prior!, ctx.cwd) && lapsed(prior!, o, ctx.env)) {
     return mutateLedger(prior!.file, ctx.env, l => {
       try { readMeter(l, o, false); } catch { /* as in lapsed */ }
       const t = tally(l);
@@ -331,9 +331,15 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
 const RESTART_MS = 5 * 60_000;
 /**
  * Whether an open, unstopped ledger is already past its cap at this start's reading, or past 100 active minutes: a stop its next note
- * would record, since an observe run stops lazily. start then records that stop and re-attaches instead of superseding (GST-4109), so a
- * rerun of start never hands a run past its limit a fresh cap and clock without the owner's words.
+ * would record, since an observe run stops lazily. While the checkout's run record that opened after the ledger is still open
+ * (liveRecord: that /ship is in progress, as after a compaction), start then records that stop and re-attaches instead of superseding
+ * (GST-4109), so a rerun of start never hands a run past its limit a fresh cap and clock without the owner's words. A /ship that ended
+ * (its record finished, stopped, abandoned or removed) is superseded untouched: the thread's later counter is never charged to it.
  */
+const liveRecord = (l: Ledger, cwd: string) => {
+  const read = readRunRecord(toplevel(cwd) || cwd);
+  return read.kind === 'record' && read.record.state === 'open' && Date.parse(read.record.started_at) >= Date.parse(l.created_at);
+};
 function lapsed(prior: Ledger, o: Opts, env: NodeJS.ProcessEnv): boolean {
   const trial = structuredClone(prior);
   try { readMeter(trial, o, false); } catch { /* a reading this ledger rejects leaves its cap at its last reading */ }
