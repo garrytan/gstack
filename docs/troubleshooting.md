@@ -3201,6 +3201,16 @@ exact tokens it finds in these positions:
   check accept it too, not only `gstack-post`. A national number written
   without its `+` right after a run word reads as a run id there; that is the
   accepted residual of the ruling that a run id is not a phone number;
+- an 11-digit id that is the whole value of a key or assignment named by a
+  camelCase run identifier (`runId: <id>`, `RunGithubID: <id>`,
+  `workflowRunID = <id>`, `lastRun := <id>`), or an argument of a call whose
+  name ends in `Run` plus `Id`, `Detection`, `Status`, `Result`, `Attempt`,
+  `Log`, `Job` or `Artifact` after only plain identifier arguments
+  (`resolveRunDetection(t, db, d, <id>, ...)`). The scanner itself exempts it
+  (`isCiRunIdentifier`). A plain `"run": <n>` key, `runner` or `brunId`, an
+  id with more text after it in the same value, and any line with a phone word
+  (`phone`, `tel`, `mobile`, `cell`, `contact`, `call`, …) within 80
+  characters of the id still report (#4861);
 - every 11-digit id chained after an allowlisted one through `, `, ` and `,
   ` & `, ` or ` or ` / `, optionally with a `(#1234)` between
   (`screen 40269992077 (#3434) and 40275443393 (#3453)`);
