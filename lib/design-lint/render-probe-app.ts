@@ -358,11 +358,11 @@ export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; t
   return out;
 }
 
-/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text an inner clipper already hides counts only toward that inner cut, so an outer box reports only the text it cuts itself. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text inside a box already reported as cutting counts only toward that box, so an outer box reports the rest of the text it cuts. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
 export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
-  const { desc, vis, locOf, px, cparent } = P.H;
+  const { desc, vis, locOf, px, inside } = P.H;
   const hits: Array<{ el: Element; sentence: string; m: number }> = [];
-  for (const el of desc(root)) {
+  for (const el of desc(root).reverse()) {
     if (!vis(el)) continue;
     const cs = getComputedStyle(el);
     if (!/hidden|clip/.test(cs.overflowX) || el.scrollWidth <= el.clientWidth + 1) continue;
@@ -372,19 +372,9 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     let total = 0, hidden = 0;
     const words: string[] = [];
     for (const t of P.text(P, el)) {
-      let il = -Infinity, ir = Infinity;
-      for (let e: Element | null = t.host; e && e !== el; e = cparent(e)) {
-        const ecs = getComputedStyle(e);
-        if (ecs.overflowX === 'visible' || /^(inline|contents)$/.test(ecs.display)) continue;
-        const x0 = e.getBoundingClientRect().left + e.clientLeft;
-        il = Math.max(il, x0); ir = Math.min(ir, x0 + e.clientWidth);
-      }
+      if (hits.some((h) => inside(t.host, h.el))) continue;
       words.push(t.text);
-      for (const q of t.rects) {
-        const ql = Math.max(q.left, il), qr = Math.min(q.right, ir);
-        if (qr <= ql) continue;
-        total += qr - ql; hidden += Math.min(qr - ql, Math.max(0, qr - right) + Math.max(0, left - ql));
-      }
+      for (const q of t.rects) { total += q.width; hidden += Math.min(q.width, Math.max(0, q.right - right) + Math.max(0, left - q.left)); }
     }
     if (!total) continue;
     const cut = Math.max(hidden, cs.textOverflow === 'ellipsis' ? el.scrollWidth - el.clientWidth : 0);
@@ -392,7 +382,7 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     const shownPct = Math.max(0, Math.round(100 * (1 - cut / Math.max(total, el.scrollWidth))));
     hits.push({ el, sentence: el.tagName.toLowerCase() + ' cuts off its text: ' + shownPct + '% of "' + words.join(' ').slice(0, 40) + '" shows, ' + px(cut) + 'px hidden', m: px(cut) });
   }
-  return hits.slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
+  return hits.reverse().slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
 }
 
 /** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. A positioned child painted over its parent's own text counts. A point below the fold is scrolled into view before the hit test. First 50 pairs, so waivers applied later can't hide an unwaived one. Null when the section holds over 2000 line boxes, too many to check. */

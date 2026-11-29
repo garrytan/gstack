@@ -175,6 +175,15 @@ describe.skipIf(!hasBrowser)('--full-house: gaps found in review (GST-4159)', ()
     expect(locs.filter((l) => !/span\.inner/.test(l))).toEqual([expect.stringContaining('o-both'), expect.stringContaining('o-inline')]);
   }, 60_000);
 
+  test('an outer box still reports its cut of a scaled child, and of a label that escapes a clipping wrapper', async () => {
+    const css = 'main { padding: 24px } .box { margin: 0 0 40px; white-space: nowrap; overflow: hidden; font: 20px/20px sans-serif } .b-scale { width: 100px } .b-escape { width: 200px; height: 40px; position: relative } '
+      + '.sc { display: inline-block; overflow: hidden; transform: scale(2); transform-origin: 0 0 } .mid { width: 100px; overflow: hidden } .esc { position: absolute; left: 150px; top: 0 }';
+    const body = '<main><div class="box b-scale"><span class="sc">SHORT NAME</span></div><div class="box b-escape"><div class="mid"><span class="esc">ESCAPING LONG LABEL TEXT</span></div></div></main>';
+    const { open } = await measure(page('outer-geometry.html', css, body));
+    const locs = open.filter((f) => f.rule === 'text-clipped').map((f) => f.app!.locator);
+    expect([locs.some((l) => l.includes('b-scale')), locs.some((l) => l.includes('b-escape'))]).toEqual([true, true]);
+  }, 60_000);
+
   test('a section with more line boxes than text-overlap checks is incomplete, never measured clean', async () => {
     const lines = Array.from({ length: 2100 }, (_, i) => 'line ' + i).join('\n');
     const { r } = await measure(page('too-much-text.html', '.log { margin: 0; white-space: pre-line; font: 10px/10px sans-serif }', '<main><p class="log">' + lines + '</p></main>'));
