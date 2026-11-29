@@ -313,7 +313,8 @@ QUEUE_JSON=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bi
   --base "$BASE_BRANCH" \
   --bump patch \
   --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}')
-read -r CLAIMED_COUNT OFFLINE NEXT_SLOT <<< "$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'let q; try { q = JSON.parse(await Bun.stdin.text()); } catch { q = { offline: true }; } if (!q || typeof q !== "object") q = { offline: true }; console.log(Array.isArray(q.claimed) ? q.claimed.length : 0, q.offline === true, typeof q.version === "string" ? q.version : "");')"
+read -r CLAIMED_COUNT OFFLINE NEXT_SLOT <<< "$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'let q = null; try { q = JSON.parse(await Bun.stdin.text()); } catch {} if (q === null || typeof q !== "object" || Array.isArray(q)) q = { offline: true }; const v = typeof q.version === "string" && /^\d+(\.\d+)*$/.test(q.version) ? q.version : ""; console.log(Array.isArray(q.claimed) ? q.claimed.length : 0, q.offline === true || v === "", v);')"
+[ "$OFFLINE" = false ] || OFFLINE=true
 ```
 
 - `OFFLINE=true`: skip this section.
