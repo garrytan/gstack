@@ -213,6 +213,18 @@ describe('policy', () => {
     expect(loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, replace_default_terms: true, body_since: '2026-11-20' })))).toEqual({ ...base, body_since: '2026-11-20' });
   });
 
+  // Value: protects=a repository lists the headings its own checks need open, and a bad entry is refused with the key named;
+  //   fails_when=unfolded_headings is rejected as an unknown key, accepts a non-list, an empty entry or a "## " prefix that never
+  //   matches, or a file with only empty codes and terms fails to load; why_new=qm#4062 (GST-4201)
+  test('unfolded_headings lists heading texts; the smallest file that sets it loads', () => {
+    const base = { codes: [], terms: [], replace_default_terms: true, since: '2026-11-29' };
+    expect(loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['Wall of shame review report'] })))).toEqual({ codes: [], terms: [], since: base.since, allow: [], exempt_branch_prefixes: [], body_since: base.since, unfolded_headings: ['Wall of shame review report'] });
+    expect(loadPlainTitlePolicy(withPolicy(JSON.stringify(base)))!.unfolded_headings).toBeUndefined();
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: 'Wall of shame review report' })))).toThrow(/unfolded_headings must be a list/);
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['  '] })))).toThrow(/unfolded_headings must be a list/);
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['## Wall of shame review report'] })))).toThrow(/unfolded_headings\[0\] .*without the leading ##/);
+  });
+
   test("gstack's policy loads and every allow entry says why", () => {
     expect(PLAIN_TITLE_POLICY_PATH).toBe('.gstack/plain-titles.json');
     expect(policy.since).toBe('2026-11-08');
@@ -241,6 +253,21 @@ describe('bin/gstack-plain-title', () => {
     expect(r.stdout).toContain('PLAIN_TITLE: PLAIN_TITLE_REFUSED term "pregate" — ');
     expect(r.stdout).not.toContain('secret-words-here');
     expect(r.last).toBe('PLAIN_TITLE: refused=2');
+  });
+
+  // Value: protects=--body-file folds and checks a body the way gstack-post does, so a listed heading stays open and passes;
+  //   fails_when=the CI check refuses the heading the repository's own check needs; why_new=qm#4062 (GST-4201)
+  test('a heading listed in unfolded_headings passes --body-file open; the keep-open marker alone is refused under a policy', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-title-bin-'));
+    fs.mkdirSync(path.join(dir, '.gstack'));
+    fs.writeFileSync(path.join(dir, PLAIN_TITLE_POLICY_PATH), JSON.stringify({ codes: [], terms: [], since: '2026-11-08', unfolded_headings: ['Wall of shame review report'] }));
+    const body = (heading: string, marker = '') => { const f = path.join(dir, 'b.md'); fs.writeFileSync(f, `The PR page keeps the review report open.\n\n## ${heading}\n${marker}\nReviewed commit: \`abc\`\n\n## Tests\n\n- one\n`); return f; };
+    try {
+      expect(run(dir, ['check', '--body-file', body('Wall of shame review report')])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
+      const r = run(dir, ['check', '--body-file', body('Some other report', '<!-- gstack-post: keep-unfolded -->\n')]);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Some other report"');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('a plain title and branch exit 0 with ok', () => {

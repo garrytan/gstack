@@ -1245,6 +1245,38 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
     } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(none, { recursive: true, force: true }); }
   });
 
+  // Value: protects=a heading the repository lists in unfolded_headings goes out open on create, fold and a by-section update
+  //   that replaces it, while sibling sections still fold; the keep-open marker keeps a heading open only where there is no
+  //   policy; fails_when=gstack-post folds a heading the repository's own CI check needs (qm#4062), or the marker gets past a
+  //   policy; why_new=GST-4201; seam=a real policy file and the fake gh pr view body; no_claim=real gh
+  test("a listed heading stays open on create, fold and update; the marker works only without a policy", () => {
+    const root = repoWith(JSON.stringify({ ...JSON.parse(POLICY), unfolded_headings: ["Wall of shame review report"] }));
+    const none = repoWith(null);
+    const report = (sha: string) => `## Wall of shame review report\n\nReviewed commit: \`${sha}\`\n`;
+    const open = (sha: string) => `What changed for a user.\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n\n${report(sha)}`;
+    const draft = "What changed for a user.\n\n## Tests\n\n- one\n\n" + report("aaaa");
+    try {
+      const create = fakeEnv({ root, files: { "/t": TITLE, "/b": draft } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], create)).toBe(EXIT.posted);
+      expect(create.stdout()).not.toContain("PLAIN_BODY");
+      expect(JSON.stringify(create.posts())).toContain(JSON.stringify(open("aaaa")).slice(1, -1));
+      const fold = fakeEnv({ root, files: { "/b": draft } });
+      expect(run(["fold", "--body-file", "/b"], fold)).toBe(EXIT.posted);
+      expect(fold.stdout()).toBe(open("aaaa"));
+      const update = fakeEnv({ root, files: { "/b": report("bbbb") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("aaaa") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], update)).toBe(EXIT.posted);
+      expect(update.posts().find(c => c.args[1] === "edit")!.input).toBe(open("bbbb"));
+      const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
+      const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);
+      expect(policied.stdout()).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Other report"');
+      const free = fakeEnv({ root: none, files: { "/t": TITLE, "/b": marked } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], free)).toBe(EXIT.posted);
+      expect(free.stdout()).not.toContain("PLAIN_BODY");
+      expect(JSON.stringify(free.posts())).toContain("## Other report");
+    } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(none, { recursive: true, force: true }); }
+  });
+
   // Value: protects=bodies go out folded, a ## section replaces the same-titled fold already on the PR, and fold posts nothing;
   // fails_when=a body is posted with open sections or the merge duplicates a folded section; why_new=E1; seam=the fake gh pr view body; no_claim=real gh
   test("a body is posted folded, a ## Tests section replaces the Tests fold, and fold prints without posting", () => {

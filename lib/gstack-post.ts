@@ -35,7 +35,7 @@ import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
-import { bodyFindingLine, checkBodyShape, foldSections, unfoldSections } from "./pr-body-shape";
+import { bodyFindingLine, checkBodyShape, foldSections, keepFor, unfoldSections } from "./pr-body-shape";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -98,7 +98,9 @@ export const USAGE = `usage: gstack-post <op> [<target>] [options]
   or the body breaks the shape (PLAIN_BODY: lines; rewrite the body file), or
   the plain-title policy is invalid; nothing posted · 64 usage
   Every PR body is folded before it is sent: the lines above the first ## stay
-  visible (at most 3, docs/writing-prs.md), each ## section becomes a fold.
+  visible (at most 3, docs/writing-prs.md), each ## section becomes a fold except
+  one listed in unfolded_headings (or, without a policy, marked
+  <!-- gstack-post: keep-unfolded --> on its first line).
 `;
 
 interface Request {
@@ -775,7 +777,7 @@ function plainTitle(env: PostEnv, title: string, policy: PlainTitlePolicy | null
  */
 function plainBody(env: PostEnv, body: string, policy: PlainTitlePolicy | null | "invalid", createdAt: () => string | undefined, comment = false): boolean {
   if (policy === "invalid") return false;
-  const findings = comment ? (policy ? checkBodyShape(`<details>\n\n${body}\n\n</details>`, policy.terms).filter(f => f.kind === "term") : []) : checkBodyShape(body, policy?.terms ?? []);
+  const findings = comment ? (policy ? checkBodyShape(`<details>\n\n${body}\n\n</details>`, policy.terms).filter(f => f.kind === "term") : []) : checkBodyShape(body, policy?.terms ?? [], keepFor(policy));
   if (!findings.length) return true;
   const when = comment || !policy ? undefined : createdAt();
   const refuse = !!policy && !comment && (when === undefined || Date.parse(when) >= Date.parse(policy.body_since ?? policy.since));
@@ -793,9 +795,9 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
   try {
     const req = parseArgs(argv);
     if (req.op === "fold") {
-      const folded = foldSections(readText(env, req.bodyFile!, "body"));
+      const policy = plainPolicy(env), folded = foldSections(readText(env, req.bodyFile!, "body"), policy === "invalid" ? [] : policy?.unfolded_headings);
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
-      return plainBody({ ...env, out: env.err }, folded, plainPolicy(env), () => undefined) ? EXIT.posted : EXIT.plainTitle;
+      return plainBody({ ...env, out: env.err }, folded, policy, () => undefined) ? EXIT.posted : EXIT.plainTitle;
     }
     const remote = resolveRemote(env, req.host);
     if (req.op === "reply" && remote.kind !== "github") throw new UsageError("reply is supported on GitHub only");
@@ -815,7 +817,7 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       const list = (names: string[]) => (names.length ? names.join(", ") : "none");
       env.err(`gstack-post: pr-body merged by section: replaced ${list(m.replaced)}; kept ${list(m.kept)}; added ${list(m.added)}${m.dropped.length ? `; dropped ${m.dropped.join(", ")}` : ""}\n`);
     }
-    if (body !== undefined && (req.op === "pr-body" || req.op === "pr-create")) body = foldSections(body);
+    if (body !== undefined && (req.op === "pr-body" || req.op === "pr-create")) body = foldSections(body, policy === "invalid" ? [] : policy?.unfolded_headings);
     const createdAt = () => { const r = env.run("gh", ["pr", "view", n!, "--json", "createdAt", "--jq", ".createdAt"]); return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : undefined; };
     const bodyOk = body === undefined || req.op === "issue-create" || plainBody(env, body, policy, req.op === "pr-create" ? () => undefined : createdAt, COMMENT_OPS.has(req.op));
     if (!titleOk || !bodyOk) return EXIT.plainTitle;

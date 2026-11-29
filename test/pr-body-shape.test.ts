@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { withAgentNotes } from '../lib/agent-notes';
-import { checkBodyShape, foldSections, unfoldSections, visibleOpening, VISIBLE_CHARS, VISIBLE_LINES } from '../lib/pr-body-shape';
+import { checkBodyShape, foldSections, keepFor, KEEP_UNFOLDED_MARKER, unfoldSections, visibleOpening, VISIBLE_CHARS, VISIBLE_LINES } from '../lib/pr-body-shape';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 
@@ -124,5 +124,70 @@ describe('folding', () => {
     const folded = foldSections('Opening.\n\n## Notes <b>&</b>\n\nx\n');
     expect(folded).toBe('Opening.\n\n<details><summary>Notes &lt;b&gt;&amp;&lt;/b&gt;</summary>\n\nx\n\n</details>\n');
     expect(unfoldSections(folded)).toContain('## Notes <b>&</b>');
+  });
+});
+
+// Value: protects=a heading another check reads (yc-software/qm's "Wall of shame review" CI check needs `## Wall of shame review report`)
+//   stays open when the repository lists it, while every other rule still applies; fails_when=gstack-post folds the required
+//   heading and the repository's own check fails, or a kept section hides a long opening, loose text, listed words or a receipt;
+//   why_new=qm#4062 (GST-4201)
+describe('sections a repository keeps open', () => {
+  const REPORT = '## Wall of shame review report\n\nReviewed commit: `727b932f`\n\n| Lens | Reviewer | Verdict |\n|---|---|---|\n| Security | Opus | pass |\n';
+  const body = withAgentNotes(OPENING + '\n## What changed\n\n- The ask.\n\n' + REPORT + '\n## Tests\n\n- 52 pass\n', RECEIPT);
+  const listed = ['  wall of shame REVIEW report '];
+  const keep = { headings: listed };
+
+  test('a listed heading stays open in place, byte for byte, while the sections around it fold', () => {
+    const folded = foldSections(body, listed);
+    expect(folded).toContain('<details><summary>What changed</summary>\n\n- The ask.\n\n</details>\n\n' + REPORT + '\n<details><summary>Tests</summary>\n\n- 52 pass\n\n</details>\n');
+    expect(folded.split('\n')).toContain('## Wall of shame review report');
+    expect(folded.slice(folded.indexOf('<!-- gstack:agent-notes -->'))).toBe(body.slice(body.indexOf('<!-- gstack:agent-notes -->')));
+    expect(foldSections(body)).toContain('<details><summary>Wall of shame review report</summary>');
+  });
+
+  test('folding a kept section is idempotent and survives unfolding', () => {
+    const folded = foldSections(body, listed);
+    expect(foldSections(folded, listed)).toBe(folded);
+    expect(foldSections(unfoldSections(folded), listed)).toBe(folded);
+    const first = foldSections(OPENING + '\n' + REPORT + '\n## Tests\n\n- one\n', listed);
+    expect(first).toBe(OPENING + '\n' + REPORT + '\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n');
+    expect(foldSections(first, listed)).toBe(first);
+    expect(foldSections(unfoldSections(first), listed)).toBe(first);
+  });
+
+  test('the shape check skips a listed section and nothing else', () => {
+    const folded = foldSections(body, listed);
+    expect(checkBodyShape(folded, [], keep)).toEqual([]);
+    expect(checkBodyShape(foldSections(OPENING + '\n' + REPORT + '\n## Tests\n\n- one\n', listed), [], keep)).toEqual([]);
+    expect(kinds(folded)).toEqual(['unfolded:## Wall of shame review report']);
+    expect(kinds(foldSections(OPENING.split('\n\n')[0] + '\n\n' + REPORT.replace('\n\n', '\n' + KEEP_UNFOLDED_MARKER + '\n'), listed))).toContain('unfolded:## Wall of shame review report');
+    expect(checkBodyShape(folded, [], { headings: ['Some other report'] }).map(f => f.kind)).toEqual(['unfolded']);
+    expect(checkBodyShape(folded, [], { headings: ['Some other report'] })[0]!.hint).toContain('unfolded_headings');
+    const longer = foldSections(body.replace(OPENING, OPENING + '\nOne more line.\n'), listed);
+    expect(checkBodyShape(longer, [], keep).map(f => f.match)).toEqual([`4 lines, ${[...visibleOpening(longer).join('\n')].length} characters before the first fold`]);
+    const loose = folded.replace('<details><summary>Tests</summary>', 'Loose paragraph.\n\n<details><summary>Tests</summary>').replace('- 52 pass\n\n</details>\n', '- 52 pass\n\n</details>\n\nAnother loose line.\n');
+    expect(checkBodyShape(loose, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:Another loose line.']);
+    const worded = foldSections(body.replace('| Security | Opus | pass |', '| Security | the pregate | pass |'), listed);
+    expect(checkBodyShape(worded, ['pregate'], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['term:pregate']);
+    const receipt = foldSections(withAgentNotes(OPENING + '\n' + REPORT + '\n' + RECEIPT, 'Notes.\n'), listed);
+    expect(checkBodyShape(receipt, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['receipt-placement:gstack-ship-receipt']);
+  });
+
+  test('without a policy, a heading followed by the keep-open marker stays open; with one, only listed headings count', () => {
+    const marked = REPORT.replace('\n\nReviewed', `\n${KEEP_UNFOLDED_MARKER}\n\nReviewed`);
+    const folded = foldSections(withAgentNotes(OPENING + '\n## What changed\n\n- The ask.\n\n' + marked, RECEIPT));
+    expect(folded).toContain('</details>\n\n' + marked + '\n<!-- gstack:agent-notes -->');
+    expect(foldSections(folded)).toBe(folded);
+    expect(foldSections(unfoldSections(folded))).toBe(folded);
+    expect(KEEP_UNFOLDED_MARKER).toBe('<!-- gstack-post: keep-unfolded -->');
+    expect(keepFor(null)).toEqual({ markers: true });
+    expect(checkBodyShape(folded, [], keepFor(null))).toEqual([]);
+    const policied = keepFor({ unfolded_headings: [] });
+    expect(policied).toEqual({ headings: [] });
+    expect(checkBodyShape(folded, [], policied).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:## Wall of shame review report']);
+    expect(checkBodyShape(folded, [], keepFor({ unfolded_headings: ['Wall of shame review report'] }))).toEqual([]);
+    expect(checkBodyShape(folded, [])).not.toEqual([]);
+    const away = foldSections(OPENING + '\n## Notes\n\nText.\n\n' + KEEP_UNFOLDED_MARKER + '\n');
+    expect(away).not.toContain('## Notes');
   });
 });

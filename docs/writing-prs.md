@@ -48,6 +48,25 @@ To see a body folded without posting it, run
 `gstack-post fold --body-file body.md`. Use its output whenever you post a body
 some other way, such as a web editor or another tool.
 
+<a id="sections-kept-open"></a>
+### Sections another check needs open
+
+Some repositories run their own check on the PR body that looks for a heading,
+such as `## Wall of shame review report`. A folded heading is no longer a
+heading, so that check fails. There are two ways to keep such a section open:
+
+- **In a repository with `.gstack/plain-titles.json`**, list the heading's text,
+  without the `## `, in `unfolded_headings`:
+  `"unfolded_headings": ["Wall of shame review report"]`. `gstack-post` leaves
+  that section open where it is and folds the others, and the three-line rule
+  does not count its lines. Listed words and the rule that the `/gstack-ship`
+  record sits in Agent notes still apply inside it.
+- **In a repository without that file**, put
+  `<!-- gstack-post: keep-unfolded -->` on the first line under the heading.
+  It shows as nothing on GitHub. In a repository with the file, the marker
+  alone does not count: the check refuses an open heading the file does not
+  list, so the marker can't be used to get past the three-line rule.
+
 ## Words to keep out of the front
 
 Some words mean something only inside the team that uses gstack. Keep them out

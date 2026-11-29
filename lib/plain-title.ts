@@ -8,7 +8,8 @@
  * PRs created before that date, and `exempt_branch_prefixes` names generated
  * branches. DEFAULT_TERMS (the words gstack's own tools print) join `terms`
  * unless `replace_default_terms` is true; `body_since` exempts older PRs from
- * the body shape check (lib/pr-body-shape.ts) only. Front for humans, end for machines: one trailing group of
+ * the body shape check (lib/pr-body-shape.ts) only, and `unfolded_headings` names `## ` sections that check and gstack-post
+ * leave open because another check reads them. Front for humans, end for machines: one trailing group of
  * references such as `(GST-1713)` or `(#4122)` is never checked. A repository
  * without the file gets no findings. Callers: bin/gstack-plain-title,
  * gstack-post and the "Plain title" CI check.
@@ -19,11 +20,11 @@ import { splitAgentNotes } from './agent-notes';
 import { maskProse } from './prose-lint';
 import { redactFindingSpans } from './redact-engine';
 
-export interface PlainTitlePolicy { codes: string[]; terms: string[]; allow: { text: string; reason: string }[]; since: string; exempt_branch_prefixes: string[]; body_since?: string }
+export interface PlainTitlePolicy { codes: string[]; terms: string[]; allow: { text: string; reason: string }[]; since: string; exempt_branch_prefixes: string[]; body_since?: string; unfolded_headings?: string[] }
 export interface PlainFinding { code: 'PLAIN_TITLE_REFUSED' | 'PLAIN_BRANCH_REFUSED' | 'PLAIN_OPENING_REFUSED' | 'PLAIN_CHANGELOG_REFUSED' | 'PLAIN_COMMIT_REFUSED'; kind: 'code' | 'term' | 'scope-prefix' | 'opening-shape'; match: string; hint: string }
 export const PLAIN_TITLE_POLICY_PATH = '.gstack/plain-titles.json';
 
-const KEYS = ['$schema', 'codes', 'terms', 'allow', 'since', 'exempt_branch_prefixes', 'replace_default_terms', 'body_since'];
+const KEYS = ['$schema', 'codes', 'terms', 'allow', 'since', 'exempt_branch_prefixes', 'replace_default_terms', 'body_since', 'unfolded_headings'];
 /** Words gstack's own tools print into PR text, which mean nothing to an outside reader; a policy's `terms` add to them. */
 export const DEFAULT_TERMS: readonly string[] = ['outside voice', 'pregate', 'receipt', 'receipts', 'ledger', 'ledgers', 'fix-check', 'carry', 'stamp', 'restamp', 'train', 'trains', 'lane', 'lanes', 'soak'];
 const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) && !Number.isNaN(Date.parse(v));
@@ -71,10 +72,13 @@ export function loadPlainTitlePolicy(repoRoot: string): PlainTitlePolicy | null 
   if (!isDate(obj.since)) throw bad('since', 'must be a date like 2026-11-08');
   if (obj.body_since !== undefined && !isDate(obj.body_since)) throw bad('body_since', 'must be a date like 2026-11-20');
   if (obj.replace_default_terms !== undefined && typeof obj.replace_default_terms !== 'boolean') throw bad('replace_default_terms', 'must be true or false');
+  const unfolded = obj.unfolded_headings;
+  if (unfolded !== undefined && !isStringList(unfolded)) throw bad('unfolded_headings', 'must be a list of non-empty heading texts, such as "Wall of shame review report"');
+  unfolded?.forEach((h, i) => { if (/^\s*#/.test(h)) throw bad(`unfolded_headings[${i}]`, 'must be the heading text without the leading ##'); });
   const terms = obj.replace_default_terms ? obj.terms : [...new Set([...obj.terms, ...DEFAULT_TERMS])];
   const prefixes = obj.exempt_branch_prefixes ?? [];
   if (!Array.isArray(prefixes) || !prefixes.every(p => typeof p === 'string' && p.length > 0)) throw bad('exempt_branch_prefixes', 'must be a list of non-empty strings');
-  return { codes: obj.codes, terms, allow: allow as PlainTitlePolicy['allow'], since: obj.since as string, exempt_branch_prefixes: prefixes as string[], body_since: (obj.body_since as string | undefined) ?? (obj.since as string) };
+  return { codes: obj.codes, terms, allow: allow as PlainTitlePolicy['allow'], since: obj.since as string, exempt_branch_prefixes: prefixes as string[], body_since: (obj.body_since as string | undefined) ?? (obj.since as string), ...(unfolded ? { unfolded_headings: unfolded } : {}) };
 }
 
 /** A whole-word, case-insensitive regex for a term; a space in the term matches any run of spaces. */
