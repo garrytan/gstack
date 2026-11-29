@@ -1381,7 +1381,8 @@ optional, so receipts written before it stay valid. `/gstack-ship` runs
 only when `VERIFY` is clean, and Step 19's write passes `--outside-voice` with that
 file whenever it exists (GST-4140). Codex's closing `OUTSIDE_STATUS:` line in
 Step 11 names `model=` and `family=`, so a Codex read collected without
-`--outside-model` still proves its family.
+`--outside-model` still proves its family. A closing `OUTSIDE_STATUS: unverified`
+records the read as `unavailable`, though its findings still merge.
 
 **`design`.** On a rendered-UI diff (`gstack-diff-scope` reports
 `SCOPE_FRONTEND=true` for the committed range, which counts CSS, views,
