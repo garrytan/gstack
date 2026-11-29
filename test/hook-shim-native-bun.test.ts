@@ -19,6 +19,8 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const IS_WINDOWS = process.platform === 'win32';
+/** NATIVE_BUN reads BASH_CMDS (Bash 4+). Every msys/cygwin bash is 4+; macOS's bundled /bin/bash is 3.2, where the shim never takes this branch, so the simulations need a Bash 4+ to mean anything. */
+const BASH_MAJOR = Number(spawnSync('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"'], { encoding: 'utf8', timeout: 10_000 }).stdout) || 0;
 const CONFIG_DEF = 'GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac';
 const NATIVE_BUN = 'case "${OSTYPE:-}" in msys*|cygwin*) if hash bun 2>/dev/null && [ -f "${BASH_CMDS[bun]%/*}/node_modules/bun/bin/bun.exe" ]; then PATH="${BASH_CMDS[bun]%/*}/node_modules/bun/bin:$PATH"; fi ;; esac';
 
@@ -32,7 +34,7 @@ const SHIMS = spawnSync('git', ['ls-files', '-z', 'hosts/*/hooks/*', 'plan-ceo-r
  * layout: 'npm' = a sh `bun` beside node_modules/bun/bin/bun.exe, 'native' = a
  * `bun` with no node_modules beside it, 'none' = no bun at all.
  */
-function runLine(ostype: string, layout: 'npm' | 'native' | 'none') {
+function runLine(ostype: string, layout: 'npm' | 'native' | 'none', prelude = '') {
   const script = [
     'set -e',
     'd="$(mktemp -d)"',
@@ -43,6 +45,7 @@ function runLine(ostype: string, layout: 'npm' | 'native' | 'none') {
     'esac',
     'PATH="$d/npm:/usr/bin:/bin"; hash -r',
     `OSTYPE=${ostype}`,
+    prelude,
     'eval "$NATIVE_BUN"',
     'printf "%s\\n%s\\n" "$d" "$PATH"',
     'rm -rf "$d"',
@@ -73,7 +76,7 @@ describe('hook shims start a native Bun under msys/cygwin', () => {
   });
 
   for (const ostype of ['msys', 'cygwin']) {
-    test(`${ostype}: an npm-installed bun puts node_modules/bun/bin first on PATH`, () => {
+    test.if(BASH_MAJOR >= 4)(`${ostype}: an npm-installed bun puts node_modules/bun/bin first on PATH`, () => {
       const r = runLine(ostype, 'npm');
       expect(r.status).toBe(0);
       expect(r.after).toBe(`${r.dir}/npm/node_modules/bun/bin:${r.dir}/npm:/usr/bin:/bin`);
@@ -88,6 +91,13 @@ describe('hook shims start a native Bun under msys/cygwin', () => {
 
   test('msys: no bun on PATH leaves PATH alone, prints nothing and survives set -e', () => {
     const r = runLine('msys', 'none');
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe('');
+    expect(r.after).toBe(`${r.dir}/npm:/usr/bin:/bin`);
+  });
+
+  test('no BASH_CMDS (Bash 3.2, macOS /bin/bash): leaves PATH alone and prints nothing, even with OSTYPE=msys and the npm layout', () => {
+    const r = runLine('msys', 'npm', 'unset BASH_CMDS');
     expect(r.status).toBe(0);
     expect(r.stderr).toBe('');
     expect(r.after).toBe(`${r.dir}/npm:/usr/bin:/bin`);
