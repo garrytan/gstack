@@ -379,7 +379,9 @@ Two stages with separate clocks, both printed:
   test selects owes no lane, and prints `removed (no lane owed): <path> —
   <why>` (the `lanes` detail adds `N removed path(s)`), when it is a JS, TS,
   Python, Dart or bats test and no remaining file imports it (directly or
-  through a directory it reads; otherwise `still imported by …`). It runs
+  through a directory it reads; otherwise `still imported by …`) and no
+  tracked symlink points at it (otherwise `a tracked symlink still points at
+  it: …`, since the link would dangle once the test is gone). It runs
   the tests of each remaining non-Markdown file that mentions its name
   without the final extension anywhere (`alpha.test`, `test_alpha`:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
