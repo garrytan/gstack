@@ -52,7 +52,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** The gstack:verify: declaration, parsed as bin/gstack-verify-gate's sed does (first line, -->, backticks and trailing space dropped). */
 export function declaredVerify(claudeMd: string): string | null {
-  for (const line of claudeMd.split('\n')) {
+  for (const line of claudeMd.split(/\r?\n/)) {
     const m = /^[ \t\r\f\v]*(?:<!--[ \t\r\f\v]*)?gstack:verify:[ \t\r\f\v]*(.*)$/.exec(line);
     if (!m) continue;
     const cmd = m[1].split('-->')[0].replace(/`/g, '').replace(/\s+$/, '');
