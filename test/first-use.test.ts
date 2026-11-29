@@ -567,6 +567,25 @@ describe('the full-house layout gate (GSTA-908)', () => {
     expect(fhReasons(none.r.dir)).toEqual([]);
     expect(await runLayout(none.r.dir)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('none: one static page') } });
   });
+  test('an interrupted layout write leaves no half-written record behind', async () => {
+    const { r } = webRun();
+    if ('error' in r) throw new Error(r.error.detail);
+    const real = fs.writeFileSync;
+    const spy = spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string, ...rest: unknown[]) => {
+      if (!String(file).includes(`${path.sep}layout${path.sep}`)) return real(file, data, ...(rest as [fs.WriteFileOptions]));
+      real(file, data.slice(0, 20), ...(rest as [fs.WriteFileOptions]));
+      throw new Error('ENOSPC: no space left on device');
+    }) as typeof fs.writeFileSync);
+    let out: Awaited<ReturnType<typeof runLayout>>;
+    try { out = await runLayout(r.dir, { engine: () => ({ engine: null, probe: { ok: false, reason: 'NEEDS_ASIDE', detail: 'test' }, error: 'no browser available (test)' }) as never }, () => T0); } finally { spy.mockRestore(); }
+    expect(out).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('ENOSPC') } });
+    expect(fs.readdirSync(path.join(r.dir, 'layout'))).toEqual([]);
+    expect(decide(r.dir, WEB, T0).reasons.filter(x => x.startsWith('record_unreadable'))).toEqual([]);
+    expect(fhReasons(r.dir)[0]).toStartWith('full_house_unchecked');
+    fs.rmSync(path.join(r.dir, 'layout'), { recursive: true });
+    fs.writeFileSync(path.join(r.dir, 'layout'), 'not a directory');
+    expect(await runLayout(r.dir, { engine: () => ({ engine: null, probe: { ok: false, reason: 'NEEDS_ASIDE', detail: 'test' }, error: 'no browser available (test)' }) as never }, () => T0)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('cannot write') } });
+  });
 });
 
 describe('gstack-first-use (CLI, temporary HOME and drive)', () => {

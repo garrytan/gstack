@@ -21,7 +21,7 @@ export interface AppProbeFinding { rule: string; sentence: string; locator: stri
 
 export interface AppProbeResult {
   status: 'measured' | 'incomplete';
-  /** Set when incomplete: NOT_READY, STATE_MISMATCH, WITHIN_NO_MATCH or CLOSED_SHADOW. */
+  /** Set when incomplete: NOT_READY, STATE_MISMATCH, WITHIN_NO_MATCH, CLOSED_SHADOW or TOO_MUCH_TEXT. */
   code?: string;
   detail?: string;
   /** Elements the --within selector matched in the composed tree. */
@@ -358,11 +358,11 @@ export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; t
   return out;
 }
 
-/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. The innermost 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text inside a box already reported as cutting counts only toward that box, so an outer box reports the rest of the text it cuts. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
 export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
   const { desc, vis, locOf, px, inside } = P.H;
   const hits: Array<{ el: Element; sentence: string; m: number }> = [];
-  for (const el of desc(root)) {
+  for (const el of desc(root).reverse()) {
     if (!vis(el)) continue;
     const cs = getComputedStyle(el);
     if (!/hidden|clip/.test(cs.overflowX) || el.scrollWidth <= el.clientWidth + 1) continue;
@@ -372,6 +372,7 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     let total = 0, hidden = 0;
     const words: string[] = [];
     for (const t of P.text(P, el)) {
+      if (hits.some((h) => inside(t.host, h.el))) continue;
       words.push(t.text);
       for (const q of t.rects) { total += q.width; hidden += Math.min(q.width, Math.max(0, q.right - right) + Math.max(0, left - q.left)); }
     }
@@ -381,12 +382,11 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     const shownPct = Math.max(0, Math.round(100 * (1 - cut / Math.max(total, el.scrollWidth))));
     hits.push({ el, sentence: el.tagName.toLowerCase() + ' cuts off its text: ' + shownPct + '% of "' + words.join(' ').slice(0, 40) + '" shows, ' + px(cut) + 'px hidden', m: px(cut) });
   }
-  const inner = hits.filter((h) => !hits.some((o) => o !== h && inside(o.el, h.el)));
-  return inner.slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
+  return hits.reverse().slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
 }
 
-/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. A positioned child painted over its parent's own text counts. First 50 pairs, so waivers applied later can't hide an unwaived one. */
-export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
+/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. A positioned child painted over its parent's own text counts. A point below the fold is scrolled into view before the hit test. First 50 pairs, so waivers applied later can't hide an unwaived one. Null when the section holds over 2000 line boxes, too many to check. */
+export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] | null {
   const { cparent, inside, locOf, px, rgb } = P.H;
   const clipBox = (el: Element): { l: number; t: number; r: number; b: number } => {
     let l = -Infinity, t = -Infinity, r = Infinity, b = Infinity;
@@ -409,7 +409,7 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
       const box = { host: tb.host, text: tb.text, l: Math.max(q.left, c.l), t: Math.max(q.top + pad, c.t), r: Math.min(q.right, c.r), b: Math.min(q.bottom - pad, c.b) };
       if (box.r - box.l > 1 && box.b - box.t > 1) boxes.push(box);
     }
-    if (boxes.length > 2000) break;
+    if (boxes.length > 2000) return null;
   }
   boxes.sort((a, b) => a.l - b.l);
   const covers = (top: Element, stop: Element, o: { l: number; t: number; r: number; b: number }, x: number, y: number): boolean => {
@@ -423,10 +423,18 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
       const whole = q.left <= o.l + 1 && q.right >= o.r - 1 && q.top <= o.t + 1 && q.bottom >= o.b - 1;
       if (!whole && !overlay && cs.position !== 'sticky') continue;
       if (!layered(e, stop)) continue;
-      const hit = document.elementFromPoint(x, y);
-      if (!hit || hit === e || inside(hit, e)) return true;
+      const hit = pointHit(x, y);
+      if (hit && (hit === e || inside(hit, e))) return true;
     }
     return false;
+  };
+  const pointHit = (x: number, y: number): Element | null => {
+    if (x >= 0 && x < innerWidth && y >= 0 && y < innerHeight) return document.elementFromPoint(x, y);
+    const sx = scrollX, sy = scrollY;
+    scrollTo({ left: sx + x - innerWidth / 2, top: sy + y - innerHeight / 2, behavior: 'instant' });
+    const hit = document.elementFromPoint(x - (scrollX - sx), y - (scrollY - sy));
+    scrollTo({ left: sx, top: sy, behavior: 'instant' });
+    return hit;
   };
   const fixedFrom = (e: Element, stop: Element): Element | null => {
     for (let n: Element | null = e; n && n !== stop; n = cparent(n)) if (getComputedStyle(n).position === 'fixed') return n;
@@ -503,7 +511,13 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
   const vw = innerWidth;
   const findings: AppProbeFinding[] = [];
   for (const l of lists) findings.push(...P.rows(P, l, vw), ...P.after(P, l, matches.find((m) => inside(l.container, m)) || l.container));
-  for (const m of matches) findings.push(...P.overflow(P, m, vw), ...(a.fullHouse ? [...P.clipped(P, m), ...P.overlap(P, m)] : []));
+  for (const m of matches) {
+    findings.push(...P.overflow(P, m, vw));
+    if (!a.fullHouse) continue;
+    const overlap = P.overlap(P, m);
+    if (!overlap) return { ...base, status: 'incomplete', code: 'TOO_MUCH_TEXT', detail: a.within + ' holds over 2000 lines of text, more than text-overlap can check' };
+    findings.push(...P.clipped(P, m), ...overlap);
+  }
   return { ...base, status: 'measured', findings };
 }
 

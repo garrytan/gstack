@@ -150,3 +150,43 @@ describe.skipIf(!hasBrowser)('--full-house: negative controls for text-overlap',
     expect([open, r.app.verdict]).toEqual([[], 'clean']);
   }, 60_000);
 });
+
+describe.skipIf(!hasBrowser)('--full-house: gaps found in review (GST-4159)', () => {
+  const FOLD_CSS = 'main { padding: 24px } .spacer { height: 1500px } .near .spacer { height: 0 } .wrap { position: relative; width: 420px } .card { position: relative; z-index: 1; background: #222; height: 120px; padding: 10px; font: 20px/20px sans-serif } '
+    + '.tag { position: absolute; top: 10px; left: 30px; font: 20px/20px sans-serif } .over { z-index: 2 } .under { z-index: 0 }';
+  const fold = (where: string, layer: string): string => '<main class="' + where + '"><div class="spacer"></div><div class="wrap"><div class="card"><span class="t">CARD TITLE TEXT HERE</span></div><span class="tag ' + layer + '">PAINTED ON TOP</span></div></main>';
+
+  test('a label painted over a solid card is an overlap below the fold as well as above it; the card painted over the label is clean in both places', async () => {
+    expect((await measure(page('fold-near-over.html', FOLD_CSS, fold('near', 'over')))).ids).toContain('text-overlap');
+    expect((await measure(page('fold-far-over.html', FOLD_CSS, fold('far', 'over')))).ids).toContain('text-overlap');
+    expect((await measure(page('fold-near-under.html', FOLD_CSS, fold('near', 'under')))).ids).not.toContain('text-overlap');
+    expect((await measure(page('fold-far-under.html', FOLD_CSS, fold('far', 'under')))).ids).not.toContain('text-overlap');
+  }, 60_000);
+
+  test('an outer box cutting its own text is reported even when an inner box inside it cuts its text too, and an inner cut alone is never blamed on the outer box', async () => {
+    const css = 'main { padding: 24px } .outer { width: 200px; margin: 0 0 8px; white-space: nowrap; overflow: hidden; font: 20px/20px sans-serif } .o-narrow { width: 150px } '
+      + '.inner { display: inline-block; width: 60px; overflow: hidden; vertical-align: top } .wide { display: inline-block; width: 400px; height: 4px } .o-inline { width: 80px } .truncate { overflow: hidden }';
+    const body = '<main><div class="outer o-both"><span class="inner">INNER LONG NAME</span> OUTER TEXT THAT RUNS FAR PAST ITS EDGE</div>'
+      + '<div class="outer o-narrow"><span class="inner">INNER LONG NAME</span><i class="wide"></i></div>'
+      + '<div class="outer o-inline"><span class="truncate">A VERY LONG PLAYER NAME HERE</span></div></main>';
+    const { open } = await measure(page('nested-cuts.html', css, body));
+    const locs = open.filter((f) => f.rule === 'text-clipped').map((f) => f.app!.locator);
+    expect(locs.filter((l) => /span\.inner/.test(l))).toHaveLength(2);
+    expect(locs.filter((l) => !/span\.inner/.test(l))).toEqual([expect.stringContaining('o-both'), expect.stringContaining('o-inline')]);
+  }, 60_000);
+
+  test('an outer box still reports its cut of a scaled child, and of a label that escapes a clipping wrapper', async () => {
+    const css = 'main { padding: 24px } .box { margin: 0 0 40px; white-space: nowrap; overflow: hidden; font: 20px/20px sans-serif } .b-scale { width: 100px } .b-escape { width: 200px; height: 40px; position: relative } '
+      + '.sc { display: inline-block; overflow: hidden; transform: scale(2); transform-origin: 0 0 } .mid { width: 100px; overflow: hidden } .esc { position: absolute; left: 150px; top: 0 }';
+    const body = '<main><div class="box b-scale"><span class="sc">SHORT NAME</span></div><div class="box b-escape"><div class="mid"><span class="esc">ESCAPING LONG LABEL TEXT</span></div></div></main>';
+    const { open } = await measure(page('outer-geometry.html', css, body));
+    const locs = open.filter((f) => f.rule === 'text-clipped').map((f) => f.app!.locator);
+    expect([locs.some((l) => l.includes('b-scale')), locs.some((l) => l.includes('b-escape'))]).toEqual([true, true]);
+  }, 60_000);
+
+  test('a section with more line boxes than text-overlap checks is incomplete, never measured clean', async () => {
+    const lines = Array.from({ length: 2100 }, (_, i) => 'line ' + i).join('\n');
+    const { r } = await measure(page('too-much-text.html', '.log { margin: 0; white-space: pre-line; font: 10px/10px sans-serif }', '<main><p class="log">' + lines + '</p></main>'));
+    expect([r.app.verdict, r.exitCode, r.app.states.map((s) => [s.status, s.code])]).toEqual(['incomplete', 4, [['incomplete', 'TOO_MUCH_TEXT']]]);
+  }, 60_000);
+});
