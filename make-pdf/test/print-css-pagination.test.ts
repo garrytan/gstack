@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { printCss } from "../src/print-css";
+import { render } from "../src/render";
 
 const breakAvoidSelectors = (css: string) =>
   css.match(/^(.*) \{ break-inside: avoid; page-break-inside: avoid; \}$/m)![1].split(",").map((s) => s.trim());
@@ -25,8 +26,14 @@ describe.each(["plain", "swiss"] as const)("%s: tall blocks never strand a page"
     expect(css).toContain("thead { display: table-header-group; }");
   });
 
-  test("an image is capped to fit one page, keeping its shape", () => {
-    expect(css).toContain("img { max-width: 100%; max-height: 6.5in; height: auto; object-fit: contain; }");
+  test("a printed image is capped to fit one page, keeping its shape", () => {
+    expect(css).toContain("img { max-width: 100%; height: auto; object-fit: contain; }");
+    expect(css).toContain("@media print { img { max-height: 6.5in; } img[data-gstack-tall] { max-height: none; } }");
+  });
+
+  test("the cap shrinks to the content box when margins leave less than 6.5in", () => {
+    expect(render({ markdown: "# T", style, marginTop: "2.5in", marginBottom: "2.5in" }).html).toContain("@media print { img { max-height: 6in; }");
+    expect(render({ markdown: "# T", style }).html).toContain("@media print { img { max-height: 6.5in; }");
   });
 
   test("a promoted landscape image still fills its page", () => {

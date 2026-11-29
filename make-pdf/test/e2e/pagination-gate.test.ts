@@ -4,7 +4,8 @@
  *   - a 10-row table taller than a page starts on page 1 under a short intro,
  *     repeats its header row on the next page and breaks only between rows;
  *   - a 900x1200 portrait image under a title and subtitle stays on page 1,
- *     drawn once, at most 6.5in tall, with or without {width=full}.
+ *     drawn once, at most 6.5in tall, with or without {width=full};
+ *   - with margins that leave a 6in content box, the image still prints once.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -98,5 +99,12 @@ describe("pagination gate", () => {
         expect(ws.find((w) => w.text === "subtitle")?.page).toBe(1);
       }, 120000);
     }
+
+    test.skipIf(!avail.ok)(`${label}: with 2.5in top and bottom margins the portrait image still prints in one piece`, () => {
+      if (!avail.ok) return;
+      const placed = images(render(dir, "pagination-portrait-full.md", [...args, "--margin-top", "2.5in", "--margin-bottom", "2.5in"]));
+      expect(placed.length).toBe(1);
+      expect(placed[0].hIn).toBeLessThanOrEqual(6.05);
+    }, 120000);
   }
 });
