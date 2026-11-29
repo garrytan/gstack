@@ -1,5 +1,5 @@
 /**
- * QM edition: one gstack skill (gstack-plan) in QM's own skill format.
+ * QM edition: two gstack skills (gstack-review, gstack-plan) in QM's own skill format.
  *
  * QM (a work assistant) lists skills in a name-and-description index with a
  * 12,000-char budget and loads a body only when the agent asks for it through
@@ -89,7 +89,75 @@ export const QM_EDITION = {
   skills: [] as QmSkill[],
 };
 
+/**
+ * QM rewrites the literal text `skills/<name>/` in SKILL.md to the absolute
+ * folder its `skill` tool synced the files into (materialize.ts:22-33), and
+ * the shell starts in the workspace root with scripts not executable, so a
+ * skill runs its script as `sh skills/<id>/scripts/<file>`.
+ */
+export const qmScriptCommand = (id: string, script: string, args = ''): string =>
+  ['sh', `skills/${id}/scripts/${script}`, args].filter(Boolean).join(' ');
+
 QM_EDITION.skills.push(
+  {
+    id: 'gstack-review',
+    source: 'review',
+    description: 'Read before you review any diff, branch or PR, review-only requests included: find the bugs you would block a merge on, without false alarms. (gstack)',
+    header: [
+      '# Review a branch: report only the bugs you would block the merge on',
+      '',
+      'This is a review: do not edit, commit or push anything unless the user asks you to fix something.',
+      '',
+      '**Start here.** In the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):',
+      '',
+      '```sh',
+      qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'),
+      '```',
+      '',
+      'It prints the base, the merge base, the commits since the base and the diff stat, then `NEXT: git diff <merge base>`; run that and read the whole diff and every untracked file before you comment (on `UNTRACKED_MORE:`, list the rest with the command it names). On `NOTHING_TO_REVIEW`, say so and stop. On `BASE: none`, ask the user for the base branch or review the uncommitted changes it shows.',
+      '',
+      'QM fills in the absolute path of the folder its `skill` tool synced (it prints that path too). If the script is missing, run this instead:',
+      '',
+      '```sh',
+      'git merge-base origin/main HEAD',
+      'git diff --stat <merge-base>',
+      '```',
+      '',
+      '## How to review',
+      '',
+      '1. Read the whole diff, then the unchanged callers of anything it changes. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec.',
+      '2. Look for bugs with the categories below. Each hit is a candidate, not a finding.',
+      '3. Prove each candidate before you report it: name a concrete input or sequence of events and the wrong result it produces against the spec, and confirm it by reading or running the code. Behavior the spec says is intended is not a bug. Drop any candidate you cannot prove, or that turns out to be fine, and leave it out of the reply.',
+      '4. Report only proven bugs you would block the merge on, most severe first; usually that is one to three. For each: `file:line`, one line on what breaks and for which input, one line on the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.',
+    ].join('\n'),
+    parts: [
+      {
+        file: 'review/checklist.md', heading: 'Review Categories', level: 2,
+        dropBlocks: ['gstack-timing-ok'],
+        replaceText: [
+          ["route it to /investigate's flake recipe (timing flakes)", 'find the timing cause and fix that, with a test that fails on it first'],
+          ['### Pass 1 — CRITICAL', '### Check first'],
+          ['### Pass 2 — INFORMATIONAL', '### Then check'],
+        ],
+        skipHeadings: [
+          'Gate Integrity', 'Approval Classes and Data Repairs', 'Dead Code & Consistency (version/changelog only — other items handled by maintainability specialist)',
+          'Keyboard-Count Test Loops', 'Distribution & CI/CD Pipeline', 'Repo Conventions & Platform Fit (runs on every PR type)',
+          'Completeness Gaps', 'View/Frontend', 'Async/Sync Mixing (Python-specific)', 'LLM Prompt Issues',
+        ],
+      },
+      {
+        file: 'review/checklist.md', heading: 'Suppressions — DO NOT flag these', level: 2,
+        dropBlocks: ['Eval threshold changes', 'gstack-shortcut'],
+      },
+      { file: 'review/SKILL.md.tmpl', heading: 'Verification of claims', level: 2 },
+      {
+        file: 'review/SKILL.md.tmpl', heading: 'Important Rules', level: 2,
+        dropBlocks: ['greptile-triage.md', 'Optional extractions stay advisory', 'Fix-first, not read-only'],
+      },
+    ],
+    firstStep: { command: qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'), marker: 'diff-base\\.sh|\\bgit\\s+(diff|merge-base)\\b' },
+    scripts: { 'diff-base.sh': 'diff-base.sh' },
+  },
   {
     id: 'gstack-plan',
     source: 'plan-eng-review',
