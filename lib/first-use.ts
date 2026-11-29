@@ -412,11 +412,14 @@ export function decide(dir: string, build: Partial<BuildId>, now: Date = new Dat
     else if (now.getTime() - Date.parse(r.checked_at) > LINK_FRESH_MS) reasons.push(`link_stale: ${link.url} was checked at ${r.checked_at}, over 15 minutes ago`);
   }
   const fh = m.full_house;
-  const layout = fh ? newest(readDir<LayoutReceipt>(path.join(dir, 'layout')).rows.filter(x => x.kind === 'first-use-layout' && x.build_fingerprint === m.build.fingerprint
+  const layoutDir = fh ? readDir<LayoutReceipt>(path.join(dir, 'layout')) : undefined;
+  if (layoutDir?.unreadable.length) reasons.push(`record_unreadable: layout/${layoutDir.unreadable.join(', layout/')}`);
+  const layout = fh && layoutDir ? newest(layoutDir.rows.filter(x => x.kind === 'first-use-layout' && x.build_fingerprint === m.build.fingerprint
     && x.states_sha256 === fh.states_sha256 && x.waivers_sha256 === fh.waivers_sha256)) : undefined;
   if (fh && !layout) reasons.push(`full_house_unchecked: measure the crowded screens (${fh.limits}) with gstack-first-use layout --run <dir>`);
   else if (layout?.verdict === 'open') reasons.push(`full_house_open: ${layout.open} cut-off or overlapping text at the declared limits; first: ${layout.findings.find(x => !x.waiver)?.evidence ?? 'see gstack-first-use layout'}`);
   else if (layout?.verdict === 'incomplete') reasons.push(`full_house_incomplete: ${layout.code}: ${layout.incomplete[0] ? `${layout.incomplete[0].state} at ${layout.incomplete[0].viewport} was not measured (${layout.incomplete[0].detail})` : 'nothing was measured'}`);
+  else if (layout && layout.verdict !== 'clean') reasons.push(`full_house_unchecked: the newest layout record has no clean, open or incomplete verdict (${String(layout.verdict)}); rerun gstack-first-use layout --run <dir>`);
   const prediction = readJson<Prediction>(path.join(dir, 'prediction.json'));
   if (!prediction) reasons.push('no_predicted_score');
   const owner = newest(readDir<OwnerScore>(path.join(dir, 'owner')).rows);

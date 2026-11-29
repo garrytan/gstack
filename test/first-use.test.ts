@@ -535,6 +535,11 @@ describe('the full-house layout gate (GSTA-908)', () => {
     expect(fhReasons(r.dir)).toEqual(['full_house_open: 2 cut-off or overlapping text at the declared limits; first: [eight players 1920px] "$1,200" and "SCREW" are painted on top of each other']);
     receipt(r.dir, r.manifest);
     expect(fhReasons(r.dir)).toEqual([]);
+    receipt(r.dir, r.manifest, { verdict: 'maybe' });
+    expect(fhReasons(r.dir)).toEqual(['full_house_unchecked: the newest layout record has no clean, open or incomplete verdict (maybe); rerun gstack-first-use layout --run <dir>']);
+    receipt(r.dir, r.manifest);
+    fs.writeFileSync(path.join(r.dir, 'layout', 'zz-half-written.json'), '{"schema_version": 1, "verdict": "op');
+    expect(decide(r.dir, WEB, T0).reasons).toContain('record_unreadable: layout/zz-half-written.json');
   });
 
   test('the try-it message names the checked limits and every waived cut', () => {

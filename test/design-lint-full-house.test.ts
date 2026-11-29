@@ -92,6 +92,31 @@ describe.skipIf(!hasBrowser)('--full-house: the 8-player score bar replica', () 
     expect(open.find((f) => f.rule === 'text-overlap')!.evidence).toContain('SCREW');
   }, 60_000);
 
+  test('a positioned badge nested inside the score, a sticky opaque badge, and text spilling into the next opaque row are overlaps', async () => {
+    const nested = PADS_CSS + '.pad-name { font: 13px/16px sans-serif; overflow-wrap: anywhere } .pad-score { position: relative } .pad-score .pad-screw { top: 4px; right: 20px }';
+    const nestedPads = '<footer class="pads">' + NAMES.map((n) => '<button class="pad"><span class="pad-name">' + n + '</span><span class="pad-score">-$99,999<span class="pad-screw">MVP</span></span></button>').join('') + '</footer>';
+    expect((await measure(page('nested-badge.html', nested, nestedPads))).ids).toContain('text-overlap');
+    const sticky = PADS_CSS + '.pad-name { font: 13px/16px sans-serif; overflow-wrap: anywhere } .pad-screw { position: sticky; margin-left: -60px; background: #e33; color: #fff }';
+    expect((await measure(page('sticky-badge.html', sticky, pads('<span class="pad-screw">SCREW</span>')))).ids).toContain('text-overlap');
+    const rows = '.row { height: 40px; width: 400px; padding: 10px; background: #222 } .nm, .sc { display: block; font: 20px/20px sans-serif }';
+    const body = '<main>' + ['ALEXANDRA<br>JR', 'BOB', 'CAROL'].map((n) => '<div class="row"><span class="nm">' + n + '</span><span class="sc">-$99,999</span></div>').join('') + '</main>';
+    expect((await measure(page('overflow-opaque-row.html', rows, body))).ids).toContain('text-overlap');
+  }, 60_000);
+
+  test('waivers on the first three cut names cannot hide a fourth unwaived cut', async () => {
+    const css = 'main { padding: 24px } .c { display: block; width: 80px; margin: 0 0 8px; white-space: nowrap; overflow: hidden; font: 20px/20px sans-serif }';
+    const body = '<main>' + ['a', 'b', 'c', 'd'].map((k) => '<span class="c c-' + k + '">WIDE NAME NUMBER ' + k + '</span>').join('') + '</main>';
+    const waivers = ['a', 'b', 'c'].map((k) => ({ rule: 'text-clipped', locator: 'span.c.c-' + k, reason: 'short form on purpose for this cell' }));
+    const { r, open } = await measure(page('four-cuts.html', css, body), { waivers });
+    expect([r.app.verdict, open.filter((f) => f.rule === 'text-clipped').map((f) => f.app!.locator)]).toEqual(['open', [expect.stringContaining('c-d')]]);
+  }, 60_000);
+
+  test('a screen that drops its crowded state at a later viewport is incomplete there, never measured empty', async () => {
+    const body = '<main><div class="probe-ready">eight players</div></main><script>addEventListener("resize", () => { if (innerWidth < 600) document.querySelector(".probe-ready")?.remove(); });</script>';
+    const { r } = await measure(page('shell-on-mobile.html', '', body), { waitFor: '.probe-ready', viewports: [parseViewport('1280x720'), parseViewport('375x812')] });
+    expect(r.app.states.map((s) => [s.viewport, s.status, s.code])).toEqual([['1280x720', 'measured', 'OK'], ['375x812', 'incomplete', 'NOT_READY']]);
+  }, 60_000);
+
   test('without --full-house the same page reports neither rule (the rules are opt-in)', async () => {
     const { ids } = await measure('replica.html', { fullHouse: false });
     expect(ids.filter((i) => i === 'text-clipped' || i === 'text-overlap')).toEqual([]);
@@ -118,8 +143,8 @@ describe.skipIf(!hasBrowser)('--full-house: negative controls for text-overlap',
 
   test('a modal with an opaque panel over a line of the content, hidden overlay text and a 1px touch are clean', async () => {
     const css = 'main { padding: 24px } p { margin: 0 0 8px } .modal { position: fixed; inset: 0; display: grid; place-items: center } .panel { background: #222; padding: 24px; width: 400px } '
-      + '.ghost { position: absolute; top: 24px; left: 24px; opacity: 0 } .aria { position: absolute; top: 24px; left: 24px } .touch { position: absolute; top: 200px; left: 24px; font: 20px/20px sans-serif } .touch + .touch { left: 0; top: 219px } .behind { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); white-space: nowrap }';
-    const body = '<main><p>Score summary for the room</p><p>Round two starts in a moment</p><span class="ghost">Hidden label over the text</span><span class="aria" aria-hidden="true">Decor text over the text</span>'
+      + '.ghost { position: absolute; top: 24px; left: 24px; opacity: 0 } .aria { position: absolute; top: 24px; left: 24px; visibility: hidden } .touch { position: absolute; top: 200px; left: 24px; font: 20px/20px sans-serif } .touch + .touch { left: 0; top: 219px } .behind { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); white-space: nowrap }';
+    const body = '<main><p>Score summary for the room</p><p>Round two starts in a moment</p><span class="ghost">Hidden label over the text</span><span class="aria">Invisible text over the text</span>'
       + '<span class="touch">first line</span><span class="touch">second line</span><span class="behind">Board under the dialog</span></main><div class="modal"><div class="panel"><p>Leave the game?</p><p>Your score is kept.</p></div></div>';
     const { r, open } = await measure(page('controls.html', css, body));
     expect([open, r.app.verdict]).toEqual([[], 'clean']);

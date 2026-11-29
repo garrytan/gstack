@@ -34,7 +34,7 @@ export interface AppProbeResult {
 
 export interface AppSetupReport { lostSheets: string[]; lostFonts: string[] }
 
-export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number; fullHouse?: boolean }
+export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number; fullHouse?: boolean; waitFor?: string | null }
 
 interface Run { node: Text; el: Element; block: Element; rects: DOMRect[]; top: number; bottom: number; left: number; lineTop: number; lineBottom: number }
 
@@ -349,7 +349,7 @@ export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; t
         if (rects.length) out.push({ host, text, rects });
       } else if (c.nodeType === 1) {
         const e = c as Element;
-        if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(e.tagName) || e.tagName === 'svg' || !shown(e) || e.getAttribute('aria-hidden') === 'true') continue;
+        if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(e.tagName) || e.tagName === 'svg' || !shown(e)) continue;
         go(e);
       }
     }
@@ -358,7 +358,7 @@ export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; t
   return out;
 }
 
-/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. The innermost three. */
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. The innermost 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
 export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
   const { desc, vis, locOf, px, inside } = P.H;
   const hits: Array<{ el: Element; sentence: string; m: number }> = [];
@@ -382,10 +382,10 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     hits.push({ el, sentence: el.tagName.toLowerCase() + ' cuts off its text: ' + shownPct + '% of "' + words.join(' ').slice(0, 40) + '" shows, ' + px(cut) + 'px hidden', m: px(cut) });
   }
   const inner = hits.filter((h) => !hits.some((o) => o !== h && inside(o.el, h.el)));
-  return inner.slice(0, 3).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
+  return inner.slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
 }
 
-/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. First three pairs. */
+/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. A positioned child painted over its parent's own text counts. First 50 pairs, so waivers applied later can't hide an unwaived one. */
 export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
   const { cparent, inside, locOf, px, rgb } = P.H;
   const clipBox = (el: Element): { l: number; t: number; r: number; b: number } => {
@@ -412,30 +412,52 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
     if (boxes.length > 2000) break;
   }
   boxes.sort((a, b) => a.l - b.l);
-  const covers = (top: Element, stop: Element, o: { l: number; t: number; r: number; b: number }): boolean => {
+  const covers = (top: Element, stop: Element, o: { l: number; t: number; r: number; b: number }, x: number, y: number): boolean => {
     for (let e: Element | null = top; e && e !== stop; e = cparent(e)) {
       const cs = getComputedStyle(e);
       if (rgb(cs.backgroundColor)[3] < 0.9 && cs.backgroundImage === 'none') continue;
       const q = e.getBoundingClientRect();
       if (q.left > o.r || q.right < o.l || q.top > o.b || q.bottom < o.t) continue;
-      if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+      const overlay = !!fixedFrom(e, stop);
+      if (!overlay && q.width * q.height < 4 * (o.r - o.l) * (o.b - o.t)) continue;
       const whole = q.left <= o.l + 1 && q.right >= o.r - 1 && q.top <= o.t + 1 && q.bottom >= o.b - 1;
-      if (whole && q.width * q.height >= 4 * (o.r - o.l) * (o.b - o.t)) return true;
+      if (!whole && !overlay && cs.position !== 'sticky') continue;
+      if (!layered(e, stop)) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || hit === e || inside(hit, e)) return true;
     }
+    return false;
+  };
+  const fixedFrom = (e: Element, stop: Element): Element | null => {
+    for (let n: Element | null = e; n && n !== stop; n = cparent(n)) if (getComputedStyle(n).position === 'fixed') return n;
+    return null;
+  };
+  const layered = (e: Element, stop: Element): boolean => {
+    for (let n: Element | null = e; n && n !== stop; n = cparent(n)) {
+      const cs = getComputedStyle(n);
+      if (cs.position !== 'static' || cs.transform !== 'none' || cs.filter !== 'none' || cs.isolation === 'isolate' || parseFloat(cs.opacity) < 1) return true;
+    }
+    return false;
+  };
+  const positionedBetween = (inner: Element, outer: Element): boolean => {
+    for (let e: Element | null = inner; e && e !== outer; e = cparent(e)) if (/^(absolute|fixed)$/.test(getComputedStyle(e).position)) return true;
     return false;
   };
   const lca = (a: Element, b: Element): Element => { for (let e: Element | null = a; e; e = cparent(e)) if (inside(b, e)) return e; return root; };
   const out: AppProbeFinding[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < boxes.length && out.length < 3; i++) {
+  for (let i = 0; i < boxes.length && out.length < 50; i++) {
     const a = boxes[i];
-    for (let j = i + 1; j < boxes.length && boxes[j].l < a.r && out.length < 3; j++) {
+    for (let j = i + 1; j < boxes.length && boxes[j].l < a.r && out.length < 50; j++) {
       const b = boxes[j];
-      if (a.host === b.host || inside(a.host, b.host) || inside(b.host, a.host)) continue;
+      if (a.host === b.host) continue;
+      if (inside(a.host, b.host) && !positionedBetween(a.host, b.host)) continue;
+      if (inside(b.host, a.host) && !positionedBetween(b.host, a.host)) continue;
       const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
       if (w <= 2 || h <= 2) continue;
+      const x = Math.max(a.l, b.l) + w / 2, y = Math.max(a.t, b.t) + h / 2;
       const common = lca(a.host, b.host);
-      if (covers(a.host, common, b) || covers(b.host, common, a)) continue;
+      if (covers(a.host, common, b, x, y) || covers(b.host, common, a, x, y)) continue;
       const key = locOf(a.host) + '|' + locOf(b.host);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -453,6 +475,7 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
   let matches: Element[] = [];
   let lists: AppList[] = [];
   let expectOk = true;
+  let waitOk = true;
   let host: Element | undefined;
   const closed = (scope: Element[]): Element | undefined =>
     scope.flatMap((s) => desc(s)).find((e) => e.tagName.includes('-') && !e.shadowRoot && !e.children.length && !(e.textContent || '').trim() && e.getBoundingClientRect().height >= 40);
@@ -460,8 +483,9 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
     matches = outermost(qAll(a.within));
     lists = matches.flatMap((m) => P.lists(P, m));
     expectOk = !a.expect || qAll(a.expect).length > 0;
+    waitOk = !a.waitFor || qAll(a.waitFor).length > 0;
     host = matches.length && !lists.length ? closed(matches) : undefined;
-    if (host || (matches.length && (lists.length || a.explicitWait) && expectOk) || Date.now() - t0 > a.readyMs) break;
+    if (host || (matches.length && (lists.length || a.explicitWait) && expectOk && waitOk) || Date.now() - t0 > a.readyMs) break;
     await new Promise((r) => setTimeout(r, 150));
   }
   const matched = qAll(a.within).length;
@@ -474,6 +498,7 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
   }
   if (host) return { ...base, status: 'incomplete', code: 'CLOSED_SHADOW', detail: '<' + host.tagName.toLowerCase() + '> inside ' + a.within + ' renders a closed shadow root the lint cannot read' };
   if (!lists.length && !a.explicitWait) return { ...base, status: 'incomplete', code: 'NOT_READY', detail: 'no list of two or more rows appeared inside ' + a.within + ' within ' + Math.round(a.readyMs / 1000) + 's' };
+  if (!waitOk) return { ...base, status: 'incomplete', code: 'NOT_READY', detail: 'the --wait-for selector ' + a.waitFor + ' stopped matching at this viewport' };
   if (!expectOk) return { ...base, status: 'incomplete', code: 'STATE_MISMATCH', detail: 'the state\'s expect selector ' + a.expect + ' matched nothing after readiness' };
   const vw = innerWidth;
   const findings: AppProbeFinding[] = [];
