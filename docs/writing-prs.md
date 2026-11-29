@@ -59,7 +59,9 @@ heading, so that check fails. There are two ways to keep such a section open:
   without the `## `, in `unfolded_headings`:
   `"unfolded_headings": ["Wall of shame review report"]`. `gstack-post` leaves
   that section, up to the next `## ` heading, open where it is and folds the
-  others, and the three-line rule does not count its lines. Listed words and the rule that the `/gstack-ship`
+  others, and the three-line rule does not count its lines. It ends the section
+  with a `<!-- gstack-post: end-unfolded -->` line, so a fold inside it stays
+  part of it when the body is updated later. Listed words and the rule that the `/gstack-ship`
   record sits in Agent notes still apply inside it.
 - **In a repository without that file**, put
   `<!-- gstack-post: keep-unfolded -->` on the first line under the heading.

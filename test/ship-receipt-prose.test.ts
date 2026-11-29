@@ -88,6 +88,13 @@ describe('the opening above the first fold is not prose', () => {
     expect(checkReceiptProse(receipt, '```\n<details>\n```\n' + opening + '<details><summary>x</summary>\n</details>\n').mismatches).toEqual([{ field: 'review_loop.fixed', prose: 58, receipt: 1 }]);
   });
 
+  // Value: protects=a section kept open above the first fold (unfolded_headings, docs/writing-prs.md#sections-kept-open) is prose, not
+  //   opening; fails_when=a short kept report quotes a review count the receipt contradicts and the check reads none; why_new=GST-4201 review
+  test('a ## section above the first fold is checked, not skipped as opening', () => {
+    const body = 'One line about the change.\n\n## Wall of shame review report\n\nReview: 3 passes.\n\n<details><summary>Tests</summary>\n\n- one\n</details>\n';
+    expect(checkReceiptProse(receipt, body).mismatches).toEqual([{ field: 'review_loop.passes', prose: 3, receipt: 2 }]);
+  });
+
   // Value: protects=only an opening R76 allows (3 lines, 600 characters) is skipped; fails_when=a body that leaves its review section
   //   unfolded above a late fold hides every receipt counter claim from the check; why_new=ship-4672 p1/specialist-batched#1; seam=checkReceiptProse
   test('an opening longer than R76 allows is still checked', () => {

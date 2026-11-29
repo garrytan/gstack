@@ -14,6 +14,8 @@ import { maskProse } from './prose-lint';
 export const VISIBLE_LINES = 3;
 export const VISIBLE_CHARS = 600;
 export const KEEP_UNFOLDED_MARKER = '<!-- gstack-post: keep-unfolded -->';
+/** foldSections ends every section it keeps open with this line, so a fold nested in the section is told apart from the folds of the sections after it. */
+export const KEEP_UNFOLDED_END = '<!-- gstack-post: end-unfolded -->';
 /** Which top-level `## ` sections stay open: headings listed by text (any case, trimmed), and with `markers` any heading whose first non-blank line below is KEEP_UNFOLDED_MARKER. */
 export interface KeepUnfolded { headings?: readonly string[]; markers?: boolean }
 /** A policy's listed headings alone; without a policy, the marker too, so it never gets a section past a policy's check. */
@@ -96,9 +98,10 @@ const HEADING = /^ {0,3}## (.+)$/;
 const topHeading = (l: Line) => !l.notes && !l.fenced && l.depth === 0 ? HEADING.exec(l.text)?.[1]?.trim() ?? null : null;
 
 /**
- * The indexes of every line in a kept section: its heading through the line before the next top-level heading or the Agent notes
- * marker, the same bounds foldSections uses, so a fold nested in the section stays part of it. Headings come from `lines` (the check's
- * comment-stripped lines, so a heading inside an HTML comment keeps nothing open) and the marker from `raw`, the same lines unstripped.
+ * The indexes of every line in a kept section: its heading through its KEEP_UNFOLDED_END line, or else up to the next top-level
+ * heading or the Agent notes marker, the same bounds foldSections uses, so a fold nested in the section stays part of it. Headings
+ * come from `lines` (the check's comment-stripped lines, so a heading inside an HTML comment keeps nothing open) and the marker
+ * lines from `raw`, the same lines unstripped.
  */
 function keptLines(lines: Line[], keep: KeepUnfolded, raw: Line[] = lines): Set<number> {
   const listed = new Set((keep.headings ?? []).map(h => h.trim().toLowerCase()));
@@ -111,31 +114,50 @@ function keptLines(lines: Line[], keep: KeepUnfolded, raw: Line[] = lines): Set<
       inKept = listed.has(title.toLowerCase()) || (!!keep.markers && !!next && !next.fenced && next.text.trim() === KEEP_UNFOLDED_MARKER);
     } else if (l.notes) inKept = false;
     if (inKept) kept.add(i);
+    if (isEnd(raw[i]!)) inKept = false;
   });
   return kept;
+}
+const isEnd = (l: Line) => !l.notes && !l.fenced && l.depth === 0 && l.text.trim() === KEEP_UNFOLDED_END;
+
+/** Every line of a kept section foldSections wrote (a top-level heading through its KEEP_UNFOLDED_END line), which unfoldSections leaves as it is. */
+function endedSections(lines: Line[]): Set<number> {
+  const out = new Set<number>();
+  lines.forEach((l, i) => {
+    if (topHeading(l) === null) return;
+    const end = lines.findIndex((m, j) => j > i && (m.notes || topHeading(m) !== null || isEnd(m)));
+    if (end > i && isEnd(lines[end]!)) for (let j = i; j <= end; j++) out.add(j);
+  });
+  return out;
 }
 
 const blankRun = (lines: string[]) => { while (lines.length && !lines[0]!.trim()) lines.shift(); while (lines.length && !lines.at(-1)!.trim()) lines.pop(); return lines; };
 
 /**
  * Every top-level `## ` section above the Agent notes marker becomes a fold titled by its heading; the opening above
- * the first heading, existing folds, fenced code, a section kept open (`headings`, or the keep-open marker), the Agent notes
- * section and anything after it are kept byte for byte. Folding a folded body changes nothing.
+ * the first heading, existing folds, fenced code, a section kept open (`headings`, or the keep-open marker; it ends with a
+ * KEEP_UNFOLDED_END line), the Agent notes section and anything after it are kept byte for byte. Folding a folded body changes nothing.
  */
 export function foldSections(body: string, headings: readonly string[] = []): string {
   const lines = classify(body);
   const kept = keptLines(lines, { headings, markers: true });
   const out: string[] = [];
   let section: { title: string; body: string[] } | null = null;
+  let open = false, afterEnd = false;
   const flush = () => {
+    if (open) { while (out.length && !out.at(-1)!.trim()) out.pop(); out.push(KEEP_UNFOLDED_END, ''); open = false; }
     if (!section) return;
     out.push(`<details><summary>${escape(section.title)}</summary>`, '', ...blankRun(section.body), '', '</details>', '');
     section = null;
   };
   for (const [i, l] of lines.entries()) {
     const title = topHeading(l);
-    if (title !== null) { flush(); if (kept.has(i)) out.push(l.text); else section = { title, body: [] }; continue; }
-    if (l.notes && section) flush();
+    if (afterEnd && !l.text.trim()) continue;
+    afterEnd = false;
+    if (title !== null) { flush(); if (kept.has(i)) { out.push(l.text); open = true; } else section = { title, body: [] }; continue; }
+    if (open && isEnd(l)) { flush(); afterEnd = true; continue; }
+    if (l.notes && (section || open)) flush();
+    if (section && isEnd(l)) continue;
     if (section) section.body.push(l.text);
     else out.push(l.text);
   }
@@ -146,10 +168,11 @@ export function foldSections(body: string, headings: readonly string[] = []): st
 /** The inverse of foldSections for top-level folds above the Agent notes marker, so a body merges by section title (lib/gstack-post.ts). */
 export function unfoldSections(body: string): string {
   const lines = classify(body);
+  const kept = endedSections(lines);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]!;
-    const open = !l.notes && !l.fenced && l.depth === 0 ? FOLD_OPEN.exec(l.text.trim()) : null;
+    const open = !l.notes && !l.fenced && l.depth === 0 && !kept.has(i) ? FOLD_OPEN.exec(l.text.trim()) : null;
     const end = open ? lines.findIndex((m, j) => j > i && !m.fenced && m.depth === 1 && m.text.trim() === '</details>') : -1;
     if (!open || end < 0) { out.push(l.text); continue; }
     out.push(`## ${unescape(open[1]!.trim())}`, '', ...blankRun(lines.slice(i + 1, end).map(m => m.text)), '');

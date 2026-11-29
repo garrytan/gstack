@@ -1253,7 +1253,7 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
     const root = repoWith(JSON.stringify({ ...JSON.parse(POLICY), unfolded_headings: ["Wall of shame review report"] }));
     const none = repoWith(null);
     const report = (sha: string) => `## Wall of shame review report\n\nReviewed commit: \`${sha}\`\n`;
-    const open = (sha: string) => `What changed for a user.\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n\n${report(sha)}`;
+    const open = (sha: string, log = "") => `What changed for a user.\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n\n${report(sha)}${log}<!-- gstack-post: end-unfolded -->\n`;
     const draft = "What changed for a user.\n\n## Tests\n\n- one\n\n" + report("aaaa");
     try {
       const create = fakeEnv({ root, files: { "/t": TITLE, "/b": draft } });
@@ -1266,6 +1266,9 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       const update = fakeEnv({ root, files: { "/b": report("bbbb") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("aaaa") } : undefined) });
       expect(run(["pr-body", "7", "--body-file", "/b"], update)).toBe(EXIT.posted);
       expect(update.posts().find(c => c.args[1] === "edit")!.input).toBe(open("bbbb"));
+      const nested = fakeEnv({ root, files: { "/b": report("cccc") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("bbbb", "\n<details><summary>Tests</summary>\n\nold raw log\n\n</details>\n") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], nested)).toBe(EXIT.posted);
+      expect(nested.posts().find(c => c.args[1] === "edit")!.input).toBe(open("cccc"));
       const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
       const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
       expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);
