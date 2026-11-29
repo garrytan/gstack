@@ -25,7 +25,7 @@ const wrap = (text: string) => text.split(' ').reduce<string[]>((lines, w) => { 
 /** The body's visible opening, at most VISIBLE_LINES lines and VISIBLE_CHARS characters, cut between lines (a first line that alone is too long is cut short), links reduced to their text and each line wrapped at 72. */
 export function openingLines(body: string): string {
   const out: string[] = [];
-  for (const line of visibleOpening(foldSections(body), true).slice(0, VISIBLE_LINES).map(l => l.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean)) {
+  for (const line of visibleOpening(foldSections(body), true, { markers: true }).slice(0, VISIBLE_LINES).map(l => l.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean)) {
     if ([...[...out, line].join('\n\n')].length <= VISIBLE_CHARS) { out.push(line); continue; }
     if (!out.length) out.push([...line].slice(0, VISIBLE_CHARS - 1).join('') + '…');
     break;

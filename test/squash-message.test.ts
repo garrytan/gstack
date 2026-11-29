@@ -61,6 +61,7 @@ describe('the commit message', () => {
     const long = 'word '.repeat(30).trim();
     expect(openingLines(long).split('\n').every(l => l.length <= 72)).toBe(true);
     expect(openingLines('one\n\ntwo\n\nthree\n\nfour\n')).toBe('one\n\ntwo\n\nthree');
+    expect(openingLines('Fixes the login crash.\n\n## Wall of shame review report\n<!-- gstack-post: keep-unfolded -->\n\nReviewed commit: abc\n')).toBe('Fixes the login crash.');
   });
 
   // Value: protects=a secret never reaches main's history through a commit message; fails_when=the scan is skipped or

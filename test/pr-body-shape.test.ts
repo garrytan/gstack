@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { withAgentNotes } from '../lib/agent-notes';
-import { checkBodyShape, foldSections, unfoldSections, visibleOpening, VISIBLE_CHARS, VISIBLE_LINES } from '../lib/pr-body-shape';
+import { checkBodyShape, foldSections, keepFor, KEEP_UNFOLDED_END, KEEP_UNFOLDED_MARKER, unfoldSections, visibleOpening, VISIBLE_CHARS, VISIBLE_LINES } from '../lib/pr-body-shape';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 
@@ -124,5 +124,103 @@ describe('folding', () => {
     const folded = foldSections('Opening.\n\n## Notes <b>&</b>\n\nx\n');
     expect(folded).toBe('Opening.\n\n<details><summary>Notes &lt;b&gt;&amp;&lt;/b&gt;</summary>\n\nx\n\n</details>\n');
     expect(unfoldSections(folded)).toContain('## Notes <b>&</b>');
+  });
+});
+
+// Value: protects=a heading another check reads (yc-software/qm's "Wall of shame review" CI check needs `## Wall of shame review report`)
+//   stays open when the repository lists it, while every other rule still applies; fails_when=gstack-post folds the required
+//   heading and the repository's own check fails, or a kept section hides a long opening, loose text, listed words or a receipt;
+//   why_new=qm#4062 (GST-4201)
+describe('sections a repository keeps open', () => {
+  const REPORT = '## Wall of shame review report\n\nReviewed commit: `727b932f`\n\n| Lens | Reviewer | Verdict |\n|---|---|---|\n| Security | Opus | pass |\n';
+  const body = withAgentNotes(OPENING + '\n## What changed\n\n- The ask.\n\n' + REPORT + '\n## Tests\n\n- 52 pass\n', RECEIPT);
+  const listed = ['  wall of shame REVIEW report '];
+  const keep = { headings: listed };
+
+  test('a listed heading stays open in place, byte for byte, while the sections around it fold', () => {
+    const folded = foldSections(body, listed);
+    expect(folded).toContain('<details><summary>What changed</summary>\n\n- The ask.\n\n</details>\n\n' + REPORT + KEEP_UNFOLDED_END + '\n\n<details><summary>Tests</summary>\n\n- 52 pass\n\n</details>\n');
+    expect(folded.split('\n')).toContain('## Wall of shame review report');
+    expect(folded.slice(folded.indexOf('<!-- gstack:agent-notes -->'))).toBe(body.slice(body.indexOf('<!-- gstack:agent-notes -->')));
+    expect(foldSections(body)).toContain('<details><summary>Wall of shame review report</summary>');
+  });
+
+  test('folding a kept section is idempotent and survives unfolding', () => {
+    const folded = foldSections(body, listed);
+    expect(foldSections(folded, listed)).toBe(folded);
+    expect(foldSections(unfoldSections(folded), listed)).toBe(folded);
+    const first = foldSections(OPENING + '\n' + REPORT + '\n## Tests\n\n- one\n', listed);
+    expect(first).toBe(OPENING + '\n' + REPORT + KEEP_UNFOLDED_END + '\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n');
+    expect(foldSections(first, listed)).toBe(first);
+    expect(foldSections(unfoldSections(first), listed)).toBe(first);
+  });
+
+  test('the shape check skips a listed section and nothing else', () => {
+    const folded = foldSections(body, listed);
+    expect(checkBodyShape(folded, [], keep)).toEqual([]);
+    expect(checkBodyShape(foldSections(OPENING + '\n' + REPORT + '\n## Tests\n\n- one\n', listed), [], keep)).toEqual([]);
+    expect(kinds(folded)).toEqual(['unfolded:## Wall of shame review report']);
+    expect(kinds(foldSections(OPENING.split('\n\n')[0] + '\n\n' + REPORT.replace('\n\n', '\n' + KEEP_UNFOLDED_MARKER + '\n'), listed))).toContain('unfolded:## Wall of shame review report');
+    expect(checkBodyShape(folded, [], { headings: ['Some other report'] }).map(f => f.kind)).toEqual(['unfolded']);
+    expect(checkBodyShape(folded, [], { headings: ['Some other report'] })[0]!.hint).toContain('unfolded_headings');
+    const longer = foldSections(body.replace(OPENING, OPENING + '\nOne more line.\n'), listed);
+    expect(checkBodyShape(longer, [], keep).map(f => f.match)).toEqual([`4 lines, ${[...visibleOpening(longer).join('\n')].length} characters before the first fold`]);
+    const loose = folded.replace('</details>\n\n## Wall of shame review report', '</details>\n\nLoose paragraph.\n\n## Wall of shame review report');
+    expect(checkBodyShape(loose, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:Loose paragraph.']);
+    const after = folded.replace('- 52 pass\n\n</details>\n', '- 52 pass\n\n</details>\n\nAnother loose line.\n');
+    expect(checkBodyShape(after, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:Another loose line.']);
+    const worded = foldSections(body.replace('| Security | Opus | pass |', '| Security | the pregate | pass |'), listed);
+    expect(checkBodyShape(worded, ['pregate'], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['term:pregate']);
+    const receipt = foldSections(withAgentNotes(OPENING + '\n' + REPORT + '\n' + RECEIPT, 'Notes.\n'), listed);
+    expect(checkBodyShape(receipt, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['receipt-placement:gstack-ship-receipt']);
+  });
+
+  // Value: protects=a fold nested in a kept section (a raw log under the report) stays part of it, and a listed heading hidden in an
+  //   HTML comment keeps nothing open; fails_when=gstack-post refuses its own folded output, or a commented heading hides visible
+  //   lines from the three-line rule; why_new=review pass 1 of this change (red-team CRITICAL, testing)
+  test('a fold inside a kept section belongs to it; a listed heading inside an HTML comment keeps nothing open', () => {
+    const h = ['Wall of shame review report'];
+    const nested = 'What changed.\n\n## Wall of shame review report\n\n<details><summary>Raw log</summary>\n\nlog\n\n</details>\n\n| Lens | Verdict |\n|---|---|\n\n## Tests\n\n- one\n';
+    expect(checkBodyShape(foldSections(nested, h), [], keepFor({ unfolded_headings: h }))).toEqual([]);
+    const f = foldSections(nested, h);
+    expect(foldSections(f, h)).toBe(f);
+    expect(unfoldSections(f)).not.toContain('## Raw log');
+    expect(foldSections(unfoldSections(f), h)).toBe(f);
+    expect(checkBodyShape(f + '\nLoose after the Tests fold.\n', [], keepFor({ unfolded_headings: h })).map(x => x.kind)).toEqual(['unfolded']);
+    const commented = 'What changed.\n\n<!--\n## Wall of shame review report\n-->\nl1\nl2\nl3\nl4\n';
+    expect(checkBodyShape(foldSections(commented, h), [], keepFor({ unfolded_headings: h })).map(f => f.kind)).toContain('visible-lines');
+  });
+
+  // Value: protects=a ## line inside an HTML comment is comment text, so folding never writes a boundary into the comment (which
+  //   would close it early and show its hidden text), and a section that stops being listed folds whole without swallowing the folds
+  //   after it; fails_when=a kept section followed by a commented heading leaks the comment, or refolding a posted body nests every
+  //   later fold; why_new=read-only final review of this change (second-model #1, native low #1), Captain ruling GSTA-36:2026-11-29T16:12Z
+  test('a heading inside an HTML comment is no boundary; a section no longer listed folds whole', () => {
+    const h = ['Wall of shame review report'];
+    const body = 'Opening.\n\n## Wall of shame review report\n\nReport.\n\n<!--\n## Hidden\nprivate note\n-->\n\n## Tests\n\n- one\n';
+    const f = foldSections(body, h);
+    expect(f).toContain('<!--\n## Hidden\nprivate note\n-->\n' + KEEP_UNFOLDED_END + '\n\n<details><summary>Tests</summary>');
+    expect(foldSections(f, h)).toBe(f);
+    expect(foldSections(unfoldSections(f), h)).toBe(f);
+    const posted = foldSections(REPORT + '\n## Tests\n\n- one\n\n## Why\n\nBecause.\n', h);
+    expect(foldSections(posted, [])).toBe(foldSections(REPORT + '\n## Tests\n\n- one\n\n## Why\n\nBecause.\n'));
+  });
+
+  test('without a policy, a heading followed by the keep-open marker stays open; with one, only listed headings count', () => {
+    const marked = REPORT.replace('\n\nReviewed', `\n${KEEP_UNFOLDED_MARKER}\n\nReviewed`);
+    const folded = foldSections(withAgentNotes(OPENING + '\n## What changed\n\n- The ask.\n\n' + marked, RECEIPT));
+    expect(folded).toContain('</details>\n\n' + marked + KEEP_UNFOLDED_END + '\n\n<!-- gstack:agent-notes -->');
+    expect(foldSections(folded)).toBe(folded);
+    expect(foldSections(unfoldSections(folded))).toBe(folded);
+    expect(KEEP_UNFOLDED_MARKER).toBe('<!-- gstack-post: keep-unfolded -->');
+    expect(keepFor(null)).toEqual({ markers: true });
+    expect(checkBodyShape(folded, [], keepFor(null))).toEqual([]);
+    const policied = keepFor({ unfolded_headings: [] });
+    expect(policied).toEqual({ headings: [] });
+    expect(checkBodyShape(folded, [], policied).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:## Wall of shame review report']);
+    expect(checkBodyShape(folded, [], keepFor({ unfolded_headings: ['Wall of shame review report'] }))).toEqual([]);
+    expect(checkBodyShape(folded, [])).not.toEqual([]);
+    const away = foldSections(OPENING + '\n## Notes\n\nText.\n\n' + KEEP_UNFOLDED_MARKER + '\n');
+    expect(away).not.toContain('## Notes');
   });
 });

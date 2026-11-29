@@ -1245,6 +1245,58 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
     } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(none, { recursive: true, force: true }); }
   });
 
+  // Value: protects=a heading the repository lists in unfolded_headings goes out open on create, fold and a by-section update
+  //   that replaces it, while sibling sections still fold; the keep-open marker keeps a heading open only where there is no
+  //   policy; fails_when=gstack-post folds a heading the repository's own CI check needs (qm#4062), or the marker gets past a
+  //   policy; why_new=GST-4201; seam=a real policy file and the fake gh pr view body; no_claim=real gh
+  test("a listed heading stays open on create, fold and update; the marker works only without a policy", () => {
+    const root = repoWith(JSON.stringify({ ...JSON.parse(POLICY), unfolded_headings: ["Wall of shame review report"] }));
+    const none = repoWith(null);
+    const report = (sha: string) => `## Wall of shame review report\n\nReviewed commit: \`${sha}\`\n`;
+    const open = (sha: string, log = "") => `What changed for a user.\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n\n${report(sha)}${log}<!-- gstack-post: end-unfolded -->\n`;
+    const draft = "What changed for a user.\n\n## Tests\n\n- one\n\n" + report("aaaa");
+    try {
+      const create = fakeEnv({ root, files: { "/t": TITLE, "/b": draft } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], create)).toBe(EXIT.posted);
+      expect(create.stdout()).not.toContain("PLAIN_BODY");
+      expect(JSON.stringify(create.posts())).toContain(JSON.stringify(open("aaaa")).slice(1, -1));
+      const fold = fakeEnv({ root, files: { "/b": draft } });
+      expect(run(["fold", "--body-file", "/b"], fold)).toBe(EXIT.posted);
+      expect(fold.stdout()).toBe(open("aaaa"));
+      const update = fakeEnv({ root, files: { "/b": report("bbbb") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("aaaa") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], update)).toBe(EXIT.posted);
+      expect(update.posts().find(c => c.args[1] === "edit")!.input).toBe(open("bbbb"));
+      const nested = fakeEnv({ root, files: { "/b": report("cccc") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("bbbb", "\n<details><summary>Tests</summary>\n\nold raw log\n\n</details>\n") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], nested)).toBe(EXIT.posted);
+      expect(nested.posts().find(c => c.args[1] === "edit")!.input).toBe(open("cccc"));
+      const sub = fakeEnv({ root, files: { "/b": report("dddd") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("cccc", "\n<details><summary>Raw log</summary>\n\n## Lens notes\n\nold\n\n</details>\n") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], sub)).toBe(EXIT.posted);
+      expect(sub.posts().find(c => c.args[1] === "edit")!.input).toBe(open("dddd"));
+      const respond = (live: string) => (c: Call) => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: live } : undefined);
+      const hidden = fakeEnv({ root, files: { "/b": report("ffff") }, respond: respond(open("eeee", "\n<!--\n## Draft\nhidden draft\n-->\n")) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], hidden)).toBe(EXIT.posted);
+      expect(hidden.posts().find(c => c.args[1] === "edit")!.input).toBe(open("ffff"));
+      const folded = (summary: string, tests: string) => `What changed for a user.\n\n<details><summary>Summary</summary>\n\n${summary}\n\n</details>\n\n<details><summary>Tests</summary>\n\n${tests}\n\n</details>\n`;
+      for (const repo of [root, none]) {
+        const mixed = fakeEnv({ root: repo, files: { "/b": "What changed for a user.\n\n## Summary\n\nnew summary\n\n<details><summary>Tests</summary>\n\nnew tests\n\n</details>\n" }, respond: respond(folded("old summary", "old tests")) });
+        expect(run(["pr-body", "7", "--body-file", "/b"], mixed)).toBe(EXIT.posted);
+        expect(mixed.posts().find(c => c.args[1] === "edit")!.input).toBe(folded("new summary", "new tests"));
+      }
+      const live = "Opening <!-- see <details> -->\n\n<details><summary>Why</summary>\n\nold\n\n</details>\n\n<details><summary>Tests</summary>\n\n- kept\n\n</details>\n";
+      const commented = fakeEnv({ root, files: { "/b": "## Why\n\nnew\n" }, respond: respond(live) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], commented)).toBe(EXIT.posted);
+      expect(commented.posts().find(c => c.args[1] === "edit")!.input).toBe(live.replace("old", "new"));
+      const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
+      const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);
+      expect(policied.stdout()).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Other report"');
+      const free = fakeEnv({ root: none, files: { "/t": TITLE, "/b": marked } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], free)).toBe(EXIT.posted);
+      expect(free.stdout()).not.toContain("PLAIN_BODY");
+      expect(JSON.stringify(free.posts())).toContain("## Other report");
+    } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(none, { recursive: true, force: true }); }
+  });
+
   // Value: protects=bodies go out folded, a ## section replaces the same-titled fold already on the PR, and fold posts nothing;
   // fails_when=a body is posted with open sections or the merge duplicates a folded section; why_new=E1; seam=the fake gh pr view body; no_claim=real gh
   test("a body is posted folded, a ## Tests section replaces the Tests fold, and fold prints without posting", () => {

@@ -3496,6 +3496,15 @@ another project. The keys:
 | `exempt_branch_prefixes` | Branch prefixes that gstack's own tools generate; those branches are not checked, and their bodies only warn. |
 | `replace_default_terms` | `true` uses `terms` alone; by default gstack's own list (outside voice, pregate, receipt, ledger, fix-check, carry, stamp, restamp, train, lane, soak and their plurals) is added to it. |
 | `body_since` | A date: the body shape refuses only for PRs created on or after it (default: `since`), so open PRs are not broken by the new rule. |
+| `unfolded_headings` | Heading texts, without the `## ` and in any case, of PR body sections that another check in the repository reads, such as `Wall of shame review report`. gstack-post leaves those sections open where they are, and the body shape check does not count them against the three-line limit or as text outside a fold. Listed words and receipt placement are still checked there ([writing-prs.md](writing-prs.md#sections-kept-open)). |
+
+The smallest valid file is
+`{"codes": [], "terms": [], "replace_default_terms": true, "since": "YYYY-MM-DD"}`,
+plus `unfolded_headings` if you need it. Any file turns on refusals: a
+`word(scope):` title prefix and a body that breaks the shape are refused for PRs
+opened on or after `since`. A repository that only needs one section kept
+open, and wants no other checks, can skip the file and use the
+`<!-- gstack-post: keep-unfolded -->` line under that heading instead.
 
 gstack's own file lists its tracker prefixes (GST, GSTA, GBRA, GEVA, FOUN, HARN,
 ALPH) and R-numbers (`R76`), the crew and Captain names, and the words last

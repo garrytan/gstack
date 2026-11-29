@@ -4,13 +4,22 @@
  * other section folded into a `<details>` block, and the Agent notes section (lib/agent-notes.ts), which holds the
  * /ship receipt, last. /ship and people write `## ` sections; gstack-post folds them on publish (foldSections), so
  * nobody writes HTML by hand. checkBodyShape is the check gstack-post, gstack-plain-title and the Plain title CI check
- * share; a finding refuses only in a repository with `.gstack/plain-titles.json`, and warns everywhere else.
+ * share; a finding refuses only in a repository with `.gstack/plain-titles.json`, and warns everywhere else. A section another
+ * check reads stays open (KeepUnfolded): a heading the policy lists in `unfolded_headings`, or, in a repository without a
+ * policy, a heading whose first line below is KEEP_UNFOLDED_MARKER.
  */
 import { AGENT_NOTES_MARKER } from './agent-notes';
 import { maskProse } from './prose-lint';
 
 export const VISIBLE_LINES = 3;
 export const VISIBLE_CHARS = 600;
+export const KEEP_UNFOLDED_MARKER = '<!-- gstack-post: keep-unfolded -->';
+/** foldSections ends every section it keeps open with this line, so a fold nested in the section is told apart from the folds of the sections after it. */
+export const KEEP_UNFOLDED_END = '<!-- gstack-post: end-unfolded -->';
+/** Which top-level `## ` sections stay open: headings listed by text (any case, trimmed), and with `markers` any heading whose first non-blank line below is KEEP_UNFOLDED_MARKER. */
+export interface KeepUnfolded { headings?: readonly string[]; markers?: boolean }
+/** A policy's listed headings alone; without a policy, the marker too, so it never gets a section past a policy's check. */
+export const keepFor = (policy: { unfolded_headings?: readonly string[] } | null): KeepUnfolded => policy ? { headings: policy.unfolded_headings ?? [] } : { markers: true };
 export interface BodyFinding { code: 'PLAIN_BODY_REFUSED'; kind: 'visible-lines' | 'unfolded' | 'term' | 'receipt-placement'; match: string; hint: string }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
@@ -85,26 +94,79 @@ function stripComments(body: string): string {
     return out;
   }).join('\n');
 }
+const HEADING = /^ {0,3}## (.+)$/;
+const topHeading = (l: Line) => !l.notes && !l.fenced && l.depth === 0 ? HEADING.exec(l.text)?.[1]?.trim() ?? null : null;
+
+/**
+ * The indexes of every line in a kept section: its heading through its KEEP_UNFOLDED_END line, or else up to the next top-level
+ * heading or the Agent notes marker, the same bounds foldSections uses, so a fold nested in the section stays part of it. Headings
+ * come from `lines` (the check's comment-stripped lines, so a heading inside an HTML comment keeps nothing open) and the marker
+ * lines from `raw`, the same lines unstripped.
+ */
+function keptLines(lines: Line[], keep: KeepUnfolded, raw: Line[] = lines): Set<number> {
+  const listed = new Set((keep.headings ?? []).map(h => h.trim().toLowerCase()));
+  const kept = new Set<number>();
+  let inKept = false;
+  lines.forEach((l, i) => {
+    const title = topHeading(l);
+    if (title !== null) {
+      const next = raw.slice(i + 1).find(m => m.text.trim());
+      inKept = listed.has(title.toLowerCase()) || (!!keep.markers && !!next && !next.fenced && next.text.trim() === KEEP_UNFOLDED_MARKER);
+    } else if (l.notes) inKept = false;
+    if (inKept) kept.add(i);
+    if (isEnd(raw[i]!, l)) inKept = false;
+  });
+  return kept;
+}
+/** A KEEP_UNFOLDED_END line: its text from the raw line, its place (top level, outside fences and Agent notes) from the comment-blanked one. */
+const isEnd = (raw: Line, bare: Line) => !bare.notes && !bare.fenced && bare.depth === 0 && raw.text.trim() === KEEP_UNFOLDED_END;
+
+/** Every line of a kept section foldSections wrote (a top-level heading through its KEEP_UNFOLDED_END line), which unfoldSections leaves as it is. */
+function endedSections(lines: Line[], raw: Line[]): Set<number> {
+  const out = new Set<number>();
+  lines.forEach((l, i) => {
+    if (topHeading(l) === null) return;
+    const end = lines.findIndex((m, j) => j > i && (m.notes || topHeading(m) !== null || isEnd(raw[j]!, m)));
+    if (end > i && isEnd(raw[end]!, lines[end]!)) for (let j = i; j <= end; j++) out.add(j);
+  });
+  return out;
+}
+
+/** A body's lines twice, index for index: as written, and with HTML comments blanked, so a heading or fold inside a comment is never a section boundary. */
+const views = (body: string) => { const text = body.replace(/\r\n?/g, '\n'); return { raw: classify(text), bare: classify(stripComments(text)) }; };
+
+/** The index of the body's first line that starts a section (a top-level fold or `## ` heading) outside HTML comments; -1 when it has none. */
+export const sectionStart = (body: string): number => views(body).bare.findIndex(l => topHeading(l) !== null || (!l.fenced && l.depth === 0 && /^<details\b/i.test(l.text.trim())));
+
+/** For each line of the body split at newlines, whether it is a section heading foldSections would fold: top level, outside code fences, folds, HTML comments and Agent notes. */
+export const headingLines = (body: string): boolean[] => views(body.replace(/\r(?!\n)/g, ' ')).bare.map(l => topHeading(l) !== null);
+
 const blankRun = (lines: string[]) => { while (lines.length && !lines[0]!.trim()) lines.shift(); while (lines.length && !lines.at(-1)!.trim()) lines.pop(); return lines; };
 
 /**
  * Every top-level `## ` section above the Agent notes marker becomes a fold titled by its heading; the opening above
- * the first heading, existing folds, fenced code, the Agent notes section and anything after it are kept byte for
- * byte. Folding a folded body changes nothing.
+ * the first heading, existing folds, fenced code, a section kept open (`headings`, or the keep-open marker; it ends with a
+ * KEEP_UNFOLDED_END line), the Agent notes section and anything after it are kept byte for byte. Folding a folded body changes nothing.
  */
-export function foldSections(body: string): string {
-  const lines = classify(body);
+export function foldSections(body: string, headings: readonly string[] = []): string {
+  const { raw: lines, bare } = views(body);
+  const kept = keptLines(bare, { headings, markers: true }, lines);
   const out: string[] = [];
   let section: { title: string; body: string[] } | null = null;
+  let open = false, afterEnd = false;
   const flush = () => {
+    if (open) { while (out.length && !out.at(-1)!.trim()) out.pop(); out.push(KEEP_UNFOLDED_END, ''); open = false; }
     if (!section) return;
     out.push(`<details><summary>${escape(section.title)}</summary>`, '', ...blankRun(section.body), '', '</details>', '');
     section = null;
   };
-  for (const l of lines) {
-    const heading = !l.notes && !l.fenced && l.depth === 0 ? /^ {0,3}## (.+)$/.exec(l.text) : null;
-    if (heading) { flush(); section = { title: heading[1]!.trim(), body: [] }; continue; }
-    if (l.notes && section) flush();
+  for (const [i, l] of lines.entries()) {
+    const b = bare[i]!, title = topHeading(b);
+    if (afterEnd && !l.text.trim()) continue;
+    afterEnd = false;
+    if (title !== null) { flush(); if (kept.has(i)) { out.push(l.text); open = true; } else section = { title, body: [] }; continue; }
+    if ((open || section) && isEnd(l, b)) { flush(); afterEnd = true; continue; }
+    if (b.notes && (section || open)) flush();
     if (section) section.body.push(l.text);
     else out.push(l.text);
   }
@@ -114,25 +176,27 @@ export function foldSections(body: string): string {
 
 /** The inverse of foldSections for top-level folds above the Agent notes marker, so a body merges by section title (lib/gstack-post.ts). */
 export function unfoldSections(body: string): string {
-  const lines = classify(body);
+  const { raw: lines, bare } = views(body);
+  const kept = endedSections(bare, lines);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    const open = !l.notes && !l.fenced && l.depth === 0 ? FOLD_OPEN.exec(l.text.trim()) : null;
-    const end = open ? lines.findIndex((m, j) => j > i && !m.fenced && m.depth === 1 && m.text.trim() === '</details>') : -1;
+    const l = lines[i]!, b = bare[i]!;
+    const open = !b.notes && !b.fenced && b.depth === 0 && !kept.has(i) ? FOLD_OPEN.exec(l.text.trim()) : null;
+    const end = open ? lines.findIndex((m, j) => j > i && !bare[j]!.fenced && bare[j]!.depth === 1 && m.text.trim() === '</details>') : -1;
     if (!open || end < 0) { out.push(l.text); continue; }
     out.push(`## ${unescape(open[1]!.trim())}`, '', ...blankRun(lines.slice(i + 1, end).map(m => m.text)), '');
     i = end;
-    while (i + 1 < lines.length && !lines[i + 1]!.text.trim() && lines[i + 2] && !lines[i + 2]!.notes) i++;
+    while (i + 1 < lines.length && !lines[i + 1]!.text.trim() && bare[i + 2] && !bare[i + 2]!.notes) i++;
   }
   return out.join('\n');
 }
 
-/** The visible opening: the lines above the first fold and the Agent notes marker, HTML comments removed, blank lines dropped; `prose` also drops code blocks, which a commit message never carries. */
-export function visibleOpening(body: string, prose = false): string[] {
-  const lines = classify(stripComments(body));
+/** The visible opening: the lines above the first fold and the Agent notes marker, HTML comments, sections kept open and blank lines dropped; `prose` also drops code blocks, which a commit message never carries. */
+export function visibleOpening(body: string, prose = false, keep: KeepUnfolded = {}): string[] {
+  const { raw, bare: lines } = views(body);
+  const kept = keptLines(lines, keep, raw);
   const first = lines.findIndex(l => l.notes || (!l.fenced && l.depth === 0 && /^<details\b/i.test(l.text.trim())));
-  return lines.slice(0, first < 0 ? undefined : first).filter(l => !(prose && l.fenced)).map(l => l.text).filter(t => t.trim());
+  return lines.slice(0, first < 0 ? undefined : first).filter((l, i) => !kept.has(i) && !(prose && l.fenced)).map(l => l.text).filter(t => t.trim());
 }
 
 /** A whole-word, case-insensitive matcher for a listed word; a space in it matches any run of spaces. */
@@ -148,18 +212,19 @@ const wordRe = (term: string) => {
  * word anywhere above the marker (code, quotes and URLs skipped), and a receipt outside the Agent notes section or text
  * after it other than a Capy badge.
  */
-export function checkBodyShape(body: string, terms: readonly string[] = []): BodyFinding[] {
+export function checkBodyShape(body: string, terms: readonly string[] = [], keep: KeepUnfolded = {}): BodyFinding[] {
   const out: BodyFinding[] = [];
   const add = (kind: BodyFinding['kind'], match: string, hint: string) => out.push({ code: 'PLAIN_BODY_REFUSED', kind, match, hint });
-  const opening = visibleOpening(body);
+  const opening = visibleOpening(body, false, keep);
   const chars = [...opening.join('\n')].length;
   if (opening.length > VISIBLE_LINES || chars > VISIBLE_CHARS) {
     add('visible-lines', `${opening.length} lines, ${chars} characters before the first fold`, `keep at most ${VISIBLE_LINES} lines and ${VISIBLE_CHARS} characters above the first fold (what changed for a user, why, what the reader has to do); move the rest into a ## section, which gstack-post folds`);
   }
-  const lines = classify(stripComments(body));
+  const { raw, bare: lines } = views(body);
+  const kept = keptLines(lines, keep, raw);
   const firstFold = lines.findIndex(l => !l.notes && !l.fenced && l.depth === 0 && /^<details\b/i.test(l.text.trim()));
-  const loose = firstFold < 0 ? [] : lines.slice(firstFold).filter(l => !l.notes && l.depth === 0 && l.text.trim() && !/^<\/?details\b/i.test(l.text.trim()));
-  if (loose.length) add('unfolded', loose[0]!.text.trim().slice(0, 80), 'everything below the opening sits in a fold: put it under a ## heading, which gstack-post folds');
+  const loose = lines.filter((l, i) => !kept.has(i) && !l.notes && l.depth === 0 && l.text.trim() && (topHeading(l) !== null || (firstFold >= 0 && i >= firstFold && !/^<\/?details\b/i.test(l.text.trim()))));
+  if (loose.length) add('unfolded', loose[0]!.text.trim().slice(0, 80), topHeading(loose[0]!) !== null ? 'fold this section, or, if a check of the repository needs it open, list its heading in unfolded_headings in .gstack/plain-titles.json' : 'everything below the opening sits in a fold: put it under a ## heading, which gstack-post folds');
   const notesAt = lines.findIndex(l => l.notes);
   if (lines.some((l, i) => (notesAt < 0 || i < notesAt) && l.opensFence && /^ {0,3}`{3,}gstack-ship-receipt\s*$/.test(l.text))) add('receipt-placement', 'gstack-ship-receipt', 'the /ship receipt belongs in the closing Agent notes section; let gstack-ship-receipt write place it');
   if (notesAt >= 0) {
