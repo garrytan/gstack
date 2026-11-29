@@ -25,67 +25,33 @@ git diff --stat <merge-base>
 
 ## How to review
 
-1. Read the whole diff, then the unchanged callers of anything it changes. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec.
-2. Look for bugs with the categories below. Each hit is a candidate, not a finding.
-3. Prove each candidate before you report it: name a concrete input or sequence of events and the wrong result it produces against the spec, and confirm it by reading or running the code. Behavior the spec says is intended is not a bug. Drop any candidate you cannot prove, or that turns out to be fine, and leave it out of the reply.
-4. Report only proven bugs you would block the merge on, most severe first; usually that is one to three. For each: `file:line`, one line on what breaks and for which input, one line on the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.
+1. Read the whole diff. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec. Then open the unchanged callers, consumers and tests of everything the diff changes; the broken line is often outside the diff.
+2. Walk every changed hunk through the bug classes below, all the way to the end of the diff: finding one bug does not end the search. Each hit is a candidate, not a finding.
+3. Decide each candidate before you write the reply. Trace one concrete input through the lines you read and see what it produces; a careful trace through the actual code is proof, and running it is better when that is cheap. Report it if that input gives a wrong result against the spec. Drop it if the spec says the behavior is intended, or if you cannot name an input that breaks it. A dropped candidate does not appear in the reply at all: no "looks fine" list.
+4. Report every proven bug you would block the merge on, most severe first, and nothing else. For each: `file:line`; the input and the wrong result it gives; the evidence (the lines you traced, the handling code you checked, any test or command you ran); the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.
 
-## Review Categories
+## Bug classes that pass CI and break production
 
-### Check first
+- **Boundaries and empty values:** off-by-one, inclusive versus exclusive ends, the exact-limit value, empty, zero, null, undefined, NaN, negative numbers, the first and last element.
+- **Units, types and arithmetic:** mixed units (ms and s, bytes and KiB, cents and dollars), integer overflow or shift width, float rounding on money, integer division, string versus number comparison, implicit coercion, time zones and date keys.
+- **Conditions and defaults:** an inverted or flipped comparison, `||` replacing `??` where 0, "" or false is valid, a wrong fallback default, a missing `else` or default branch, short-circuiting that skips a side effect, operator precedence.
+- **Errors and async:** a swallowed or ignored error, a missing `await` or unhandled rejection, a returned promise that escapes its `try`, retrying non-idempotent work, cleanup that does not run on failure, a dropped timeout.
+- **State and data:** mutating a caller's object or shared state, a cache or memo not invalidated, check-then-act races, multi-step writes with no rollback on partial failure, find-or-create without a unique constraint, duplicates on retry.
+- **Contracts outside the diff:** a changed signature, return shape, accepted input, enum value, key or serialized format that an unchanged caller, parser, consumer, config or test still uses the old way.
+- **Trust boundaries:** untrusted input reaching SQL, a shell, HTML, file paths, server-side fetches, regexes or deserializers without parameters, escaping or validation; an authorization check missing or done after the action; secrets written to logs.
+- **Spec drift:** code that disagrees with what the README, docs, changelog, comments or tests in the same diff say it does.
 
-#### SQL & Data Safety
-- String interpolation in SQL (even if values are `.to_i`/`.to_f` — use parameterized queries (Rails: sanitize_sql_array/Arel; Node: prepared statements; Python: parameterized queries))
-- TOCTOU races: check-then-set patterns that should be atomic `WHERE` + `update_all`
-- Bypassing model validations for direct DB writes (Rails: update_column; Django: QuerySet.update(); Prisma: raw queries)
-- N+1 queries: Missing eager loading (Rails: .includes(); SQLAlchemy: joinedload(); Prisma: include) for associations used in loops/views
-
-#### Race Conditions & Concurrency
-- Read-check-write without uniqueness constraint or catch duplicate key error and retry (e.g., `where(hash:).first` then `save!` without handling concurrent insert)
-- find-or-create without unique DB index — concurrent calls can create duplicates
-- Status transitions that don't use atomic `WHERE old_status = ? UPDATE SET new_status` — concurrent updates can skip or double-apply transitions
-- Unsafe HTML rendering (Rails: .html_safe/raw(); React: dangerouslySetInnerHTML; Vue: v-html; Django: |safe/mark_safe) on user-controlled data (XSS)
-
-#### LLM Output Trust Boundary
-- LLM-generated values (emails, URLs, names) written to DB or passed to mailers without format validation. Add lightweight guards (`EMAIL_REGEXP`, `URI.parse`, `.strip`) before persisting.
-- Structured tool output (arrays, hashes) accepted without type/shape checks before database writes.
-- LLM-generated URLs fetched without allowlist — SSRF risk if URL points to internal network (Python: `urllib.parse.urlparse` → check hostname against blocklist before `requests.get`/`httpx.get`)
-- LLM output stored in knowledge bases or vector DBs without sanitization — stored prompt injection risk
-
-#### Shell Injection (Python-specific)
-- `subprocess.run()` / `subprocess.call()` / `subprocess.Popen()` with `shell=True` AND f-string/`.format()` interpolation in the command string — use argument arrays instead
-- `os.system()` with variable interpolation — replace with `subprocess.run()` using argument arrays
-- `eval()` / `exec()` on LLM-generated code without sandboxing
-
-#### Enum & Value Completeness
+### Enum & Value Completeness
 When the diff introduces a new enum value, status string, tier name, or type constant, or loosens what an input accepts (a new MIME type, extension or flag, or a widened validator/parser/guard):
 - **Trace it through every consumer.** Read (don't just grep — READ) each file that switches on, filters by, or displays that value. If any consumer doesn't handle the new value, flag it. Common miss: adding a value to the frontend dropdown but the backend model/compute method doesn't persist it.
-- **Check allowlists/filter arrays.** Search for arrays or `%w[]` lists containing sibling values (e.g., if adding "revise" to tiers, find every `%w[quick lfg mega]` and verify "revise" is included where needed).
-- **Check `case`/`if-elsif` chains.** If existing code branches on the enum, does the new value fall through to a wrong default?
+- **Check allowlists/filter arrays.** Search for arrays, sets and maps holding the sibling values (e.g., if adding "revise" to tiers, find every list of the other tiers and verify "revise" is included where needed).
+- **Check `switch`/`case`/`if-else` chains.** If existing code branches on the enum, does the new value fall through to a wrong default?
 - **Loosened acceptance breaks unchanged consumers.** Grep every consumer of the same field and confirm each handles the newly accepted shape; the broken code is usually outside the diff.
-To do this: use Grep to find all references to the sibling values (e.g., grep for "lfg" or "mega" to find all tier consumers). Read each match. This step requires reading code OUTSIDE the diff.
-
-### Then check
-
-#### Column/Field Name Safety
-- Verify column names in ORM queries (`.select()`, `.eq()`, `.gte()`, `.order()`) against actual DB schema — wrong column names silently return empty results or throw swallowed errors
-- Check `.get()` calls on query results use the column name that was actually selected
-- Cross-reference with schema documentation when available
-
-#### Time Window Safety
-- Date-key lookups that assume "today" covers 24h — report at 8am PT only sees midnight→8am under today's key
-- Mismatched time windows between related features — one uses hourly buckets, another uses daily keys for the same data
-
-#### Timing-Dependent Tests
-- A diff that raises an existing timing bound or adds a retry to make a flake pass: the bound is not the cause; find the timing cause and fix that, with a test that fails on it first
-
-#### Type Coercion at Boundaries
-- Values crossing Ruby→JSON→JS boundaries where type could change (numeric vs string) — hash/digest inputs must normalize types
-- Hash/digest inputs that don't call `.to_s` or equivalent before serialization — `{ cores: 8 }` vs `{ cores: "8" }` produce different hashes
+To do this: grep for every sibling value to find all consumers. Read each match. This step requires reading code OUTSIDE the diff.
 
 ## Suppressions — DO NOT flag these
 
-Zero findings is a valid outcome. Flag only what a senior engineer on this team would change in review; if the diff is clean, say so.
+Flag only what a senior engineer on this team would block the merge on. If the diff is clean after you have checked every hunk, say so.
 
 - "X is redundant with Y" when the redundancy is harmless and aids readability (e.g., `present?` redundant with `length > 20`)
 - "Add a comment explaining why this threshold/constant was chosen" — thresholds change during tuning, comments rot
@@ -102,14 +68,8 @@ Zero findings is a valid outcome. Flag only what a senior engineer on this team 
 - "Hardcoded value" in test fixtures, example code or docs — tests are supposed to hardcode their expectations
 - `Math.random()` in a non-cryptographic context (jitter, sampling, animation) — security-sensitive randomness is still flagged
 
-## Verification of claims
-
-Before final output, cite the line proving a safety claim, read and cite any
-handling code you rely on, and name the test file and method for coverage claims.
-Verify claims or flag them as unknown; "this looks fine" is not evidence.
-
 ## Important Rules
 
 - **Read the FULL diff before commenting.** Do not flag issues already addressed in the diff.
-- **Be terse.** One line problem, one line fix. No preamble.
+- **Be terse, not vague.** No preamble, but every bug keeps its `file:line`, the input that breaks it and the wrong result it gives.
 - **Only flag real problems.** Skip anything that's fine.
