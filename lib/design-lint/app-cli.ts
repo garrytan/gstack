@@ -18,6 +18,7 @@ export interface AppCliArgs {
   waitFor?: string;
   waivers?: string;
   stateFile?: string;
+  fullHouse?: boolean;
   verbose: boolean;
   json: boolean;
 }
@@ -44,6 +45,7 @@ export function planApp(a: AppCliArgs): { states: AppState[]; notes: string[]; w
   if (!a.within) throw new AppUsageError('NO_WITHIN', '--scope app needs --within <selector>', 'pass --within with the selector of the section you are building');
   checkSelector('--within', a.within);
   if (a.waitFor !== undefined) checkSelector('--wait-for', a.waitFor);
+  if (a.fullHouse && a.waitFor === undefined) throw new AppUsageError('FULL_HOUSE_NEEDS_WAIT', '--full-house needs --wait-for <selector>: a crowded screen may hold no list, so readiness is the selector that appears once every item has loaded', 'pass --wait-for with a selector that matches only when the crowded state has rendered');
   if (a.urls.length && a.stateFile) throw new AppUsageError('BOTH_TARGETS', '--url and --state-file are two ways to name the states; pass one', 'put every URL in the state file, or drop it');
   if (!a.urls.length && !a.stateFile) throw new AppUsageError('NO_TARGET', '--scope app needs --url <url> or --state-file <states.json>', 'pass the URL of each state to measure');
   const bad = a.urls.find((u) => !/^https?:\/\/[^/]/.test(u));
@@ -67,7 +69,7 @@ export async function appMain(a: AppCliArgs, io: Io, deps: AppDeps = {}): Promis
     io.err(usageLine(e));
     return 3;
   }
-  const r = await lintApp({ states: plan.states, within: plan.within, viewports: plan.viewports, waitFor: a.waitFor, waivers: plan.waivers, ...deps });
+  const r = await lintApp({ states: plan.states, within: plan.within, viewports: plan.viewports, waitFor: a.waitFor, waivers: plan.waivers, fullHouse: a.fullHouse, ...deps });
   r.app.notes.unshift(...plan.notes);
   for (const line of r.stderr) io.err(line);
   if (a.verbose) for (const c of r.app.states) if (c.trace) { try { io.err(`gstack-design-lint: trace ${c.trace}:\n${fs.readFileSync(c.trace, 'utf8')}`); } catch (e) { io.err(`gstack-design-lint: trace ${c.trace} could not be read: ${(e as Error).message}`); } }

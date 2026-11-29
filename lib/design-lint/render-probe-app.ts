@@ -34,7 +34,7 @@ export interface AppProbeResult {
 
 export interface AppSetupReport { lostSheets: string[]; lostFonts: string[] }
 
-export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number }
+export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number; fullHouse?: boolean }
 
 interface Run { node: Text; el: Element; block: Element; rects: DOMRect[]; top: number; bottom: number; left: number; lineTop: number; lineBottom: number }
 
@@ -334,6 +334,115 @@ export function glAppOverflow(P: AppProbes, root: Element, vw: number): AppProbe
   return inner.slice(0, 3).map((h) => ({ rule: 'section-overflow', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
 }
 
+/** The visible text inside root, controls included: each text node with its host element and line boxes. */
+export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; text: string; rects: DOMRect[] }> {
+  const { kids, cparent, shown } = P.H;
+  const out: Array<{ host: Element; text: string; rects: DOMRect[] }> = [];
+  const go = (n: Node): void => {
+    for (const c of kids(n)) {
+      if (c.nodeType === 3) {
+        const text = (c.textContent || '').replace(/\s+/g, ' ').trim();
+        const host = cparent(c);
+        if (!text || !host) continue;
+        const rg = document.createRange(); rg.selectNodeContents(c);
+        const rects = Array.from(rg.getClientRects()).filter((q) => q.width > 0 && q.height > 0);
+        if (rects.length) out.push({ host, text, rects });
+      } else if (c.nodeType === 1) {
+        const e = c as Element;
+        if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(e.tagName) || e.tagName === 'svg' || !shown(e) || e.getAttribute('aria-hidden') === 'true') continue;
+        go(e);
+      }
+    }
+  };
+  go(root);
+  return out;
+}
+
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. The innermost three. */
+export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
+  const { desc, vis, locOf, px, inside } = P.H;
+  const hits: Array<{ el: Element; sentence: string; m: number }> = [];
+  for (const el of desc(root)) {
+    if (!vis(el)) continue;
+    const cs = getComputedStyle(el);
+    if (!/hidden|clip/.test(cs.overflowX) || el.scrollWidth <= el.clientWidth + 1) continue;
+    if (el.clientWidth < 4 || el.clientHeight < 4 || cs.clip !== 'auto' || cs.clipPath !== 'none') continue;
+    const b = el.getBoundingClientRect();
+    const left = b.left + el.clientLeft, right = left + el.clientWidth;
+    let total = 0, hidden = 0;
+    const words: string[] = [];
+    for (const t of P.text(P, el)) {
+      words.push(t.text);
+      for (const q of t.rects) { total += q.width; hidden += Math.min(q.width, Math.max(0, q.right - right) + Math.max(0, left - q.left)); }
+    }
+    if (!total) continue;
+    const cut = Math.max(hidden, cs.textOverflow === 'ellipsis' ? el.scrollWidth - el.clientWidth : 0);
+    if (cut <= 1) continue;
+    const shownPct = Math.max(0, Math.round(100 * (1 - cut / Math.max(total, el.scrollWidth))));
+    hits.push({ el, sentence: el.tagName.toLowerCase() + ' cuts off its text: ' + shownPct + '% of "' + words.join(' ').slice(0, 40) + '" shows, ' + px(cut) + 'px hidden', m: px(cut) });
+  }
+  const inner = hits.filter((h) => !hits.some((o) => o !== h && inside(o.el, h.el)));
+  return inner.slice(0, 3).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
+}
+
+/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. First three pairs. */
+export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
+  const { cparent, inside, locOf, px, rgb } = P.H;
+  const clipBox = (el: Element): { l: number; t: number; r: number; b: number } => {
+    let l = -Infinity, t = -Infinity, r = Infinity, b = Infinity;
+    for (let e: Element | null = el; e && e !== document.documentElement; e = cparent(e)) {
+      const cs = getComputedStyle(e);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const q = e.getBoundingClientRect();
+      const x0 = q.left + e.clientLeft, y0 = q.top + e.clientTop;
+      if (cs.overflowX !== 'visible') { l = Math.max(l, x0); r = Math.min(r, x0 + e.clientWidth); }
+      if (cs.overflowY !== 'visible') { t = Math.max(t, y0); b = Math.min(b, y0 + e.clientHeight); }
+    }
+    return { l, t, r, b };
+  };
+  const boxes: Array<{ host: Element; text: string; l: number; t: number; r: number; b: number }> = [];
+  for (const tb of P.text(P, root)) {
+    const c = clipBox(tb.host);
+    const lh = parseFloat(getComputedStyle(tb.host).lineHeight);
+    for (const q of tb.rects) {
+      const pad = Number.isFinite(lh) && lh < q.height ? (q.height - lh) / 2 : 0;
+      const box = { host: tb.host, text: tb.text, l: Math.max(q.left, c.l), t: Math.max(q.top + pad, c.t), r: Math.min(q.right, c.r), b: Math.min(q.bottom - pad, c.b) };
+      if (box.r - box.l > 1 && box.b - box.t > 1) boxes.push(box);
+    }
+    if (boxes.length > 2000) break;
+  }
+  boxes.sort((a, b) => a.l - b.l);
+  const covers = (top: Element, stop: Element, x: number, y: number): boolean => {
+    for (let e: Element | null = top; e && e !== stop; e = cparent(e)) {
+      const cs = getComputedStyle(e);
+      if (rgb(cs.backgroundColor)[3] < 0.9 && cs.backgroundImage === 'none') continue;
+      const q = e.getBoundingClientRect();
+      if (x >= q.left && x <= q.right && y >= q.top && y <= q.bottom) return true;
+    }
+    return false;
+  };
+  const lca = (a: Element, b: Element): Element => { for (let e: Element | null = a; e; e = cparent(e)) if (inside(b, e)) return e; return root; };
+  const out: AppProbeFinding[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < boxes.length && out.length < 3; i++) {
+    const a = boxes[i];
+    for (let j = i + 1; j < boxes.length && boxes[j].l < a.r && out.length < 3; j++) {
+      const b = boxes[j];
+      if (a.host === b.host || inside(a.host, b.host) || inside(b.host, a.host)) continue;
+      const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+      if (w <= 2 || h <= 2) continue;
+      const x = Math.max(a.l, b.l) + w / 2, y = Math.max(a.t, b.t) + h / 2;
+      const common = lca(a.host, b.host);
+      if (covers(a.host, common, x, y) || covers(b.host, common, x, y)) continue;
+      const key = locOf(a.host) + '|' + locOf(b.host);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ rule: 'text-overlap', sentence: '"' + a.text.slice(0, 24) + '" and "' + b.text.slice(0, 24) + '" are painted on top of each other (' + px(w) + 'x' + px(h) + 'px, over 2px)', locator: locOf(a.host), measured: px(Math.min(w, h)), threshold: 2 });
+    }
+  }
+  return out;
+}
+
 /** One state at one viewport: wait for the section and a list (or the caller's --wait-for), check the state's expect selector, then every app rule. */
 export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<AppProbeResult> {
   const { qAll, inside, roots, desc } = P.H;
@@ -367,11 +476,11 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
   const vw = innerWidth;
   const findings: AppProbeFinding[] = [];
   for (const l of lists) findings.push(...P.rows(P, l, vw), ...P.after(P, l, matches.find((m) => inside(l.container, m)) || l.container));
-  for (const m of matches) findings.push(...P.overflow(P, m, vw));
+  for (const m of matches) findings.push(...P.overflow(P, m, vw), ...(a.fullHouse ? [...P.clipped(P, m), ...P.overlap(P, m)] : []));
   return { ...base, status: 'measured', findings };
 }
 
-const APP_FNS = { setup: glAppSetup, lists: glAppLists, rows: glAppRows, after: glAppAfter, overflow: glAppOverflow, measure: glAppMeasure };
+const APP_FNS = { setup: glAppSetup, lists: glAppLists, rows: glAppRows, after: glAppAfter, overflow: glAppOverflow, text: glAppText, clipped: glAppClipped, overlap: glAppOverlap, measure: glAppMeasure };
 
 export interface AppProbes extends AppFns { H: AppHelpers }
 type AppFns = typeof APP_FNS;
