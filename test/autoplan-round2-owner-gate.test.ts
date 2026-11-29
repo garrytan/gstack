@@ -6,10 +6,10 @@
  * (b) a quote the owner had already decided on gate_rev 1 came back as a fresh `uc` item because a round-2 reviewer
  *     flagged it again (`narrows_quote`) with a new finding id.
  * Now (a) is a `d` item once the owner approved an earlier revision, and (b) carries the owner's earlier answer while the
- * quote, its line and the cuts that drop it are unchanged and the owner's answer kept the plan as it is. Negative
+ * quote, its line and the plan's cuts are unchanged and the owner's latest answer kept the plan as it is. Negative
  * controls: a scope proposal stays the owner's; an ordering proposal after an approval in an agent's own words stays the
- * owner's; a new cut that drops the quote, a line that now leaves it for later, or an earlier "build it" answer asks the
- * owner again; a changed cut on a first version asks again. Runs on the simulated Capy host.
+ * owner's; any new cut, a line that now leaves it for later, or an earlier "build it" answer asks the owner again; a
+ * changed cut, or one the owner asked to put back, on a first version asks again. Runs on the simulated Capy host.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -65,7 +65,7 @@ const CAPTAIN = ['--by', 'agent:GBRA-108', '--words-by', 'agent:GBRA-108', '--ow
  * Gate 1: the scope proposal (take it) and the quote item (the owner leaves it out), answered in the owner's words, or
  * in the Captain's own words when the gate has no `uc` item; then revised so CEO and Eng run round 2 with `round2`.
  */
-function roundTwo(round2: unknown[], o: { v1?: Parameters<typeof plan>[0]; v2?: Parameters<typeof plan>[0]; captainApproved?: boolean; buildQuote?: boolean } = {}) {
+function roundTwo(round2: unknown[], o: { v1?: Parameters<typeof plan>[0]; v2?: Parameters<typeof plan>[0]; captainApproved?: boolean; buildQuote?: boolean; putBackCut?: boolean } = {}) {
   const dir = path.join(r.host.base, `round2-${++n}`);
   const out = path.join(dir, 'run');
   expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan(o.v1)), '--no-ui', '--no-dx']).status).toBe(0);
@@ -74,13 +74,14 @@ function roundTwo(round2: unknown[], o: { v1?: Parameters<typeof plan>[0]; v2?: 
   const g1 = gateOf(out);
   const quote = g1.items.find((i: any) => i.item_class === 'owner_choice');
   const scope = g1.items.find((i: any) => i.item_class === 'proposal');
-  const reply = o.captainApproved || o.buildQuote ? 'rec' : `rec except ${quote.id}b`;
+  const cut = g1.items.find((i: any) => i.item_class === 'cut');
+  const reply = o.captainApproved || o.buildQuote ? 'rec' : `rec except ${quote.id}b${o.putBackCut ? ` ${cut.id}b` : ''}`;
   const who = o.captainApproved ? CAPTAIN : ['--by', 'agent:GBRA-928', '--owner-reply', reply];
   const ans = r.ap(['answer', '--out', out, '--gate-rev', '1', '--reply', reply, '--rec-hash', recHash(g1), ...who]);
   expect(ans.status, ans.stderr).toBe(0);
   const v2 = path.join(dir, 'plan-v2.md');
   fs.writeFileSync(v2, plan({ backoff: '60 s', ...o.v1, ...o.v2 }));
-  const incorporates = o.captainApproved ? g1.items.find((i: any) => i.item_class === 'finding').id : o.buildQuote ? `${scope.id},${quote.id}` : scope.id;
+  const incorporates = o.captainApproved ? g1.items.find((i: any) => i.item_class === 'finding').id : o.buildQuote ? `${scope.id},${quote.id}` : o.putBackCut ? `${scope.id},${cut.id}` : scope.id;
   const rev = r.ap(['revise', '--out', out, '--plan', v2, '--incorporates', incorporates]);
   expect(rev.status, rev.stderr).toBe(0);
   phaseVia(r, out, 'ceo', { native: round2, outside: [] });
@@ -163,7 +164,17 @@ describe('round 2 after the owner approved round 1 (GBRA-928)', () => {
     expect(cut2.carried).toBeUndefined();
   });
 
-  for (const [what, v2] of [['a new cut drops the quote', { cut: 'No retry schedule shown to the on-call engineer' }], ['its line now leaves it for later', { line: 'choice; size: one day' }]] as const) {
+  test('on a first version, a cut the owner asked to put back comes back to the owner when the revision still lists it', () => {
+    const { out } = roundTwo([ORDER, NARROW2], { v1: { dayOne: true }, putBackCut: true });
+    const cut = gateOf(out).items.find((i: any) => i.item_class === 'cut');
+    expect(cut.title).toContain('No dead-letter queue');
+    expect(cut.carried).toBeUndefined();
+    const res = r.ap(['answer', '--out', out, '--gate-rev', '2', '--reply', 'rec', '--rec-hash', recHash(gateOf(out)), ...CAPTAIN]);
+    expect(res.status).toBe(3);
+    expect(res.stderr).toContain(`${cut.id} is a user challenge only the owner can settle`);
+  });
+
+  for (const [what, v2] of [['a new cut drops the quote', { cut: 'No retry schedule shown to the on-call engineer' }], ['its line now leaves it for later', { line: 'choice; size: one day' }], ['the revision adds any other cut', { cut: 'Do not expose delivery-attempt timing anywhere' }]] as const) {
     test(`the quote asks the owner again when ${what}`, () => {
       const { out } = roundTwo([NARROW2], { v2 });
       const quote = gateOf(out).items.find((i: any) => i.item_class === 'owner_choice');
@@ -193,6 +204,13 @@ describe('whose earlier answer settles an owner-page item', () => {
     expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it', chosen: 'b' })], 2, item(cut('aaaa')))).toBeUndefined();
   });
 
+  test('the owner\'s latest answer to the key wins over an older one on the same basis', () => {
+    const kept = row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it' });
+    const putBack = row({ id: 'r-r2-uc3', gate_rev: 2, origin: cut('bbbb'), owner_reply: 'put it back', chosen: 'b' });
+    expect(ownerSettled([kept, putBack], 3, item(cut('aaaa')))).toBeUndefined();
+    expect(ownerSettled([kept, row({ id: 'r-r2-uc3', gate_rev: 2, origin: cut('bbbb'), words_by: 'agent:GBRA-108', chosen: 'b' } as Partial<DecisionRow> & { id: string })], 3, item(cut('aaaa')))?.id).toBe('r-uc3');
+  });
+
   test('an item carried forward counts as the owner answer it came from', () => {
     const first = row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it' });
     const carried = row({ id: 'r-r2-uc2', gate_rev: 2, origin: cut('aaaa'), carried_from: 'r-uc3' });
@@ -206,5 +224,12 @@ describe('whose earlier answer settles an owner-page item', () => {
     expect(ownerApprovedEarlier([p1({ owner_reply: 'Do it' })], 1)).toBe(false);
     expect(ownerApprovedEarlier([p1({ owner_reply: 'Do it', chosen: 'd' })], 2)).toBe(false);
     expect(ownerApprovedEarlier([p1({ answer_words: 'rec', words_by: 'agent:GBRA-108' } as Partial<DecisionRow>)], 2)).toBe(false);
+  });
+
+  test('a later rerun answer or an unfinished gate takes the approval back', () => {
+    const p1 = (o: Partial<DecisionRow>) => row({ id: `r-p1-${o.gate_rev ?? 1}`, label: 'P1', chosen: 'b', owner_reply: 'Do it', ...o });
+    expect(ownerApprovedEarlier([p1({}), p1({ gate_rev: 2, chosen: 'd' })], 3)).toBe(false);
+    expect(ownerApprovedEarlier([p1({ chosen: 'd' }), p1({ gate_rev: 2 })], 3)).toBe(true);
+    expect(ownerApprovedEarlier([p1({ chosen: 'a' }), row({ id: 'r-uc1', label: 'UC1', status: 'pending', chosen: null })], 2)).toBe(false);
   });
 });

@@ -31,7 +31,7 @@ import { evaluateCarry, gateEvidence, voidPendingCheck } from './autoplan-carry'
 import { buildEli5, capyRelayLine } from './captain-brief';
 import { FINDING_ORIGIN, RULING_ORIGIN, openEarlier, previousReview, reviewRows, settledIds } from './autoplan-confirm';
 import { lineText } from './autoplan-owner-text';
-import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, narrowedQuoteOf, ownerApprovedEarlier, ownerContext, ownerQuoteOf, ownerSettled, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
+import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, keepsPlan, narrowedQuoteOf, ownerApprovedEarlier, ownerContext, ownerQuoteOf, ownerSettled, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
 import { phaseClose } from './autoplan-timing';
 import { agentWords, ANSWERED_BY_RE, applyReply, autoDefault, decisionId, decisionRows, keepDirection, legacyRecHash, parseReply, pendingHint, recHash, replyShape, validateGateList, type GateChoice, type GateItem, type GateList, type GateOption, type ParsedReply } from './gate-list';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
@@ -388,7 +388,8 @@ export function finishGate(state: RunState): GateList {
   const answered = new Map(kept.filter(r => r.origin && r.chosen != null && r.status !== 'pending').map(r => [r.origin!, r]));
   const sources = new Map<string, DecisionRow>();
   for (const item of list.items) {
-    const prev = (item.origin ? answered.get(item.origin) : undefined) ?? ownerSettled(kept, gateRev, item);
+    const exact = item.origin ? answered.get(item.origin) : undefined;
+    const prev = (exact && (!item.origin!.includes('|basis=') || keepsPlan(item, exact)) ? exact : undefined) ?? ownerSettled(kept, gateRev, item);
     if (!prev || !item.options.some(o => o.key === prev.chosen)) continue;
     item.carried = { from: prev.carried_from ?? prev.id, chosen: prev.chosen!, gate_rev: prev.gate_rev };
     sources.set(item.id, prev);

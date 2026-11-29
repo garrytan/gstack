@@ -610,8 +610,8 @@ The example above is the full run. The first `next` also takes `--kind`:
    `changes` to anything else, at any severity and from one voice, is a
    `proposal` approval item recommending the change, whose `b` keeps the draft
    (behind a Critical or High finding, as a blocking build task). After the
-   owner approved an earlier gate revision in their own words (`p1` a or b),
-   an ordering or packaging proposal is a `d` auto item instead, which an
+   owner approved an earlier gate revision in their own words (the latest
+   answered `p1` is a or b, with nothing pending at that revision), an ordering or packaging proposal is a `d` auto item instead, which an
    agent may settle; scope, cost and direction proposals stay `uc`. Without that
    section the default stays, plus one `confirm_direction` auto item when a
    one-voice challenge keeps it. An earlier round's open challenge stays until
@@ -628,10 +628,11 @@ The example above is the full run. The first `next` also takes `--kind`:
    On a later revision, an owner-page item (a quote, cut, day-one row or
    missing section) the owner already answered in their own words, with an
    option that keeps the plan as it is, carries that answer while what they
-   decided is unchanged: the quote's words, its line and the cuts that drop
-   it, or the cut or row itself. A round-2 reviewer flagging the same quote
-   again does not ask again; a new cut that drops it, a line that now leaves
-   it for later, or an earlier answer that asked for a change (build it, put
+   decided is unchanged: the quote's words, its line and the plan's list of
+   cuts, or the cut or row itself. Only the owner's latest answer to the item
+   counts. A round-2 reviewer flagging the same quote again does not ask
+   again; any change to the cuts, a line that now leaves it for later, or an
+   earlier answer that asked for a change (build it, put
    it back) does.
 4. **Answer the gate** with the reply grammar and the revision you read:
    ```bash

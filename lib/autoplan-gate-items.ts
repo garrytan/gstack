@@ -85,32 +85,41 @@ export function ownerAnswered(rows: DecisionRow[]): (r: DecisionRow | undefined)
   return r => own(r) || (!!r?.carried_from && r.chosen != null && own(byId.get(r.carried_from)));
 }
 
-/** An earlier revision's plan approval (p1 a or b) in the owner's words: the plan's direction is theirs. */
+/**
+ * The latest earlier plan answer approved the plan (p1 a or b) in the owner's words, with nothing left pending at that
+ * revision: the plan's direction is theirs. A later rerun (p1 d) or an unfinished gate grants nothing.
+ */
 export function ownerApprovedEarlier(rows: DecisionRow[], gateRev: number): boolean {
-  const owner = ownerAnswered(rows);
-  return rows.some(r => r.gate_rev < gateRev && (r.label ?? '').toLowerCase() === 'p1' && (r.chosen === 'a' || r.chosen === 'b') && owner(r));
+  const p1 = rows.filter(r => r.gate_rev < gateRev && (r.label ?? '').toLowerCase() === 'p1' && r.chosen != null && r.status !== 'pending').sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  return !!p1 && (p1.chosen === 'a' || p1.chosen === 'b') && ownerAnswered(rows)(p1) && !rows.some(r => r.gate_rev === p1.gate_rev && r.status === 'pending');
 }
 
-/** The owner-page key and basis an origin names (`owner|<key>[+finding ids]|...|basis=<hash>`), when it has a basis. */
-function settledIdentity(origin: string | undefined): string | undefined {
+/** The answer kept the plan as it is: its option on this item changes nothing. */
+export const keepsPlan = (item: Pick<GateItem, 'options'>, row: DecisionRow): boolean => item.options.find(o => o.key === row.chosen)?.changes_plan === false;
+
+/** The owner-page key an origin names (`owner|<key>[+finding ids]|...`), and with its basis (`|basis=<hash>`) when it has one. */
+function ownerKey(origin: string | undefined): string | undefined {
   const parts = origin?.split('|') ?? [];
-  const basis = parts.find(p => p.startsWith('basis='));
-  return parts[0] === 'owner' && basis ? `${(parts[1] ?? '').split('+')[0]}|${basis}` : undefined;
+  return parts[0] === 'owner' ? (parts[1] ?? '').split('+')[0] : undefined;
+}
+function settledIdentity(origin: string | undefined): string | undefined {
+  const basis = origin?.split('|').find(p => p.startsWith('basis='));
+  return ownerKey(origin) !== undefined && basis ? `${ownerKey(origin)}|${basis}` : undefined;
 }
 
 /**
- * The owner's latest earlier answer to an owner-page item with the same key and basis (a quote with the same words, line
- * and cuts; the same cut, day-one row or missing section) when that answer kept the plan as it is: nothing they decided
- * has changed, so a reviewer flagging it again asks nothing new. An answer that asked for a plan change (build the
- * quote, put the cut back) and comes back with the same basis means the change did not land, so the owner is asked
- * again. An answer in an agent's own words never counts.
+ * The owner's latest earlier answer to an owner-page item's key, when it was given on the same basis (a quote with the
+ * same words, line and cuts; the same cut, day-one row or missing section) and kept the plan as it is: nothing they
+ * decided has changed, so a reviewer flagging it again asks nothing new. A later answer on another basis wins over an
+ * older one on this basis, and an answer that asked for a plan change (build the quote, put the cut back) coming back
+ * with the same basis means the change did not land, so the owner is asked again. An agent's own words never count.
  */
 export function ownerSettled(rows: DecisionRow[], gateRev: number, item: Pick<GateItem, 'origin' | 'options'>): DecisionRow | undefined {
   const id = settledIdentity(item.origin);
   if (!id) return undefined;
   const owner = ownerAnswered(rows);
-  const prev = rows.filter(r => r.gate_rev < gateRev && settledIdentity(r.origin) === id && owner(r)).sort((a, b) => b.gate_rev - a.gate_rev)[0];
-  return prev && item.options.find(o => o.key === prev.chosen)?.changes_plan === false ? prev : undefined;
+  const prev = rows.filter(r => r.gate_rev < gateRev && ownerKey(r.origin) === ownerKey(item.origin) && owner(r)).sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  return prev && settledIdentity(prev.origin) === id && keepsPlan(item, prev) ? prev : undefined;
 }
 
 /** The replies a ruled-out line's citation names: a record id, or a time (`YYYY-MM-DD` or `YYYY-MM-DD HH:MMZ`) its timestamp starts with. One reply is stored on every row it answered, so copies of the same words count once. */
@@ -255,7 +264,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
     const blocking = narrowed.find(f => f.narrows_quote === q.n && (f.severity === 'Critical' || f.severity === 'High'));
     const leave = blocking ? undefined : choice?.leave_out;
     const size = choice?.size ? `about ${choice.size}` : 'size not stated';
-    items.push({ idKind: 'uc', key: `quote:${q.n}`, basis: JSON.stringify([q.who, q.text, quoteWhen(q), q.line ?? null, ctx.ruled.has(q.n), quoteCuts.filter(c => cutQuote(c, open)?.n === q.n)]), kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
+    items.push({ idKind: 'uc', key: `quote:${q.n}`, basis: JSON.stringify([q.who, q.text, quoteWhen(q), q.line ?? null, ctx.ruled.has(q.n), [...ctx.cuts].sort()]), kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
       recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : 'your own words asked for it, and only your words are direction',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `Your words${quoteWhen(q) ? ` (${quoteWhen(q)})` : ''}: “${q.text}”, which this version doesn't fully do`,
