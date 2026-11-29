@@ -201,28 +201,44 @@ function namedBy(ctx: PregateContext, file: string): string[] {
 }
 
 /**
- * Tracked symlinks (index mode 120000) whose target is `file`: the target is read from git, never from the disk, and resolved
- * against the link's own directory (an absolute one against the repository root). `git grep` never reads a link's target, so
- * `namedBy` cannot see them, and each dangles once `file` is gone.
+ * Symlinks in the working tree, tracked or untracked, that still resolve to `file`. Each target is read with lstat and readlink
+ * (never followed), or from the plain file git writes for a tracked link where symlinks are off, and resolved against the link's
+ * own directory (an absolute one against the repository root), through any other link on the way (a linked directory, a chain).
+ * Links the branch removes do not count. `git grep` never reads a link's target, so `namedBy` cannot see them, and each dangles
+ * once `file` is gone.
  */
-function linkedBy(ctx: PregateContext, file: string): string[] {
-  const ls = spawnSync('git', ['ls-files', '-s', '-z'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: ctx.env });
-  if (ls.status !== 0) return ['(git ls-files failed)'];
-  const links = (ls.stdout ?? '').split('\0').filter(e => e.startsWith('120000 ')).map(e => ({ sha: e.split(' ')[1]!, link: e.slice(e.indexOf('\t') + 1) }));
-  if (!links.length) return [];
-  const cat = spawnSync('git', ['cat-file', '--batch'], { cwd: ctx.repoRoot, input: `${links.map(l => l.sha).join('\n')}\n`, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
-  if (cat.status !== 0) return ['(git cat-file failed)'];
+function linkedBy(ctx: PregateContext, gone: ReadonlySet<string>, file: string): string[] {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: ctx.env });
+  const tracked = git(['ls-files', '-s', '-z']);
+  const untracked = git(['ls-files', '-o', '--exclude-standard', '-z']);
+  if (tracked.status !== 0 || untracked.status !== 0) return ['(git ls-files failed)'];
+  const indexed = new Set(tracked.stdout.split('\0').filter(e => e.startsWith('120000 ')).map(e => e.slice(e.indexOf('\t') + 1)));
+  const links = new Map<string, string>();
+  for (const link of [...indexed, ...untracked.stdout.split('\0').filter(Boolean)]) {
+    if (gone.has(link)) continue;
+    const abs = path.join(ctx.repoRoot, link);
+    try {
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) links.set(link, fs.readlinkSync(abs).split(path.sep).join('/'));
+      else if (st?.isFile() && indexed.has(link) && st.size <= 4096) links.set(link, fs.readFileSync(abs, 'utf8'));
+    } catch { links.set(link, '(unreadable link)'); }
+  }
   const root = ctx.repoRoot.split(path.sep).join('/');
-  let at = 0;
-  return [...new Set(links.filter(({ link }) => {
-    const nl = cat.stdout.indexOf(10, at);
-    const [, kind, size] = cat.stdout.toString('utf8', at, nl).split(' ');
-    if (kind !== 'blob') { at = nl + 1; return false; }
-    const target = cat.stdout.toString('utf8', nl + 1, nl + 1 + Number(size));
-    at = nl + 2 + Number(size);
-    return path.posix.normalize(target.startsWith('/') ? path.posix.relative(root, target) : path.posix.join(path.posix.dirname(link), target)) === file;
-  }).map(l => l.link))];
+  const resolve = (from: string) => {
+    let parts = from.split('/');
+    for (let i = 1, hops = 0; i <= parts.length; i++) {
+      const prefix = parts.slice(0, i).join('/');
+      const target = links.get(prefix);
+      if (target === undefined) continue;
+      if (++hops > 40) return '';
+      parts = [...path.posix.normalize(target.startsWith('/') ? path.posix.relative(root, target) : path.posix.join(path.posix.dirname(prefix), target)).split('/'), ...parts.slice(i)];
+      i = 0;
+    }
+    return parts.join('/');
+  };
+  return [...links.keys()].filter(link => links.get(link) === '(unreadable link)' || resolve(link) === file).sort();
 }
+
 
 /** Test languages whose importers the graph resolves file by file; a Go or Ruby test may define helpers its package still uses. */
 const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
@@ -255,8 +271,8 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   const edges = [...graph.reverse].filter(([k]) => k === file || (k.endsWith('/**') && file.startsWith(k.slice(0, -2)))).flatMap(([, list]) => list);
   const importers = [...new Set(edges.map(e => e.from))].filter(f => !gone.has(f)).sort();
   if (importers.length) return { refused: `removed, but still imported by ${shown(importers)}` };
-  const links = linkedBy(ctx, file).filter(f => !gone.has(f));
-  if (links.length) return { refused: `removed, but a tracked symlink still points at it: ${shown(links)}` };
+  const links = linkedBy(ctx, gone, file);
+  if (links.length) return { refused: `removed, but a symlink still points at it: ${shown(links)}` };
   const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file);
   if (refused) return { refused };
   const namerNote = namerSuite.length ? `files naming it run: ${shown(namerSuite)}` : '';
@@ -319,7 +335,9 @@ export function selectLanes(ctx: PregateContext): Selection {
     if (m.tests.length && goneSet.has(file) && isTestFile(file)) {
       const namers = namerCoverage(ctx, graph, goneSet, file);
       for (const t of namers.suite) tests.add(t);
-      if (namers.refused) { noLane.push(file); provenance.push(`${file}: ${namers.refused}; no lane until declared`); }
+      const links = linkedBy(ctx, goneSet, file);
+      if (links.length) { noLane.push(file); provenance.push(`${file}: removed, but a symlink still points at it: ${shown(links)}; no lane until declared`); }
+      else if (namers.refused) { noLane.push(file); provenance.push(`${file}: ${namers.refused}; no lane until declared`); }
       else if (namers.suite.length) provenance.push(`${file}: files naming it run: ${shown(namers.suite)}`);
     }
     if (m.tests.length || why.startsWith('generated')) continue;

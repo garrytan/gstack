@@ -332,13 +332,36 @@ describe('removed paths in lanes (#3529)', () => {
       expect(r.check.code).toBe('PREGATE_NO_LANE');
       expect(r.removed).toEqual([]);
       const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
-      expect(explain.out + explain.err).toContain(`test/util.test.js: removed, but a tracked symlink still points at it: ${link}`);
+      expect(explain.out + explain.err).toContain(`test/util.test.js: removed, but a symlink still points at it: ${link}`);
     });
 
-    test('a tracked symlink to another test, one removed with its target, or an absolute one outside the repo does not refuse (#3538)', () => {
+    test('a removed test a symlink reaches through a linked directory, or an untracked symlink points at, fails closed (#3538)', () => {
+      const repo = fixture();
+      linkOnMain(repo, { 'alias': 'test', 'smoke/current.test.js': '../alias/util.test.js' });
+      commit(repo, { 'test/util.test.js': null });
+      fs.symlinkSync('../test/util.test.js', path.join(repo.work, 'smoke/new.test.js'));
+      const r = lanes(repo);
+      expect(r.check.code).toBe('PREGATE_NO_LANE');
+      expect(r.removed).toEqual([]);
+      const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
+      expect(explain.out + explain.err).toContain('test/util.test.js: removed, but a symlink still points at it: smoke/current.test.js smoke/new.test.js');
+    });
+
+    test('a removed test a dependencies entry maps to a surviving test still fails closed while a symlink points at it (#3538)', () => {
+      const repo = fixture({ pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'test/util.test.js': ['test/retry.test.js'] } } });
+      linkOnMain(repo, { 'test/current.test.js': 'util.test.js' });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.code).toBe('PREGATE_NO_LANE');
+      expect(r.check.detail).toContain('test/util.test.js');
+    });
+
+    test('a symlink to another test, one removed with its target, one repointed before staging, or an absolute one outside the repo does not refuse (#3538)', () => {
       const repo = fixture({ baseFiles: { 'test/util-v2.test.js': UTIL_V2 } });
-      linkOnMain(repo, { 'test/other.test.js': 'util-v2.test.js', 'test/current.test.js': 'util.test.js', 'abs.test.js': '/test/util.test.js' });
+      linkOnMain(repo, { 'test/other.test.js': 'util-v2.test.js', 'test/current.test.js': 'util.test.js', 'test/moved.test.js': 'util.test.js', 'abs.test.js': '/test/util.test.js' });
       commit(repo, { 'test/util.test.js': null, 'test/current.test.js': null });
+      fs.rmSync(path.join(repo.work, 'test/moved.test.js'));
+      fs.symlinkSync('util-v2.test.js', path.join(repo.work, 'test/moved.test.js'));
       const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
       expect(explain.out + explain.err).not.toContain('still points at it');
       expect(lanes(repo).removed.some(l => l.startsWith('removed (no lane owed): test/util.test.js'))).toBe(true);
