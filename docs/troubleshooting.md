@@ -2274,7 +2274,9 @@ Critical finding asks the owner a second time. Exit 1, and the brief is not prin
 `gstack-autoplan revise --out <dir> --plan <draft 2>` while the gate is pending, loop `next`
 through the reopened phases, then relay the new gate: at the round cap it renders cleanly.
 Pass `--allow-reopen` only when the gate holds a real product fork that would make the next
-round throwaway work; the warning still prints.
+round throwaway work, or when there is nothing to fold (every recommended change needs the
+owner, or the revise prints `reopened=none`); the warning still prints. The gate's Capy
+`RELAY:` line is left out while this holds.
 
 <a id="pr-shots-input-not-found"></a>
 ### `gstack-pr-shots: ... (PR_SHOTS_INPUT_NOT_FOUND)`

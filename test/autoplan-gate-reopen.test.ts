@@ -38,6 +38,7 @@ describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second
     expect(line).toStartWith('GATE_WILL_REOPEN_REVIEW: yes (rec reopens ceo,eng with review rounds left: ceo=1/2 eng=1/2)');
     expect(line).toContain('gstack-autoplan revise --out /runs/r1 --plan <draft 2>');
     expect(line).toContain('--allow-reopen');
+    expect(line).toContain('reopened=none');
     const no = (run: Partial<typeof base> & { lean?: unknown }, l = list('b')) => gateCost(path.join(TMP, 'none'), l, { ...base, ...run });
     expect(no({}, list('a')).will_reopen).toEqual([]);
     expect(willReopenLine(no({}, list('a')), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (rec reopens nothing)');
@@ -74,6 +75,7 @@ describe('the round-1 gate of a --full run', () => {
   test('prints GATE_WILL_REOPEN_REVIEW: yes and gate_cost.will_reopen_review; render --captain refuses with CAPTAIN_BRIEF_WILL_REOPEN unless --allow-reopen', () => {
     const { out, gateOut } = roundOneGate('round1');
     expect(gateOut).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes \(rec reopens [a-z,]+ with review rounds left: /m);
+    expect(gateOut).not.toContain('RELAY:');
     const again = r.ap(['next', '--out', out, '--json']);
     expect(again.status, again.stderr).toBe(0);
     const payload = JSON.parse(again.stdout.trim().split('\n').filter(l => l.startsWith('{')).pop()!);
@@ -88,7 +90,7 @@ describe('the round-1 gate of a --full run', () => {
     expect(brief(out, ['--write']).status).toBe(1);
     expect(fs.existsSync(path.join(out, 'captain-brief.md'))).toBe(false);
     const json = JSON.parse(brief(out, ['--json']).stdout);
-    expect(json).toMatchObject({ refused: 'CAPTAIN_BRIEF_WILL_REOPEN' });
+    expect(json).toMatchObject({ refused: 'CAPTAIN_BRIEF_WILL_REOPEN', brief: null });
     expect(json.will_reopen.length).toBeGreaterThan(0);
 
     const allowed = brief(out, ['--allow-reopen']);
@@ -114,7 +116,12 @@ describe('the round-1 gate of a --full run', () => {
     expect(run.status).toBe('gate_pending');
     expect(run.gate_rev).toBe(2);
     expect(run.history.filter((h: any) => h.event === 'reopened').length).toBeGreaterThan(0);
-    expect(last).toMatch(/^GATE_WILL_REOPEN_REVIEW: no \((every phase rec reopens is at its round cap|rec reopens nothing)\)$/m);
+    expect(last).toMatch(/^GATE_WILL_REOPEN_REVIEW: no \(every phase rec reopens is at its round cap\)$/m);
+    expect(last).toContain(`RELAY: gstack-owner-brief render --captain --out ${out} `);
+    const again = r.ap(['next', '--out', out, '--json']);
+    const cost = JSON.parse(again.stdout.trim().split('\n').filter(l => l.startsWith('{')).pop()!).gate_cost;
+    expect(cost.rec_reopens.length).toBeGreaterThan(0);
+    expect(cost).toMatchObject({ will_reopen_review: false, will_reopen_phases: [] });
     const ok = brief(out);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stderr).not.toContain('CAPTAIN_BRIEF_WILL_REOPEN');

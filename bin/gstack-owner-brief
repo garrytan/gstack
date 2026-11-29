@@ -57,7 +57,7 @@ function main(argv: string[]): number {
     const reopens = brief.pending && brief.willReopen.length > 0;
     const held = reopens && !rest.includes('--allow-reopen');
     if (rest.includes('--write') && !held) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
-    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: brief.text }) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: held ? null : brief.text }) + '\n');
     else if (!held) process.stdout.write(brief.text);
     let code: number = EXIT.ok;
     if (reopens) {

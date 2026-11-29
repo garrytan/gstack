@@ -102,7 +102,7 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
 /** The line under GATE: whether relaying this gate now means a second owner ask after the next review round, and the pre-owner revise that avoids it. */
 export function willReopenLine(c: GateCost, outDir: string): string {
   if (!c.will_reopen.length) return `GATE_WILL_REOPEN_REVIEW: no (${c.will_reopen_why})`;
-  return `GATE_WILL_REOPEN_REVIEW: yes (${c.will_reopen_why}): relaying now reopens review after the owner answers and can ask them again. First fold the fixes that need no owner into draft 2 and run gstack-autoplan revise --out ${outDir} --plan <draft 2> while the gate is pending, so that round runs before the first ask; relay now only for a real product fork (gstack-owner-brief render --captain --allow-reopen)`;
+  return `GATE_WILL_REOPEN_REVIEW: yes (${c.will_reopen_why}): relaying now reopens review after the owner answers and can ask them again. First fold the fixes that need no owner into draft 2 and run gstack-autoplan revise --out ${outDir} --plan <draft 2> while the gate is pending, so that round runs before the first ask. Relay now (gstack-owner-brief render --captain --allow-reopen) only for a real product fork, or when revise prints reopened=none or there is nothing to fold`;
 }
 
 /** The two printed lines: the ledger at this gate, and the price of `rec`. */
