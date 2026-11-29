@@ -4,6 +4,8 @@
 # references this file directly.
 set -e
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+# npm-installed Bun on Windows: start node_modules/bun/bin/bun.exe directly, not npm's sh wrapper (5 extra processes per hook).
+case "${OSTYPE:-}" in msys*|cygwin*) if hash bun 2>/dev/null && [ -f "${BASH_CMDS[bun]%/*}/node_modules/bun/bin/bun.exe" ]; then PATH="${BASH_CMDS[bun]%/*}/node_modules/bun/bin:$PATH"; fi ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
 exec bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/question-preference-hook.ts"

@@ -6,6 +6,8 @@
 #
 # FAIL-OPEN: every failure path — bun missing, script crash — still exits 0.
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+# npm-installed Bun on Windows: start node_modules/bun/bin/bun.exe directly, not npm's sh wrapper (5 extra processes per hook).
+case "${OSTYPE:-}" in msys*|cygwin*) if hash bun 2>/dev/null && [ -f "${BASH_CMDS[bun]%/*}/node_modules/bun/bin/bun.exe" ]; then PATH="${BASH_CMDS[bun]%/*}/node_modules/bun/bin:$PATH"; fi ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd -P)" || exit 0
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
 GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || true

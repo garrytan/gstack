@@ -13,7 +13,8 @@
  *     prints nothing at all, not even on stderr.
  *   - Deterministic: it reads the installed SKILL.md frontmatter (lib/skill-route.ts);
  *     no model call, no network.
- *   - An internal deadline (DEADLINE_MS) stays well under the registered 5 s timeout.
+ *   - An internal deadline (DEADLINE_MS) stays well under the registered 10 s timeout, which
+ *     also covers Bun's own start (seconds on a loaded Windows box, before the deadline runs).
  *   - Every decision and failure is one line in $GSTACK_STATE_ROOT/hooks/skill-route.log
  *     (never the prompt text: its length, its kind and the matched trigger, which is the skill's own phrase),
  *     with a per-session failure counter.
