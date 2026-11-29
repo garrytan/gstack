@@ -147,7 +147,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (cmd === 'layout') {
     const r = await runLayout(dir);
-    if ('error' in r) return refuse(cmd, r.error);
+    if ('error' in r) { const code = refuse(cmd, r.error); return r.nothing ? 3 : code; }
     const x = r.receipt;
     if (json) say(JSON.stringify(x));
     else {

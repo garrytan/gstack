@@ -412,12 +412,15 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
     if (boxes.length > 2000) break;
   }
   boxes.sort((a, b) => a.l - b.l);
-  const covers = (top: Element, stop: Element, x: number, y: number): boolean => {
+  const covers = (top: Element, stop: Element, o: { l: number; t: number; r: number; b: number }): boolean => {
     for (let e: Element | null = top; e && e !== stop; e = cparent(e)) {
       const cs = getComputedStyle(e);
       if (rgb(cs.backgroundColor)[3] < 0.9 && cs.backgroundImage === 'none') continue;
       const q = e.getBoundingClientRect();
-      if (x >= q.left && x <= q.right && y >= q.top && y <= q.bottom) return true;
+      if (q.left > o.r || q.right < o.l || q.top > o.b || q.bottom < o.t) continue;
+      if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+      const whole = q.left <= o.l + 1 && q.right >= o.r - 1 && q.top <= o.t + 1 && q.bottom >= o.b - 1;
+      if (whole && q.width * q.height >= 4 * (o.r - o.l) * (o.b - o.t)) return true;
     }
     return false;
   };
@@ -431,9 +434,8 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] {
       if (a.host === b.host || inside(a.host, b.host) || inside(b.host, a.host)) continue;
       const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
       if (w <= 2 || h <= 2) continue;
-      const x = Math.max(a.l, b.l) + w / 2, y = Math.max(a.t, b.t) + h / 2;
       const common = lca(a.host, b.host);
-      if (covers(a.host, common, x, y) || covers(b.host, common, x, y)) continue;
+      if (covers(a.host, common, b) || covers(b.host, common, a)) continue;
       const key = locOf(a.host) + '|' + locOf(b.host);
       if (seen.has(key)) continue;
       seen.add(key);

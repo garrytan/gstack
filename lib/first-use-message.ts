@@ -136,8 +136,8 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
   const ago = Math.max(0, Math.round((now.getTime() - oldest) / 60_000));
   const notice = [...d.verdicts.filter(v => v.verdict === 'thin').map(v => `- Step ${v.n} is thin: ${v.line}`),
     ...d.verdicts.filter(v => v.notice).map(v => `- At step ${v.n} you'll see: ${v.notice}`),
-    ...(d.layout?.findings ?? []).filter(x => x.waiver).map(x => `- On a crowded screen, cut short on purpose: ${x.evidence.replace(/ at .*$/, '')} (the builder's reason: ${x.waiver})`)];
-  const limits = d.layout && m.full_house ? [`**Checked at the limits:** the builder declared them as ${m.full_house.limits}; gstack measured those screens at ${d.layout.viewports.join(' and ')} and found no cut-off or overlapping text${d.layout.waived ? ` beyond the ${d.layout.waived} cut short on purpose above` : ''}.`, ''] : [];
+    ...(d.layout?.findings ?? []).filter(x => x.waiver).map(x => `- On a crowded screen, ${x.rule === 'text-overlap' ? 'overlapping on purpose' : 'cut short on purpose'}: ${x.locator && x.evidence.endsWith(` at ${x.locator}`) ? x.evidence.slice(0, -` at ${x.locator}`.length) : x.evidence} (the builder's reason: ${x.waiver})`)];
+  const limits = d.layout && m.full_house ? [`**Checked at the limits:** the builder declared them as ${m.full_house.limits}; gstack measured those screens at ${d.layout.viewports.join(' and ')} and found no cut-off or overlapping text${d.layout.waived ? ` beyond the ${d.layout.waived} left on purpose above` : ''}.`, ''] : [];
   const held = /^none$/i.test(m.holding.build) ? 'none yet: this is your first build of it.'
     : `${m.holding.build}. Known defects in it: ${m.holding.defects}.`;
   return [
@@ -181,7 +181,7 @@ export function renderBrief(m: Manifest, dir: string): string {
     "- Never raise a prompt, a permission dialog or a sign-in on the owner's own machine while he is at it.",
     `- What you read is sent to your model provider (${m.checker.family}); stay inside the steps.`, '',
     ...(m.full_house ? ['## The crowded screens', '',
-      `The builder declared the app's limits as ${m.full_house.limits}. gstack measures those screens itself for cut-off and overlapping text, so you don't.${m.full_house.waivers_parsed.length ? ' Text the builder cuts short on purpose (waived):' : ''}`,
+      `The builder declared the app's limits as ${m.full_house.limits}. gstack measures those screens itself for cut-off and overlapping text, so you don't.${m.full_house.waivers_parsed.length ? ' Text the builder leaves cut short or overlapping on purpose (waived):' : ''}`,
       ...m.full_house.waivers_parsed.map(w => `- ${w.rule} at "${w.locator}": ${w.reason}`),
       ...(m.full_house.waivers_parsed.length ? ['', 'If one of these leaves the owner unable to tell what is going on when you meet it, say so in that step\'s verdict.'] : []), ''] : []),
     '## The exact message the owner will get', '',

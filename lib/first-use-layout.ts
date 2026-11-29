@@ -15,11 +15,11 @@ import { readManifest, type FirstUseError, type LayoutReceipt } from './first-us
 const VERSION_FILE = path.resolve(import.meta.dir, '..', 'VERSION');
 export const FULL_HOUSE_RULES = ['text-clipped', 'text-overlap'];
 
-export async function runLayout(dir: string, deps: Pick<AppOptions, 'engine' | 'run' | 'reach'> = {}, now: () => Date = () => new Date()): Promise<{ receipt: LayoutReceipt; file: string } | { error: FirstUseError }> {
+export async function runLayout(dir: string, deps: Pick<AppOptions, 'engine' | 'run' | 'reach'> = {}, now: () => Date = () => new Date()): Promise<{ receipt: LayoutReceipt; file: string } | { error: FirstUseError; nothing?: true }> {
   const read = readManifest(dir);
   if ('error' in read) return read;
   const m = read.manifest, fh = m.full_house;
-  if (!fh) return { error: { code: 'FIRST_USE_RECORD_INVALID', detail: `this run's play spec has no crowded screens to measure (full_house: ${typeof m.play.full_house === 'string' ? m.play.full_house : 'none'})` } };
+  if (!fh) return { nothing: true, error: { code: 'FIRST_USE_RECORD_INVALID', detail: `this run's play spec has no crowded screens to measure (full_house: ${typeof m.play.full_house === 'string' ? m.play.full_house : 'none'})` } };
   const viewports = fh.viewports?.map(parseViewport);
   const r = await lintApp({ states: fh.states_parsed, within: fh.within, waitFor: fh.wait_for, viewports, waivers: fh.waivers_parsed, fullHouse: true, ...deps });
   let version = 'unknown';
@@ -32,7 +32,7 @@ export async function runLayout(dir: string, deps: Pick<AppOptions, 'engine' | '
     schema_version: 1, kind: 'first-use-layout', at: at.toISOString(), build_fingerprint: m.build.fingerprint, states_sha256: fh.states_sha256, waivers_sha256: fh.waivers_sha256,
     viewports: r.app.viewports, within: fh.within, origins: [...new Set(fh.states_parsed.map(s => { try { return new URL(s.url).origin; } catch { return s.url; } }))], gstack_version: version,
     verdict, code: verdict === 'incomplete' ? r.app.code : open ? 'OPEN' : 'OK', open, waived: ours.length - open,
-    findings: ours.map(f => ({ rule: f.rule, evidence: f.evidence, ...(f.waiver ? { waiver: f.waiver } : {}) })),
+    findings: ours.map(f => ({ rule: f.rule, evidence: f.evidence, ...(f.app ? { locator: f.app.locator } : {}), ...(f.waiver ? { waiver: f.waiver } : {}) })),
     incomplete: r.app.states.filter(s => s.status === 'incomplete').map(s => ({ state: s.name, viewport: s.viewport, code: s.code, detail: s.detail ?? '' })),
   };
   const file = path.join(dir, 'layout', `${at.toISOString().replace(/[-:]/g, '')}-${crypto.randomBytes(3).toString('hex')}.json`);

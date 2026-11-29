@@ -358,7 +358,9 @@ unchanged.
   such as `?fixture=full-house`), because an empty screen hides both bugs. It
   needs `--wait-for` naming a selector that matches only once the crowded state
   has rendered (the last item, say), since a crowded screen may hold no list;
-  without one it exits 3 (`FULL_HOUSE_NEEDS_WAIT`).
+  without one it exits 3 (`FULL_HOUSE_NEEDS_WAIT`). It measures horizontal
+  cuts only: text cut off vertically, lines hidden by `line-clamp` and a
+  number that wraps onto a second line are not reported.
 - `--within`, `--viewport`, `--wait-for`, `--waivers`, `--state-file` and
   `--full-house` without `--scope app` exit 3 (`APP_ONLY: <flag> only with --scope app`).
   `--verbose` is accepted under every scope; under `--scope app` it prints a
@@ -378,7 +380,7 @@ finding a waiver did not answer makes the section open.
 | `small-hit-area` | ask | at 480px and narrower, a control inside a list row under 32px in either dimension (an input's label counts toward its box; a link inside a run of text is exempt) | a 32px target that keeps the glyph its size |
 | `section-overflow` | ask | an element inside the section whose right edge passes the viewport (outside any scroller), or a non-scrolling element whose content is wider than its box | wrap or shrink it, or give it a scroller |
 | `text-clipped` | ask | `--full-house` only: an element that hides its horizontal overflow (`overflow-x` hidden or clip, ellipsis included) holds text wider than its box by more than 1px; boxes under 4px and visually hidden text (`clip` or `clip-path`, the screen-reader-only pattern) are skipped, and only the innermost of nested clippers reports. The evidence says how much of the text shows | let the text wrap, shrink it to fit, or give the box room for the longest value |
-| `text-overlap` | ask | `--full-house` only: two text runs from different elements, neither inside the other, whose line boxes (glyph rows trimmed to the line height and cut to any clipping ancestor) overlap by more than 2px in both directions, with no opaque background between them that covers one | put the badge or label in the flow beside the text, or reserve space for it |
+| `text-overlap` | ask | `--full-house` only: two text runs from different elements, neither inside the other, whose line boxes (glyph rows trimmed to the line height and cut to any clipping ancestor) overlap by more than 2px in both directions, unless an opaque surface on one side hides the other run's whole line and is at least four times its area (a dialog over the page), or is fixed or sticky; a badge with its own background over part of a score still reports | put the badge or label in the flow beside the text, or reserve space for it |
 
 How it reads the page, with no test hooks (no `data-testid`, no attribute at
 all): a **list** is two or more adjacent siblings of one tag and class list,

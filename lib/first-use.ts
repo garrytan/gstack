@@ -54,7 +54,7 @@ export interface FrozenFullHouse extends FullHouse { states_parsed: AppStateInpu
 export interface LayoutReceipt {
   schema_version: 1; kind: 'first-use-layout'; at: string; build_fingerprint: string; states_sha256: string; waivers_sha256: string | null;
   viewports: string[]; within: string; origins: string[]; gstack_version: string; verdict: 'clean' | 'open' | 'incomplete'; code: string; open: number; waived: number;
-  findings: Array<{ rule: string; evidence: string; waiver?: string }>; incomplete: Array<{ state: string; viewport: string; code: string; detail: string }>;
+  findings: Array<{ rule: string; evidence: string; locator?: string; waiver?: string }>; incomplete: Array<{ state: string; viewport: string; code: string; detail: string }>;
 }
 export interface Manifest {
   schema_version: 2; kind: 'first-use-manifest'; app: string; created_at: string;

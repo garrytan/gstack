@@ -85,6 +85,13 @@ describe.skipIf(!hasBrowser)('--full-house: the 8-player score bar replica', () 
     expect(overlap.evidence).toMatch(/"-\$99,999" and "SCREW" are painted on top of each other|"SCREW" and "-\$99,999" are painted on top of each other/);
   }, 60_000);
 
+  test('a badge with its own opaque background painted over part of the score is still an overlap', async () => {
+    const css = PADS_CSS + '.pad-name { font: 13px/16px sans-serif; overflow-wrap: anywhere } .pad-screw { top: 14px; right: 30px; background: #e33; color: #fff; padding: 0 2px }';
+    const { ids, open } = await measure(page('opaque-badge.html', css, pads('<span class="pad-screw">SCREW</span>')));
+    expect(ids).toContain('text-overlap');
+    expect(open.find((f) => f.rule === 'text-overlap')!.evidence).toContain('SCREW');
+  }, 60_000);
+
   test('without --full-house the same page reports neither rule (the rules are opt-in)', async () => {
     const { ids } = await measure('replica.html', { fullHouse: false });
     expect(ids.filter((i) => i === 'text-clipped' || i === 'text-overlap')).toEqual([]);
@@ -109,11 +116,11 @@ describe.skipIf(!hasBrowser)('--full-house: negative controls for text-overlap',
     expect(ids).toEqual(['text-clipped']);
   }, 60_000);
 
-  test('a modal with an opaque panel over the content, hidden overlay text and a 1px touch are clean', async () => {
+  test('a modal with an opaque panel over a line of the content, hidden overlay text and a 1px touch are clean', async () => {
     const css = 'main { padding: 24px } p { margin: 0 0 8px } .modal { position: fixed; inset: 0; display: grid; place-items: center } .panel { background: #222; padding: 24px; width: 400px } '
-      + '.ghost { position: absolute; top: 24px; left: 24px; opacity: 0 } .aria { position: absolute; top: 24px; left: 24px } .touch { position: absolute; top: 200px; left: 24px; font: 20px/20px sans-serif } .touch + .touch { left: 0; top: 219px }';
+      + '.ghost { position: absolute; top: 24px; left: 24px; opacity: 0 } .aria { position: absolute; top: 24px; left: 24px } .touch { position: absolute; top: 200px; left: 24px; font: 20px/20px sans-serif } .touch + .touch { left: 0; top: 219px } .behind { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); white-space: nowrap }';
     const body = '<main><p>Score summary for the room</p><p>Round two starts in a moment</p><span class="ghost">Hidden label over the text</span><span class="aria" aria-hidden="true">Decor text over the text</span>'
-      + '<span class="touch">first line</span><span class="touch">second line</span></main><div class="modal"><div class="panel"><p>Leave the game?</p><p>Your score is kept.</p></div></div>';
+      + '<span class="touch">first line</span><span class="touch">second line</span><span class="behind">Board under the dialog</span></main><div class="modal"><div class="panel"><p>Leave the game?</p><p>Your score is kept.</p></div></div>';
     const { r, open } = await measure(page('controls.html', css, body));
     expect([open, r.app.verdict]).toEqual([[], 'clean']);
   }, 60_000);

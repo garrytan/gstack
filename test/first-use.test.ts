@@ -540,11 +540,14 @@ describe('the full-house layout gate (GSTA-908)', () => {
   test('the try-it message names the checked limits and every waived cut', () => {
     const { r } = webRun();
     if ('error' in r) throw new Error(r.error.detail);
-    receipt(r.dir, r.manifest, { waived: 1, findings: [{ rule: 'text-clipped', evidence: '[eight players 1920px] span cuts off its text: 40% of "CHRISTOPHER" shows at footer > span', waiver: 'names show in full on each phone' }] });
+    receipt(r.dir, r.manifest, { waived: 2, findings: [
+      { rule: 'text-clipped', evidence: '[eight players 1920px] span cuts off its text: 40% of "Meet at noon" shows at footer > span', locator: 'footer > span', waiver: 'names show in full on each phone' },
+      { rule: 'text-overlap', evidence: '[eight players 1920px] "HOST" and "-$800" are painted on top of each other (20x10px, over 2px) at span.badge', locator: 'span.badge', waiver: 'the host badge is a sticker by design' }] });
     const d = decide(r.dir, WEB, T0);
     const msg = renderPlayMessage({ ...d, links: [{ checked_at: T0.toISOString() } as never] }, T0);
-    expect(msg).toContain(`**Checked at the limits:** the builder declared them as ${FH.limits}; gstack measured those screens at 1920x1080 and found no cut-off or overlapping text beyond the 1 cut short on purpose above.`);
-    expect(msg).toContain("- On a crowded screen, cut short on purpose: [eight players 1920px] span cuts off its text: 40% of \"CHRISTOPHER\" shows (the builder's reason: names show in full on each phone)");
+    expect(msg).toContain(`**Checked at the limits:** the builder declared them as ${FH.limits}; gstack measured those screens at 1920x1080 and found no cut-off or overlapping text beyond the 2 left on purpose above.`);
+    expect(msg).toContain("- On a crowded screen, cut short on purpose: [eight players 1920px] span cuts off its text: 40% of \"Meet at noon\" shows (the builder's reason: names show in full on each phone)");
+    expect(msg).toContain("- On a crowded screen, overlapping on purpose: [eight players 1920px] \"HOST\" and \"-$800\" are painted on top of each other (20x10px, over 2px) (the builder's reason: the host badge is a sticker by design)");
   });
 
   test('layout with no browser writes an incomplete receipt that check refuses, and a run with none has nothing to measure', async () => {
@@ -581,6 +584,29 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { stdout, stderr, code };
   };
+
+  test('layout prints its verdict lines and exits 4 when a crowded screen was not measured, 3 when there is nothing to measure', async () => {
+    const work = fresh('cli-layout');
+    const plan = path.join(work, 'plan.md');
+    fs.writeFileSync(plan, AUTOPLAN);
+    fs.writeFileSync(path.join(work, 'states.json'), JSON.stringify({ version: 1, states: [{ name: 'eight players', url: 'http://127.0.0.1:1/?fixture=full-house' }] }));
+    const begin = async (fullHouse: unknown) => {
+      const play = path.join(work, `play-${++n}.json`);
+      fs.writeFileSync(play, JSON.stringify(playWith(server.port!, { full_house: fullHouse })));
+      const r = await cli('start', '--app', 'partygame', '--plan', plan, '--play', play, '--platform', 'web', '--commit', COMMIT, '--deploy', 'web-12', '--holding', 'none', '--holding-defects', 'none', '--builder', 'anthropic/claude-opus-5-5', '--checker', CHECKER);
+      expect(r.code).toBe(0);
+      return /^FIRST_USE_RUN: (.+)$/m.exec(r.stdout)![1]!;
+    };
+    const dir = await begin({ states: 'states.json', within: '.pads', wait_for: '.pads .pad:nth-child(8)', limits: '8 players', viewports: ['1280x720'] });
+    const out = await cli('layout', '--run', dir);
+    expect(out.code).toBe(4);
+    expect(out.stdout).toMatch(/^FIRST_USE_LAYOUT: incomplete code=[A-Z_]+ open=0 waived=0 viewports=1280x720 within=\.pads receipt=/m);
+    expect(out.stdout).toMatch(/^LAYOUT_INCOMPLETE: state=eight players viewport=1280x720 code=[A-Z_]+ .* \| fix: .*\(docs\/design-lint\.md#app-code-/m);
+    const check = await cli('check', '--run', dir, '--platform', 'web', '--commit', COMMIT, '--deploy', 'web-12');
+    expect([check.code, check.stdout + check.stderr]).toEqual([3, expect.stringContaining('full_house_incomplete')]);
+    const none = await cli('layout', '--run', await begin('none: one static page'));
+    expect([none.code, none.stderr]).toEqual([3, expect.stringContaining('no crowded screens to measure')]);
+  }, 60_000);
 
   test('start, brief, record, predict, links, message, score and show in the owner\'s private drive', async () => {
     const work = fresh('cli');
