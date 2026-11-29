@@ -609,7 +609,10 @@ The example above is the full run. The first `next` also takes `--kind`:
    one of its bullets (`owner_quote`) is a user challenge; a reviewer's
    `changes` to anything else, at any severity and from one voice, is a
    `proposal` approval item recommending the change, whose `b` keeps the draft
-   (behind a Critical or High finding, as a blocking build task). Without that
+   (behind a Critical or High finding, as a blocking build task). After the
+   owner approved an earlier gate revision in their own words (`p1` a or b),
+   an ordering or packaging proposal is a `d` auto item instead, which an
+   agent may settle; scope, cost and direction proposals stay `uc`. Without that
    section the default stays, plus one `confirm_direction` auto item when a
    one-voice challenge keeps it. An earlier round's open challenge stays until
    answered or marked fixed (`resolves`). `### Day one` and `### What it won't
@@ -622,6 +625,12 @@ The example above is the full run. The first `next` also takes `--kind`:
    or a reviewer's `narrows_quote` finding says the plan narrows it) is one
    `owner_choice` approval item: a) build it, recommended unless the line says
    `leave out: <reason>`, b) leave it out ([first-use-check.md](first-use-check.md#the-owners-words-and-the-day-one-table)).
+   On a later revision, an owner-page item (a quote, cut, day-one row or
+   missing section) the owner already answered in their own words carries
+   that answer while what they decided is unchanged: the quote's words, its
+   line and the cuts that drop it, or the cut or row itself. A round-2
+   reviewer flagging the same quote again does not ask again; a new cut that
+   drops it, or a line that now leaves it for later, does.
 4. **Answer the gate** with the reply grammar and the revision you read:
    ```bash
    $AP answer --out <dir> --gate-rev 1 --reply "rec" --by human            # every recommendation, plan changes included (APPLY: ...; amend_pending)

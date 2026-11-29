@@ -39,7 +39,7 @@ export interface GateItem {
   origin?: string;
   /** Advisory lines rendered under the item (PLAN_REALITY: a plan term with no number, arm list or rule body). */
   flags?: string[];
-  /** Answered at an earlier revision on an unchanged proposal from a phase that did not rerun. */
+  /** Answered at an earlier revision on an unchanged proposal from a phase that did not rerun, or an owner-page item the owner answered whose basis is unchanged. */
   carried?: { from: string; chosen: string; gate_rev: number };
   /** A round-cap item (lib/autoplan-budget.ts): `b` grants the phase one more round and reopens it. */
   cap?: { phase: string; kind: 'deferred' | 'blocker' | 'delta'; ref?: string; /** A delta item for every phase revise `ref` passed at its cap; absent on a gate written with one delta item per phase. */ phases?: string[] };
