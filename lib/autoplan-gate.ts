@@ -13,7 +13,10 @@
  * and is recorded as a pending amendment, and only a reply that changes
  * nothing reviewed finalizes `run.json.status`. Rerun gates turn challenges
  * that name no scope, cost or direction into agent decisions, and answers to
- * unchanged proposals from phases that did not rerun carry forward.
+ * unchanged proposals from phases that did not rerun carry forward. After the
+ * owner approved an earlier revision, an ordering or packaging proposal is an
+ * agent decision too, and an owner-page item the owner already answered
+ * carries while what they decided is unchanged (GST-4217).
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -28,7 +31,7 @@ import { evaluateCarry, gateEvidence, voidPendingCheck } from './autoplan-carry'
 import { buildEli5, capyRelayLine } from './captain-brief';
 import { FINDING_ORIGIN, RULING_ORIGIN, openEarlier, previousReview, reviewRows, settledIds } from './autoplan-confirm';
 import { lineText } from './autoplan-owner-text';
-import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, narrowedQuoteOf, ownerContext, ownerQuoteOf, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
+import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, narrowedQuoteOf, ownerApprovedEarlier, ownerContext, ownerQuoteOf, ownerSettled, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
 import { phaseClose } from './autoplan-timing';
 import { agentWords, ANSWERED_BY_RE, applyReply, autoDefault, decisionId, decisionRows, keepDirection, legacyRecHash, parseReply, pendingHint, recHash, replyShape, validateGateList, type GateChoice, type GateItem, type GateList, type GateOption, type ParsedReply } from './gate-list';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
@@ -208,7 +211,8 @@ export function buildGate(state: RunState, gateRev: number): GateList {
   const kept: string[] = [];
   const keptIds: string[] = [];
   const narrowed: ChallengeRow[] = [];
-  const add = ({ idKind, key, ...item }: NewItem, origin: (options: GateOption[]) => string): string => {
+  const approved = ownerApprovedEarlier(readDecisions(state.out), gateRev);
+  const add = ({ idKind, key, basis, ...item }: NewItem, origin: (options: GateOption[]) => string): string => {
     const id = idKind === 'uc' ? `uc${++uc}` : `d${++d}`;
     items.push({ id, ...item, origin: origin(item.options) });
     return id;
@@ -229,7 +233,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     for (const f of carried) byId.set(f.id, f);
     const propose = (rows: ChallengeRow[], fromEarlier = false) => {
       rows.forEach(r => challenged.add(r.id));
-      add(proposalItem(owner, phase, rows, { carried: fromEarlier }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
+      add(proposalItem(owner, phase, rows, { carried: fromEarlier, approved }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
     };
     for (const row of consensus.rows) {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
@@ -299,9 +303,10 @@ export function buildGate(state: RunState, gateRev: number): GateList {
   items.push(...capItems(state, { d: () => `d${++d}`, uc: () => `uc${++uc}` }));
   if (!quoted && kept.length) add(confirmDirectionItem(kept), options => ['owner', 'confirm-direction', optionHash(options), keptIds.join('+')].join('|'));
   const settles = (key: string) => narrowed.filter(f => key === `quote:${narrowedQuoteOf(owner, f)!.n}`);
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
   for (const item of dayOneItems(owner, narrowed)) {
     const found = settles(item.key);
-    add(item, options => ['owner', [item.key, ...found.map(f => f.id)].join('+'), optionHash(options), createHash('sha256').update(item.title).digest('hex').slice(0, 16), ...(blockingProposal(found) ? [FINDING_ORIGIN] : [])].join('|'));
+    add(item, options => ['owner', [item.key, ...found.map(f => f.id)].join('+'), optionHash(options), hash(item.title), ...(item.basis ? [`basis=${hash(item.basis)}`] : []), ...(blockingProposal(found) ? [FINDING_ORIGIN] : [])].join('|'));
   }
   items.push(planApproval(state, items));
   const list: GateList = { schema_version: 1, run: state.run, gate_rev: gateRev, items, title: '/autoplan final approval gate', rec_rev: 0, rec_hash_v: 2,
@@ -381,15 +386,20 @@ export function finishGate(state: RunState): GateList {
   const list = buildGate(state, gateRev);
   const kept = readDecisions(state.out).filter(r => r.gate_rev !== gateRev);
   const answered = new Map(kept.filter(r => r.origin && r.chosen != null && r.status !== 'pending').map(r => [r.origin!, r]));
+  const sources = new Map<string, DecisionRow>();
   for (const item of list.items) {
-    const prev = item.origin ? answered.get(item.origin) : undefined;
-    if (prev && item.options.some(o => o.key === prev.chosen)) item.carried = { from: prev.carried_from ?? prev.id, chosen: prev.chosen!, gate_rev: prev.gate_rev };
+    const exact = item.origin && !item.origin.includes('|basis=') ? answered.get(item.origin) : undefined;
+    const prev = exact ?? ownerSettled(kept, gateRev, item);
+    if (!prev || !item.options.some(o => o.key === prev.chosen)) continue;
+    if (item.kind === 'approval' && [prev, kept.find(r => r.id === prev.carried_from)].some(r => r && agentWords(r))) continue;
+    item.carried = { from: prev.carried_from ?? prev.id, chosen: prev.chosen!, gate_rev: prev.gate_rev };
+    sources.set(item.id, prev);
   }
   fs.writeFileSync(gateFile, JSON.stringify(list, null, 2) + '\n');
   const rows = decisionRows(list).map(row => {
     const item = list.items.find(i => decisionId(list.run, gateRev, i.id) === row.id)!;
-    if (!item.carried) return row;
-    const prev = answered.get(item.origin!)!;
+    const prev = sources.get(item.id);
+    if (!item.carried || !prev) return row;
     return { ...row, chosen: item.carried.chosen, status: item.carried.chosen === item.recommended ? 'approved' as const : 'overridden' as const,
       answered_at: prev.answered_at, reply: prev.reply, carried_from: item.carried.from, ...(prev.chosen_text ? { chosen_text: prev.chosen_text } : {}) };
   });
