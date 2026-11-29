@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.104.5.0] - 2026-11-29
+
+**When /gstack-ship's second-model review runs on Codex, it now counts as a second-model review.** The Codex review's closing status line names the Codex model and its family, so the review record proves the reviewer came from a different model family than the one that wrote the code, instead of recording the Codex review as unavailable. /gstack-ship also saves that record once the review checks out and passes it to the shipping record by itself, so every shipping record says which second model reviewed the change. If Codex can't run, that is still recorded and still never blocks shipping (GST-4148).
+
 ## [1.104.4.0] - 2026-11-28
 
 **browse can now keep untrusted pages off your machine and private network.** Run `browse --public-only` or set `BROWSE_PUBLIC_ONLY=1`, and every connection the browser makes (pages, redirects, images, fetches, WebSockets, downloads) is refused when it points at this machine, a private network, or a cloud metadata address, and DNS tricks can't get around it. With the switch off nothing changes, so `localhost:3000` keeps working. See BROWSER.md, "Public-only mode". (#4812)
