@@ -95,6 +95,14 @@ describe('the opening above the first fold is not prose', () => {
     expect(checkReceiptProse(receipt, body).mismatches).toEqual([{ field: 'review_loop.passes', prose: 3, receipt: 2 }]);
   });
 
+  // Value: protects=a ## line inside an HTML comment (a PR template's hint) is not where the opening ends; fails_when=the check reads a
+  //   commented heading as the first section and the plain opening's own number as a receipt counter; why_new=read-only final review
+  //   of GST-4201 (second-model #3)
+  test('a heading inside an HTML comment does not end the opening', () => {
+    const body = '<!--\n## Template hint\n-->\ngstack shows 58 fixed with gstack.\n\n<details><summary>Notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, body)).toEqual({ checked: 2, mismatches: [] });
+  });
+
   // Value: protects=only an opening R76 allows (3 lines, 600 characters) is skipped; fails_when=a body that leaves its review section
   //   unfolded above a late fold hides every receipt counter claim from the check; why_new=ship-4672 p1/specialist-batched#1; seam=checkReceiptProse
   test('an opening longer than R76 allows is still checked', () => {

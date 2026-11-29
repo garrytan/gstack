@@ -11,7 +11,7 @@ import { docsExceptionLine, parseReceiptDocs } from './ship-receipt-docs';
 import { bodyLineText, ruledNoteText, type RuledNote } from './ruled-notes';
 import { gateDispositionText, type GateDisposition } from './gate-dispositions';
 import { laneExceptionBodyLines } from './test-lane-exception';
-import { VISIBLE_CHARS, VISIBLE_LINES, visibleOpening } from './pr-body-shape';
+import { sectionStart, VISIBLE_CHARS, VISIBLE_LINES, visibleOpening } from './pr-body-shape';
 
 export interface ProseClaim { field: string; prose: number; receipt: number }
 export interface ProseCheck { checked: number; mismatches: ProseClaim[] }
@@ -62,14 +62,14 @@ function withoutFences(body: string): string {
 
 /**
  * The body without its opening, the lines above its first `<details>` fold or `## ` section, such as one a repository keeps open
- * (after closed fences are gone): R76 keeps that
+ * (after closed fences are gone; one inside an HTML comment does not count): R76 keeps that
  * part to what changed for a user, why and what to do, so a number there is the subject of the PR (`58 fixed with gstack`,
  * a published result), never one of its receipt counters. A body with no fold, or an opening longer than R76 allows
  * (VISIBLE_LINES lines, VISIBLE_CHARS characters, measured on the body before its fences collapse, as the PR body shape check measures it), is checked whole.
  */
 function withoutOpening(body: string, unfenced: string): string {
   const lines = body.split(/(?<=\n)/);
-  const fold = lines.findIndex(l => /^ {0,3}(?:<details\b|## )/i.test(l));
+  const fold = sectionStart(body);
   if (fold <= 0) return body;
   const opening = visibleOpening(unfenced);
   return opening.length > VISIBLE_LINES || [...opening.join('\n')].length > VISIBLE_CHARS ? body : '(opening)\n' + lines.slice(fold).join('');

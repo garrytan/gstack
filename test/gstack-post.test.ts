@@ -1269,6 +1269,9 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       const nested = fakeEnv({ root, files: { "/b": report("cccc") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("bbbb", "\n<details><summary>Tests</summary>\n\nold raw log\n\n</details>\n") } : undefined) });
       expect(run(["pr-body", "7", "--body-file", "/b"], nested)).toBe(EXIT.posted);
       expect(nested.posts().find(c => c.args[1] === "edit")!.input).toBe(open("cccc"));
+      const sub = fakeEnv({ root, files: { "/b": report("dddd") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("cccc", "\n<details><summary>Raw log</summary>\n\n## Lens notes\n\nold\n\n</details>\n") } : undefined) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], sub)).toBe(EXIT.posted);
+      expect(sub.posts().find(c => c.args[1] === "edit")!.input).toBe(open("dddd"));
       const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
       const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
       expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);

@@ -35,7 +35,7 @@ import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
-import { bodyFindingLine, checkBodyShape, foldSections, keepFor, unfoldSections } from "./pr-body-shape";
+import { bodyFindingLine, checkBodyShape, foldSections, keepFor, tagDelta, unfoldSections } from "./pr-body-shape";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -221,7 +221,7 @@ function splitSections(body: string): Section[] {
   const out: Section[] = [];
   const lines = body.split(/(?<=\n)/);
   const notes = agentNotesLines(lines);
-  let fence: string | null = null;
+  let fence: string | null = null, depth = 0;
   let badgeAt = -1;
   let inBadge = false;
   let plain = 0;
@@ -243,8 +243,9 @@ function splitSections(body: string): Section[] {
     else if (fence === "receipt") { out.at(-1)!.text += line; if (closes("```")) { fence = null; openText(); } continue; }
     else if (fenceOpen) fence = fenceOpen[1]!;
     else if (fence && closes(fence)) fence = null;
-    else if (fence === null && /^ {0,3}## /.test(bare)) { const title = bare.replace(/^ {0,3}## /, "").trim(); open(`h2:${title.toLowerCase()}`, title); }
+    else if (fence === null && depth === 0 && /^ {0,3}## /.test(bare)) { const title = bare.replace(/^ {0,3}## /, "").trim(); open(`h2:${title.toLowerCase()}`, title); }
     if (out.length === 0) openText();
+    if (outside) depth = Math.max(0, depth + tagDelta(bare));
     if (outside && /^ {0,3}<!-- capy-badge:start -->/.test(bare)) { badgeAt = out.at(-1)!.text.length; inBadge = true; }
     else if (inBadge && outside && /<!-- capy-badge:end -->/.test(bare)) inBadge = false;
     else if (!inBadge && bare.trim() !== "") badgeAt = -1;

@@ -191,6 +191,21 @@ describe('sections a repository keeps open', () => {
     expect(checkBodyShape(foldSections(commented, h), [], keepFor({ unfolded_headings: h })).map(f => f.kind)).toContain('visible-lines');
   });
 
+  // Value: protects=a ## line inside an HTML comment is comment text, so folding never writes a boundary into the comment (which
+  //   would close it early and show its hidden text), and a section that stops being listed folds whole without swallowing the folds
+  //   after it; fails_when=a kept section followed by a commented heading leaks the comment, or refolding a posted body nests every
+  //   later fold; why_new=read-only final review of this change (second-model #1, native low #1), Captain ruling GSTA-36:2026-11-29T16:12Z
+  test('a heading inside an HTML comment is no boundary; a section no longer listed folds whole', () => {
+    const h = ['Wall of shame review report'];
+    const body = 'Opening.\n\n## Wall of shame review report\n\nReport.\n\n<!--\n## Hidden\nprivate note\n-->\n\n## Tests\n\n- one\n';
+    const f = foldSections(body, h);
+    expect(f).toContain('<!--\n## Hidden\nprivate note\n-->\n' + KEEP_UNFOLDED_END + '\n\n<details><summary>Tests</summary>');
+    expect(foldSections(f, h)).toBe(f);
+    expect(foldSections(unfoldSections(f), h)).toBe(f);
+    const posted = foldSections(REPORT + '\n## Tests\n\n- one\n\n## Why\n\nBecause.\n', h);
+    expect(foldSections(posted, [])).toBe(foldSections(REPORT + '\n## Tests\n\n- one\n\n## Why\n\nBecause.\n'));
+  });
+
   test('without a policy, a heading followed by the keep-open marker stays open; with one, only listed headings count', () => {
     const marked = REPORT.replace('\n\nReviewed', `\n${KEEP_UNFOLDED_MARKER}\n\nReviewed`);
     const folded = foldSections(withAgentNotes(OPENING + '\n## What changed\n\n- The ask.\n\n' + marked, RECEIPT));
