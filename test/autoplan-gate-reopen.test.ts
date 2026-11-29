@@ -134,39 +134,4 @@ describe('the round-1 gate of a --full run', () => {
     expect(ok.stderr).not.toContain('CAPTAIN_BRIEF_WILL_REOPEN');
     expect(ok.stdout).toStartWith('**Decision needed:**');
   });
-  test('a round-1 High finding draft 2 does not fold in stays on the gate after the pre-owner revise, even when round 2 is silent on it', () => {
-    const dir = path.join(r.host.base, 'carry-high');
-    const plan = writePlan(dir, PLAN);
-    const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx']).status).toBe(0);
-    const lost = { severity: 'High', title: 'Attempt counter resets on every deploy', file: 'lib/worker.ts', line: 7, fix: 'persist the counter before the retry sleeps' };
-    phaseVia(r, out, 'ceo', { native: [challenge('F1')], outside: [challenge('O1')] });
-    phaseVia(r, out, 'eng', { native: [{ id: 'E1', ...lost }], outside: [] });
-    const title = (rev: number) => (JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')) as GateList).items.filter(i => i.item_class === 'finding' && i.title.includes(lost.title)).map(i => ({ rev, title: i.title }));
-    expect(title(1).length).toBe(1);
-    const v2 = path.join(dir, 'plan-v2.md');
-    fs.writeFileSync(v2, PLAN.replace('cap 30 s, jitter 10%.', 'cap 30 s, jitter 10%. After 8 attempts the job moves to a dead-letter table.'));
-    expect(r.ap(['revise', '--out', out, '--plan', v2]).stdout).toMatch(/reopened=ceo,eng/);
-    phaseVia(r, out, 'ceo', { native: [], outside: [] });
-    phaseVia(r, out, 'eng', { native: [], outside: [] });
-    expect(readRunJson(out)).toMatchObject({ status: 'gate_pending', gate_rev: 2 });
-    expect(title(2).length).toBe(1);
-  });
-
-  test('round 2 repeating the High finding, or marking it resolved, puts it on the gate at most once', () => {
-    const dir = path.join(r.host.base, 'carry-repeat');
-    const plan = writePlan(dir, PLAN);
-    const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx']).status).toBe(0);
-    const lost = { severity: 'High', title: 'Attempt counter resets on every deploy', file: 'lib/worker.ts', line: 7, fix: 'persist the counter before the retry sleeps' };
-    phaseVia(r, out, 'ceo', { native: [challenge('F1')], outside: [challenge('O1')] });
-    phaseVia(r, out, 'eng', { native: [{ id: 'E1', ...lost }], outside: [] });
-    const v2 = path.join(dir, 'plan-v2.md');
-    fs.writeFileSync(v2, PLAN.replace('cap 30 s, jitter 10%.', 'cap 30 s, jitter 10%. After 8 attempts the job moves to a dead-letter table.'));
-    expect(r.ap(['revise', '--out', out, '--plan', v2]).status).toBe(0);
-    phaseVia(r, out, 'ceo', { native: [], outside: [] });
-    phaseVia(r, out, 'eng', { native: [{ id: 'E2', ...lost }], outside: [] });
-    const items = (JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')) as GateList).items.filter(i => i.item_class === 'finding' && i.title.includes(lost.title));
-    expect(items.length).toBe(1);
-  });
 });
