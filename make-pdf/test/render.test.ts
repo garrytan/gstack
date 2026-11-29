@@ -789,7 +789,7 @@ describe("printCss", () => {
   // wide screenshots run off the page edge — the exact regression this pins.
   test("emits a global img max-width cap (zero truncation invariant)", () => {
     const css = printCss();
-    expect(css).toMatch(/(^|\n)img\s*\{\s*max-width:\s*100%;\s*height:\s*auto;\s*\}/);
+    expect(css).toMatch(/(^|\n)img\s*\{\s*max-width:\s*100%;[^}]*\bheight:\s*auto;[^}]*\}/);
   });
 
   test("typography floor: body 12pt, poster cover, readable TOC", () => {
