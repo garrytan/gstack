@@ -1,0 +1,4 @@
+---
+bump: minor
+---
+**The first-use check now measures a web build's most crowded screens for cut-off and overlapping text before the owner is asked to try it.** A friendly playtest with three people never fills a screen with eight players, long names and big negative scores, so names got cut short and a badge sat on top of a score with nobody noticing. Now a web build's play spec either names a fixture that fills its screens to their limits or says why it has none, `gstack-first-use layout` measures those screens in a real browser with no model, and `check` and `message` refuse until that measurement is clean. The same measurement is available on its own as `gstack-design-lint --scope app --full-house`, which adds two rules, `text-clipped` and `text-overlap`. It doesn't yet catch text cut off vertically, `line-clamp`, or native app screens.
