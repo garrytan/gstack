@@ -16,11 +16,12 @@
   page: wide;
   text-align: center;
 }
-.page-wide img, .page-wide svg { width: 100%; height: auto; max-width: none; }
+.page-wide img, .page-wide svg { width: 100%; height: auto; max-width: none; max-height: none; }
 .page-wide figure.diagram > svg { max-width: none; }
 
 html { lang: en; }
-img { max-width: 100%; height: auto; }
+img { max-width: 100%; height: auto; object-fit: contain; }
+@media print { img { max-height: 6.5in; } img[data-gstack-tall] { max-height: none; } }
 body {
   font-family: Helvetica, "Liberation Sans", Arial, "PingFang SC", "Heiti SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   font-size: 12pt;
@@ -190,6 +191,8 @@ figure.diagram-error .diagram-error-detail { font-size: 8.5pt; white-space: pre-
 table { width: 100%; border-collapse: collapse; margin: 12pt 0; font-size: 11pt; }
 th, td { border-bottom: 0.5pt solid #ccc; padding: 5pt 8pt; text-align: left; vertical-align: top; }
 th { font-weight: 700; border-bottom: 1pt solid #111; background: transparent; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; page-break-inside: avoid; }
 
 ul, ol { margin: 0 0 12pt 0; padding-left: 20pt; }
 li { margin-bottom: 3pt; line-height: 1.45; }
@@ -214,4 +217,4 @@ li > ul, li > ol { margin-top: 3pt; margin-bottom: 0; }
   white-space: nowrap;
 }
 
-blockquote, pre, code, table, figure, li, .keep-together { break-inside: avoid; page-break-inside: avoid; }
+blockquote, pre, code, figure, li, .keep-together { break-inside: avoid; page-break-inside: avoid; }

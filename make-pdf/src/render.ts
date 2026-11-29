@@ -115,6 +115,7 @@ export function render(opts: RenderOptions): RenderResult {
     // single source of truth even under preferCSSPageSize.
     margins: composeMargins(pageBox),
     pageNumbers: showPageNumbers,
+    contentHeightIn: contentHeightInches(pageBox),
   };
   const css = printCss(cssOptions);
 
