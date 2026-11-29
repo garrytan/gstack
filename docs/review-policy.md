@@ -1233,8 +1233,10 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    missing coverage leaves the review incomplete. Collect also records who read the outside voice (GST-4140): the model and
    provider from `--outside-model` and `--outside-provider`, or else from the reply's closing `OUTSIDE_STATUS:` line, the lane's
    model from `--native-model`, and each family from its model id. A read in the native model's family is `COLLECT_SAME_FAMILY`
-   (exit 1, nothing merged), and a ledger that holds one anyway prints an `OUTSIDE <reader> SAME_FAMILY` row and is dirty. On a
-   clean ledger verify prints `OUTSIDE_VOICE_RECORD:` for `gstack-ship-receipt write --outside-voice`
+   (exit 1, nothing merged), and a ledger that holds one anyway prints an `OUTSIDE <reader> SAME_FAMILY` row and is dirty. A reply
+   whose closing line says `OUTSIDE_STATUS: unverified` still merges its findings but is recorded `unavailable`. On a
+   clean ledger verify prints `OUTSIDE_VOICE_RECORD:` (and `--outside-voice-out <file>` saves it as JSON) for
+   `gstack-ship-receipt write --outside-voice`
    ([ship-policy.md](ship-policy.md#the-ship-receipt)), and `OUTSIDE_VOICE_RECORD_WITHHELD:` instead on a dirty one. A mismatched send re-sent
    byte-exact before anything was collected is void and counted (`voided=N` on the
    verdict line); one that produced an output stays `MISMATCH`. Then output hashes

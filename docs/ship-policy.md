@@ -1376,9 +1376,13 @@ reports an outside read it cannot prove cross-family (no model from
 the record only when `VERIFY` is clean (`OUTSIDE_VOICE_RECORD_WITHHELD:`
 otherwise). `--outside-voice` also takes pretty-printed JSON or `verify`'s whole
 output. The field is
-optional, so receipts written before it stay valid, and `/gstack-ship`'s Step 19
-write does not pass `--outside-voice` yet: a receipt carries it only when the run
-passes the flag (GST-4140).
+optional, so receipts written before it stay valid. `/gstack-ship` runs
+`verify --outside-voice-out .gstack/tmp/outside-voice.json`, which saves the record
+only when `VERIFY` is clean, and Step 19's write passes `--outside-voice` with that
+file whenever it exists (GST-4140). Codex's closing `OUTSIDE_STATUS:` line in
+Step 11 names `model=` and `family=`, so a Codex read collected without
+`--outside-model` still proves its family. A closing `OUTSIDE_STATUS: unverified`
+records the read as `unavailable`, though its findings still merge.
 
 **`design`.** On a rendered-UI diff (`gstack-diff-scope` reports
 `SCOPE_FRONTEND=true` for the committed range, which counts CSS, views,

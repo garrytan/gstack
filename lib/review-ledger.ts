@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
-import { UNPROVEN_FAMILY, unprovenCoverage, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
+import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 
 export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
@@ -472,7 +472,7 @@ export function outsideVoiceRecord(ledger: string): OutsideVoiceRecord | undefin
   if (!o) return undefined;
   const p = provenance(o);
   const family = p?.family ?? 'unknown';
-  const reason = unavailableOutput(o) ? String(o.unavailable) : p ? unprovenCoverage(p) : UNPROVEN_FAMILY;
+  const reason = unavailableOutput(o) ? String(o.unavailable) : p?.reported ? unverifiedRead(p.reported) : p ? unprovenCoverage(p) : UNPROVEN_FAMILY;
   return { status: reason ? 'unavailable' : 'completed', provider: p?.provider ?? 'unknown', model: p?.model ?? 'unknown', family,
     ...(p?.native_family ? { native_family: p.native_family } : {}), ...(reason ? { reason } : {}) };
 }

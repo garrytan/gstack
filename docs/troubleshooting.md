@@ -4312,6 +4312,36 @@ find out why readers keep fetching (a brief or a checklist that sends them to
 another repository, or a sealed path the policy does not list yet) and start a
 fresh pass under a new `--pass` and `--out`. A third attempt is never automatic.
 
+<a id="collect-same-family"></a>
+### `COLLECT_SAME_FAMILY`
+
+**Meaning.** `gstack-review-dispatch collect` refused the second-model review
+because its model is the same family as the lane's own model (a Claude reader
+checking a Claude lane, for example). The model comes from `--outside-model` or
+the reply's closing `OUTSIDE_STATUS: ... model=<id>` line, the lane's from
+`--native-model`, and each family from its model id. Nothing was merged: a
+same-family read is one voice, never second-model coverage (GST-4140).
+
+**Fix.** Rerun the review on a model from another family (Codex or an OpenAI or
+Google subagent beside a Claude lane). When no other family can run, write a
+file that holds only the reason, not the reply, and collect it with
+`--unavailable '<reason>'`. Missing second-model coverage is recorded as
+unavailable and never blocks shipping.
+
+<a id="outside-voice-record-withheld"></a>
+### `OUTSIDE_VOICE_RECORD_WITHHELD`
+
+**Meaning.** `gstack-review-dispatch verify` found a dirty ledger (a row above
+the verdict line is not `MATCH`, or `VERIFY: dirty`), so it did not print
+`OUTSIDE_VOICE_RECORD:`, and `--outside-voice-out` removed any saved file. A record from a
+ledger that does not verify would not prove who read the diff.
+
+**Fix.** Fix the rows `verify` printed (resend a mismatched brief, collect a
+missing reply, rerun judge), then run `verify` again. Once it prints
+`VERIFY: clean`, it prints the record, and `/gstack-ship` Step 19 passes the
+saved file to `gstack-ship-receipt write --outside-voice`. Never write the
+record by hand.
+
 <a id="execution-unknown"></a>
 ### `EXECUTION_UNKNOWN`
 
