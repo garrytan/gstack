@@ -20,7 +20,7 @@ import { audit } from './ship-audit';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
-import { bin, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, recordCiTimeout, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { bin, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, recordCiTimeout, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, pregateTimeLimit, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
 
 export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Step 5's pregate and lanes in one call (ship/SKILL.md)
 
@@ -247,7 +247,7 @@ async function tests(cwd: string, base: string, list: { label: string; command: 
   }
   const pg = bin(cwd, 'gstack-pregate', ['--allow-repo-commands', '--base', base, '--policy-from', policyFrom, ...(timeout ? ['--timeout', timeout] : [])], step.seconds * 1000);
   if (pg.timedOut) {
-    r.add(`PREGATE: time limit hit (Step 5's whole pregate ran past its ${step.seconds} s budget, ${step.source}, and was stopped with exit ${pg.status ?? 'none'}; no verdict)`);
+    r.add(pregateTimeLimit("Step 5's whole pregate", step, pg, base, 'rerun --tests-only').line);
     r.stop(`the tests are longer than this step's ${step.seconds} s budget on this machine: push, let CI's full run at this tree carry them (gstack-ci-carry wait --base ${base}, then rerun --tests-only; gbrain docs/ci-event-parity.md#ship-lanes), or rerun --tests-only with --step-timeout <s> above ${step.seconds}`);
     return;
   }

@@ -644,6 +644,8 @@ until that change lands: `gstack-ship-preflight --policy-from head` ignores the
 branch's value, and `finish` and `accept` keep the base policy for a branch whose
 copy changes anything but its lanes. pregate never reads the key itself; a value that is not
 a whole number from 1 to 86400 refuses the policy with `PREGATE_CONFIG_INVALID`.
+An older gstack refuses the unknown key, so a repo adopting it should raise
+`min_gstack_version` in `.gstack/ship-policy.json` to the release that ships it.
 
 When the budget runs out, the command stops `gstack-pregate` (which kills its
 running tests and exits 143) and prints a line that says so, instead of
@@ -658,8 +660,8 @@ carry the long lanes instead: map them in `ship_lanes_from`, push, and
 `gstack-ci-carry wait --base <base>` ([CI carry](#ci-carry)). Or give the step
 more time: `--step-timeout <s>` for one run, or `step_timeout_s` for every run
 in the repo (a repo whose local suite runs past an hour on its machines sets,
-say, `"step_timeout_s": 7200`). `push` names only the second, because the
-pre-push guards are never carried from CI.
+say, `"step_timeout_s": 7200`). `push`, and `finish`'s preflight stage when a lane
+waits for CI, name only the second, because those checks are never carried from CI.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate

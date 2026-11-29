@@ -243,7 +243,8 @@ export interface StepBudget { seconds: number; source: string }
 export function stepBudget(cwd: string, base: string | undefined, flagValue: string | undefined): StepBudget {
   if (flagValue) return { seconds: Number(flagValue), source: '--step-timeout' };
   const loaded = base ? loadConfigFromBase(cwd, base) : null;
-  if (loaded && !isConfigUnavailable(loaded) && !loaded.errors.length && loaded.config.step_timeout_s) return { seconds: loaded.config.step_timeout_s, source: `step_timeout_s from ${loaded.label}` };
+  if (loaded && (isConfigUnavailable(loaded) || loaded.errors.length)) return { seconds: 3600, source: `the default, because origin/${base!.replace(/^origin\//, '')}'s .gstack/pregate.json is unreadable or invalid` };
+  if (loaded?.config.step_timeout_s) return { seconds: loaded.config.step_timeout_s, source: `step_timeout_s from ${loaded.label}` };
   return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
 }
 

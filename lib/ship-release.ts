@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { mergeChangelogs, normalizeChangelog } from './changelog-check';
 import { versionAtRef } from './restamp';
 import { classifyPath } from './review-depth';
-import { matchesAny } from './ship-policy';
+import { matchesAny, resolveBaseBranch } from './ship-policy';
 import { baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
@@ -521,7 +521,7 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     const out = where.path;
     const step = stepBudget(cwd, base, flag('--step-timeout'));
     const pg = bin(cwd, 'gstack-pregate', ['--allow-repo-commands', '--base', base, '--stage', 'preflight', '--out', out], step.seconds * 1000);
-    if (pg.timedOut) { const t = pregateTimeLimit("finish's pregate preflight on the stamped tree", step, pg, base, 'rerun finish'); r.add(t.line); return r.stop(t.stop); }
+    if (pg.timedOut) { const t = pregateTimeLimit("finish's pregate preflight on the stamped tree", step, pg, base, 'rerun finish', false); r.add(t.line); return r.stop(t.stop); }
     const verdict = /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
     r.add(`PREGATE: preflight ${verdict} on the stamped tree (the tests stage runs in accept, carried from CI)`);
     if (!/^(pass|warn)/.test(verdict)) return r.stop(`pregate preflight ${verdict} on the stamped tree: fix it, then rerun finish`);
@@ -624,10 +624,10 @@ function prepushGuards(cwd: string, branch: string, base: string | undefined, st
     if (tree && rec.tree === tree && rows.every(row => row?.status === 'pass')) return { line: `GUARDS: pass (reused from ${path.basename(file)} at tree ${tree.slice(0, 12)}: ${rows.map(row => `${row!.id} ${row!.detail ?? 'pass'}`).join('; ')})` };
   }
   fs.rmSync(out, { force: true });
-  const policyBase = base ?? (git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout.trim().replace(/^origin\//, '') || undefined);
+  const policyBase = resolveBaseBranch(cwd, base);
   const step = stepBudget(cwd, policyBase, stepTimeout);
   const pg = bin(cwd, 'gstack-pregate', ['--stage', 'guards', '--allow-repo-commands', '--json', '--out', out, ...(base ? ['--base', base] : [])], step.seconds * 1000);
-  if (pg.timedOut) { const t = pregateTimeLimit("the pre-push guards' pregate", step, pg, policyBase ?? '<base>', 'rerun push', false); return { line: t.line, stop: t.stop }; }
+  if (pg.timedOut) { const t = pregateTimeLimit("the pre-push guards' pregate", step, pg, policyBase, 'rerun push', false); return { line: t.line, stop: t.stop }; }
   let res: { status?: string; verdict?: string; tree?: string; code?: string; detail?: string; fix?: string; checks?: { id: string; status: string; detail?: string; fix?: string }[] } = {};
   try { res = JSON.parse(pg.stdout.trim().split('\n').pop() ?? ''); } catch { /* unreadable: stops below */ }
   const heads = res.status === 'refused' && res.code === 'POLICY_SOURCE_UNAVAILABLE' ? git(cwd, ['ls-remote', '--heads', 'origin'], 120_000) : null;
@@ -718,6 +718,7 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   if (typeof lanes(rest) === 'string') return usage(lanes(rest) as string);
   const answer = flag('--answer');
   if (has('--answer') && (!answer?.trim() || answer.startsWith('--') || /[\r\n]/.test(answer) || answer.length > 200)) return usage('--answer needs the owner\'s words: one non-empty line of at most 200 characters');
+  if (has('--step-timeout') && cmd === 'version') return usage('--step-timeout applies to finish, accept and push');
   if (has('--step-timeout') && !stepTimeoutValid(flag('--step-timeout'))) return usage(STEP_TIMEOUT_USAGE);
   if (cmd === 'finish' && (!flag('--reviewed-tree') || !flag('--docs-post'))) return usage('finish needs --reviewed-tree <the tree saved before Step 12> and --docs-post <Step 14.5\'s post-audit snapshot>');
   const r = cmd === 'version' ? version(rest, cwd) : cmd === 'finish' ? await finish(rest, cwd) : cmd === 'push' ? push(rest, cwd) : cmd === 'accept' ? await accept(rest, cwd) : null;

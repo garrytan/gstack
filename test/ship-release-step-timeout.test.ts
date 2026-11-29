@@ -9,6 +9,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateConfig } from '../lib/pregate/config';
+import { stepBudget } from '../lib/ship-bin-common';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
 import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
@@ -48,6 +49,7 @@ describe('step_timeout_s in .gstack/pregate.json (GST-4192)', () => {
     expect(r.stdout).toContain('PREGATE_CONFIG_INVALID');
     expect(r.stdout).toContain('step_timeout_s');
     expect(pushedHead(f)).toBe('');
+    expect(stepBudget(f.work, 'main', undefined)).toEqual({ seconds: 3600, source: "the default, because origin/main's .gstack/pregate.json is unreadable or invalid" });
   });
 });
 
@@ -81,6 +83,8 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
       expect([r.status, r.stderr], cmd[0]).toEqual([2, expect.stringContaining('--step-timeout needs whole seconds from 1 to 86400')]);
     }
     expect(f.run(RELEASE, ['--help']).stdout).toContain('--step-timeout <s>');
+    const version = f.run(RELEASE, ['version', '--base', 'main', '--step-timeout', '60']);
+    expect([version.status, version.stderr]).toEqual([2, expect.stringContaining('--step-timeout applies to finish, accept and push')]);
   });
 
   // Value: protects=push's pre-push guards stop at the step budget with a clear line and the way out, and nothing is pushed;
@@ -99,6 +103,9 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(viaRepo.status).toBe(3);
     expect(lineOf(viaRepo.stdout, 'PREGATE')).toMatch(hit("the pre-push guards' pregate", 2, FROM_REPO));
+    f.git('remote', 'set-head', 'origin', '-d');
+    const noHead = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(noHead.stdout, 'PREGATE'), noHead.stdout).toMatch(hit("the pre-push guards' pregate", 2, FROM_REPO));
     expect(pushedHead(f)).toBe('');
     const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '120']);
     expect(raised.status, raised.stdout).toBe(0);
@@ -151,6 +158,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(r.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: DEFERRED label=free /);
     expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("finish's pregate preflight on the stamped tree", 2, FROM_REPO));
     expect(lineOf(r.stdout, 'STOP')).toContain('rerun finish with --step-timeout <s> above 2');
+    expect(lineOf(r.stdout, 'STOP')).not.toContain('ship_lanes_from');
     expect(r.stdout).not.toContain('unreadable');
   });
 
