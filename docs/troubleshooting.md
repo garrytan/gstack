@@ -5019,6 +5019,21 @@ needs a larger `--stall-timeout`; `0` disables the stall kill and leaves only
 (else `timeout_s`), so a gate that waits on CI needs a timeout long enough for
 the CI run.
 
+<a id="pregate-time-limit-hit"></a>
+### `PREGATE: time limit hit`
+
+**Meaning.** `gstack-ship-preflight` or `gstack-ship-release` (`finish`,
+`accept` or `push`) stopped the `gstack-pregate` run it started because the
+whole run passed the step's budget: `--step-timeout`, else `step_timeout_s` in
+the base branch's `.gstack/pregate.json`, else 3600 s. The line names which
+of the three applied. There is no verdict: the tests neither passed nor failed.
+
+**Fix.** Let CI's full run carry the long lanes (map them in
+`ship_lanes_from`, push, `gstack-ci-carry wait --base <base>`, then rerun the
+command), or rerun with a larger `--step-timeout <s>`, or land a larger
+`step_timeout_s` on the base branch for every run. See
+[the step budget](pregate.md#step-timeout).
+
 <a id="pregate-receipt-invalid"></a>
 ### `PREGATE_RECEIPT_INVALID`
 

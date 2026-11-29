@@ -104,7 +104,8 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `sealed` | sealed or eval output that must never reach a public destination; read by the pre-push hook and `gstack-pregate sealed` (see [sealed output](#sealed)) |
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
-| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate under `gstack-ship-preflight` has a separate budget, `--step-timeout <s>` (1 to 86400, default 3600): a pregate stopped there prints `PREGATE: time limit hit` and a STOP naming the way out, push and let CI's full run at the tree carry the tests ([CI carry](#ci-carry)), or a larger `--step-timeout` |
+| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself never uses it. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -624,6 +625,43 @@ only the command's own group is killed. SIGINT or SIGTERM to `gstack-pregate`
 itself SIGKILLs every running tree, writes no `pregate.json` and exits 130 or 143. Windows has no
 process groups here: the kill is `taskkill /T /F` on the shell's tree, which
 misses a descendant that was reparented or started detached.
+
+<a id="step-timeout"></a>
+### The whole step's budget: `--step-timeout` and `step_timeout_s`
+
+The deadlines above bound each runner process. The /gstack-ship commands also
+bound the whole `gstack-pregate` run they start, every check and lane together:
+`gstack-ship-preflight` (Step 5) and `gstack-ship-release` `finish` (the rerun
+on the stamped tree, or its preflight stage), `accept` (the rerun on the final
+tree) and `push` (the pre-push guards). The budget is, in order:
+
+1. `--step-timeout <s>` on that command (whole seconds, 1 to 86400);
+2. `step_timeout_s` in the base branch's `.gstack/pregate.json`;
+3. 3600 s.
+
+Only the base branch's copy counts, so a branch that changes the default waits
+until that change lands: `gstack-ship-preflight --policy-from head` ignores the
+branch's value, and `finish` and `accept` keep the base policy for a branch whose
+copy changes anything but its lanes. pregate never reads the key itself; a value that is not
+a whole number from 1 to 86400 refuses the policy with `PREGATE_CONFIG_INVALID`.
+An older gstack refuses the unknown key, so a repo adopting it should raise
+`min_gstack_version` in `.gstack/ship-policy.json` to the release that ships it.
+
+When the budget runs out, the command stops `gstack-pregate` (which kills its
+running tests and exits 143) and prints a line that says so, instead of
+`PREGATE: unreadable (exit 143)`:
+
+```
+PREGATE: time limit hit (finish's pregate on the stamped tree ran past its 3600 s budget, the default; set --step-timeout or step_timeout_s, and was stopped with exit 143; no verdict)
+```
+
+The STOP after it names two ways out. Let CI's full run at the pushed tree
+carry the long lanes instead: map them in `ship_lanes_from`, push, and
+`gstack-ci-carry wait --base <base>` ([CI carry](#ci-carry)). Or give the step
+more time: `--step-timeout <s>` for one run, or `step_timeout_s` for every run
+in the repo (a repo whose local suite runs past an hour on its machines sets,
+say, `"step_timeout_s": 7200`). `push`, and `finish`'s preflight stage when a lane
+waits for CI, name only the second, because those checks are never carried from CI.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate

@@ -232,6 +232,31 @@ export function recordCiTimeout(policy: Record<string, any> | null, base: string
   return { seconds: set, line: `CI_RECORD_TIMEOUT: ${set}s (origin/${base} ci_record_timeout_s)` };
 }
 
+export const STEP_TIMEOUT_USAGE = '--step-timeout needs whole seconds from 1 to 86400';
+export const stepTimeoutValid = (v: string | undefined): boolean => !!v && /^[1-9]\d*$/.test(v) && Number(v) <= 86_400;
+export interface StepBudget { seconds: number; source: string }
+
+/**
+ * The whole pregate's budget under one /ship step (#4429, GST-4192): --step-timeout, else step_timeout_s from the base
+ * branch's .gstack/pregate.json (a branch's own value counts once it lands), else 3600 s.
+ */
+export function stepBudget(cwd: string, base: string | undefined, flagValue: string | undefined): StepBudget {
+  if (flagValue) return { seconds: Number(flagValue), source: '--step-timeout' };
+  const loaded = base ? loadConfigFromBase(cwd, base) : null;
+  if (loaded && (isConfigUnavailable(loaded) || loaded.errors.length)) return { seconds: 3600, source: `the default, because origin/${base!.replace(/^origin\//, '')}'s .gstack/pregate.json is unreadable or invalid` };
+  if (loaded?.config.step_timeout_s) return { seconds: loaded.config.step_timeout_s, source: `step_timeout_s from ${loaded.label}` };
+  return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
+}
+
+/** A pregate the step budget stopped: a verdict-free line and the way out, never `unreadable (exit 143)`. */
+export function pregateTimeLimit(what: string, step: StepBudget, pg: Run, base: string, rerun: string, carry = true): { line: string; stop: string } {
+  const way = carry ? `carry the long lanes from CI instead (map them in origin/${base}'s .gstack/pregate.json ship_lanes_from, push, gstack-ci-carry wait --base ${base}), or ` : '';
+  return {
+    line: `PREGATE: time limit hit (${what} ran past its ${step.seconds} s budget, ${step.source}, and was stopped with exit ${pg.status ?? 'none'}; no verdict)`,
+    stop: `the pregate is longer than this step's ${step.seconds} s budget on this machine: ${way}${rerun} with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`,
+  };
+}
+
 /**
  * Run each lane, at most `concurrency` at a time; results keep the lanes' order. With `base`, a lane the base branch maps in
  * `ship_lanes_from` is carried from a verified CI run at this exact tree when one exists; every mapped lane's carry is
