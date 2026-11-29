@@ -388,7 +388,7 @@ export function finishGate(state: RunState): GateList {
   const answered = new Map(kept.filter(r => r.origin && r.chosen != null && r.status !== 'pending').map(r => [r.origin!, r]));
   const sources = new Map<string, DecisionRow>();
   for (const item of list.items) {
-    const prev = (item.origin ? answered.get(item.origin) : undefined) ?? ownerSettled(kept, gateRev, item.origin);
+    const prev = (item.origin ? answered.get(item.origin) : undefined) ?? ownerSettled(kept, gateRev, item);
     if (!prev || !item.options.some(o => o.key === prev.chosen)) continue;
     item.carried = { from: prev.carried_from ?? prev.id, chosen: prev.chosen!, gate_rev: prev.gate_rev };
     sources.set(item.id, prev);

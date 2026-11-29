@@ -100,14 +100,17 @@ function settledIdentity(origin: string | undefined): string | undefined {
 
 /**
  * The owner's latest earlier answer to an owner-page item with the same key and basis (a quote with the same words, line
- * and cuts; the same cut, day-one row or missing section): nothing they decided has changed, so a reviewer flagging it
- * again asks nothing new. An answer in an agent's own words never counts.
+ * and cuts; the same cut, day-one row or missing section) when that answer kept the plan as it is: nothing they decided
+ * has changed, so a reviewer flagging it again asks nothing new. An answer that asked for a plan change (build the
+ * quote, put the cut back) and comes back with the same basis means the change did not land, so the owner is asked
+ * again. An answer in an agent's own words never counts.
  */
-export function ownerSettled(rows: DecisionRow[], gateRev: number, origin: string | undefined): DecisionRow | undefined {
-  const id = settledIdentity(origin);
+export function ownerSettled(rows: DecisionRow[], gateRev: number, item: Pick<GateItem, 'origin' | 'options'>): DecisionRow | undefined {
+  const id = settledIdentity(item.origin);
   if (!id) return undefined;
   const owner = ownerAnswered(rows);
-  return rows.filter(r => r.gate_rev < gateRev && settledIdentity(r.origin) === id && owner(r)).sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  const prev = rows.filter(r => r.gate_rev < gateRev && settledIdentity(r.origin) === id && owner(r)).sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  return prev && item.options.find(o => o.key === prev.chosen)?.changes_plan === false ? prev : undefined;
 }
 
 /** The replies a ruled-out line's citation names: a record id, or a time (`YYYY-MM-DD` or `YYYY-MM-DD HH:MMZ`) its timestamp starts with. One reply is stored on every row it answered, so copies of the same words count once. */

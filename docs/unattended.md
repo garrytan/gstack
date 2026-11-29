@@ -626,11 +626,13 @@ The example above is the full run. The first `next` also takes `--kind`:
    `owner_choice` approval item: a) build it, recommended unless the line says
    `leave out: <reason>`, b) leave it out ([first-use-check.md](first-use-check.md#the-owners-words-and-the-day-one-table)).
    On a later revision, an owner-page item (a quote, cut, day-one row or
-   missing section) the owner already answered in their own words carries
-   that answer while what they decided is unchanged: the quote's words, its
-   line and the cuts that drop it, or the cut or row itself. A round-2
-   reviewer flagging the same quote again does not ask again; a new cut that
-   drops it, or a line that now leaves it for later, does.
+   missing section) the owner already answered in their own words, with an
+   option that keeps the plan as it is, carries that answer while what they
+   decided is unchanged: the quote's words, its line and the cuts that drop
+   it, or the cut or row itself. A round-2 reviewer flagging the same quote
+   again does not ask again; a new cut that drops it, a line that now leaves
+   it for later, or an earlier answer that asked for a change (build it, put
+   it back) does.
 4. **Answer the gate** with the reply grammar and the revision you read:
    ```bash
    $AP answer --out <dir> --gate-rev 1 --reply "rec" --by human            # every recommendation, plan changes included (APPLY: ...; amend_pending)

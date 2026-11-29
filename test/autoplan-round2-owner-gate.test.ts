@@ -6,9 +6,10 @@
  * (b) a quote the owner had already decided on gate_rev 1 came back as a fresh `uc` item because a round-2 reviewer
  *     flagged it again (`narrows_quote`) with a new finding id.
  * Now (a) is a `d` item once the owner approved an earlier revision, and (b) carries the owner's earlier answer while the
- * quote, its line and the cuts that drop it are unchanged. Negative controls: a scope proposal stays the owner's; an
- * ordering proposal after an approval in an agent's own words stays the owner's; a new cut that drops the quote, or a
- * line that now leaves it for later, asks the owner again. Runs on the simulated Capy host.
+ * quote, its line and the cuts that drop it are unchanged and the owner's answer kept the plan as it is. Negative
+ * controls: a scope proposal stays the owner's; an ordering proposal after an approval in an agent's own words stays the
+ * owner's; a new cut that drops the quote, a line that now leaves it for later, or an earlier "build it" answer asks the
+ * owner again; a changed cut on a first version asks again. Runs on the simulated Capy host.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -24,10 +25,18 @@ afterAll(() => r.cleanup());
 let n = 0;
 const NONE = { native: [], outside: [] };
 const QUOTE = 'keep the retry schedule visible to the on-call engineer';
-const plan = (o: { line?: string; cut?: string; backoff?: string } = {}) => `# Retry backoff for the webhook worker
+const DAY_ONE = `### Day one
+
+| action | frequency | source | feature | route | first build | check |
+|---|---|---|---|---|---|---|
+| sees a failed delivery retried | daily | owner words 1 | Retry loop | worker log | build 1 | a failed delivery is retried with backoff |
+
+`;
+const plan = (o: { line?: string; cut?: string; backoff?: string; dayOne?: boolean; firstCut?: string } = {}) => `# Retry backoff for the webhook worker
 
 ## Implementation plan
 
+${o.dayOne ? DAY_ONE : ''}
 ### Owner's words
 
 - Garry, 2026-11-29 13:23Z: "make the worker survive a flaky receiver" → does it
@@ -35,7 +44,7 @@ const plan = (o: { line?: string; cut?: string; backoff?: string } = {}) => `# R
 
 ### What it won't do yet
 
-- No dead-letter queue for jobs that exhaust their retries
+- ${o.firstCut ?? 'No dead-letter queue for jobs that exhaust their retries'}
 ${o.cut ? `- ${o.cut}\n` : ''}
 Add exponential backoff to the webhook worker's retry loop in lib/worker.ts: base 500 ms, factor 2, cap ${o.backoff ?? '30 s'}, jitter 10%.
 Persist the attempt count on the job row so a restarted worker resumes the schedule. Tests cover the cap, the jitter bounds and the resume path.
@@ -56,22 +65,22 @@ const CAPTAIN = ['--by', 'agent:GBRA-108', '--words-by', 'agent:GBRA-108', '--ow
  * Gate 1: the scope proposal (take it) and the quote item (the owner leaves it out), answered in the owner's words, or
  * in the Captain's own words when the gate has no `uc` item; then revised so CEO and Eng run round 2 with `round2`.
  */
-function roundTwo(round2: unknown[], o: { v2?: Parameters<typeof plan>[0]; captainApproved?: boolean } = {}) {
+function roundTwo(round2: unknown[], o: { v1?: Parameters<typeof plan>[0]; v2?: Parameters<typeof plan>[0]; captainApproved?: boolean; buildQuote?: boolean } = {}) {
   const dir = path.join(r.host.base, `round2-${++n}`);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan()), '--no-ui']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan(o.v1)), '--no-ui', '--no-dx']).status).toBe(0);
   phaseVia(r, out, 'ceo', { native: o.captainApproved ? [{ id: 'H1', severity: 'High', title: 'Jitter bounds are untested', fix: 'add a jitter bounds test' }] : [SCOPE, NARROW1], outside: [] });
   expect(phaseVia(r, out, 'eng', NONE).outside.stdout).toContain('status=gate_pending');
   const g1 = gateOf(out);
   const quote = g1.items.find((i: any) => i.item_class === 'owner_choice');
   const scope = g1.items.find((i: any) => i.item_class === 'proposal');
-  const reply = o.captainApproved ? 'rec' : `rec except ${quote.id}b`;
+  const reply = o.captainApproved || o.buildQuote ? 'rec' : `rec except ${quote.id}b`;
   const who = o.captainApproved ? CAPTAIN : ['--by', 'agent:GBRA-928', '--owner-reply', reply];
   const ans = r.ap(['answer', '--out', out, '--gate-rev', '1', '--reply', reply, '--rec-hash', recHash(g1), ...who]);
   expect(ans.status, ans.stderr).toBe(0);
   const v2 = path.join(dir, 'plan-v2.md');
-  fs.writeFileSync(v2, plan({ backoff: '60 s', ...o.v2 }));
-  const incorporates = o.captainApproved ? g1.items.find((i: any) => i.item_class === 'finding').id : scope.id;
+  fs.writeFileSync(v2, plan({ backoff: '60 s', ...o.v1, ...o.v2 }));
+  const incorporates = o.captainApproved ? g1.items.find((i: any) => i.item_class === 'finding').id : o.buildQuote ? `${scope.id},${quote.id}` : scope.id;
   const rev = r.ap(['revise', '--out', out, '--plan', v2, '--incorporates', incorporates]);
   expect(rev.status, rev.stderr).toBe(0);
   phaseVia(r, out, 'ceo', { native: round2, outside: [] });
@@ -132,6 +141,28 @@ describe('round 2 after the owner approved round 1 (GBRA-928)', () => {
     expect(decisions(out).find(d => d.gate_rev === 2 && d.label === quote.id.toUpperCase())).toMatchObject({ chosen: 'b', carried_from: expect.any(String) });
   });
 
+  test('a quote the owner asked to build comes back to the owner when a round-2 reviewer says it still falls short', () => {
+    const { out } = roundTwo([NARROW2], { buildQuote: true });
+    const quote = gateOf(out).items.find((i: any) => i.item_class === 'owner_choice');
+    expect(quote.title).toContain(QUOTE);
+    expect(quote.carried).toBeUndefined();
+    const res = r.ap(['answer', '--out', out, '--gate-rev', '2', '--reply', 'rec', '--rec-hash', recHash(gateOf(out)), ...CAPTAIN]);
+    expect(res.status).toBe(3);
+    expect(res.stderr).toContain(`${quote.id} is a user challenge only the owner can settle`);
+  });
+
+  test('on a first version, a cut the owner kept carries while its text is unchanged and asks again once it changes', () => {
+    const same = roundTwo([ORDER, NARROW2], { v1: { dayOne: true } });
+    const cut = gateOf(same.out).items.find((i: any) => i.item_class === 'cut');
+    expect(cut.origin).toMatch(/\|basis=/);
+    expect(cut.carried).toMatchObject({ chosen: 'a', gate_rev: 1 });
+    expect(decisions(same.out).find(d => d.gate_rev === 2 && d.label === cut.id.toUpperCase())).toMatchObject({ chosen: 'a', carried_from: expect.any(String) });
+    const changed = roundTwo([ORDER, NARROW2], { v1: { dayOne: true }, v2: { firstCut: 'No dead-letter queue and no retry metrics' } });
+    const cut2 = gateOf(changed.out).items.find((i: any) => i.item_class === 'cut');
+    expect(cut2.title).toContain('no retry metrics');
+    expect(cut2.carried).toBeUndefined();
+  });
+
   for (const [what, v2] of [['a new cut drops the quote', { cut: 'No retry schedule shown to the on-call engineer' }], ['its line now leaves it for later', { line: 'choice; size: one day' }]] as const) {
     test(`the quote asks the owner again when ${what}`, () => {
       const { out } = roundTwo([NARROW2], { v2 });
@@ -148,23 +179,25 @@ describe('round 2 after the owner approved round 1 (GBRA-928)', () => {
 describe('whose earlier answer settles an owner-page item', () => {
   const row = (o: Partial<DecisionRow> & { id: string }): DecisionRow => ({ schema_version: 1, run: 'r', title: 't', options: ['a', 'b'], recommended: 'a', kind: 'approval', status: 'approved', gate_rev: 1, chosen: 'a', ...o } as DecisionRow);
   const cut = (basis: string, ids = '') => `owner|cut: no android build ${ids}|0000|1111|basis=${basis}`;
+  const item = (origin: string) => ({ origin, options: [{ key: 'a', text: 'keep the cut', changes_plan: false }, { key: 'b', text: 'put it back', changes_plan: true }] });
 
-  test('the owner\'s answer to the same cut and basis settles it; an agent\'s own words, another basis or a later revision do not', () => {
+  test('the owner\'s answer that kept the same cut settles it; a put-it-back answer, an agent\'s own words, another basis or a later revision do not', () => {
     const owner = row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it', answered_by: 'agent:GBRA-928' });
-    expect(ownerSettled([owner], 2, cut('aaaa', '+R2-native-4'))?.id).toBe('r-uc3');
-    expect(ownerSettled([owner], 2, cut('bbbb'))).toBeUndefined();
-    expect(ownerSettled([owner], 1, cut('aaaa'))).toBeUndefined();
-    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answer_words: 'rec', words_by: 'agent:GBRA-108' } as Partial<DecisionRow> & { id: string })], 2, cut('aaaa'))).toBeUndefined();
-    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answered_by: 'human' })], 2, cut('aaaa'))?.id).toBe('r-uc3');
-    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answered_by: 'human', status: 'pending', chosen: null })], 2, cut('aaaa'))).toBeUndefined();
-    expect(ownerSettled([owner], 2, 'ceo|F1|2026-11-29|sha|0000')).toBeUndefined();
+    expect(ownerSettled([owner], 2, item(cut('aaaa', '+R2-native-4')))?.id).toBe('r-uc3');
+    expect(ownerSettled([owner], 2, item(cut('bbbb')))).toBeUndefined();
+    expect(ownerSettled([owner], 1, item(cut('aaaa')))).toBeUndefined();
+    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answer_words: 'rec', words_by: 'agent:GBRA-108' } as Partial<DecisionRow> & { id: string })], 2, item(cut('aaaa')))).toBeUndefined();
+    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answered_by: 'human' })], 2, item(cut('aaaa')))?.id).toBe('r-uc3');
+    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), answered_by: 'human', status: 'pending', chosen: null })], 2, item(cut('aaaa')))).toBeUndefined();
+    expect(ownerSettled([owner], 2, item('ceo|F1|2026-11-29|sha|0000'))).toBeUndefined();
+    expect(ownerSettled([row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it', chosen: 'b' })], 2, item(cut('aaaa')))).toBeUndefined();
   });
 
   test('an item carried forward counts as the owner answer it came from', () => {
     const first = row({ id: 'r-uc3', origin: cut('aaaa'), owner_reply: 'Do it' });
     const carried = row({ id: 'r-r2-uc2', gate_rev: 2, origin: cut('aaaa'), carried_from: 'r-uc3' });
-    expect(ownerSettled([first, carried], 3, cut('aaaa'))?.id).toBe('r-r2-uc2');
-    expect(ownerSettled([carried], 3, cut('aaaa'))).toBeUndefined();
+    expect(ownerSettled([first, carried], 3, item(cut('aaaa')))?.id).toBe('r-r2-uc2');
+    expect(ownerSettled([carried], 3, item(cut('aaaa')))).toBeUndefined();
   });
 
   test('only an earlier plan approval in the owner\'s words counts as approved', () => {
