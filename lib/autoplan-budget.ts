@@ -24,14 +24,16 @@ export const DEFAULT_MAX_ROUNDS = 2;
 /** Reserved per voice for a host-subagent attempt with no `--estimate-usd` in an unattended run with a spend cap or on Capy. */
 export const DEFAULT_HOST_ESTIMATE_USD = 5;
 
+/** What the round helpers read: the history of reopens, the cap and the owner's grants. */
+export type RoundState = Pick<RunState, 'history' | 'max_rounds' | 'round_grants'>;
 /** Round r of a phase: 1 plus the times it was reopened. */
-export const roundOf = (state: RunState, phase: string): number => 1 + state.history.filter(h => h.event === 'reopened' && h.phase === phase).length;
+export const roundOf = (state: RoundState, phase: string): number => 1 + state.history.filter(h => h.event === 'reopened' && h.phase === phase).length;
 /** The phase's round cap: max_rounds plus the owner's grants; null when the run is uncapped. */
-export function roundCap(state: RunState, phase: string): number | null {
+export function roundCap(state: RoundState, phase: string): number | null {
   return state.max_rounds == null ? null : state.max_rounds + (state.round_grants?.[phase] ?? 0);
 }
 /** Reopening would pass the cap: the phase has used its last round. */
-export const atCap = (state: RunState, phase: string): boolean => { const cap = roundCap(state, phase); return cap !== null && roundOf(state, phase) >= cap; };
+export const atCap = (state: RoundState, phase: string): boolean => { const cap = roundCap(state, phase); return cap !== null && roundOf(state, phase) >= cap; };
 /** The phase is about to open past its cap (a rerun-all reply reopened it). */
 export const overCap = (state: RunState, phase: string): boolean => { const cap = roundCap(state, phase); return cap !== null && roundOf(state, phase) > cap; };
 
