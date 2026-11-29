@@ -14,7 +14,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ownerApprovedEarlier, ownerSettled } from '../lib/autoplan-gate-items';
+import { ownerApprovedEarlier, ownerSettled, proposalItem } from '../lib/autoplan-gate-items';
 import { recHash } from '../lib/gate-list';
 import type { DecisionRow } from '../lib/headless-artifacts';
 import { capyRunner, phaseVia, readJsonl, readRunJson, writePlan } from './helpers/autoplan-capy';
@@ -224,6 +224,14 @@ describe('whose earlier answer settles an owner-page item', () => {
     expect(ownerApprovedEarlier([p1({ owner_reply: 'Do it' })], 1)).toBe(false);
     expect(ownerApprovedEarlier([p1({ owner_reply: 'Do it', chosen: 'd' })], 2)).toBe(false);
     expect(ownerApprovedEarlier([p1({ answer_words: 'rec', words_by: 'agent:GBRA-108' } as Partial<DecisionRow>)], 2)).toBe(false);
+  });
+
+  test('a paired proposal is the agent\'s only when both reviewers name an ordering or packaging change', () => {
+    const ctx = { lean: false } as Parameters<typeof proposalItem>[0];
+    const rows = (b?: string) => [{ ...ORDER, voice: 'native' }, { ...ORDER, id: 'R2O2', voice: 'outside', changes: b }] as unknown as Parameters<typeof proposalItem>[2];
+    expect(proposalItem(ctx, 'ceo', rows('packaging'), { approved: true })).toMatchObject({ idKind: 'd', kind: 'auto' });
+    expect(proposalItem(ctx, 'ceo', rows(undefined), { approved: true })).toMatchObject({ idKind: 'uc', kind: 'approval' });
+    expect(proposalItem(ctx, 'ceo', rows('packaging'), { approved: false })).toMatchObject({ idKind: 'uc', kind: 'approval' });
   });
 
   test('a later rerun answer or an unfinished gate takes the approval back', () => {

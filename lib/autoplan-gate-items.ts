@@ -189,7 +189,7 @@ export function heaviestChanges(rows: Array<{ changes?: string } | undefined>): 
  */
 export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean } = {}): NewItem {
   const changes = heaviestChanges(rows) ?? 'direction';
-  const settleable = !!o.approved && SETTLEABLE_CHANGES.includes(changes);
+  const settleable = !!o.approved && rows.every(r => !!r.changes && SETTLEABLE_CHANGES.includes(r.changes));
   const keep = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
   const fixes = [...new Set(rows.map(r => r.resolution).filter((r): r is string => !!r))];
   const voices = rows.map(r => r.voice).join(' + ');

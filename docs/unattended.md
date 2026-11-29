@@ -611,8 +611,11 @@ The example above is the full run. The first `next` also takes `--kind`:
    `proposal` approval item recommending the change, whose `b` keeps the draft
    (behind a Critical or High finding, as a blocking build task). After the
    owner approved an earlier gate revision in their own words (the latest
-   answered `p1` is a or b, with nothing pending at that revision), an ordering or packaging proposal is a `d` auto item instead, which an
-   agent may settle; scope, cost and direction proposals stay `uc`. Without that
+   answered `p1` is a or b, with nothing pending at that revision), an
+   ordering or packaging proposal (every paired reviewer naming one) is a `d`
+   auto item instead, which an agent may settle; scope, cost, direction and
+   unlabeled proposals stay `uc`, and an agent's own answer never carries
+   onto a `uc` item. Without that
    section the default stays, plus one `confirm_direction` auto item when a
    one-voice challenge keeps it. An earlier round's open challenge stays until
    answered or marked fixed (`resolves`). `### Day one` and `### What it won't
