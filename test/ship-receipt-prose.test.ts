@@ -98,6 +98,12 @@ describe('the opening above the first fold is not prose', () => {
   // Value: protects=a ## line inside an HTML comment (a PR template's hint) is not where the opening ends; fails_when=the check reads a
   //   commented heading as the first section and the plain opening's own number as a receipt counter; why_new=read-only final review
   //   of GST-4201 (second-model #3)
+  test('a kept section longer than three lines below a plain opening leaves the opening skipped', () => {
+    const body = 'gstack shows 58 fixed with gstack.\n\n## Wall of shame review report\n\nReviewed commit: abc\n\n| Lens | Verdict |\n|---|---|\n| Security | pass |\n| Tests | pass |\n\n<details><summary>Notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, body)).toEqual({ checked: 2, mismatches: [] });
+    expect(checkReceiptProse(receipt, body.replace(/\n/g, '\r\n'))).toEqual({ checked: 2, mismatches: [] });
+  });
+
   test('a heading inside an HTML comment does not end the opening', () => {
     const body = '<!--\n## Template hint\n-->\ngstack shows 58 fixed with gstack.\n\n<details><summary>Notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
     expect(checkReceiptProse(receipt, body)).toEqual({ checked: 2, mismatches: [] });

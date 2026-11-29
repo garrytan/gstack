@@ -67,11 +67,12 @@ function withoutFences(body: string): string {
  * a published result), never one of its receipt counters. A body with no fold, or an opening longer than R76 allows
  * (VISIBLE_LINES lines, VISIBLE_CHARS characters, measured on the body before its fences collapse, as the PR body shape check measures it), is checked whole.
  */
-function withoutOpening(body: string, unfenced: string): string {
+function withoutOpening(raw: string, rawUnfenced: string): string {
+  const [body, unfenced] = [raw, rawUnfenced].map(t => t.replace(/\r\n?/g, '\n')) as [string, string];
   const lines = body.split(/(?<=\n)/);
   const fold = sectionStart(body);
-  if (fold <= 0) return body;
-  const opening = visibleOpening(unfenced);
+  if (fold <= 0 || !lines.some(l => /^ {0,3}<details\b/i.test(l))) return body;
+  const opening = visibleOpening(unfenced.split(/(?<=\n)/).slice(0, Math.max(0, sectionStart(unfenced))).join(''));
   return opening.length > VISIBLE_LINES || [...opening.join('\n')].length > VISIBLE_CHARS ? body : '(opening)\n' + lines.slice(fold).join('');
 }
 

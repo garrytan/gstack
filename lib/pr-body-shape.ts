@@ -27,7 +27,7 @@ const closesFence = (fence: string, line: string) => new RegExp(`^ {0,3}${fence[
 const FOLD_OPEN = /^<details>\s*<summary>([^<]*)<\/summary>\s*$/i;
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-export const tagDelta = (line: string) => { const prose = line.replace(/`[^`]*`/g, ''); return (prose.match(/<details\b/gi)?.length ?? 0) - (prose.match(/<\/details>/gi)?.length ?? 0); };
+const tagDelta = (line: string) => { const prose = line.replace(/`[^`]*`/g, ''); return (prose.match(/<details\b/gi)?.length ?? 0) - (prose.match(/<\/details>/gi)?.length ?? 0); };
 
 /** One line of a body with what the shape rules need to know about it. */
 interface Line { text: string; depth: number; fenced: boolean; notes: boolean; opensFence?: boolean }
@@ -114,19 +114,20 @@ function keptLines(lines: Line[], keep: KeepUnfolded, raw: Line[] = lines): Set<
       inKept = listed.has(title.toLowerCase()) || (!!keep.markers && !!next && !next.fenced && next.text.trim() === KEEP_UNFOLDED_MARKER);
     } else if (l.notes) inKept = false;
     if (inKept) kept.add(i);
-    if (isEnd(raw[i]!)) inKept = false;
+    if (isEnd(raw[i]!, l)) inKept = false;
   });
   return kept;
 }
-const isEnd = (l: Line) => !l.notes && !l.fenced && l.depth === 0 && l.text.trim() === KEEP_UNFOLDED_END;
+/** A KEEP_UNFOLDED_END line: its text from the raw line, its place (top level, outside fences and Agent notes) from the comment-blanked one. */
+const isEnd = (raw: Line, bare: Line) => !bare.notes && !bare.fenced && bare.depth === 0 && raw.text.trim() === KEEP_UNFOLDED_END;
 
 /** Every line of a kept section foldSections wrote (a top-level heading through its KEEP_UNFOLDED_END line), which unfoldSections leaves as it is. */
 function endedSections(lines: Line[], raw: Line[]): Set<number> {
   const out = new Set<number>();
   lines.forEach((l, i) => {
     if (topHeading(l) === null) return;
-    const end = lines.findIndex((m, j) => j > i && (m.notes || topHeading(m) !== null || isEnd(raw[j]!)));
-    if (end > i && isEnd(raw[end]!)) for (let j = i; j <= end; j++) out.add(j);
+    const end = lines.findIndex((m, j) => j > i && (m.notes || topHeading(m) !== null || isEnd(raw[j]!, m)));
+    if (end > i && isEnd(raw[end]!, lines[end]!)) for (let j = i; j <= end; j++) out.add(j);
   });
   return out;
 }
@@ -136,6 +137,9 @@ const views = (body: string) => { const text = body.replace(/\r\n?/g, '\n'); ret
 
 /** The index of the body's first line that starts a section (a top-level fold or `## ` heading) outside HTML comments; -1 when it has none. */
 export const sectionStart = (body: string): number => views(body).bare.findIndex(l => topHeading(l) !== null || (!l.fenced && l.depth === 0 && /^<details\b/i.test(l.text.trim())));
+
+/** For each line of the body split at newlines, whether it is a section heading foldSections would fold: top level, outside code fences, folds, HTML comments and Agent notes. */
+export const headingLines = (body: string): boolean[] => views(body.replace(/\r(?!\n)/g, ' ')).bare.map(l => topHeading(l) !== null);
 
 const blankRun = (lines: string[]) => { while (lines.length && !lines[0]!.trim()) lines.shift(); while (lines.length && !lines.at(-1)!.trim()) lines.pop(); return lines; };
 
@@ -157,12 +161,12 @@ export function foldSections(body: string, headings: readonly string[] = []): st
     section = null;
   };
   for (const [i, l] of lines.entries()) {
-    const title = topHeading(bare[i]!);
+    const b = bare[i]!, title = topHeading(b);
     if (afterEnd && !l.text.trim()) continue;
     afterEnd = false;
     if (title !== null) { flush(); if (kept.has(i)) { out.push(l.text); open = true; } else section = { title, body: [] }; continue; }
-    if ((open || section) && isEnd(l)) { flush(); afterEnd = true; continue; }
-    if (l.notes && (section || open)) flush();
+    if ((open || section) && isEnd(l, b)) { flush(); afterEnd = true; continue; }
+    if (b.notes && (section || open)) flush();
     if (section) section.body.push(l.text);
     else out.push(l.text);
   }
@@ -176,13 +180,13 @@ export function unfoldSections(body: string): string {
   const kept = endedSections(bare, lines);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    const open = !l.notes && !l.fenced && l.depth === 0 && !kept.has(i) ? FOLD_OPEN.exec(l.text.trim()) : null;
-    const end = open ? lines.findIndex((m, j) => j > i && !m.fenced && m.depth === 1 && m.text.trim() === '</details>') : -1;
+    const l = lines[i]!, b = bare[i]!;
+    const open = !b.notes && !b.fenced && b.depth === 0 && !kept.has(i) ? FOLD_OPEN.exec(l.text.trim()) : null;
+    const end = open ? lines.findIndex((m, j) => j > i && !bare[j]!.fenced && bare[j]!.depth === 1 && m.text.trim() === '</details>') : -1;
     if (!open || end < 0) { out.push(l.text); continue; }
     out.push(`## ${unescape(open[1]!.trim())}`, '', ...blankRun(lines.slice(i + 1, end).map(m => m.text)), '');
     i = end;
-    while (i + 1 < lines.length && !lines[i + 1]!.text.trim() && lines[i + 2] && !lines[i + 2]!.notes) i++;
+    while (i + 1 < lines.length && !lines[i + 1]!.text.trim() && bare[i + 2] && !bare[i + 2]!.notes) i++;
   }
   return out.join('\n');
 }

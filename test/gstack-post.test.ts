@@ -1272,6 +1272,18 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       const sub = fakeEnv({ root, files: { "/b": report("dddd") }, respond: c => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: open("cccc", "\n<details><summary>Raw log</summary>\n\n## Lens notes\n\nold\n\n</details>\n") } : undefined) });
       expect(run(["pr-body", "7", "--body-file", "/b"], sub)).toBe(EXIT.posted);
       expect(sub.posts().find(c => c.args[1] === "edit")!.input).toBe(open("dddd"));
+      const respond = (live: string) => (c: Call) => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("body") ? { status: 0, stdout: live } : undefined);
+      const hidden = fakeEnv({ root, files: { "/b": report("ffff") }, respond: respond(open("eeee", "\n<!--\n## Draft\nhidden draft\n-->\n")) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], hidden)).toBe(EXIT.posted);
+      expect(hidden.posts().find(c => c.args[1] === "edit")!.input).toBe(open("ffff"));
+      const draftLog = "\n<details><summary>Tests</summary>\n\nraw log\n\n</details>\n";
+      const logged = fakeEnv({ root, files: { "/b": report("gggg") + draftLog }, respond: respond(open("ffff")) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], logged)).toBe(EXIT.posted);
+      expect(logged.posts().find(c => c.args[1] === "edit")!.input).toBe(open("gggg", draftLog));
+      const live = "Opening <!-- see <details> -->\n\n<details><summary>Why</summary>\n\nold\n\n</details>\n\n<details><summary>Tests</summary>\n\n- kept\n\n</details>\n";
+      const commented = fakeEnv({ root, files: { "/b": "## Why\n\nnew\n" }, respond: respond(live) });
+      expect(run(["pr-body", "7", "--body-file", "/b"], commented)).toBe(EXIT.posted);
+      expect(commented.posts().find(c => c.args[1] === "edit")!.input).toBe(live.replace("old", "new"));
       const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
       const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
       expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);
