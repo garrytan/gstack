@@ -314,7 +314,7 @@ threw on a page, ask: the page is not a pass until the lint has read it).
 
 ```
 gstack-design-lint --scope app (--url <url> ... | --state-file <states.json>) --within <selector>
-                   [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--json] [--verbose]
+                   [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--full-house] [--json] [--verbose]
 ```
 
 The page and component profiles grade a whole page against hallmark's gates.
@@ -322,8 +322,8 @@ The app profile measures one section of an app screen while it is being
 built, for the spacing defects qm#3186 shipped (two-line rows crowding the next
 row, help copy flush under a list, a status note at full weight inside a row)
 and small hit areas. It is render-only (no static tier, and paths are a usage
-error), reports only its five rules, and the page and component profiles never
-report them. Its scheduler (`lib/design-lint/render-app.ts`) and probes
+error), reports only its five rules (seven with `--full-house`), and the page
+and component profiles never report them. Its scheduler (`lib/design-lint/render-app.ts`) and probes
 (`lib/design-lint/render-probe-app.ts`, installed on
 `window.__gstackLintApp`) are separate from the page tier's, which is
 unchanged.
@@ -352,8 +352,17 @@ unchanged.
   replaces them. Width 320 to 3840, height 480 to 2400, `^\d{3,4}x\d{3,4}$`;
   anything else exits 3. One page load per state, one measurement per
   viewport.
-- `--within`, `--viewport`, `--wait-for`, `--waivers` and `--state-file`
-  without `--scope app` exit 3 (`APP_ONLY: <flag> only with --scope app`).
+- **`--full-house`** adds `text-clipped` and `text-overlap`, for a screen
+  filled to its limits: the most players, the longest names, the widest
+  numbers. Point the URLs at a state that seeds those limits (a fixture route
+  such as `?fixture=full-house`), because an empty screen hides both bugs. It
+  needs `--wait-for` naming a selector that matches only once the crowded state
+  has rendered (the last item, say), since a crowded screen may hold no list;
+  without one it exits 3 (`FULL_HOUSE_NEEDS_WAIT`). It measures horizontal
+  cuts only: text cut off vertically, lines hidden by `line-clamp` and a
+  number that wraps onto a second line are not reported.
+- `--within`, `--viewport`, `--wait-for`, `--waivers`, `--state-file` and
+  `--full-house` without `--scope app` exit 3 (`APP_ONLY: <flag> only with --scope app`).
   `--verbose` is accepted under every scope; under `--scope app` it prints a
   failed probe's stack.
 
@@ -370,6 +379,8 @@ finding a waiver did not answer makes the section open.
 | `note-in-row-weight` | ask | in a list of rows, a note with no icon and no surface of its own, OKLCH lightness within 0.15 of the name's and size 0.9 or more of it; or, at 1200px and wider, a note of three lines or more | mute the note, or give it an icon or a callout |
 | `small-hit-area` | ask | at 480px and narrower, a control inside a list row under 32px in either dimension (an input's label counts toward its box; a link inside a run of text is exempt) | a 32px target that keeps the glyph its size |
 | `section-overflow` | ask | an element inside the section whose right edge passes the viewport (outside any scroller), or a non-scrolling element whose content is wider than its box | wrap or shrink it, or give it a scroller |
+| `text-clipped` | ask | `--full-house` only: an element that hides its horizontal overflow (`overflow-x` hidden or clip, ellipsis included) holds text wider than its box by more than 1px; boxes under 4px and visually hidden text (`clip` or `clip-path`, the screen-reader-only pattern) are skipped, and only the innermost of nested clippers reports. The evidence says how much of the text shows | let the text wrap, shrink it to fit, or give the box room for the longest value |
+| `text-overlap` | ask | `--full-house` only: two text runs from different elements (an absolutely or fixed positioned child counts against its parent's own text), whose line boxes (glyph rows trimmed to the line height and cut to any clipping ancestor) overlap by more than 2px in both directions. The pair is skipped only when an opaque surface on one side, at least four times the other run's area and painted above it (positioned, or on its own layer, and topmost at the overlap), hides that run's whole line (a dialog over the page), sits in a fixed overlay (a toast or callout floating over the page), or is a sticky bar. A badge with its own background over part of a score, and text spilling into the next row's background, still report. Up to 50 findings per rule and screen, so waivers can't hide an unwaived one | put the badge or label in the flow beside the text, or reserve space for it |
 
 How it reads the page, with no test hooks (no `data-testid`, no attribute at
 all): a **list** is two or more adjacent siblings of one tag and class list,

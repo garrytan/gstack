@@ -17,9 +17,15 @@ export interface PlayStep { text: string; writes: string; approved_write?: strin
 export type ActionWrites = Omit<PlayStep, 'text'>;
 /** Where the steps run: the owner's real setup, or a copy loaded with realistic data (the default), named exactly. */
 export interface PlayTarget { kind: 'real' | 'realistic-copy'; name: string; data?: string }
+/**
+ * The crowded screens gstack measures with no model (`gstack-first-use layout`): a design-lint state file whose URLs render
+ * each screen at the app's declared limits, the section to measure, the selector that appears once it has rendered, the
+ * limits in one line, and optional viewports and waivers (paths relative to the play spec). `"none: <reason>"` opts out.
+ */
+export interface FullHouse { states: string; within: string; wait_for: string; limits: string; viewports?: string[]; waivers?: string }
 export interface PlaySpec {
   links: PlayLink[]; device: string; setup: string; account: string; target: PlayTarget; what: string; start: string; steps: PlayStep[]; action_writes?: ActionWrites[];
-  controls: string; minutes: number; learn: string; report: string; quirks: string; reply_word: string;
+  controls: string; minutes: number; learn: string; report: string; quirks: string; reply_word: string; full_house?: FullHouse | string;
 }
 /** R47's ten parts in order, with the play-spec fields each one reads. */
 export const PLAY_PARTS: Array<{ part: string; fields: Array<keyof PlaySpec> }> = [
@@ -42,7 +48,22 @@ const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
  * empty field is not. A step that writes on the owner's real setup needs `approved_write` naming his approval, and on that
  * setup `action_writes` says what each of the five day-one actions writes, under the same rule.
  */
-export function checkPlaySpec(raw: unknown): { spec: PlaySpec } | { error: FirstUseError } {
+/**
+ * The play spec's `full_house`: required on a web build (a state file of crowded screens, or `"none: <reason>"`), and
+ * optional on other platforms, since the layout check reads a DOM; left out, the spec carries none.
+ */
+function checkFullHouse(v: unknown, platform: string | undefined): { value: FullHouse | string } | { bad: string } {
+  if (v === undefined) return platform === 'web' ? { bad: 'a web build names its crowded screens (states, within, wait_for, limits) or says "none: <reason>"' } : { value: 'none: not given' };
+  if (typeof v === 'string') return /^none:\s*\S/i.test(v.trim()) ? { value: v.trim() } : { bad: 'a string full_house must read "none: <reason>"' };
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const missing = (['states', 'within', 'wait_for', 'limits'] as const).filter(k => !str(o[k]));
+  if (missing.length) return { bad: `needs ${missing.join(', ')}` };
+  if (o.viewports !== undefined && !(Array.isArray(o.viewports) && o.viewports.length && o.viewports.every(x => typeof x === 'string' && /^\d{3,4}x\d{3,4}$/.test(x)))) return { bad: 'viewports must be a list like ["1920x1080"]' };
+  if (o.waivers !== undefined && !str(o.waivers)) return { bad: 'waivers must be a path' };
+  return { value: { states: str(o.states), within: str(o.within), wait_for: str(o.wait_for), limits: str(o.limits), ...(o.viewports ? { viewports: o.viewports as string[] } : {}), ...(str(o.waivers) ? { waivers: str(o.waivers) } : {}) } };
+}
+
+export function checkPlaySpec(raw: unknown, platform?: string): { spec: PlaySpec } | { error: FirstUseError } {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const bad = new Set<keyof PlaySpec>();
   for (const f of TEXT_FIELDS) if (!str(o[f])) bad.add(f);
@@ -59,8 +80,10 @@ export function checkPlaySpec(raw: unknown): { spec: PlaySpec } | { error: First
   if (!steps.length || !steps.every(s => !!str(s?.text) && !!str(s?.writes))) bad.add('steps');
   const acts = o.action_writes === undefined ? undefined : Array.isArray(o.action_writes) ? o.action_writes as Array<Record<string, unknown>> : [];
   if (acts ? acts.length !== 5 || !acts.every(a => !!str(a?.writes)) : kind === 'real') bad.add('action_writes');
-  if (bad.size) {
+  const fullHouse = checkFullHouse(o.full_house, platform);
+  if (bad.size || 'bad' in fullHouse) {
     const parts = PLAY_PARTS.filter(p => p.fields.some(f => bad.has(f))).map(p => `${p.part} (${p.fields.filter(f => bad.has(f)).join(', ')})`);
+    if ('bad' in fullHouse) parts.push(`Full-house layout (full_house: ${fullHouse.bad})`);
     return { error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `missing or invalid: ${parts.join('; ')}` } };
   }
   const writesUnapproved = (s: Record<string, unknown>) => !/^none$/i.test(str(s.writes)) && !str(s.approved_write);
@@ -73,6 +96,7 @@ export function checkPlaySpec(raw: unknown): { spec: PlaySpec } | { error: First
     target: { kind: kind as PlayTarget['kind'], name: str(t.name), ...(str(t.data) ? { data: str(t.data) } : {}) },
     steps: steps.map(s => ({ text: str(s.text), ...writesOf(s) })),
     ...(acts ? { action_writes: acts.map(writesOf) } : {}),
+    ...(o.full_house !== undefined ? { full_house: fullHouse.value } : {}),
     ...Object.fromEntries(TEXT_FIELDS.map(f => [f, str(o[f])])) as Omit<PlaySpec, 'links' | 'minutes' | 'target' | 'steps' | 'action_writes'>,
   };
   return { spec };
@@ -111,7 +135,9 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
   const oldest = Math.min(...d.links.map(l => Date.parse(l.checked_at)));
   const ago = Math.max(0, Math.round((now.getTime() - oldest) / 60_000));
   const notice = [...d.verdicts.filter(v => v.verdict === 'thin').map(v => `- Step ${v.n} is thin: ${v.line}`),
-    ...d.verdicts.filter(v => v.notice).map(v => `- At step ${v.n} you'll see: ${v.notice}`)];
+    ...d.verdicts.filter(v => v.notice).map(v => `- At step ${v.n} you'll see: ${v.notice}`),
+    ...(d.layout?.findings ?? []).filter(x => x.waiver).map(x => `- On a crowded screen, ${x.rule === 'text-overlap' ? 'overlapping on purpose' : 'cut short on purpose'}: ${x.locator && x.evidence.endsWith(` at ${x.locator}`) ? x.evidence.slice(0, -` at ${x.locator}`.length) : x.evidence} (the builder's reason: ${x.waiver})`)];
+  const limits = d.layout && m.full_house ? [`**Checked at the limits:** the builder declared them as ${m.full_house.limits}; gstack measured those screens at ${d.layout.viewports.join(' and ')} and found no cut-off or overlapping text${d.layout.waived ? ` beyond the ${d.layout.waived} left on purpose above` : ''}.`, ''] : [];
   const held = /^none$/i.test(m.holding.build) ? 'none yet: this is your first build of it.'
     : `${m.holding.build}. Known defects in it: ${m.holding.defects}.`;
   return [
@@ -119,6 +145,7 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
     `Every link was checked live at ${new Date(oldest).toISOString().slice(11, 16)} UTC, ${ago} min before this message.`, '',
     `**What you'll notice:**`, ...(notice.length ? notice : ['- nothing beyond the known quirks above']), '',
     `**The build on your device now:** ${held}`, '',
+    ...limits,
     `**Checked before it reached you:** an agent from another model family (${m.checker.model}) followed these exact steps on ${targetLabel(m.play.target)}, on a ${platformName[m.build.platform]} ${m.build.platform === 'ios' || m.build.platform === 'android' ? 'device' : 'setup'} like yours. One line per step:`,
     ...d.verdicts.map(v => `- ${v.n} (${v.verdict}): ${v.line}`),
     '',
@@ -153,6 +180,10 @@ export function renderBrief(m: Manifest, dir: string): string {
     "- Never send anything as the owner (no messages, mail or posts), and never write to the owner's real setup: a step that writes runs on the copy, except one whose approved_write below names his approval.",
     "- Never raise a prompt, a permission dialog or a sign-in on the owner's own machine while he is at it.",
     `- What you read is sent to your model provider (${m.checker.family}); stay inside the steps.`, '',
+    ...(m.full_house ? ['## The crowded screens', '',
+      `The builder declared the app's limits as ${m.full_house.limits}. gstack measures those screens itself for cut-off and overlapping text, so you don't.${m.full_house.waivers_parsed.length ? ' Text the builder leaves cut short or overlapping on purpose (waived):' : ''}`,
+      ...m.full_house.waivers_parsed.map(w => `- ${w.rule} at "${w.locator}": ${w.reason}`),
+      ...(m.full_house.waivers_parsed.length ? ['', 'If one of these leaves the owner unable to tell what is going on when you meet it, say so in that step\'s verdict.'] : []), ''] : []),
     '## The exact message the owner will get', '',
     '~~~markdown', m.try_text.trimEnd(), '~~~', '',
     `## The ${m.steps.length} steps you check (frozen ${m.created_at.slice(0, 10)})`, '',

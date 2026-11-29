@@ -3,12 +3,13 @@
 // and /design-review. Static tier over .html .css .jsx .tsx .vue .svelte .astro
 // (Tailwind class strings included); --render measures the page in gstack's own
 // browser (Aside first, the browse daemon otherwise). --scope app is the
-// render-only app profile: five spacing rules inside one --within section.
+// render-only app profile: five spacing rules inside one --within section;
+// --full-house adds text-clipped and text-overlap for screens filled to their limits.
 //
 // Usage: gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>]
 //                           [--scope page|component] [--job <job>] [--json] [--rules]
 //        gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector>
-//                           [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--json] [--verbose]
+//                           [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--full-house] [--json] [--verbose]
 //
 // Prints one "LINT: <blocks|ask|polish|waived> <rule-id> <file>:<line> <evidence> | fix: <fix>"
 // line per finding, then "LINT_SUMMARY: blocks=N ask=N waived=N polish=N render=<ran|skipped: reason>".
@@ -21,7 +22,7 @@ import { appMain, renderUnavailable, type AppCliArgs } from '../lib/design-lint/
 import { ruleTable } from '../lib/design-lint/report';
 
 const USAGE = 'usage: gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--scope page|component] [--job <job>] [--json] [--rules]\n'
-  + '       gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector> [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--json] [--verbose]';
+  + '       gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector> [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--full-house] [--json] [--verbose]';
 
 const args = process.argv.slice(2);
 const opts: LintOptions & { json: boolean; rules: boolean } = { render: false, urls: [], scope: 'page', job: null, json: false, rules: false };
@@ -49,6 +50,7 @@ for (; i < args.length; i++) {
   else if (a === '--wait-for') { appFlags.push(a); app.waitFor = take(a); }
   else if (a === '--waivers') { appFlags.push(a); app.waivers = take(a); }
   else if (a === '--state-file') { appFlags.push(a); app.stateFile = take(a); }
+  else if (a === '--full-house') { appFlags.push(a); app.fullHouse = true; }
   else if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0); }
   else if (a.startsWith('--')) { console.error(`unknown flag ${a}`); console.error(USAGE); process.exit(3); }
   else paths.push(a);

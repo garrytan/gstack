@@ -57,6 +57,8 @@ export interface AppOptions {
   readyMs?: number;
   /** How long the engine waits for the section (or --wait-for) to match; 15000 by default. */
   sectionWaitMs?: number;
+  /** --full-house: the states are crowded to the app's declared limits, so text-clipped and text-overlap run too. */
+  fullHouse?: boolean;
 }
 
 export interface AppCoverage { name: string; url: string; viewport: string; status: 'measured' | 'incomplete'; code: AppCode | 'OK'; matched: number; detail?: string; trace?: string }
@@ -165,7 +167,7 @@ async function lintState(state: AppState, opts: AppOptions, run: Runner, viewpor
   }
   const first = viewports[0];
   const sized = (expression: string, v: Viewport, maxInline = 400_000): RenderStep => ({ kind: 'eval', expression, width: v.width, height: v.height, deviceScaleFactor: 1, mobile: false, maxInline });
-  const args = (v: Viewport) => JSON.stringify({ within, expect: state.expect ?? null, explicitWait: !!opts.waitFor, readyMs: opts.readyMs ?? READY_MS });
+  const args = (v: Viewport) => JSON.stringify({ within, expect: state.expect ?? null, explicitWait: !!opts.waitFor, readyMs: opts.readyMs ?? READY_MS, fullHouse: !!opts.fullHouse, waitFor: opts.fullHouse ? opts.waitFor ?? null : null });
   const steps: RenderStep[] = [sized(appInstallScript(), first, 10), sized(appProbeScript('P.setup(P)'), first), ...viewports.map((v) => sized(appProbeScript(`P.measure(P, ${args(v)})`), v))];
   const sectionWait = opts.sectionWaitMs ?? SECTION_WAIT_MS;
   const waitFor = { expression: composedWaitExpression(opts.waitFor ?? within, opts.waitFor ? null : sectionWait), timeoutMs: sectionWait + (opts.waitFor ? 0 : 1_000) };
