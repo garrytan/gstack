@@ -104,7 +104,7 @@ QM_EDITION.skills.push(
     source: 'review',
     description: 'Read before you review any diff, branch or PR, review-only requests included: find the bugs you would block a merge on, without false alarms. (gstack)',
     header: [
-      '# Review a branch: report only the bugs you would block the merge on',
+      "# Review a branch: find every real bug before it merges",
       '',
       'This is a review: do not edit, commit or push anything unless the user asks you to fix something.',
       '',
@@ -125,10 +125,10 @@ QM_EDITION.skills.push(
       '',
       '## How to review',
       '',
-      '1. Read the whole diff, then the unchanged callers of anything it changes. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec.',
-      '2. Look for bugs with the categories below. Each hit is a candidate, not a finding.',
-      '3. Prove each candidate before you report it: name a concrete input or sequence of events and the wrong result it produces against the spec, and confirm it by reading or running the code. Behavior the spec says is intended is not a bug. Drop any candidate you cannot prove, or that turns out to be fine, and leave it out of the reply.',
-      '4. Report only proven bugs you would block the merge on, most severe first; usually that is one to three. For each: `file:line`, one line on what breaks and for which input, one line on the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.',
+      "1. Read the whole diff, then the unchanged callers, consumers and tests of anything it changes. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec.",
+      "2. Hunt for bugs with the categories below in every changed hunk, all the way to the end of the diff. Finding one bug does not end the search.",
+      "3. Before you flag a candidate, check it against the spec and its callers. Skip it if the spec says the behavior is intended, or if an enclosing guard or caller already handles it. A bug you have shown by tracing a concrete input through the code is real; you do not need to run it. Leave skipped candidates out of the reply.",
+      "4. Report every real bug, most severe first. For each: `file:line`, the input that triggers it and the wrong result, and the fix. No informational, style, naming, test-coverage or \"consider\" items unless the user asks for them. If you checked every hunk and found no bug, say `No bugs found`.",
     ].join('\n'),
     parts: [
       {
@@ -148,11 +148,16 @@ QM_EDITION.skills.push(
       {
         file: 'review/checklist.md', heading: 'Suppressions — DO NOT flag these', level: 2,
         dropBlocks: ['Eval threshold changes', 'gstack-shortcut'],
+        replaceText: [['Zero findings is a valid outcome. Flag only what a senior engineer on this team would change in review; if the diff is clean, say so.', 'These are noise, not bugs. Leave them out of the reply.']],
       },
-      { file: 'review/SKILL.md.tmpl', heading: 'Verification of claims', level: 2 },
+      {
+        file: 'review/SKILL.md.tmpl', heading: 'Verification of claims', level: 2,
+        replaceText: [['Before final output, cite the line proving a safety claim, read and cite any\nhandling code you rely on, and name the test file and method for coverage claims.\nVerify claims or flag them as unknown; "this looks fine" is not evidence.', 'For each bug you report, cite the line that breaks and any handling code or test\nyou checked. Never cite code you decided is safe: it stays out of the reply.']],
+      },
       {
         file: 'review/SKILL.md.tmpl', heading: 'Important Rules', level: 2,
         dropBlocks: ['greptile-triage.md', 'Optional extractions stay advisory', 'Fix-first, not read-only'],
+        replaceText: [['**Be terse.** One line problem, one line fix. No preamble.', '**Be concise, not vague.** No preamble, but every bug keeps its `file:line`, the input that triggers it, the wrong result and the fix.']],
       },
     ],
     firstStep: { command: qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'), marker: 'diff-base\\.sh|\\bgit\\s+(diff|merge-base)\\b' },
