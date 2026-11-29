@@ -13,7 +13,9 @@
  * first version). A quote the plan leaves for later (its line says `choice`),
  * a cut that drops a quote, and a reviewer's `narrows_quote` finding each become
  * one choice to build what the owner asked for, recommended unless the plan
- * gives a reason to leave it out (GST-3608).
+ * gives a reason to leave it out (GST-3608). On a later revision, an ordering or
+ * packaging proposal after the owner's approval is a `d` item, and an owner-page
+ * item the owner already answered carries while its basis is unchanged (GST-4217).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -23,12 +25,14 @@ import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { cutDrops, cutQuote, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { readDecisions, readJournal, type RunState } from './autoplan-state';
+import { agentWords } from './gate-list';
 import { resolveStateRoot } from './state-root';
 import type { GateItem } from './gate-list';
-import type { FindingRow } from './headless-artifacts';
+import type { DecisionRow, FindingRow } from './headless-artifacts';
 
 export type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string; owner_quote?: number; narrows_quote?: number; resolves?: string };
-export type NewItem = Omit<GateItem, 'id'> & { idKind: 'd' | 'uc'; key: string };
+/** `basis`: what the owner decides on an owner-page item; an owner answer to the same key and basis at an earlier revision carries (ownerSettled). */
+export type NewItem = Omit<GateItem, 'id'> & { idKind: 'd' | 'uc'; key: string; basis?: string };
 export interface GateOwnerWords { status: OwnerWordsSection['status']; quotes: Array<CheckedQuote & { verified: boolean }>; reason?: string; fix?: string }
 /** `verified`: quotes whose words are in a recorded owner reply; `ruled`: ruled-out lines whose ruling is (GST-3646). */
 export interface OwnerContext { words: OwnerWordsSection; verified: Set<number>; ruled: Set<number>; dayOne: DayOneTable; cuts: string[]; app: boolean; lean: boolean; firstVersion: boolean }
@@ -72,6 +76,50 @@ export function recordedOwnerWords(state: RunState, env: NodeJS.ProcessEnv = pro
   for (const r of readJournal(state.out)) if (typeof r.owner_reply === 'string') out.push({ text: r.owner_reply, at: r.ts });
   for (const d of readDecisions(state.out)) if (typeof d.owner_reply === 'string') out.push({ text: d.owner_reply, at: d.answered_at, id: d.id });
   return [...out, ...ledgerWords(path.dirname(state.plan_input ?? state.plan_source), env)];
+}
+
+/** A decision answered in the owner's words (relayed verbatim as owner_reply, or typed with `--by human`), never an agent's own; an item carried forward counts as the answer it came from. */
+export function ownerAnswered(rows: DecisionRow[]): (r: DecisionRow | undefined) => boolean {
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const own = (r: DecisionRow | undefined) => !!r && r.chosen != null && r.status !== 'pending' && !agentWords(r) && (typeof r.owner_reply === 'string' || r.answered_by === 'human');
+  return r => own(r) || (!!r?.carried_from && r.chosen != null && own(byId.get(r.carried_from)));
+}
+
+/**
+ * The latest earlier plan answer approved the plan (p1 a or b) in the owner's words, with nothing left pending at that
+ * revision: the plan's direction is theirs. A later rerun (p1 d) or an unfinished gate grants nothing.
+ */
+export function ownerApprovedEarlier(rows: DecisionRow[], gateRev: number): boolean {
+  const p1 = rows.filter(r => r.gate_rev < gateRev && (r.label ?? '').toLowerCase() === 'p1' && r.chosen != null && r.status !== 'pending').sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  return !!p1 && (p1.chosen === 'a' || p1.chosen === 'b') && ownerAnswered(rows)(p1) && !rows.some(r => r.gate_rev === p1.gate_rev && r.status === 'pending');
+}
+
+/** The answer kept the plan as it is: its option on this item changes nothing. */
+export const keepsPlan = (item: Pick<GateItem, 'options'>, row: DecisionRow): boolean => item.options.find(o => o.key === row.chosen)?.changes_plan === false;
+
+/** The owner-page key an origin names (`owner|<key>[+finding ids]|...`), and with its basis (`|basis=<hash>`) when it has one. */
+function ownerKey(origin: string | undefined): string | undefined {
+  const parts = origin?.split('|') ?? [];
+  return parts[0] === 'owner' ? (parts[1] ?? '').split('+')[0] : undefined;
+}
+function settledIdentity(origin: string | undefined): string | undefined {
+  const basis = origin?.split('|').find(p => p.startsWith('basis='));
+  return ownerKey(origin) !== undefined && basis ? `${ownerKey(origin)}|${basis}` : undefined;
+}
+
+/**
+ * The owner's latest earlier answer to an owner-page item's key, when it was given on the same basis (a quote with the
+ * same words, line and cuts; the same cut, day-one row or missing section) and kept the plan as it is: nothing they
+ * decided has changed, so a reviewer flagging it again asks nothing new. A later answer on another basis wins over an
+ * older one on this basis, and an answer that asked for a plan change (build the quote, put the cut back) coming back
+ * with the same basis means the change did not land, so the owner is asked again. An agent's own words never count.
+ */
+export function ownerSettled(rows: DecisionRow[], gateRev: number, item: Pick<GateItem, 'origin' | 'options'>): DecisionRow | undefined {
+  const id = settledIdentity(item.origin);
+  if (!id) return undefined;
+  const owner = ownerAnswered(rows);
+  const prev = rows.filter(r => r.gate_rev < gateRev && ownerKey(r.origin) === ownerKey(item.origin) && owner(r)).sort((a, b) => b.gate_rev - a.gate_rev)[0];
+  return prev && settledIdentity(prev.origin) === id && keepsPlan(item, prev) ? prev : undefined;
 }
 
 /** The replies a ruled-out line's citation names: a record id, or a time (`YYYY-MM-DD` or `YYYY-MM-DD HH:MMZ`) its timestamp starts with. One reply is stored on every row it answered, so copies of the same words count once. */
@@ -136,15 +184,19 @@ export function heaviestChanges(rows: Array<{ changes?: string } | undefined>): 
 /**
  * One proposal from one or both voices (a paired twin) against agent-written plan text: a takes the change, b keeps the draft.
  * Its `changes` is the heaviest any row names (scope, cost, direction, then packaging or ordering), so a pair never settles a scope change.
+ * After the owner approved an earlier revision (`approved`), a packaging or ordering proposal only rearranges the plan they
+ * approved, so it is a `d` item the relaying agent may settle; scope, cost and direction stay the owner's `uc` items.
  */
-export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean } = {}): NewItem {
+export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean } = {}): NewItem {
   const changes = heaviestChanges(rows) ?? 'direction';
+  const settleable = !!o.approved && rows.every(r => !!r.changes && SETTLEABLE_CHANGES.includes(r.changes));
   const keep = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
   const fixes = [...new Set(rows.map(r => r.resolution).filter((r): r is string => !!r))];
   const voices = rows.map(r => r.voice).join(' + ');
   const ids = rows.map(r => r.id).join(' + ');
-  return { idKind: 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: 'approval', recommended: 'a', phase, item_class: 'proposal', changes,
-    recommended_basis: "the reviewer's change: only the owner's words are direction, and this changes text the planning agent wrote",
+  return { idKind: settleable ? 'd' : 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: settleable ? 'auto' : 'approval', recommended: 'a', phase, item_class: 'proposal', changes,
+    recommended_basis: settleable ? `the reviewer's change: it only changes the ${changes} of a plan the owner approved at an earlier revision, so the agent may settle it`
+      : "the reviewer's change: only the owner's words are direction, and this changes text the planning agent wrote",
     why: `${voices} recommend${rows.length > 1 ? '' : 's'} changing the plan's ${changes} (${rows[0]!.severity}); no quoted owner line says otherwise${o.carried ? '; raised in an earlier round and still open' : ''}`,
     cost: proposalCost(ctx, phase, changes),
     options: [{ key: 'a', text: `take the change: ${fixes.length ? fixes.join('; ') : rows[0]!.title}`, changes_plan: true }, { key: 'b', text: keep, changes_plan: false }] };
@@ -173,7 +225,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   const items: NewItem[] = [];
   const reopen = ctx.lean ? 'applies without re-review (lean run)' : 'reopens ceo and eng once the plan is revised';
   if (ctx.firstVersion && ctx.words.status === 'none') {
-    items.push({ idKind: 'uc', key: 'owner-words', kind: 'approval', recommended: 'a', item_class: 'owner_words', changes: 'scope', cost: `a ${reopen}`,
+    items.push({ idKind: 'uc', key: 'owner-words', basis: 'owner-words', kind: 'approval', recommended: 'a', item_class: 'owner_words', changes: 'scope', cost: `a ${reopen}`,
       title: 'This is a first version, but the plan quotes none of your messages that ask for it',
       why: 'a first version is checked against your own words for the job, not against the plan: each quoted message, with its time, gets a line saying what this version does with it',
       options: [{ key: 'a', text: "add it: an ### Owner's words section quoting each message that states the job, with its time and a line each (does it, choice or ruled out), then revise", changes_plan: true },
@@ -181,19 +233,19 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   }
   const gaps = ctx.firstVersion ? ctx.words.quotes.filter(q => quoteGaps(q).length) : [];
   if (gaps.length) {
-    items.push({ idKind: 'uc', key: `owner-lines:${gaps.map(q => q.n).join(',')}`, kind: 'approval', recommended: 'a', item_class: 'owner_words', changes: 'scope', cost: `a ${reopen}`,
+    items.push({ idKind: 'uc', key: `owner-lines:${gaps.map(q => q.n).join(',')}`, basis: JSON.stringify(gaps.map(q => [q.who, q.text, quoteGaps(q)])), kind: 'approval', recommended: 'a', item_class: 'owner_words', changes: 'scope', cost: `a ${reopen}`,
       title: `${gaps.length} of your quoted messages ${gaps.length === 1 ? 'has' : 'have'} no time or no line saying what this version does with ${gaps.length === 1 ? 'it' : 'them'}: ${gaps.map(q => `“${q.text}” (missing ${quoteGaps(q).join(' and ')})`).join('; ')}`,
       why: 'on a first version every quote says when it was said and whether this version does it, leaves it as a lettered choice, or follows your own ruling against it',
       options: [{ key: 'a', text: 'add the time and the line to each, then revise', changes_plan: true }, { key: 'b', text: 'approve without them', changes_plan: false }] });
   }
   if (ctx.app && ctx.dayOne.status !== 'ok') {
-    items.push({ idKind: 'uc', key: 'day-one-page', kind: 'approval', recommended: 'a', item_class: 'day_one', changes: 'scope', cost: `a ${reopen}`,
+    items.push({ idKind: 'uc', key: 'day-one-page', basis: ctx.dayOne.reason ?? ctx.dayOne.status, kind: 'approval', recommended: 'a', item_class: 'day_one', changes: 'scope', cost: `a ${reopen}`,
       title: `The plan has no day-one page${ctx.dayOne.reason ? ` (${ctx.dayOne.reason})` : ''}: the first things you will do with it, how often, and which build puts each on your device`,
       why: 'an app plan names what its owner does on day one so the most-used thing is built first and every feature has a way in',
       options: [{ key: 'a', text: 'add it: a ### Day one table (action, frequency, source, feature, route, first build, check), then revise', changes_plan: true }, { key: 'b', text: 'approve without it', changes_plan: false }] });
   }
   for (const row of ctx.dayOne.rows.filter(r => r.assumed)) {
-    items.push({ idKind: 'uc', key: `day-one:${wordKey(row.action).trim()}`, kind: 'approval', recommended: 'a', item_class: 'day_one', cost: `b ${reopen}`,
+    items.push({ idKind: 'uc', key: `day-one:${wordKey(row.action).trim()}`, basis: JSON.stringify([row.action, row.frequency, row.feature, row.first_build]), kind: 'approval', recommended: 'a', item_class: 'day_one', cost: `b ${reopen}`,
       title: `Day one: the plan assumes you will do "${row.action.replace(/[.]$/, '')}" (${row.frequency || 'how often unstated'}); is that right?`,
       why: `no owner words or owner evidence back this row; feature: ${row.feature || 'none named'}; first build: ${row.first_build || 'none named'}`,
       options: [{ key: 'a', text: 'yes, I do that: keep the row', changes_plan: false }, { key: 'b', text: 'no, or not like that: say what you do instead, then revise', changes_plan: true }] });
@@ -212,7 +264,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
     const blocking = narrowed.find(f => f.narrows_quote === q.n && (f.severity === 'Critical' || f.severity === 'High'));
     const leave = blocking ? undefined : choice?.leave_out;
     const size = choice?.size ? `about ${choice.size}` : 'size not stated';
-    items.push({ idKind: 'uc', key: `quote:${q.n}`, kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
+    items.push({ idKind: 'uc', key: `quote:${q.n}`, basis: JSON.stringify([q.who, q.text, quoteWhen(q), q.line ?? null, ctx.ruled.has(q.n), [...ctx.cuts].sort()]), kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
       recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : 'your own words asked for it, and only your words are direction',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `Your words${quoteWhen(q) ? ` (${quoteWhen(q)})` : ''}: “${q.text}”, which this version doesn't fully do`,
@@ -224,7 +276,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   const named = ctx.firstVersion ? rest : rest.filter(c => rowTargets.some(t => cutDrops(c, t)));
   for (const cut of named) {
     const drops = rowTargets.some(t => cutDrops(cut, t));
-    items.push({ idKind: 'uc', key: `cut:${wordKey(cut).trim()}`, kind: 'approval', recommended: 'a', item_class: 'cut', changes: 'scope', cost: `b ${reopen}`,
+    items.push({ idKind: 'uc', key: `cut:${wordKey(cut).trim()}`, basis: JSON.stringify([cut, drops]), kind: 'approval', recommended: 'a', item_class: 'cut', changes: 'scope', cost: `b ${reopen}`,
       title: `Cut: ${cut}`, why: drops ? 'this cut drops something on the day-one page' : 'on a first version every cut is your decision, one letter each',
       options: [{ key: 'a', text: 'keep the cut: not in the first build', changes_plan: false }, { key: 'b', text: 'put it back in the first build', changes_plan: true }] });
   }

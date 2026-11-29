@@ -5912,6 +5912,17 @@ reviewer's proposal, a day-one or cut question, or a round-cap approval, which
 only the owner settles) in its own words
 (`--words-by agent:<id>`). Nothing was applied.
 
+On a later gate revision, two kinds of item never cause this. Once the owner
+approved an earlier revision in their own words, with nothing left pending
+there and no later rerun answer, a reviewer's ordering or packaging proposal
+is a `d` item an agent may settle (scope, cost and direction proposals stay `uc`). And a quote, cut or
+day-one question the owner already answered by keeping the plan as it is
+carries that answer forward while what they decided is unchanged (the quote's
+words, its line and the plan's list of cuts), even when a round-2 reviewer flags
+it again. An answer that asked for a change (build the quote, put the cut back)
+is asked again, because the same question coming back means the change did
+not land.
+
 **Fix.** Pass the owner's words verbatim: `--owner-reply "<text>"`,
 `--owner-reply -` to read them from stdin, or `--owner-reply-file <path>`. They
 are stored on every decision row; when they parse under the gate grammar they
