@@ -8,10 +8,11 @@
 
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { execSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expectMentions } from './helpers/prompt-structure';
+import { between, expectAbsent, expectMentions } from './helpers/prompt-structure';
+import { runBashScript } from './helpers/bash-script';
 
 let dir: string;
 beforeEach(() => {
@@ -349,3 +350,104 @@ test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves 
   expect(readFileSync(join(dir, "CHANGELOG.md"), "utf8")).toBe(`# Changelog\n\n${released}`);
 });
 
+
+// --- Queue readers without jq: /review Step 3.4 and /ship's queue-aware pick ---
+// Git for Windows ships no jq (docs/support-tiers.md promises /review and
+// /ship run on a default install), so these run the real generated bash
+// blocks with a PATH that holds only bun, git and tr, and a fake
+// gstack-next-version under a temporary HOME.
+
+const ROOT = join(import.meta.dir, "..");
+
+const queueFence = (file: string, heading: string): string => {
+  const section = between(readFileSync(join(ROOT, file), "utf8"), heading);
+  const fence = /```bash\n([\s\S]*?)\n[ \t]*```/.exec(section);
+  if (!fence) throw new Error(`no bash fence after ${heading} in ${file}`);
+  return fence[1].replace(/^ {3}/gm, "");
+};
+
+const writeShim = (bin: string, name: string, target: string) =>
+  writeFileSync(join(bin, name), `#!/bin/sh\nexec "${target.replace(/\\/g, "/")}" "$@"\n`, { mode: 0o755 });
+
+const runQueueBlock = (script: string, queue: string | null) => {
+  const home = mkdtempSync(join(tmpdir(), "queue-home-"));
+  try {
+    const bin = join(home, "shim");
+    mkdirSync(bin);
+    for (const tool of ["git", "tr"]) {
+      const target = Bun.which(tool);
+      if (!target) throw new Error(`${tool} is not on PATH`);
+      writeShim(bin, tool, target);
+    }
+    writeShim(bin, "bun", process.execPath);
+    const tools = join(home, ".claude", "skills", "gstack", "bin");
+    mkdirSync(tools, { recursive: true });
+    const body = queue === null ? "process.exit(1);" : `process.stdout.write(${JSON.stringify(queue)});`;
+    writeFileSync(join(tools, "gstack-next-version"), `#!/usr/bin/env bun\n${body}\n`);
+    // bash itself is found on the normal PATH; the block then runs with only the shims.
+    const restricted = `PATH="$(cd "$QUEUE_SHIM_DIR" && pwd)"\n${script}`;
+    const env = { ...process.env, HOME: home, QUEUE_SHIM_DIR: bin };
+    return runBashScript(restricted, { cwd: dir, env, timeout: 60_000 });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+};
+
+const reviewQueue = (queue: string | null) => {
+  const block = queueFence("review/SKILL.md", "## Step 3.4: Workspace-aware queue status");
+  const r = runQueueBlock(
+    `${block}\nprintf 'NEXT_SLOT=[%s] CLAIMED_COUNT=[%s] OFFLINE=[%s]\n' "$NEXT_SLOT" "$CLAIMED_COUNT" "$OFFLINE"\n`,
+    queue,
+  );
+  return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
+};
+
+const shipQueue = (queue: string | null) => {
+  const block = queueFence("ship/SKILL.md", "**Queue-aware pick:**").replace(/<base>/g, "main");
+  const r = runQueueBlock(
+    `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${block}\nprintf 'CANDIDATE_VERSION=[%s]\n' "$CANDIDATE_VERSION"\n`,
+    queue,
+  );
+  return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
+};
+
+const reviewCases: Array<[string, string | null, string]> = [
+  ["a normal queue", '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}', "NEXT_SLOT=[1.2.3.4] CLAIMED_COUNT=[2] OFFLINE=[false]"],
+  ["the offline fallback when the tool fails", null, "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a queue without claimed", '{"offline":false,"version":"1.0.0.1"}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
+  ["a null claimed", '{"offline":false,"version":"1.0.0.1","claimed":null}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
+  ["a null version", '{"offline":false,"version":null,"claimed":[{"pr":7}]}', "NEXT_SLOT=[] CLAIMED_COUNT=[1] OFFLINE=[false]"],
+  ["an empty version", '{"offline":false,"version":"","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[false]"],
+  ["malformed output", "not json", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["empty output", "", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+];
+
+for (const [name, queue, expected] of reviewCases) {
+  test(`/review Step 3.4 reads ${name} without jq`, () => {
+    expect(reviewQueue(queue)).toEqual({ status: 0, stdout: expected, stderr: "" });
+  });
+}
+
+const shipCases: Array<[string, string | null, string]> = [
+  ["an online candidate", '{"offline":false,"version":"1.0.1.0","claimed":[]}', "1.0.1.0"],
+  ["an offline git-fallback candidate", '{"offline":true,"fallback":"git","version":"1.0.1.0"}', "1.0.1.0"],
+  ["the offline fallback when the tool fails", null, ""],
+  ["a null version", '{"offline":false,"version":null}', ""],
+  ["a non-string version", '{"offline":false,"version":5}', ""],
+  ["malformed output", "not json", ""],
+];
+
+for (const [name, queue, expected] of shipCases) {
+  test(`/ship queue-aware pick reads ${name} without jq`, () => {
+    expect(shipQueue(queue)).toEqual({ status: 0, stdout: `CANDIDATE_VERSION=[${expected}]`, stderr: "" });
+  });
+}
+
+test("no host's /review or /ship queue block calls jq", () => {
+  expectAbsent(queueFence("review/SKILL.md", "## Step 3.4: Workspace-aware queue status"), [/\bjq\b/], "review/SKILL.md Step 3.4");
+  for (const host of ["claude", "agy", "codex", "factory"]) {
+    const file = `test/fixtures/golden/${host}-ship-SKILL.md`;
+    expectAbsent(queueFence(file, "**Queue-aware pick:**"), [/\bjq\b/], file);
+  }
+  expectAbsent(queueFence("ship/SKILL.md", "**Queue-aware pick:**"), [/\bjq\b/], "ship/SKILL.md");
+});
