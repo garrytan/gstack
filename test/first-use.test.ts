@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { DAY_ONE_COLUMNS, DAY_ONE_TITLES } from '../lib/autoplan-owner-text';
 import { buildFingerprint, checkLinks, decide, freezeActions, modelFamily, ownerScore, plainLine, predict, readManifest, recordResult, recordRoot, startRun, type Fetcher } from '../lib/first-use';
 import { checkPlaySpec, PLAY_PARTS, renderBrief, renderPlayMessage } from '../lib/first-use-message';
+import { runLayout } from '../lib/first-use-layout';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const FIX = path.join(ROOT, 'test', 'fixtures', 'first-use');
@@ -464,7 +465,7 @@ describe('the gate', () => {
     const android = startRun({ ...base, root: fresh('root'), build: { platform: 'android', commit: COMMIT, deploy: '1.0.3' }, phoneBuild: PHONE_BUILD });
     if ('error' in android) throw new Error(android.error.detail);
     expect(renderBrief(android.manifest, android.dir)).toContain(`build_id "${PHONE_BUILD}", the mobile build service's build of commit ${COMMIT.slice(0, 12)}, which version 1.0.3 ships`);
-    const web = startRun({ ...base, root: fresh('root'), build: { platform: 'web', commit: COMMIT, deploy: 'web-12' } });
+    const web = startRun({ ...base, root: fresh('root'), build: { platform: 'web', commit: COMMIT, deploy: 'web-12' }, play: playWith(1, { full_house: 'none: a single static page' }) });
     expect('error' in web ? web.error.detail : web.manifest.phone_build).toBeUndefined();
   });
 
@@ -479,6 +480,84 @@ describe('the gate', () => {
     const srv = startRun({ ...base, root: fresh('root'), build: { platform: 'server', commit: COMMIT, deploy: 'gw-7' }, play: PLAY });
     if ('error' in srv) throw new Error(srv.error.detail);
     expect(renderBrief(srv.manifest, srv.dir)).toContain('over its shell or CLI');
+  });
+});
+
+describe('the full-house layout gate (GSTA-908)', () => {
+  const WEB = { platform: 'web' as const, commit: COMMIT, deploy: 'web-12' };
+  const STATES = JSON.stringify({ version: 1, states: [{ name: 'eight players', url: 'http://127.0.0.1:1/?fixture=full-house' }] });
+  const WAIVERS = JSON.stringify({ version: 1, waivers: [{ rule: 'text-clipped', locator: 'span.pad-name', reason: 'names show in full on each phone' }] });
+  const FH = { states: 'states.json', within: '.pads', wait_for: '.pads .pad:nth-child(8)', limits: '8 players, 12-character names, scores to -$99,999' };
+  const webRun = (fh: unknown = FH, files: Record<string, string> = { 'states.json': STATES }) => {
+    const work = fresh('fh'), planPath = path.join(work, 'plan.md');
+    fs.writeFileSync(planPath, AUTOPLAN);
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(work, name), body);
+    const r = startRun({ root: fresh('root'), app: 'partygame', planPath, build: WEB, play: playWith(1, { full_house: fh }), playDir: work, holding: HOLDING, builder: 'anthropic/claude-fable-5-2', checker: CHECKER, now: T0 });
+    return { r, work };
+  };
+  const receipt = (dir: string, m: { build: { fingerprint: string }; full_house?: { states_sha256: string; waivers_sha256: string | null } }, o: Record<string, unknown> = {}) => {
+    fs.mkdirSync(path.join(dir, 'layout'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'layout', `${++n}.json`), JSON.stringify({ schema_version: 1, kind: 'first-use-layout', at: T0.toISOString(), build_fingerprint: m.build.fingerprint,
+      states_sha256: m.full_house!.states_sha256, waivers_sha256: m.full_house!.waivers_sha256, viewports: ['1920x1080'], within: '.pads', origins: ['http://127.0.0.1:1'], gstack_version: 'test',
+      verdict: 'clean', code: 'OK', open: 0, waived: 0, findings: [], incomplete: [], ...o }));
+  };
+  const fhReasons = (dir: string) => decide(dir, WEB, T0).reasons.filter(x => x.startsWith('full_house'));
+
+  test('a web play spec names its crowded screens or says none; other platforms may leave it out', () => {
+    expect(checkPlaySpec(PLAY, 'web')).toMatchObject({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: expect.stringContaining('Full-house layout (full_house: a web build names its crowded screens') } });
+    const none = checkPlaySpec({ ...PLAY, full_house: 'none: one static page with no lists' }, 'web');
+    expect('spec' in none && none.spec.full_house).toBe('none: one static page with no lists');
+    expect(checkPlaySpec({ ...PLAY, full_house: 'skip it' }, 'web')).toMatchObject({ error: { detail: expect.stringContaining('must read "none: <reason>"') } });
+    expect(checkPlaySpec({ ...PLAY, full_house: { states: 's.json', within: 'main' } }, 'web')).toMatchObject({ error: { detail: expect.stringContaining('needs wait_for, limits') } });
+    expect(checkPlaySpec({ ...PLAY, full_house: { ...FH, viewports: ['wide'] } }, 'web')).toMatchObject({ error: { detail: expect.stringContaining('viewports must be a list') } });
+    const ios = checkPlaySpec(PLAY, 'ios');
+    expect('spec' in ios && 'full_house' in ios.spec).toBe(false);
+  });
+
+  test('start freezes the state file and waivers by hash, relative to the play spec, and refuses an unreadable or malformed one', () => {
+    const { r } = webRun({ ...FH, waivers: 'waivers.json' }, { 'states.json': STATES, 'waivers.json': WAIVERS });
+    if ('error' in r) throw new Error(r.error.detail);
+    expect(r.manifest.full_house).toMatchObject({ limits: FH.limits, states_parsed: [{ name: 'eight players' }], waivers_parsed: [{ rule: 'text-clipped' }], states_sha256: expect.stringMatching(/^[0-9a-f]{64}$/), waivers_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(webRun(FH, {}).r).toMatchObject({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: expect.stringContaining("full_house.states states.json can't be read") } });
+    expect(webRun(FH, { 'states.json': '{"version":1,"states":[]}' }).r).toMatchObject({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: expect.stringContaining('BAD_STATE_FILE') } });
+    const brief = renderBrief(r.manifest, r.dir);
+    expect(brief).toContain('## The crowded screens');
+    expect(brief).toContain('- text-clipped at "span.pad-name": names show in full on each phone');
+  });
+
+  test('check refuses until a clean layout receipt for this build and these frozen files exists', () => {
+    const { r } = webRun();
+    if ('error' in r) throw new Error(r.error.detail);
+    expect(fhReasons(r.dir)).toEqual([`full_house_unchecked: measure the crowded screens (${FH.limits}) with gstack-first-use layout --run <dir>`]);
+    receipt(r.dir, r.manifest, { states_sha256: 'f'.repeat(64) });
+    expect(fhReasons(r.dir)[0]).toStartWith('full_house_unchecked');
+    receipt(r.dir, r.manifest, { verdict: 'open', code: 'OPEN', open: 2, findings: [{ rule: 'text-overlap', evidence: '[eight players 1920px] "$1,200" and "SCREW" are painted on top of each other' }] });
+    expect(fhReasons(r.dir)).toEqual(['full_house_open: 2 cut-off or overlapping text at the declared limits; first: [eight players 1920px] "$1,200" and "SCREW" are painted on top of each other']);
+    receipt(r.dir, r.manifest);
+    expect(fhReasons(r.dir)).toEqual([]);
+  });
+
+  test('the try-it message names the checked limits and every waived cut', () => {
+    const { r } = webRun();
+    if ('error' in r) throw new Error(r.error.detail);
+    receipt(r.dir, r.manifest, { waived: 1, findings: [{ rule: 'text-clipped', evidence: '[eight players 1920px] span cuts off its text: 40% of "CHRISTOPHER" shows at footer > span', waiver: 'names show in full on each phone' }] });
+    const d = decide(r.dir, WEB, T0);
+    const msg = renderPlayMessage({ ...d, links: [{ checked_at: T0.toISOString() } as never] }, T0);
+    expect(msg).toContain(`**Checked at the limits:** the builder declared them as ${FH.limits}; gstack measured those screens at 1920x1080 and found no cut-off or overlapping text beyond the 1 cut short on purpose above.`);
+    expect(msg).toContain("- On a crowded screen, cut short on purpose: [eight players 1920px] span cuts off its text: 40% of \"CHRISTOPHER\" shows (the builder's reason: names show in full on each phone)");
+  });
+
+  test('layout with no browser writes an incomplete receipt that check refuses, and a run with none has nothing to measure', async () => {
+    const { r } = webRun();
+    if ('error' in r) throw new Error(r.error.detail);
+    const out = await runLayout(r.dir, { engine: () => ({ engine: null, probe: { ok: false, reason: 'NEEDS_ASIDE', detail: 'test' }, error: 'no browser available (test)' }) as never }, () => T0);
+    if ('error' in out) throw new Error(out.error.detail);
+    expect([out.receipt.verdict, out.receipt.code, out.receipt.incomplete[0]?.code]).toEqual(['incomplete', 'NO_BROWSER', 'NO_BROWSER']);
+    expect(fhReasons(r.dir)[0]).toStartWith('full_house_incomplete: NO_BROWSER: eight players at ');
+    const none = webRun('none: one static page');
+    if ('error' in none.r) throw new Error(none.r.error.detail);
+    expect(fhReasons(none.r.dir)).toEqual([]);
+    expect(await runLayout(none.r.dir)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('none: one static page') } });
   });
 });
 
