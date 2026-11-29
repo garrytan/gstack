@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.105.2.0] - 2026-11-29
+
+**A second /autoplan gate no longer asks the owner again about things they already approved.** After the owner approves the first gate, a reviewer's later suggestion that only changes build order or how the work is split into PRs becomes a decision the relaying agent can make; suggestions that change scope, cost or direction still go to the owner. A question about one of the owner's quoted messages, a cut or a day-one row that the owner already answered by keeping the plan as it is keeps that answer on the next gate while nothing they decided has changed, even when a second-round reviewer raises it again. Any change to the plan's cuts, a plan line that now leaves it for later, or an earlier answer that asked for a change still asks the owner.
+
+**/make-pdf no longer leaves page 1 nearly blank when a long table or a tall photo comes right after the title.** A table taller than the space left on the page used to jump whole to the next page, leaving only the title and intro on page 1, and could still cut a row in half where it crossed onto the following page. Tables now start right under the intro, break only between rows and repeat their header row on each new page. A tall portrait photo had the same problem. It moved to page 2 and, if it was taller than a page, spilled a strip onto page 3. In the PDF, images are now capped at 6.5 inches tall (less when big margins leave less room), keeping their shape, so a photo fits under its title on page 1 and never splits across pages. Images more than twice as tall as they are wide, such as full-page screenshots, keep their full width and still continue across pages, so their text stays readable. HTML output is unchanged (GST-4220).
+
 ## [1.105.1.0] - 2026-11-29
 
 **/make-pdf now gets picked when you ask for any PDF, not only when you hand it a markdown file.** Its description and triggers now tell agents to use it for letters, essays, reports and resumes delivered as PDFs, and to run its one command instead of hand-writing a Python PDF script with ReportLab, WeasyPrint or fpdf.
