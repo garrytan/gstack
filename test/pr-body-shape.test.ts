@@ -165,12 +165,24 @@ describe('sections a repository keeps open', () => {
     expect(checkBodyShape(folded, [], { headings: ['Some other report'] })[0]!.hint).toContain('unfolded_headings');
     const longer = foldSections(body.replace(OPENING, OPENING + '\nOne more line.\n'), listed);
     expect(checkBodyShape(longer, [], keep).map(f => f.match)).toEqual([`4 lines, ${[...visibleOpening(longer).join('\n')].length} characters before the first fold`]);
-    const loose = folded.replace('<details><summary>Tests</summary>', 'Loose paragraph.\n\n<details><summary>Tests</summary>').replace('- 52 pass\n\n</details>\n', '- 52 pass\n\n</details>\n\nAnother loose line.\n');
-    expect(checkBodyShape(loose, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:Another loose line.']);
+    const loose = folded.replace('</details>\n\n## Wall of shame review report', '</details>\n\nLoose paragraph.\n\n## Wall of shame review report');
+    expect(checkBodyShape(loose, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['unfolded:Loose paragraph.']);
     const worded = foldSections(body.replace('| Security | Opus | pass |', '| Security | the pregate | pass |'), listed);
     expect(checkBodyShape(worded, ['pregate'], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['term:pregate']);
     const receipt = foldSections(withAgentNotes(OPENING + '\n' + REPORT + '\n' + RECEIPT, 'Notes.\n'), listed);
     expect(checkBodyShape(receipt, [], keep).map(f => `${f.kind}:${f.match}`)).toEqual(['receipt-placement:gstack-ship-receipt']);
+  });
+
+  // Value: protects=a fold nested in a kept section (a raw log under the report) stays part of it, and a listed heading hidden in an
+  //   HTML comment keeps nothing open; fails_when=gstack-post refuses its own folded output, or a commented heading hides visible
+  //   lines from the three-line rule; why_new=review pass 1 of this change (red-team CRITICAL, testing)
+  test('a fold inside a kept section belongs to it; a listed heading inside an HTML comment keeps nothing open', () => {
+    const h = ['Wall of shame review report'];
+    const nested = 'What changed.\n\n## Wall of shame review report\n\n<details><summary>Raw log</summary>\n\nlog\n\n</details>\n\n| Lens | Verdict |\n|---|---|\n\n## Tests\n\n- one\n';
+    expect(checkBodyShape(foldSections(nested, h), [], keepFor({ unfolded_headings: h }))).toEqual([]);
+    expect(foldSections(foldSections(nested, h), h)).toBe(foldSections(nested, h));
+    const commented = 'What changed.\n\n<!--\n## Wall of shame review report\n-->\nl1\nl2\nl3\nl4\n';
+    expect(checkBodyShape(foldSections(commented, h), [], keepFor({ unfolded_headings: h })).map(f => f.kind)).toContain('visible-lines');
   });
 
   test('without a policy, a heading followed by the keep-open marker stays open; with one, only listed headings count', () => {

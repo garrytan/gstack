@@ -58,8 +58,8 @@ heading, so that check fails. There are two ways to keep such a section open:
 - **In a repository with `.gstack/plain-titles.json`**, list the heading's text,
   without the `## `, in `unfolded_headings`:
   `"unfolded_headings": ["Wall of shame review report"]`. `gstack-post` leaves
-  that section open where it is and folds the others, and the three-line rule
-  does not count its lines. Listed words and the rule that the `/gstack-ship`
+  that section, up to the next `## ` heading, open where it is and folds the
+  others, and the three-line rule does not count its lines. Listed words and the rule that the `/gstack-ship`
   record sits in Agent notes still apply inside it.
 - **In a repository without that file**, put
   `<!-- gstack-post: keep-unfolded -->` on the first line under the heading.
