@@ -1276,10 +1276,12 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       const hidden = fakeEnv({ root, files: { "/b": report("ffff") }, respond: respond(open("eeee", "\n<!--\n## Draft\nhidden draft\n-->\n")) });
       expect(run(["pr-body", "7", "--body-file", "/b"], hidden)).toBe(EXIT.posted);
       expect(hidden.posts().find(c => c.args[1] === "edit")!.input).toBe(open("ffff"));
-      const draftLog = "\n<details><summary>Tests</summary>\n\nraw log\n\n</details>\n";
-      const logged = fakeEnv({ root, files: { "/b": report("gggg") + draftLog }, respond: respond(open("ffff")) });
-      expect(run(["pr-body", "7", "--body-file", "/b"], logged)).toBe(EXIT.posted);
-      expect(logged.posts().find(c => c.args[1] === "edit")!.input).toBe(open("gggg", draftLog));
+      const folded = (summary: string, tests: string) => `What changed for a user.\n\n<details><summary>Summary</summary>\n\n${summary}\n\n</details>\n\n<details><summary>Tests</summary>\n\n${tests}\n\n</details>\n`;
+      for (const repo of [root, none]) {
+        const mixed = fakeEnv({ root: repo, files: { "/b": "What changed for a user.\n\n## Summary\n\nnew summary\n\n<details><summary>Tests</summary>\n\nnew tests\n\n</details>\n" }, respond: respond(folded("old summary", "old tests")) });
+        expect(run(["pr-body", "7", "--body-file", "/b"], mixed)).toBe(EXIT.posted);
+        expect(mixed.posts().find(c => c.args[1] === "edit")!.input).toBe(folded("new summary", "new tests"));
+      }
       const live = "Opening <!-- see <details> -->\n\n<details><summary>Why</summary>\n\nold\n\n</details>\n\n<details><summary>Tests</summary>\n\n- kept\n\n</details>\n";
       const commented = fakeEnv({ root, files: { "/b": "## Why\n\nnew\n" }, respond: respond(live) });
       expect(run(["pr-body", "7", "--body-file", "/b"], commented)).toBe(EXIT.posted);
