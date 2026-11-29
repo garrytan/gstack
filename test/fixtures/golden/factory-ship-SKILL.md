@@ -562,7 +562,7 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
    ```bash
    [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=$(git rev-parse --show-toplevel 2>/dev/null)/.factory/skills/gstack;[ -d "$_r/bin" ]||_r=~/.factory/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host factory from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    QUEUE_JSON=$(bun --no-env-file --config=/dev/null run $GSTACK_ROOT/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}')
-   CANDIDATE_VERSION=$(echo "$QUEUE_JSON" | jq -r '.version // empty')
+   CANDIDATE_VERSION=$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'try { const v = JSON.parse(await Bun.stdin.text())?.version; if (typeof v === "string") console.log(v); } catch {}')
    ```
    **Qualify first:** require successful utility output and a nonempty valid version.
    `offline:false` qualifies; `offline:true` qualifies only with `fallback:"git"`.
