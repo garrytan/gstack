@@ -131,9 +131,7 @@ QUEUE_JSON=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bi
   --base "$BASE_BRANCH" \
   --bump patch \
   --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}')
-NEXT_SLOT=$(echo "$QUEUE_JSON" | jq -r '.version // empty')
-CLAIMED_COUNT=$(echo "$QUEUE_JSON" | jq -r '.claimed | length // 0')
-OFFLINE=$(echo "$QUEUE_JSON" | jq -r '.offline // false')
+read -r CLAIMED_COUNT OFFLINE NEXT_SLOT <<< "$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'let q; try { q = JSON.parse(await Bun.stdin.text()); } catch { q = { offline: true }; } if (!q || typeof q !== "object") q = { offline: true }; console.log(Array.isArray(q.claimed) ? q.claimed.length : 0, q.offline === true, typeof q.version === "string" ? q.version : "");')"
 ```
 
 - `OFFLINE=true`: skip this section.

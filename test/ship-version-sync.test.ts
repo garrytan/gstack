@@ -420,6 +420,7 @@ const reviewCases: Array<[string, string | null, string]> = [
   ["an empty version", '{"offline":false,"version":"","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[false]"],
   ["malformed output", "not json", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
   ["empty output", "", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a JSON value that is not an object", "5", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
 ];
 
 for (const [name, queue, expected] of reviewCases) {
