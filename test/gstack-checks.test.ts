@@ -41,15 +41,16 @@ const run = (s: ReturnType<typeof setup>, ...extra: string[]) => s.checks(['run'
 
 describe('detection', () => {
   // Value: protects=/verify reads the same gstack:verify: command gstack-verify-gate runs; fails_when=the TS port and the hook's sed
-  //   disagree on a comment wrapper, backticks or trailing space; why_new=the port is new; seam=the hook's own sed line; no_claim=none
+  //   disagree on a comment wrapper, backticks, trailing space or CRLF line endings; why_new=the port is new; seam=the hook's own sed line; no_claim=none
   test('declaredVerify matches gstack-verify-gate\'s sed on the same text', () => {
     const hook = fs.readFileSync(path.join(ROOT, 'bin/gstack-verify-gate'), 'utf8');
     const sed = /CMD="\$\(sed -n '([^']+)'/.exec(hook)![1];
-    for (const text of ['<!-- gstack:verify: bun test -->', '  gstack:verify:   ' + '\u0060npm run check\u0060  ', 'intro\ngstack:verify: make test\ngstack:verify: second', 'no declaration here', 'gstack:verify:   ']) {
+    for (const text of ['<!-- gstack:verify: bun test -->', '  gstack:verify:   ' + '\u0060npm run check\u0060  ', 'intro\ngstack:verify: make test\ngstack:verify: second', 'no declaration here', 'gstack:verify:   ', 'intro\r\ngstack:verify: bun test\r\n', '<!-- gstack:verify: make t -->\r\n']) {
       const r = spawnSync('sh', ['-c', `sed -n '${sed}' | head -1`], { input: text + '\n', encoding: 'utf8', timeout: 10_000 });
       const viaSed = r.stdout.replace(/\n$/, '').split('-->')[0].replace(/\u0060/g, '').replace(/\s+$/, '');
       expect(declaredVerify(text)).toBe(viaSed || null);
     }
+    expect(declaredVerify('x\r\ngstack:verify: bun test\r\n')).toBe('bun test');
   });
 
   // Value: protects=a Health Stack section replaces manifest detection and leaves tests to pregate; manifests never invent a tool;
