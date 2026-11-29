@@ -1,0 +1,4 @@
+{
+  "bytes": -8,
+  "why": "the queue-aware pick prints the queue JSON instead of parsing it with jq"
+}

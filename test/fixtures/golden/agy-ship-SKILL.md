@@ -559,9 +559,9 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 3. **Queue-aware pick:**
    ```bash
    QUEUE_JSON=$(bun --no-env-file --config=/dev/null run ~/.gemini/antigravity-cli/skills/gstack/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}')
-   CANDIDATE_VERSION=$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'try { const v = JSON.parse(await Bun.stdin.text())?.version; if (typeof v === "string") console.log(v); } catch {}')
+   printf '%s\n' "$QUEUE_JSON"
    ```
-   **Qualify first:** require successful utility output and a nonempty valid version.
+   **Qualify first:** CANDIDATE_VERSION is its `version`; require successful utility output and a nonempty valid one.
    `offline:false` qualifies; `offline:true` qualifies only with `fallback:"git"`.
    Offline output without that fallback, failure, malformed output or an empty version
    is unusable, even when it contains a version-looking string.
