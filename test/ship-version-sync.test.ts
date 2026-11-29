@@ -11,7 +11,7 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { between, expectAbsent, expectMentions } from './helpers/prompt-structure';
+import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 import { runBashScript } from './helpers/bash-script';
 
 let dir: string;
@@ -351,11 +351,12 @@ test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves 
 });
 
 
-// --- Queue readers without jq: /review Step 3.4 and /ship's queue-aware pick ---
+// --- Queue blocks without jq: /review Step 3.4 and /ship's queue-aware pick ---
 // Git for Windows ships no jq (docs/support-tiers.md promises /review and
-// /ship run on a default install), so these run the real generated bash
-// blocks with a PATH that holds only bun, git and tr, and a fake
-// gstack-next-version under a temporary HOME.
+// /ship run on a default install). Both blocks print gstack-next-version's
+// JSON for the agent to read. These run the real generated bash blocks with a
+// PATH that holds only bun, git and tr, and a fake gstack-next-version under a
+// temporary HOME.
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -369,7 +370,7 @@ const queueFence = (file: string, heading: string): string => {
 const writeShim = (bin: string, name: string, target: string) =>
   writeFileSync(join(bin, name), `#!/bin/sh\nexec "${target.replace(/\\/g, "/")}" "$@"\n`, { mode: 0o755 });
 
-const runQueueBlock = (script: string, queue: string | null, evalFails = false) => {
+const runQueueBlock = (script: string, queue: string | null) => {
   const home = mkdtempSync(join(tmpdir(), "queue-home-"));
   try {
     const bin = join(home, "shim");
@@ -380,11 +381,6 @@ const runQueueBlock = (script: string, queue: string | null, evalFails = false) 
       writeShim(bin, tool, target);
     }
     writeShim(bin, "bun", process.execPath);
-    if (evalFails) {
-      // `bun run` (the queue tool) still works; only the inline `bun -e` reader dies silently.
-      const bun = process.execPath.replace(/\\/g, "/");
-      writeFileSync(join(bin, "bun"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = -e ] && exit 1; done\nexec "${bun}" "$@"\n`, { mode: 0o755 });
-    }
     const tools = join(home, ".claude", "skills", "gstack", "bin");
     mkdirSync(tools, { recursive: true });
     const body = queue === null ? "process.exit(1);" : `process.stdout.write(${JSON.stringify(queue)});`;
@@ -392,86 +388,50 @@ const runQueueBlock = (script: string, queue: string | null, evalFails = false) 
     // bash itself is found on the normal PATH; the block then runs with only the shims.
     const restricted = `PATH="$(cd "$QUEUE_SHIM_DIR" && pwd)"\n${script}`;
     const env = { ...process.env, HOME: home, QUEUE_SHIM_DIR: bin };
-    return runBashScript(restricted, { cwd: dir, env, timeout: 60_000 });
+    const r = runBashScript(restricted, { cwd: dir, env, timeout: 60_000 });
+    return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 };
 
-const reviewQueue = (queue: string | null, evalFails = false) => {
-  const block = queueFence("review/SKILL.md", "## Step 3.4: Workspace-aware queue status");
-  const r = runQueueBlock(
-    `${block}\nprintf 'NEXT_SLOT=[%s] CLAIMED_COUNT=[%s] OFFLINE=[%s]\n' "$NEXT_SLOT" "$CLAIMED_COUNT" "$OFFLINE"\n`,
-    queue,
-    evalFails,
-  );
-  return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
-};
+const REVIEW_HEADING = "## Step 3.4: Workspace-aware queue status";
+const SHIP_HEADING = "**Queue-aware pick:**";
+const reviewBlock = () => queueFence("review/SKILL.md", REVIEW_HEADING);
+const shipBlock = () => `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${queueFence("ship/SKILL.md", SHIP_HEADING).replace(/<base>/g, "main")}`;
 
-const shipQueue = (queue: string | null, evalFails = false) => {
-  const block = queueFence("ship/SKILL.md", "**Queue-aware pick:**").replace(/<base>/g, "main");
-  const r = runQueueBlock(
-    `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${block}\nprintf 'CANDIDATE_VERSION=[%s]\n' "$CANDIDATE_VERSION"\n`,
-    queue,
-    evalFails,
-  );
-  return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
-};
-
-const reviewCases: Array<[string, string | null, string]> = [
-  ["a normal queue", '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}', "NEXT_SLOT=[1.2.3.4] CLAIMED_COUNT=[2] OFFLINE=[false]"],
-  ["the offline fallback when the tool fails", null, "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a queue without claimed", '{"offline":false,"version":"1.0.0.1"}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
-  ["a null claimed", '{"offline":false,"version":"1.0.0.1","claimed":null}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
-  ["a null version", '{"offline":false,"version":null,"claimed":[{"pr":7}]}', "NEXT_SLOT=[] CLAIMED_COUNT=[1] OFFLINE=[true]"],
-  ["an empty version", '{"offline":false,"version":"","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a non-string version", '{"offline":false,"version":5,"claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a JSON array", "[]", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a whitespace version", '{"offline":false,"version":" ","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a version with a newline", '{"offline":false,"version":"1.2.3\\nx","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["malformed output", "not json", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["empty output", "", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
-  ["a JSON value that is not an object", "5", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+const queueCases: Array<[string, string | null, string]> = [
+  ["a normal queue", '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}', '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}'],
+  ["the offline fallback when the tool fails", null, '{"offline":true}'],
+  ["malformed output", "not json", "not json"],
 ];
 
-for (const [name, queue, expected] of reviewCases) {
-  test(`/review Step 3.4 reads ${name} without jq`, () => {
-    expect(reviewQueue(queue)).toEqual({ status: 0, stdout: expected, stderr: "" });
+for (const [name, queue, expected] of queueCases) {
+  test(`/review Step 3.4 prints ${name} without jq`, () => {
+    expect(runQueueBlock(reviewBlock(), queue)).toEqual({ status: 0, stdout: expected, stderr: "" });
+  });
+  test(`/ship queue-aware pick prints ${name} without jq`, () => {
+    expect(runQueueBlock(shipBlock(), queue)).toEqual({ status: 0, stdout: expected, stderr: "" });
   });
 }
 
-test("/review Step 3.4 skips the queue line when the inline reader itself fails", () => {
-  const r = reviewQueue('{"offline":false,"version":"1.2.3.4","claimed":[]}', true);
-  expect(r.status).toBe(0);
-  expect(r.stdout).toContain("OFFLINE=[true]");
+test("/review Step 3.4 tells the agent which printed fields to read and when to skip", () => {
+  const rules = between(readFileSync(join(ROOT, "review/SKILL.md"), "utf8"), REVIEW_HEADING, "Compare versions numerically").replace(/\s+/g, " ");
+  expectTokens(rules, ["NEXT_SLOT is `version`", "CLAIMED_COUNT the length of `claimed`"], "review Step 3.4");
+  expectMentions(rules, [["skip", "object", "offline", "dotted-number"]], "review Step 3.4 skip rule");
 });
 
-const shipCases: Array<[string, string | null, string]> = [
-  ["an online candidate", '{"offline":false,"version":"1.0.1.0","claimed":[]}', "1.0.1.0"],
-  ["an offline git-fallback candidate", '{"offline":true,"fallback":"git","version":"1.0.1.0"}', "1.0.1.0"],
-  ["the offline fallback when the tool fails", null, ""],
-  ["a null version", '{"offline":false,"version":null}', ""],
-  ["a non-string version", '{"offline":false,"version":5}', ""],
-  ["malformed output", "not json", ""],
-  ["empty output", "", ""],
-  ["a JSON array", "[]", ""],
-];
-
-test("/ship queue-aware pick yields no candidate when the inline reader itself fails", () => {
-  expect(shipQueue('{"offline":false,"version":"1.0.1.0"}', true)).toEqual({ status: 0, stdout: "CANDIDATE_VERSION=[]", stderr: "" });
+test("/ship queue-aware pick names CANDIDATE_VERSION as the printed version", () => {
+  const ship = readFileSync(join(ROOT, "ship/SKILL.md"), "utf8");
+  const qualify = between(ship, "**Qualify first:**", "**Incomplete**").replace(/\s+/g, " ");
+  expectTokens(qualify, ["CANDIDATE_VERSION is its `version`"], "ship Qualify first");
 });
-
-for (const [name, queue, expected] of shipCases) {
-  test(`/ship queue-aware pick reads ${name} without jq`, () => {
-    expect(shipQueue(queue)).toEqual({ status: 0, stdout: `CANDIDATE_VERSION=[${expected}]`, stderr: "" });
-  });
-}
 
 test("no host's /review or /ship queue block calls jq", () => {
-  expectAbsent(queueFence("review/SKILL.md", "## Step 3.4: Workspace-aware queue status"), [/\bjq\b/], "review/SKILL.md Step 3.4");
+  expectAbsent(reviewBlock(), [/\bjq\b/], "review/SKILL.md Step 3.4");
   for (const host of ["claude", "agy", "codex", "factory"]) {
     const file = `test/fixtures/golden/${host}-ship-SKILL.md`;
-    expectAbsent(queueFence(file, "**Queue-aware pick:**"), [/\bjq\b/], file);
+    expectAbsent(queueFence(file, SHIP_HEADING), [/\bjq\b/], file);
   }
-  expectAbsent(queueFence("ship/SKILL.md", "**Queue-aware pick:**"), [/\bjq\b/], "ship/SKILL.md");
+  expectAbsent(queueFence("ship/SKILL.md", SHIP_HEADING), [/\bjq\b/], "ship/SKILL.md");
 });

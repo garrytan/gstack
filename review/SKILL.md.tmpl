@@ -131,11 +131,10 @@ QUEUE_JSON=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bi
   --base "$BASE_BRANCH" \
   --bump patch \
   --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}')
-read -r CLAIMED_COUNT OFFLINE NEXT_SLOT <<< "$(printf '%s' "$QUEUE_JSON" | bun --no-env-file --config=/dev/null -e 'let q = null; try { q = JSON.parse(await Bun.stdin.text()); } catch {} if (q === null || typeof q !== "object" || Array.isArray(q)) q = { offline: true }; const v = typeof q.version === "string" && /^\d+(\.\d+)*$/.test(q.version) ? q.version : ""; console.log(Array.isArray(q.claimed) ? q.claimed.length : 0, q.offline === true || v === "", v);')"
-[ "$OFFLINE" = false ] || OFFLINE=true
+printf '%s\n' "$QUEUE_JSON"
 ```
 
-- `OFFLINE=true`: skip this section.
+- Read the printed JSON: NEXT_SLOT is `version`, CLAIMED_COUNT the length of `claimed`. Skip this section unless it is an object with `offline` false and a dotted-number `version`.
 - Otherwise, include ONE line in the review output: `Version claimed: v<BRANCH_VERSION>. Queue: <CLAIMED_COUNT> PR(s) ahead. <VERDICT>` where VERDICT is `Slot free` (`BRANCH_VERSION >= NEXT_SLOT`) or `⚠ queue moved — rerun /gstack-ship to reconcile v<BRANCH_VERSION> → v<NEXT_SLOT>`.
 
 Compare versions numerically per dotted component; missing ones count as zero.
