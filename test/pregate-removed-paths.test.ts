@@ -307,6 +307,41 @@ describe('removed paths in lanes (#3529)', () => {
       expect(explain.out + explain.err).toContain('test/util.test.js: removed, but still named by scripts/skip-list.txt, which no test covers');
     });
 
+    test.each([
+      ['beside it', 'test/current.test.js', 'util.test.js'],
+      ['in another directory', 'smoke/current.test.js', '../test/util.test.js'],
+    ])('a removed test a tracked symlink %s still points at fails closed (#3538)', (_where, link, target) => {
+      const repo = fixture();
+      repo.git('checkout', '-q', 'main');
+      fs.mkdirSync(path.dirname(path.join(repo.work, link)), { recursive: true });
+      fs.symlinkSync(target, path.join(repo.work, link));
+      repo.git('add', '-A');
+      repo.git('commit', '-q', '-m', 'link');
+      repo.git('push', '-q', 'origin', 'main');
+      repo.git('checkout', '-q', '-B', 'feature', 'main');
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.code).toBe('PREGATE_NO_LANE');
+      expect(r.removed).toEqual([]);
+      const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
+      expect(explain.out + explain.err).toContain(`test/util.test.js: removed, but a tracked symlink still points at it: ${link}`);
+    });
+
+    test('a tracked symlink that points at another test, or is removed with its target, does not refuse (#3538)', () => {
+      const repo = fixture({ baseFiles: { 'test/util-v2.test.js': UTIL_V2 } });
+      repo.git('checkout', '-q', 'main');
+      fs.symlinkSync('util-v2.test.js', path.join(repo.work, 'test/other.test.js'));
+      fs.symlinkSync('util.test.js', path.join(repo.work, 'test/current.test.js'));
+      repo.git('add', '-A');
+      repo.git('commit', '-q', '-m', 'links');
+      repo.git('push', '-q', 'origin', 'main');
+      repo.git('checkout', '-q', '-B', 'feature', 'main');
+      commit(repo, { 'test/util.test.js': null, 'test/current.test.js': null });
+      const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
+      expect(explain.out + explain.err).not.toContain('still points at it');
+      expect(lanes(repo).removed.some(l => l.startsWith('removed (no lane owed): test/util.test.js'))).toBe(true);
+    });
+
     test('a rename into a waived path does not waive the old name: package.json renamed to Markdown fails closed', () => {
       const repo = fixture();
       move(repo, 'package.json', 'docs/package.md');
