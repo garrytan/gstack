@@ -1,0 +1,1 @@
+**/make-pdf now gets picked when you ask for any PDF, not only when you hand it a markdown file.** Its description and triggers now tell agents to use it for letters, essays, reports and resumes delivered as PDFs, and to run its one command instead of hand-writing a Python PDF script with ReportLab, WeasyPrint or fpdf.

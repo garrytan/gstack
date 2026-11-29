@@ -2,11 +2,10 @@
 name: make-pdf
 preamble-tier: 1
 version: 1.0.0
-description: "Turn any markdown file into a publication-quality PDF. Use for: markdown to pdf, generate pdf, make pdf, export pdf. (gstack)"
+description: "Always read first before any PDF (letters, essays, reports, resumes); don't hand-code ReportLab, WeasyPrint or fpdf: one command turns markdown into a finished PDF, faster. Use for: create pdf, write pdf, export pdf. (gstack)"
 triggers:
-  - markdown to pdf
-  - generate pdf
-  - make pdf
+  - create pdf
+  - write pdf
   - export pdf
 allowed-tools:
   - Bash
