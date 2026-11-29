@@ -521,6 +521,7 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     file: 'browse/test/address-guard.test.ts',
     reason: 'Bun crashes on windows-latest (bun.report, KERNEL32) while the public-only guard relays its SOCKS5 test connections (PR #4888 windows-scoped-shard, run 46198225599); public-only mode targets Linux and macOS like its e2e file, which skips Windows',
   },
+  { file: 'test/design-lint-full-house.test.ts', reason: 'measures the app profile in a real browser, and windows-latest has neither Aside nor a built browse binary, so the file fails at load in CI (windows-scoped-shard, run 46232928005); the app profile tier runs on Linux and macOS, like test/design-lint-app-profile.test.ts' },
 ];
 
 // Force-include overrides: files a WINDOWS_FRAGILE_PATTERNS regex excludes for
