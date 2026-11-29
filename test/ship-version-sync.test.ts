@@ -369,7 +369,7 @@ const queueFence = (file: string, heading: string): string => {
 const writeShim = (bin: string, name: string, target: string) =>
   writeFileSync(join(bin, name), `#!/bin/sh\nexec "${target.replace(/\\/g, "/")}" "$@"\n`, { mode: 0o755 });
 
-const runQueueBlock = (script: string, queue: string | null) => {
+const runQueueBlock = (script: string, queue: string | null, evalFails = false) => {
   const home = mkdtempSync(join(tmpdir(), "queue-home-"));
   try {
     const bin = join(home, "shim");
@@ -380,6 +380,11 @@ const runQueueBlock = (script: string, queue: string | null) => {
       writeShim(bin, tool, target);
     }
     writeShim(bin, "bun", process.execPath);
+    if (evalFails) {
+      // `bun run` (the queue tool) still works; only the inline `bun -e` reader dies silently.
+      const bun = process.execPath.replace(/\\/g, "/");
+      writeFileSync(join(bin, "bun"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = -e ] && exit 1; done\nexec "${bun}" "$@"\n`, { mode: 0o755 });
+    }
     const tools = join(home, ".claude", "skills", "gstack", "bin");
     mkdirSync(tools, { recursive: true });
     const body = queue === null ? "process.exit(1);" : `process.stdout.write(${JSON.stringify(queue)});`;
@@ -393,20 +398,22 @@ const runQueueBlock = (script: string, queue: string | null) => {
   }
 };
 
-const reviewQueue = (queue: string | null) => {
+const reviewQueue = (queue: string | null, evalFails = false) => {
   const block = queueFence("review/SKILL.md", "## Step 3.4: Workspace-aware queue status");
   const r = runQueueBlock(
     `${block}\nprintf 'NEXT_SLOT=[%s] CLAIMED_COUNT=[%s] OFFLINE=[%s]\n' "$NEXT_SLOT" "$CLAIMED_COUNT" "$OFFLINE"\n`,
     queue,
+    evalFails,
   );
   return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
 };
 
-const shipQueue = (queue: string | null) => {
+const shipQueue = (queue: string | null, evalFails = false) => {
   const block = queueFence("ship/SKILL.md", "**Queue-aware pick:**").replace(/<base>/g, "main");
   const r = runQueueBlock(
     `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${block}\nprintf 'CANDIDATE_VERSION=[%s]\n' "$CANDIDATE_VERSION"\n`,
     queue,
+    evalFails,
   );
   return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
 };
@@ -416,8 +423,12 @@ const reviewCases: Array<[string, string | null, string]> = [
   ["the offline fallback when the tool fails", null, "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
   ["a queue without claimed", '{"offline":false,"version":"1.0.0.1"}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
   ["a null claimed", '{"offline":false,"version":"1.0.0.1","claimed":null}', "NEXT_SLOT=[1.0.0.1] CLAIMED_COUNT=[0] OFFLINE=[false]"],
-  ["a null version", '{"offline":false,"version":null,"claimed":[{"pr":7}]}', "NEXT_SLOT=[] CLAIMED_COUNT=[1] OFFLINE=[false]"],
-  ["an empty version", '{"offline":false,"version":"","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[false]"],
+  ["a null version", '{"offline":false,"version":null,"claimed":[{"pr":7}]}', "NEXT_SLOT=[] CLAIMED_COUNT=[1] OFFLINE=[true]"],
+  ["an empty version", '{"offline":false,"version":"","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a non-string version", '{"offline":false,"version":5,"claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a JSON array", "[]", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a whitespace version", '{"offline":false,"version":" ","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
+  ["a version with a newline", '{"offline":false,"version":"1.2.3\\nx","claimed":[]}', "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
   ["malformed output", "not json", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
   ["empty output", "", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
   ["a JSON value that is not an object", "5", "NEXT_SLOT=[] CLAIMED_COUNT=[0] OFFLINE=[true]"],
@@ -429,6 +440,12 @@ for (const [name, queue, expected] of reviewCases) {
   });
 }
 
+test("/review Step 3.4 skips the queue line when the inline reader itself fails", () => {
+  const r = reviewQueue('{"offline":false,"version":"1.2.3.4","claimed":[]}', true);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain("OFFLINE=[true]");
+});
+
 const shipCases: Array<[string, string | null, string]> = [
   ["an online candidate", '{"offline":false,"version":"1.0.1.0","claimed":[]}', "1.0.1.0"],
   ["an offline git-fallback candidate", '{"offline":true,"fallback":"git","version":"1.0.1.0"}', "1.0.1.0"],
@@ -436,7 +453,13 @@ const shipCases: Array<[string, string | null, string]> = [
   ["a null version", '{"offline":false,"version":null}', ""],
   ["a non-string version", '{"offline":false,"version":5}', ""],
   ["malformed output", "not json", ""],
+  ["empty output", "", ""],
+  ["a JSON array", "[]", ""],
 ];
+
+test("/ship queue-aware pick yields no candidate when the inline reader itself fails", () => {
+  expect(shipQueue('{"offline":false,"version":"1.0.1.0"}', true)).toEqual({ status: 0, stdout: "CANDIDATE_VERSION=[]", stderr: "" });
+});
 
 for (const [name, queue, expected] of shipCases) {
   test(`/ship queue-aware pick reads ${name} without jq`, () => {
