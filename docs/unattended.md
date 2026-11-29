@@ -835,8 +835,10 @@ off for the run.
 
 An earlier answer given item by item (`<id><option>` tokens, not `rec` or "do
 it") carries only what the owner already answered: every item on the new gate
-must be carried by origin (the same proposal, so the same choice), and only an
-unreviewed post-cap delta (below) may be new. The carry replays the owner's own
+must already be carried, by origin (the same proposal, so the same choice) or,
+for an owner-page item, by the owner's earlier answer that kept the plan on an
+unchanged basis (step 3 of the driver steps above), and only an unreviewed
+post-cap delta (below) may be new. The carry replays the owner's own
 `p1` choice and records their tokens verbatim as its basis; any new or changed
 item, "do it" cases included, goes to the owner.
 
@@ -882,7 +884,9 @@ override, an agent's own words, an edit with no `--incorporates`) keeps the
 one cap item above.
 
 A cut under `### What it won't do yet` carries its answer to the next gate only
-while its words are unchanged (case and punctuation aside). Any reworded cut, a
+while its words are unchanged, case and punctuation included. A lettered cut
+carries only the owner's own answer that kept it: one he asked to put back that
+the revision still lists is asked again. Any reworded cut, a
 renamed command included, is a new item and the owner is asked about it once:
 a wrong carry would hide a scope cut from him, while a re-ask costs one question.
 
