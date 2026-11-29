@@ -40,7 +40,7 @@ const gitIn = (cwd: string, args: string[]) => spawnSync('git', ['-C', cwd, ...a
  * A clean ledger holding only the outside voice: its brief rendered in a clean checkout of HEAD and sent verbatim, a reply that
  * names that checkout's REVIEWED_TREE, then judge. verify prints OUTSIDE_VOICE_RECORD only on a ledger like this.
  */
-function cleanVoice(extra: string[], reply = REPLY) {
+function cleanVoice(extra: string[], reply = REPLY, tree?: string) {
   if (!worktree) {
     worktree = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'outside-family-wt-'))), 'wt');
     const add = spawnSync('git', ['-C', ROOT, 'worktree', 'add', '--detach', worktree, 'HEAD'], { encoding: 'utf8', timeout: 120_000 });
@@ -51,9 +51,9 @@ function cleanVoice(extra: string[], reply = REPLY) {
   const inTree = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: worktree, encoding: 'utf8', timeout: 60_000 });
   const file = /file=(\S+)/.exec(inTree(['render', '--role', 'outside-voice', '--out', out, '--diff-base', gitIn(worktree, ['rev-parse', 'HEAD'])]).stdout)?.[1] ?? '';
   expect(dispatch(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', file]).status).toBe(0);
-  fs.writeFileSync(output, `REVIEWED_TREE: ${gitIn(worktree, ['rev-parse', 'HEAD^{tree}'])} ${worktree}\n` + reply);
+  fs.writeFileSync(output, `REVIEWED_TREE: ${tree ?? `${gitIn(worktree, ['rev-parse', 'HEAD^{tree}'])} ${worktree}`}\n` + reply);
   const c = inTree(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', output, '--merged', merged, ...extra]);
-  expect([c.status, c.stdout + c.stderr]).toEqual([0, expect.stringContaining('COLLECT: reader=outside-voice')]);
+  expect([c.status, c.stdout + c.stderr]).toEqual([0, expect.stringContaining(tree ? 'COLLECT_UNAVAILABLE: reader=outside-voice' : 'COLLECT: reader=outside-voice')]);
   expect(dispatch(['judge', '--ledger', ledger, '--merged', merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
   const saved = path.join(out, 'outside-voice.json');
   const v = dispatch(['verify', '--ledger', ledger, '--outside-voice-out', saved]);
@@ -197,6 +197,19 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     expect(JSON.parse(line.slice('OUTSIDE_VOICE_RECORD:'.length))).toEqual({ status: 'unavailable', provider: 'codex', model: 'unknown', family: 'unknown', reason: UNPROVEN_FAMILY });
     const w = write(line);
     expect([w.status, JSON.parse(w.stdout || '{}').outside_voice?.status]).toEqual([0, 'unavailable']);
+  }, 120_000);
+  // Value: protects=Step 19's automatic --outside-voice never stops a receipt write; fails_when=a wrong-tree reply's unavailable reason carries
+  //   the checkout's home path into the saved record, and write refuses the receipt as private (p3 outside-voice#1 on #4889); seam=collect, verify and write
+  test('a wrong-tree outside reply saves an unavailable record without checkout paths, and write accepts it', () => {
+    const t = setup();
+    const line = cleanVoice(['--native-model', 'anthropic/claude-opus-5-5'], REPLY, `${'b'.repeat(40)} ${path.join(t, 'elsewhere')}`)!;
+    const record = JSON.parse(line.slice('OUTSIDE_VOICE_RECORD:'.length));
+    expect([record.status, record.reason]).toEqual(['unavailable', expect.stringMatching(/^reviewed another tree: reported b{40} <checkout>, expected [0-9a-f]{40} <checkout>$/)]);
+    const leaked = path.join(t, 'leaked.json');
+    fs.writeFileSync(leaked, JSON.stringify({ ...record, reason: 'reviewed another tree: reported x /home/fixture-user/elsewhere' }));
+    expect(write('@' + leaked).status).toBe(1);
+    const w = write(line);
+    expect([w.status, JSON.parse(w.stdout || '{}').outside_voice?.reason], w.stderr).toEqual([0, record.reason]);
   }, 120_000);
   test('a receipt without outside_voice stays valid; validateReceipt rejects a same-family completed record', () => {
     const base = { schema_version: 1, head: 'a'.repeat(40), base: 'main' };
