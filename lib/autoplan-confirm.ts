@@ -115,6 +115,8 @@ type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: string; s
  * Earlier rounds' challenges and `changes` findings in this phase that are still open (full runs; a lean run has one
  * round): not answered at a gate, not settled, and neither repeated (`correlates` on a challenge or settled row) nor marked
  * fixed (`resolves`) by a later round. A later round staying silent on one, or naming it only in an ordinary finding, never closes it.
+ * An earlier Critical or High finding whose gate item was never answered (a plan revised before the owner answered) stays open the
+ * same way until a later round repeats it (any `correlates`) or marks it fixed, so the next gate still asks about it.
  */
 export function openEarlier(state: RunState, phase: string, current: FindingRow[] = []): FindingRow[] {
   if (state.lean) return [];
@@ -123,9 +125,20 @@ export function openEarlier(state: RunState, phase: string, current: FindingRow[
   const answered = settledIds(state);
   const ids = new Set(current.map(r => r.id));
   const covered = new Set(([...current, ...earlier] as ChallengeRow[]).flatMap(r => [...(r.user_challenge || r.changes || r.settled_by ? r.correlates ?? [] : []), ...(r.resolves ? [r.resolves] : [])]));
+  const unanswered = unansweredIds(state);
+  const repeated = new Set(current.flatMap(r => (r as ChallengeRow).correlates ?? []));
+  const blocking = (r: ChallengeRow) => (r.severity === 'Critical' || r.severity === 'High') && unanswered.has(r.id) && !repeated.has(r.id);
   const open = new Map<string, FindingRow>();
-  for (const r of earlier) if ((r.user_challenge || r.changes) && !r.settled_by && !answered.has(r.id) && !ids.has(r.id) && !covered.has(r.id)) open.set(r.id, r);
+  for (const r of earlier) if (((r.user_challenge || r.changes) ? !answered.has(r.id) : blocking(r)) && !r.settled_by && !ids.has(r.id) && !covered.has(r.id)) open.set(r.id, r);
   return [...open.values()];
+}
+
+/** Finding ids an earlier gate item named that no answer ever reached: the plan was revised before the owner answered that gate. */
+function unansweredIds(state: RunState): Set<string> {
+  const ids = (d: { origin?: string }) => (d.origin!.split('|')[1] ?? '').split('+').filter(id => id && id !== 'null');
+  const rows = readDecisions(state.out).filter(d => d.origin);
+  const answered = new Set(rows.filter(d => d.chosen != null && d.status !== 'pending').flatMap(ids));
+  return new Set(rows.flatMap(ids).filter(id => !answered.has(id)));
 }
 
 /** The origin tag of an open Critical/High finding's gate item: only `a` (its fix applied to the plan) settles it. */

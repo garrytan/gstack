@@ -283,7 +283,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     }
     // An open Critical or High finding the items above do not cover: rec applies its fix to the plan.
     const pairedOutside = new Set(twins.values());
-    for (const f of [...native, ...outside] as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>) {
+    for (const f of [...native, ...outside, ...carried.filter(c => !c.user_challenge && !c.changes)] as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>) {
       if (f.voice === 'outside' && pairedOutside.has(f.id)) continue;
       const group = [f, ...(twins.has(f.id) ? [byId.get(twins.get(f.id)!)!] : [])] as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>;
       if (group.some(g => challenged.has(g.id) || (g.user_challenge && directionIsOwners(owner, [g])) || g.settled_by)) continue;
