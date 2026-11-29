@@ -106,21 +106,50 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
   });
 
+  /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
+  const finishArgs = (f: ShipFx, lane: string) => {
+    const reviewed = f.run(path.join(path.dirname(RELEASE), 'gstack-wtree'), []).stdout.trim();
+    expect(f.run(RELEASE, ['version', '--base', 'main', '--bump', 'micro']).status).toBe(0);
+    const post = path.join(f.root, 'post.json');
+    expect(f.run(path.join(path.dirname(RELEASE), 'gstack-docs-candidate'), ['snapshot', '--out', post, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
+    return ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', lane];
+  };
+
   // Value: protects=finish's rerun on the stamped tree stops at the step budget with a clear line and the CI-carry way out;
   //   fails_when=it prints PREGATE: unreadable (exit 143) or keeps the fixed hour; why_new=Ember's gbrain finish (GST-4192);
   //   seam=gstack-pregate under bin()'s spawn limit
   test('finish: the stamped-tree pregate stops at step_timeout_s with PREGATE: time limit hit and the way out', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
-    const reviewed = f.run(path.join(path.dirname(RELEASE), 'gstack-wtree'), []).stdout.trim();
-    expect(f.run(RELEASE, ['version', '--base', 'main', '--bump', 'micro']).status).toBe(0);
-    const post = path.join(f.root, 'post.json');
-    expect(f.run(path.join(path.dirname(RELEASE), 'gstack-docs-candidate'), ['snapshot', '--out', post, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
+    const args = finishArgs(f, LANE);
     slow(f);
-    const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
+    const r = f.run(RELEASE, args);
     expect(r.status, r.stdout).toBe(3);
     expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("finish's pregate on the stamped tree", 2, FROM_REPO));
     expect(lineOf(r.stdout, 'STOP')).toContain('ship_lanes_from');
     expect(lineOf(r.stdout, 'STOP')).toContain('gstack-ci-carry wait --base main');
+    expect(lineOf(r.stdout, 'STOP')).toContain('rerun finish with --step-timeout <s> above 2');
+    expect(r.stdout).not.toContain('unreadable');
+  });
+
+  // Value: protects=finish's other pregate, the preflight stage it runs when a CI-mapped lane is deferred to accept, stops at the
+  //   step budget the same way; fails_when=that branch loses its time-limit check and prints PREGATE: preflight unreadable (exit 143);
+  //   why_new=/gstack-ship pass 1 testing finding on GST-4192; seam=gstack-evidence record-ci with no CI run, gstack-pregate --stage preflight
+  test('finish: the deferred-lane preflight stage stops at step_timeout_s with PREGATE: time limit hit', () => {
+    const FREE = "printf ' 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [1.00ms]\\n' >&2";
+    const PROFILE = { workflow: 'free.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['suite'], artifact: 'tested-tree', os: 'Linux' };
+    const f = fx({
+      '.gstack/pregate.json': policyText({ step_timeout_s: 2, run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: "printf 'test/a.test.ts\\n'" } } }),
+      '.github/workflows/free.yml': 'name: Free\non: [pull_request, workflow_dispatch]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n',
+    });
+    const world: FakeWorld = { runs: [], jobs: {}, trees: {} };
+    fs.writeFileSync(path.join(f.root, 'world.json'), JSON.stringify(world));
+    f.gh(fakeGhScript(path.join(f.root, 'world.json')));
+    const args = finishArgs(f, `free=${FREE}`);
+    slow(f);
+    const r = f.run(RELEASE, args);
+    expect(r.status, r.stdout).toBe(3);
+    expect(lineOf(r.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: DEFERRED label=free /);
+    expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("finish's pregate preflight on the stamped tree", 2, FROM_REPO));
     expect(lineOf(r.stdout, 'STOP')).toContain('rerun finish with --step-timeout <s> above 2');
     expect(r.stdout).not.toContain('unreadable');
   });

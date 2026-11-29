@@ -639,9 +639,10 @@ tree) and `push` (the pre-push guards). The budget is, in order:
 2. `step_timeout_s` in the base branch's `.gstack/pregate.json`;
 3. 3600 s.
 
-Only the base branch's copy counts, so a branch that raises the default waits
-until that change lands (under `--policy-from head` any other difference already
-keeps the base policy). pregate never reads the key itself; a value that is not
+Only the base branch's copy counts, so a branch that changes the default waits
+until that change lands: `gstack-ship-preflight --policy-from head` ignores the
+branch's value, and `finish` and `accept` keep the base policy for a branch whose
+copy changes anything but its lanes. pregate never reads the key itself; a value that is not
 a whole number from 1 to 86400 refuses the policy with `PREGATE_CONFIG_INVALID`.
 
 When the budget runs out, the command stops `gstack-pregate` (which kills its
