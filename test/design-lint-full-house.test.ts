@@ -165,13 +165,14 @@ describe.skipIf(!hasBrowser)('--full-house: gaps found in review (GST-4159)', ()
 
   test('an outer box cutting its own text is reported even when an inner box inside it cuts its text too, and an inner cut alone is never blamed on the outer box', async () => {
     const css = 'main { padding: 24px } .outer { width: 200px; margin: 0 0 8px; white-space: nowrap; overflow: hidden; font: 20px/20px sans-serif } .o-narrow { width: 150px } '
-      + '.inner { display: inline-block; width: 60px; overflow: hidden; vertical-align: top } .wide { display: inline-block; width: 400px; height: 4px }';
+      + '.inner { display: inline-block; width: 60px; overflow: hidden; vertical-align: top } .wide { display: inline-block; width: 400px; height: 4px } .o-inline { width: 80px } .truncate { overflow: hidden }';
     const body = '<main><div class="outer o-both"><span class="inner">INNER LONG NAME</span> OUTER TEXT THAT RUNS FAR PAST ITS EDGE</div>'
-      + '<div class="outer o-narrow"><span class="inner">INNER LONG NAME</span><i class="wide"></i></div></main>';
+      + '<div class="outer o-narrow"><span class="inner">INNER LONG NAME</span><i class="wide"></i></div>'
+      + '<div class="outer o-inline"><span class="truncate">A VERY LONG PLAYER NAME HERE</span></div></main>';
     const { open } = await measure(page('nested-cuts.html', css, body));
     const locs = open.filter((f) => f.rule === 'text-clipped').map((f) => f.app!.locator);
     expect(locs.filter((l) => /span\.inner/.test(l))).toHaveLength(2);
-    expect(locs.filter((l) => !/span\.inner/.test(l))).toEqual([expect.stringContaining('o-both')]);
+    expect(locs.filter((l) => !/span\.inner/.test(l))).toEqual([expect.stringContaining('o-both'), expect.stringContaining('o-inline')]);
   }, 60_000);
 
   test('a section with more line boxes than text-overlap checks is incomplete, never measured clean', async () => {

@@ -374,7 +374,8 @@ export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
     for (const t of P.text(P, el)) {
       let il = -Infinity, ir = Infinity;
       for (let e: Element | null = t.host; e && e !== el; e = cparent(e)) {
-        if (getComputedStyle(e).overflowX === 'visible') continue;
+        const ecs = getComputedStyle(e);
+        if (ecs.overflowX === 'visible' || /^(inline|contents)$/.test(ecs.display)) continue;
         const x0 = e.getBoundingClientRect().left + e.clientLeft;
         il = Math.max(il, x0); ir = Math.min(ir, x0 + e.clientWidth);
       }
