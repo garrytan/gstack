@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.105.1.0] - 2026-11-29
+
+**/make-pdf now gets picked when you ask for any PDF, not only when you hand it a markdown file.** Its description and triggers now tell agents to use it for letters, essays, reports and resumes delivered as PDFs, and to run its one command instead of hand-writing a Python PDF script with ReportLab, WeasyPrint or fpdf.
+
 ## [1.105.0.0] - 2026-11-29
 
 **/gstack-ship's release steps now let a repo with slow tests set how long the whole test check may run, and say clearly when it ran out of time.** Before, the release, final-check and push steps stopped the check after a fixed hour and printed `PREGATE: unreadable (exit 143)`, which looked like a crash. Now `gstack-ship-release finish`, `accept` and `push` take `--step-timeout <seconds>` (up to 24 hours), the same flag the test step already had, and a repo can set the default for all of them once with `step_timeout_s` in `.gstack/pregate.json`. When the limit is reached, the step prints `PREGATE: time limit hit` and says what to do next, which is to let CI's full run cover the slow tests or to allow more time.
