@@ -90,8 +90,12 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const voices = reopens.length * (run.outside_enabled ? 2 : 1);
   const shadow_usd = Math.round([...ledger.settled.filter(s => !voice(s)).map(s => (s.usd === 'unknown' ? s.reserved_usd : s.usd)), ...ledger.reserved.filter(r => !voice(r)).map(r => r.estimate_usd)].reduce((a, b) => a + b, 0) * 1e6) / 1e6;
   const rounds: RoundState = { history: run.history ?? [], max_rounds: run.max_rounds ?? null, round_grants: run.round_grants };
-  const will_reopen = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && !atCap(rounds, p));
-  const will_reopen_why = will_reopen.length ? `rec reopens ${will_reopen.join(',')} with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p)}`).join(' ')}`
+  const left = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && !atCap(rounds, p));
+  const round_usd = Math.round(left.length * (run.outside_enabled ? 2 : 1) * per_voice_usd * 100) / 100;
+  const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
+  const will_reopen = unfunded ? [] : left;
+  const will_reopen_why = unfunded ? `not enough spend headroom for another round (${usd(summary.headroom_usd!)} < ${usd(round_usd)}): relay now, or raise the cap with gstack-autoplan budget and revise first`
+    : will_reopen.length ? `rec reopens ${will_reopen.join(',')} with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p)}`).join(' ')}`
     : run.lean ? 'lean run: accepted changes apply without re-review'
     : !reopens.length ? 'rec reopens nothing'
     : rounds.max_rounds == null ? 'uncapped run: no round cap to finish first'

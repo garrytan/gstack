@@ -50,6 +50,13 @@ describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second
     const unpinned = no({ scope_flags: {} as typeof base.scope_flags, history: reopened });
     expect(unpinned.reopens).toEqual(['ceo', 'design', 'dx', 'eng']);
     expect(unpinned.will_reopen).toEqual([]);
+    // a round the cap cannot fund would stop the run incomplete, so the gate relays as it is
+    const broke = path.join(TMP, 'broke'); fs.mkdirSync(broke, { recursive: true });
+    fs.writeFileSync(path.join(broke, 'spend.json'), JSON.stringify({ schema_version: 1, cap_usd: 21, spent_usd: 20, reserved: [], released: [], settled: [{ attempt: 'a1', usd: 20, reserved_usd: 5, at: 't' }] }));
+    const unfunded = gateCost(broke, list('b'), { ...base, spend_cap_usd: 21 });
+    expect(unfunded.will_reopen).toEqual([]);
+    expect(willReopenLine(unfunded, '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (not enough spend headroom for another round (1.00 < 20.00): relay now, or raise the cap with gstack-autoplan budget and revise first)');
+    expect(gateCost(broke, list('b'), { ...base, spend_cap_usd: 21, outside_enabled: false }).will_reopen).toEqual([]);
     // a round grant raises the cap, so a phase at max_rounds with a grant has a round left
     expect(no({ history: reopened, round_grants: { eng: 1 } } as Partial<typeof base>).will_reopen).toEqual(['eng']);
   });
