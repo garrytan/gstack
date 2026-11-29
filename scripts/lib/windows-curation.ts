@@ -418,6 +418,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'drives bin/gstack-ship-release, gstack-approvals, gstack-docs-candidate and gstack-wtree (shebangs) through test/helpers/ship-bin-fixture.ts like test/ship-rereview-triggers.test.ts; windows-latest fails every case at the first bin spawn (windows-scoped-shard, run 42139467391)',
   },
   {
+    file: 'test/ship-release-step-timeout.test.ts',
+    reason: 'drives bin/gstack-ship-release, gstack-ship-preflight, gstack-pregate, gstack-docs-candidate and gstack-wtree (shebangs) and a sleeping sh guard through test/helpers/ship-bin-fixture.ts like test/ship-release.test.ts, which windows-latest fails at the first bin spawn',
+  },
+  {
     file: 'test/ship-receipt-public-safe.test.ts',
     reason: 'drives bin/gstack-ship-receipt, gstack-ship-release, gstack-approvals, gstack-docs-candidate and gstack-wtree (shebangs) through test/helpers/ship-bin-fixture.ts like test/ship-finish-ruled-notes.test.ts, which windows-latest fails at the first bin spawn (windows-scoped-shard, run 42139467391)',
   },
