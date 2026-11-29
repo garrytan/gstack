@@ -582,6 +582,9 @@ describe('the full-house layout gate (GSTA-908)', () => {
     expect(fs.readdirSync(path.join(r.dir, 'layout'))).toEqual([]);
     expect(decide(r.dir, WEB, T0).reasons.filter(x => x.startsWith('record_unreadable'))).toEqual([]);
     expect(fhReasons(r.dir)[0]).toStartWith('full_house_unchecked');
+    fs.rmSync(path.join(r.dir, 'layout'), { recursive: true });
+    fs.writeFileSync(path.join(r.dir, 'layout'), 'not a directory');
+    expect(await runLayout(r.dir, { engine: () => ({ engine: null, probe: { ok: false, reason: 'NEEDS_ASIDE', detail: 'test' }, error: 'no browser available (test)' }) as never }, () => T0)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('cannot write') } });
   });
 });
 

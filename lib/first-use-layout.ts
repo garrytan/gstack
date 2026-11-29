@@ -42,7 +42,7 @@ export async function runLayout(dir: string, deps: Pick<AppOptions, 'engine' | '
     fs.writeFileSync(tmp, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
     fs.renameSync(tmp, file);
   } catch (e) {
-    fs.rmSync(tmp, { force: true });
+    try { fs.rmSync(tmp, { force: true }); } catch { /* the layout directory itself is unusable */ }
     return { error: { code: 'FIRST_USE_RECORD_INVALID', detail: `cannot write ${file}: ${(e as Error).message}` } };
   }
   return { receipt, file };
