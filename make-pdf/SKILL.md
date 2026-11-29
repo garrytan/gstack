@@ -2,7 +2,7 @@
 name: make-pdf
 preamble-tier: 1
 version: 1.0.0
-description: "Turn any markdown file into a publication-quality PDF. Use for: markdown to pdf, generate pdf, make pdf, export pdf. (gstack)"
+description: "Read before you create, write, format, export or deliver any PDF (essays, letters, reports, resumes or markdown files): builds a publication-quality PDF. Use for: markdown to pdf, generate pdf, make pdf, export pdf. (gstack)"
 triggers:
   - markdown to pdf
   - generate pdf
