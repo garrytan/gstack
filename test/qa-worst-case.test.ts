@@ -160,4 +160,28 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
     fs.symlinkSync(fs.mkdtempSync(path.join(ROOT, 'other-')), dir);
     expect(app.scratch(tmp)).toBe('WORST_CASE_SCRATCH: unavailable (not created, a symlink or not yours)');
   });
+
+  test('untracked nested repos and directory symlinks do not hide a later untracked edit', () => {
+    for (const make of [
+      (root: string) => spawnSync('git', ['init', '-q', path.join(root, 'aa')], { timeout: 10_000 }),
+      (root: string) => fs.symlinkSync(fs.mkdtempSync(path.join(ROOT, 'dir-')), path.join(root, 'alink')),
+    ]) {
+      const app = product();
+      make(app.root);
+      fs.writeFileSync(path.join(app.root, 'zz.txt'), 'one\n');
+      started(app);
+      fs.writeFileSync(path.join(app.root, 'zz.txt'), 'two\n');
+      expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
+    }
+  });
+
+  test('a fixture committed during the run is caught', () => {
+    const app = product();
+    started(app);
+    fs.writeFileSync(path.join(app.root, 'src/members.worst-case.json'), '[]\n');
+    app.git('add', '.');
+    app.git('commit', '-q', '-m', 'fixture');
+    expect(app.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+    expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
+  });
 });

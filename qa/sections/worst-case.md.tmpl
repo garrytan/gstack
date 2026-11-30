@@ -56,7 +56,7 @@ documents; never add the switcher for this pass alone.
 ```bash
 _WC_REPO=$(cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd -P)
 _WC_DIR="${TMPDIR:-/tmp}/gstack-worst-case-$(printf '%s' "$_WC_REPO" | cksum | cut -d ' ' -f 1)"
-_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff HEAD --binary -- . "$_x" 2>/dev/null; git -C "$_WC_REPO" -c core.quotePath=false ls-files -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && git hash-object --stdin-paths); }
+_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" rev-parse -q --verify HEAD; git -C "$_WC_REPO" symbolic-ref -q HEAD; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff --binary -- . "$_x"; git -C "$_WC_REPO" diff --cached --binary -- . "$_x"; git -C "$_WC_REPO" ls-files -z -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && xargs -0 cksum 2>&1); }
 mkdir -p "$_WC_DIR" && [ ! -L "$_WC_DIR" ] && [ -O "$_WC_DIR" ] && chmod 700 "$_WC_DIR" && _WC_REAL=$(cd "$_WC_DIR" && pwd -P) || _WC_REAL=
 case "$_WC_REAL/" in
   /) echo "WORST_CASE_SCRATCH: unavailable (not created, a symlink or not yours)" ;;
@@ -81,11 +81,16 @@ Check demo first, then worst-case, empty, one and many, at the real container wi
 and RTL when the app supports them (a dark theme, an RTL locale or `dir` handling).
 Dark without an app toggle: `$B cdp Emulation.setEmulatedMedia '{"features":[{"name":"prefers-color-scheme","value":"dark"}]}'`
 (Aside: the same method through `pg._sendToTarget`). RTL without a locale switch: set
-`document.documentElement.dir = 'rtl'` in the page. Screenshot each and read every screenshot. Lint each URL-reachable state with
-`~/.claude/skills/gstack/bin/gstack-design-lint --scope app --full-house`, passing `--within`
-the component's selector, `--wait-for` the last row's selector, one `--viewport` per
-checked size (`320x800`, the widest layout, and `720x480` for 200% zoom of a 1440 px
-window) and `--url` the state's address.
+`document.documentElement.dir = 'rtl'` in the page. Screenshot each and read every screenshot.
+
+Lint each URL-reachable state. In the same command, set `_WC_SEL` to the component's
+selector, `_WC_READY` to a selector present once the state renders (the last row; the
+empty-state container for empty), `_WC_WIDE` to the widest layout (`1920x1080`) and
+`_WC_URL` to the state's address; `720x480` is 200% zoom of a 1440 px window:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-design-lint --scope app --full-house --within "$_WC_SEL" --wait-for "$_WC_READY" --viewport 320x800 --viewport "$_WC_WIDE" --viewport 720x480 --url "$_WC_URL"
+```
 
 States injected only in the browser cannot be linted (it opens its own page); record
 "design-lint not run: browser-injected state".
@@ -119,7 +124,7 @@ field that handled every state, with the values it was tested with.
 ```bash
 _WC_REPO=$(cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd -P)
 _WC_DIR="${TMPDIR:-/tmp}/gstack-worst-case-$(printf '%s' "$_WC_REPO" | cksum | cut -d ' ' -f 1)"
-_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff HEAD --binary -- . "$_x" 2>/dev/null; git -C "$_WC_REPO" -c core.quotePath=false ls-files -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && git hash-object --stdin-paths); }
+_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" rev-parse -q --verify HEAD; git -C "$_WC_REPO" symbolic-ref -q HEAD; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff --binary -- . "$_x"; git -C "$_WC_REPO" diff --cached --binary -- . "$_x"; git -C "$_WC_REPO" ls-files -z -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && xargs -0 cksum 2>&1); }
 if ! git -C "$_WC_REPO" rev-parse --git-dir >/dev/null 2>&1; then echo "WORST_CASE_TREE: unavailable (not a git repository)"
 elif [ -L "$_WC_DIR" ] || [ ! -O "$_WC_DIR" ] || [ ! -f "$_WC_DIR/tree-before.txt" ]; then echo "WORST_CASE_TREE: unavailable (no snapshot from this run)"
 elif _wc_tree | cmp -s - "$_WC_DIR/tree-before.txt"; then echo "WORST_CASE_TREE: unchanged"
