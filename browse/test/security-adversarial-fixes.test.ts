@@ -84,6 +84,22 @@ describe('snapshot in PAGE_CONTENT_COMMANDS', () => {
   });
 });
 
+describe('page-controlled outputs in PAGE_CONTENT_COMMANDS', () => {
+  // Value: protects=tabs, network, storage and inspect output (page titles,
+  //   URLs, headers, storage values, DOM) reaches the agent inside the
+  //   untrusted envelope, while js and eval stay raw for the renderer;
+  //   fails_when=one of the four is dropped from the set or js/eval is
+  //   added; why_new=the snapshot test pins only snapshot; seam=none
+  test('page reads are enveloped; js/eval stay raw: the renderer parses their output', () => {
+    for (const cmd of ['tabs', 'network', 'storage', 'inspect']) {
+      expect(PAGE_CONTENT_COMMANDS.has(cmd)).toBe(true);
+    }
+    for (const cmd of ['js', 'eval']) {
+      expect(PAGE_CONTENT_COMMANDS.has(cmd)).toBe(false);
+    }
+  });
+});
+
 // The transcript classifier (Haiku) and its tool_output parameter were
 // removed along with sidebar-agent.ts's tool-result scan pipeline. The
 // combineVerdict tests above retain the transcript_classifier vote-handling
