@@ -464,4 +464,50 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     expect(r.status).toBe(EXIT.usage);
     expect(r.err).toContain('--run clears pregate.json/remote_gate only when the base branch\'s .gstack/pregate.json declares remote_gate_runs');
   }, 120_000);
+
+  // Value: protects=gbrain#10794, whose macos-validation.yml/macos-26 lane its dispatch run's gate skipped (GBRA-963); fails_when=that lane stays uncleared, the receipt stops saying the gate skipped its tests, or the same run clears the remote gate, a stamp-only predecessor, a mixed profile or an unopted profile
+  test('a platform lane clears from a dispatch run whose gate skipped every job of its profile, at the exact head only, and the remote gate never does (GBRA-963)', async () => {
+    const repo = fixture();
+    const gated = repo.git('rev-parse', 'HEAD');
+    const MAC = 'macOS 26 validation';
+    const PLATFORM = 'macos-validation.yml/macos-26';
+    const PROFILE: RunProfile = { workflow: 'macos-validation.yml', events: ['workflow_dispatch'], jobs: [MAC], artifact: 'macos-26-tree', os: 'macOS', skippable: { jobs: [MAC], gate: 'changes', scripts: ['scripts/ci-macos-scope.sh'], dispatch: true } };
+    const obligation = { lane: PLATFORM, platform: 'macos', workflow: 'macos-validation.yml', job: 'macos-26', tests: ['test/a.test.ts', 'test/b.test.ts'], receipt: null };
+    const at = (head: string, o: { profile?: RunProfile; jobs?: ApiJob[]; log?: string; gateRuns?: RunCheck['gateRuns'] } = {}): RunCheck => {
+      const c = check(repo, []);
+      const run = (id: number): ApiRun => {
+        if (id !== 300) throw new Error('HTTP 404');
+        return { id, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_sha: head, path: '.github/workflows/macos-validation.yml', created_at: '2026-10-29T10:00:00Z', updated_at: '2026-10-29T10:30:00Z', repository: { full_name: 'fx/fx' }, head_repository: { full_name: 'fx/fx' } };
+      };
+      return { ...c, profiles: { ...PROFILES, [PLATFORM]: o.profile ?? PROFILE }, ...(o.gateRuns ? { gateRuns: o.gateRuns } : {}), unchanged: () => null,
+        deps: { ...c.deps, run, runsForHead: (_wf, sha) => (sha === head ? [run(300)] : []), jobs: () => o.jobs ?? [{ id: 7, name: 'changes', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }], artifact: () => { throw new Error('no artifact named macos-26-tree'); }, jobLog: id => { if (id !== 7) throw new Error('HTTP 404'); return o.log ?? `2026-10-29T10:01:02.1000000Z GSTACK_SKIP ${MAC}`; } } };
+    };
+    const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}` : `cleared ${d.receipt}`);
+    const base = await pregateAt(repo);
+    const file: PregateFile = { ...base, requires_remote: [obligation] };
+    const url = 'https://github.com/fx/fx/actions/runs/300';
+    const d = clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work);
+    if ('refused' in d) throw new Error(d.message);
+    expect(d).toEqual({ receipt: `run tree=${file.tree.slice(0, 12)} tests=0 gate_skipped=2 runs=300/1 profiles=${PLATFORM} heads=${gated.slice(0, 12)} verified=2026-10-29T12:00:00.000Z`, attested: false, substitution: undefined });
+    const cleared = clearObligation(structuredClone(file), PLATFORM, d.receipt, 'test');
+    expect(verifyPregate(repo.work, cleared, { tree: file.tree } as any)).toMatchObject({ ok: true });
+    const out = path.join(repo.work, '.gstack/tmp/pregate.json');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, JSON.stringify(cleared));
+    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
+    expect([bound.status, bound.out.includes(d.receipt)]).toEqual([EXIT.ok, true]);
+
+    const gateFile: PregateFile = { ...base };
+    expect(msg(clearDecision(gateFile, LANE, { runs: ['300'], evidence: at(gated, { gateRuns: { profiles: [PLATFORM], inventory: 'true' } }) }, repo.work))).toContain('reason=no_verified_run');
+    const mixed = { ...PROFILE, jobs: ['full-suite', MAC] };
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: mixed, jobs: [{ id: 7, name: 'changes', conclusion: 'success' }, { name: 'full-suite', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }] }) }, repo.work))).toContain('reason=artifact_missing');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: { ...PROFILE, skippable: { ...PROFILE.skippable!, dispatch: undefined } } }) }, repo.work))).toContain('reason=job_skipped');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { log: '2026-10-29T10:01:02.1000000Z macOS cells: skip' }) }, repo.work))).toContain('reason=job_skipped');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { jobs: [{ id: 7, name: 'changes', conclusion: 'failure' }, { name: MAC, conclusion: 'skipped' }] }) }, repo.work))).toContain('reason=job_skipped');
+
+    stamp(repo);
+    const stamped = await pregateAt(repo);
+    const later: PregateFile = { ...stamped, requires_remote: [obligation] };
+    expect(msg(clearDecision(later, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work))).toContain(`reason=gate_skipped_head_mismatch — run 300 attempt 1 skipped every job of ${PLATFORM} at head ${gated.slice(0, 12)}, not pregate.json's head ${later.head!.slice(0, 12)}`);
+  }, 120_000);
 });

@@ -444,7 +444,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: !isGate }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);
@@ -472,9 +472,12 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   if (trees.length > 1) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=tree_mismatch — the runs tested different trees (${trees.map(t => t.slice(0, 12)).join(', ')}); ${lane} stays uncleared` };
   const off = red && evidence.find(e => e.head_sha !== file.head || e.tree !== file.tree);
   if (off) return { refused: 'PREGATE_RECEIPT_INVALID', message: `FLAKY_EXCEPTION: refused reason=head_mismatch — run ${off.run_id} attempt ${off.run_attempt} tested head ${off.head_sha.slice(0, 12)} tree ${off.tree.slice(0, 12)}, not pregate.json's head ${(file.head ?? '').slice(0, 12)} tree ${file.tree.slice(0, 12)}; an exception binds the exact head and tree, never a stamp-only predecessor; ${lane} stays uncleared` };
+  const skippedAll = evidence.find(e => e.gate_skipped);
+  if (skippedAll && isGate) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=gate_skipped_remote_gate — run ${skippedAll.run_id} ran no tests because its gate skipped every job, and that never clears ${lane}; ${lane} stays uncleared` };
+  if (skippedAll && (skippedAll.head_sha !== file.head || skippedAll.tree !== file.tree)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=gate_skipped_head_mismatch — run ${skippedAll.run_id} attempt ${skippedAll.run_attempt} skipped every job of ${skippedAll.profile} at head ${skippedAll.head_sha.slice(0, 12)}, not pregate.json's head ${(file.head ?? '').slice(0, 12)} tree ${file.tree.slice(0, 12)}; a run whose gate skipped every job clears only at the exact head and tree, never a stamp-only predecessor; ${lane} stays uncleared` };
   const sub = treeSubstitution(file, trees[0]!, lane, repoRoot, allowRepoCommands);
   if ('refused' in sub) return { ...sub, message: `REUSE: refused reason=tree_not_stamp_only — ${sub.message}` };
-  const idle = evidence.filter(e => (e.tests ?? e.files.length) === 0);
+  const idle = evidence.filter(e => !e.gate_skipped && (e.tests ?? e.files.length) === 0);
   if (idle.length) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=no_tests — ${idle.map(e => `run ${e.run_id} (${e.profile})`).join(', ')} records no tests; ${lane} stays uncleared` };
   const required = new Set(file.requires_remote?.find(r => r.lane === lane)?.tests ?? []);
   let skippedCount = 0;
@@ -493,7 +496,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
     }
     for (const f of listed) required.add(f);
   }
-  const missing = uncoveredFiles([...required], evidence);
+  const missing = skippedAll ? [] : uncoveredFiles([...required], evidence);
   const imported = missing.length ? importedTestLines(repoRoot, missing, [...required]) : [];
   if (missing.length) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=${isGate ? 'inventory_uncovered' : 'tests_uncovered'} — ${missing.length} of the ${required.size} test file(s) ${lane} must cover appear in no run's tree.json (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''})${imported.length ? `; ${imported.join('; ')}` : ''}; ${lane} stays uncleared` };
   const granted = red ? flakyDecision(file, lane, check, red, flaky!, repoRoot) : null;
@@ -507,7 +510,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const tests = evidence.reduce((n, e) => n + (e.tests ?? e.files.length), 0);
   const accepted = sub.substitution ? ` accepted-for=${file.tree.slice(0, 12)} stamp-only=${sub.substitution.files.length}` : '';
   const exception = granted?.exception;
-  return { receipt: `${isGate ? 'remote-gate' : 'run'} tree=${trees[0]!.slice(0, 12)} tests=${tests}${skippedCount ? ` skipped=${skippedCount}` : ''}${exception ? ` exception=${exception.grant} cases=${exception.cases.length}` : ''}${accepted} ${runReceiptFields(evidence, check.now)}`, attested: false, substitution: sub.substitution, ...(exception ? { exception } : {}) };
+  return { receipt: `${isGate ? 'remote-gate' : 'run'} tree=${trees[0]!.slice(0, 12)} tests=${tests}${skippedCount ? ` skipped=${skippedCount}` : ''}${skippedAll ? ` gate_skipped=${required.size}` : ''}${exception ? ` exception=${exception.grant} cases=${exception.cases.length}` : ''}${accepted} ${runReceiptFields(evidence, check.now)}`, attested: false, substitution: sub.substitution, ...(exception ? { exception } : {}) };
 }
 
 /** Record the receipt that clears one obligation (a run URL, an evidence-bundle lane label, or a remote gate report, with the stamp-only substitution when one was accepted). */

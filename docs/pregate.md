@@ -976,6 +976,16 @@ print untrusted text, such as a changed file's name, at the start of a log line:
 }
 ```
 
+<a id="skippable-dispatch-all"></a>**When the gate skips every job of a platform lane's profile (GBRA-963).** A
+dispatch run whose gate skipped every job its profile lists (a TypeScript-only change on a workflow whose one job is a
+macOS cell, say) ran no tests, so it has no `tree.json` and no runner OS to check. `gstack-pregate clear --remote
+<lane> --run-url <url>` still clears that platform lane from it when every check above holds for every job and the run
+is at pregate.json's exact head and tree (a stamp-only predecessor refuses as `gate_skipped_head_mismatch`). The
+receipt says so: `run tree=<tree> tests=0 gate_skipped=<n> runs=…`, where n counts the lane's selected test files the
+gate skipped. The remote gate never clears this way, a profile with even one job that ran still needs that job's
+`tree.json`, OS and tests, and CI carry, main-push reuse and land's merged-tree run still refuse such a run as
+`artifact_missing`.
+
 <a id="tree-log-step"></a>**When artifact storage is full: `tree_log_step` (HARN-118).** A
 private repository whose GitHub Actions storage quota is spent still runs its
 jobs green, but `upload-artifact` fails with "Artifact storage quota has been
