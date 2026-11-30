@@ -62,6 +62,10 @@ export const PAGE_CONTENT_COMMANDS = new Set([
   // primary read path, so unwrapped snapshot output is the biggest ingress
   // for indirect prompt injection. Envelope it like every other read.
   'snapshot',
+  // Page titles, request URLs and headers, storage values and DOM/CSS are
+  // page-controlled text too, so these reads get the same envelope.
+  'tabs', 'network', 'storage', 'inspect',
+  // js and eval stay out: lib/aside-render.ts and make-pdf read their raw output.
 ]);
 
 /**
