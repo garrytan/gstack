@@ -36,7 +36,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { amendmentSteps, answerGate, closeDeferred, recommendGate } from '../lib/autoplan-gate';
 import { checkCeoOnlyFlags, finishRun, refuseCeoOnly } from '../lib/autoplan-ceo-only';
-import { gateCost, gateCostPayload, renderGateCost, type GateCost } from '../lib/autoplan-gate-cost';
+import { gateCost, gateCostPayload, renderGateCost, willReopenLine, type GateCost } from '../lib/autoplan-gate-cost';
 import { attemptEstimate, changeBudget, escalateLine, liftStop } from '../lib/autoplan-budget';
 import { DEFAULT_CARRY_CHECK_CAP_USD, submitCarryCheck } from '../lib/autoplan-carry';
 import { ANSWERED_BY_RE } from '../lib/gate-list';
@@ -276,12 +276,12 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
     payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, out } };
 }
 
-/** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts). */
+/** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
 function gateLines(state: RunState, out: string): string[] {
   const relay = capyRelayLine(out);
   const cost = gateCostOf(state, out);
   const escalate = escalateLine(state);
-  return [`GATE: gate_rev=${state.gate_rev} render with: gstack-gate render ${path.join(out, 'gate.json')}`, ...(escalate ? [escalate] : []), ...(cost ? renderGateCost(cost) : []), ...(relay ? [relay] : [])];
+  return [`GATE: gate_rev=${state.gate_rev} render with: gstack-gate render ${path.join(out, 'gate.json')}`, ...(escalate ? [escalate] : []), ...(cost ? [...renderGateCost(cost), willReopenLine(cost, out)] : []), ...(relay && !cost?.will_reopen.length ? [relay] : [])];
 }
 function gateCostOf(state: RunState, out: string): GateCost | undefined {
   const gateFile = path.join(out, 'gate.json');

@@ -11,6 +11,7 @@
  * the run has been reserving.
  */
 import * as path from 'node:path';
+import { atCap, roundCap, roundOf, type RoundState } from './autoplan-budget';
 import { PHASES } from './autoplan-prompts';
 import { readDecisions } from './autoplan-state';
 import type { GateList } from './gate-list';
@@ -30,9 +31,13 @@ export interface GateCost {
   rec_more_usd: number;
   /** A lean run (R65): accepted plan changes apply without re-review, so they reopen nothing. */
   lean?: boolean;
+  /** Phases `rec` reopens that already ran and have a review round left under the cap: answering this gate starts that round, which can raise new issues and a second owner ask (GATE_WILL_REOPEN_REVIEW). */
+  will_reopen: string[];
+  /** Why `will_reopen` reads as it does: the phases with their rounds used of the cap, or why nothing is left to run first. */
+  will_reopen_why: string;
 }
 
-export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | undefined>; lean?: unknown }
+export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>> }
 
 const usd = (n: number) => n.toFixed(2);
 
@@ -84,7 +89,24 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const reopens = recReopens(list, run, priorChoices(outDir, list.gate_rev));
   const voices = reopens.length * (run.outside_enabled ? 2 : 1);
   const shadow_usd = Math.round([...ledger.settled.filter(s => !voice(s)).map(s => (s.usd === 'unknown' ? s.reserved_usd : s.usd)), ...ledger.reserved.filter(r => !voice(r)).map(r => r.estimate_usd)].reduce((a, b) => a + b, 0) * 1e6) / 1e6;
-  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(run.lean ? { lean: true } : {}) };
+  const rounds: RoundState = { history: run.history ?? [], max_rounds: run.max_rounds ?? null, round_grants: run.round_grants };
+  const left = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && !atCap(rounds, p));
+  const round_usd = Math.round(left.length * (run.outside_enabled ? 2 : 1) * per_voice_usd * 100) / 100;
+  const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
+  const will_reopen = unfunded ? [] : left;
+  const will_reopen_why = unfunded ? `not enough spend headroom for another round (${usd(summary.headroom_usd!)} < ${usd(round_usd)}): relay now, or raise the cap with gstack-autoplan budget and revise first`
+    : will_reopen.length ? `rec reopens ${will_reopen.join(',')} with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p)}`).join(' ')}`
+    : run.lean ? 'lean run: accepted changes apply without re-review'
+    : !reopens.length ? 'rec reopens nothing'
+    : rounds.max_rounds == null ? 'uncapped run: no round cap to finish first'
+    : 'every phase rec reopens is at its round cap';
+  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(run.lean ? { lean: true } : {}), will_reopen, will_reopen_why };
+}
+
+/** The line under GATE: whether relaying this gate now means a second owner ask after the next review round, and the pre-owner revise that avoids it. */
+export function willReopenLine(c: GateCost, outDir: string): string {
+  if (!c.will_reopen.length) return `GATE_WILL_REOPEN_REVIEW: no (${c.will_reopen_why})`;
+  return `GATE_WILL_REOPEN_REVIEW: yes (${c.will_reopen_why}): relaying now reopens review after the owner answers and can ask them again. First fold the fixes that need no owner into draft 2 and run gstack-autoplan revise --out ${outDir} --plan <draft 2> while the gate is pending, so that round runs before the first ask. Relay now (gstack-owner-brief render --captain --allow-reopen) only for a real product fork, or when revise prints reopened=none or there is nothing to fold`;
 }
 
 /** The two printed lines: the ledger at this gate, and the price of `rec`. */
@@ -105,7 +127,7 @@ export function renderGateCost(c: GateCost): string[] {
 /** The JSON payload beside the printed lines. */
 export function gateCostPayload(c: GateCost): Record<string, unknown> {
   const s = c.summary;
-  return { spent_usd: s.spent_usd, worst_case_usd: s.worst_case_usd, cap_usd: s.cap_usd, headroom_usd: s.headroom_usd, attempts: c.attempts, ...(c.shadow_usd ? { shadow_usd: c.shadow_usd } : {}), unknown_count: s.unknown_count, rec_reopens: c.reopens, rec_voices: c.voices, per_voice_usd: c.per_voice_usd, rec_more_usd: c.rec_more_usd };
+  return { spent_usd: s.spent_usd, worst_case_usd: s.worst_case_usd, cap_usd: s.cap_usd, headroom_usd: s.headroom_usd, attempts: c.attempts, ...(c.shadow_usd ? { shadow_usd: c.shadow_usd } : {}), unknown_count: s.unknown_count, rec_reopens: c.reopens, rec_voices: c.voices, per_voice_usd: c.per_voice_usd, rec_more_usd: c.rec_more_usd, will_reopen_review: c.will_reopen.length > 0, will_reopen_phases: c.will_reopen };
 }
 
 /** One sentence for the owner brief. */

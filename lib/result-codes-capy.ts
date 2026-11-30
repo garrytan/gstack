@@ -95,6 +95,11 @@ export const CAPY_RESULT_CODES = {
     summary: 'the plan lacks one or more of the sections the Captain brief needs (ELI5 on a run whose gate carries it, Before → after, Why it matters, What caused this work, Big decisions), so the brief is not ready for approval',
     fix: 'add the named sections to the plan, revise the run if the plan is under review, and render again; --allow-incomplete prints a preview that still says it is not ready',
   },
+  CAPTAIN_BRIEF_WILL_REOPEN: {
+    anchor: 'captain-brief-will-reopen',
+    summary: 'answering this gate reopens review phases that still have a round left, so relaying it now can mean a second owner ask once that round finds new issues',
+    fix: 'fold the fixes that need no owner into draft 2, run gstack-autoplan revise --out <dir> --plan <draft 2> while the gate is pending, finish that round and relay its gate; pass --allow-reopen only for a real product fork that would make the round throwaway work',
+  },
   PR_SHOTS_INPUT_NOT_FOUND: {
     anchor: 'pr-shots-input-not-found',
     summary: 'a before/after input does not exist: the file, the base ref, the path at that ref, or the heading on both sides',

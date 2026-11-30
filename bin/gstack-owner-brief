@@ -3,7 +3,7 @@
  * gstack-owner-brief — the one-page owner brief at the autoplan gate (plan E3).
  *
  *   gstack-owner-brief render --out <dir> [--page N] [--summary <file>] [--write] [--json]
- *   gstack-owner-brief render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--write] [--json]
+ *   gstack-owner-brief render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]
  *   gstack-owner-brief close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
  *
  * `render` prints the plain-language summary (--summary <file>, else <dir>/summary.md
@@ -15,7 +15,10 @@
  * the "do it" reply, Before → after, Why it matters, What caused this work, Big decisions, What we need from
  * you (the lettered ask lines of crew/docs/captain.md § The ask format, headed by --captain-name), and one
  * trailing line for the relaying agent; a plan missing a section exits 1
- * (CAPTAIN_BRIEF_INCOMPLETE) unless --allow-incomplete. --write saves captain-brief.md.
+ * (CAPTAIN_BRIEF_INCOMPLETE) unless --allow-incomplete. A pending gate whose rec reopens phases that still
+ * have a review round left exits 1 without printing the brief (CAPTAIN_BRIEF_WILL_REOPEN): revise the plan at
+ * the gate so that round runs before the first ask, or pass --allow-reopen for a real product fork.
+ * --write saves captain-brief.md.
  * `close` rewrites every `draft direction stands until the owner decides` line in
  * the plan to the decided option and date; pending lines stay and are reported
  * (DRAFT_DIRECTION_UNRESOLVED, exit 1). Logic: lib/owner-brief.ts.
@@ -30,7 +33,7 @@ import { resultLine } from '../lib/result-codes';
 const HELP = `gstack-owner-brief — one page for the owner: summary, URGENT block, numbered decisions (docs/unattended.md#owner-brief)
 
   render --out <dir> [--page N] [--summary <file>] [--write] [--json]
-  render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --captain-name heads the lettered ask
+  render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --captain-name heads the lettered ask
   close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
 
 ${exitTableHelp()}`;
@@ -51,12 +54,21 @@ function main(argv: string[]): number {
 
   if (cmd === 'render' && rest.includes('--captain')) {
     const brief = renderCaptainBrief(loaded.inputs, { outDir: path.resolve(out), captainName: flag(rest, '--captain-name') });
-    if (rest.includes('--write')) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
-    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, pending: brief.pending, missing: brief.missing, brief: brief.text }) + '\n');
-    else process.stdout.write(brief.text);
-    if (!brief.missing.length || !brief.pending) return EXIT.ok;
-    process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_INCOMPLETE', `missing: ${brief.missing.join(', ')}`) + '\n');
-    return rest.includes('--allow-incomplete') ? EXIT.ok : EXIT.fail;
+    const reopens = brief.pending && brief.willReopen.length > 0;
+    const held = reopens && !rest.includes('--allow-reopen');
+    if (rest.includes('--write') && !held) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
+    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: held ? null : brief.text }) + '\n');
+    else if (!held) process.stdout.write(brief.text);
+    let code: number = EXIT.ok;
+    if (reopens) {
+      process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');
+      if (held) code = EXIT.fail;
+    }
+    if (brief.missing.length && brief.pending) {
+      process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_INCOMPLETE', `missing: ${brief.missing.join(', ')}`) + '\n');
+      if (!rest.includes('--allow-incomplete')) code = EXIT.fail;
+    }
+    return code;
   }
   if (cmd === 'render') {
     const pageText = flag(rest, '--page');

@@ -2262,6 +2262,22 @@ but it opens with "Not ready for approval" and has no reply invitation. Exit 1.
 the run is reviewing it) and render again. `--allow-incomplete` exits 0 for a preview,
 but the text still says it is not ready.
 
+<a id="captain-brief-will-reopen"></a>
+### `gstack-owner-brief render --captain: ... (CAPTAIN_BRIEF_WILL_REOPEN)`
+
+**Meaning.** The gate is still pending, and taking its recommendations reopens review
+phases that have a round left under `max_rounds` (`GATE_WILL_REOPEN_REVIEW: yes` under
+`GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
+Critical finding asks the owner a second time. Exit 1, and the brief is not printed or written.
+
+**Fix.** Fold the fixes that need no owner into draft 2 and run
+`gstack-autoplan revise --out <dir> --plan <draft 2>` while the gate is pending, loop `next`
+through the reopened phases, then relay the new gate: at the round cap it renders cleanly.
+Pass `--allow-reopen` only when the gate holds a real product fork that would make the next
+round throwaway work, or when there is nothing to fold (every recommended change needs the
+owner, or the revise prints `reopened=none`); the warning still prints. The gate's Capy
+`RELAY:` line is left out while this holds.
+
 <a id="pr-shots-input-not-found"></a>
 ### `gstack-pr-shots: ... (PR_SHOTS_INPUT_NOT_FOUND)`
 
