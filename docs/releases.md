@@ -8,7 +8,8 @@ is also a tagged release, and new installs and team-mode installs follow it
 instead of every merge. It is cut twice a week, and since November 2026 a daily
 check also cuts it within about a day of an important change and never lets it
 go more than a week stale while main has gated changes ([the daily
-check](#the-daily-check)).
+check](#the-daily-check)), unless the [weekly benchmark](#weekly-benchmark)
+holds the candidate: then the week-old cut goes red instead of cutting.
 
 Land a release PR before each cut. The cut tags the VERSION it finds, and a
 version is tagged once: if no release PR landed since the last cut, the next
@@ -381,7 +382,7 @@ held.
 
 Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" Every Friday at 22:00 UTC,
 gstack-evals starts measuring the release candidate against `stable` and against no gstack. The run finishes around
-05:30 UTC Saturday, before Saturday's cuts. The candidate is the newest
+05:30 UTC Saturday, so its record is out before that day's 14:00 UTC daily check and Monday's regular cut. The candidate is the newest
 commit this tool reads as green and gated. The run uses 130 real Python bug fixes with Claude Opus 5.5 in Claude Code.
 gstack-evals then publishes the result as `weekly.json` on a release of garrytan/gstack-evals tagged
 `weekly-<yyyy>-w<nn>`, or `-r<k>` for a re-measure or correction. A published record is never edited. The runbook is
