@@ -2,12 +2,12 @@
 name: learn
 preamble-tier: 2
 version: 1.1.0
-description: "Manage project learnings. Use for: show learnings, what have we learned."
+description: "Manage project learnings. Use for: show learnings, learn my taste."
 triggers:
   - show learnings
-  - what have we learned
-  - manage project learnings
   - learn my taste
+  - manage project learnings
+  - what have we learned
 allowed-tools:
   - Bash
   - Read
