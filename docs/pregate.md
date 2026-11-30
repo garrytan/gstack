@@ -1864,7 +1864,9 @@ workflow and the classifier's files match the base byte for byte. Pregate's own 
 (any literal path in a helper selects a test), so a branch may still owe
 `requires-remote free-tests.yml/macos-named-regressions`. `gstack-pregate clear --remote
 free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run
-whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run.
+whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run. The carry's
+`pregate.json/remote_gate` clear and `--stage tests --from-run` take the same skip under the same check as the
+carry: the workflow and the gate's scripts must match the base.
 
 <a id="flaky-exception"></a>
 ## Owner-granted flaky exception
