@@ -704,7 +704,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Happy talk: welcome paragraphs and self-praise ("Welcome to..."). Flag them, and report "This page has X words. Y (Z%) are happy talk."
 - Instructions longer than one sentence mean the design failed: flag the instructions AND the interaction they compensate for.
 
-**9. AI Slop Detection** (11 blacklist patterns, 30 detector rules, 16 judgment tells; polish-level ones on the last line)
+**9. AI Slop Detection** (11 blacklist patterns, 30 detector rules, 23 judgment tells; polish-level ones on the last line)
 
 The test: would a human designer at a respected studio ever ship this? A `[rule-id]` is the detector's name for the same pattern; a scan hit and a judgment hit on one element are one finding.
 
@@ -738,7 +738,7 @@ Judgment tells (no detector rule; you are the detector):
 - Dark because it is a dev tool, light because it is health. Light or dark comes from the use scene: who, where, under what light.
 - Only the happy path is designed. Empty, loading, error, and long-content states are part of the component.
 
-Polish-level tells, note but do not grade: [monotonous-spacing], [bounce-easing], [pulsing-dot], [blinking-cursor], [numbered-section-labels], [em-dash-overuse], [extreme-negative-tracking], [gpt-thin-border-wide-shadow], [repeating-stripes-gradient], [codex-grid-background], [image-hover-transform], monospace as costume, unthemed browser surfaces.
+Polish-level tells, note but do not grade: [monotonous-spacing], [bounce-easing], [pulsing-dot], [blinking-cursor], ease-in on ui motion, entrance from scale(0), popover scaling from its center, keyframes on a rapidly fired element, hover motion without a hover gate, motion on a high-frequency action, slow control motion, [numbered-section-labels], [em-dash-overuse], [extreme-negative-tracking], [gpt-thin-border-wide-shadow], [repeating-stripes-gradient], [codex-grid-background], [image-hover-transform], monospace as costume, unthemed browser surfaces.
 
 **10. Performance as Design** (6 items)
 - LCP < 2.0s (web apps), < 1.5s (informational sites)
@@ -973,7 +973,7 @@ Phrase findings as "I notice..." (observation), "I wonder..." (question), "What 
 
 **Calibration: the three looks.** AI-built interfaces land in one of three looks no matter what the product is: (1) cream ground, high-contrast serif display, terracotta or signal-red accent; (2) near-black, one neon accent, glowing edges; (3) broadsheet hairlines, italic display serif, tiny tracked mono labels. Each is fine when the brief asks for it. If the brief left the look open and you landed in one anyway, you stopped looking. The test: could someone guess your look from the category alone? From "the category, but avoiding the obvious"? Either way, start over. "It's about books, so cream and a serif" fails this test. Book cloth and jackets come in every saturated color there is.
 
-**AI Slop blacklist:** the 11 legacy patterns, the 30 detector rules, and the 16 judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.
+**AI Slop blacklist:** the 11 legacy patterns, the 30 detector rules, and the 23 judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.
 
 Source: [OpenAI "Designing Delightful Frontends with GPT-5.4"](https://developers.openai.com/blog/designing-delightful-frontends-with-gpt-5-4) (Mar 2026) + gstack design methodology.
 
