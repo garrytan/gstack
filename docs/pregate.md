@@ -939,6 +939,42 @@ its own job: `run_id`, `run_attempt`, `event`, `sha` (or `head_sha`),
 run executed), `tests` (the count) and, with `os`, the runner OS or a list of
 every OS the run's test jobs ran on (the profile's `os` must be one of them).
 
+<a id="skippable-dispatch"></a>**Path-skipped jobs on a `workflow_dispatch` run: `skippable.dispatch` (GBRA-108).** A
+`push` or `workflow_dispatch` gate normally diffs against whatever the branch last pushed, so by default only a
+`pull_request` run's skip counts. A repository whose gate diffs against the base on a dispatch too (it reads the
+dispatched branch's open pull request, say) can opt a profile in with `"dispatch": true`. A skipped job in a
+`workflow_dispatch` run then counts, and so does a job the run's matrix left out entirely, only when all of these hold:
+
+1. the base branch's profile lists the job under `skippable.jobs` and sets `skippable.dispatch` to `true`;
+2. the `gate` job succeeded in the same attempt and its own log holds the line `GSTACK_SKIP <exact job name>` for that
+   job, printed by the gate (`echo "GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4"`), so the gate, not a dispatch
+   input, decided the skip;
+3. the workflow file and every gate input (`skippable.scripts`, the paths the gate's steps name, `package.json` when it
+   runs a package script) are byte-identical to `origin/<base>`.
+
+A job that failed, was cancelled or timed out still refuses as `job_not_success`; a skip without the gate's line, with a
+red or missing gate, with changed gate inputs, of a job `skippable` does not list, or in a `push` run refuses as
+`job_skipped` (`job_missing` for a job the matrix left out). Main-push reuse and land's merged-tree run never take a
+skip, so a tree whose job was skipped is never reused where that job is required. gstack's own profiles do not set
+`dispatch`, so its Free Tests dispatch runs stay strict. List every file that decides the skip in `scripts`, including
+a reusable workflow the gate's output feeds (its matrix `exclude:` is part of the decision), and never let the gate
+print untrusted text, such as a changed file's name, at the start of a log line:
+
+```json
+"native-locks.yml/native": {
+  "workflow": "test.yml",
+  "events": ["workflow_dispatch", "push"],
+  "jobs": ["full-suite", "native-locks / linux-x64-glibc / Bun 1.4.4", "native-locks / darwin-arm64 / Bun 1.4.4", "native-locks / darwin-x64 / Bun 1.4.4"],
+  "artifact": "full-suite-tree",
+  "skippable": {
+    "jobs": ["native-locks / darwin-arm64 / Bun 1.4.4", "native-locks / darwin-x64 / Bun 1.4.4"],
+    "gate": "changes",
+    "scripts": ["scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh", ".github/workflows/native-locks.yml"],
+    "dispatch": true
+  }
+}
+```
+
 <a id="tree-log-step"></a>**When artifact storage is full: `tree_log_step` (HARN-118).** A
 private repository whose GitHub Actions storage quota is spent still runs its
 jobs green, but `upload-artifact` fails with "Artifact storage quota has been
@@ -1144,9 +1180,18 @@ says to rerun the workflow and clear with the green run. The check reads the
 run's newest attempt, so a `/job/<id>` or `/attempts/<n>` link is judged by
 the whole run, not that job or attempt, and the lane records
 `https://github.com/<repo>/actions/runs/<id>/attempts/<n>` for the attempt it
-judged rather than the link you passed. The job (apart from a caller run's
-`<calling job> / <lane job>` above), tree and age are not
-checked there; that is what a run profile adds. `test_backend/<backend>` lanes and `--bundle-lane` are
+judged rather than the link you passed. A run of the lane's own workflow is
+bound to what pregate.json recorded too (GST-4324): it must have run at
+pregate.json's head (`head_mismatch` otherwise) and that head's tree must be
+pregate.json's tree (`tree_mismatch`; a `pull_request` run at that head counts,
+since GitHub's merge holds every line of it). The lane's own job must appear in
+the run (`job_missing`), each of its matrix cells (`<job> (<values>)`) must have
+succeeded (`job_not_success` for a failed, cancelled or timed-out cell), and a
+skipped cell counts only when a base run profile on the same workflow lists it
+under `skippable` and the skip passes that profile's gate checks
+([skippable](#skippable), [on a dispatch](#skippable-dispatch)); any other skip
+refuses as `job_skipped`. The test files and age are not checked there; that is
+what a run profile adds. `test_backend/<backend>` lanes and `--bundle-lane` are
 unchanged. When the base config or the GitHub origin cannot be read, `--run`
 fails, and so do `--run-url` and `--bundle-lane` unless the base was read and
 shows the lane has no profile; then the lane is recorded as before, with a
@@ -1177,8 +1222,8 @@ same split `scripts/ubicloud/pregate-remote.sh` makes before it runs. A
 `pull_request` run counts only when the branch already contains its base
 (the merge commit's tree is the head's), so a branch behind main still needs
 the gate or a fresh run. No lane has a profile, so every macOS and Windows lane
-still clears by `--run-url`, checked for its workflow file and a green
-conclusion. On main the free tier's Windows smoke lane is
+still clears by `--run-url`, checked for its workflow file, a green
+conclusion, pregate.json's head and tree, and its own job's outcome. On main the free tier's Windows smoke lane is
 `windows-smoke.yml/windows-smoke`, and a `windows-smoke.yml` run clears it.
 One narrower Windows lane is owed only when a branch selects its own test
 files: `windows-setup-e2e.yml/windows-setup` (cleared by a

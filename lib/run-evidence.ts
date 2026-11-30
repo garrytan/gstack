@@ -53,12 +53,14 @@ import { runBashSync } from './script-invocation';
 /**
  * `skippable` (GST-1190): named jobs the workflow may skip by path; a skip counts only in a pull_request run whose `gate` job
  * succeeded, with the workflow, the declared `scripts` and any path the gate's steps name matching origin/<base> byte for byte.
+ * `dispatch: true` (GBRA-108) also counts a workflow_dispatch run's skip, or its matrix leaving the job out, when the gate job's
+ * log holds `GSTACK_SKIP <job name>` (skipRefusal).
  */
 /**
  * `tree_log_step` (HARN-118): the opt-in for a run with no unexpired artifact named `artifact` (artifact storage full): its
  * tree.json is read from the one `GSTACK_TREE_JSON <artifact> <base64>` line the runner logged inside this step of a profile job.
  */
-export interface RunProfile { workflow: string; events: string[]; jobs: string[]; artifact: string; max_age_hours?: number; os?: string; skippable?: { jobs: string[]; gate: string; scripts: string[] }; tree_log_step?: string }
+export interface RunProfile { workflow: string; events: string[]; jobs: string[]; artifact: string; max_age_hours?: number; os?: string; skippable?: { jobs: string[]; gate: string; scripts: string[]; dispatch?: boolean }; tree_log_step?: string }
 export interface RemoteGateRuns { profiles: string[]; inventory: string; skipped?: string }
 export interface ApiRun {
   id: number; run_attempt: number; status: string; conclusion: string | null; event: string; head_sha: string;
@@ -159,9 +161,9 @@ export function runProfileErrors(profiles: unknown, gateRuns: unknown): Array<{ 
         const s = p.skippable as Record<string, unknown> | null;
         const names = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 32 && v.every(x => typeof x === 'string' && !!x.trim() && x.length <= 128);
         const repoPath = (x: unknown) => typeof x === 'string' && !!x && !x.startsWith('/') && !x.split('/').includes('..') && !/[\0\r\n]/.test(x);
-        if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(k => !['jobs', 'gate', 'scripts'].includes(k)) || !names(s.jobs) || typeof s.gate !== 'string' || !s.gate.trim()
-          || (s.jobs as string[]).includes(s.gate as string) || !Array.isArray(s.scripts) || !s.scripts.length || !s.scripts.every(repoPath))
-          errors.push({ path: `${at}.skippable`, message: 'must be { jobs: [job names], gate: <the job that decides the skip>, scripts: [every repo file the gate reads] }, the gate not among the jobs' });
+        if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(k => !['jobs', 'gate', 'scripts', 'dispatch'].includes(k)) || !names(s.jobs) || typeof s.gate !== 'string' || !s.gate.trim()
+          || (s.jobs as string[]).includes(s.gate as string) || !Array.isArray(s.scripts) || !s.scripts.length || !s.scripts.every(repoPath) || ('dispatch' in s && typeof s.dispatch !== 'boolean'))
+          errors.push({ path: `${at}.skippable`, message: 'must be { jobs: [job names], gate: <the job that decides the skip>, scripts: [every repo file the gate reads], dispatch?: true or false }, the gate not among the jobs' });
       }
     }
   }
@@ -215,18 +217,15 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if (!Number.isFinite(finished)) return fail('api_error', `${at} has no completion time`);
     if (o.now.getTime() - finished > maxAge * 3600_000) return fail('run_stale', `${at} finished ${finishedAt}, more than ${maxAge} h before now`);
     const skippedJobs: string[] = [];
+    const logs = new Map<number, string>();
     for (const name of p.jobs) {
       const hits = jobs.filter(j => j.name === name);
-      if (hits.length === 0) return fail('job_missing', `${at} has no job named ${name}`);
+      const excluded = hits.length === 0 && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.skippable.jobs.includes(name);
+      if (hits.length === 0 && !excluded) return fail('job_missing', `${at} has no job named ${name}`);
       if (hits.length > 1) return fail('job_ambiguous', `${at} has ${hits.length} jobs named ${name}`);
-      if (hits[0]!.conclusion === 'skipped') {
-        const skip = p.skippable;
-        if (!skip?.jobs.includes(name)) return fail('job_skipped', `${at}'s ${name} job was skipped`);
-        if (run.event !== 'pull_request') return fail('job_skipped', `${at}'s ${name} job was skipped in a ${run.event} run; only a pull_request run's gate diffs against the PR base, so only its skip counts`);
-        const gate = jobs.filter(j => j.name === skip.gate);
-        if (gate.length !== 1 || gate[0]!.conclusion !== 'success') return fail('job_skipped', `${at}'s ${name} job was skipped and its gate job ${skip.gate} ${gate.length === 1 ? `concluded ${gate[0]!.conclusion}` : gate.length ? 'is ambiguous' : 'is missing'}`);
-        const changed = o.unchanged ? o.unchanged(p) : 'no base copy of the workflow was compared';
-        if (changed) return fail('job_skipped', `${at}'s ${name} job was skipped, but ${changed}, so this branch decided the skip`);
+      if (excluded || hits[0]!.conclusion === 'skipped') {
+        const why = skipRefusal(deps, run, jobs, p, name, o.unchanged, at, logs);
+        if (why) return excluded ? fail('job_missing', `${at} has no job named ${name}, and it does not count as skipped: ${why}`) : fail('job_skipped', why);
         skippedJobs.push(name);
         continue;
       }
@@ -237,7 +236,7 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
       const newer = deps.runsForHead(p.workflow, head).filter(r => !(r.id === id && r.run_attempt === run.run_attempt) && r.id !== o.ignoreRun && started(r) >= (run.created_at ?? '') && !(r.status === 'completed' && QUIET.includes(r.conclusion ?? '')));
       if (newer.length) return fail('newer_run_vetoes', `newer run ${newer[0]!.id} of ${p.workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}`);
     }
-    if (p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
+    if (run.event === 'pull_request' && p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
       const tree = deps.commitTree(run.head_sha);
       if (!tree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
       const changed = runChanged(deps, id, run.run_attempt);
@@ -299,6 +298,38 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
   } catch (e: any) {
     return fail('api_error', `reading run ${id} failed: ${String(e?.message ?? e).slice(0, 300)}`);
   }
+}
+
+/** The line a dispatch-opted gate prints once per job it skips (GBRA-108): the runner's own timestamp, the marker, the job's exact name. */
+const SKIP_LOG_LINE = /^\S+Z GSTACK_SKIP (.+?)\r?$/;
+
+/**
+ * Why job `name`, skipped in `run`'s attempt `jobs` (or, in an opted-in workflow_dispatch run, left out by its matrix), does not
+ * count as `p`'s gate skipping it; null when it does (GST-1190). The job is one `skippable` lists, the `gate` job succeeded in
+ * the same attempt, and `unchanged` finds the workflow and the gate's inputs byte-identical to the base; a caller that passes no
+ * `unchanged` (main-push reuse, land's merged-tree run) never accepts a skip. A pull_request run's gate diffs against the pull
+ * request's base. A workflow_dispatch run counts only when the base profile sets `skippable.dispatch` (its gate diffs against
+ * the base on a dispatch too) and the gate job's own log holds `GSTACK_SKIP <name>` (GBRA-108); a push run never counts.
+ * `logs` caches each gate log read.
+ */
+export function skipRefusal(deps: RunDeps, run: ApiRun, jobs: ApiJob[], p: RunProfile, name: string, unchanged: ((p: RunProfile) => string | null) | undefined, at: string, logs = new Map<number, string>()): string | null {
+  const skip = p.skippable;
+  if (!skip?.jobs.includes(name)) return `${at}'s ${name} job was skipped`;
+  const dispatch = run.event === 'workflow_dispatch' && skip.dispatch === true;
+  if (run.event !== 'pull_request' && !dispatch) return `${at}'s ${name} job was skipped in a ${run.event} run; only a pull_request run's gate diffs against the PR base, so only its skip counts${run.event === 'workflow_dispatch' ? ' (a workflow_dispatch skip counts only when the base profile sets skippable.dispatch)' : ''}`;
+  const gate = jobs.filter(j => j.name === skip.gate);
+  if (gate.length !== 1 || gate[0]!.conclusion !== 'success') return `${at}'s ${name} job was skipped and its gate job ${skip.gate} ${gate.length === 1 ? `concluded ${gate[0]!.conclusion}` : gate.length ? 'is ambiguous' : 'is missing'}`;
+  const changed = unchanged ? unchanged(p) : 'no base copy of the workflow was compared';
+  if (changed) return `${at}'s ${name} job was skipped, but ${changed}, so this branch decided the skip`;
+  if (!dispatch) return null;
+  const id = gate[0]!.id;
+  if (!Number.isSafeInteger(id) || !deps.jobLog) return `${at}'s ${name} job was skipped, but its gate job ${skip.gate}'s log cannot be read (no job id or log reader), so nothing shows the gate decided the skip`;
+  if (!logs.has(id!)) {
+    try { logs.set(id!, deps.jobLog(id!)); }
+    catch (e: any) { return `${at}'s ${name} job was skipped, but its gate job ${skip.gate}'s log cannot be read: ${String(e?.message ?? e).slice(0, 200)}`; }
+  }
+  const said = logs.get(id!)!.replace(/^\uFEFF/, '').split('\n').some(l => SKIP_LOG_LINE.exec(l)?.[1] === name);
+  return said ? null : `${at}'s ${name} job was skipped, but its gate job ${skip.gate} printed no "GSTACK_SKIP ${name}" line, so nothing shows the gate decided the skip`;
 }
 
 /**
