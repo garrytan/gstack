@@ -4,6 +4,8 @@
 
 Taste mode finds the corrections the user made to UI work, proposes one reasoned rule per class of correction, and writes only the rules the user approves. The files it may change are DESIGN.md, the one CLAUDE.md or AGENTS.md line in the approval list, and learnings.jsonl. It never edits component code, styles or tests, even when a rule names a fix.
 
+**Propose first, write later, in separate turns.** The turn that runs this mode ends at step 3 with the numbered list and the reply line, even when the request already says to write the rules into DESIGN.md: that request asks for the mode, not approval of rules nobody has seen. Steps 4 onward run only after the user's reply.
+
 `taste prune` skips steps 1 and 2: read DESIGN.md's rules and propose merges of overlapping rules, stricter wording for vague ones ("keep spacing consistent" becomes a number), and removal of rules that contradict a later Decisions Log row. Then continue at step 3 with those proposals.
 
 ### 1. Collect the corrections
@@ -49,7 +51,7 @@ Reply: taste-7f3a: all | taste-7f3a: 1 3 4 | taste-7f3a: none
 To change a rule, reply with its number and your wording: taste-7f3a: 2 "<wording>"
 ```
 
-When there are at most 4 items and AskUserQuestion is available, a multi-select question with the same numbers and choice ID works too. **STOP** until the user answers. Only an answer that names the items approves them; never infer approval, and write nothing before it.
+When there are at most 4 items and AskUserQuestion is available, a multi-select question with the same numbers and choice ID works too. **STOP** until the user answers. Only an answer that names the items approves them; never infer approval, and write nothing before it. Approving an item confirms the reason shown with it, inferred or not. A conflict item lists its own options (`taste-7f3a: 5A` or `5B`), and `all` takes the option you marked as recommended.
 
 ### 4. Write all of it, or none of it
 
