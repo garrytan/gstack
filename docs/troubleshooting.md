@@ -4873,7 +4873,24 @@ included), rerun. Not downgradable. A benign finding (a dummy token, a run id
 read as a phone number, a vendor's public key) is named in the policy's
 `allowlist` by finding id or non-secret category with a path glob or an
 anchored pattern and a reason ([docs/pregate.md](pregate.md#allowlist));
-`env.value`, the whole `secret` category and `engine.*` never.
+`env.value`, the whole `secret` category and `engine.*` never. A vendored file
+is pinned by its SHA-256 instead ([docs/pregate.md](pregate.md#allowlist-pins)); when a
+row says a pin did not apply, the file changed or could not be trusted: re-pin it
+with `gstack-pregate pin` and land the entry on the base branch first, or fix the
+reason the row names.
+
+<a id="pregate-pin-refused"></a>
+### `PREGATE_PIN_REFUSED`
+
+**Meaning.** `gstack-pregate pin` would not print a pin entry: a named file is
+outside the repository, untracked, edited but not committed, flagged
+assume-unchanged or skip-worktree, converted by `.gitattributes`, not a plain
+file, or it holds a configured credential's value (`env.value`), a scanner
+refusal, or a provider-format key or private key not named with `--accept`.
+
+**Fix.** Do what the detail names: commit the file, clear the flag or the
+conversion, remove a real credential, or, for a placeholder or test key you
+have read, rerun with `--accept <id>` ([docs/pregate.md](pregate.md#allowlist-pins)).
 
 <a id="pregate-strays"></a>
 ### `PREGATE_STRAYS`

@@ -177,8 +177,6 @@ gstack_result_anchor() {
     REGEN_CONTAINMENT) printf '%s' 'regen-containment' ;;
     REGEN_STALE) printf '%s' 'regen-stale' ;;
     REGEN_COMMAND_FAILED) printf '%s' 'regen-command-failed' ;;
-    PREGATE_CONFIG_INVALID) printf '%s' 'pregate-config-invalid' ;;
-    PREGATE_SECRETS) printf '%s' 'pregate-secrets' ;;
     PREGATE_STRAYS) printf '%s' 'pregate-strays' ;;
     PREGATE_LITERALS) printf '%s' 'pregate-literals' ;;
     PREGATE_NO_LANE) printf '%s' 'pregate-no-lane' ;;
@@ -488,6 +486,9 @@ gstack_result_anchor() {
     PLAIN_CHANGELOG_REFUSED) printf '%s' 'plain-changelog-refused' ;;
     PLAIN_COMMIT_REFUSED) printf '%s' 'plain-commit-refused' ;;
     PLAIN_POLICY_INVALID) printf '%s' 'plain-policy-invalid' ;;
+    PREGATE_CONFIG_INVALID) printf '%s' 'pregate-config-invalid' ;;
+    PREGATE_SECRETS) printf '%s' 'pregate-secrets' ;;
+    PREGATE_PIN_REFUSED) printf '%s' 'pregate-pin-refused' ;;
     *) return 1 ;;
   esac
 }
