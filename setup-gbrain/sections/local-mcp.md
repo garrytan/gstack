@@ -45,7 +45,10 @@ case "$(uname -s)" in
         SETUP_OUT=$("$GBRAIN_BIN" setup claude-code --no-hooks --json 2>&1) || case "$SETUP_OUT" in
           *unowned_entry*|*setup_hosted_connection*)
             claude_drop
-            SETUP_OUT=$("$GBRAIN_BIN" setup claude-code --no-hooks --json 2>&1) || printf '%s\n' "$SETUP_OUT" ;;
+            SETUP_OUT=$("$GBRAIN_BIN" setup claude-code --no-hooks --json 2>&1) || {
+              printf '%s\n' "$SETUP_OUT"
+              claude mcp add --scope user gbrain -- "$GBRAIN_BIN" serve
+            } ;;
           *) printf '%s\n' "$SETUP_OUT" ;;
         esac
         ;;
@@ -59,11 +62,14 @@ esac
 claude mcp list | grep gbrain  # verify: should show "✓ Connected"
 ```
 
-If the fence printed gbrain's JSON, read its `error`: on reason `live_serve`
-another Claude Code session's gbrain holds the local brain, so nothing was
-written and the earlier entry stays. Relay gbrain's `user_message`, mark MCP
-`WARN` in Step 10, and say re-running `/setup-gbrain` after quitting that
-session finishes it. Any other error: surface it and continue.
+If the fence printed gbrain's JSON, read its `error`. On reason `live_serve`
+from the first call, another Claude Code session's gbrain holds the local
+brain, so nothing was written and the earlier entry stays. If the retry after
+removing an old entry fails, the fence registers the `claude mcp add` form
+again so the agent keeps gbrain, and that entry is still not gbrain's. Either
+way relay gbrain's `user_message`, mark MCP `WARN` in Step 10, and say
+re-running `/setup-gbrain` after quitting that session finishes it. Any other
+error: surface it and continue.
 
 On a local PGLite brain, `claude mcp list` can show `Failed to connect`
 while an open Claude Code session's gbrain holds the database's single-writer
@@ -84,7 +90,10 @@ if command -v codex >/dev/null 2>&1; then
       SETUP_OUT=$("$GBRAIN_BIN" setup codex --no-hooks --json 2>&1) || case "$SETUP_OUT" in
         *unowned_entry*|*setup_hosted_connection*)
           codex mcp remove gbrain >/dev/null 2>&1 || true
-          SETUP_OUT=$("$GBRAIN_BIN" setup codex --no-hooks --json 2>&1) || printf '%s\n' "$SETUP_OUT" ;;
+          SETUP_OUT=$("$GBRAIN_BIN" setup codex --no-hooks --json 2>&1) || {
+            printf '%s\n' "$SETUP_OUT"
+            codex mcp add gbrain -- "$GBRAIN_BIN" serve
+          } ;;
         *) printf '%s\n' "$SETUP_OUT" ;;
       esac
       ;;

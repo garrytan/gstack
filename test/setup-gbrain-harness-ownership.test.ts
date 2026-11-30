@@ -43,7 +43,7 @@ const LIVE = '{"error":{"code":"setup_owner_conflict","reason":"live_serve","use
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-gbrain-own-'));
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
-interface Case { help?: string; first?: string; agents?: string[]; env?: Record<string, string> }
+interface Case { help?: string; first?: string; second?: string; agents?: string[]; env?: Record<string, string> }
 
 function run(fence: string, c: Case) {
   const dir = fs.mkdtempSync(path.join(base, 'case-'));
@@ -57,17 +57,19 @@ function run(fence: string, c: Case) {
   stub('uname', 'echo Linux');
   fs.writeFileSync(path.join(dir, 'help'), c.help ?? HELP);
   fs.writeFileSync(path.join(dir, 'first'), c.first ?? '');
+  fs.writeFileSync(path.join(dir, 'second'), c.second ?? '');
+  for (const tool of ['cat', 'grep']) fs.symlinkSync(Bun.which(tool)!, path.join(stubs, tool));
   stub('gbrain', [
     `if [ "$1 $2" = "setup --help" ]; then cat "${dir}/help"; [ -s "${dir}/help" ]; exit; fi`,
     `echo "gbrain $*" >> "${log}"`,
-    `if [ -s "${dir}/first" ]; then cat "${dir}/first"; : > "${dir}/first"; exit 1; fi`,
+    `for f in first second; do if [ -s "${dir}/$f" ]; then cat "${dir}/$f"; : > "${dir}/$f"; exit 1; fi; done`,
     `echo '{"ok":true}'`,
   ].join('\n'));
   for (const agent of c.agents ?? ['claude', 'codex']) {
     stub(agent, `echo "${agent} $*" >> "${log}"\n[ "$2" = list ] && echo 'gbrain: stub'\nexit 0`);
   }
-  const r = spawnSync('bash', ['-c', fence], {
-    env: { PATH: `${stubs}:/usr/bin:/bin`, HOME: home, GBRAIN_MCP_TOKEN: 'tok-secret-value', MCP_URL: 'https://brain.example/mcp', ...c.env },
+  const r = spawnSync(Bun.which('bash')!, ['-c', fence], {
+    env: { PATH: stubs, HOME: home, GBRAIN_MCP_TOKEN: 'tok-secret-value', MCP_URL: 'https://brain.example/mcp', ...c.env },
     encoding: 'utf-8',
     timeout: 20_000,
   });
@@ -117,6 +119,19 @@ describe('Claude Code local stdio registration belongs to gbrain setup (item 3)'
     expect(stdout).toContain('live_serve');
   });
 
+  test('a failed retry after removing the old entry registers the claude mcp add form again', () => {
+    const { calls, stdout, gbrain } = run(claudeLocal(), { first: UNOWNED, second: LIVE });
+    expect(calls).toEqual([
+      'gbrain setup claude-code --no-hooks --json',
+      'claude mcp remove gbrain -s user',
+      'claude mcp remove gbrain',
+      'gbrain setup claude-code --no-hooks --json',
+      `claude mcp add --scope user gbrain -- ${gbrain} serve`,
+      'claude mcp list',
+    ]);
+    expect(stdout).toContain('live_serve');
+  });
+
   test('a gbrain without setup keeps the claude mcp add form', () => {
     const { calls, gbrain } = run(claudeLocal(), { help: '' });
     expect(calls).toContain(`claude mcp add --scope user gbrain -- ${gbrain} serve`);
@@ -139,6 +154,14 @@ describe('Codex registration (item 2)', () => {
     const { calls, gbrain } = run(codexLocal(), { help: '' });
     expect(calls).toEqual(['codex mcp remove gbrain', `codex mcp add gbrain -- ${gbrain} serve`, 'codex mcp list']);
     expect(run(codexLocal(), { agents: ['claude'] }).calls).toEqual([]);
+    const retry = run(codexLocal(), { first: UNOWNED, second: LIVE });
+    expect(retry.calls).toEqual([
+      'gbrain setup codex --no-hooks --json',
+      'codex mcp remove gbrain',
+      'gbrain setup codex --no-hooks --json',
+      `codex mcp add gbrain -- ${retry.gbrain} serve`,
+      'codex mcp list',
+    ]);
   });
 
   test('remote: Codex stores the variable name, never the bearer', () => {
@@ -157,6 +180,7 @@ describe('Codex registration (item 2)', () => {
     expect(PERSIST).toContain('`realpath`');
     expect(PERSIST).toContain('`<resolved>.setup-gbrain.tmp`');
     expect(PERSIST).toContain('never written to CLAUDE.md or AGENTS.md');
+    expect(PERSIST).toContain('`git rev-parse --show-toplevel`');
   });
 
   test('/sync-gbrain Step 4 refreshes the search guidance in AGENTS.md too', () => {
@@ -164,6 +188,7 @@ describe('Codex registration (item 2)', () => {
     expect(step4).toContain('plus AGENTS.md (Codex reads AGENTS.md, not\nCLAUDE.md) when AGENTS.md exists or you are running in Codex');
     expect(step4).toContain('`realpath`');
     expect(step4).toContain('`<resolved>.sync-gbrain.tmp`');
+    expect(step4).toContain('`git rev-parse --show-toplevel`');
     expect(step4).toContain('Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable');
   });
 });
