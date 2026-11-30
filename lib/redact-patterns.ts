@@ -820,14 +820,30 @@ const POSTGRES_LOOPBACK_DEFAULT =
  * `","`, hiding that URL's credential from the scan. The authority must end
  * at the span's end, a quote, bracket, `,`, `;`, `?` or `#` (after at most one
  * `.`), so a URL that a parser would send to another host (`example.com@evil.com`,
- * `example.com.evil.com`, `example.com"@evil.com`) keeps the finding.
+ * `example.com.evil.com`, `example.com"@evil.com`) keeps the finding. The
+ * user and password may not hold `\`, `?` or `#` either: a parser reads the
+ * host before them (`evil.com?u:pw@api.example.com` parses as `evil.com`). Text after the
+ * span counts too: a closing quote followed by a concatenation (`+`, `~`,
+ * `..`, `.concat`, PHP's `. "`, an adjacent literal) or a bare host followed
+ * by a tab or line break and more host text (which WHATWG parsers strip)
+ * builds a different host at runtime, so it keeps the finding.
  */
 const URL_AUTHORITY_END = String.raw`(?!.*[@\\:])\.?(?:$|["'\`)\]}>,;?#])`;
 const BASIC_AUTH_RESERVED_HOST = new RegExp(
-  String.raw`^https?:\/\/[^:\s/@]+:[^@\s/]+@(?:(?:[a-z0-9-]+\.)*example(?:\.(?:com|net|org))?|(?:[a-z0-9-]+\.)+(?:test|invalid))\.?(?::\d{1,5})?` + URL_AUTHORITY_END,
+  String.raw`^https?:\/\/[^:\s/@\\?#]+:[^@\s/\\?#]+@(?:(?:[a-z0-9-]+\.)*example(?:\.(?:com|net|org))?|(?:[a-z0-9-]+\.)+(?:test|invalid))\.?(?::\d{1,5})?` + URL_AUTHORITY_END,
   "i",
 );
 const BASIC_AUTH_DOC_PLACEHOLDER = new RegExp(String.raw`^https?:\/\/user:pass@host(?::(?:\d{1,5}|port))?` + URL_AUTHORITY_END);
+const STRING_CONTINUES = /^(?:\s*(?:[+~]|\.\.|\.concat\b|\.\s*["'`$])|\s+["'`])/;
+const AUTHORITY_CONTINUES = /^[\t\r\n]+[\w.:@%\\?#-]/;
+function isUnreachableBasicAuthUrl(span: string, match: RegExpExecArray): boolean {
+  const authority = (BASIC_AUTH_RESERVED_HOST.exec(span) ?? BASIC_AUTH_DOC_PLACEHOLDER.exec(span))?.[0];
+  if (!authority) return false;
+  const end = match.index + match[0].length;
+  const after = span.slice(authority.length) + match.input.slice(end, end + 80);
+  if (/["'`]$/.test(authority)) return !STRING_CONTINUES.test(after);
+  return authority !== span || !AUTHORITY_CONTINUES.test(after);
+}
 
 /**
  * A value span that is only an environment-variable read expression (#2912):
@@ -1940,8 +1956,7 @@ export const PATTERNS: RedactPattern[] = [
     regex: /(https?:\/\/[^:\s/@]+:[^@\s/]+@[^\s/]+)/,
     // Skip when the password segment is itself a placeholder/interpolation,
     // or the URL cannot carry a live credential (reserved host, doc form).
-    validate: (span) =>
-      !urlPasswordIsPlaceholder(span) && !BASIC_AUTH_RESERVED_HOST.test(span) && !BASIC_AUTH_DOC_PLACEHOLDER.test(span),
+    validate: (span, match) => !urlPasswordIsPlaceholder(span) && !isUnreachableBasicAuthUrl(span, match),
   },
   {
     id: "creds.basic_auth_url_reserved_host",
@@ -1949,8 +1964,7 @@ export const PATTERNS: RedactPattern[] = [
     category: "secret",
     description: "HTTP(S) URL with basic-auth credentials on a reserved, never-resolving host or the user:pass@host placeholder",
     regex: /(https?:\/\/[^:\s/@]+:[^@\s/]+@[^\s/]+)/,
-    validate: (span) =>
-      !urlPasswordIsPlaceholder(span) && (BASIC_AUTH_RESERVED_HOST.test(span) || BASIC_AUTH_DOC_PLACEHOLDER.test(span)),
+    validate: (span, match) => !urlPasswordIsPlaceholder(span) && isUnreachableBasicAuthUrl(span, match),
   },
 
   // ===== MEDIUM — demoted credential-shaped (high-FP / context-variable) =====

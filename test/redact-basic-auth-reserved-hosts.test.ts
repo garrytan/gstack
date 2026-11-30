@@ -35,6 +35,10 @@ describe("creds.basic_auth_url on reserved example hosts (#4909)", () => {
     `"""Proxy URL in the form ${url("http", "user:pass", "host:port")}."""`,
     url("http", "user:pass", "host"),
     url("https", "user:pass", "host:8080/path"),
+    `url = "${url("http", "u:hunter2", "svc.test")}"\nnext_line = 1`,
+    `- see ${url("http", "user:pass", "host:port")}\n  indented continuation`,
+    `"${url("http", "u:hunter2", "svc.test")}" + "/api"`.split(" + ")[0],
+    `["${url("http", "u:hunter2", "svc.test")}", "${url("http", "u:hunter2", "a.example")}"]`,
   ];
   for (const input of benign) {
     test(`clean: ${input}`, () => {
@@ -85,6 +89,19 @@ describe("creds.basic_auth_url on reserved example hosts (#4909)", () => {
     `${url("http", "user:pass", "host")};${url("HTTP", "admin:Zx81Kq7vLm", "es.corp-internal.net")}`,
     `${url("http", "u:p", "a.example")})(${url("http", "admin:Zx81Kq7vLm", "10.0.0.5")}`,
     url("http", "user:realpass", "svc.test?next=evil.com:8080"),
+    url("https", "evil.com\\u:Zx81Kq7vLm", "api.example.com/x"),
+    url("https", "evil.com?u:Zx81Kq7vLm", "api.example.com/x"),
+    url("https", "evil.com:443?u:Zx81Kq7vLm", "api.example.com/x"),
+    url("https", "evil.com#u:Zx81Kq7vLm", "api.example.com/x"),
+    `"${url("https", "deploy:Zx81Kq7vLm", "api.example.com")}" + ".evil.io/x"`,
+    `'${url("https", "deploy:Zx81Kq7vLm", "api.example.com")}'+suffix`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "api.example.com")}" ".evil.io"`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "svc.test")}" . ".evil.io"`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "svc.test")}" .. ".evil.io"`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "svc.test")}".concat(".evil.io")`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "svc.test")}\t.evil.io"`,
+    `"${url("https", "deploy:Zx81Kq7vLm", "svc.test")}\tevil.io"`,
+    `\`${url("https", "deploy:Zx81Kq7vLm", "svc.test")}\n.evil.io\``,
   ];
   for (const input of controls) {
     test(`blocks: ${input}`, () => {
