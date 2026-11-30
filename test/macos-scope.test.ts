@@ -37,7 +37,10 @@ const SEED: Record<string, string> = {
   'lib/also-unrelated.ts': 'export const z = 1;\n',
   'lib/declared.ts': 'export const d = 1;\n',
   'lib/shell-helper.sh': 'echo helper\n',
-  'bin/tool': '#!/usr/bin/env bash\nHELPER="lib/shell-helper.sh"\necho "$HELPER"\n',
+  'bin/tool': '#!/usr/bin/env bash\nHELPER="lib/shell-helper.sh"\necho "$HELPER"\nbash scripts/unquoted.sh\n. "$ROOT/lib/rooted.sh"\n# lib/commented.sh\necho "see docs/guide.md"\n',
+  'scripts/unquoted.sh': 'echo unquoted\n',
+  'lib/rooted.sh': 'echo rooted\n',
+  'lib/commented.sh': 'echo commented\n',
   'bin/helper-tool': '#!/usr/bin/env bash\necho ok\n',
   'docs/guide.md': '# Guide\n',
 };
@@ -85,6 +88,10 @@ describe('classifyMacosScope on a fixture repository', () => {
   });
   test('the macOS test itself, a bin it names, a script that bin names, a bin its direct helper names and a declared dependency run it', () => {
     for (const file of ['test/mac.test.ts', 'bin/tool', 'lib/shell-helper.sh', 'bin/helper-tool', 'test/helpers/direct.ts', 'lib/declared.ts']) expect([file, judge(edit(file)).run]).toEqual([file, true]);
+  });
+  test('an unquoted or $VAR/-prefixed path a reached shell script runs is reached; one only in a comment is not', () => {
+    for (const file of ['scripts/unquoted.sh', 'lib/rooted.sh']) expect([file, judge(edit(file)).reason]).toEqual([file, `${file} reaches the macOS job: test/mac.test.ts -> bin/tool -> ${file}`]);
+    expect(judge(edit('lib/commented.sh')).run).toBe(false);
   });
   test('a deleted or renamed-away file a macOS test reached runs it', () => {
     expect(judge(f => f.git('rm', '-q', 'lib/deep.ts')).run).toBe(true);
@@ -158,6 +165,14 @@ describe('the real macOS lane', () => {
     const want = [...lane.testFiles, ...MACOS_ENTRY_POINTS, 'test/helpers/codex-probe-sourcing.ts', 'test/helpers/fake-impeccable.ts', 'test/helpers/fs-caps.ts', 'lib/design-detect-contract.ts', 'scripts/resolvers/constants.ts', 'bin/gstack-redact', 'lib/redact-engine.ts', 'bin/gstack-state-root.sh', 'bin/gstack-memory-ingest.ts'];
     for (const f of want) expect([f, c.files.has(f)]).toEqual([f, true]);
     expect(c.prefixes).toContain('browse/src');
+  });
+  test('every tracked file scripts/build.sh names outside a comment is reached or always runs the job', () => {
+    const c = macosClosure(ROOT, [...lane.testFiles, ...MACOS_ENTRY_POINTS]);
+    const candidates = [...fs.readFileSync(path.join(ROOT, 'scripts/build.sh'), 'utf8').replace(/^\s*#.*$/gm, '').replace(/\$\{?ROOT\}?\//g, '').matchAll(/[\w.@+-]+(?:\/[\w.@+-]+)+/g)].map(m => m[0]).filter(p => !p.endsWith('.md'));
+    const tracked = new Set((spawnSync('git', ['ls-files', '-z', '--', ...candidates], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').split('\0'));
+    const named = candidates.filter(p => tracked.has(p));
+    expect(named).toEqual(expect.arrayContaining(['bin/gstack-host-renders.sh', 'scripts/write-version-files.sh', 'design/src/cli.ts', 'make-pdf/src/cli.ts', 'bin/gstack-global-discover.ts']));
+    for (const p of named) expect([p, c.files.has(p) || matchesAny(MACOS_ALWAYS_RUN, p)]).toEqual([p, true]);
   });
   test('every always-run glob names a tracked file', () => {
     for (const glob of MACOS_ALWAYS_RUN) {

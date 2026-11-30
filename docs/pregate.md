@@ -1838,7 +1838,8 @@ any changed path, a rename's or deletion's old path included, either:
 - is a file the job reaches: starting from the test files the workflow names in the job and from `scripts/build.sh`
   and `bin/gstack-codex-probe` (the job's build and zsh probe steps), it follows runtime imports at any depth, quoted
   repo paths in the test files, in the test helpers they import directly, in `bin/` entrypoints and in shell scripts,
-  the `bin/<name>` naming convention, and `.gstack/pregate.json` `dependencies` from the base branch. A path that
+  the unquoted and `$ROOT/`-style paths a shell script runs outside its comments (`bash scripts/write-version-files.sh`
+  in `scripts/build.sh`), the `bin/<name>` naming convention, and `.gstack/pregate.json` `dependencies` from the base branch. A path that
   names a directory counts every file under it.
 
 Type-only imports never run, and a path named only in a data table that a helper imports is not followed, so a

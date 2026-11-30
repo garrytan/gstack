@@ -7,7 +7,8 @@
  *     job's tests drive, the pin files and this classifier; or
  *   - is in macosClosure: the files the job's test files and MACOS_ENTRY_POINTS reach through runtime imports
  *     (type-only imports never run), through quoted repo paths in the test files, the test-tree helpers they import
- *     directly, bin/ entrypoints and shell scripts (a test spawns a bin, a bin sources a sibling), through
+ *     directly, bin/ entrypoints and shell scripts (a test spawns a bin, a bin sources a sibling), through the
+ *     unquoted and `$VAR/`-prefixed repo paths a shell script runs (scripts/build.sh's `bash scripts/x.sh`), through
  *     lib/pregate/import-graph.ts's bin naming convention and declared `dependencies`. A template change needs no rule
  *     of its own: the check-freshness CI check requires its regenerated outputs in the same diff.
  * An empty diff, more than MACOS_SCOPE_MAX_FILES paths, a workflow that names no macOS test files, a base policy git
@@ -50,6 +51,9 @@ export interface MacosClosure { files: Set<string>; prefixes: string[]; via: Map
 const TYPE_ONLY = /^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"][^'"]+['"];?/gm;
 const TEST_HELPER = /(?:^|\/)(?:test|tests|__tests__)\/.*\.[cm]?[jt]sx?$/;
 const MAX_BYTES = 2 * 1024 * 1024;
+const SHELL_FILE = /\.(?:sh|bash|zsh)$/;
+const SHEBANG_SHELL = /^#!.*\b(?:ba|z|da)?sh\b/;
+const SHELL_PATH = /(?<![\w.@+/-])(\$\{?\w+\}?\/)?([\w.@+-]+(?:\/[\w.@+-]+)*)/g;
 
 /**
  * Every repo file `roots` reach (see the header). `gone` are deleted or renamed-away paths that resolve as files so a
@@ -89,6 +93,12 @@ export function macosClosure(root: string, roots: readonly string[], o: { gone?:
     try { const st = fs.statSync(path.join(root, file)); if (st.isFile() && st.size <= MAX_BYTES) source = fs.readFileSync(path.join(root, file), 'utf8'); } catch { /* gone or unreadable: only its own path counts */ }
     const refs = source ? referencesIn(graph.files, dirs, file, source.replace(TYPE_ONLY, ''), aliases.aliasesFor(file)) : [];
     for (const r of refs) if (r.via !== 'literal' || literals(file)) reach(r.target, file);
+    if (source && (SHELL_FILE.test(file) || SHEBANG_SHELL.test(source.slice(0, 200)))) {
+      for (const m of source.replace(/^\s*#.*$/gm, '').matchAll(SHELL_PATH)) {
+        if ((!m[1] && !m[2]!.includes('/')) || /\.(?:md|txt)$/.test(m[2]!)) continue;
+        for (const target of [m[2]!, path.posix.join(path.posix.dirname(file), m[2]!)]) if (graph.files.has(target)) reach(target, file);
+      }
+    }
     for (const target of named.get(file) ?? []) reach(target, file);
   }
   return { files, prefixes: [...prefixes].sort(), via };
