@@ -12,7 +12,7 @@
   if (typeof customElements === 'undefined' || customElements.get(TAG)) return;
   const ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
   const CHOICE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{4}$/;
-  const COMPOSITE = '[role=listbox],[role=menu],[role=menubar],[role=tablist],[role=radiogroup],[role=grid],[role=tree],[role=treegrid],[role=slider],[role=spinbutton],[role=combobox],[role=toolbar]';
+  const COMPOSITE = '[role=listbox],[role=menu],[role=menubar],[role=tablist],[role=radiogroup],[role=grid],[role=tree],[role=treegrid],[role=slider],[role=spinbutton],[role=combobox],[role=toolbar],input[type=radio],input[type=range],audio[controls],video[controls]';
   const NOT_TEXT = /^(button|submit|reset|checkbox|radio|range|color|file|image)$/i;
   const CSS = ':host{all:initial;display:block}' +
     '*{box-sizing:border-box}' +
@@ -48,25 +48,42 @@
 
   class VariantSwitcher extends HTMLElement {
     connectedCallback() {
-      if (this._root) return;
-      this._root = this.attachShadow({ mode: 'open' });
-      this._painted = false;
-      this._display = new WeakMap();
-      const style = el('style'); style.textContent = CSS;
-      this._bar = el('div', { class: 'bar', part: 'bar', role: 'region', 'aria-label': 'Design variants' });
-      this._root.append(style, this._bar);
-      this._onKey = (e) => this._key(e);
-      document.addEventListener('keydown', this._onKey);
-      const ready = () => { this._init(); requestAnimationFrame(() => requestAnimationFrame(() => { this._painted = true; })); };
-      if (document.querySelector('[' + this._attr() + ']')) ready(); else requestAnimationFrame(ready);
-      if (typeof ResizeObserver !== 'undefined') {
-        this._ro = new ResizeObserver(() => { this.style.height = this._bar.offsetHeight + 'px'; });
-        this._ro.observe(this._bar);
+      if (!this._root) {
+        this._root = this.attachShadow({ mode: 'open' });
+        this._painted = false;
+        this._display = new WeakMap();
+        const style = el('style'); style.textContent = CSS;
+        this._bar = el('div', { class: 'bar', part: 'bar', role: 'region', 'aria-label': 'Design variants' });
+        this._root.append(style, this._bar);
+        this._onKey = (e) => this._key(e);
+        const ready = () => { this._init(); this._watch(); requestAnimationFrame(() => requestAnimationFrame(() => { this._painted = true; })); };
+        if (document.querySelector('[' + this._attr() + ']')) ready(); else requestAnimationFrame(ready);
+        if (typeof ResizeObserver !== 'undefined') this._ro = new ResizeObserver(() => this._fit());
       }
+      document.addEventListener('keydown', this._onKey);
+      if (this._ro) this._ro.observe(this._bar);
     }
     disconnectedCallback() {
       document.removeEventListener('keydown', this._onKey);
       if (this._ro) this._ro.disconnect();
+      if (this._mo) { this._mo.disconnect(); this._mo = null; }
+    }
+    _fit() {
+      const h = this._bar.offsetHeight + 'px';
+      if (this.getAttribute('placement') === 'top') { this.style.height = '0px'; document.body.style.setProperty('padding-top', h); } else this.style.height = h;
+    }
+    _watch() {
+      if (typeof MutationObserver === 'undefined') return;
+      const sel = '[' + this._attr() + ']';
+      let count = document.querySelectorAll(sel).length;
+      this._mo = new MutationObserver(() => {
+        const c = document.querySelectorAll(sel).length;
+        if (c === count || this._slots.some((s) => s.picked)) return;
+        count = c;
+        this._init();
+      });
+      this._mo.observe(document.documentElement, { childList: true, subtree: true });
+      setTimeout(() => { if (this._mo) { this._mo.disconnect(); this._mo = null; } }, 10000);
     }
     _attr() { return this.getAttribute('item-attr') || 'data-variant'; }
     _param() { return this.getAttribute('param') || 'variant'; }
@@ -133,6 +150,9 @@
           const orig = this._display.get(n);
           if (orig) n.style.setProperty('display', orig); else n.style.removeProperty('display');
         } else {
+          for (const d of n.querySelectorAll('dialog[open]')) d.close();
+          if (n.matches('dialog[open]')) n.close();
+          if (typeof HTMLElement.prototype.hidePopover === 'function') for (const p of n.querySelectorAll(':popover-open')) p.hidePopover();
           n.hidden = true;
           n.style.setProperty('display', 'none', 'important');
         }

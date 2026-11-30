@@ -43,6 +43,9 @@ characters (`share-menu-7k2m`). Every new round (a hybrid, a redo) mints a new i
   only when the dev server runs (`import.meta.env.DEV`, a `NODE_ENV !== 'production'`
   guard, or the framework's dev-only route). No app, or a static site: one standalone HTML
   file at `$_DESIGN_DIR/variants.html`, outside the repo.
+- **Baseline first:** before creating anything, run the cleanup check below once with
+  `_SAVE_BASELINE=1`. It saves the files that already match (a vendored gstack, gstack's own
+  repo) so the final check reports only what this round added.
 - **Switcher:** copy `assets/variant-switcher.js` (beside `sections/` in the installed
   design-shotgun skill directory) into the scratch folder unchanged, or inline it in the
   HTML file. Its header names it, so the cleanup check finds every copy.
@@ -60,7 +63,7 @@ characters (`share-menu-7k2m`). Every new round (a hybrid, a redo) mints a new i
 - Record what you created in `$_DESIGN_DIR/live.json` with the Write tool: `choice_id`,
   `url`, `scratch` (every file and folder you created for the versions, never `$_DESIGN_DIR`,
   which keeps the screenshots and backups) and `registration` (each line you added to a
-  real file, as file:line). Promote and Abandon delete exactly this list.
+  real file: the file and the line's exact text). Promote and Abandon delete exactly this list.
 
 ### 4. Check it in a browser
 
@@ -88,7 +91,8 @@ an optional `(note)` at the end. The choice id must equal this round's `CHOICE_I
 different id is a pick from another round or question, so say so and ask again, never
 apply it. Every id must be one you built. Then:
 
-- One version, no change asked: **Promote** it.
+- One version, no change asked: **Promote** it. With slots, the line must name every slot
+  exactly once; promote that combination (each slot's picked part) as one version.
 - A note that combines versions ("V2 with V3's header") is a **hybrid**: build it next to
   its parents and add its files to `live.json`, set a new `_CHOICE_ID` with step 2's
   `_CHOICE_ID=` line (keep `_DESIGN_DIR`), put it on the switcher and in `live.json`, and go
@@ -97,10 +101,12 @@ apply it. Every id must be one you built. Then:
 
 ### 7. Promote, in this order
 
-1. Undo each `registration` line, so real files hold only the owner's own edits.
-2. Back up each real file you will change that already has uncommitted edits
-   (`git status --porcelain -- <file>` prints a line), keeping its path:
-   `mkdir -p "$_DESIGN_DIR/pre-promote/$(dirname <file>)" && cp -p -- <file> "$_DESIGN_DIR/pre-promote/<file>"`.
+1. Back up each real file you will touch (each `registration` file and each file you will
+   change) that has uncommitted edits (`git status --porcelain -- <file>` prints a line),
+   keeping its path:
+   `mkdir -p "${_DESIGN_DIR:?}/pre-promote/$(dirname <file>)" && cp -p -- <file> "${_DESIGN_DIR:?}/pre-promote/<file>"`.
+2. Remove each `registration` line by its exact recorded text, never by line number. If
+   that text is not in the file exactly once, stop and report it.
 3. Copy the picked version into the real code on the project's conventions (real
    component location, tokens, tests beside it), with no `data-variant` wrappers or
    switcher references. List every real file you changed or created.
@@ -111,27 +117,34 @@ apply it. Every id must be one you built. Then:
 If the cleanup check, the build or a check fails, stop there and change nothing else.
 Report the failing output or the leftover file:line list, and the exact revert command
 for your own changes: `git restore -- <each changed file that was clean before>`,
-`cp -p -- "$_DESIGN_DIR/pre-promote/<file>" <file>` for each one saved in step 2, and
-`rm -- <each real file you created>`.
+`cp -p -- "${_DESIGN_DIR:?}/pre-promote/<file>" <file>` for each one saved in step 1 (then
+remove its `registration` lines again), and `rm -- <each real file you created>`.
 
-**Abandon** deletes the `scratch` list, undoes the `registration` lines and runs the same
-check. Cleanup check, from the repo root, with `_CHOICE_ID` set and `_SCRATCH` holding
-the `scratch` paths one per line:
+**Abandon** runs promote steps 1, 2 and 4. Cleanup check, from the repo root, with
+`_DESIGN_DIR` and `_CHOICE_ID` set and `_SCRATCH` holding the `scratch` paths one per line:
 
 ```bash
 # live-variants cleanup check
-_LEFT=$( { printf '%s\n' "$_SCRATCH" | while IFS= read -r f; do [ -n "$f" ] && [ -e "$f" ] && echo "$f: still exists"; done
-  git rev-parse --git-dir >/dev/null 2>&1 && { git grep -n -I --untracked -e 'gstack-variant-switcher' -e '__gstack_variants' -e "$_CHOICE_ID" -- . ':(exclude)*.md'
-  [ $? -le 1 ] || echo "git grep failed: cleanup not verified"; }; } 2>&1 )
-if [ -n "$_LEFT" ]; then echo "CLEANUP_LEFTOVERS:"; printf '%s\n' "$_LEFT"; else echo "CLEANUP_CLEAN"; fi
+_BASE="${_DESIGN_DIR:?set _DESIGN_DIR to the design dir printed above}/cleanup-baseline.txt"
+_grep() { git rev-parse --git-dir >/dev/null 2>&1 || return 0
+  git grep "$1" -I --untracked -e 'gstack-variant-switcher' -e '__gstack_variants' -e "$_CHOICE_ID" -- . ':(exclude)*.md'
+  [ $? -le 1 ] || { echo "git grep failed: cleanup not verified"; return 2; }; }
+if [ "${_SAVE_BASELINE:-}" = 1 ]; then
+  if _grep -l > "$_BASE"; then echo "CLEANUP_BASELINE: saved"; else rm -f "$_BASE"; echo "CLEANUP_BASELINE: failed"; fi
+else
+  [ -f "$_BASE" ] || : > "$_BASE"
+  _LEFT=$( { printf '%s\n' "$_SCRATCH" | while IFS= read -r f; do [ -n "$f" ] && [ -e "$f" ] && echo "$f: still exists"; done
+    _grep -n | awk -F: 'FILENAME == ARGV[1] { b[$0]; next } !($1 in b)' "$_BASE" -; } 2>&1 )
+  if [ -n "$_LEFT" ]; then echo "CLEANUP_LEFTOVERS:"; printf '%s\n' "$_LEFT"; else echo "CLEANUP_CLEAN"; fi
+fi
 ```
 
 Only `CLEANUP_CLEAN` finishes a promote or abandon.
 
 ### 8. Taste memory
 
-On a promote, run `{{BIN_DIR}}/gstack-taste-update approved "$_DESIGN_DIR/V<picked>.png" --reason "<why>"`,
-then `{{BIN_DIR}}/gstack-taste-update rejected "$_DESIGN_DIR/V<n>.png" --reason "<why>"` for
+On a promote, run `{{BIN_DIR}}/gstack-taste-update approved "${_DESIGN_DIR:?}/V<picked>.png" --reason "<why>"`,
+then `{{BIN_DIR}}/gstack-taste-update rejected "${_DESIGN_DIR:?}/V<n>.png" --reason "<why>"` for
 each other version. `<why>` names only the dimensions the owner's pick or note speaks to
 (`layouts: sheet over popover`). An abandon records nothing unless the owner said why.
 

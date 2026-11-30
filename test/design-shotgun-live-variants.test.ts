@@ -31,10 +31,10 @@ function cleanupBlock(): string {
   return m[1];
 }
 
-function runCleanup(repo: string, scratch: string, choiceId: string): string {
+function runCleanup(repo: string, scratch: string, choiceId: string, extra: Record<string, string> = {}): string {
   const r = spawnSync('bash', ['-c', cleanupBlock()], {
     cwd: repo, encoding: 'utf-8', timeout: 20_000,
-    env: { ...process.env, _SCRATCH: scratch, _CHOICE_ID: choiceId },
+    env: { ...process.env, _SCRATCH: scratch, _CHOICE_ID: choiceId, _DESIGN_DIR: repo + '-design', ...extra },
   });
   expect(r.status).toBe(0);
   return r.stdout;
@@ -84,9 +84,9 @@ describe('/design-shotgun live mode (free)', () => {
 
   test('promote backs up dirty files with their paths and runs project checks after cleanup', () => {
     const promote = SECTION.slice(SECTION.indexOf('### 7. Promote'), SECTION.indexOf('### 8.'));
-    expect(promote).toContain('mkdir -p "$_DESIGN_DIR/pre-promote/$(dirname <file>)"');
+    expect(promote).toContain('mkdir -p "${_DESIGN_DIR:?}/pre-promote/$(dirname <file>)"');
     expect(promote.indexOf('run the cleanup check')).toBeLessThan(promote.indexOf('Build and run'));
-    expect(promote.indexOf('Undo each `registration` line')).toBeLessThan(promote.indexOf('Back up each real file'));
+    expect(promote.indexOf('Back up each real file')).toBeLessThan(promote.indexOf('Remove each `registration` line by its exact recorded text'));
   });
 
   test.skipIf(process.platform === 'win32')('cleanup check lists leftovers as file:line and passes once promote removed them', () => {
@@ -96,6 +96,9 @@ describe('/design-shotgun live mode (free)', () => {
       const write = (rel: string, body: string) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), body); };
       expect(spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 10_000 }).status).toBe(0);
       write('src/App.tsx', "import { ShareMenu } from './ShareMenu';\nexport const App = () => <ShareMenu />;\n");
+      write('.claude/skills/gstack/design-shotgun/assets/variant-switcher.js', SWITCHER);
+      fs.mkdirSync(repo + '-design');
+      expect(runCleanup(repo, '', id, { _SAVE_BASELINE: '1' }).trim()).toBe('CLEANUP_BASELINE: saved');
       write('src/router.tsx', "const routes = [];\nif (import.meta.env.DEV) routes.push({ path: '/__gstack_variants/share-menu-7k2m', load: () => import('./__gstack_variants/share-menu-7k2m/page') });\n");
       write('src/__gstack_variants/share-menu-7k2m/page.tsx', 'export default function Page() { return null; }\n');
       write('src/__gstack_variants/share-menu-7k2m/variant-switcher.js', SWITCHER);
@@ -109,6 +112,7 @@ describe('/design-shotgun live mode (free)', () => {
       expect(dirty).toMatch(/^src\/router\.tsx:2:/m);
       expect(dirty).toMatch(/^src\/lib\/copied-switcher\.js:1:/m);
       expect(dirty).not.toContain('NOTES.md');
+      expect(dirty).not.toContain('.claude/skills');
 
       write('static/share preview.html', 'scratch\n');
       expect(runCleanup(repo, scratch + '\nstatic/share preview.html', id)).toContain('static/share preview.html: still exists');
@@ -120,6 +124,7 @@ describe('/design-shotgun live mode (free)', () => {
       expect(runCleanup(repo, scratch + '\nstatic/share preview.html', id).trim()).toBe('CLEANUP_CLEAN');
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(repo + '-design', { recursive: true, force: true });
     }
   });
 });
@@ -161,7 +166,25 @@ function slots(): string {
     '<script src="/variant-switcher.js"></script></body></html>';
 }
 
+function native(): string {
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' +
+    '<section data-variant="V1"><input type="range" id="rng" value="50" aria-label="size">' +
+    '<input type="radio" name="g" id="ra" aria-label="a" checked><input type="radio" name="g" id="rb" aria-label="b">' +
+    '<dialog id="dlg"><button id="inner">close</button></dialog></section>' +
+    '<section data-variant="V2"><button id="v2btn">two</button></section>' +
+    '<gstack-variant-switcher choice-id="share-menu-7k2m"></gstack-variant-switcher>' +
+    '<script src="/variant-switcher.js"></script></body></html>';
+}
+
+function late(): string {
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><main id="app"></main>' +
+    '<gstack-variant-switcher choice-id="share-menu-7k2m"></gstack-variant-switcher><script src="/variant-switcher.js"></script>' +
+    '<script>setTimeout(() => { document.getElementById("app").innerHTML = \'<section data-variant="V1">one</section><section data-variant="V2">two</section>\'; }, 300);</script></body></html>';
+}
+
 const pages: Record<string, string> = {
+  '/native': native(),
+  '/late': late(),
   '/single': single(),
   '/no-id': single(''),
   '/top': single('share-menu-7k2m', 'placement="top"'),
@@ -261,6 +284,45 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('design-shotgun variant switcher (Playwrigh
     await page.locator('gstack-variant-switcher').locator('.note').focus();
     await page.keyboard.press('3');
     expect(await visible(page)).toEqual(['V1']);
+    await page.context().close();
+  });
+
+  test('arrow keys stay with native radios and sliders, and switching closes an open modal dialog', async () => {
+    const { page } = await open('/native');
+    await page.focus('#rng');
+    await page.keyboard.press('ArrowRight');
+    expect(await visible(page)).toEqual(['V1']);
+    expect(await page.inputValue('#rng')).toBe('51');
+    await page.focus('#ra');
+    await page.keyboard.press('ArrowRight');
+    expect(await visible(page)).toEqual(['V1']);
+    expect(await page.isChecked('#rb')).toBe(true);
+    await page.evaluate(() => (document.getElementById('dlg') as HTMLDialogElement).showModal());
+    await page.keyboard.press('2');
+    expect(await visible(page)).toEqual(['V2']);
+    expect(await page.evaluate(() => document.querySelector(':modal') === null)).toBe(true);
+    await page.focus('#v2btn');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('v2btn');
+    await page.context().close();
+  });
+
+  test('keeps working after it is detached and reattached, and finds versions that render late', async () => {
+    const { page } = await open('/single');
+    await page.evaluate(() => { const s = document.querySelector('gstack-variant-switcher')!; s.remove(); document.body.append(s); });
+    await page.keyboard.press('2');
+    expect(await visible(page)).toEqual(['V2']);
+    await page.context().close();
+    const lazy = await open('/late');
+    expect(await visible(lazy.page)).toEqual(['V1']);
+    await lazy.page.keyboard.press('2');
+    expect(await visible(lazy.page)).toEqual(['V2']);
+    await lazy.page.context().close();
+  });
+
+  test('placement top reserves its space at the top of the page', async () => {
+    const { page } = await open('/top');
+    await page.waitForFunction(() => parseFloat(getComputedStyle(document.body).paddingTop) > 40);
+    expect(await page.evaluate(() => (document.querySelector('gstack-variant-switcher') as HTMLElement).offsetHeight)).toBe(0);
     await page.context().close();
   });
 
