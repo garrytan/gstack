@@ -503,6 +503,8 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const backendFile: PregateFile = { ...base, requires_remote: [backend] };
     const backendCheck = at(gated);
     expect(msg(clearDecision(backendFile, 'test_backend/ubicloud', { runUrl: url, evidence: { ...backendCheck, profiles: { ...backendCheck.profiles, 'test_backend/ubicloud': { ...PROFILE } } } }, repo.work))).toContain('reason=no_verified_run');
+    const linux = { ...obligation, platform: 'linux' };
+    expect(msg(clearDecision({ ...base, requires_remote: [linux] }, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work))).toContain('reason=no_verified_run');
     const mixed = { ...PROFILE, jobs: ['full-suite', MAC] };
     expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: mixed, jobs: [{ id: 7, name: 'changes', conclusion: 'success' }, { name: 'full-suite', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }] }) }, repo.work))).toContain('reason=artifact_missing');
     expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: { ...PROFILE, skippable: { ...PROFILE.skippable!, dispatch: undefined } } }) }, repo.work))).toContain('reason=job_skipped');
