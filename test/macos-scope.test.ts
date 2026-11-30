@@ -37,9 +37,10 @@ const SEED: Record<string, string> = {
   'lib/also-unrelated.ts': 'export const z = 1;\n',
   'lib/declared.ts': 'export const d = 1;\n',
   'lib/shell-helper.sh': 'echo helper\n',
-  'bin/tool': '#!/usr/bin/env bash\nHELPER="lib/shell-helper.sh"\necho "$HELPER"\nbash scripts/unquoted.sh\n. "$ROOT/lib/rooted.sh"\n# lib/commented.sh\necho "see docs/guide.md"\n',
+  'bin/tool': '#!/usr/bin/env bash\nHELPER="lib/shell-helper.sh"\necho "$HELPER"\nbash scripts/unquoted.sh\n. "$ROOT/lib/rooted.sh"\n. "$(dirname "$0")/sibling.sh"\n# lib/commented.sh\necho "see docs/guide.md"\n',
   'scripts/unquoted.sh': 'echo unquoted\n',
   'lib/rooted.sh': 'echo rooted\n',
+  'bin/sibling.sh': 'echo sibling\n',
   'lib/commented.sh': 'echo commented\n',
   'bin/helper-tool': '#!/usr/bin/env bash\necho ok\n',
   'docs/guide.md': '# Guide\n',
@@ -89,8 +90,8 @@ describe('classifyMacosScope on a fixture repository', () => {
   test('the macOS test itself, a bin it names, a script that bin names, a bin its direct helper names and a declared dependency run it', () => {
     for (const file of ['test/mac.test.ts', 'bin/tool', 'lib/shell-helper.sh', 'bin/helper-tool', 'test/helpers/direct.ts', 'lib/declared.ts']) expect([file, judge(edit(file)).run]).toEqual([file, true]);
   });
-  test('an unquoted or $VAR/-prefixed path a reached shell script runs is reached; one only in a comment is not', () => {
-    for (const file of ['scripts/unquoted.sh', 'lib/rooted.sh']) expect([file, judge(edit(file)).reason]).toEqual([file, `${file} reaches the macOS job: test/mac.test.ts -> bin/tool -> ${file}`]);
+  test('an unquoted, $VAR/- or $(dirname "$0")/-prefixed path a reached shell script runs is reached; one only in a comment is not', () => {
+    for (const file of ['scripts/unquoted.sh', 'lib/rooted.sh', 'bin/sibling.sh']) expect([file, judge(edit(file)).reason]).toEqual([file, `${file} reaches the macOS job: test/mac.test.ts -> bin/tool -> ${file}`]);
     expect(judge(edit('lib/commented.sh')).run).toBe(false);
   });
   test('a deleted or renamed-away file a macOS test reached runs it', () => {

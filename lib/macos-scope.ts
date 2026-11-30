@@ -8,7 +8,8 @@
  *   - is in macosClosure: the files the job's test files and MACOS_ENTRY_POINTS reach through runtime imports
  *     (type-only imports never run), through quoted repo paths in the test files, the test-tree helpers they import
  *     directly, bin/ entrypoints and shell scripts (a test spawns a bin, a bin sources a sibling), through the
- *     unquoted and `$VAR/`-prefixed repo paths a shell script runs (scripts/build.sh's `bash scripts/x.sh`), through
+ *     unquoted, `$VAR/`- and `$(dirname "$0")/`-prefixed repo paths a shell script runs (scripts/build.sh's
+ *     `bash scripts/x.sh`), through
  *     lib/pregate/import-graph.ts's bin naming convention and declared `dependencies`. A template change needs no rule
  *     of its own: the check-freshness CI check requires its regenerated outputs in the same diff.
  * An empty diff, more than MACOS_SCOPE_MAX_FILES paths, a workflow that names no macOS test files, a base policy git
@@ -53,7 +54,7 @@ const TEST_HELPER = /(?:^|\/)(?:test|tests|__tests__)\/.*\.[cm]?[jt]sx?$/;
 const MAX_BYTES = 2 * 1024 * 1024;
 const SHELL_FILE = /\.(?:sh|bash|zsh)$/;
 const SHEBANG_SHELL = /^#!.*\b(?:ba|z|da)?sh\b/;
-const SHELL_PATH = /(?<![\w.@+/-])(\$\{?\w+\}?\/)?([\w.@+-]+(?:\/[\w.@+-]+)*)/g;
+const SHELL_PATH = /(?:(\$\{?\w+\}?\/|[)"}]\/)|(?<![\w.@+/-]))([\w.@+-]+(?:\/[\w.@+-]+)*)/g;
 
 /**
  * Every repo file `roots` reach (see the header). `gone` are deleted or renamed-away paths that resolve as files so a
