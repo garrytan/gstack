@@ -125,12 +125,12 @@ remove its `registration` lines again), and `rm -- <each real file you created>`
 
 ```bash
 # live-variants cleanup check
-_BASE="${_DESIGN_DIR:?set _DESIGN_DIR to the design dir printed above}/cleanup-baseline.txt"
+_BASE="${_DESIGN_DIR:?set _DESIGN_DIR to the design dir printed above}/cleanup-baseline.txt"; : "${_CHOICE_ID:?set _CHOICE_ID to the CHOICE_ID printed in step 2}"
 _grep() { git rev-parse --git-dir >/dev/null 2>&1 || return 0
   git grep "$1" -I --untracked -e 'gstack-variant-switcher' -e '__gstack_variants' -e "$_CHOICE_ID" -- . ':(exclude)*.md'
   [ $? -le 1 ] || { echo "git grep failed: cleanup not verified"; return 2; }; }
 if [ "${_SAVE_BASELINE:-}" = 1 ]; then
-  if _grep -l > "$_BASE"; then echo "CLEANUP_BASELINE: saved"; else rm -f "$_BASE"; echo "CLEANUP_BASELINE: failed"; fi
+  if _grep -l > "$_BASE.new"; then mv -- "$_BASE.new" "$_BASE"; echo "CLEANUP_BASELINE: saved"; else echo "CLEANUP_BASELINE: failed"; fi
 else
   [ -f "$_BASE" ] || : > "$_BASE"
   _LEFT=$( { printf '%s\n' "$_SCRATCH" | while IFS= read -r f; do [ -n "$f" ] && [ -e "$f" ] && echo "$f: still exists"; done
