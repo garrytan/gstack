@@ -72,6 +72,7 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
    if [ "$CONVERT" = failed ]; then
      echo "TASTE_CONVERT_FAILED: DESIGN.md untouched"
    else
+     { [ -e "$REAL" ] && cksum < "$REAL" || echo missing; } > "$TASTE_DIR/source.cksum"
      echo "TASTE_CANDIDATE: $TASTE_DIR/DESIGN.md"
      echo "TASTE_TARGET: $REAL"
    fi
@@ -83,16 +84,25 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
    WANT="spec"
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
    GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-   CAND="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)/DESIGN.md"
+   TASTE_DIR="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
+   CAND="$TASTE_DIR/DESIGN.md"
    OUT=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check "$CAND"); RC=$?
    printf '%s\n' "$OUT"
-   if [ "$RC" -eq 0 ] && [ -s "$CAND" ] && printf '%s\n' "$OUT" | grep -qx "DESIGN_MD_FORMAT: $WANT"; then
-     if cp "$CAND" "$REAL.taste-tmp" && mv "$REAL.taste-tmp" "$REAL"; then echo "TASTE_WRITTEN: $REAL"; else echo "TASTE_WRITE_FAILED: DESIGN.md unchanged"; fi
+   NOW=$({ [ -e "$REAL" ] && cksum < "$REAL"; } || echo missing)
+   STAGE=""
+   if [ "$NOW" != "$(cat "$TASTE_DIR/source.cksum" 2>/dev/null)" ]; then
+     echo "TASTE_STALE: DESIGN.md changed after the copy was made; nothing written"
+   elif [ "$RC" -eq 0 ] && [ -s "$CAND" ] && printf '%s\n' "$OUT" | grep -qx "DESIGN_MD_FORMAT: $WANT"; then
+     STAGE=$(mktemp "$(dirname "$REAL")/.DESIGN.md.taste.XXXXXX") \
+       && { if [ -e "$REAL" ]; then cp -p "$REAL" "$STAGE"; else chmod 644 "$STAGE"; fi; } \
+       && cat "$CAND" > "$STAGE" && mv "$STAGE" "$REAL" \
+       && echo "TASTE_WRITTEN: $REAL" \
+       || { [ -n "$STAGE" ] && rm -- "$STAGE" 2>/dev/null; echo "TASTE_WRITE_FAILED: DESIGN.md unchanged"; }
    else
      echo "TASTE_CHECK_FAILED: DESIGN.md, CLAUDE.md, AGENTS.md and learnings untouched"
    fi
    ```
-   The check always exits 0 when it runs, so the format line and a non-empty candidate are the test. An `unknown` file passes any text, so for one, show the user the diff between DESIGN.md and the candidate before running this step. Without `TASTE_WRITTEN`, stop: print the check output, say which edit broke the format (usually the front matter or a heading), and offer to fix the candidate and rerun this step. Write nothing else.
+   The check always exits 0 when it runs, so the format line and a non-empty candidate are the test. An `unknown` file passes any text, so for one, show the user the diff between DESIGN.md and the candidate before running this step. The new text goes into a fresh file beside DESIGN.md that keeps its permissions, and only then replaces it. On `TASTE_STALE`, someone changed DESIGN.md after step 1: rerun step 1 and redo the edits on the new copy. Without `TASTE_WRITTEN`, stop: print the check output, say which edit broke the format (usually the front matter or a heading), and offer to fix the candidate and rerun this step. Write nothing else.
 4. After `TASTE_WRITTEN` only: apply the approved CLAUDE.md or AGENTS.md diff exactly as shown, then log each rule with `~/.claude/skills/gstack/bin/gstack-learnings-log` (its `--help` shows the JSON): skill `learn`, type `preference`, key `taste-` plus a kebab-case name for the rule, insight the rule and its reason in one sentence, confidence 9, source `user-stated`, files `["DESIGN.md"]`. A learnings-log failure leaves DESIGN.md written: name the rules that did not log and offer to retry them.
 5. Remove the temporary directory and report what was written, where, and the lint follow-ups the user may want.
 

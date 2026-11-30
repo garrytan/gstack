@@ -71,7 +71,7 @@ describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shi
     expect(out).toContain('DESIGN_MD_FORMAT: spec');
     expect(out).toContain('TASTE_WRITTEN: ');
     expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(next);
-    expect(fs.readdirSync(dir).filter(f => f.includes('taste-tmp'))).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual(['DESIGN.md']);
   });
 
   test('a candidate that breaks the format leaves DESIGN.md byte-identical and says nothing was written', () => {
@@ -121,6 +121,30 @@ describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shi
     const tasteRoot = path.join(stateRoot(dir), 'taste');
     for (const d of fs.readdirSync(tasteRoot)) expect(fs.readdirSync(path.join(tasteRoot, d))).toEqual([]);
     expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(DUP);
+  });
+
+  test('an edit to DESIGN.md after the copy was made is never overwritten', () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), SPEC);
+    const { cand, target } = prepare(dir);
+    fs.writeFileSync(cand, SPEC + '- Do keep icon buttons 32px.\n');
+    const edited = SPEC + '- Do use one accent color.\n';
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), edited);
+    const out = write(dir, cand, target);
+    expect(out).toContain('TASTE_STALE');
+    expect(out).not.toContain('TASTE_WRITTEN');
+    expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(edited);
+  });
+
+  test('a replaced DESIGN.md keeps its permissions, including after a legacy conversion', () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), LEGACY);
+    fs.chmodSync(path.join(dir, 'DESIGN.md'), 0o600);
+    const { cand, target } = prepare(dir, true);
+    fs.writeFileSync(cand, fs.readFileSync(cand, 'utf8') + '\n- Cards use 16px padding.\n');
+    expect(write(dir, cand, target)).toContain('TASTE_WRITTEN');
+    expect(fs.statSync(path.join(dir, 'DESIGN.md')).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(dir)).toEqual(['DESIGN.md']);
   });
 
   test('an empty candidate never replaces an unknown-format file', () => {
