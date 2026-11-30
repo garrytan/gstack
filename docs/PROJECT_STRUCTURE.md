@@ -79,7 +79,7 @@ gstack/
 ├── document-release/ # /document-release skill (every-ship pre-verification audit; standalone doc updates + Diataxis coverage map)
 ├── document-generate/ # /document-generate skill (Diataxis doc generator: tutorial/how-to/reference/explanation)
 ├── design-consultation/ # /design-consultation skill (design system from scratch)
-├── design-shotgun/  # /design-shotgun skill (visual design exploration)
+├── design-shotgun/  # /design-shotgun skill (visual design exploration; sections/live-variants.md = live mode, working coded versions on one page; assets/variant-switcher.js = the dev-only switcher it copies in)
 ├── design-motion/   # /design-motion skill (showcase loops: deterministic capture, MP4 and GIF exports)
 ├── open-gstack-browser/  # /open-gstack-browser skill (launch GStack Browser)
 ├── connect-chrome/  # symlink → open-gstack-browser (backwards compat)

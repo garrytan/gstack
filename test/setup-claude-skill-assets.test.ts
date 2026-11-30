@@ -128,6 +128,7 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
       ['gstack-upgrade', 'migrations'],
       ['careful', 'bin'],
       ['freeze', 'bin'],
+      ['design-shotgun', 'assets'],
     ];
     for (const [skill, asset] of expected) {
       expect(fs.existsSync(path.join(installDir, skill, asset))).toBe(true);

@@ -2,9 +2,10 @@
 name: design-shotgun
 preamble-tier: 2
 version: 1.0.0
-description: "Design shotgun: generate multiple AI design variants, open a comparison board, collect structured feedback, and iterate. Use for: explore design variants, show me design options. (gstack)"
+description: "Design shotgun: generate multiple AI design variants, open a comparison board, collect structured feedback, and iterate. Use for: explore design variants, build working versions. (gstack)"
 triggers:
   - explore design variants
+  - build working versions
   - show me design options
   - visual design brainstorm
 allowed-tools:
@@ -138,6 +139,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | When | Read this section |
 |------|-------------------|
 | writing variant concepts or design briefs (Step 3 onward) — the UX-principles doctrine governs every design direction | `sections/doctrine.md` |
+| live mode, or an image board the owner cannot open | `sections/live-variants.md` |
 
 ---
 
@@ -189,6 +191,11 @@ Use `bin/gstack-paths` (docs/state-root.md). Keep it even if temporary; never su
 These are user files, not application source.
 
 > **STOP.** Before writing variant concepts or design briefs (Step 3 onward) — the UX-principles doctrine governs every design direction, Read `~/.claude/skills/gstack/design-shotgun/sections/doctrine.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+
+**Live mode:** "build working versions" or `/design-shotgun live` means coded variants on one page, not images; skip Steps 0-6.
+
+> **STOP.** Before live mode, or an image board the owner cannot open, Read `~/.claude/skills/gstack/design-shotgun/sections/live-variants.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 0: Session Detection
@@ -618,6 +625,8 @@ else
   echo "NO_BOARD_IMAGE: <VARIANT> is not on this board; reselect from the board"
 fi
 ```
+
+Owner can't open the board URL, or will paste: use live-variants' image-board page.
 
 ## Step 5: Feedback Confirmation
 
