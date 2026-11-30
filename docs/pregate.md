@@ -1185,8 +1185,8 @@ bound to what pregate.json recorded too (GST-4324): it must have run at
 pregate.json's head (`head_mismatch` otherwise) and that head's tree must be
 pregate.json's tree (`tree_mismatch`; a `pull_request` run at that head counts,
 since GitHub's merge holds every line of it). The lane's own job must appear in
-the run (`job_missing`), each of its matrix cells (`<job> (<values>)`) must have
-succeeded (`job_not_success` for a failed, cancelled or timed-out cell), and a
+the run (`job_missing`), each of its matrix cells the run holds (`<job> (<values>)`;
+a cell a dynamic matrix left out is not checked) must have succeeded (`job_not_success` for a failed, cancelled or timed-out cell), and a
 skipped cell counts only when a base run profile on the same workflow lists it
 under `skippable` and the skip passes that profile's gate checks
 ([skippable](#skippable), [on a dispatch](#skippable-dispatch)); any other skip
