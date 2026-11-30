@@ -29,8 +29,8 @@ by a daily pass; nothing is retried into green.
 ## Roles
 
 - **The owner** decides what only the owner can decide: product and behaviour, spend over
-  a cap, anything published outside the repository, thresholds and budgets, closing a
-  contribution, anything destructive. Every answer is recorded in the owner's words.
+  a cap, anything published outside the repository, thresholds and budgets, closing the
+  owner's own issue or PR, anything destructive. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew: starts lanes on disjoint files, keeps the
   rules file, the digest and the notes, validates READYs, builds and merges trains, calls
   slots, relays asks to the owner in the three shapes, runs the flaky pass, and decides
@@ -371,7 +371,10 @@ the PRs waiting to merge.
 ## Plan before build
 
 A lane that builds something plans first. Its first act after the session-start install
-check, before any product code, is a `/autoplan` run on its brief, sized to the work. The
+check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
+brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
+naming the first five things the owner will do on day one, checked with `gstack-first-use`
+before the owner tries it (below). Bug fixes need no plan. The
 full run's phases run in order, CEO, then design, then DX, then eng, with design and DX only when the
 scope has them. A bug fix gets no plan review and a feature gets the lean run (both below). On Capy the
 unattended loop is `autoplan/DRIVER.md` in the gstack checkout. New functionality a lane
@@ -481,9 +484,9 @@ is small, at most one such PR a day per repository. The PR body and the CHANGELO
 `Co-authored-by` goes only on a commit that carries their lines over unchanged. Outside
 the docs-only case, no contributor commit enters the tree. When the rewrite lands, thank them on their PR with a
 link to it and close the PR, posted as `capy-ai[bot]` through `tools.pr.comment`, never
-`gh pr comment`, `gh issue comment` or `gh api` (`gh` runs as the owner). Closing a
-contribution without landing a fix is the owner's decision, made once as the test above
-(shape A below). Only a chronic author is limited to 3 open PRs: 3 or more PRs closed
+`gh pr comment`, `gh issue comment` or `gh api` (`gh` runs as the owner). Closing an
+outside contribution without landing it needs no ask: the test above decides it, and only
+a case the test doesn't settle goes to the owner. Only a chronic author is limited to 3 open PRs: 3 or more PRs closed
 untaken in 30 days, fewer than 1 in 4 taken, and none taken (merged or rebuilt) in the
 last 90 days; the note that closes an extra PR says the limit lifts once one is taken. The
 repository's own statement of these steps is
@@ -794,7 +797,8 @@ rendered by `gstack-approvals render`: date, what was asked, the owner's exact w
 relayed them, what the answer covers, what is pending. Standing approvals are cited with
 their rule; a fresh ask is always needed for a product or behaviour decision, spend over
 a cap, anything published outside the repository, a threshold, budget, trial-count or
-case-kind change, closing a contribution without landing it, and anything destructive.
+case-kind change, closing the owner's own issue or PR, and anything destructive. Outside
+issues and PRs are triaged on arrival with no ask (see the outside-contributions section).
 Standing spend is the commonest standing approval: `SPEND` in CREW.md names what the
 owner pre-approved (train gates, screens, bisects, the backstop, focused paid cases) with
 the owner's date and words and the cap per rerun; anything over the cap is a fresh ask.

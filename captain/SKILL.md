@@ -115,7 +115,8 @@ A crew is one coordinating agent (the Captain, or controller) and any number of 
 threads (lanes), each on its own branch and machine, all reporting to the controller and
 through it to one person (the owner). The operating model below is what keeps dozens of
 lanes merging into one base branch every day without a red base: lanes never merge, a
-READY block is the only merge trigger, every merge runs through a train, every decision
+READY block is the only merge trigger, every merge lands on a verified green head (directly
+under `merge: direct`, otherwise through a train), every decision
 the owner makes is recorded in their own words, and flakes are fixed daily instead of
 retried away. The team guide, drive layout included, is `crew/docs/captain.md`; the copy-paste
 files are in `captain/templates/` next to this skill.
@@ -348,8 +349,9 @@ longer than `FILL_HOURS`, is the controller's next action.
 Standing approvals (the ones in the rules file, with date and words) are cited, never
 re-asked. A fresh ask is always needed for a product or behaviour decision, spend over a
 cap, anything published outside the repository, any change to a threshold, budget, trial
-count or case kind, closing someone's contribution without landing it, and anything
-destructive. The lane-side details (record command, mirror, secret scan) are in
+count or case kind, closing the owner's own issue or PR, and anything destructive. Outside
+issues and PRs need no ask: triage each on arrival, fix a valid bug, take a plainly correct
+small fix, close the rest politely, and ask only when in doubt. The lane-side details (record command, mirror, secret scan) are in
 `capy/skill/gstack/captain.md`; the controller enforces the shapes.
 
 **A. The per-thread approval record.** Every lane keeps an `## Approvals` table in its
