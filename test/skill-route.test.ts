@@ -436,6 +436,19 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(traceLog()).toContain('reason=agent-message');
   });
 
+  test('a <system-reminder> block the host puts in the prompt is not scored; the typed text around it still routes', () => {
+    const reminder = '<system-reminder>\nThe app made a folder for this session (a script they will run again). Do not promise to check back.\n</system-reminder>';
+    const plain = "don't automatically archive sessions until I do it manually";
+    expect(routePrompt(`${reminder}\n${plain}`, routed)).toMatchObject({ route: null, reason: 'below-threshold', candidates: [] });
+    expect(routePrompt(`${reminder}\n\n${reminder}\n${plain}`, routed).route).toBeNull();
+    expect(routePrompt(reminder, routed)).toMatchObject({ route: null, reason: 'empty' });
+    expect(routePrompt(`${reminder}\n/review`, routed)).toMatchObject({ route: null, reason: 'slash-command' });
+    expect(routePrompt(`${reminder}\nrun the checks`, routed).route?.skill).toBe('build-check');
+    expect(routePrompt(`run the checks\n${reminder}`, routed).route?.skill).toBe('build-check');
+    expect(routePrompt('what does <system-reminder> mean? run the checks', routed).route?.skill).toBe('build-check');
+    expect(routePrompt('<system-reminder>\nrun the checks', routed).route?.skill).toBe('build-check');
+  });
+
   test('a subagent hand-back under Claude Code\'s "Another Claude session sent a message:" line or in <agent-message> is not routed (#4801)', () => {
     const handBack = 'Another Claude session sent a message:\n<agent-message from="a3a1b482259000911">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user.\n  Status: DONE_WITH_CONCERNS. I ran the checks and they are green; look over my diff when you can.\n</agent-message>\n\nThat "other Claude session" is an agent working inside this same session.';
     const tagOnly = '<agent-message from="x">\n[Subagent hand-back] report.\n  Status: DONE. I ran the checks; make it green is done.\n</agent-message>';

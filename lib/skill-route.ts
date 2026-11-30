@@ -549,6 +549,15 @@ export function promptKind(prompt: string): PromptKind {
 }
 
 /**
+ * The prompt without the `<system-reminder>` blocks a host adds to it: the Claude desktop app opens a session's first prompt with
+ * one (about 4,400 characters on a session started without a folder), and its "run again" and "check back" matched "run the
+ * checks" for any first prompt. A block is a line that is the opening tag through the next line that is the closing tag; the tag
+ * quoted inside a sentence is the person's text and stays.
+ */
+const REMINDER_BLOCK = /^<system-reminder>[ \t]*\n[\s\S]*?\n<\/system-reminder>[ \t]*$/gm;
+export const typedText = (prompt: string) => prompt.replace(REMINDER_BLOCK, '');
+
+/**
  * A request for the work, not a mention of it (#4802). A trigger that is only a noun phrase (every word a content word: "code
  * review", "pre-landing review"), or a trigger's words side by side in another order ("pr review" for "review this pr"), names the
  * work without asking for it: "even mentioning code review triggers it" holds the phrase. Such a match routes only when a sentence
@@ -589,9 +598,10 @@ function asksForWork(window: string, trigger: string): boolean {
  * words in order and never asks for a fix (holdsWords: "review my PR, the login page is broken") (GSTA-759: three long reports
  * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. Any
  * other prompt goes to the skills whose triggers reach the threshold. All of this reads the prompt's prose, never its Markdown
- * code (splitCode), except that an exception name in code reports a bug.
+ * code (splitCode), except that an exception name in code reports a bug, and never a host's `<system-reminder>` block (typedText).
  */
-export function routePrompt(prompt: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD, host: HookHost = 'claude'): RouteDecision {
+export function routePrompt(submitted: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD, host: HookHost = 'claude'): RouteDecision {
+  const prompt = typedText(submitted);
   const trimmed = prompt.trim();
   if (!trimmed) return { route: null, reason: 'empty', candidates: [] };
   if (trimmed.startsWith('/')) return { route: null, reason: 'slash-command', candidates: [] };
