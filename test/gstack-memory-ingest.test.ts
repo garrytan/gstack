@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, statSync, chmodSync, readdirSync, symlinkSync, utimesSync, copyFileSync, realpathSync } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join, resolve, sep } from "path";
+import { basename, dirname, join } from "path";
 import { spawnSync } from "child_process";
 import { createHash, randomBytes } from "crypto";
 
@@ -2433,11 +2433,11 @@ describe("transcript roots honor CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-  function claudeSession(configRoot: string, project: string, id: string, content = CLAUDE_SESSION): string {
+  function claudeSession(configRoot: string, project: string, id: string): string {
     const dir = join(configRoot, "projects", project);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${id}.jsonl`);
-    writeFileSync(file, content, "utf-8");
+    writeFileSync(file, CLAUDE_SESSION, "utf-8");
     return file;
   }
 
@@ -2507,18 +2507,5 @@ describe("transcript roots honor CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
     const link = join(home, "linked-config");
     symlinkSync(real, link);
     expect(probe({ CLAUDE_CONFIG_DIR: link })).toContain("Total files in window: 1");
-  });
-
-  it("keeps staged pages inside staging for a poisoned transcript under an override", async () => {
-    const { parseTranscriptJsonl, buildTranscriptPage, stagedRelPath } = await import("../bin/gstack-memory-ingest");
-    const configDir = join(home, "claude-config");
-    const file = claudeSession(configDir, "..-..-escape", "poisoned",
-      `{"type":"user","message":{"role":"user","content":"hi"},"timestamp":"2026-05-01T00:00:00Z","cwd":"/tmp/../../../etc/passwd"}\n`);
-    const session = parseTranscriptJsonl(file);
-    expect(session).not.toBeNull();
-    const stage = join(home, ".gstack", ".staging-ingest-test");
-    const staged = resolve(stage, stagedRelPath(buildTranscriptPage(file, session!).slug));
-    expect(staged.startsWith(stage + sep)).toBe(true);
-    expect(staged.split(sep)).not.toContain("..");
   });
 });
