@@ -2,7 +2,7 @@
  * Result codes for the /autoplan publication guard line (GUARD_ENFORCED, printed by
  * gstack-skill-start; lib/autoplan-guard-status.ts), the CEO-only driver run (`gstack-autoplan next --ceo-only`,
  * lib/autoplan-ceo-only.ts) and its shadow-mode reader (`gstack-autoplan shadow`,
- * lib/autoplan-shadow-reader.ts), and the writer check `gstack-artifact validate` runs on a run.json
+ * lib/autoplan-shadow-reader.ts), the gate's choice id and choice pages (lib/choice-page.ts), and the writer check `gstack-artifact validate` runs on a run.json
  * (lib/autoplan-writer-check.ts). Kept beside lib/result-codes.ts, which spreads
  * this table into RESULT_CODES; the same rules apply: one stable
  * docs/troubleshooting.md anchor, a summary and a fix clause each. The run is
@@ -11,6 +11,16 @@
 import type { ResultCode } from './result-codes';
 
 export const AUTOPLAN_RESULT_CODES = {
+  CHOICE_ID_MISMATCH: {
+    anchor: 'choice-id-mismatch',
+    summary: 'the reply starts with the choice id of a different ask, so it was not applied to this one',
+    fix: 'answer with the line copied from this ask\'s page or brief (it starts with this ask\'s choice id), or send that reply to the ask whose id it names',
+  },
+  CHOICE_PAGE_LEAK: {
+    anchor: 'choice-page-leak',
+    summary: 'a blind choice page shows a name it must hide (an option\'s source or label, or a listed leak term), so it was not written',
+    fix: 'remove the name from the spec\'s titles, context and option bodies, or drop --blind for a labelled page',
+  },
   ARTIFACT_NOT_AUTOPLAN_RUN: {
     anchor: 'artifact-not-autoplan-run',
     summary: 'run.json lacks what gstack-autoplan writes on every run (its host, plan_input and the other run-state fields) or has no attempts.jsonl journal',
