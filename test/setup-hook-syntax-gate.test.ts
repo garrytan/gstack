@@ -515,7 +515,7 @@ describe('setup: registers the hooks that parse, refuses the rest, exits non-zer
     expect(r.out).toContain('keeps running the broken file until it is fixed');
     expect(r.out).not.toContain('previous install is still active');
     expect(registeredCommands(fx)).toEqual(before);
-  }, 30_000); // Two setup hook passes, each resolving every gate switch.
+  }, 150_000); // Two setup hook passes (60 s each) and two registration reads (15 s each); Windows CI takes about 14 s a pass.
 });
 
 describe('setup: Git Bash argument conversion stays on for what setup starts', () => {

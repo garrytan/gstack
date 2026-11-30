@@ -351,7 +351,8 @@ unchanged.
 - **Viewports.** 1440x900 and 375x812 by default; `--viewport WxH` (repeatable)
   replaces them. Width 320 to 3840, height 480 to 2400, `^\d{3,4}x\d{3,4}$`;
   anything else exits 3. One page load per state, one measurement per
-  viewport.
+  viewport. Before each measurement the probe lets the page render a frame at
+  the new size, so its resize and media-query handlers run first.
 - **`--full-house`** adds `text-clipped` and `text-overlap`, for a screen
   filled to its limits: the most players, the longest names, the widest
   numbers. Point the URLs at a state that seeds those limits (a fixture route
