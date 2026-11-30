@@ -27,6 +27,8 @@ describe('HARN-92: a CRITICAL testing finding on a test the diff breaks', () => 
     for (const pass of [1, 2]) expect(shape(scopeFindings([HARN_92], { policy: 'frozen', pass, diffHunks: diff, rangeHunks: range })[0]!)).toEqual({ locus: 'outside', kind: 'defect', blocking: true, scope: 'fix' });
     expect(scopeFindings([{ ...HARN_92, stated: { blocks: 'no' } }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!.scope).toBe('note');
     expect(kindOf({ ...HARN_92, path: undefined, fingerprint: 'test/a.test.ts:9:testing' }, 'outside')).toBe('defect');
+    const caused = { ...HARN_92, cause: { path: 'src/export.ts', line: 12 } };
+    for (const pass of [1, 2]) expect(shape(scopeFindings([caused], { policy: 'frozen', pass, diffHunks: diff, rangeHunks: range })[0]!)).toMatchObject({ kind: 'defect', blocking: true, scope: 'fix' });
   });
   test('missing, weak, flaky or untested-cell findings stay test gaps below the floor', () => {
     const flaky = { ...HARN_92, path: 'tests/new-export.test.ts', line: 4, summary: 'the new test sleeps 50 ms and races the writer' };

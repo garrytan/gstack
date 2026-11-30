@@ -205,7 +205,7 @@ function breaksTest(finding: ScopeFinding): boolean {
   return TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase()) && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !!where && TEST_PATH.test(where);
 }
 
-/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect, an unchanged test the diff breaks included (given its locus). */
+/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect, an unchanged test the diff breaks included (given the locus of its own path, whatever its cause names). */
 export function kindOf(finding: ScopeFinding, locus?: Locus): Kind {
   if (finding.advisory === true) return 'advisory';
   if (locus === 'outside' && breaksTest(finding)) return 'defect';
@@ -242,7 +242,7 @@ export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks
 export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInput): ScopedFinding[] {
   return findings.map(finding => {
     const locus = locusOf(finding, input.diffHunks, input.pass > 1 ? input.rangeHunks : null, input.context);
-    const kind = kindOf(finding, locus);
+    const kind = kindOf(finding, finding.cause ? locusOf({ ...finding, cause: undefined }, input.diffHunks, input.pass > 1 ? input.rangeHunks : null, input.context) : locus);
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
     // A blocking finding nobody could place cannot be filed against a path; the diff's author resolves it now.
