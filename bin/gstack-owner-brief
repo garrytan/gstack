@@ -4,6 +4,7 @@
  *
  *   gstack-owner-brief render --out <dir> [--page N] [--summary <file>] [--write] [--json]
  *   gstack-owner-brief render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]
+ *   gstack-owner-brief render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]
  *   gstack-owner-brief close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
  *
  * `render` prints the plain-language summary (--summary <file>, else <dir>/summary.md
@@ -19,6 +20,11 @@
  * have a review round left exits 1 without printing the brief (CAPTAIN_BRIEF_WILL_REOPEN): revise the plan at
  * the gate so that round runs before the first ask, or pass --allow-reopen for a real product fork.
  * --write saves captain-brief.md.
+ * `render --html <file>` writes the same lettered ask, its URGENT block and its cost as one self-contained page with a
+ * sticky Copy choices bar, held like --captain when answering would reopen review (CAPTAIN_BRIEF_WILL_REOPEN)
+ * (lib/choice-page.ts); the copied line starts with the gate's choice id (lib/owner-brief-choice.ts), which
+ * `gstack-autoplan answer` checks. Every render takes --choice-id <id> to replace that id for this gate revision
+ * (saved as choice-id.json in the run directory, so answer expects it).
  * `close` rewrites every `draft direction stands until the owner decides` line in
  * the plan to the decided option and date; pending lines stay and are reported
  * (DRAFT_DIRECTION_UNRESOLVED, exit 1). Logic: lib/owner-brief.ts.
@@ -26,14 +32,19 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { renderCaptainBrief } from '../lib/captain-brief';
+import { captainChoiceSpec, renderCaptainBrief } from '../lib/captain-brief';
+import { renderChoicePage } from '../lib/choice-page';
 import { BRIEF_FILE, closeDraftDirectionsFile, loadBriefInputs, renderBrief } from '../lib/owner-brief';
+import { bindChoiceId } from '../lib/owner-brief-choice';
+import { priorChoices } from '../lib/autoplan-gate-cost';
 import { resultLine } from '../lib/result-codes';
 
 const HELP = `gstack-owner-brief — one page for the owner: summary, URGENT block, numbered decisions (docs/unattended.md#owner-brief)
 
   render --out <dir> [--page N] [--summary <file>] [--write] [--json]
   render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --captain-name heads the lettered ask
+  render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]   the same ask (URGENT block and cost included) as one self-contained page with a Copy choices bar (docs/owner-answers.md#choice-pages)
+  every render: --choice-id <id> replaces the gate's choice id (ui-craft-7f2a) for this gate revision; replies start with it
   close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
 
 ${exitTableHelp()}`;
@@ -51,13 +62,36 @@ function main(argv: string[]): number {
   const loaded = loadBriefInputs(path.resolve(out));
   if ('error' in loaded) { process.stderr.write(resultLine(`gstack-owner-brief ${cmd}`, loaded.error.code, loaded.error.message) + '\n'); return loaded.error.code === 'BRIEF_INPUT_MISSING' ? EXIT.refused : EXIT.fail; }
   const json = rest.includes('--json');
+  const choiceId = flag(rest, '--choice-id');
+  if (cmd === 'render' && choiceId !== undefined) {
+    try { bindChoiceId(path.resolve(out), loaded.inputs.gate, choiceId, priorChoices(path.resolve(out), loaded.inputs.gate.gate_rev)); } catch (e: any) { process.stderr.write(`gstack-owner-brief: ${e.message}\n`); return EXIT.usage; }
+  }
+
+  const html = flag(rest, '--html');
+  if (cmd === 'render' && html !== undefined) {
+    const o = { outDir: path.resolve(out), captainName: flag(rest, '--captain-name') };
+    const brief = renderCaptainBrief(loaded.inputs, o);
+    if (!brief.pending || brief.missing.length) {
+      process.stderr.write(resultLine('gstack-owner-brief render --html', 'CAPTAIN_BRIEF_INCOMPLETE', brief.pending ? `missing: ${brief.missing.join(', ')}` : 'this gate is answered; there is nothing to pick') + '\n');
+      return EXIT.fail;
+    }
+    if (brief.willReopen.length && !rest.includes('--allow-reopen')) {
+      process.stderr.write(resultLine('gstack-owner-brief render --html', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');
+      return EXIT.fail;
+    }
+    const spec = captainChoiceSpec(loaded.inputs, o);
+    const page = renderChoicePage({ ...spec, intro: [brief.urgent, spec.intro, brief.cost ? `**Cost**\n\n${brief.cost}` : ''].filter(Boolean).join('\n\n') });
+    fs.writeFileSync(path.resolve(html), page.html);
+    process.stdout.write(`CHOICE_PAGE: choice_id=${page.choiceId} decisions=${page.key.decisions.length} html=${path.resolve(html)}\n`);
+    return EXIT.ok;
+  }
 
   if (cmd === 'render' && rest.includes('--captain')) {
     const brief = renderCaptainBrief(loaded.inputs, { outDir: path.resolve(out), captainName: flag(rest, '--captain-name') });
     const reopens = brief.pending && brief.willReopen.length > 0;
     const held = reopens && !rest.includes('--allow-reopen');
     if (rest.includes('--write') && !held) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
-    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: held ? null : brief.text }) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, choice_id: brief.choiceId, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: held ? null : brief.text }) + '\n');
     else if (!held) process.stdout.write(brief.text);
     let code: number = EXIT.ok;
     if (reopens) {

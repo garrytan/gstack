@@ -13,6 +13,7 @@ import { capyRelayLine, choiceLabel, renderCaptainBrief } from '../lib/captain-b
 import { parseReply, recHash, type GateList } from '../lib/gate-list';
 import { findSection, headings } from '../lib/markdown-sections';
 import { loadBriefInputs } from '../lib/owner-brief';
+import { gateChoiceId } from '../lib/owner-brief-choice';
 import { capyRunner, phaseVia, readRunJson, writePlan } from './helpers/autoplan-capy';
 import { SMALL_PLAN } from './helpers/autoplan-run-fixture';
 
@@ -88,8 +89,9 @@ describe('renderCaptainBrief', () => {
     const b = brief(run(FULL_PLAN));
     expect(b.missing).toEqual([]);
     const t = b.text;
-    expect(t.split('\n')[0]).toStartWith('**Decision needed:** approve the plan "Widget export fix". Reply **do it**');
-    const order = ['### Before → after', '### Why it matters', '### What caused this work', '### Big decisions', '### What we need from you', '- A: ', '- B: ', '- C: ', '**do it** takes every recommendation in this list', 'Reply: **do it**, or name options such as **A2**'].map(s => t.indexOf(s));
+    expect(t.split('\n')[0]).toStartWith(`**Decision needed:** approve the plan "Widget export fix". Reply **${b.choiceId}: do it**`);
+    expect(b.choiceId).toBe(gateChoiceId(b.gate));
+    const order = ['### Before → after', '### Why it matters', '### What caused this work', '### Big decisions', '### What we need from you', '- A: ', '- B: ', '- C: ', '**do it** takes every recommendation in this list', `Reply: **${b.choiceId}: do it**, or name options such as **${b.choiceId}: A2**`].map(s => t.indexOf(s));
     expect(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1]!))).toBe(true);
     expect(t).toContain('- A: Split the exporter into its own module. We could: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer\'s change. Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
     expect(t).toContain('- B: Cap memory at 256 MB. We could: 1) cap at 256 MB; 2) no cap. Recommendation: cap at 256 MB (changes the plan). B1 to take recommendation.');
@@ -113,7 +115,7 @@ describe('renderCaptainBrief', () => {
     const b = brief(run(FULL_PLAN.replace('## Why it matters', '## Motivation')));
     expect(b.missing).toEqual(['Why it matters']);
     expect(b.text).toStartWith('**Not ready for approval:** the plan "Widget export fix" is missing Why it matters.');
-    expect(b.text).not.toContain('Reply: **do it**');
+    expect(b.text).not.toContain('Reply: **');
     expect(b.text).not.toContain('**do it** takes');
     expect(b.text).not.toContain('- A: ');
     expect(b.text).toContain('_Not written for this plan yet._');
@@ -214,7 +216,7 @@ describe('carried decisions at a cap gate (#3546)', () => {
     });
     expect(briefText).toContain("- A: Use a queue table. We could: 1) make the reviewer's change; 2) keep the plan as written (a reviewer suggested changing it). Recommendation: make the reviewer's change (your answer at gate_rev 1, carried forward). A1 to take recommendation.");
     expect(briefText).toContain('do it keeps the 4 you already answered and takes the recommendation for the rest.');
-    expect(briefText).toContain('Reply **do it** to keep the answers you already gave and take every other recommendation (recommended)');
+    expect(briefText).toContain(`Reply **${gateChoiceId(gate)}: do it** to keep the answers you already gave and take every other recommendation (recommended)`);
   });
 
   test('an answer already given at this gate is what rec keeps, as gstack-autoplan answer --reply rec records it', () => {

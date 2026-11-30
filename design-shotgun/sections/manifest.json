@@ -9,6 +9,12 @@
       "file": "doctrine.md",
       "title": "UX principles doctrine (how users actually behave)",
       "trigger": "writing variant concepts or design briefs (Step 3 onward) — the UX-principles doctrine governs every design direction"
+    },
+    {
+      "id": "live-variants",
+      "file": "live-variants.md",
+      "title": "Live mode: working versions on one page, picked with a choice-id line",
+      "trigger": "live mode, or an image board the owner cannot open"
     }
   ]
 }

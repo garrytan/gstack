@@ -12,10 +12,11 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { gateCost, gateCostSentence } from './autoplan-gate-cost';
+import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
 import { droppedRequests, renderOwnerPage, wordKey } from './autoplan-owner-text';
 import { decisionId, PAGE_SIZE, renderGate, type GateList } from './gate-list';
 import { readJsonl, renderUrgentBlock, type DecisionRow } from './headless-artifacts';
+import { expectedChoiceId, gateChoiceId } from './owner-brief-choice';
 import type { ResultCodeName } from './result-codes';
 
 export const DRAFT_DIRECTION_PHRASE = 'draft direction stands until the owner decides';
@@ -98,6 +99,7 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
   const recordNote = o.outDir && fs.existsSync(record) ? ` (${fs.statSync(record).size} bytes)` : '';
   const plan = planText(o.outDir, inputs.run);
   const unlettered = unletteredDrops(plan, inputs.gate);
+  const choiceId = o.outDir ? expectedChoiceId(o.outDir, inputs.gate, priorChoices(o.outDir, inputs.gate.gate_rev)) : gateChoiceId(inputs.gate);
   return [
     `# /autoplan owner brief — run ${inputs.gate.run} (gate_rev ${inputs.gate.gate_rev}, page ${page}/${pages})`,
     '',
@@ -113,6 +115,8 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
     '### Decisions',
     '',
     renderDecisions(inputs, page).trimEnd(),
+    '',
+    `Choice id: \`${choiceId}\`. A pasted reply that starts with \`${choiceId}:\` answers this gate; one that starts with another ask's id is refused.`,
     '',
     `Full review: ${record}${recordNote}. Answer with \`gstack-autoplan answer --out <dir> --gate-rev ${inputs.gate.gate_rev} --reply "<rec | rec except d3b | d3b uc1a | as-is>" --by human\`.`,
     '',

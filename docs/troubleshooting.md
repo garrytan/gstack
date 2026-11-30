@@ -3662,6 +3662,28 @@ applied; the unparsed tokens are listed.
 `<id><option>` tokens (`d3b uc1a`), or with `as-is` (the plan as written). A
 bare `yes` or `no` is ambiguous across multi-option items and is never guessed.
 
+<a id="choice-id-mismatch"></a>
+### `CHOICE_ID_MISMATCH`
+
+**Meaning.** The reply starts with a choice id (`ui-craft-7f2a: A1 B2`) that
+belongs to a different ask. Letters A, B and C repeat across asks, so the id is
+what says which ask a pasted line answers; nothing was applied. The message
+names the id this ask expects and the one received.
+
+**Fix.** Answer with the line copied from this ask's page or brief, or send the
+reply to the ask whose id it names. A reply with no id still parses as before.
+
+<a id="choice-page-leak"></a>
+### `CHOICE_PAGE_LEAK`
+
+**Meaning.** `gstack-choice-page build --blind` found an option's `source` or
+`label`, or a `leak_terms` entry, in the page it built, so the page was not
+written. A blind page must not say which system made which option.
+
+**Fix.** Take the name out of the spec's titles, context and option bodies, or
+build a labelled page without `--blind`. Strip image metadata yourself before a
+blind image comparison; the check reads text, not image bytes.
+
 <a id="answer-by-required"></a>
 ### `ANSWER_BY_REQUIRED`
 
