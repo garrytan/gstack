@@ -2,12 +2,12 @@
 name: design-shotgun
 preamble-tier: 2
 version: 1.0.0
-description: "Design shotgun: generate multiple AI design variants, open a comparison board, collect structured feedback, and iterate. Use for: explore design variants, show me design options. (gstack)"
+description: "Design shotgun: generate multiple AI design variants, open a comparison board, collect structured feedback, and iterate. Use for: explore design variants, build working versions. (gstack)"
 triggers:
   - explore design variants
+  - build working versions
   - show me design options
   - visual design brainstorm
-  - build working versions
 allowed-tools:
   - Bash
   - Read
