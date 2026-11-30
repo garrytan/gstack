@@ -498,7 +498,7 @@ describe('workflow_dispatch path skips behind an opted-in gate (GBRA-108)', () =
   const OPTED: RunProfile = { ...PROFILE, jobs: ['full-suite', ARM, X64], skippable: { jobs: [ARM, X64], gate: 'changes', scripts: ['scripts/ci-macos-scope.sh', '.github/workflows/native-locks.yml'], dispatch: true } };
   const MARKERS = ['2026-10-29T10:01:00.0000000Z ##[group]Run set -euo pipefail', '2026-10-29T10:01:00.1000000Z   echo "GSTACK_SKIP ${ARM}"', '2026-10-29T10:01:02.0000000Z macOS cells: skip', `2026-10-29T10:01:02.1000000Z GSTACK_SKIP ${ARM}`, `2026-10-29T10:01:02.2000000Z GSTACK_SKIP ${X64}\r`].join('\n');
   const skipped = (over: Partial<World> = {}): World => world({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'skipped' }], ...over });
-  const verify = (w: World, o: { profile?: RunProfile; unchanged?: ((p: RunProfile) => string | null) | null; log?: string | Error } = {}) => {
+  const verify = (w: World, o: { profile?: RunProfile; unchanged?: ((p: RunProfile, head?: string) => string | null) | null; log?: string | Error } = {}) => {
     const log = 'log' in o ? o.log : MARKERS;
     const d: RunDeps = { ...deps(w), jobLog: id => { if (id !== 7 || log instanceof Error) throw log instanceof Error ? log : new Error('HTTP 404'); return log!; } };
     return verifyRun(d, { repo: REPO, runRef: '100', profileName: 'native-locks.yml/native', profile: o.profile ?? OPTED, now: NOW, ...(o.unchanged === null ? {} : { unchanged: o.unchanged ?? (() => null) }) });
