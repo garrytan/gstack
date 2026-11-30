@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.105.5.0] - 2026-11-30
+
+**Finishing a release no longer asks for a new review when the only files changed since review are ones the base branch's settings keep out of every reviewer's view.** After merging the base branch regenerated such a file (a saved test output, for example), the finish step stopped and asked three reviewers to read a change their view leaves out, so the release could not finish. Those files are now listed as left out of review and still go through every test. The setting is read from the base branch only, so a pull request cannot add its own exemption, and files on safety-check paths or the base branch's risk paths still need a review.
+
+**The crowded-screen layout check now waits for the page to react to a new screen size before it decides the screen is ready.** A page that removes or rearranges its content when the window gets smaller could be measured before its resize code ran, so the check reported the old content as measured instead of incomplete. Two tests that failed now and then on busy CI machines are also fixed. One now waits for the whole on-screen menu before it answers, and the other gets enough time for its two setup runs on Windows.
+
+**`/gstack-ship` reviews now run on Capy threads that use an OpenAI model.** The review step stopped before its first reviewer started with `Unknown tool: capy.write`, because Capy gives that file-writing tool only to some model families. It now writes its files through the shell, which every Capy model has, and keeps their contents byte-for-byte, including quotes, dollar signs, backticks and review briefs of several hundred kilobytes. Nothing to do: the fix is automatic. Thanks to @mmakunas for the report (#4899).
+
 ## [1.105.4.0] - 2026-11-30
 
 **`/gstack-ship` no longer refuses a valid pull request that touches a file with tabs in it, such as a TSV file, a Makefile or Go code.** Since v1.105.3.0 the approval check read git's per-file line counts with the whole branch diff attached, so a changed line holding two tabs looked like a broken count and stopped the pull request with `APPROVAL_DIFF_UNREADABLE`, printing part of the diff in the error. The check now reads the counts alone, and it still refuses when git's counts are missing a changed file or hold anything other than one count per file. Nothing to do: the fix is automatic.
