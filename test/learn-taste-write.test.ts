@@ -49,8 +49,9 @@ function prepare(cwd: string): { cand: string; target: string } {
   return { cand, target };
 }
 
-function write(cwd: string, cand: string, target: string, want = 'spec'): string {
-  return run(cwd, WRITE.replace('"<TASTE_CANDIDATE>"', JSON.stringify(cand)).replace('"<TASTE_TARGET>"', JSON.stringify(target)).replace('WANT="spec"', 'WANT=' + JSON.stringify(want)));
+function write(cwd: string, _cand: string, _target: string, want = 'spec'): string {
+  expect(WRITE).toContain('WANT="spec"');
+  return run(cwd, WRITE.replace('WANT="spec"', 'WANT=' + JSON.stringify(want)));
 }
 
 describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shipped bash)', () => {

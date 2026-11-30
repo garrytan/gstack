@@ -58,32 +58,31 @@ When there are at most 4 items and AskUserQuestion is available, a multi-select 
 Approved items are written together. Nothing is written until DESIGN.md's new text passes the check.
 
 1. If the user approved converting a legacy file, run the convert command first and use its result as the starting point.
-2. Make a temporary copy:
+2. Make a temporary copy (from the repo root):
    ```bash
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
-   TASTE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-taste.XXXXXX")
+   TASTE_DIR="${TMPDIR:-/tmp}/gstack-taste-$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
+   mkdir -p "$TASTE_DIR" && rm -- "$TASTE_DIR/DESIGN.md" 2>/dev/null
    [ -f "$REAL" ] && cp "$REAL" "$TASTE_DIR/DESIGN.md"
    echo "TASTE_CANDIDATE: $TASTE_DIR/DESIGN.md"
    echo "TASTE_TARGET: $REAL"
    ```
 3. Edit only the candidate: add each approved rule to its section (create the section if the file has none), with an HTML comment above it holding today's date and the user's words (`<!-- taste 2026-11-30: "too much padding on cards" -->`), and one Decisions Log row per rule: `| <date> | <rule> | <why> (/learn taste) |`. For a new file, write the spec format with only these rules and the Decisions Log. Leave every other line as it is.
-4. Check the candidate and replace DESIGN.md only when it passes. WANT is the format the file had before (`spec` for a new or converted file):
+4. Check the candidate and replace DESIGN.md only when it passes. Set WANT to the format the file had before (`spec` for a new or converted file), and run it from the repo root:
    ```bash
-   CAND="<TASTE_CANDIDATE>"; REAL="<TASTE_TARGET>"; WANT="spec"
+   WANT="spec"
+   REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
+   CAND="${TMPDIR:-/tmp}/gstack-taste-$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)/DESIGN.md"
    OUT=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check "$CAND"); RC=$?
    printf '%s\n' "$OUT"
    if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "DESIGN_MD_FORMAT: $WANT"; then
-     cp "$CAND" "$REAL.taste-tmp" && mv -f "$REAL.taste-tmp" "$REAL" && echo "TASTE_WRITTEN: $REAL"
+     if cp "$CAND" "$REAL.taste-tmp" && mv "$REAL.taste-tmp" "$REAL"; then echo "TASTE_WRITTEN: $REAL"; else echo "TASTE_WRITE_FAILED: DESIGN.md unchanged"; fi
    else
-     rm -f "$REAL.taste-tmp"; echo "TASTE_CHECK_FAILED: DESIGN.md, CLAUDE.md, AGENTS.md and learnings untouched"
+     echo "TASTE_CHECK_FAILED: DESIGN.md, CLAUDE.md, AGENTS.md and learnings untouched"
    fi
    ```
    The check always exits 0 when it runs, so the format line is the test. Without `TASTE_WRITTEN`, stop: print the check output, say which edit broke the format (usually the front matter or a heading), and offer to fix the candidate and rerun this step. Write nothing else.
-5. After `TASTE_WRITTEN` only: apply the approved CLAUDE.md or AGENTS.md diff exactly as shown, then log each rule:
-   ```bash
-   ~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"learn","type":"preference","key":"taste-<kebab-rule>","insight":"<rule>: <why>","confidence":9,"source":"user-stated","files":["DESIGN.md"]}'
-   ```
-   A learnings-log failure leaves DESIGN.md written: name the rules that did not log and offer to retry them.
+5. After `TASTE_WRITTEN` only: apply the approved CLAUDE.md or AGENTS.md diff exactly as shown, then log each rule with `~/.claude/skills/gstack/bin/gstack-learnings-log` (its `--help` shows the JSON): skill `learn`, type `preference`, key `taste-` plus a kebab-case name for the rule, insight the rule and its reason in one sentence, confidence 9, source `user-stated`, files `["DESIGN.md"]`. A learnings-log failure leaves DESIGN.md written: name the rules that did not log and offer to retry them.
 6. Remove the temporary directory and report what was written, where, and the lint follow-ups the user may want.
 
 End with one line: "Next: start the next piece of UI with `/design-shotgun live`; the design skills now read these rules. The whole loop is in gstack's docs/howto-build-something-new.md."
