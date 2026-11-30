@@ -20,7 +20,7 @@ describe('docs-scope', () => {
       expect(s.if).toBe("github.event_name == 'pull_request'");
       expect(s.permissions).toBeUndefined();
       expect(s.steps[0].with['fetch-depth']).toBe(2);
-      expect(s.steps.at(-1).uses).toBe('./.github/actions/docs-scope');
+      expect(s.steps.filter((st: any) => st.uses === './.github/actions/docs-scope')).toHaveLength(1);
     }
   });
   test('the action runs the base branch classifier and treats a missing classifier or an error as not docs-only', () => {
