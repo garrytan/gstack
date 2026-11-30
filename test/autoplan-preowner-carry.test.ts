@@ -9,6 +9,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { carriedFindings } from '../lib/autoplan-confirm';
 import { capyRunner, phaseVia, readJsonl, readRunJson, writePlan } from './helpers/autoplan-capy';
 
 setDefaultTimeout(120_000);
@@ -88,8 +89,10 @@ describe('pre-owner revise keeps unanswered Round-1 Critical and High findings (
   });
 
   test('a confirmed Round-1 pair (native + outside) is one gate_rev 2 item, and one task', () => {
-    const { out, ceo1 } = preOwner({ native: [HIGH], outside: [HIGH] });
+    const { out, ceo1, ceo2 } = preOwner({ native: [HIGH], outside: [HIGH] });
     const nid = ceo1.native[0].id, oid = ceo1.outside[0].id;
+    const groups = carriedFindings(readRunJson(out), 'ceo', [...ceo2.native, ...ceo2.outside]);
+    expect(groups.map(g => ({ ids: g.rows.map(r => r.id).sort(), item_class: g.item_class, answered: g.answered }))).toEqual([{ ids: [nid, oid].sort(), item_class: 'finding', answered: undefined }]);
     const items = gateOf(out).items.filter((i: any) => i.item_class === 'finding');
     expect(items.length).toBe(1);
     expect([...items[0].finding].sort()).toEqual([nid, oid].sort());
