@@ -3,7 +3,9 @@
  * Nutlope/hallmark, MIT, see NOTICE.md), rewritten in gstack's voice. Rule ids: layout-transition, spacing-transition,
  * hover-tells, bounce-easing, focus-ring-fade, tooltip-focus-delay, autorotate-no-pause, missing-focus-visible,
  * missing-states, missing-reduced-motion, autoplay-unmuted, lazy-lcp, video-without-poster, input-state-shift,
- * control-height, content-hidden-at-rest.
+ * control-height, content-hidden-at-rest. The gstack-only component-motion rules (gate `motion`, all at ask):
+ * ease-in-ui, scale-zero-entrance, ungated-hover-motion, slow-ui-duration. They read plain CSS rules only, never
+ * Tailwind utilities (Tailwind v4 already gates hover: behind (hover: hover), and a utility carries no selector intent).
  */
 import { isTokenRule, pxOf, resolveVars, selectorIsInteractive, splitTop, stripComments } from '../css';
 import { mergedRules, type LintContext, type SharedStyles } from '../context';
@@ -61,8 +63,10 @@ function layoutTransitions(ctx: LintContext, r: Reporter): void {
 
 const IMAGE_SEL = /(^|[\s>+~,])(img|picture|figure|video)\b|__(img|image|photo|thumb|cover)\b|\.(img|image|photo|thumb|cover)\b/i;
 
-// sloplint check11 and check11Lift (gate 11)
-function hoverTells(ctx: LintContext, r: Reporter): void {
+// sloplint check11 and check11Lift (gate 11); returns the file:line of every finding, so ungated-hover-motion never reports the same declaration twice
+function hoverTells(ctx: LintContext, r: Reporter): Set<string> {
+  const seen = new Set<string>();
+  const report = (file: string, line: number, evidence: string, fix: string) => { seen.add(`${file}:${line}`); r.report('hover-tells', file, line, evidence, { fix }); };
   const byScale = new Map<string, Array<{ sel: string; file: string; line: number }>>();
   for (const rule of ctx.rules) {
     if (!/:hover/.test(rule.selector)) continue;
@@ -76,12 +80,12 @@ function hoverTells(ctx: LintContext, r: Reporter): void {
   }
   for (const [k, list] of byScale) {
     const distinct = new Set(list.map((x) => x.sel));
-    if (distinct.size >= 2) r.report('hover-tells', list[0].file, list[0].line, `the same hover scale(${k}) on ${distinct.size} selectors`, { fix: 'one hover signal per element' });
+    if (distinct.size >= 2) report(list[0].file, list[0].line, `the same hover scale(${k}) on ${distinct.size} selectors`, 'one hover signal per element');
   }
   for (const rule of ctx.rules) {
     if (!/:hover/.test(rule.selector) || !IMAGE_SEL.test(rule.selector)) continue;
     const t = rule.decls.find((d) => d.prop === 'transform' && /scale|rotate/.test(d.value));
-    if (t) r.report('hover-tells', rule.file, t.line, `an image transforms on hover (${rule.selector})`, { fix: 'imagery sits still; give the container the feedback' });
+    if (t) report(rule.file, t.line, `an image transforms on hover (${rule.selector})`, 'imagery sits still; give the container the feedback');
   }
   const lifts = new Map<string, { file: string; line: number }>();
   for (const m of mergedRules(ctx)) {
@@ -90,9 +94,10 @@ function hoverTells(ctx: LintContext, r: Reporter): void {
     if (!t || !m.decls.some((d) => d.prop === 'box-shadow')) continue;
     for (const part of m.selector.split(',')) lifts.set(baseSelector(part), { file: m.file, line: t.line });
   }
-  if (lifts.size < 3) return;
+  if (lifts.size < 3) return seen;
   const third = [...lifts.values()][2];
-  r.report('hover-tells', third.file, third.line, `the hover lift (translateY plus shadow) on ${lifts.size} selectors (${trunc([...lifts.keys()].slice(0, 3).join(', '), 44)})`, { fix: 'one signal per element; the same lift on every card is the template' });
+  report(third.file, third.line, `the hover lift (translateY plus shadow) on ${lifts.size} selectors (${trunc([...lifts.keys()].slice(0, 3).join(', '), 44)})`, 'one signal per element; the same lift on every card is the template');
+  return seen;
 }
 
 const UI_SEL = /:hover|:active|:focus|\b(btn|button|modal|dialog|tooltip|dropdown|menu|popover|toast|tab|input|select|switch|toggle|accordion)\b/i;
@@ -110,6 +115,82 @@ function bounceEasing(ctx: LintContext, r: Reporter): void {
       }
       const named = /^animation(-name)?$/.test(d.prop) ? /(?<![\w-])[\w-]*(bounce|spring|elastic|wobble|jello|rubber)[\w-]*/i.exec(value) : null;
       if (named) r.report('bounce-easing', rule.file, d.line, `bounce animation ${named[0]} on ${rule.selector}`);
+    }
+  }
+}
+
+const REDUCED = (rule: { media: string | null }) => !!rule.media && /prefers-reduced-motion\s*:\s*reduce/i.test(rule.media);
+const EASE_IN = /(?<![\w-])ease-in(?![\w-])/;
+
+// gstack motion: ease-in delays the moment the user is watching, so a UI transition or animation never uses it
+function easeInUi(ctx: LintContext, r: Reporter): void {
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || !UI_SEL.test(rule.selector)) continue;
+    for (const d of rule.decls) {
+      if (!/^(transition|animation)(-timing-function)?$/.test(d.prop) || !EASE_IN.test(resolveVars(d.value, ctx.tokens))) continue;
+      r.report('ease-in-ui', rule.file, d.line, `ease-in on ${trunc(rule.selector, 40)}`);
+    }
+  }
+}
+
+const SCALE_ZERO = /(?<![\w-])scale\(\s*0*\.?0+\s*(?:,\s*0*\.?0+\s*)?\)|(?<![\w-])scale3d\(\s*0*\.?0+\s*,\s*0*\.?0+\s*,/;
+const ENTERING = /(^|[-_.\s[])enter(?!ed)|closed|starting|:not\(\s*(?:\[open\]|\.(?:is-)?open\b)/i;
+
+// gstack motion: nothing real appears from nothing; an entrance starts near full size (scaleX/scaleY on lines and bars stay allowed)
+function scaleZeroEntrance(ctx: LintContext, r: Reporter): void {
+  for (const rule of ctx.rules) {
+    if (REDUCED(rule)) continue;
+    const entrance = rule.keyframes ? splitTop(rule.selector).some((s) => /^(from|0%)$/.test(s.trim())) : ENTERING.test(rule.selector);
+    if (!entrance) continue;
+    const d = rule.decls.find((x) => (x.prop === 'transform' && SCALE_ZERO.test(resolveVars(x.value, ctx.tokens))) || (x.prop === 'scale' && /^0*\.?0+$/.test(resolveVars(x.value, ctx.tokens).trim())));
+    if (!d) continue;
+    const where = rule.keyframes ? `@keyframes ${rule.keyframes}` : trunc(rule.selector, 40);
+    r.report('scale-zero-entrance', rule.file, d.line, `${where} enters from ${d.prop}: ${trunc(d.value.trim(), 24)}`);
+  }
+}
+
+const HOVER_GATE = /\(\s*(?:any-)?hover\s*:\s*hover\s*\)|\(\s*(?:any-)?pointer\s*:\s*fine\s*\)/i;
+const MOVES = (d: { prop: string; value: string }) => /^(transform|translate|scale|rotate)$/.test(d.prop) && !/^none\b/.test(d.value.trim());
+
+// gstack motion: a tap fires :hover on touch screens, so hover motion sits under (hover: hover) and (pointer: fine); one finding per stylesheet
+function ungatedHoverMotion(ctx: LintContext, r: Reporter, hoverTold: Set<string>): void {
+  const byFile = new Map<string, Array<{ selector: string; line: number }>>();
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || !/:hover/.test(rule.selector) || (rule.media && HOVER_GATE.test(rule.media))) continue;
+    const d = rule.decls.find(MOVES);
+    if (!d || hoverTold.has(`${rule.file}:${d.line}`)) continue;
+    if (!byFile.has(rule.file)) byFile.set(rule.file, []);
+    byFile.get(rule.file)!.push({ selector: rule.selector, line: d.line });
+  }
+  for (const [file, list] of byFile) {
+    if (!once(ctx, `ungated-hover:${file}`)) continue;
+    const more = list.length > 1 ? ` and ${list.length - 1} more in this file` : '';
+    r.report('ungated-hover-motion', file, list[0].line, `${trunc(list[0].selector, 40)} moves on hover with no (hover: hover) gate${more}`);
+  }
+}
+
+const COMPONENT_SEL = /:hover|:active|:focus|\b(btn|button|tooltip|dropdown|menu|popover|tabs?|select|switch|toggle|chip|checkbox|radio|listbox|combobox|accordion)\b/i;
+const OVERLAY_SEL = /\b(modal|dialog|drawer|sheet|toast|snackbar|sonner|vaul|overlay|backdrop)\b|role\s*=\s*["']?(alert)?dialog|aria-modal/i;
+const UI_BUDGET_MS = 300;
+
+/** Durations in a transition or animation value: the first time in each comma part (the second is a delay), or every part of a *-duration list. */
+function durationsMs(prop: string, value: string): number[] {
+  return splitTop(value).map((part) => {
+    const m = /(?<![\w.-])(\d*\.?\d+)(ms|s)\b/.exec(part);
+    return m ? (m[2] === 'ms' ? Number(m[1]) : Number(m[1]) * 1000) : 0;
+  }).filter((ms) => ms > 0 || /-duration$/.test(prop));
+}
+
+// gstack motion: a control the user operates many times a day answers inside 300ms; dialogs, drawers, sheets and toasts, and a
+// /design-motion capture page (data-motion-clip), are the documented exceptions
+function slowUiDuration(ctx: LintContext, r: Reporter): void {
+  if (ctx.docs.some((doc) => /data-motion-clip/.test(doc.src))) return;
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || !COMPONENT_SEL.test(rule.selector) || OVERLAY_SEL.test(rule.selector)) continue;
+    for (const d of rule.decls) {
+      if (!/^(transition|animation)(-duration)?$/.test(d.prop)) continue;
+      const slow = Math.max(0, ...durationsMs(d.prop, resolveVars(d.value, ctx.tokens)));
+      if (slow > UI_BUDGET_MS) r.report('slow-ui-duration', rule.file, d.line, `${slow}ms on ${trunc(rule.selector, 40)}`);
     }
   }
 }
@@ -378,8 +459,12 @@ function hiddenAtRest(ctx: LintContext, r: Reporter): void {
 
 export function run(ctx: LintContext, r: Reporter): void {
   layoutTransitions(ctx, r);
-  hoverTells(ctx, r);
+  const hoverTold = hoverTells(ctx, r);
   bounceEasing(ctx, r);
+  easeInUi(ctx, r);
+  scaleZeroEntrance(ctx, r);
+  ungatedHoverMotion(ctx, r, hoverTold);
+  slowUiDuration(ctx, r);
   focusRingFade(ctx, r);
   tooltipDelay(ctx, r);
   autorotate(ctx, r);

@@ -119,6 +119,10 @@ export const RULES: Record<string, RuleMeta> = {
   'video-without-poster': { tier: 'ask', gate: '28b', title: 'a video without poster or a priority hint', fix: 'add them', pageOnly: true },
   'input-state-shift': { tier: 'blocks', gate: '39a', title: 'input states that break: a border that changes width, a focus ring built from border, disabled by opacity alone', fix: 'constant border, outline, shared height, three disabled channels' },
   'control-height': { tier: 'ask', gate: '39b', title: 'control height outside 44 to 52px on a marketing page', fix: 'the number', pageOnly: true },
+  'ease-in-ui': { tier: 'ask', gate: 'motion', title: 'ease-in on a UI transition or animation', fix: 'ease-out, or a strong custom ease-out curve' },
+  'scale-zero-entrance': { tier: 'ask', gate: 'motion', title: 'an entrance that grows from scale(0)', fix: 'start at scale(0.95) with opacity 0' },
+  'ungated-hover-motion': { tier: 'ask', gate: 'motion', title: 'hover motion with no (hover: hover) and (pointer: fine) gate, so a tap triggers it on touch screens', fix: 'move the hover rule under @media (hover: hover) and (pointer: fine)' },
+  'slow-ui-duration': { tier: 'ask', gate: 'motion', title: 'a control transition or animation longer than 300ms (dialogs, drawers, sheets and toasts excepted)', fix: '150 to 250ms' },
   'content-hidden-at-rest': { tier: 'blocks', gate: '62', title: 'a reveal class hiding content until JavaScript runs', fix: 'visible by default; hide only under a .js class, or animate from visible with @starting-style' },
   // ── Assets and access ──
   'emoji-decoration': { tier: 'blocks', gate: '30a', title: 'an emoji standing in for an icon', fix: 'one icon library, custom SVG, or typography' },
