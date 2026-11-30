@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { intersectHunks } from '../lib/review-scope';
 
 const BIN = path.join(import.meta.dir, '..', 'bin');
 const dirs: string[] = [];
@@ -98,4 +99,18 @@ describe('review-scope classify across a merge of the base branch (GST-4280)', (
     const [, own] = classify(fixture(false));
     expect(own).toMatchObject({ locus: 'fix-range', scope: 'fix' });
   }, 120_000);
+});
+
+describe('intersectHunks keeps only lines both diffs touched (GST-4280)', () => {
+  // Value: protects=the clipping, whole-file and no-overlap branches the git fixtures above never reach (main's merge there
+  //   adds new files only); fails_when=a swapped comparison, a swapped whole branch, or a path kept with no shared line (which
+  //   inHunks would read as a match for a line-less finding); seam=lib/review-scope.ts intersectHunks; no_claim=none
+  test('clips overlaps, takes the ranged side of a whole file, and drops paths with no shared line', () => {
+    expect(intersectHunks({ 'a.ts': [[1, 10], [20, 30]] }, { 'a.ts': [[5, 22]] })).toEqual({ 'a.ts': [[5, 10], [20, 22]] });
+    expect(intersectHunks({ 'a.ts': 'whole' }, { 'a.ts': [[3, 4]] })).toEqual({ 'a.ts': [[3, 4]] });
+    expect(intersectHunks({ 'a.ts': [[3, 4]] }, { 'a.ts': 'whole' })).toEqual({ 'a.ts': [[3, 4]] });
+    expect(intersectHunks({ 'a.ts': 'whole' }, { 'a.ts': 'whole' })).toEqual({ 'a.ts': 'whole' });
+    expect(intersectHunks({ 'a.ts': [[7, 7]] }, { 'a.ts': [[7, 7]] })).toEqual({ 'a.ts': [[7, 7]] });
+    expect(intersectHunks({ 'up.ts': 'whole', 'a.ts': [[1, 2]] }, { 'a.ts': [[5, 6]] })).toEqual({});
+  });
 });

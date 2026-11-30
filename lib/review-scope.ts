@@ -109,7 +109,8 @@ export function intersectHunks(range: HunkMap, diff: HunkMap): HunkMap {
     const d = diff[p];
     if (d === undefined) continue;
     if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
-    out[p] = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
+    const both = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
+    if (both.length) out[p] = both;
   }
   return out;
 }
