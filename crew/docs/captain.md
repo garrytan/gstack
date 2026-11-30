@@ -840,6 +840,13 @@ list; a named option ("A2") takes that option instead. Past Z the letters go on 
 and so on, like spreadsheet columns, and are read in any case. `<code>` is the issue, PR or thread
 the decision is about. An ask that cannot be put this way is not ready to send.
 
+Letters repeat across asks, so each ask's reply line starts with its choice id
+(`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,
+not applied ([choice pages](../../docs/owner-answers.md#choice-pages)). For a plan gate,
+`gstack-owner-brief render --html <file> --out <run dir>` writes the ask as one page with a
+Copy choices bar; share it through the person's Drive or a published preview, and pass
+their pasted line to `gstack-autoplan answer --reply` as written.
+
 **When the owner has to do something** (create a token, approve a deployment, accept an
 invite, change a setting), the line carries the exact link to the page where it happens, a
 full URL and never a menu path like "Settings → Tokens", then numbered steps in the

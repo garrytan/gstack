@@ -190,6 +190,58 @@ Only after a keep decision does gstack's shared factory guidance tell every Capt
 looks exactly like a record without one. The tool can't detect that lag, which is
 one reason the pilot Captain reads every proposal before leaving an ask out.
 
+<a id="choice-pages"></a>
+## Choice pages and the choice id
+
+Asks reuse the letters A, B and C, so a bare `A1 B2` can land on the wrong ask when
+several are open. Every ask therefore carries a **choice id**: short words from the
+ask, a dash and 4 hex characters, such as `ui-craft-7f2a`. The reply starts with it:
+
+```text
+ui-craft-7f2a: A1 B2
+ui-craft-7f2a: do it
+```
+
+`do it` takes every recommendation, and a named option takes that option instead;
+choices left unnamed take their recommendation. A reply that starts with another
+ask's id is refused (`CHOICE_ID_MISMATCH`, naming the id expected and the one
+received) and nothing is applied. Several asks pasted at once are fine: each ask
+reads only its own lines. A reply with no id still parses as before.
+
+For an autoplan gate the id is made from the run name, the gate revision and the
+recommendations, so an answer from an older page is refused too.
+`gstack-owner-brief render --captain` prints it in the reply line, and
+`--choice-id <id>` replaces it for that gate revision (saved as `choice-id.json` in
+the run directory). `gstack-autoplan answer --reply "<pasted line>"` takes the
+person's line as written, letters included.
+
+**The single page.** `gstack-owner-brief render --html pick.html --out <run dir>`
+writes the same lettered ask as one self-contained page: no network, light and
+dark, phone width and up. Clicking an option picks it, clicking it again unpicks
+it, **Take all recommendations** picks every option 1, and the sticky bar shows the
+exact line to paste back with a **Copy choices** button (if the browser blocks the
+clipboard, the line is selected for Ctrl+C or Cmd+C). For any other set of choices,
+write a spec and use `gstack-choice-page`:
+
+```bash
+gstack-choice-page build --spec spec.json --html pick.html          # labelled, spec order
+gstack-choice-page build --spec spec.json --html pick.html --blind --key key.json
+gstack-choice-page read  --spec spec.json --reply "ui-craft-7f2a: A2 B1"
+```
+
+A spec is `{ "title", "subtitle"?, "captain"?, "intro"?, "choice_id"?, "decisions": [{ "title", "context"?, "recommended"?, "options": [{ "label"?, "body"?, "before"?, "after"?, "image"?, "audio"?, "source"? }] }] }`.
+`body` and `context` take simple Markdown, `before`/`after` render as a line diff, and
+image and audio files are inlined. Labelled pages keep one letter per decision and
+the spec's option order. `--blind` is for model or skill comparisons: it shuffles each
+decision's options, hides their labels, sources and recommendations, writes the
+order to the key file (mode 0600, never in the page), and refuses to write a page
+that still shows a source, label or `leak_terms` entry (`CHOICE_PAGE_LEAK`). The
+check reads text, so strip image metadata yourself first.
+
+On Capy, save the page in the person's Drive and send its share link, or serve it
+from the machine and publish the port as a preview; either way the file works
+offline because it holds everything it needs.
+
 ## Export to a knowledge base (format only)
 
 Each current row maps to one page:
