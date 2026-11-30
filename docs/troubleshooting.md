@@ -3159,7 +3159,7 @@ also blocks: a parser can send it to a different host than the one it names
 (#4909).
 
 **Fix.** Put fake credentials in fixtures on a reserved host, for example
-`http://user:s3cret@proxy.example:8080`. If the credential is real, rotate it.
+`proxy.example:8080` or `svc.test`. If the credential is real, rotate it.
 A reviewed fixture that must use another host goes in the policy's
 `allowlist` ([docs/pregate.md](pregate.md#allowlist)) or in
 [`.gstack-redact-allowlist`](#redact-allowlist).
