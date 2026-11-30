@@ -9,6 +9,7 @@ import { sectionTexts } from '../lib/review-brief';
 import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
+import { asMainBeforeHarn92 } from './helpers/harn92-replay';
 
 const ROOT = path.join(import.meta.dir, '..');
 const none = scanNumbers({});
@@ -121,10 +122,10 @@ describe('GST-967 invariant: no gate-class owner exit before Step 11\'s voices',
       for (const gate of [false, true]) for (const adversarialRan of [false, true]) {
         const h = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8), gate, adversarialRan };
         const n = nextStep(h);
-        const ungatedStop = nextStep({ ...h, gate: false }).step === 'stop';
+        const ungated = nextStep({ ...h, gate: false }).step;
         states++;
-        if (gate && !adversarialRan) expect(n.step).not.toBe('stop');
-        if (n.step === 'voices') { voices++; expect([gate, adversarialRan, ungatedStop]).toEqual([true, false, true]); }
+        if (gate && !adversarialRan) expect([n.step === 'stop', n.step === 'done']).toEqual([false, false]);
+        if (n.step === 'voices') { voices++; expect([gate, adversarialRan, ungated === 'stop' || ungated === 'done', n.thenDone === (ungated === 'done' || undefined)]).toEqual([true, false, true, true]); }
       }
     expect(states).toBe(4 * 2 * 16 * 2 * 2);
     expect(voices > 0).toBe(true);
@@ -168,7 +169,8 @@ function asMainBeforeGst3187(input: PlanInput, p: ReturnType<typeof planReview>)
   const h = input.history;
   if (!(h.last === 'full' && h.touchedGate && !h.fixedBlocking && !h.fixedBelow && !h.blockingOpen)) return { plan: p };
   expect(['full', 'stop', 'voices']).toContain(p.next.step);
-  const main = planReview({ ...input, history: { ...h, touchedGate: false } });
+  const mainInput = { ...input, history: { ...h, touchedGate: false } };
+  const main = asMainBeforeHarn92(mainInput, planReview(mainInput)).plan;
   expect(main.next).toEqual({ step: 'done', reason: 'the step applied no edits' });
   return { plan: main, changed: p.next.step };
 }
@@ -189,6 +191,7 @@ const GST3562_967_CASES = { a: 20, d: 10, e: 60, h: 480 };
  * on code or gate class lists the outside voice again, and the read-only final review lists the native adversarial again too.
  */
 const GST4140_967_CASES = { 'gate:outside': 38, 'light:outside': 28, 'standard:outside': 38 };
+/* HARN-92 adds readers and drops none (test/helpers/harn92-replay.ts): on gate class before Step 11 ran, a loop main left done plans Step 11's voices first; each such case reads back as main's done. */
 const MAIN_SECTIONS = '0608589f33d7cc47f27ccf98538d1c76edc1a475075b419de12c76ba9c433518';
 describe('GST-967 dispatch-superset no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: GST-967 drops, renames and re-efforts no reviewer main dispatches on any grid case, changes no brief body, and GST-3562 A changes only the kinds its replay allows; fails_when=a non-stop plan changes outside those kinds, a voices step appears off gate class or after Step 11, it dispatches anything but the three voices, or a brief body moves;
@@ -208,10 +211,13 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     const gst3187: Record<string, number> = {};
     const gst3562: Record<string, number> = {};
     const gst4140: Record<string, number> = {};
+    const harn92: Record<string, number> = {};
     for (const [name, f] of Object.entries(fixtures)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
       const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
       const input = { ...f, numbers: none, history, adversarialRan } as PlanInput;
-      const { plan: branch, kind } = asMainBeforeGst3562(input, planReview(input));
+      const { plan: harn, added: h92 } = asMainBeforeHarn92(input, planReview(input));
+      if (h92) harn92[name] = (harn92[name] ?? 0) + 1;
+      const { plan: branch, kind } = asMainBeforeGst3562(input, harn);
       if (kind) gst3562[kind] = (gst3562[kind] ?? 0) + 1;
       const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
       if (added) gst4140[`${name}:${added}`] = (gst4140[`${name}:${added}`] ?? 0) + 1;
@@ -234,6 +240,7 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     });
     expect(gst3562).toEqual(GST3562_967_CASES);
     expect(gst4140).toEqual(GST4140_967_CASES);
+    expect(harn92).toEqual({ gate: 6 });
     expect(sha(sectionTexts(ROOT))).toBe(MAIN_SECTIONS);
   });
 });
@@ -290,12 +297,15 @@ describe('GST-972 follow-up no-loss check', () => {
     };
     const gst3562: Record<string, number> = {};
     const gst4140: Record<string, number> = {};
+    const harn92: Record<string, number> = {};
     const grid = (pick: 0 | 1) => {
       const rows: { name: string; fullPasses: number; last: string; bits: number; adversarialRan: boolean; class: string; depth: string; step: string; dispatches: { role: string; name: string; effort: string; checklists: string[] }[] }[] = [];
       for (const [name, c] of Object.entries(cases)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
         const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
         const input = { paths: c[pick], scope: c[2], gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan } as PlanInput;
-        const { plan: branch, kind } = asMainBeforeGst3562(input, planReview(input));
+        const { plan: harn, added: h92 } = asMainBeforeHarn92(input, planReview(input));
+        if (h92) harn92[`${pick}:${name}`] = (harn92[`${pick}:${name}`] ?? 0) + 1;
+        const { plan: branch, kind } = asMainBeforeGst3562(input, harn);
         if (kind) gst3562[`${pick}:${kind}`] = (gst3562[`${pick}:${kind}`] ?? 0) + 1;
         const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
         if (added) gst4140[`${pick}:${added}`] = (gst4140[`${pick}:${added}`] ?? 0) + 1;
@@ -328,6 +338,7 @@ describe('GST-972 follow-up no-loss check', () => {
     }]);
     expect(gst3562).toEqual(GST3562_972_CASES);
     expect(gst4140).toEqual({ '0:outside': 132, '1:outside': 56 });
+    expect(harn92).toEqual({ '0:default-base': 6, '0:review-exclude': 6 });
   });
 });
 

@@ -101,7 +101,7 @@ than 2 rounds. review.platform on (any panel): a light diff with no numeric clai
 carries capy-ai[bot]'s review at HEAD plans NEXT: platform and a planned SKIP for every reader.
 Depth (R51, risk not size): full on gate class, a risk class (money, auth, secret, security, data, review.risk_paths) or any DEPTH_ERROR;
 standard only by --depth-floor or a raise; otherwise light. TARGETED: the money,
-gate, auth and secret classes the diff touches; any class dispatches the targeted reader at every depth. NEXT: full, voices (gate class: Step 11 before any stop,
+gate, auth and secret classes the diff touches; any class dispatches the targeted reader at every depth. NEXT: full, voices (gate class: Step 11 before any stop or done,
 then ask again with --adversarial-ran), targeted (the targeted-only read after the loop), stop or done. A full plan
 from an error exits 0; exit 1 means no plan could be built (git could not list the diff).
 ${exitTableHelp()}`;
@@ -259,18 +259,20 @@ function main(): number {
     plan.next.reason += `; if the owner rules instead that the edit ships as a disclosed note, record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): ${rulable?.length ? rulable.map(p => rule(quote(`edit:${p}`))).join(' && ') : rule("'edit:<path>'")}, then rerun finish, which routes each ruled path at the ruled bytes as RULED_EDIT${spaced.length ? `; ${spaced.map(quote).join(', ')} cannot be ruled (a finding holds no whitespace), so a change there keeps the fix and runs /gstack-ship again` : ''}`;
   }
   const ranArg = flag('--targeted-ran');
-  const delta = plan.next.step !== 'done' || !targeted.classes.length || ran ? null
+  const loopDone = plan.next.step === 'done' || !!plan.next.thenDone;
+  const delta = !loopDone || !targeted.classes.length || ran ? null
     : rangeBase && ranArg ? targetedDelta(root, ref, rangeBase, ranArg) : null;
   const ruledCarry = ruledAll && plan.next.step === 'done' && targeted.classes.length > 0 && !ran && !!rangeBase && !!ranArg && ruledCarries(root, ref, rangeBase, ranArg, active?.excluded);
   const ruledRead = ruledAll && plan.next.step === 'done' && targeted.classes.length > 0 && !ran && !(delta?.state === 'skip' && delta.carried) && !ruledCarry;
   if (ruledCarry) plan.skipped.push(`targeted-only read (every edit since --range-base is ruled a note and none carries a targeted class, so the record read at ${rangeBase!.slice(0, 12)} carries with the rulings; gstack-ship-receipt write records them)`);
-  if (delta?.state === 'dispatch' || ruledRead) {
+  const afterLoop = plan.next.thenDone ? null : delta;
+  if (afterLoop?.state === 'dispatch' || ruledRead) {
     const why = delta?.state === 'dispatch' ? `the only change since is docs whose claim the record cannot carry (${delta.paths.join(', ')}) after the targeted read at ${delta.range_base.slice(0, 12)}`
       : 'every edit since --range-base is ruled a note, but no targeted record covers the ruled bytes';
     plan.next = { step: 'targeted', reason: `the loop is done and ${why}: one targeted reader reads HEAD for ${classList(targeted.classes)}; it is not a review round` };
     plan.dispatches.push({ role: 'targeted', name: 'targeted', effort: ROLE_EFFORT.targeted, exclude: active ? [...active.specs] : [], classes: [...targeted.classes], ...(active?.keep.length ? { keep: [...active.keep] } : {}) });
-  } else if (delta) plan.skipped.push(`targeted-only read (${delta.reason})`);
-  if (last === 'full' && plan.next.step === 'done' && fixRange && !ruledAll && fixRange.runtime_lines !== null && !ran && !(delta?.state === 'skip' && delta.carried) && !postReview && !['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate'].some(has)) {
+  } else if (afterLoop) plan.skipped.push(`targeted-only read (${afterLoop.reason})`);
+  if (last === 'full' && (plan.next.step === 'done' || plan.next.thenDone) && fixRange && !ruledAll && fixRange.runtime_lines !== null && !ran && !(delta?.state === 'skip' && delta.carried) && !(plan.next.thenDone && delta?.state === 'dispatch') && !postReview && !['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate'].some(has)) {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }

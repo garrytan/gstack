@@ -365,7 +365,10 @@ describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', 
   test('every path ruled on a targeted-class diff: the one targeted reader reads HEAD, since no record covers the ruled bytes', () => {
     const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' });
     expect(rule(r, 'src/a.ts', head).status).toBe(0);
-    const p = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+    const before = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+    expect(before.stdout).toMatch(/^NEXT: voices \(every edit since --range-base is ruled a note .*Step 11's voices \(adversarial, outside, targeted\) run before the loop is done/m);
+    expect(before.stdout).toMatch(/^DISPATCH: targeted targeted /m);
+    const p = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--adversarial-ran', '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
     expect(p.stdout).toContain('TARGETED: classes=gate');
     expect(p.stdout).toMatch(/^NEXT: targeted \(the loop is done and every edit since --range-base is ruled a note, but no targeted record covers the ruled bytes: one targeted reader reads HEAD/m);
     expect(p.stdout).toMatch(/^DISPATCH: targeted targeted /m);

@@ -9,10 +9,12 @@ with neither line, take decision 3 of Finish the adversarial phase. The native p
 (`gstack-review-dispatch render --role targeted --classes <TARGETED classes> --base <base> --diff-base <merge base>`, the merge base on every pass, never RANGE_BASE) like the voices; `verify --targeted-out .gstack/tmp/targeted.json` feeds the receipt's `--review-targeted`. Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`. Under a token cap,
 reserve the planned voices as one batch (`gstack-ship-budget check --next dispatch:<roles>`)
 and add `--reservation <id>` to the `--start adversarial-review` call below.
-After `NEXT: voices` (gate class: Step 11 before any stop), Finish the adversarial phase takes neither
+After `NEXT: voices` before a stop (gate class: Step 11 before any stop), Finish the adversarial phase takes neither
 decision 2 nor 3: rerun Step 9's repeat decision with `--adversarial-ran` (a queued blocking finding as
 `--blocking-open`); its `NEXT:` stands: only `stop` (Step 9.4's decision 2)
 follows voices, or a `fix-check` from a grant recorded before GST-3562 (item 3.5, then Step 11.5).
+After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`:
+queued fixes take decision 2 (Step 9's plan keeps the round cap), and none take decision 3; later plans pass `--adversarial-ran`.
 
 ## Step 11: Adversarial review
 
