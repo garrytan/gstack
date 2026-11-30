@@ -475,9 +475,10 @@ export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] | n
   return out;
 }
 
-/** One state at one viewport: wait for the section and a list (or the caller's --wait-for), check the state's expect selector, then every app rule. */
+/** One state at one viewport: let the page render a frame at this size (its resize and media-query handlers run first), wait for the section and a list (or the caller's --wait-for), check the state's expect selector, then every app rule. */
 export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<AppProbeResult> {
   const { qAll, inside, roots, desc } = P.H;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const t0 = Date.now();
   const outermost = (els: Element[]) => els.filter((e) => !els.some((o) => o !== e && inside(e, o)));
   let matches: Element[] = [];

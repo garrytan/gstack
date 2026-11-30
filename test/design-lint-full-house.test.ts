@@ -14,6 +14,7 @@ import { pickEngine, resolveBrowseBin, type EngineChoice } from '../lib/aside-re
 import { planApp } from '../lib/design-lint/app-cli';
 import { AppUsageError, parseViewport } from '../lib/design-lint/app-input';
 import { lintApp, type AppOptions } from '../lib/design-lint/render-app';
+import { glAppMeasure, type AppProbes } from '../lib/design-lint/render-probe-app';
 import { asideAvailable } from './helpers/aside-available';
 import { browserAvailable, NO_BROWSER_REASON } from './helpers/browser-available';
 
@@ -50,7 +51,7 @@ const page = (name: string, css: string, body: string): string => {
   return name;
 };
 
-const NAMES = ['STEPHANIE KO', 'UNCLE BOBBY', 'CHRISTOPHER', 'GRANDMA JUNE', 'MARGARET LEE', 'ALEXANDRA P', 'NICHOLAS VAN', 'ELIZABETH Q'];
+const NAMES = ['GENEVIEVE KO', 'UNCLE BOBBY', 'CHRISTOPHER', 'GRANDMA JUNE', 'MARGARET LEE', 'ALEXANDRA P', 'NICHOLAS VAN', 'ELIZABETH Q'];
 const PADS_CSS = '.pads { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; display: flex; gap: 4px; padding: 4px; background: #000 } '
   + '.pad { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; background: #151515; border: 0; color: #eee; font: inherit } '
   + '.pad-score { font: 700 20px/20px sans-serif } .pad-screw { position: absolute; top: 2px; right: 6px; font: 700 11px/12px sans-serif; color: #f40 } ';
@@ -70,6 +71,23 @@ describe('--full-house input checks (no browser)', () => {
     try { planApp({ paths: [], urls: ['http://127.0.0.1:1/x'], within: 'main', viewports: [], fullHouse: true, verbose: false, json: false }); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(AppUsageError);
     expect((err as AppUsageError).code).toBe('FULL_HOUSE_NEEDS_WAIT');
+  });
+
+  test('the measure at a new viewport waits for the frame that runs the page\'s resize handlers before it checks --wait-for', async () => {
+    let ready = true;
+    const queued: FrameRequestCallback[] = [];
+    const g = globalThis as { requestAnimationFrame?: (cb: FrameRequestCallback) => number };
+    g.requestAnimationFrame = (cb) => {
+      if (!queued.length) setTimeout(() => { ready = false; for (const f of queued.splice(0)) f(0); }, 0);
+      queued.push(cb);
+      return queued.length;
+    };
+    const main = {};
+    const P = { lists: () => [], H: { qAll: (sel: string) => (sel === 'main' ? [main] : sel === '.probe-ready' && ready ? [{}] : []), inside: () => false, roots: () => [main], desc: () => [] } } as unknown as AppProbes;
+    try {
+      const r = await glAppMeasure(P, { within: 'main', expect: null, explicitWait: true, readyMs: 0, fullHouse: true, waitFor: '.probe-ready' });
+      expect([r.status, r.code]).toEqual(['incomplete', 'NOT_READY']);
+    } finally { delete g.requestAnimationFrame; }
   });
 });
 
