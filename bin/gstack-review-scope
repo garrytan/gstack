@@ -143,8 +143,10 @@ function cmdClassify(rest: string[], json: boolean): number {
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
     const baseMerged = spawnSync('git', ['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }).status === 1;
-    if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so the fix range keeps only lines the PR itself changed\n`);
-    rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks) : parseHunks(range.out, untracked);
+    if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so in the files that merge changed the fix range keeps only lines the PR itself changed\n`);
+    const before = baseMerged ? git(['merge-base', baseRef, rangeBase], repoRoot) : undefined;
+    const brought = before?.ok ? git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', before.out.trim(), mergeBase.out.trim()], repoRoot) : undefined;
+    rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks, brought?.ok ? new Set(brought.out.split('\n').filter(Boolean)) : undefined) : parseHunks(range.out, untracked);
   }
   const scoped = scopeFindings(findings, { policy, pass, diffHunks, rangeHunks });
   const line = scopeLine(policy, pass, scoped);

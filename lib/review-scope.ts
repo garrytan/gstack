@@ -100,12 +100,14 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
 }
 
 /**
- * The lines both hunk maps touched. A fix range read across a merge of the base (`git diff <range-base>`) also holds what
- * that merge brought; only the lines the branch diff touched too are the PR's own change since the range base (GST-4280).
+ * The lines both hunk maps touched, for the paths in `only` (every path when omitted); other paths keep their range. A fix
+ * range read across a merge of the base (`git diff <range-base>`) also holds what that merge brought; in the files the merge
+ * changed, only the lines the branch diff touched too are the PR's own change since the range base (GST-4280).
  */
-export function intersectHunks(range: HunkMap, diff: HunkMap): HunkMap {
+export function intersectHunks(range: HunkMap, diff: HunkMap, only?: ReadonlySet<string>): HunkMap {
   const out: HunkMap = {};
   for (const [p, r] of Object.entries(range)) {
+    if (only && !only.has(p)) { out[p] = r; continue; }
     const d = Object.hasOwn(diff, p) ? diff[p] : undefined;
     if (d === undefined) continue;
     if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
