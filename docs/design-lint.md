@@ -249,6 +249,10 @@ waiver can answer it.
 | `video-without-poster` | ask | 28b | a video without poster or a priority hint | add them |
 | `input-state-shift` | blocks | 39a | input states that break: a border that changes width, a focus ring built from border, disabled by opacity alone | constant border, outline, shared height, three disabled channels |
 | `control-height` | ask | 39b | control height outside 44 to 52px on a marketing page | the number |
+| `ease-in-ui` | ask | motion | ease-in on a UI transition or animation | ease-out, or a strong custom ease-out curve |
+| `scale-zero-entrance` | ask | motion | an entrance that grows from scale(0) | start at scale(0.95) with opacity 0 |
+| `ungated-hover-motion` | ask | motion | hover motion with no (hover: hover) and (pointer: fine) gate, so a tap triggers it on touch screens | move the hover rule under @media (hover: hover) and (pointer: fine) |
+| `slow-ui-duration` | ask | motion | a control transition or animation longer than 300ms (dialogs, drawers, sheets and toasts excepted) | 150 to 250ms |
 | `content-hidden-at-rest` | blocks | 62 | a reveal class hiding content until JavaScript runs | visible by default; hide only under a .js class, or animate from visible with @starting-style |
 | `emoji-decoration` | blocks | 30a | an emoji standing in for an icon | one icon library, custom SVG, or typography |
 | `two-icon-libraries` | ask | 30b | two icon libraries on one page | one library |
@@ -558,7 +562,14 @@ matches (`__title`, `__headline`, `display`) is read as display type unless
 its name is also a label's or a control's, so a 12px uppercase tracked
 `.card__title` is caught by the markup half only when its text is typed in
 capitals. `em-dash-overuse` does not count an en dash between two digits (a
-range).
+range). The four `motion`-gate rules (`ease-in-ui`, `scale-zero-entrance`,
+`ungated-hover-motion`, `slow-ui-duration`) read plain CSS rules only, never
+Tailwind utilities, and skip rules inside a `prefers-reduced-motion: reduce`
+block (`ungated-hover-motion` excepted); `slow-ui-duration` also skips a page
+made with `/design-motion` (one carrying `data-motion-clip`). The checklist's
+other three motion items, a popover scaling from its own center, keyframes on
+something fired rapidly, and motion on a high-frequency action, stay with the
+LLM pass.
 
 ## What is deliberately not ported
 

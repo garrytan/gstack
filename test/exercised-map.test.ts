@@ -334,6 +334,8 @@ describe('parity with the measured prototype', () => {
     'scripts/resolvers/load-injection.ts': 'GST-3157: the preamble resolvers (generate-preamble-bash, preamble-hoist) and scripts/gen-skill-docs.ts import it, so it reaches every consumer of the generated skills',
     'lib/review-trailer-clearing.ts': 'GST-3562 part 4: bin/gstack-ship-receipt (write) imports it, so it reaches every consumer of the receipt binary',
     'lib/ship-run-record.ts': 'GST-3260: lib/ruled-notes.ts, lib/gate-dispositions.ts, the preflight, release and receipt libraries and bins, gstack-review-log and gstack-skill-end read or beat the run record, so it reaches every consumer of those guards',
+    'lib/owner-brief-choice.ts': 'GST-4437: lib/autoplan-gate.ts (answer), lib/captain-brief.ts and lib/owner-brief.ts import it (the gate choice id and letters), so it reaches every consumer of gstack-autoplan and gstack-owner-brief',
+    'lib/choice-page.ts': 'GST-4437: lib/owner-brief-choice.ts, lib/autoplan-gate.ts, lib/captain-brief.ts and bin/gstack-choice-page import it (choice ids, reply reading, the page), so it reaches every consumer of the gate answer and the owner brief',
     'lib/default-base.ts': 'GST-511/GST-774: lib/ship-policy.ts (resolveBaseBranch), lib/gate-diff/git.ts, lib/pregate/context.ts, lib/ship-receipt-depth.ts and the review-plan, gate-diff, pregate, docs-candidate and diff-scope bins import or run it, so it reaches every consumer of those readers',
   };
 

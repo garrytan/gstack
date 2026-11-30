@@ -365,6 +365,8 @@ Same as regeneration, except:
 | `design/src/commands.ts` | Command registry, defines `serve` and `compare` with their args |
 | `scripts/resolvers/design.ts` | `generateDesignShotgunLoop()` — template resolver that outputs the polling loop and reload instructions |
 | `design-shotgun/SKILL.md.tmpl` | Skill template that orchestrates the full flow: context gathering, variant generation, `{{DESIGN_SHOTGUN_LOOP}}`, feedback confirmation |
+| `design-shotgun/sections/live-variants.md.tmpl` | Live mode (working coded versions on one page), plus the self-contained `pick.html` paste-back page used when the owner cannot open the board's `127.0.0.1` URL; a pasted `<choice-id>: B (note)` is written as `feedback.json` and handled as a Submit |
+| `design-shotgun/assets/variant-switcher.js` | The `<gstack-variant-switcher>` element both pages use: switches variants and copies the `<choice-id>: ...` line |
 | `design/test/serve.test.ts` | Unit tests for HTTP endpoints and state transitions |
 | `design/test/feedback-roundtrip.test.ts` | E2E test: browser click → JS fetch → HTTP POST → file on disk |
 | `browse/test/compare-board.test.ts` | DOM-level tests for the comparison board UI |
