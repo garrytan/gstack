@@ -158,12 +158,13 @@ const NATIVE_DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--n
  * or a file's added lines disagree with its numstat count.
  * Both read the diff at --unified=0: with no context git trims the files' shared tail before diffing, which can align a
  * repeated line (a blank one) differently than at its default context, so a numstat at another context can disagree.
- * --unified=0 alone turns the patch on, so the numstat passes --no-patch before --numstat to print the counts only.
+ * The numstat takes its zero context from diff.context=0, because --unified=0 also turns the patch on, and --no-patch
+ * before git 2.42 then hides the numstat too.
  */
 export function changedFiles(repoRoot: string, diffBase: string, head?: string): ChangedFile[] | { error: string; unreadable: true } {
   const range = head ? [diffBase, head] : [diffBase];
   const names = git(repoRoot, [...NATIVE_DIFF, '--name-status', '-z', ...range], 120_000);
-  const counts = git(repoRoot, [...NATIVE_DIFF, '--unified=0', '--no-patch', '--numstat', '-z', ...range], 120_000);
+  const counts = git(repoRoot, ['-c', 'diff.context=0', ...NATIVE_DIFF, '--numstat', '-z', ...range], 120_000);
   const diff = git(repoRoot, [...NATIVE_DIFF, '--unified=0', ...range], 120_000);
   if (!names.ok || !counts.ok || !diff.ok) return { error: `git diff ${range.join(' ')} failed; the content diff could not be read`, unreadable: true };
   const added = addedLines(diff.out);

@@ -475,6 +475,18 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/config\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
   }, 30_000);
 
+  test('GST-4365: a git that prints no numstat beside --unified or --no-patch, as before 2.42, still gets the counts', () => {
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const repo = defaultRepo();
+    const dir = path.join(repo.root, 'git-shim-old');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in *" --numstat "*" --unified"*|*" --numstat "*" -U"*|*" --numstat "*" --no-patch "*|*" --unified"*" --numstat "*|*" --no-patch "*" --numstat "*) exit 0 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], { PATH: `${dir}:${process.env.PATH ?? ''}` });
+    expect(c.err).not.toMatch(/APPROVAL_DIFF_UNREADABLE/);
+    expect(c.status, c.err).toBe(EXIT.fail);
+    expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/config\.ts:1 \(pattern\)/m);
+  }, 30_000);
+
   test('GST-4365: line counts that miss a changed file or carry patch text still fail closed with APPROVAL_DIFF_UNREADABLE', () => {
     const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     const shims = [
