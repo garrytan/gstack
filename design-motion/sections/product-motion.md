@@ -8,7 +8,7 @@ For UI people use (a menu, a popover, a toggle, a dialog), not a showcase: the m
 
 | Row | Rule |
 |---|---|
-| Gate | Used 100+ times a day or opened by keyboard (command palette, shortcuts, list navigation): none [motion-on-high-frequency]. Tens a day: 150ms or none. Rare (modal, onboarding): full. |
+| Gate | Used 100+ times a day or opened by a keyboard shortcut (command palette, list navigation): none [motion-on-high-frequency]. Tens a day: 150ms or none. Rare (modal, onboarding): full. |
 | Purpose | One word (orient, confirm, connect, focus, delight), else no motion. |
 | Tool | CSS transition; keyframes for one-shot motion, never on rapid triggers [keyframes-rapid-trigger]; Web Animations API; the project's spring library. |
 | Properties | `transform`, `opacity`, `filter`, `clip-path` only; no `transition: all`; blur 14px at most. |
@@ -22,8 +22,8 @@ For UI people use (a menu, a popover, a toggle, a dialog), not a showcase: the m
 | Pointer | Hover motion only in `@media (hover: hover) and (pointer: fine)` [ungated-hover-motion]. |
 | Feel check | Play it at 10% speed, retrigger it five times fast, then try keyboard and reduced motion. |
 
-1. **Read** the component, what opens it (pointer, keyboard or both) and how often a day; the project's motion stack (CSS, Tailwind, `motion`/Framer Motion, a spring library) and DESIGN.md's Motion tokens.
-2. **Gate.** Opened from the keyboard or used 100+ times a day: no animation. Say so, name the row, and stop; the instant open is the feature. Otherwise continue.
+1. **Read** the component, what opens it (a click, a shortcut or both) and how often a day; the project's motion stack (CSS, Tailwind, `motion`/Framer Motion, a spring library) and DESIGN.md's Motion tokens.
+2. **Gate.** Opened by a keyboard shortcut or used 100+ times a day: no animation. Say so, name the row, and stop; the instant open is the feature. Otherwise continue.
 3. **Pick** in table order, one line each: purpose word, tool, properties, trigger origin, curve and duration, interruption, reduced motion, pointer gate.
 4. **Write** it in the project's idiom: enter and exit, exit shorter; `transform-origin` at the trigger for anything anchored to a control; a `prefers-reduced-motion: reduce` branch; hover motion inside `@media (hover: hover) and (pointer: fine)` (Tailwind v4 `hover:` is already gated). Never `scale(0)`, `transition: all`, layout properties or ease-in.
 5. **Lint** the touched files: `~/.claude/skills/gstack/bin/gstack-design-lint <touched files> --scope component`. Fix every motion line, rerun once.

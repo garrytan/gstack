@@ -6,7 +6,7 @@
 
 | Row | Rule |
 |---|---|
-| Gate | Used 100+ times a day or opened by keyboard (command palette, shortcuts, list navigation): none [motion-on-high-frequency]. Tens a day: 150ms or none. Rare (modal, onboarding): full. |
+| Gate | Used 100+ times a day or opened by a keyboard shortcut (command palette, list navigation): none [motion-on-high-frequency]. Tens a day: 150ms or none. Rare (modal, onboarding): full. |
 | Purpose | One word (orient, confirm, connect, focus, delight), else no motion. |
 | Tool | CSS transition; keyframes for one-shot motion, never on rapid triggers [keyframes-rapid-trigger]; Web Animations API; the project's spring library. |
 | Properties | `transform`, `opacity`, `filter`, `clip-path` only; no `transition: all`; blur 14px at most. |
