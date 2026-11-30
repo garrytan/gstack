@@ -1,0 +1,1 @@
+**Two release notes in this release now say what changed in plain words, and every note uses the same layout.** The notes for the remote test check and for keeping a pull request's money and security review after a base-branch merge were rewritten for readers outside the project, and three notes that started as list items now match the others.
