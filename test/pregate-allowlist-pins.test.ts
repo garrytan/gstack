@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { applyAllowlist, PATTERN_WINDOW, type AllowlistFinding, type PinState } from '../lib/pregate/allowlist';
 import { patternRisk, validateConfig, type AllowlistEntry } from '../lib/pregate/config';
+import { hashPinnable } from '../lib/pregate/pins';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -119,6 +120,10 @@ describe('pin entries: matching', () => {
     expect(applyAllowlist([f(`"key": sk-trial-${'a'.repeat(PATTERN_WINDOW + 4)}"`)], [shape]).kept).toHaveLength(1);
     expect(applyAllowlist([f(`"key": sk-trial-${'a'.repeat(PATTERN_WINDOW - 100)}Q`)], [shape]).kept).toHaveLength(1);
     expect(applyAllowlist([f(`"key": sk-trial-0a1b ${'z'.repeat(3 * PATTERN_WINDOW)}`)], [shape]).allowlisted).toHaveLength(1);
+    const ahead = { finding: 'env.kv', pattern: 'placeholder(?![^\\n]*MARK)', reason: 'r' } as AllowlistEntry;
+    expect(applyAllowlist([f(`"key": placeholder ${'z'.repeat(10)} MARK`)], [ahead]).kept).toHaveLength(1);
+    expect(applyAllowlist([f(`"key": placeholder ${'z'.repeat(PATTERN_WINDOW + 1000)} MARK`)], [ahead]).kept).toHaveLength(1);
+    expect(applyAllowlist([f(`"key": placeholder ${'z'.repeat(PATTERN_WINDOW + 1000)}`)], [ahead]).allowlisted).toHaveLength(1);
   });
 });
 
@@ -166,6 +171,39 @@ describe('pin entries: the secrets check', () => {
     commit(boot, { '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, allowlist: [pin({ 'fixtures/c0.tar': sha(TAR) })] }), 'fixtures/c0.tar': TAR });
     expect(secrets(boot, ['--policy-from', 'head', '--allow-repo-commands']).status).toBe(EXIT.fail);
     expect(row(boot).lines.join('\n')).toContain('the branch\'s own unreviewed copy');
+  });
+});
+
+describe('pin entries: which bytes are trusted', () => {
+  // Value: protects=hashPinnable trusts only a tracked plain file whose disk bytes are the staged blob: a symlink, an executable
+  //   mode, an ident/filter/working-tree-encoding attribute and uncommitted edits are each inert with a stated reason (F5, F14);
+  //   fails_when=any of them yields a digest, so a pin could vouch for bytes the scan did not read; why_new=pins are new;
+  //   seam=lib/pregate/pins.ts in a fixture repo; no_claim=merge conflicts and skip-worktree (same branch as assume-unchanged)
+  test('symlinks, executable modes, conversion attributes and uncommitted edits are inert', () => {
+    const repo = fixture(BASE_PREGATE);
+    commit(repo, { 'f/plain.tar': TAR, 'f/exec.tar': TAR, 'f/ident.tar': TAR, 'f/dirty.tar': TAR, '.gitattributes': 'f/ident.tar ident\n' });
+    fs.symlinkSync('plain.tar', path.join(repo.work, 'f/link.tar'));
+    repo.git('add', 'f/link.tar');
+    repo.git('update-index', '--chmod=+x', 'f/exec.tar');
+    repo.git('commit', '-q', '-m', 'modes');
+    fs.appendFileSync(path.join(repo.work, 'f/dirty.tar'), 'x');
+    const s = hashPinnable(repo.work, ['f/plain.tar', 'f/link.tar', 'f/exec.tar', 'f/ident.tar', 'f/dirty.tar']);
+    expect([...s.digests]).toEqual([['f/plain.tar', sha(TAR)]]);
+    expect(s.inert.get('f/link.tar')).toContain('mode is 120000');
+    expect(s.inert.get('f/exec.tar')).toContain('mode is 100755');
+    expect(s.inert.get('f/ident.tar')).toContain('.gitattributes sets ident');
+    expect(s.inert.get('f/dirty.tar')).toContain('bytes differ from the staged copy');
+    expect(hashPinnable(repo.work, ['f/plain.tar'], false).inert.get('f/plain.tar')).toContain('unreviewed copy');
+  });
+
+  // Value: protects=an untracked file over 4 MiB is now scanned (it was skipped without a word), so a credential in it fails;
+  //   fails_when=the old silent skip returns; why_new=F17 (GST-4446 review); seam=bin/gstack-pregate --only secrets;
+  //   no_claim=the 64 MiB not-scanned path (same branch, size only)
+  test('an untracked file over 4 MiB holding a credential fails', () => {
+    const repo = fixture(BASE_PREGATE);
+    fs.writeFileSync(path.join(repo.work, 'big.txt'), 'filler line\n'.repeat(400_000) + `${KV}\n`);
+    expect(secrets(repo).status).toBe(EXIT.fail);
+    expect(row(repo).lines.join('\n')).toContain('big.txt');
   });
 });
 

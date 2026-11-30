@@ -2371,7 +2371,9 @@ entries and 16,384 pattern characters in all (64 × 256, the most it could hold
 before), so `patterns` adds readability, not bypass surface. Each pattern is
 tested on at most 4,096 characters from the finding's column; when the line
 runs past that, a match of 4,096 characters or more never covers, because the
-boundary there is the cut, not the text. `gstack-pregate validate` warns
+boundary there is the cut, not the text, and a pattern with a lookahead or a `$`
+is tested on the whole rest of the line, so the window never covers what the
+whole line would not. `gstack-pregate validate` warns
 (`PREGATE_PATTERN_WARN`, never a failure) on a pattern that can backtrack
 heavily: a backreference, an unbounded quantifier on a group that already
 holds one, or two side by side (`\w*\w*`).

@@ -44,18 +44,28 @@ const positioned = (f: AllowlistFinding) => f.lineText !== undefined && !!f.col;
 
 const compile = (source: string): RegExp | null => { try { return new RegExp(source); } catch { return null; } };
 
+/** A pattern that can assert on text past its own match (a lookahead, or an end anchor): the window cannot stand in for the line. */
+const readsAhead = (source: string) => /\(\?[=!]|(?<!\\)\$/.test(source);
+
 /**
  * Any pattern, anchored at the finding's column and ending at a token boundary (so a short pattern never covers the
  * head of a longer value), on at most PATTERN_WINDOW characters. When the line runs past the window, a match that
- * ends at the cut is refused: the boundary there is the cut, not the text. So the window never covers what the whole
- * line would not; a finding with no position never matches a pattern.
+ * ends at the cut is refused (the boundary there is the cut, not the text), and a pattern that reads ahead of its
+ * match is tested on the whole rest of the line, as before the window. So the window never covers what the whole line
+ * would not; a finding with no position never matches a pattern.
  */
-function patternHits(anchored: (RegExp | null)[], f: AllowlistFinding): boolean {
+function patternHits(anchored: { re: RegExp | null; ahead: boolean }[], f: AllowlistFinding): boolean {
   if (!anchored.length) return true;
   if (!positioned(f)) return false;
-  const rest = f.lineText!.slice(f.col! - 1, f.col! - 1 + PATTERN_WINDOW + 1);
-  const cut = f.lineText!.length - (f.col! - 1) > PATTERN_WINDOW;
-  return anchored.some(re => { const m = re?.exec(rest); return !!m && (!cut || m[0].length < PATTERN_WINDOW); });
+  const whole = f.lineText!.slice(f.col! - 1);
+  const rest = whole.slice(0, PATTERN_WINDOW + 1);
+  const cut = whole.length > PATTERN_WINDOW;
+  return anchored.some(({ re, ahead }) => {
+    if (!re) return false;
+    if (cut && ahead) return re.test(whole);
+    const m = re.exec(rest);
+    return !!m && (!cut || m[0].length < PATTERN_WINDOW);
+  });
 }
 
 /** Whether any pattern matches somewhere near the finding (for the `missed` row), on the same bounded text. */
@@ -86,7 +96,7 @@ export function applyAllowlist<F extends AllowlistFinding>(findings: readonly F[
   const untested: Allowlisted<F>[] = [];
   const missed: Allowlisted<F>[] = [];
   const stale: StalePin<F>[] = [];
-  const anchored = entries.map(e => entryPatterns(e).map(p => compile(`^(?:${p})(?![\\w-])`)));
+  const anchored = entries.map(e => entryPatterns(e).map(p => ({ re: compile(`^(?:${p})(?![\\w-])`), ahead: readsAhead(p) })));
   const loose = entries.map(e => entryPatterns(e).map(compile));
   for (const f of findings) {
     const scoped = (e: AllowlistEntry) => names(e, f) && (isPinEntry(e) ? Object.hasOwn(e.files, f.file) : !e.paths || matchesAny(e.paths, f.file));

@@ -157,6 +157,8 @@ function scratchNames(part: { file: string; keep?: number[] }): string[] {
   return gitMangledPath(part.file) && name !== 'added.txt' ? [name, 'added.txt'] : [name];
 }
 const WHOLE_FILE_MAX_BYTES = 4 * 1024 * 1024;
+/** An untracked file read whole: past it the file is reported not scanned (and fails), never skipped. */
+export const UNTRACKED_MAX_BYTES = 64 * 1024 * 1024;
 /** Postimage text the full-context diff may hold in all: past it every file is scanned on its added lines, as when that diff overran its 256 MiB buffer. */
 const FULL_CONTEXT_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -208,7 +210,7 @@ export function addedLines(ctx: PregateContext): Array<{ file: string; texts: st
     try {
       const st = fs.statSync(path.join(ctx.repoRoot, t.path));
       if (!st.isFile()) continue;
-      if (st.size > FULL_CONTEXT_MAX_BYTES) { unscanned.set(t.path, `untracked, ${st.size} bytes: over the ${FULL_CONTEXT_MAX_BYTES} the check reads from an untracked file; commit it so the diff scan reads it`); continue; }
+      if (st.size > UNTRACKED_MAX_BYTES) { unscanned.set(t.path, `untracked, ${st.size} bytes: over the ${UNTRACKED_MAX_BYTES} the check reads from an untracked file; commit it so the diff scan reads it`); continue; }
       const lines = fs.readFileSync(path.join(ctx.repoRoot, t.path), 'utf8').split('\n');
       if (LEXICAL_CONTEXT_SOURCE.test(t.path) && !files.has(t.path) && st.size <= WHOLE_FILE_MAX_BYTES) whole.set(t.path, { text: lines.join('\n'), keep: lines.map((_, n) => n + 1) });
       files.set(t.path, [...(files.get(t.path) ?? []), ...lines]);
