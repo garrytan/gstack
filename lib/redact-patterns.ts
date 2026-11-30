@@ -805,28 +805,32 @@ const POSTGRES_LOOPBACK_DEFAULT =
   /^postgres(?:ql)?:\/\/postgres:postgres@(?:localhost|127\.0\.0\.1)(?::\d{1,5})?(?![\w.:@%-])/;
 
 /**
- * #4909: an HTTP(S) URL whose credentials can never reach a real server, so
- * creds.basic_auth_url skips it and creds.basic_auth_url_reserved_host reports
- * it LOW instead: nothing blocks on it, and redacted output still masks it.
- * Either the host is a name RFC 2606 / RFC 6761
- * reserve and that never resolves (`example`, `example.com`, `example.net`,
+ * #4909: an HTTP(S) URL whose credentials cannot be meant for a real service,
+ * so creds.basic_auth_url skips it and creds.basic_auth_url_reserved_host
+ * reports it LOW instead: nothing blocks on it, and redacted output still
+ * masks it. Either the host is a name RFC 2606 / RFC 6761 reserve for
+ * documentation and testing (`example`, `example.com`, `example.net`,
  * `example.org` and their subdomains, `*.test`, `*.invalid`; any case, one
  * optional trailing dot, optional numeric port), or the URL is the literal
  * documentation form `user:pass@host` (port digits or the word `port`).
  * `localhost`, `*.localhost`, IP literals and every other host still report:
- * local and staging credentials are often real. The span may hold only one
- * `@` and no `\`, and no `:` after the port, because the span runs on to the
- * next `/` and would swallow the scheme of a second URL joined by `,` `;` or
- * `","`, hiding that URL's credential from the scan. The authority must end
- * at the span's end, a quote, bracket, `,`, `;`, `?` or `#` (after at most one
- * `.`), so a URL that a parser would send to another host (`example.com@evil.com`,
- * `example.com.evil.com`, `example.com"@evil.com`) keeps the finding. The
- * user and password may not hold `\`, `?` or `#` either: a parser reads the
- * host before them (`evil.com?u:pw@api.example.com` parses as `evil.com`). Text after the
- * span counts too: a closing quote followed by a concatenation (`+`, `~`,
- * `..`, `.concat`, PHP's `. "`, an adjacent literal) or a bare host followed
- * by a tab or line break and more host text (which WHATWG parsers strip)
- * builds a different host at runtime, so it keeps the finding.
+ * local and staging credentials are often real.
+ *
+ * Anything that could send the password to another host keeps the finding:
+ * - a second `@`, a `\`, or a `:` after the port anywhere in the span (the
+ *   span runs on to the next `/`, so it can swallow a second URL's scheme);
+ * - a `\`, `?` or `#` in the user or password (`evil.com?u:pw@api.example.com`
+ *   parses as `evil.com`);
+ * - an authority that does not end at the span's end, a quote, bracket, `,`,
+ *   `;`, `?` or `#` (after at most one `.`), such as `example.com.evil.com`.
+ * After a closing quote the check is default-deny, because the code can join
+ * the literal to more text at runtime. Only these end it: `,` `;` `:`, closing
+ * brackets followed by one of those, whitespace and a word, a line comment, a
+ * line break, or the end of input; a backtick span may also end a sentence.
+ * A line break or line comment still counts as joined when the next line opens
+ * with an operator, a `.` or another literal. A bare URL ends at a line break
+ * (a `.env` or YAML value) unless the next line opens with more host text, and
+ * a tab followed by host text continues it (WHATWG parsers strip tabs).
  */
 const URL_AUTHORITY_END = String.raw`(?!.*[@\\:])\.?(?:$|["'\`)\]}>,;?#])`;
 const BASIC_AUTH_RESERVED_HOST = new RegExp(
@@ -834,15 +838,22 @@ const BASIC_AUTH_RESERVED_HOST = new RegExp(
   "i",
 );
 const BASIC_AUTH_DOC_PLACEHOLDER = new RegExp(String.raw`^https?:\/\/user:pass@host(?::(?:\d{1,5}|port))?` + URL_AUTHORITY_END);
-const STRING_CONTINUES = /^(?:\s*(?:[+~]|\.\.|\.concat\b|\.\s*["'`$])|\s+["'`])/;
-const AUTHORITY_CONTINUES = /^[\t\r\n]+[\w.:@%\\?#-]/;
+const QUOTED_URL_END = /^(?:[,;:]|[ \t]+[\w([{]|[ \t]*(?:\/\/|#)[^\n]*|[ \t]*(?=\r?\n)|[ \t]*$)/;
+const NEXT_LINE_JOINS = /^\r?\n\s*[+~.&"'`\\]/;
+const BARE_HOST_CONTINUES = /^(?:\t+[\w.:@%\\?#-]|[\r\n]+[.:@%\\?#-])/;
 function isUnreachableBasicAuthUrl(span: string, match: RegExpExecArray): boolean {
   const authority = (BASIC_AUTH_RESERVED_HOST.exec(span) ?? BASIC_AUTH_DOC_PLACEHOLDER.exec(span))?.[0];
   if (!authority) return false;
   const end = match.index + match[0].length;
-  const after = span.slice(authority.length) + match.input.slice(end, end + 80);
-  if (/["'`]$/.test(authority)) return !STRING_CONTINUES.test(after);
-  return authority !== span || !AUTHORITY_CONTINUES.test(after);
+  const after = span.slice(authority.length) + match.input.slice(end, end + 1000);
+  const quote = authority.at(-1)!;
+  if (`"'\``.includes(quote)) {
+    let rest = after.replace(new RegExp(`^${quote}{0,2}[)\\]}]*`), "");
+    if (quote === "`") rest = rest.replace(/^[.!?](?=\s|$)/, "");
+    const ended = QUOTED_URL_END.exec(rest);
+    return !!ended && !NEXT_LINE_JOINS.test(rest.slice(ended[0].length));
+  }
+  return authority !== span || !BARE_HOST_CONTINUES.test(after);
 }
 
 /**

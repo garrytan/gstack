@@ -3149,17 +3149,20 @@ If the URL is a reviewed, public dev-only value, list it in
 ### `creds.basic_auth_url` HIGH on a test URL whose host is `localhost`, an IP or a made-up name
 
 **Meaning.** A password in an `http://` or `https://` URL is exempt only when
-the host is a name reserved so it never resolves (`example`, `example.com`,
+the host is a name RFC 2606 and RFC 6761 reserve for documentation and
+testing (`example`, `example.com`,
 `example.net`, `example.org` and their subdomains, `*.test`, `*.invalid`,
 any case, optional port), or when the URL is the literal documentation form
 `user:pass@host` (optionally `:port`). `localhost`, `*.localhost`, IP
 addresses and every other name still block, because local and staging
 passwords are often real. A URL with a second `@` or a `\` after the host
 also blocks: a parser can send it to a different host than the one it names.
-So does a `\`, `?` or `#` in the user or password, a quoted URL that the
-code joins to more text (`"..." + ".evil.io"`), and a host followed by a tab
-or line break and more host text, because each builds a different host
-(#4909). An exempt URL is still reported, as the LOW finding
+So does a `\`, `?` or `#` in the user or password, and a host followed by a
+tab or a line break and more host text. After a closing quote, the URL counts
+as finished only before `,` `;` `:`, a closing bracket, a space and a word, a
+line comment or the end of the line; anything else (`+`, `.replace(...)`, a
+second literal, a block comment) may join it to more text, so it blocks
+(#4909). A bare URL in a `.env` or YAML file ends at the line break. An exempt URL is still reported, as the LOW finding
 `creds.basic_auth_url_reserved_host`, so output that gstack masks finding by
 finding (telemetry error text, published PR text) keeps masking it; LOW
 findings never block a push or pregate.
