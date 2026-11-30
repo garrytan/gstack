@@ -72,6 +72,11 @@ describe('design-lint component motion: ease-in-ui', () => {
   test('ease-in-out on a menu, ease-in on a non-control section, and ease-in under reduced motion are clean', async () => {
     none(await lintPage(page('.menu { transition: transform 200ms ease-in-out; }\n.hero { transition: opacity 600ms ease-in; }\n@media (prefers-reduced-motion: reduce) { .menu { transition: opacity 150ms ease-in; } }')), 'ease-in-ui');
   });
+  test('motion inside a no-preference block is still linted', async () => {
+    const html = page('@media (prefers-reduced-motion: no-preference) {\n.menu { transition: opacity 400ms ease-in; }\n}');
+    expect(hits(await lintPage(html), 'ease-in-ui')).toEqual([['ask', lineOf(html, 'opacity 400ms ease-in')]]);
+    expect(hits(await lintPage(html), 'slow-ui-duration')).toEqual([['ask', lineOf(html, 'opacity 400ms ease-in')]]);
+  });
 });
 
 describe('design-lint component motion: scale-zero-entrance', () => {

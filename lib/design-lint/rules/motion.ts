@@ -119,7 +119,7 @@ function bounceEasing(ctx: LintContext, r: Reporter): void {
   }
 }
 
-const REDUCED = (rule: { media: string | null }) => !!rule.media && /prefers-reduced-motion/i.test(rule.media);
+const REDUCED = (rule: { media: string | null }) => !!rule.media && /prefers-reduced-motion\s*:\s*reduce/i.test(rule.media);
 const EASE_IN = /(?<![\w-])ease-in(?![\w-])/;
 
 // gstack motion: ease-in delays the moment the user is watching, so a UI transition or animation never uses it
