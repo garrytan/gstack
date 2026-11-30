@@ -88,7 +88,7 @@ export function cmdPin(root: string, rest: string[], cwd = process.cwd()): numbe
   const ids = [...new Set(findings.map(f => f.id))].sort();
   const evidence = ids.map(id => {
     const hits = findings.filter(f => f.id === id);
-    return { id, count: hits.length, files: new Set(hits.map(f => f.file)).size, previews: hits.slice(0, PREVIEWS).map(f => `${displayPath(f.file)}:${f.line ?? '?'}:${f.col ?? '?'} ${maskedPreview(f.lineText, f.col)}`) };
+    return { id, count: hits.length, files: new Set(hits.map(f => f.file)).size, previews: hits.slice(0, PREVIEWS).map(f => `${displayPath(f.file)}:${f.line ?? '?'}:${f.col ?? '?'} ${maskedPreview(f.lineText, f.col, findings.filter(o => o.file === f.file && o.line === f.line).map(o => o.col ?? 0))}`) };
   });
   let entry: PinEntry = { findings: ids, files: Object.fromEntries(files.map(f => [f, state.digests.get(f)!])), source: source.trim(), reason: reason.trim() };
   const current = workingAllowlist(root);

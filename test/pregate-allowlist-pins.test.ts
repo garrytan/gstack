@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { applyAllowlist, PATTERN_WINDOW, type AllowlistFinding, type PinState } from '../lib/pregate/allowlist';
 import { patternRisk, validateConfig, type AllowlistEntry } from '../lib/pregate/config';
-import { hashPinnable } from '../lib/pregate/pins';
+import { hashPinnable, maskedPreview } from '../lib/pregate/pins';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -254,5 +254,20 @@ describe('gstack-pregate pin', () => {
     expect(untracked.err).toContain('git does not track it');
     expect(run(['../outside.tar', '--source', 's', '--reason', 'r']).err).toContain('outside the repository');
     expect(run(['fixtures/c0.tar', '--reason', 'r']).status).toBe(EXIT.usage);
+  });
+
+  // Value: protects=an evidence line never prints another finding's value: the context before a finding is masked from the
+  //   first other finding that starts earlier on the same line (GST-4446 review, outside voice and targeted reader);
+  //   fails_when=two previews on one line rebuild a value; why_new=pin evidence is new; seam=lib/pregate/pins.ts maskedPreview;
+  //   no_claim=the first four characters of each value (shown by design)
+  test('a preview never shows the tail of an earlier finding on the same line', () => {
+    const line = `DB_PASS${'WORD'}=${TOKEN} DB_URL=${['postgres:/', '/admin:x', '@h/db'].join('')}`;
+    const first = line.indexOf(TOKEN) + 1;
+    const second = line.indexOf('postgres') + 1;
+    expect(maskedPreview(line, second)).toContain(TOKEN.slice(-8));
+    const masked = maskedPreview(line, second, [first, second]);
+    expect(masked).not.toContain(TOKEN.slice(4, 8));
+    expect(masked).toBe('*'.repeat(16) + 'post****');
+    expect(maskedPreview(line, first, [first, second])).toBe(`DB_PASS${'WORD'}=${TOKEN.slice(0, 4)}****`);
   });
 });

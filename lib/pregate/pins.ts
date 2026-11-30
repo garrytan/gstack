@@ -73,10 +73,15 @@ export function hashPinnable(repoRoot: string, paths: readonly string[], trusted
   return { digests, inert };
 }
 
-/** A finding's value for an evidence line: a little context and the first four characters, never the whole value. */
-export function maskedPreview(lineText: string | undefined, col: number | undefined): string {
+/**
+ * A finding's value for an evidence line: a little context and the first four characters, never the whole value. The context
+ * is masked from the first other finding on the line that starts before this one, so it never shows another value's tail.
+ */
+export function maskedPreview(lineText: string | undefined, col: number | undefined, lineCols: readonly number[] = []): string {
   if (lineText === undefined || !col) return '(no position)';
   const clean = (s: string) => s.replace(/[^\x20-\x7e]/g, '.');
-  const before = clean(lineText.slice(Math.max(0, col - 1 - 16), col - 1));
+  const start = Math.max(0, col - 1 - 16);
+  const cut = Math.max(start, Math.min(col - 1, ...lineCols.filter(c => c > 0 && c < col).map(c => c - 1)));
+  const before = clean(lineText.slice(start, cut)) + '*'.repeat(col - 1 - cut);
   return `${before}${clean(lineText.slice(col - 1, col + 3))}****`;
 }
