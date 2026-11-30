@@ -78,20 +78,14 @@ describe('sidepanel escapeHtml quote escaping', () => {
   });
 });
 
-describe('snapshot in PAGE_CONTENT_COMMANDS', () => {
-  test('snapshot is wrapped by untrusted-content envelope', () => {
-    expect(PAGE_CONTENT_COMMANDS.has('snapshot')).toBe(true);
-  });
-});
-
-describe('page-controlled outputs in PAGE_CONTENT_COMMANDS', () => {
-  // Value: protects=tabs, network, storage and inspect output (page titles,
-  //   URLs, headers, storage values, DOM) reaches the agent inside the
-  //   untrusted envelope, while js and eval stay raw for the renderer;
-  //   fails_when=one of the four is dropped from the set or js/eval is
-  //   added; why_new=the snapshot test pins only snapshot; seam=none
-  test('page reads are enveloped; js/eval stay raw: the renderer parses their output', () => {
-    for (const cmd of ['tabs', 'network', 'storage', 'inspect']) {
+describe('page reads in PAGE_CONTENT_COMMANDS', () => {
+  // Value: protects=snapshot, tabs, network, storage and inspect output (aria
+  //   labels, page titles, URLs, headers, storage values, DOM) reaches the agent
+  //   inside the untrusted envelope, while js and eval stay raw for the renderer;
+  //   fails_when=one read is dropped from the set or js/eval is added;
+  //   why_new=extends the snapshot pin to the other page reads; seam=none
+  test('page reads are enveloped; js/eval stay raw for the renderer', () => {
+    for (const cmd of ['snapshot', 'tabs', 'network', 'storage', 'inspect']) {
       expect(PAGE_CONTENT_COMMANDS.has(cmd)).toBe(true);
     }
     for (const cmd of ['js', 'eval']) {
