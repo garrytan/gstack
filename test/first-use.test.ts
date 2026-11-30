@@ -230,6 +230,9 @@ test('one link is the install or invite route the owner uses, and one task is fi
       [{ links: [{ label: 'Dev', url: 'http://127.0.0.1:5173/', install: true }] }, 'link "Dev" points at the machine running the check (127.0.0.1)'],
       [{ links: [{ label: 'Dev', url: 'http://plantpal.localhost/', install: true }] }, 'link "Dev" points at the machine running the check (.localhost)'],
       [{ links: [{ label: 'Dev', url: 'http://[::1]:8080/', install: true }] }, 'link "Dev" points at the machine running the check ([::1])'],
+      [{ links: [{ label: 'Dev', url: 'http://[0:0:0:0:0:0:0:1]/', install: true }] }, 'link "Dev" points at the machine running the check ([0:0:0:0:0:0:0:1])'],
+      [{ links: [{ label: 'Dev', url: 'http://127.1:3000/', install: true }] }, 'link "Dev" points at the machine running the check (127.1)'],
+      [{ links: [{ label: 'Dev', url: 'http://host.docker.internal:3000/', install: true }] }, 'link "Dev" points at the machine running the check (host.docker.internal)'],
       [{ steps: [PLAY.steps[0], { text: 'Run bun dev and open http://0.0.0.0:3000', writes: 'none' }] }, 'step 2 points at the machine running the check (0.0.0.0)'],
       [{ task: { text: 'Add a plant at localhost:3000/new', writes: 'none' } }, 'the task points at the machine running the check (localhost)'],
       [{ target: { kind: 'realistic-copy', name: 'the dev server on localhost', data: 'sample plants' } }, 'the target points at the machine running the check (localhost)'],
@@ -238,6 +241,7 @@ test('one link is the install or invite route the owner uses, and one task is fi
     for (const [o, where] of cases) expect(checkPlaySpec({ ...PLAY, ...o })).toEqual({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `${where}, ${local}` } });
     expect(checkPlaySpec({ ...PLAY, links: [{ label: 'Box', url: 'http://gateway.tail1234.ts.net:8080/', install: true }] })).toMatchObject({ spec: {} });
     expect(checkPlaySpec({ ...PLAY, what: 'Plantpal never asks for localhost-style setup.' })).toMatchObject({ spec: {} });
+    expect(checkPlaySpec({ ...PLAY, setup: 'Needs Chrome 127.0 or later.' })).toMatchObject({ spec: {} });
   });
 
   test('on the owner\'s real setup each day-one action says what it writes, and a write needs his approval', () => {
@@ -665,11 +669,13 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     home = fresh('home');
     fs.mkdirSync(path.join(home, '.capy', 'drive', 'user-ada-example'), { recursive: true });
     env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')).map(([k, v]) => [k, v ?? '']));
-    Object.assign(env, { HOME: home, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: path.join(home, 'state'), HTTP_PROXY: `http://127.0.0.1:${server.port}`, http_proxy: `http://127.0.0.1:${server.port}`, NO_PROXY: '', no_proxy: '' });
+    Object.assign(env, { HOME: home, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: path.join(home, 'state') });
   });
   afterAll(() => server?.stop(true));
+  /** Only the links check goes through the local proxy, so the layout check's browser never does. */
+  const proxied = () => ({ ...env, HTTP_PROXY: `http://127.0.0.1:${server.port}`, http_proxy: `http://127.0.0.1:${server.port}`, NO_PROXY: '', no_proxy: '' });
   const cli = async (...args: string[]) => {
-    const p = Bun.spawn([process.execPath, BIN, ...args], { env, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    const p = Bun.spawn([process.execPath, BIN, ...args], { env: args[0] === 'links' ? proxied() : env, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
     const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { stdout, stderr, code };
   };

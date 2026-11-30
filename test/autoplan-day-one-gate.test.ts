@@ -21,7 +21,7 @@ import * as path from 'node:path';
 import { applyGuidance, buildGate } from '../lib/autoplan-gate';
 import { branchKey } from '../lib/approval-record';
 import { slugCacheReadOrder } from '../lib/bin-context';
-import { proposalCost, proposalItem, ownerContext, recordedOwnerWords } from '../lib/autoplan-gate-items';
+import { proposalCost, proposalItem, ownerContext, ownerSettled, recordedOwnerWords } from '../lib/autoplan-gate-items';
 import { confirmBlock, openEarlier, settledIds } from '../lib/autoplan-confirm';
 import { buildTasks } from '../lib/autoplan-export';
 import { exportPublic } from '../lib/autoplan-public';
@@ -751,6 +751,27 @@ describe('dropped requests: anything the owner asked for that the plan leaves ou
     const plain = renderBrief({ gate: list, decisions: decisionRows(list), findings: [], run: { active_plan: state.active_plan } }, { outDir: state.out });
     expect(plain).toContain('**Not ready for approval:** the plan leaves out sending replies from the watch; a weekly summary email, which the owner asked for, with no lettered choice below.');
     expect(renderBrief({ gate: buildGate(state, 2), decisions: [], findings: [], run: { active_plan: state.active_plan } }, { outDir: state.out })).not.toContain('Not ready for approval');
+  });
+
+  test('an owner answer to leave an "Asked for:" cut out stands on the next revision until its reason changes', () => {
+    const state = makeRun('asked-carry', { plan: plan(CUTS), round2: quiet(), round1: false, ui: false });
+    const first = byClass(buildGate(state, 1), 'owner_choice')[0]!;
+    const answer = { schema_version: 1, run: RUN, id: `${RUN}-g1-${first.id}`, gate_rev: 1, label: first.id.toUpperCase(), title: first.title, status: 'approved', chosen: 'b', origin: first.origin, owner_reply: 'leave the watch out', answered_by: 'human' } as any;
+    expect(ownerSettled([answer], 2, byClass(buildGate(state, 2), 'owner_choice')[0]!)).toBe(answer);
+    fs.writeFileSync(state.active_plan, plan(CUTS.replace('the watch API is read-only this year', 'the watch app is not signed yet')));
+    expect(ownerSettled([answer], 2, byClass(buildGate(state, 2), 'owner_choice')[0]!)).toBeUndefined();
+  });
+
+  test('a plan edited after its gate to cut a quoted line is not ready; the gate item counts by its key, whatever its title says', () => {
+    const owner = "### Owner's words\n\n- The owner, 2026-11-30 09:00Z: \"being able to send and receive from my wrist\" → does it";
+    const state = makeRun('asked-quote-stale', { plan: plan('- No Android build', owner), round2: quiet(), round1: false, ui: false });
+    const brief = (list: GateList) => renderCaptainBrief({ gate: list, decisions: decisionRows(list), findings: [], run: { status: 'gate_pending', active_plan: state.active_plan } }, { outDir: state.out });
+    const before = buildGate(state, 1);
+    fs.writeFileSync(state.active_plan, plan('- Composing stays phone-only for now (owner words 1)\n- No Android build', owner));
+    expect(brief(before).missing).toContain('a lettered choice for each thing the owner asked for that the plan leaves out (being able to send and receive from my wrist)');
+    const after = buildGate(state, 2);
+    const renamed = { ...after, items: after.items.map(i => (i.item_class === 'owner_choice' ? { ...i, title: 'Composing from the watch' } : i)) };
+    expect(brief(renamed).missing.filter(m => m.startsWith('a lettered choice'))).toEqual([]);
   });
 });
 

@@ -45,8 +45,8 @@ export const PLAY_PARTS: Array<{ part: string; fields: Array<keyof PlaySpec> }> 
 ];
 const TEXT_FIELDS = ['device', 'setup', 'account', 'what', 'start', 'controls', 'learn', 'report', 'quirks', 'reply_word'] as const;
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-const LOCAL_HOST = /\[::1\]|\b(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0)\b|\.localhost\b/i;
-/** The loopback host a text names (localhost, 127.x.x.x, 0.0.0.0, [::1] or a .localhost name), or undefined. */
+const LOCAL_HOST = /\[::1\]|\[(?:0{1,4}:){7}0{0,3}1\]|\b(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|host\.docker\.internal)\b|(?<=\/\/)127(?:\.\d{1,3}){1,2}\b|\.localhost\b/i;
+/** The loopback host a text names (localhost, 127.x.x.x or a URL's short 127.1, 0.0.0.0, [::1] in either spelling, host.docker.internal or a .localhost name), or undefined. */
 export function localHost(text: string): string | undefined {
   const m = LOCAL_HOST.exec(text);
   return m ? (m[0].startsWith('.') ? '.localhost' : m[0].toLowerCase()) : undefined;
