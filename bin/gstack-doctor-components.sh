@@ -324,6 +324,7 @@ gstack_result_anchor() {
     APPROVAL_CLASS_FOUND) printf '%s' 'approval-class-found' ;;
     APPROVAL_CITATION_MISSING) printf '%s' 'approval-citation-missing' ;;
     APPROVAL_SOURCE_UNAVAILABLE) printf '%s' 'approval-source-unavailable' ;;
+    APPROVAL_DIFF_UNREADABLE) printf '%s' 'approval-diff-unreadable' ;;
     STATE_MATRIX_INCOMPLETE) printf '%s' 'state-matrix-incomplete' ;;
     WTREE_UNAVAILABLE) printf '%s' 'wtree-unavailable' ;;
     REGEN_DEPS_MISSING) printf '%s' 'regen-deps-missing' ;;

@@ -200,7 +200,7 @@ export type ReceiptApproval =
   | { kind: 'skip' }
   | { kind: 'ok'; approval: Record<string, unknown>; note?: string }
   | { kind: 'invalid'; lines: string[] }
-  | { kind: 'error'; message: string; code?: 'APPROVAL_SOURCE_UNAVAILABLE' }
+  | { kind: 'error'; message: string; code?: 'APPROVAL_DIFF_UNREADABLE' }
   | { kind: 'missing'; missing: MissingApproval[] };
 
 const reportOnly = (hits: ApprovalHit[]) => hits.map(h => `${h.class} ${h.file}:${h.line} (${h.text})`);
@@ -210,7 +210,7 @@ export function approvalForReceipt(req: ReceiptApprovalRequest): ReceiptApproval
   const outcome = runApprovalScan({ repoRoot: req.repoRoot, base: req.base, head: req.head });
   if ('unavailable' in outcome) return { kind: 'ok', approval: { source: outcome.source, status: 'unavailable', detail: outcome.unavailable, classes: [] }, note: `APPROVAL_CLASSES: unavailable (${outcome.unavailable}); approval classes were not checked` };
   if ('errors' in outcome) return { kind: 'invalid', lines: outcome.errors.map(e => `${e.message} at ${e.path || '<root>'} (${outcome.source})`) };
-  if ('error' in outcome) return { kind: 'error', message: outcome.error, ...(outcome.unreadable ? { code: 'APPROVAL_SOURCE_UNAVAILABLE' as const } : {}) };
+  if ('error' in outcome) return { kind: 'error', message: outcome.error, ...(outcome.unreadable ? { code: 'APPROVAL_DIFF_UNREADABLE' as const } : {}) };
   const { scan, absent } = outcome;
   if (absent && !scan.report_only.length) return { kind: 'skip' };
   const policy = loadPolicyFromBase(req.repoRoot, req.base);

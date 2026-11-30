@@ -372,6 +372,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'origin/<base> is not a resolvable commit, so the committed .gstack/approval-classes.json cannot be read and nothing was checked',
     fix: 'git fetch origin <base> (classes are never read from the working tree)',
   },
+  APPROVAL_DIFF_UNREADABLE: {
+    anchor: 'approval-diff-unreadable',
+    summary: 'the branch\'s content diff could not be read, or its added lines disagree with git\'s own count, so no approval class was checked',
+    fix: 'rerun once on the same head; if the same line repeats, report it as a gstack bug with that line (the base ref is fine, so fetching it will not help)',
+  },
   STATE_MATRIX_INCOMPLETE: {
     anchor: 'state-matrix-incomplete',
     summary: 'the state-machines specialist output lacks a kind × owner action cell, maps a cell to a test that does not exist, or leaves an untested cell without a CRITICAL finding',

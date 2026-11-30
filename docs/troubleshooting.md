@@ -7630,6 +7630,18 @@ records `approval.status: unavailable` and prints `approval=unchecked`.
 **Fix.** `git fetch origin <base>` and rerun. The working-tree copy is never
 used.
 
+<a id="approval-diff-unreadable"></a>
+### `APPROVAL_DIFF_UNREADABLE`
+
+**Meaning.** The base resolved and its approval classes were read, but the
+branch's own diff could not be: `git diff` failed, or the added lines gstack
+parsed for a file disagree with git's count for that file. Nothing was
+checked, so `check` exits 3 and `gstack-ship-receipt write` writes no
+receipt. The line names the file and both counts.
+
+**Fix.** Rerun once on the same head. If the same line comes back, report it as
+a gstack bug with that line. Fetching the base does not help.
+
 <a id="state-matrix-incomplete"></a>
 ### `STATE_MATRIX_INCOMPLETE`
 
