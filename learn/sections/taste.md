@@ -65,13 +65,18 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
    TASTE_DIR="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
    mkdir -p "$GSTACK_STATE_ROOT/taste" && mkdir -p -m 700 "$TASTE_DIR" && rm -- "$TASTE_DIR/DESIGN.md" 2>/dev/null
    if [ "$CONVERT" = yes ]; then
-     bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md"
+     bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md" || { rm -- "$TASTE_DIR/DESIGN.md"; CONVERT="failed"; }
    elif [ -f "$REAL" ]; then
      cp "$REAL" "$TASTE_DIR/DESIGN.md"
    fi
-   echo "TASTE_CANDIDATE: $TASTE_DIR/DESIGN.md"
-   echo "TASTE_TARGET: $REAL"
+   if [ "$CONVERT" = failed ]; then
+     echo "TASTE_CONVERT_FAILED: DESIGN.md untouched"
+   else
+     echo "TASTE_CANDIDATE: $TASTE_DIR/DESIGN.md"
+     echo "TASTE_TARGET: $REAL"
+   fi
    ```
+   On `TASTE_CONVERT_FAILED`, stop: show the convert output, write nothing, and offer to add the rules to the legacy file as it is (this step again with CONVERT `no`).
 2. Edit only the candidate: add each approved rule to its section (create the section if the file has none), with an HTML comment above it holding today's date and the user's words (`<!-- taste 2026-11-30: "too much padding on cards" -->`), and one Decisions Log row per rule: `| <date> | <rule> | <why> (/learn taste) |`. An approved stricter rewrite, merge or removal (every `taste prune` item is one) edits those rule lines in place, with the same dated comment above what remains and one Decisions Log row saying what changed. For a new file, write the spec format with only these rules and the Decisions Log. Leave every other line as it is.
 3. Check the candidate and replace DESIGN.md only when it passes. Set WANT to the format the file had before (`spec` for a new or converted file), and run it from the repo root:
    ```bash

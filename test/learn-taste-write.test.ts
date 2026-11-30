@@ -110,6 +110,19 @@ describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shi
     expect(fs.readdirSync(dir)).toEqual(['DESIGN.md']);
   });
 
+  test('a refused conversion stops before any candidate exists and leaves the legacy file byte-identical', () => {
+    const dir = repo();
+    const DUP = LEGACY.replace('## Typography\n\nInter.\n', '## Typography\n\nInter.\n\n## Typography\n\nMono.\n');
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), DUP);
+    dirs.push(stateRoot(dir));
+    const out = run(dir, PREPARE.replace('CONVERT="no"', 'CONVERT="yes"'));
+    expect(out).toContain('TASTE_CONVERT_FAILED');
+    expect(out).not.toContain('TASTE_CANDIDATE');
+    const tasteRoot = path.join(stateRoot(dir), 'taste');
+    for (const d of fs.readdirSync(tasteRoot)) expect(fs.readdirSync(path.join(tasteRoot, d))).toEqual([]);
+    expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(DUP);
+  });
+
   test('an empty candidate never replaces an unknown-format file', () => {
     const dir = repo();
     const UNKNOWN = 'Just some notes about colors.\n';
