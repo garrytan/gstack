@@ -14,13 +14,13 @@ This is the full monty: every scenario, every flag, every helper bin, every trou
 /setup-gbrain
 ```
 
-That's it. The skill detects your current state, asks three questions at most, and walks you through install, init, MCP registration for Claude Code, and per-repo trust policy. On a clean Mac with nothing installed it finishes in under five minutes. On a Mac where something's already set up it takes seconds (it detects the existing state and skips done work).
+That's it. The skill detects your current state, asks three questions at most, and walks you through install, init, MCP registration for Claude Code and Codex, and per-repo trust policy. On a clean Mac with nothing installed it finishes in under five minutes. On a Mac where something's already set up it takes seconds (it detects the existing state and skips done work).
 
 ## What you get after setup
 
 Once `/setup-gbrain` finishes, your coding agent has two retrieval surfaces it didn't have before:
 
-- **Semantic code search across this repo.** `gbrain search "browser security canary"` returns ranked file regions, not exact-match grep hits. `gbrain code-def`, `code-refs`, `code-callers`, `code-callees` walk the call graph by symbol — useful when you don't know which file holds the implementation but you know what it does. The agent prefers these over Grep when the question is semantic; CLAUDE.md gets a `## GBrain Search Guidance` block that teaches it the routing rules.
+- **Semantic code search across this repo.** `gbrain search "browser security canary"` returns ranked file regions, not exact-match grep hits. `gbrain code-def`, `code-refs`, `code-callers`, `code-callees` walk the call graph by symbol — useful when you don't know which file holds the implementation but you know what it does. The agent prefers these over Grep when the question is semantic; CLAUDE.md (and AGENTS.md, which Codex reads) gets a `## GBrain Search Guidance` block that teaches it the routing rules.
 - **Cross-session memory.** Plans, retros, decisions, and learnings from past sessions live in `~/.gstack/` and (if you opted in to artifacts sync) get pushed to a private git repo that gbrain indexes. `gbrain search "what did we decide about auth?"` actually finds the prior CEO plan instead of you re-describing context every session.
 
 If you also enabled remote MCP (Path 4 below), brain queries route to a shared brain server that other machines can write to — your laptop, your desktop, and a teammate's machine all see the same memory.
@@ -67,7 +67,7 @@ This is the best first choice if you just want to see what gbrain feels like bef
 
 Best for: your brain runs on another machine you control (Tailscale, ngrok, internal LAN) or a teammate's server. You want the cross-machine memory benefit without standing up a local database, and you still want symbol-aware code search on this Mac.
 
-**What happens:** You paste an MCP URL (e.g. `https://wintermute.tail554574.ts.net:3131/mcp`) and a bearer token. The skill verifies the URL over the wire, registers gbrain as an HTTP MCP in `~/.claude.json` at user scope, and offers to also stand up a tiny local PGLite for code search (~30 seconds, ~120 MB disk).
+**What happens:** You paste an MCP URL (e.g. `https://wintermute.tail554574.ts.net:3131/mcp`) and a bearer token. The skill verifies the URL over the wire, registers gbrain as an HTTP MCP in `~/.claude.json` at user scope (and, when Codex is installed, with `codex mcp add gbrain --url <URL> --bearer-token-env-var GBRAIN_MCP_TOKEN`, so Codex reads the token from `GBRAIN_MCP_TOKEN` when it starts and never stores it in a file), and offers to also stand up a tiny local PGLite for code search (~30 seconds, ~120 MB disk).
 
 If you accept the local PGLite, you end up in **split-engine mode**:
 
@@ -78,19 +78,20 @@ A `gbrain serve --http` on this machine's loopback address (`localhost`, `127.0.
 
 The two engines are independent. Wiping the local PGLite doesn't touch the remote brain; rotating the remote MCP bearer doesn't affect local code search. This is also the right configuration if your remote brain admin can't (or shouldn't) index every developer's checkout — local code stays local.
 
-## MCP registration for Claude Code
+## MCP registration for Claude Code and Codex
 
-By default the skill asks "Give Claude Code a typed tool surface for gbrain?" If you say yes, it runs:
+By default the skill asks "Give Claude Code / Codex a typed tool surface for gbrain?", naming whichever of the two it finds installed. If you say yes, on macOS and Linux it lets gbrain write the entry:
 
 ```bash
-claude mcp add gbrain -- gbrain serve
+gbrain setup claude-code --no-hooks   # when claude is installed
+gbrain setup codex --no-hooks         # when codex is installed
 ```
 
-That registers gbrain's stdio MCP server with Claude Code. Now `gbrain search`, `gbrain put`, `gbrain get`, etc. show up as first-class tools in every session, not bash shell-outs.
+That registers gbrain's stdio MCP server at user scope and records the entry as gbrain's own, so a later `gbrain setup claude-code --capture` finds it current instead of refusing with `setup_owner_conflict`. `--no-hooks` installs no session hooks; gbrain does add its short brain-first note to Claude Code's user-level instructions file. An entry an older `/setup-gbrain` wrote with `claude mcp add` is replaced once; if gbrain still can't write the entry, or your gbrain has no `gbrain setup`, the skill falls back to `claude mcp add` / `codex mcp add gbrain -- gbrain serve`. On Windows, Claude Code keeps the `claude mcp add` form. Now `gbrain search`, `gbrain put`, `gbrain get`, etc. show up as first-class tools in every session, not bash shell-outs.
 
-**If `claude` is not on PATH**, the skill skips MCP registration gracefully with a manual-register hint. The CLI resolver still works from any skill that shells out to `gbrain` — MCP is an upgrade, not a prerequisite.
+**If neither `claude` nor `codex` is on PATH**, the skill skips MCP registration gracefully with a manual-register hint. The CLI resolver still works from any skill that shells out to `gbrain` — MCP is an upgrade, not a prerequisite.
 
-**Other local agents** (Cursor, Codex CLI, etc.) need their own MCP registration. The skill is Claude-Code-targeted for v1; other hosts can register `gbrain serve` manually in their own MCP config.
+**Other local agents** (Cursor, etc.) need their own MCP registration: register `gbrain serve` manually in their own MCP config.
 
 ### Do you need to cut back on MCP servers?
 
@@ -159,7 +160,7 @@ Stages that can send data off-machine (code sync into a possibly-remote gbrain D
 2. **Code stage.** Registers the cwd as a federated source via `gbrain sources add`, writes a `.gbrain-source` pin file in the repo root (kubectl-style context — every worktree gets its own pin, so Conductor sibling worktrees don't collide), runs `gbrain sync --strategy code`.
 3. **Memory stage.** Stages your `~/.gstack/` transcripts + curated memory. In local-stdio MCP mode, ingests into the local engine. In remote-http MCP mode, persists staged markdown to `~/.gstack/transcripts/run-<pid>-<ts>/` for the remote brain admin's pull pipeline. The ingest timeout is 30 minutes by default; raise it for a big brain with `GSTACK_INGEST_TIMEOUT_MS` (accepts 1 min–24h). On timeout the gbrain import checkpoint is preserved, so the next `/sync-gbrain` resumes instead of starting over.
 4. **Brain-sync stage.** Pushes curated artifacts (plans, designs, retros) to your private artifacts repo if you have one configured.
-5. **CLAUDE.md guidance.** Capability-checks the round-trip (write a page → search → find it). If green, writes the `## GBrain Search Guidance` block to your project's CLAUDE.md. If red, REMOVES the block — the agent should never be told to use a tool that isn't installed.
+5. **CLAUDE.md guidance.** Capability-checks the round-trip (write a page → search → find it). If green, writes the `## GBrain Search Guidance` block to your project's CLAUDE.md, and to AGENTS.md when it exists or you run in Codex. If red, REMOVES the block — the agent should never be told to use a tool that isn't installed.
 
 **The watermark.** Sync state advances by commit hash. If gbrain hits a file it can't index (5 MB hard limit per file, or a file vanished mid-sync), the watermark stays put and subsequent syncs retry. To acknowledge an unfixable failure and move past it:
 
@@ -252,7 +253,7 @@ Gbrain itself ships with these that gstack wraps:
 | `gbrain search "query"` | Search the brain |
 | `gbrain put "<slug>" --content "<markdown-with-frontmatter>"` | Write a page (title/tags go in YAML frontmatter inside `--content`) |
 | `gbrain get "<slug>"` | Fetch a page |
-| `gbrain serve` | Start the MCP stdio server (used by `claude mcp add`) |
+| `gbrain serve` | Start the MCP stdio server (what the Claude Code and Codex MCP entries run) |
 
 ### Config files + state
 
