@@ -2145,8 +2145,10 @@ those, each with its scope and its reason:
 - `paths` are contained globs over the added file's repo path; `pattern` is a
   regular expression matched **at the finding's position in the added line**
   and ending at a token boundary, so a dummy token's shape never covers a real
-  key that shares its line or starts the same way. One of the two is required;
-  `reason` always is, and the record repeats it.
+  key that shares its line or starts the same way (`patterns` holds several,
+  [below](#allowlist-patterns)). One of the two is required; `reason` always
+  is, and the record repeats it. A whole file, byte for byte, is a pin entry
+  ([below](#allowlist-pins)).
 - **`env.value` is never allowlisted.** It is the real value of a
   credential-named variable of the environment pregate ran in (#3449), found in
   the added lines whatever its shape. Validation refuses an entry naming it
@@ -2292,6 +2294,87 @@ carries the entries' digest, so a changed list is a changed input. The list is
 read from the base branch's copy (reviewed) or the user-owned file, like every
 other key; an unparsed scanner report keeps its exit-code verdict and is never
 allowlisted.
+
+<a id="allowlist-pins"></a>
+### Pin entries: exact files, by SHA-256
+
+A vendored fixture (an upstream project's test keys and placeholder logins in
+a built tarball) is benign as a whole file, but a shape regex cannot tell its
+placeholders from a real key someone slips into the same file later. A pin
+entry names the file's exact bytes instead (GST-4446, HARN-202):
+
+```json
+{ "allowlist": [
+    { "findings": ["env.kv", "db.url_with_password", "pem.private_key"],
+      "files": { "tasks/rt-10/environment/c0.tar": "<sha256 of the file's bytes>" },
+      "source": "example/upstream@0123abcd, built by scripts/build.ts --check",
+      "reason": "upstream test keys and placeholder logins in vendored code" } ] }
+```
+
+- It covers a listed finding only in a listed file whose bytes the check
+  hashed to the pinned SHA-256. One changed byte unpins the file and every
+  finding in it is kept again; the same bytes at another path are not covered;
+  a finding id the entry does not list (a new scanner rule included) is kept.
+  `env.value` and `engine.*` are never covered.
+- The digest is of the whole file. pregate never unpacks an archive: a `.tar`
+  is scanned as one file's bytes, so a pin covers the whole tar, not a member.
+  Compressed archives (`.tar.gz`, `.zip`) read as noise to every rule, pinned
+  or not.
+- The bytes are trusted only when they are provably the bytes git diffed: the
+  file is tracked as a plain file (mode 100644) with no merge conflict, no
+  assume-unchanged or skip-worktree flag, no `.gitattributes` `filter`, `ident`
+  or `working-tree-encoding`, it is a regular file (not a symlink), and its
+  bytes hash to the staged blob. Otherwise the pin is inert and the row says
+  why (`allowlist[3] pin for <file> did not apply (git does not track it: …);
+  its findings are kept: env.kv 515`). An untracked or edited-but-uncommitted
+  file is inert locally; CI's checkout meets every condition.
+- Pins count only from the base branch's copy or the user-owned file. Under
+  `--policy-from head` the allowlist is frozen, and with no base policy (the
+  bootstrap) every pin is inert. So a PR can never pin its own bytes: a
+  regenerated fixture lands its new pin on the base branch first, in its own
+  PR, then the PR that adds the bytes. When that pin is stale, the
+  `PREGATE_SECRETS` fix says to re-pin instead of rotating a credential.
+- Files are exact repo-relative paths (no globs), each pinned in one entry
+  only; `findings` lists at most 32 ids or categories; `source` says on one
+  line where the bytes come from (upstream repository@commit and the command
+  that built them); `reason` as always. At most 1,024 files are pinned per
+  policy, apart from the 64 shape entries.
+- The record names what each pin vouched for: `allowlist[3] pin covered env.kv
+  515, pem.private_key 15 in 30 files (source: …)`, and `inputs.pins` records
+  each pinned file's digest or why it was inert.
+
+**Writing one.** `gstack-pregate pin <path>... --source "<upstream@commit and
+generator>" --reason "<why>"` prints the entry for committed files on disk:
+`PIN_EVIDENCE:` lines (each finding id's count and up to five masked previews,
+never a whole value), then `PIN_ENTRY: <json>`. It refuses
+(`PREGATE_PIN_REFUSED`) a file the check could not trust (the reasons above),
+a configured credential's value (`env.value`) or a scanner refusal, and any
+provider-format key or private key (`aws.access_key`, `stripe.secret`,
+`pem.private_key`, …) not named with `--accept <id>`; only the generic shapes
+(`env.kv`, `db.url_with_password`, `creds.basic_auth_url`) and non-secret
+categories need no `--accept`. `--into <index>` merges into an existing pin
+entry of the working-tree policy (a file already pinned elsewhere prints a
+`PIN_NOTE:`). It never writes the policy. The policy PR's reviewer sees only
+hashes, so its body carries the `PIN_EVIDENCE:` lines and a link to the commit
+that holds the bytes, and `source` names how anyone can rebuild them.
+review_vendored ([vendored-code.md](vendored-code.md)) is the sibling for
+source files copied verbatim from an upstream commit; a pin covers built files
+that no upstream holds byte for byte.
+
+<a id="allowlist-patterns"></a>
+### Several patterns, and the caps
+
+A shape entry may hold `patterns` (up to 8, each under 256 characters, any one
+may match) instead of one `pattern`, so one rule can carry several anchored
+shapes without a 256-character alternation. The policy holds at most 64 shape
+entries and 16,384 pattern characters in all (64 × 256, the most it could hold
+before), so `patterns` adds readability, not bypass surface. Each pattern is
+tested on at most 4,096 characters from the finding's column; when the line
+runs past that, a match of 4,096 characters or more never covers, because the
+boundary there is the cut, not the text. `gstack-pregate validate` warns
+(`PREGATE_PATTERN_WARN`, never a failure) on a pattern that can backtrack
+heavily: a backreference, an unbounded quantifier on a group that already
+holds one, or two side by side (`\w*\w*`).
 
 <a id="environment"></a>
 ## Environment failures, apart from diff failures

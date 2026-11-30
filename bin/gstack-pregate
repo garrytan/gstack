@@ -10,6 +10,8 @@
  *                  [--flaky-exception "<test file>::<case>" … --pr <n> [--grant <approval id>]]   a run with failures, under the owner's grant
  *   gstack-pregate lanes [--explain]                             the lane list and platform tiers read from .github/workflows
  *   gstack-pregate validate | init [--explain] [--force]         the working-tree .gstack/pregate.json
+ *   gstack-pregate pin <path>... --source <text> --reason <text> [--accept <id>]... [--into <index>] [--json]
+ *                                                                the allowlist pin entry for tracked files (lib/pregate/pin-command.ts)
  *   gstack-pregate sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip] [--json]
  *   gstack-pregate regate --against <gated-head> --bundle <evidence-bundle.json> [--require <lanes>] [--pr <n>]
  *                  [--from <gate-ahead.json>] [--predecessor-pr <n> | --predecessor-ref <ref>] [--base <branch>] [--json]
@@ -31,6 +33,8 @@ import { baseContainsHead } from '../lib/default-base';
 import { EXIT, exitTableHelp, formatResult, type PregateFile } from '../lib/headless-artifacts';
 import { PREGATE_CONFIG_PATH, explainConfig, loadConfigFromHead } from '../lib/pregate/config';
 import { describeDraft, draftConfig } from '../lib/pregate/init-draft';
+import { cmdPin } from '../lib/pregate/pin-command';
+import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
@@ -68,7 +72,14 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   results and logs, outside the PR's diff and import closure, and an owner's gstack-approvals row binds
                   them; without --grant it prints the row to record (pregate only; docs/pregate.md#flaky-exception)
   lanes           print every CI lane with its platform tier (from .github/workflows/*.yml)
-  validate | init the working-tree ${PREGATE_CONFIG_PATH}
+  validate | init the working-tree ${PREGATE_CONFIG_PATH}; validate also warns (PREGATE_PATTERN_WARN, never a failure) on an allowlist
+                  pattern that can backtrack heavily (a nested or doubled unbounded quantifier, a backreference)
+  pin <path>... --source "<upstream repository@commit and the command that built it>" --reason "<why>" [--accept <id>]... [--into <index>]
+                  print the allowlist pin entry for tracked files: each file's SHA-256 and the finding ids the secrets scan
+                  reports in it, with PIN_EVIDENCE lines (count per id, masked previews) for the policy PR; a provider-format
+                  key or private key needs --accept <id>, env.value and engine.* are refused (PREGATE_PIN_REFUSED); --into
+                  merges into an existing pin entry; read-only, and the entry counts only once it lands on the base branch
+                  (docs/pregate.md#allowlist-pins)
   sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip]
                   the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> lacks, or the range,
                   minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
@@ -131,6 +142,7 @@ const VERB_FLAGS: Record<string, [string[], string[]]> = {
   clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
   lanes: [[], ['--explain', '--json']],
   validate: [[], ['--json']],
+  pin: [['--source', '--reason', '--accept', '--into'], ['--json']],
   init: [[], ['--explain', '--force']],
   sealed: [['--range', '--base', '--remote'], ['--json', '--no-skip']],
   regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json']],
@@ -145,6 +157,7 @@ function flagError(cmd: string, rest: string[]): string | null {
     const a = rest[i]!;
     if (valued.includes(a)) { if (rest[i + 1] === undefined || rest[i + 1]!.startsWith('--')) return `${a} needs a value`; i += 1; continue; }
     if (bare.includes(a)) continue;
+    if (cmd === 'pin' && !a.startsWith('-')) continue;
     if (a.startsWith('-')) return `unknown flag ${a} for \`${cmd}\`${HINTS[a] ? ` (${HINTS[a]})` : ''}`;
     return `unexpected argument ${JSON.stringify(a)} for \`${cmd}\``;
   }
@@ -368,6 +381,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'run') return await cmdRun(root, rest, json);
   if (cmd === 'verify') return cmdVerify(root, rest, json);
   if (cmd === 'clear') return cmdClear(root, rest);
+  if (cmd === 'pin') return cmdPin(root, rest);
   if (cmd === 'sealed') return cmdSealed(root, rest, json);
   if (cmd === 'regate') return cmdRegate(root, rest, json);
   if (cmd === 'lanes') {
@@ -381,6 +395,7 @@ async function main(argv: string[]): Promise<number> {
     const loaded = loadConfigFromHead(root, [...CHECK_IDS, ...PREGATE_TIER2]);
     if ('unavailable' in loaded) return EXIT.refused;
     for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate validate', e.code, `${e.message} at ${e.path || PREGATE_CONFIG_PATH}`) + '\n');
+    if (!loaded.errors.length) loaded.config.allowlist.forEach((entry, i) => entryPatterns(entry).forEach((p, j) => { const why = patternRisk(p); if (why) process.stderr.write(`PREGATE_PATTERN_WARN: allowlist[${i}].${'patterns' in entry ? `patterns[${j}]` : 'pattern'} ${why}; the check tests it on at most 4096 characters from the finding, but a pattern like this can still take seconds on a long line (a warning, not a failure)\n`); }));
     process.stdout.write(loaded.errors.length ? `PREGATE_CONFIG_INVALID: ${loaded.errors.length} error(s)\n` : `PREGATE_CONFIG_VALID: ${loaded.present ? PREGATE_CONFIG_PATH : `no ${PREGATE_CONFIG_PATH} (defaults apply)`}\n`);
     return loaded.errors.length ? EXIT.fail : EXIT.ok;
   }
