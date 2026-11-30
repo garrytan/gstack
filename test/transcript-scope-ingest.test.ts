@@ -8,7 +8,7 @@
  * Runs the real ingest and orchestrator against a stub gbrain.
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
@@ -251,6 +251,34 @@ describe.skipIf(process.platform === 'win32')('regression contract: recent selec
       expect(ids).toEqual(['bothrecent01', 'mtimenowold1', 'nostampsxxx1']);
       const probe = ingest(b, ['--probe']);
       expect(probe.stdout).not.toContain('Excluded');
+    } finally {
+      b.cleanup();
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('CLAUDE_CONFIG_DIR and CODEX_HOME roots', () => {
+  test('a bulk run stages sessions from the overridden roots and ignores the home defaults', () => {
+    const now = Date.now();
+    const b = box('transcript_ingest_mode: recent\n');
+    try {
+      const app = b.repo('acme/app');
+      b.claude('movedclaude01', { cwd: app, start: iso(now - 60_000) });
+      b.codex('movedcodex001', { cwd: app, start: iso(now - 60_000) });
+      const claudeRoot = join(b.home, 'alt', 'claude');
+      const codexRoot = join(b.home, 'alt', 'codex');
+      mkdirSync(join(b.home, 'alt'));
+      renameSync(join(b.home, '.claude'), claudeRoot);
+      renameSync(join(b.home, '.codex'), codexRoot);
+      mkdirSync(join(b.home, '.claude', 'projects', 'p'), { recursive: true });
+      b.claude('homeclaude001', { cwd: app, start: iso(now - 60_000) });
+
+      const bulk = ingest(b, ['--bulk', '--quiet'], { CLAUDE_CONFIG_DIR: claudeRoot, CODEX_HOME: ` ${codexRoot} ` });
+      expect(bulk.status).toBe(0);
+      const staged = b.staged().join('\n');
+      expect(staged).toMatch(/movedclaude0/);
+      expect(staged).toMatch(/movedcodex00/);
+      expect(staged).not.toMatch(/homeclaude00/);
     } finally {
       b.cleanup();
     }

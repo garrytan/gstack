@@ -15,8 +15,8 @@
  *   gstack-memory-ingest --include-unattributed  # also ingest sessions with no git remote
  *
  * Sources walked:
- *   ~/.claude/projects/<encoded-cwd>/<uuid>.jsonl   — Claude Code sessions
- *   ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl    — Codex CLI sessions
+ *   ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<encoded-cwd>/<uuid>.jsonl — Claude Code sessions
+ *   ${CODEX_HOME:-~/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl         — Codex CLI sessions
  *   ~/Library/Application Support/Cursor/User/*.vscdb — Cursor (V1.0.1 follow-up)
  *   ~/.gstack/projects/<slug>/learnings.jsonl       — typed: learning
  *   ~/.gstack/projects/<slug>/timeline.jsonl        — typed: timeline
@@ -506,8 +506,18 @@ function sessionRepoAllowed(ctx: WalkContext, remote: string | undefined): boole
   return false;
 }
 
+/** Claude Code's config root: a non-blank CLAUDE_CONFIG_DIR, else ~/.claude. */
+export function claudeConfigRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CLAUDE_CONFIG_DIR?.trim() || join(HOME, ".claude");
+}
+
+/** Codex CLI's home: a non-blank CODEX_HOME, else ~/.codex. */
+export function codexHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CODEX_HOME?.trim() || join(HOME, ".codex");
+}
+
 function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
-  const root = join(HOME, ".claude", "projects");
+  const root = join(claudeConfigRoot(), "projects");
   if (!existsSync(root)) return;
   let projectDirs: string[];
   try {
@@ -539,7 +549,7 @@ function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; ty
 }
 
 function* walkCodexSessions(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
-  const root = join(HOME, ".codex", "sessions");
+  const root = join(codexHomeRoot(), "sessions");
   if (!existsSync(root)) return;
   // Date-bucketed: YYYY/MM/DD/rollout-*.jsonl. Walk up to 4 levels deep.
   function* recurse(dir: string, depth: number): Generator<string> {
