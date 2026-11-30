@@ -169,16 +169,15 @@
     }
     _pick() {
       const s = this._slots[this._slot];
-      if (!s) return;
+      if (!s || !CHOICE_RE.test(this.getAttribute('choice-id') || '')) return;
       s.picked = s.items[s.active].id;
       this._render();
     }
 
     _line() {
-      const picked = this._slots.filter((s) => s.picked);
-      if (!picked.length) return '';
+      if (!CHOICE_RE.test(this.getAttribute('choice-id') || '') || this._slots.some((s) => !s.picked)) return '';
       const single = this._slots.length === 1 && this._slots[0].key === null;
-      const body = picked.map((s) => (single ? '' : s.key + ':') + s.picked).join(' ');
+      const body = this._slots.map((s) => (single ? '' : s.key + ':') + s.picked).join(' ');
       const note = cleanNote(this._note ? this._note.value : '');
       return this.getAttribute('choice-id') + ': ' + body + (note ? ' (' + note + ')' : '');
     }
@@ -230,7 +229,7 @@
         const paste = el('div', { class: 'row' });
         this._note = el('input', { class: 'note', type: 'text', maxlength: '120', 'aria-label': 'Optional note', placeholder: 'Optional note, e.g. use V3 header', 'data-focus-key': 'note' });
         this._note.value = noteVal;
-        this._lineBox = el('input', { class: 'line', type: 'text', readonly: '', 'aria-label': 'Choice to paste back', placeholder: 'Pick a version to fill this line', 'data-focus-key': 'line' });
+        this._lineBox = el('input', { class: 'line', type: 'text', readonly: '', 'aria-label': 'Choice to paste back', placeholder: slots.length > 1 ? 'Pick a version in every slot to fill this line' : 'Pick a version to fill this line', 'data-focus-key': 'line' });
         const line = validId ? this._line() : '';
         this._lineBox.value = line;
         const copy = el('button', { type: 'button', class: 'copy', 'data-focus-key': 'copy' }, 'Copy choice');

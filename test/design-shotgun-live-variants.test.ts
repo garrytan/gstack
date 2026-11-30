@@ -82,6 +82,13 @@ describe('/design-shotgun live mode (free)', () => {
     for (const bare of ['A', 'B', 'A1 B1 C1', 'V2', ': V2', 'sharemenu: V2', 'share-menu-7k2m:', 'share-menu-7k2m V2']) expect(bare).not.toMatch(PICK_LINE);
   });
 
+  test('promote backs up dirty files with their paths and runs project checks after cleanup', () => {
+    const promote = SECTION.slice(SECTION.indexOf('### 7. Promote'), SECTION.indexOf('### 8.'));
+    expect(promote).toContain('mkdir -p "$_DESIGN_DIR/pre-promote/$(dirname <file>)"');
+    expect(promote.indexOf('run the cleanup check')).toBeLessThan(promote.indexOf('Build and run'));
+    expect(promote.indexOf('Undo each `registration` line')).toBeLessThan(promote.indexOf('Back up each real file'));
+  });
+
   test.skipIf(process.platform === 'win32')('cleanup check lists leftovers as file:line and passes once promote removed them', () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-live-variants-repo-'));
     try {
@@ -103,10 +110,14 @@ describe('/design-shotgun live mode (free)', () => {
       expect(dirty).toMatch(/^src\/lib\/copied-switcher\.js:1:/m);
       expect(dirty).not.toContain('NOTES.md');
 
+      write('static/share preview.html', 'scratch\n');
+      expect(runCleanup(repo, scratch + '\nstatic/share preview.html', id)).toContain('static/share preview.html: still exists');
+
       fs.rmSync(path.join(repo, scratch), { recursive: true });
+      fs.rmSync(path.join(repo, 'static'), { recursive: true });
       fs.rmSync(path.join(repo, 'src/lib/copied-switcher.js'));
       write('src/router.tsx', 'const routes = [];\n');
-      expect(runCleanup(repo, scratch, id).trim()).toBe('CLEANUP_CLEAN');
+      expect(runCleanup(repo, scratch + '\nstatic/share preview.html', id).trim()).toBe('CLEANUP_CLEAN');
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -367,6 +378,10 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('design-shotgun variant switcher (Playwrigh
     expect(await shadow<boolean>(page, 'return r.querySelector(".pick").disabled && r.querySelector(".copy").disabled;')).toBe(true);
     expect(await shadow<string>(page, 'return r.querySelector(".status").textContent;')).toContain('no valid choice-id');
     expect(errors.join('\n')).toContain('choice-id');
+    await clickIn(page, '.variants button >> nth=0');
+    await page.locator('gstack-variant-switcher').locator('.note').fill('use V3 header');
+    expect(await line(page)).toBe('');
+    expect(await shadow<boolean>(page, 'return r.querySelector(".copy").disabled;')).toBe(true);
     await page.context().close();
   });
 
@@ -388,6 +403,8 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('design-shotgun variant switcher (Playwrigh
     expect(await visible(page)).toEqual(['1:V1', '2:V1']);
     await page.keyboard.press('2');
     await clickIn(page, '.pick');
+    expect(await line(page)).toBe('');
+    expect(await shadow<boolean>(page, 'return r.querySelector(".copy").disabled;')).toBe(true);
     await clickIn(page, '.slots button >> nth=1');
     await clickIn(page, '.pick');
     expect(await line(page)).toBe('settings-ab12: 1:V2 2:V1');

@@ -15,8 +15,9 @@ this section gives image boards the same paste-back page.
 Work on one piece (a share menu, a settings dialog, one row), never a whole page. Before
 building, note in a few lines: the stack and dev server command, the design tokens
 (DESIGN.md, theme files, CSS variables), the product's personality, and where the piece
-will live (route, parent component, real data source). Taste memory (Step 2) and
-DESIGN.md constrain every version unless the user says otherwise.
+will live (route, parent component, real data source). Read taste memory as Step 2 does
+(the only step before 6 live mode keeps); it and DESIGN.md constrain every version unless
+the user says otherwise.
 
 ### 2. Name the versions and mint the choice id
 
@@ -59,8 +60,9 @@ characters (`share-menu-7k2m`). Every new round (a hybrid, a redo) mints a new i
   realistic content in the real data shape, built from the project's own components and
   tokens.
 - Record what you created in `$_DESIGN_DIR/live.json` with the Write tool: `choice_id`,
-  `url`, `scratch` (every file and folder you created) and `registration` (each line you
-  added to a real file, as file:line). Promote and Abandon delete exactly this list.
+  `url`, `scratch` (every file and folder you created for the versions, never `$_DESIGN_DIR`,
+  which keeps the screenshots and backups) and `registration` (each line you added to a
+  real file, as file:line). Promote and Abandon delete exactly this list.
 
 ### 4. Check it in a browser
 
@@ -90,34 +92,39 @@ apply it. Every id must be one you built. Then:
 
 - One version, no change asked: **Promote** it.
 - A note that combines versions ("V2 with V3's header") is a **hybrid**: build it next to
-  its parents, mint a new choice id, and go back to step 4. Never promote a hybrid directly.
+  its parents and add its files to `live.json`, set a new `_CHOICE_ID` with step 2's
+  `_CHOICE_ID=` line (keep `_DESIGN_DIR`), put it on the switcher and in `live.json`, and go
+  back to step 4. Never promote a hybrid directly.
 - "None of these" or "stop": **Abandon**.
 
 ### 7. Promote, in this order
 
-0. Before touching a real file, copy each one you will change that already has uncommitted
-   edits (`git status --porcelain -- <file>` prints a line) to `$_DESIGN_DIR/pre-promote/`.
-1. Copy the picked version into the real code on the project's conventions (real
+1. Undo each `registration` line, so real files hold only the owner's own edits.
+2. Back up each real file you will change that already has uncommitted edits
+   (`git status --porcelain -- <file>` prints a line), keeping its path:
+   `mkdir -p "$_DESIGN_DIR/pre-promote/$(dirname <file>)" && cp -p -- <file> "$_DESIGN_DIR/pre-promote/<file>"`.
+3. Copy the picked version into the real code on the project's conventions (real
    component location, tokens, tests beside it), with no `data-variant` wrappers or
    switcher references. List every real file you changed or created.
-2. Build and run the project's own checks (typecheck, lint, tests, build: whatever it has).
-3. Delete everything in `live.json`'s `scratch` list, undo each `registration` line, and
-   run the cleanup check below.
+4. Delete everything in `live.json`'s `scratch` list and run the cleanup check below.
+5. Build and run the project's own checks (typecheck, lint, tests, build: whatever it
+   has) on this final tree.
 
-If the build, a check or the cleanup check fails, stop there and change nothing else.
+If the cleanup check, the build or a check fails, stop there and change nothing else.
 Report the failing output or the leftover file:line list, and the exact revert command
 for your own changes: `git restore -- <each changed file that was clean before>`,
-`cp "$_DESIGN_DIR/pre-promote/<file>" <file>` for each one saved in step 0, and
+`cp -p -- "$_DESIGN_DIR/pre-promote/<file>" <file>` for each one saved in step 2, and
 `rm -- <each real file you created>`.
 
 **Abandon** deletes the `scratch` list, undoes the `registration` lines and runs the same
 check. Cleanup check, from the repo root, with `_CHOICE_ID` set and `_SCRATCH` holding
-the `scratch` paths separated by spaces:
+the `scratch` paths one per line:
 
 ```bash
 # live-variants cleanup check
-_LEFT=$( { for f in $(echo "$_SCRATCH"); do [ -e "$f" ] && echo "$f: still exists"; done
-  git grep -n -I --untracked -e 'gstack-variant-switcher' -e '__gstack_variants' -e "$_CHOICE_ID" -- . ':(exclude)*.md' 2>/dev/null; } )
+_LEFT=$( { printf '%s\n' "$_SCRATCH" | while IFS= read -r f; do [ -n "$f" ] && [ -e "$f" ] && echo "$f: still exists"; done
+  git rev-parse --git-dir >/dev/null 2>&1 && { git grep -n -I --untracked -e 'gstack-variant-switcher' -e '__gstack_variants' -e "$_CHOICE_ID" -- . ':(exclude)*.md'
+  [ $? -le 1 ] || echo "git grep failed: cleanup not verified"; }; } 2>&1 )
 if [ -n "$_LEFT" ]; then echo "CLEANUP_LEFTOVERS:"; printf '%s\n' "$_LEFT"; else echo "CLEANUP_CLEAN"; fi
 ```
 
@@ -133,10 +140,13 @@ each other version. `<why>` names only the dimensions the owner's pick or note s
 ### Image boards: the same paste-back page
 
 In image mode (Step 4), use this when the owner cannot open the board's `127.0.0.1` URL
-(the agent runs on another machine) or would rather paste than Submit. Mint a choice id
-as in step 2, then write one self-contained `$_DESIGN_DIR/pick.html`: each variant PNG
+(the agent runs on another machine) or would rather paste than Submit. Keep the board's
+`_DESIGN_DIR`; set only `_PIECE` and `_CHOICE_ID` with step 2's lines, then write one
+self-contained `$_DESIGN_DIR/pick.html`: each variant PNG
 inlined as a base64 `<img>` inside `<figure data-variant="A" data-variant-name="<concept name>">`
 with the board's letters, the switcher inlined in a `<script>`, and the switcher element
 carrying the choice id. Share it as in step 5. A pasted `<choice-id>: B (note)` with
-this round's id means PREFERRED B, with the note as YOUR NOTES: continue at Step 5. The
-board's Submit path is unchanged.
+this round's id is a Submit: write `$_DESIGN_DIR/feedback.json` with the Write tool in the
+board's shape (`preferred` B, the note as `overall`, empty `ratings` and `comments`,
+`regenerated` false) and handle it as `SUBMIT_RECEIVED`, so the loop saves `approved.json`.
+The board's Submit path is unchanged.
