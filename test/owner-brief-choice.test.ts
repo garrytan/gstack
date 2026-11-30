@@ -60,6 +60,19 @@ describe('gate choice ids', () => {
     expect(expectedChoiceId(dir, { ...gate, gate_rev: 2 })).toBe(gateChoiceId({ ...gate, gate_rev: 2 }));
     expect(expectedChoiceId(dir, gate, { d1: 'b' })).toBe(gateChoiceId(gate, { d1: 'b' }));
   });
+
+  test('an id already sent for one version of the gate is never rebound to another', () => {
+    const { dir, gate } = gateDir();
+    bindChoiceId(dir, gate, 'gst4437-a3b1');
+    bindChoiceId(dir, gate, 'gst4437-a3b1');
+    expect(() => bindChoiceId(dir, { ...gate, gate_rev: 2 }, 'gst4437-a3b1')).toThrow('was already sent for another version of this gate');
+    expect(() => bindChoiceId(dir, gate, 'gst4437-a3b1', { d1: 'b' })).toThrow('was already sent for another version of this gate');
+    expect(expectedChoiceId(dir, gate)).toBe('gst4437-a3b1');
+    bindChoiceId(dir, { ...gate, gate_rev: 2 }, 'gst4437-c4d2');
+    expect(expectedChoiceId(dir, { ...gate, gate_rev: 2 })).toBe('gst4437-c4d2');
+    expect(() => bindChoiceId(dir, gate, 'gst4437-c4d2')).toThrow('was already sent for another version of this gate');
+    expect(() => bindChoiceId(dir, { ...gate, gate_rev: 3 }, 'gst4437-a3b1')).toThrow('was already sent for another version of this gate');
+  });
 });
 
 describe('resolveGateReply', () => {
@@ -111,7 +124,8 @@ describe('gstack-owner-brief', () => {
     expect(JSON.parse(captain.out).choice_id).toBe(id);
     expect(JSON.parse(captain.out).brief).toContain(`Reply: **${id}: do it**, or name options such as **${id}: A2**`);
     expect(brief(['render', '--captain', '--out', dir, '--choice-id', 'gst4437-a3b1']).out).toContain('Reply: **gst4437-a3b1: do it**');
-    expect(JSON.parse(fs.readFileSync(path.join(dir, CHOICE_FILE), 'utf8'))).toEqual({ choice_id: 'gst4437-a3b1', gate_rev: 1, rec_hash: recHash(gate), letters: 'A=d1a,d1b B=d2b,d2a C=p1b,p1a,p1e' });
+    const binding = { choice_id: 'gst4437-a3b1', gate_rev: 1, rec_hash: recHash(gate), letters: 'A=d1a,d1b B=d2b,d2a C=p1b,p1a,p1e' };
+    expect(JSON.parse(fs.readFileSync(path.join(dir, CHOICE_FILE), 'utf8'))).toEqual({ ...binding, issued: [binding] });
     expect(brief(['render', '--out', dir, '--choice-id', 'Not An Id']).status).toBe(2);
   });
 

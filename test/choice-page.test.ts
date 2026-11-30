@@ -144,6 +144,33 @@ describe('bin/gstack-choice-page', () => {
     expect(wrong.err).toContain('the reply is for gst4409-a3b1, but this ask\'s choice id is ui-craft-7f2a');
   });
 
+  test('read refuses a reply with no choice id and one that names no pick', () => {
+    const d = tmp();
+    fs.writeFileSync(path.join(d, 'spec.json'), JSON.stringify(SPEC));
+    const read = (reply: string) => cli(['read', '--spec', path.join(d, 'spec.json'), '--choice-id', 'ui-craft-7f2a', '--reply', reply, '--json']);
+    const bare = read('A2');
+    expect(bare.status).toBe(1);
+    expect(bare.out).toBe('');
+    expect(bare.err).toContain('the reply has no choice id');
+    expect(bare.err).toContain('(CHOICE_ID_MISMATCH)');
+    for (const empty of ['ui-craft-7f2a:', 'ui-craft-7f2a: ', '']) {
+      const r = read(empty);
+      expect(r.status).not.toBe(0);
+      expect(r.out).toBe('');
+    }
+    expect(read('ui-craft-7f2a:').err).toContain('empty reply');
+  });
+
+  test('blind build refuses an answer key path that is the page itself', () => {
+    const d = tmp();
+    fs.writeFileSync(path.join(d, 'spec.json'), JSON.stringify(SPEC));
+    fs.mkdirSync(path.join(d, 'sub'));
+    const r = cli(['build', '--blind', '--spec', path.join(d, 'spec.json'), '--html', path.join(d, 'p.html'), '--key', path.join(d, 'sub', '..', 'p.html')]);
+    expect(r.status).toBe(2);
+    expect(r.err).toContain('--html and --key name the same file');
+    expect(fs.existsSync(path.join(d, 'p.html'))).toBe(false);
+  });
+
   test('blind build writes a 0600 key and unblinds through it; a leaking spec writes nothing', () => {
     const d = tmp();
     fs.writeFileSync(path.join(d, 'spec.json'), JSON.stringify(SPEC));

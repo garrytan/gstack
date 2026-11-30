@@ -217,7 +217,8 @@ against a different order. A line carrying the id binds to the recommendations i
 page showed, the way `--rec-hash` does.
 `gstack-owner-brief render --captain` prints it in the reply line, and
 `--choice-id <id>` replaces it for that gate revision (saved as `choice-id.json` in
-the run directory). `gstack-autoplan answer --reply "<pasted line>"` takes the
+the run directory); an id once sent is never rebound to another revision,
+recommendation set or letter order, so give a changed page a new id. `gstack-autoplan answer --reply "<pasted line>"` takes the
 person's line as written, letters included.
 
 **The single page.** `gstack-owner-brief render --html pick.html --out <run dir>`
@@ -242,11 +243,12 @@ the spec's option order. `--blind` is for model or skill comparisons: it shuffle
 decision's options, hides their labels, sources and recommendations, gives each
 build a fresh choice id (so a reply to an older build is refused; a fixed `choice_id`
 is refused with `--blind`), writes the order
-to the key file (mode 0600, never in the page), and refuses to write a page
+to the key file (mode 0600, never in the page, and never at the page's own path), and refuses to write a page
 that still shows a source, label or `leak_terms` entry (`CHOICE_PAGE_LEAK`). The
 check reads the page's visible text, so strip image metadata yourself first. `read`
-takes an unpicked choice as its recommendation when every choice has one, as the
-page says, and marks it.
+reads only a line that starts with the ask's id (a bare `A2` is refused) and
+refuses one that names no pick. It takes an unpicked choice as its recommendation
+when every choice has one, as the page says, and marks it.
 
 On Capy, save the page in the person's Drive and send its share link, or serve it
 from the machine and publish the port as a preview; either way the file works

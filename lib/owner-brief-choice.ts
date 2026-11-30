@@ -40,7 +40,12 @@ export function expectedChoiceId(outDir: string, list: GateList, prior: Record<s
 
 export function bindChoiceId(outDir: string, list: GateList, id: string, prior: Record<string, string> = {}): void {
   if (!validChoiceId(id)) throw new Error(`--choice-id ${JSON.stringify(id)} must look like ui-craft-7f2a: lower-case words joined by dashes, ending in 4 hex characters`);
-  fs.writeFileSync(path.join(outDir, CHOICE_FILE), JSON.stringify({ choice_id: id, gate_rev: list.gate_rev, rec_hash: recHash(list), letters: letterMap(list, prior) }) + '\n');
+  const binding = { choice_id: id, gate_rev: list.gate_rev, rec_hash: recHash(list), letters: letterMap(list, prior) };
+  let issued: Array<typeof binding> = [];
+  try { const old = JSON.parse(fs.readFileSync(path.join(outDir, CHOICE_FILE), 'utf8')); issued = old.issued ?? [{ choice_id: old.choice_id, gate_rev: old.gate_rev, rec_hash: old.rec_hash, letters: old.letters }]; } catch { /* first binding */ }
+  const same = (b: typeof binding) => b.gate_rev === binding.gate_rev && b.rec_hash === binding.rec_hash && b.letters === binding.letters;
+  if (issued.some(b => b.choice_id === id && !same(b))) throw new Error(`--choice-id ${id} was already sent for another version of this gate, so a reply to that page would pass against these choices; give this page a new id, or leave --choice-id off for the computed one`);
+  fs.writeFileSync(path.join(outDir, CHOICE_FILE), JSON.stringify({ ...binding, issued: [...issued.filter(b => !(b.choice_id === id && same(b))), binding] }) + '\n');
 }
 
 export interface LetteredItem { letter: string; item: GateItem; options: GateOption[] }
