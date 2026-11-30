@@ -3145,6 +3145,25 @@ Bypass once: `GSTACK_REDACT_PREPUSH=skip git push`.
 If the URL is a reviewed, public dev-only value, list it in
 [`.gstack-redact-allowlist`](#redact-allowlist).
 
+<a id="redact-basic-auth-reserved-host"></a>
+### `creds.basic_auth_url` HIGH on a test URL whose host is `localhost`, an IP or a made-up name
+
+**Meaning.** A password in an `http://` or `https://` URL is exempt only when
+the host is a name reserved so it never resolves (`example`, `example.com`,
+`example.net`, `example.org` and their subdomains, `*.test`, `*.invalid`,
+any case, optional port), or when the URL is the literal documentation form
+`user:pass@host` (optionally `:port`). `localhost`, `*.localhost`, IP
+addresses and every other name still block, because local and staging
+passwords are often real. A URL with a second `@` or a `\` after the host
+also blocks: a parser can send it to a different host than the one it names
+(#4909).
+
+**Fix.** Put fake credentials in fixtures on a reserved host, for example
+`http://user:s3cret@proxy.example:8080`. If the credential is real, rotate it.
+A reviewed fixture that must use another host goes in the policy's
+`allowlist` ([docs/pregate.md](pregate.md#allowlist)) or in
+[`.gstack-redact-allowlist`](#redact-allowlist).
+
 <a id="redact-allowlist"></a>
 ### `.gstack-redact-allowlist (<n> entries) suppressed <m> finding(s) in this push`
 

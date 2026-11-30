@@ -805,6 +805,27 @@ const POSTGRES_LOOPBACK_DEFAULT =
   /^postgres(?:ql)?:\/\/postgres:postgres@(?:localhost|127\.0\.0\.1)(?::\d{1,5})?(?![\w.:@%-])/;
 
 /**
+ * #4909: an HTTP(S) URL whose credentials can never reach a real server, so
+ * creds.basic_auth_url skips it. Either the host is a name RFC 2606 / RFC 6761
+ * reserve and that never resolves (`example`, `example.com`, `example.net`,
+ * `example.org` and their subdomains, `*.test`, `*.invalid`; any case, one
+ * optional trailing dot, optional numeric port), or the URL is the literal
+ * documentation form `user:pass@host` (port digits or the word `port`).
+ * `localhost`, `*.localhost`, IP literals and every other host still report:
+ * local and staging credentials are often real. The span may hold only one
+ * `@` and no `\`, and the authority must end at the span's end, a quote,
+ * bracket, `,`, `;`, `?` or `#` (after at most one `.`), so a URL that a
+ * parser would send to another host (`example.com@evil.com`,
+ * `example.com.evil.com`, `example.com"@evil.com`) keeps the finding.
+ */
+const URL_AUTHORITY_END = String.raw`(?!.*[@\\])\.?(?:$|["'\`)\]}>,;?#])`;
+const BASIC_AUTH_RESERVED_HOST = new RegExp(
+  String.raw`^https?:\/\/[^:\s/@]+:[^@\s/]+@(?:(?:[a-z0-9-]+\.)*example(?:\.(?:com|net|org))?|(?:[a-z0-9-]+\.)+(?:test|invalid))\.?(?::\d{1,5})?` + URL_AUTHORITY_END,
+  "i",
+);
+const BASIC_AUTH_DOC_PLACEHOLDER = new RegExp(String.raw`^https?:\/\/user:pass@host(?::(?:\d{1,5}|port))?` + URL_AUTHORITY_END);
+
+/**
  * A value span that is only an environment-variable read expression (#2912):
  * `process.env.X`, an `env` member of any object chain read by an ALL-CAPS
  * name (`opts?.env?.AGENT_API_TOKEN`, `import.meta.env.VITE_X`, GST-1894),
@@ -1913,8 +1934,10 @@ export const PATTERNS: RedactPattern[] = [
     category: "secret",
     description: "HTTP(S) URL with embedded basic-auth credentials",
     regex: /(https?:\/\/[^:\s/@]+:[^@\s/]+@[^\s/]+)/,
-    // Skip when the password segment is itself a placeholder/interpolation.
-    validate: (span) => !urlPasswordIsPlaceholder(span),
+    // Skip when the password segment is itself a placeholder/interpolation,
+    // or the URL cannot carry a live credential (reserved host, doc form).
+    validate: (span) =>
+      !urlPasswordIsPlaceholder(span) && !BASIC_AUTH_RESERVED_HOST.test(span) && !BASIC_AUTH_DOC_PLACEHOLDER.test(span),
   },
 
   // ===== MEDIUM — demoted credential-shaped (high-FP / context-variable) =====
