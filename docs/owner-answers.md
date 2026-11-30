@@ -206,7 +206,9 @@ ui-craft-7f2a: do it
 choices left unnamed take their recommendation. A reply that starts with another
 ask's id is refused (`CHOICE_ID_MISMATCH`, naming the id expected and the one
 received) and nothing is applied. Several asks pasted at once are fine: each ask
-reads only its own lines. A reply with no id still parses as before.
+reads only its own lines, and words written beside the line are kept so they can't
+be silently dropped. A reply with no id still parses as before, so a bare `A2` is
+still refused: it could be meant for any open ask.
 
 For an autoplan gate the id is made from the run name, the gate revision and the
 recommendations, so an answer from an older page is refused too.
@@ -216,8 +218,9 @@ the run directory). `gstack-autoplan answer --reply "<pasted line>"` takes the
 person's line as written, letters included.
 
 **The single page.** `gstack-owner-brief render --html pick.html --out <run dir>`
-writes the same lettered ask as one self-contained page: no network, light and
-dark, phone width and up. Clicking an option picks it, clicking it again unpicks
+writes the same lettered ask, with its URGENT block and cost, as one self-contained
+page: no network, light and dark, phone width and up. Like `--captain`, it is held
+when answering would reopen review (`CAPTAIN_BRIEF_WILL_REOPEN`). Clicking an option picks it, clicking it again unpicks
 it, **Take all recommendations** picks every option 1, and the sticky bar shows the
 exact line to paste back with a **Copy choices** button (if the browser blocks the
 clipboard, the line is selected for Ctrl+C or Cmd+C). For any other set of choices,
@@ -233,8 +236,9 @@ A spec is `{ "title", "subtitle"?, "captain"?, "intro"?, "choice_id"?, "decision
 `body` and `context` take simple Markdown, `before`/`after` render as a line diff, and
 image and audio files are inlined. Labelled pages keep one letter per decision and
 the spec's option order. `--blind` is for model or skill comparisons: it shuffles each
-decision's options, hides their labels, sources and recommendations, writes the
-order to the key file (mode 0600, never in the page), and refuses to write a page
+decision's options, hides their labels, sources and recommendations, gives each
+build a fresh choice id (so a reply to an older build is refused), writes the order
+to the key file (mode 0600, never in the page), and refuses to write a page
 that still shows a source, label or `leak_terms` entry (`CHOICE_PAGE_LEAK`). The
 check reads text, so strip image metadata yourself first.
 

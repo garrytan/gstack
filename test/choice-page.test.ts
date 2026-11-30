@@ -56,7 +56,10 @@ describe('extractChoiceReply', () => {
     for (const text of [`${id}: A1 B2`, `**${id}: A1 B2**`, `> ${id}:A1 B2`, `\`${id}: A1 B2\``, `UI-CRAFT-7F2A: A1 B2`]) expect(extractChoiceReply(text, id)).toEqual({ ok: true, reply: 'A1 B2', choiceId: id });
   });
   test('several asks pasted at once: only this ask\'s lines are read', () => {
-    expect(extractChoiceReply(`other-ask-1b2c: A2\n${id}: do it\nthanks!`, id)).toEqual({ ok: true, reply: 'do it', choiceId: id });
+    expect(extractChoiceReply(`other-ask-1b2c: A2\n${id}: do it`, id)).toEqual({ ok: true, reply: 'do it', choiceId: id });
+  });
+  test('words beside the line are kept, so they reach the parser and fail it instead of being dropped', () => {
+    expect(extractChoiceReply(`${id}: do it\nbut please drop the docs change`, id)).toEqual({ ok: true, reply: 'do it but please drop the docs change', choiceId: id });
   });
   test('a reply for another ask fails closed, naming expected and received', () => {
     expect(extractChoiceReply('gst4409-a3b1: A1 B1', id)).toEqual({ ok: false, expected: id, received: ['gst4409-a3b1'] });
@@ -90,6 +93,12 @@ describe('renderChoicePage', () => {
     expect(page.leaks).toEqual([]);
   });
 
+  test('an inline image must be a base64 data URI, so a quote cannot break out of src', () => {
+    const spec = (image: string): ChoiceSpec => ({ title: 't', decisions: [{ title: 'd', options: [{ image }] }] });
+    expect(() => renderChoicePage(spec('data:x" onerror="alert(1)'))).toThrow('base64 data URI');
+    expect(renderChoicePage(spec(PNG)).html).toContain(`src="${PNG}"`);
+  });
+
   test('no Take all button when a choice has no recommendation', () => {
     const page = renderChoicePage({ ...SPEC, decisions: [{ ...SPEC.decisions[0]!, recommended: undefined }] });
     expect(page.html).not.toContain('id="take"');
@@ -105,6 +114,9 @@ describe('renderChoicePage', () => {
       expect(p.leaks).toEqual([]);
     }
     expect(renderChoicePage({ ...SPEC, intro: 'arm-one wrote the first option' }, { blind: true }).leaks).toEqual(['arm-one']);
+    const ids = new Set([page.choiceId, flipped.choiceId, specChoiceId(SPEC)]);
+    expect(ids.size).toBe(3);
+    expect(renderChoicePage({ ...SPEC, choice_id: 'voice-test-ab12' }, { blind: true }).choiceId).toBe('voice-test-ab12');
     expect(leakCheck(`<p>x</p><img src="${PNG}">`, ['AAAA'])).toEqual([]);
   });
 });

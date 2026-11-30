@@ -80,7 +80,8 @@ export function buildEli5(planText: string, planFile: string): GateEli5 {
 export { choiceLabel };
 
 /** willReopen: phases answering this gate reopens with review rounds left (lib/autoplan-gate-cost.ts), so relaying it now can mean a second owner ask. */
-export interface CaptainBrief { text: string; missing: string[]; pending: boolean; recHash: string; choiceId: string; willReopen: string[]; willReopenWhy?: string }
+/** urgent and cost: the brief's URGENT block and price sentence ('' when absent), which its HTML page shows too. */
+export interface CaptainBrief { text: string; missing: string[]; pending: boolean; recHash: string; choiceId: string; urgent: string; cost: string; willReopen: string[]; willReopenWhy?: string }
 
 export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; captainName?: string; choiceId?: string }): CaptainBrief {
   const plan = reviewedPlan(o.outDir, inputs.run);
@@ -155,7 +156,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const cost = price ? ['### Cost', '', gateCostSentence(price), ''] : [];
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version });
   const text = [...urgent, ...header, '', ...dayOne, ...body, ...need, ...cost, '---', '', trailer, ''].join('\n');
-  return { text, missing, pending, recHash: hash, choiceId, willReopen: price?.will_reopen ?? [], willReopenWhy: price?.will_reopen_why };
+  return { text, missing, pending, recHash: hash, choiceId, urgent: urgent.join('\n').trim(), cost: price ? gateCostSentence(price) : '', willReopen: price?.will_reopen ?? [], willReopenWhy: price?.will_reopen_why };
 }
 
 /** The extra line a gate-producing command prints under Capy (GSTACK_CAPY=1): the owner-facing render to relay. */
@@ -172,12 +173,17 @@ export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; capt
   const eli5 = list.eli5 ? buildEli5(plan.text, plan.file ?? 'plan.md') : undefined;
   const before = eli5?.before_after ?? findSection(plan.text, [...BRIEF_SECTIONS[0].aliases])?.body ?? '';
   const intro = [eli5?.summary.trim() ?? '', before.trim() ? `**Before → after**\n\n${before.trim()}` : ''].filter(Boolean).join('\n\n');
+  const prior = priorChoices(o.outDir, list.gate_rev);
+  const context = (item: GateItem, first: string | undefined) => [
+    prior[item.id] === first && first ? 'Option 1 is your answer at this gate.' : item.carried?.chosen === first && first ? `Option 1 is your answer at gate_rev ${item.carried!.gate_rev}, carried forward.` : '',
+    item.recommended_basis?.trim() ? `Why option 1 is recommended: ${item.recommended_basis.trim()}` : '',
+  ].filter(Boolean).join(' ');
   return {
     choice_id: o.choiceId ?? expectedChoiceId(o.outDir, list), title: `Approve the plan "${title}"`, captain: o.captainName, intro,
     subtitle: 'Pick an option for each choice, or take all recommendations, then Copy choices and paste the line back as your reply.',
-    decisions: letteredItems(list, priorChoices(o.outDir, list.gate_rev)).map(({ letter, item, options }) => ({
+    decisions: letteredItems(list, prior).map(({ letter, item, options }) => ({
       letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), recommended: 1,
-      ...(item.recommended_basis?.trim() ? { context: `Why option 1 is recommended: ${item.recommended_basis.trim()}` } : {}),
+      ...(context(item, options[0]?.key) ? { context: context(item, options[0]?.key) } : {}),
       options: options.map(x => ({ label: plainOption(x.text) + (x.changes_plan ? ' (changes the plan)' : '') })),
     })),
   };

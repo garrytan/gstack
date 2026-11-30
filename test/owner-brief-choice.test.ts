@@ -72,19 +72,21 @@ describe('resolveGateReply', () => {
     expect(resolve(`${id}: A2`)).toEqual({ ok: true, reply: 'rec except d1b' });
     expect(resolve(`${id}: A1 B2 C1`)).toEqual({ ok: true, reply: 'rec except d1a d2a p1b' });
     expect(resolve(`${id}: do it except B2`)).toEqual({ ok: true, reply: 'rec except d2a' });
-    expect(resolve('A2')).toEqual({ ok: true, reply: 'rec except d1b' });
+    expect(resolve('A2')).toEqual({ ok: true, reply: 'A2' });
+    expect(parseReply('A2', gate).valid).toBe(false);
     expect(resolve('d1 b p1b')).toEqual({ ok: true, reply: 'd1 b p1b' });
     expect(resolve('rec except d1b')).toEqual({ ok: true, reply: 'rec except d1b' });
     expect(resolve('A9 Z1')).toEqual({ ok: true, reply: 'A9 Z1' });
-    for (const text of [`${id}: A2`, 'A2']) {
+    for (const text of [`${id}: A2`, `${id}: do it except A2`]) {
       const parsed = parseReply((resolve(text) as { reply: string }).reply, gate, gate.gate_rev);
       expect(parsed.valid).toBe(true);
       expect(Object.fromEntries(parsed.choices.map(c => [c.id, c.chosen]))).toEqual({ d1: 'b', d2: 'b', p1: 'b' });
     }
     expect(parseReply((resolve('A9') as { reply: string }).reply, gate).valid).toBe(false);
   });
-  test('a line for another ask fails closed', () => {
+  test('a line for another ask fails closed; words beside this ask\'s line fail the parse', () => {
     expect(resolve('gst4409-a3b1: A1 B1')).toEqual({ ok: false, expected: id, received: ['gst4409-a3b1'] });
+    expect(parseReply((resolve(`${id}: do it\nbut drop the docs`) as { reply: string }).reply, gate).valid).toBe(false);
   });
 });
 
@@ -113,6 +115,10 @@ describe('gstack-owner-brief', () => {
     expect(page).toContain('<span class="tag">B1</span><span class="name">cap at 256 MB (changes the plan)</span><span class="rec">Recommended</span>');
     expect(page).toContain('Approve the plan &quot;Widget export fix&quot;');
     expect(page).toContain('<div class="captain">GStack Minder</div>');
+    expect(page).toContain('<strong>Cost</strong>');
+    fs.writeFileSync(path.join(dir, 'findings.jsonl'), JSON.stringify({ id: 'F9', severity: 'High', title: 'Token leaks in logs', urgent: true, suggested_owner: 'security' }) + '\n');
+    expect(brief(['render', '--html', html, '--out', dir]).status).toBe(0);
+    expect(fs.readFileSync(html, 'utf8')).toContain('Token leaks in logs');
     fs.writeFileSync(path.join(dir, 'plan-active.md'), PLAN.replace('## Big decisions', '## Notes'));
     const incomplete = brief(['render', '--html', path.join(dir, 'none.html'), '--out', dir]);
     expect(incomplete.status).toBe(1);

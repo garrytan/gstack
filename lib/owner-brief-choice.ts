@@ -5,7 +5,7 @@
  * --choice-id <id>` replaces it for this gate revision and recommendation set by writing choice-id.json in the
  * run directory. `letteredItems` is the one order of the lettered ask (items, then the plan approval; each
  * item's recommendation first), shared by the Captain brief, its HTML page and `resolveGateReply`, which turns
- * `<id>: A2 C1` into `rec except <tokens>` and passes `rec`, `do it` and gate tokens through unchanged.
+ * `<id>: A2 C1` into `rec except <tokens>` and passes `rec`, `do it`, gate tokens and unprefixed replies through unchanged.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -46,13 +46,14 @@ export function letteredItems(list: GateList, prior: Record<string, string> = {}
 const REC_LEAD = /^\s*(rec|all|approve all|accept all|take all recommendations|do it)\b\s*(except\b)?\s*/i;
 
 /**
- * A pasted reply in gate tokens. Lines prefixed with another ask's id are refused; letters (A2) become their
- * `<id><option>` tokens, and a reply naming letters (after an optional `do it` or `rec`) becomes `rec except …`,
- * because in the lettered ask an unnamed choice takes its recommendation. `d1 b` stays a gate token pair.
+ * A pasted reply in gate tokens. Lines prefixed with another ask's id are refused. In a reply carrying this gate's id,
+ * letters (A2) become their `<id><option>` tokens, and naming letters (after an optional `do it` or `rec`) becomes
+ * `rec except …`, because in the lettered ask an unnamed choice takes its recommendation; `d1 b` stays a gate token
+ * pair. A reply with no id is returned as written, so a bare `A2`, which could be meant for any open ask, still fails.
  */
 export function resolveGateReply(text: string, list: GateList, prior: Record<string, string>, expected: string): { ok: true; reply: string } | { ok: false; expected: string; received: string[] } {
   const part = extractChoiceReply(text, expected);
-  if (!part.ok) return part;
+  if (!part.ok || !part.choiceId) return part.ok ? { ok: true, reply: part.reply } : part;
   const letters = new Map(letteredItems(list, prior).map(l => [l.letter, l]));
   const ids = new Set(list.items.map(i => i.id));
   const tokens = part.reply.split(/\s+/).filter(Boolean);

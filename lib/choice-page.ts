@@ -2,14 +2,16 @@
  * choice-page — the single-page choice picker a person answers an ask from, and the choice id that ties a
  * pasted reply to that one ask. A choice id is `<slug>-<4 hex>` (`ui-craft-7f2a`): letters A, B, C repeat
  * across asks, so the reply line starts with the id (`ui-craft-7f2a: A1 B2`, or `ui-craft-7f2a: do it` when
- * every pick is the recommendation). `extractChoiceReply` keeps only the lines prefixed with the expected id
- * and refuses a reply whose only prefixes name another ask; a reply with no prefix passes through unchanged.
+ * every pick is the recommendation). `extractChoiceReply` keeps the lines prefixed with the expected id (and any
+ * unprefixed words beside them), refuses a reply whose only prefixes name another ask, and passes a reply with no
+ * prefix through unchanged.
  * `renderChoicePage` builds one self-contained HTML file (no network, light and dark, 390 px and up) with a
  * sticky Copy choices bar. Labelled mode keeps the spec's order; blind mode shuffles each decision's options,
- * hides their names and returns the answer key for the caller to seal. Used by bin/gstack-choice-page and
+ * hides their names, gets a fresh choice id per build (so a reply from an older build or a labelled page is refused)
+ * and returns the answer key for the caller to seal. Used by bin/gstack-choice-page and
  * gstack-owner-brief render --html (lib/captain-brief.ts builds the spec from an autoplan gate).
  */
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { lineDiff } from './autoplan-confirm';
@@ -52,13 +54,19 @@ export function specChoiceId(spec: ChoiceSpec): string {
 
 const PREFIX_RE = /^[\s>*_\x60]*([a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{4})[*_\x60]*\s*:\s*(.*?)[\s*_\x60]*$/i;
 
-/** The part of a pasted reply meant for `expected`: its prefixed lines, the prefix stripped; unprefixed text passes through. */
+/**
+ * The part of a pasted reply meant for `expected`: its prefixed lines with the prefix stripped, then any unprefixed
+ * text, so words added beside the line still reach the parser (and fail it) instead of being dropped. Lines for
+ * other asks are left out; a reply with no prefix passes through unchanged.
+ */
 export function extractChoiceReply(text: string, expected: string): ChoiceReply {
-  const found = text.split(/\r?\n/).map(line => PREFIX_RE.exec(line)).filter((m): m is RegExpExecArray => !!m).map(m => ({ id: m[1]!.toLowerCase(), rest: m[2]! }));
+  const lines = text.split(/\r?\n/).map(line => ({ line, m: PREFIX_RE.exec(line) }));
+  const found = lines.flatMap(({ m }) => (m ? [{ id: m[1]!.toLowerCase(), rest: m[2]! }] : []));
   if (!found.length) return { ok: true, reply: text.trim() };
   const mine = found.filter(f => f.id === expected);
   if (!mine.length) return { ok: false, expected, received: [...new Set(found.map(f => f.id))] };
-  return { ok: true, reply: mine.map(f => f.rest.trim()).filter(Boolean).join(' '), choiceId: expected };
+  const loose = lines.filter(l => !l.m).map(l => l.line.trim());
+  return { ok: true, reply: [...mine.map(f => f.rest.trim()), ...loose].filter(Boolean).join(' '), choiceId: expected };
 }
 
 /** The refusal sentence for a reply prefixed with another ask's id. */
@@ -113,7 +121,10 @@ export function markdown(text: string): string {
 
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
 function dataUri(ref: string, baseDir: string): string {
-  if (ref.startsWith('data:')) return ref;
+  if (ref.startsWith('data:')) {
+    if (!/^data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(ref)) throw new Error('an inline image or audio must be a base64 data URI (data:<type>;base64,<data>)');
+    return ref;
+  }
   const file = path.resolve(baseDir, ref);
   const mime = MIME[path.extname(file).toLowerCase()];
   if (!mime) throw new Error(`${ref}: only ${Object.keys(MIME).join(' ')} files can be inlined`);
@@ -134,8 +145,8 @@ function shuffled<T>(items: T[], random: (n: number) => number): T[] {
 /** One self-contained page; blind mode returns the answer key, which never appears in the page. */
 export function renderChoicePage(spec: ChoiceSpec, o: { blind?: boolean; baseDir?: string; random?: (n: number) => number } = {}): { html: string; choiceId: string; key: ChoiceKey; leaks: string[] } {
   if (!spec.title?.trim() || !Array.isArray(spec.decisions) || !spec.decisions.length) throw new Error('a choice spec needs a title and at least one decision');
-  const choiceId = specChoiceId(spec);
   const blind = o.blind === true;
+  const choiceId = blind && spec.choice_id === undefined ? makeChoiceId(spec.title, `${specChoiceId(spec)}\nblind\n${randomUUID()}`) : specChoiceId(spec);
   const baseDir = o.baseDir ?? process.cwd();
   const letters = spec.decisions.map((d, i) => (d.letter ?? choiceLabel(i)).toUpperCase());
   if (new Set(letters).size !== letters.length || letters.some(l => !/^[A-Z]+$/.test(l))) throw new Error(`decision letters must be unique capital letters: ${letters.join(' ')}`);
@@ -159,8 +170,8 @@ export function renderChoicePage(spec: ChoiceSpec, o: { blind?: boolean; baseDir
         `<header><span class="tag">${letter}${n}</span><span class="name">${inline(name)}</span>${isRec ? '<span class="rec">Recommended</span>' : ''}</header>`,
         opt.body?.trim() ? `<div class="body">${markdown(opt.body)}</div>` : '',
         opt.before !== undefined || opt.after !== undefined ? diffHtml(opt.before ?? '', opt.after ?? '') : '',
-        opt.image ? `<img class="zoom" alt="${letter}${n}" src="${dataUri(opt.image, baseDir)}">` : '',
-        opt.audio ? `<audio controls preload="none" src="${dataUri(opt.audio, baseDir)}"></audio>` : '',
+        opt.image ? `<img class="zoom" alt="${letter}${n}" src="${esc(dataUri(opt.image, baseDir))}">` : '',
+        opt.audio ? `<audio controls preload="none" src="${esc(dataUri(opt.audio, baseDir))}"></audio>` : '',
         `<button type="button" class="pick">Pick ${letter}${n}</button></article>`,
       ].join('');
     }).join('');
