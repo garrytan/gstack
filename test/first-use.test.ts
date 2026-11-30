@@ -33,20 +33,24 @@ const T0 = new Date('2026-11-18T10:00:00Z');
 const ACTIONS = [
   'adds her first three plants by photo', 'sees which plant needs water today', 'marks a plant as watered', 'gets a reminder at 8am', "opens a plant's care card",
 ];
-const STEPS = 7;
+const STEPS = 8;
 const CHECKER = 'openai/gpt-6.2-sol';
 const TARGET = PLAY.target.name;
 let n = 0;
 const fresh = (name: string) => { const d = path.join(TMP, `${name}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };
 const shot = (dir: string, name = 'shot.png', body = 'png bytes') => { const f = path.join(dir, name); fs.writeFileSync(f, body); return f; };
-const playWith = (port: number, o: Record<string, unknown> = {}) => ({ ...PLAY, ...o, links: PLAY.links.map((l: { url: string }) => ({ ...l, url: l.url.replace('PORT', String(port)) })) });
+const playWith = (o: Record<string, unknown> = {}) => ({ ...PLAY, ...o });
+/** The play spec with plain-http links, for the CLI tests, whose link checks go through a local proxy (HTTP_PROXY) instead of the internet. */
+const viaProxy = (o: Record<string, unknown> = {}) => ({ ...PLAY, ...o, links: PLAY.links.map((l: { url: string }) => ({ ...l, url: l.url.replace(/^https:/, 'http:') })) });
 const AS = { account: PLAY.account, device_class: 'ios' as const };
+/** The fixture's task as a read, for the owner's real setup, where a write needs his approval. */
+const READ_TASK = { ...PLAY.task, writes: 'none' };
 const okFetch: Fetcher = async url => ({ status: url.endsWith('/account') ? 401 : 200 });
 const start = (o: { plan?: string; play?: unknown; root?: string; checker?: string } = {}) => {
   const root = o.root ?? fresh('root'), work = fresh('work');
   const planPath = path.join(work, 'plan.md');
   fs.writeFileSync(planPath, o.plan ?? AUTOPLAN);
-  const r = startRun({ root, app: 'plantpal', planPath, build: BUILD, phoneBuild: PHONE_BUILD, play: o.play ?? playWith(1), holding: HOLDING, builder: 'anthropic/claude-opus-5-5', checker: o.checker ?? CHECKER, now: T0 });
+  const r = startRun({ root, app: 'plantpal', planPath, build: BUILD, phoneBuild: PHONE_BUILD, play: o.play ?? playWith(), holding: HOLDING, builder: 'anthropic/claude-opus-5-5', checker: o.checker ?? CHECKER, now: T0 });
   if ('error' in r) throw new Error(r.error.detail);
   return { ...r, planPath, work, root };
 };
@@ -159,6 +163,11 @@ describe('model families and build fingerprints', () => {
     expect('dir' in startRun({ ...base, holding: { build: 'none', defects: 'none' } })).toBe(true);
   });
 
+test('a --deploy that names this machine is not a delivered build (R140)', () => {
+    expect(buildFingerprint({ platform: 'web', commit: COMMIT, deploy: 'localhost:3000' })).toEqual({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: '--deploy localhost:3000 names a build on the machine running the check; give the version of the delivered build the owner will use' } });
+    expect('fingerprint' in buildFingerprint({ platform: 'web', commit: COMMIT, deploy: 'web-12' })).toBe(true);
+  });
+
   test('a build needs a full commit and exactly one of TestFlight build or deploy version; Mac and server builds count', () => {
     expect(buildFingerprint({ ...BUILD, commit: 'abc123' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(buildFingerprint({ ...BUILD, deploy: 'v1' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
@@ -195,15 +204,49 @@ describe('the play spec carries the ten parts, the target and the numbered try-i
     const { target: _t, ...noTarget } = PLAY;
     expect(checkPlaySpec({ ...noTarget, target: { name: 'a copy', data: 'sample rows' } })).toMatchObject({ spec: { target: { kind: 'realistic-copy' } } });
     const reads = Array.from({ length: 5 }, () => ({ writes: 'none' }));
-    const real = { ...PLAY, target: { kind: 'real', name: "Ada's own phone" }, action_writes: reads };
+    expect(checkPlaySpec({ ...PLAY, target: { kind: 'real', name: "Ada's own phone" }, action_writes: reads, steps: [PLAY.steps[0]] })).toMatchObject({ error: { detail: expect.stringMatching(/^the task writes on the owner's real setup with no approved_write/) } });
+    const real = { ...PLAY, target: { kind: 'real', name: "Ada's own phone" }, action_writes: reads, task: READ_TASK };
     expect(checkPlaySpec(real)).toEqual({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: "step 2 writes on the owner's real setup with no approved_write naming his lettered approval; run it on a realistic copy, or get his approval for that write first" } });
     const approved = { ...real, steps: [PLAY.steps[0], { ...PLAY.steps[1], approved_write: 'Ada, 2026-11-18: "B1"' }] };
     expect(checkPlaySpec(approved)).toMatchObject({ spec: { target: { kind: 'real' }, steps: [{}, { approved_write: 'Ada, 2026-11-18: "B1"' }], action_writes: reads } });
   });
 
+test('one link is the install or invite route the owner uses, and one task is finished start to finish (R140)', () => {
+    expect(checkPlaySpec(PLAY)).toMatchObject({ spec: { links: [{ install: true }, { login_gated: true }], task: { text: 'Add a fourth plant by photo, then mark it watered', writes: 'a plant and a watering in the test account' } } });
+    const { task: _t, ...noTask } = PLAY;
+    expect(checkPlaySpec(noTask)).toMatchObject({ error: { detail: 'missing or invalid: How to start (task)' } });
+    const install = (links: unknown[]) => checkPlaySpec({ ...PLAY, links });
+    const none = PLAY.links.map(({ install: _i, ...l }: Record<string, unknown>) => l);
+    const hint = 'the route the owner gets this exact build from: the TestFlight or store invite, the invite link or the deployed URL';
+    expect(install(none)).toEqual({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `mark exactly one link "install": true, ${hint}; found 0` } });
+    expect(install(PLAY.links.map((l: Record<string, unknown>) => ({ ...l, install: true })))).toMatchObject({ error: { detail: `mark exactly one link "install": true, ${hint}; found 2` } });
+    expect(install([...PLAY.links, { label: 'x', url: 'https://plantpal.example/', install: 'yes' }])).toMatchObject({ error: { detail: 'missing or invalid: The links, each checked live minutes before sending (links)' } });
+  });
+
+  test('no link, step, task, target or setup may stand a local copy in for the delivered build (R140)', () => {
+    const local = 'a local substitute for what the owner gets; use the delivered build\'s own route: the deployed URL, the TestFlight or store invite, or the invite link';
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ links: [{ label: 'Local preview', url: 'http://localhost:3000/', install: true }] }, 'link "Local preview" points at the machine running the check (localhost)'],
+      [{ links: [{ label: 'Dev', url: 'http://127.0.0.1:5173/', install: true }] }, 'link "Dev" points at the machine running the check (127.0.0.1)'],
+      [{ links: [{ label: 'Dev', url: 'http://plantpal.localhost/', install: true }] }, 'link "Dev" points at the machine running the check (.localhost)'],
+      [{ links: [{ label: 'Dev', url: 'http://[::1]:8080/', install: true }] }, 'link "Dev" points at the machine running the check ([::1])'],
+      [{ links: [{ label: 'Dev', url: 'http://[0:0:0:0:0:0:0:1]/', install: true }] }, 'link "Dev" points at the machine running the check ([0:0:0:0:0:0:0:1])'],
+      [{ links: [{ label: 'Dev', url: 'http://127.1:3000/', install: true }] }, 'link "Dev" points at the machine running the check (127.1)'],
+      [{ links: [{ label: 'Dev', url: 'http://host.docker.internal:3000/', install: true }] }, 'link "Dev" points at the machine running the check (host.docker.internal)'],
+      [{ steps: [PLAY.steps[0], { text: 'Run bun dev and open http://0.0.0.0:3000', writes: 'none' }] }, 'step 2 points at the machine running the check (0.0.0.0)'],
+      [{ task: { text: 'Add a plant at localhost:3000/new', writes: 'none' } }, 'the task points at the machine running the check (localhost)'],
+      [{ target: { kind: 'realistic-copy', name: 'the dev server on localhost', data: 'sample plants' } }, 'the target points at the machine running the check (localhost)'],
+      [{ setup: 'Start the app on 127.0.0.1 first.' }, 'the setup points at the machine running the check (127.0.0.1)'],
+    ];
+    for (const [o, where] of cases) expect(checkPlaySpec({ ...PLAY, ...o })).toEqual({ error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `${where}, ${local}` } });
+    expect(checkPlaySpec({ ...PLAY, links: [{ label: 'Box', url: 'http://gateway.tail1234.ts.net:8080/', install: true }] })).toMatchObject({ spec: {} });
+    expect(checkPlaySpec({ ...PLAY, what: 'Plantpal never asks for localhost-style setup.' })).toMatchObject({ spec: {} });
+    expect(checkPlaySpec({ ...PLAY, setup: 'Needs Chrome 127.0 or later.' })).toMatchObject({ spec: {} });
+  });
+
   test('on the owner\'s real setup each day-one action says what it writes, and a write needs his approval', () => {
     const steps = [PLAY.steps[0]];
-    const real = { ...PLAY, steps, target: { kind: 'real', name: "Ada's own phone" } };
+    const real = { ...PLAY, steps, task: READ_TASK, target: { kind: 'real', name: "Ada's own phone" } };
     expect(checkPlaySpec(real)).toMatchObject({ error: { detail: 'missing or invalid: Device and setup (action_writes)' } });
     expect(checkPlaySpec({ ...real, action_writes: [{ writes: 'none' }] })).toMatchObject({ error: { detail: 'missing or invalid: Device and setup (action_writes)' } });
     const acts = [{ writes: 'none' }, { writes: 'none' }, { writes: 'archives a plant' }, { writes: 'none' }, { writes: 'none' }];
@@ -242,7 +285,7 @@ describe('where records live', () => {
 describe('the gate', () => {
   test('every step played, live links and a prediction clear the exact build; the message opens with her words and names the build she holds', async () => {
     const r = passedRun();
-    expect(decide(r.dir, BUILD, T0).reasons).toEqual(['link_unchecked: http://127.0.0.1:1/testflight (as a fresh Apple ID with notifications allowed on ios)', 'link_unchecked: http://127.0.0.1:1/account (as a fresh Apple ID with notifications allowed on ios)']);
+    expect(decide(r.dir, BUILD, T0).reasons).toEqual(['link_unchecked: https://testflight.apple.com/join/PLNTPAL1 (as a fresh Apple ID with notifications allowed on ios)', 'link_unchecked: https://plantpal.example/account (as a fresh Apple ID with notifications allowed on ios)']);
     const links = await checkLinks(r.dir, AS, okFetch, () => T0);
     expect('receipts' in links && links.receipts.map(x => x.verdict)).toEqual(['live', 'live']);
     const d = decide(r.dir, BUILD, new Date(T0.getTime() + 5 * 60_000));
@@ -256,7 +299,7 @@ describe('the gate', () => {
     expect(msg).toContain('   1. Open the TestFlight invite and install Plantpal');
     expect(msg).toContain('   4. Try: sees which plant needs water today');
     expect(msg).toContain('checked live at 10:00 UTC, 5 min before this message');
-    expect(msg).toContain('[TestFlight invite](http://127.0.0.1:1/testflight)');
+    expect(msg).toContain('[TestFlight invite](https://testflight.apple.com/join/PLNTPAL1)');
     expect(msg).toContain('(asks you to sign in)');
     expect(msg).toContain("**What you'll notice:**\n- nothing beyond the known quirks above");
     expect(msg).toContain('**The build on your device now:** TestFlight build 16. Known defects in it: the care card shows yesterday as the last watered date.');
@@ -270,8 +313,8 @@ describe('the gate', () => {
     await checkLinks(r.dir, AS, okFetch, () => T0);
     expect(decide(r.dir, { ...BUILD, testflight: '18' }, T0).reasons).toEqual(['build_mismatch: this run checked c0ffee000000, TestFlight build 17, not c0ffee000000, TestFlight build 18']);
     expect(decide(r.dir, BUILD, new Date(T0.getTime() + 16 * 60_000)).reasons).toEqual([
-      'link_stale: http://127.0.0.1:1/testflight was checked at 2026-11-18T10:00:00.000Z, over 15 minutes ago',
-      'link_stale: http://127.0.0.1:1/account was checked at 2026-11-18T10:00:00.000Z, over 15 minutes ago',
+      'link_stale: https://testflight.apple.com/join/PLNTPAL1 was checked at 2026-11-18T10:00:00.000Z, over 15 minutes ago',
+      'link_stale: https://plantpal.example/account was checked at 2026-11-18T10:00:00.000Z, over 15 minutes ago',
     ]);
     const changed = "source_changed: the day-one rows or the owner's quotes changed since the check started; start a new run";
     fs.writeFileSync(r.planPath, AUTOPLAN.replace('gets a reminder at 8am', 'gets a reminder at 9am'));
@@ -320,7 +363,7 @@ describe('the gate', () => {
       'step_2_needs_lookup: her iCloud address, which the Mac already knows (an agent looks it up or does it; the owner is never asked)',
       "step_4_thin: shows one plant, not which needs water (a day-one action comes from the owner's own words)",
       'step_5_broken: the Watered button does nothing', 'step_6_wrong: the reminder arrives at 8pm',
-      'link_down: http://127.0.0.1:1/testflight (status 401)', 'no_predicted_score',
+      'link_down: https://testflight.apple.com/join/PLNTPAL1 (status 401)', 'no_predicted_score',
     ]);
     const later = new Date(T0.getTime() + 60_000);
     for (const s of [2, 4, 5, 6]) rec(r, s, { by, at: later });
@@ -328,6 +371,22 @@ describe('the gate', () => {
     expect(predict({ dir: r.dir, score: '7', why: 'clean', by: 'gemini-4-carbon' })).toMatchObject({ prediction: { score: 7 } });
     expect(predict({ dir: r.dir, score: '8', why: 'again', by: 'gemini-4-carbon' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(decide(r.dir, BUILD, later)).toMatchObject({ ok: true, passed: STEPS });
+  });
+
+test('the one user task is its own last step, and it must be finished well: thin refuses (R140)', async () => {
+    const r = start();
+    const m = readManifest(r.dir);
+    if ('error' in m) throw new Error(m.error.detail);
+    expect(m.manifest.steps.at(-1)).toEqual({ n: STEPS, kind: 'task', text: 'Add a fourth plant by photo, then mark it watered', writes: 'a plant and a watering in the test account' });
+    expect(m.manifest.try_text).toContain(`   ${STEPS}. Finish one thing start to finish: Add a fourth plant by photo, then mark it watered`);
+    expect(m.manifest.try_text).toContain('   - [TestFlight invite](https://testflight.apple.com/join/PLNTPAL1) (start here: this is how you get the build)');
+    for (let s = 1; s < STEPS; s++) rec(r, s);
+    rec(r, STEPS, { verdict: 'thin', line: 'the plant saves but the watering is lost' });
+    predict({ dir: r.dir, score: '5', why: 'the task does not finish', by: CHECKER, now: T0 });
+    await checkLinks(r.dir, AS, okFetch, () => T0);
+    expect(decide(r.dir, BUILD, T0).reasons).toEqual([`step_${STEPS}_thin: the plant saves but the watering is lost (the one user task is finished start to finish on the delivered build)`]);
+    rec(r, STEPS, { at: new Date(T0.getTime() + 1000) });
+    expect(decide(r.dir, BUILD, T0).ok).toBe(true);
   });
 
   test('a thin play step and a notice pass, and the message names both', async () => {
@@ -358,10 +417,10 @@ describe('the gate', () => {
     expect(await checkLinks(r.dir, { account: 'any session', device_class: 'ios' }, okFetch, () => T0)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(await checkLinks(r.dir, { account: PLAY.account, device_class: 'web' }, okFetch, () => T0)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(fs.existsSync(path.join(r.dir, 'links'))).toBe(false);
-    const other = { schema_version: 1, kind: 'first-use-link', url: 'http://127.0.0.1:1/testflight', build_fingerprint: JSON.parse(fs.readFileSync(path.join(r.dir, 'manifest.json'), 'utf8')).build.fingerprint, audience: { account: 'a developer account', device_class: 'ios' }, checked_at: T0.toISOString(), status: 200, login_gated: false, verdict: 'live' };
+    const other = { schema_version: 1, kind: 'first-use-link', url: 'https://testflight.apple.com/join/PLNTPAL1', build_fingerprint: JSON.parse(fs.readFileSync(path.join(r.dir, 'manifest.json'), 'utf8')).build.fingerprint, audience: { account: 'a developer account', device_class: 'ios' }, checked_at: T0.toISOString(), status: 200, login_gated: false, verdict: 'live' };
     fs.mkdirSync(path.join(r.dir, 'links'));
     fs.writeFileSync(path.join(r.dir, 'links', 'other.json'), JSON.stringify(other));
-    expect(decide(r.dir, BUILD, T0).reasons[0]).toBe('link_unchecked: http://127.0.0.1:1/testflight (as a fresh Apple ID with notifications allowed on ios)');
+    expect(decide(r.dir, BUILD, T0).reasons[0]).toBe('link_unchecked: https://testflight.apple.com/join/PLNTPAL1 (as a fresh Apple ID with notifications allowed on ios)');
     expect(rec(r, 1, { account: 'a developer account' })).toMatchObject({ error: { detail: 'play on the owner-equivalent account and pass it exactly: --account "a fresh Apple ID with notifications allowed"' } });
     expect(rec(r, 1, { target: 'a scratch config' })).toMatchObject({ error: { detail: 'play on the play spec\'s target and pass it exactly: --target "the Plantpal test account"' } });
   });
@@ -372,7 +431,7 @@ describe('the gate', () => {
     expect(rec(r, 1, { evidence: shot(r.work, 'notes.pdf') })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(rec(r, 1, { evidence: shot(r.work, 'terminal.log', 'gateway: ok') })).toMatchObject({ result: { evidence: { kind: 'text' } } });
     expect(rec(r, 1, { verdict: 'pass' })).toMatchObject({ error: { detail: '--verdict must be useful, thin, wrong, broken' } });
-    expect(rec(r, 8)).toMatchObject({ error: { detail: '--step must be 1 to 7' } });
+    expect(rec(r, 9)).toMatchObject({ error: { detail: '--step must be 1 to 8' } });
     const link = path.join(r.work, 'link.png');
     fs.symlinkSync(shot(r.work, 'real.png'), link);
     expect(rec(r, 1, { evidence: link })).toMatchObject({ error: { detail: 'the evidence must be a regular file, not a link or directory' } });
@@ -384,6 +443,14 @@ describe('the gate', () => {
     const old = fresh('old');
     fs.writeFileSync(path.join(old, 'manifest.json'), JSON.stringify({ ...m, schema_version: 1 }));
     expect(readManifest(old)).toMatchObject({ error: { detail: `${old} is a schema-1 run from before the try-it steps and the owner's quotes were checked; start a new run` } });
+  });
+
+test('a schema-2 run from before the install route and the one finished task were checked refuses', () => {
+    const r = passedRun();
+    const m = JSON.parse(fs.readFileSync(path.join(r.dir, 'manifest.json'), 'utf8'));
+    const old = fresh('old2');
+    fs.writeFileSync(path.join(old, 'manifest.json'), JSON.stringify({ ...m, schema_version: 2 }));
+    expect(readManifest(old)).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: `${old} is a schema-2 run from before the install route and one finished user task were checked; start a new run` } });
   });
 
   test('the owner score and words sit beside the prediction; the manifest is written once', () => {
@@ -436,6 +503,8 @@ describe('the gate', () => {
     expect(brief).toContain('TestFlight build 17');
     expect(brief).toContain(read.manifest.try_text.trimEnd());
     expect(brief).toContain('Never send anything as the owner');
+    expect(brief).toContain('- Get the build the way the owner does, from TestFlight invite (https://testflight.apple.com/join/PLNTPAL1); on a cloud phone, install the build named above, the same commit, and open the invite link to confirm it offers this build. Never stand a local build, a dev server, a simulator or a localhost copy in for it: a step you can only play that way is broken.');
+    expect(brief).toContain(`${STEPS}. The one task the owner finishes start to finish on the delivered build: Add a fourth plant by photo, then mark it watered. It works when it is done and kept. Writes: a plant and a watering in the test account`);
     expect(brief).toContain('Run every step on the Plantpal test account (a copy loaded with three sample plants with a watering history)');
     expect(brief).toContain('2. Sign in with the account above. Writes: a Plantpal account');
     expect(brief).toContain("3. Day-one action, from the owner's words (quote 1): adds her first three plants by photo. It works when: three plants show on the home screen with names. Writes: unknown, so treat it as a write");
@@ -447,7 +516,7 @@ describe('the gate', () => {
   test('a phone build installs the build-service build start names, and start refuses a phone build without one (GST-3646)', () => {
     const work = fresh('phone'), planPath = path.join(work, 'plan.md');
     fs.writeFileSync(planPath, AUTOPLAN);
-    const base = { app: 'plantpal', planPath, play: playWith(1), holding: HOLDING, builder: 'anthropic/claude-opus-5-5', checker: CHECKER, now: T0 };
+    const base = { app: 'plantpal', planPath, play: playWith(), holding: HOLDING, builder: 'anthropic/claude-opus-5-5', checker: CHECKER, now: T0 };
     for (const build of [BUILD, { platform: 'android' as const, commit: COMMIT, deploy: '1.0.3' }]) {
       expect(startRun({ ...base, root: fresh('root'), build })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('--phone-build') } });
       expect(startRun({ ...base, root: fresh('root'), build, phoneBuild: '17' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('--phone-build') } });
@@ -465,7 +534,7 @@ describe('the gate', () => {
     const android = startRun({ ...base, root: fresh('root'), build: { platform: 'android', commit: COMMIT, deploy: '1.0.3' }, phoneBuild: PHONE_BUILD });
     if ('error' in android) throw new Error(android.error.detail);
     expect(renderBrief(android.manifest, android.dir)).toContain(`build_id "${PHONE_BUILD}", the mobile build service's build of commit ${COMMIT.slice(0, 12)}, which version 1.0.3 ships`);
-    const web = startRun({ ...base, root: fresh('root'), build: { platform: 'web', commit: COMMIT, deploy: 'web-12' }, play: playWith(1, { full_house: 'none: a single static page' }) });
+    const web = startRun({ ...base, root: fresh('root'), build: { platform: 'web', commit: COMMIT, deploy: 'web-12' }, play: playWith({ full_house: 'none: a single static page' }) });
     expect('error' in web ? web.error.detail : web.manifest.phone_build).toBeUndefined();
   });
 
@@ -473,7 +542,7 @@ describe('the gate', () => {
     const work = fresh('mac'), planPath = path.join(work, 'plan.md');
     fs.writeFileSync(planPath, AUTOPLAN);
     const base = { root: fresh('root'), app: 'helper', planPath, holding: HOLDING, builder: 'anthropic/claude-opus-5-5', checker: CHECKER, now: T0 };
-    const mac = startRun({ ...base, build: { platform: 'macos', commit: COMMIT, deploy: '0.3.1' }, play: { ...PLAY, target: { kind: 'real', name: "Ada's Mac" }, steps: [{ text: 'Run helper setup', writes: 'none' }], action_writes: Array.from({ length: 5 }, () => ({ writes: 'none' })) } });
+    const mac = startRun({ ...base, build: { platform: 'macos', commit: COMMIT, deploy: '0.3.1' }, play: { ...PLAY, target: { kind: 'real', name: "Ada's Mac" }, steps: [{ text: 'Run helper setup', writes: 'none' }], task: READ_TASK, action_writes: Array.from({ length: 5 }, () => ({ writes: 'none' })) } });
     if (!('error' in mac)) expect(mac.manifest.steps.filter(s => s.kind === 'action').map(s => s.writes)).toEqual(['none', 'none', 'none', 'none', 'none']);
     if ('error' in mac) throw new Error(mac.error.detail);
     expect(renderBrief(mac.manifest, mac.dir)).toContain('through the Aside CLI, preferably over Tailscale');
@@ -492,7 +561,7 @@ describe('the full-house layout gate (GSTA-908)', () => {
     const work = fresh('fh'), planPath = path.join(work, 'plan.md');
     fs.writeFileSync(planPath, AUTOPLAN);
     for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(work, name), body);
-    const r = startRun({ root: fresh('root'), app: 'partygame', planPath, build: WEB, play: playWith(1, { full_house: fh }), playDir: work, holding: HOLDING, builder: 'anthropic/claude-fable-5-2', checker: CHECKER, now: T0 });
+    const r = startRun({ root: fresh('root'), app: 'partygame', planPath, build: WEB, play: playWith({ full_house: fh }), playDir: work, holding: HOLDING, builder: 'anthropic/claude-fable-5-2', checker: CHECKER, now: T0 });
     return { r, work };
   };
   const receipt = (dir: string, m: { build: { fingerprint: string }; full_house?: { states_sha256: string; waivers_sha256: string | null } }, o: Record<string, unknown> = {}) => {
@@ -603,8 +672,10 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     Object.assign(env, { HOME: home, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: path.join(home, 'state') });
   });
   afterAll(() => server?.stop(true));
+  /** Only the links check goes through the local proxy, so the layout check's browser never does. */
+  const proxied = () => ({ ...env, HTTP_PROXY: `http://127.0.0.1:${server.port}`, http_proxy: `http://127.0.0.1:${server.port}`, NO_PROXY: '', no_proxy: '' });
   const cli = async (...args: string[]) => {
-    const p = Bun.spawn([process.execPath, BIN, ...args], { env, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    const p = Bun.spawn([process.execPath, BIN, ...args], { env: args[0] === 'links' ? proxied() : env, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
     const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { stdout, stderr, code };
   };
@@ -616,7 +687,7 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     fs.writeFileSync(path.join(work, 'states.json'), JSON.stringify({ version: 1, states: [{ name: 'eight players', url: 'http://127.0.0.1:1/?fixture=full-house' }] }));
     const begin = async (fullHouse: unknown) => {
       const play = path.join(work, `play-${++n}.json`);
-      fs.writeFileSync(play, JSON.stringify(playWith(server.port!, { full_house: fullHouse })));
+      fs.writeFileSync(play, JSON.stringify(viaProxy({ full_house: fullHouse })));
       const r = await cli('start', '--app', 'partygame', '--plan', plan, '--play', play, '--platform', 'web', '--commit', COMMIT, '--deploy', 'web-12', '--holding', 'none', '--holding-defects', 'none', '--builder', 'anthropic/claude-opus-5-5', '--checker', CHECKER);
       expect(r.code).toBe(0);
       return /^FIRST_USE_RUN: (.+)$/m.exec(r.stdout)![1]!;
@@ -636,7 +707,7 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     const work = fresh('cli');
     const plan = path.join(work, 'plan.md'), play = path.join(work, 'play.json');
     fs.writeFileSync(plan, AUTOPLAN);
-    fs.writeFileSync(play, JSON.stringify(playWith(server.port!)));
+    fs.writeFileSync(play, JSON.stringify(viaProxy()));
     const build = ['--platform', 'ios', '--commit', COMMIT, '--testflight', '17'];
     const holding = ['--holding', 'TestFlight build 16', '--holding-defects', 'none'];
     expect((await cli('start', '--app', 'plantpal', '--plan', plan, '--play', play, ...build, '--builder', 'anthropic/claude-opus-5-5', '--checker', CHECKER)).stderr).toContain('--holding, --holding-defects');
@@ -644,7 +715,7 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     expect(begun.code).toBe(0);
     const dir = /^FIRST_USE_RUN: (.+)$/m.exec(begun.stdout)![1]!;
     expect(dir.startsWith(path.join(home, '.capy', 'drive', 'user-ada-example', 'first-use', 'plantpal') + path.sep)).toBe(true);
-    expect(begun.stdout).toContain('FIRST_USE_FROZEN: 7 steps (5 day-one actions) quotes=2');
+    expect(begun.stdout).toContain('FIRST_USE_FROZEN: 8 steps (5 day-one actions) quotes=2');
     expect(begun.stdout).toContain('  2. Sign in with the account above (writes: a Plantpal account)');
 
     const early = await cli('message', '--run', dir, ...build);
@@ -668,7 +739,7 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
     expect(links.stdout).toContain('LINK: live status=403 as=ios');
 
     const check = await cli('check', '--run', dir, ...build);
-    expect(check.stdout).toMatch(/^FIRST_USE: pass app=plantpal build=c0ffee000000, TestFlight build 17 steps=7\/7 thin=0 notices=0 links=2\/2 checker=openai\/gpt-6.2-sol predicted=6$/m);
+    expect(check.stdout).toMatch(/^FIRST_USE: pass app=plantpal build=c0ffee000000, TestFlight build 17 steps=8\/8 thin=0 notices=0 links=2\/2 checker=openai\/gpt-6.2-sol predicted=6$/m);
     const msg = await cli('message', '--run', dir, ...build);
     expect(msg.code).toBe(0);
     expect(msg.stdout).toContain('10. **Reply word:** played');
@@ -677,7 +748,7 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
 
     expect((await cli('score', '--run', dir, '--score', '4', '--words', '4, Talk is slow', '--by', 'Example Captain')).code).toBe(0);
     const show = await cli('show', '--run', dir, '--json');
-    expect(JSON.parse(show.stdout)).toMatchObject({ passed: 7, steps: 7, predicted: 6, owner: { score: 4, words: '4, Talk is slow' }, gap: -2 });
+    expect(JSON.parse(show.stdout)).toMatchObject({ passed: 8, steps: 8, predicted: 6, owner: { score: 4, words: '4, Talk is slow' }, gap: -2 });
     expect(realRecords()).toEqual(before);
   });
 

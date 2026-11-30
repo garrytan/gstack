@@ -13,7 +13,7 @@
  * first version). A quote the plan leaves for later (its line says `choice`),
  * a cut that drops a quote, and a reviewer's `narrows_quote` finding each become
  * one choice to build what the owner asked for, recommended unless the plan
- * gives a reason to leave it out (GST-3608). On a later revision, an ordering or
+ * gives a reason to leave it out (GST-3608), and so does each `Asked for:` cut on any plan (R140). On a later revision, an ordering or
  * packaging proposal after the owner's approval is a `d` item, and an owner-page
  * item the owner already answered carries while its basis is unchanged (GST-4217).
  */
@@ -22,7 +22,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { branchKey, captainApprovalsDir } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
-import { cutDrops, cutQuote, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
+import { cutDrops, cutQuote, droppedAsk, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type DroppedAsk, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { readDecisions, readJournal, type RunState } from './autoplan-state';
 import { agentWords } from './gate-list';
@@ -271,7 +271,17 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
       why: left.get(q.n)!.join('; '),
       options: [{ key: 'a', text: `build it in this version (${size})`, changes_plan: true }, { key: 'b', text: ruling ? `leave it out, as your ruling says: “${ruling.ruling}”` : `leave it out for now${leave ? `: ${leave}` : ''}`, changes_plan: false }] });
   }
-  const rest = ctx.cuts.filter(c => !quoteCuts.includes(c));
+  const asked = ctx.cuts.filter(c => !quoteCuts.includes(c)).map(droppedAsk).filter((a): a is DroppedAsk => !!a);
+  for (const a of asked) {
+    const size = a.size ? `about ${a.size}` : 'size not stated';
+    items.push({ idKind: 'uc', key: `asked:${wordKey(a.what).trim()}`, basis: JSON.stringify([a.what, a.size ?? null, a.leave_out ?? null]), kind: 'approval', recommended: a.leave_out ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
+      recommended_basis: a.leave_out ? `the plan's reason to leave it out: ${a.leave_out}` : 'you asked for it, and the plan gives no reason to leave it out',
+      cost: `a adds ${size} to this version and ${reopen}`,
+      title: `You asked for ${a.what}, which this plan leaves out`,
+      why: 'the plan lists it under "What it won\'t do yet" as something you asked for, and only you decide to drop it',
+      options: [{ key: 'a', text: `build it in this version (${size})`, changes_plan: true }, { key: 'b', text: `leave it out for now${a.leave_out ? `: ${a.leave_out}` : ''}`, changes_plan: false }] });
+  }
+  const rest = ctx.cuts.filter(c => !quoteCuts.includes(c) && !droppedAsk(c));
   const rowTargets = ctx.dayOne.rows.flatMap(r => [r.action, r.feature]).filter(Boolean);
   const named = ctx.firstVersion ? rest : rest.filter(c => rowTargets.some(t => cutDrops(c, t)));
   for (const cut of named) {

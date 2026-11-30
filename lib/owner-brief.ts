@@ -13,7 +13,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gateCost, gateCostSentence } from './autoplan-gate-cost';
-import { renderOwnerPage } from './autoplan-owner-text';
+import { droppedRequests, renderOwnerPage, wordKey } from './autoplan-owner-text';
 import { decisionId, PAGE_SIZE, renderGate, type GateList } from './gate-list';
 import { readJsonl, renderUrgentBlock, type DecisionRow } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
@@ -74,6 +74,17 @@ export function renderDecisions(inputs: BriefInputs, page = 1): string {
   }).join('\n');
 }
 
+/**
+ * What the plan leaves out of the owner's request (droppedRequests) with no gate item lettering it, found by the item's
+ * owner-page key or by the request's words in its title. A plan edited after its gate, or a gate written by hand, can
+ * hide one under "What it won't do yet"; the captain brief then refuses as incomplete (R140).
+ */
+export function unletteredDrops(planText: string, gate: GateList): string[] {
+  const keyOf = (origin?: string) => (origin?.split('|')[0] === 'owner' ? (origin.split('|')[1] ?? '').split('+')[0] : undefined);
+  return droppedRequests(planText, gate.owner_words?.quotes)
+    .filter(d => !gate.items.some(i => keyOf(i.origin) === d.key || wordKey(i.title).includes(wordKey(d.text)))).map(d => d.text);
+}
+
 /** The reviewed plan's text, for the day-one block; '' when the run directory is not known or has no plan. */
 function planText(outDir: string | undefined, run: Record<string, any> | undefined): string {
   const file = typeof run?.active_plan === 'string' ? run.active_plan : outDir ? path.join(outDir, 'plan-active.md') : undefined;
@@ -85,12 +96,15 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
   const page = Math.min(Math.max(1, o.page ?? 1), pages);
   const record = o.outDir ? path.join(o.outDir, 'review-record.md') : 'review-record.md';
   const recordNote = o.outDir && fs.existsSync(record) ? ` (${fs.statSync(record).size} bytes)` : '';
+  const plan = planText(o.outDir, inputs.run);
+  const unlettered = unletteredDrops(plan, inputs.gate);
   return [
     `# /autoplan owner brief — run ${inputs.gate.run} (gate_rev ${inputs.gate.gate_rev}, page ${page}/${pages})`,
     '',
+    ...(unlettered.length ? [`**Not ready for approval:** the plan leaves out ${unlettered.join('; ')}, which the owner asked for, with no lettered choice below. Rebuild the gate so each one is a choice before asking.`, ''] : []),
     renderUrgentBlock(inputs.findings).trimEnd(),
     '',
-    ...renderOwnerPage(planText(o.outDir, inputs.run), inputs.gate.owner_words?.quotes, { firstVersion: inputs.gate.first_version }),
+    ...renderOwnerPage(plan, inputs.gate.owner_words?.quotes, { firstVersion: inputs.gate.first_version }),
     '### Summary',
     '',
     plainSummary(inputs, o.summary),

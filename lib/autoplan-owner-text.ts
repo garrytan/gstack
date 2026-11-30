@@ -98,8 +98,40 @@ export function parseOwnerWords(planText: string): OwnerWordsSection {
 /** What a first version still owes on a quote: when it was said, and a line. Empty when both are there. */
 export const quoteGaps = (q: OwnerQuote): string[] => [...(quoteWhen(q) ? [] : ['when it was said']), ...(q.line ? [] : ['a line (does it, choice or ruled out)'])];
 
-/** The quote a cut drops, by its words (cutDrops), or undefined. */
-export const cutQuote = (cut: string, quotes: OwnerQuote[]): OwnerQuote | undefined => quotes.find(q => cutDrops(cut, q.text));
+/** The quote a cut drops: the one it cites as `owner words <n>` when it cites one, else by its words (cutDrops), or undefined. */
+export function cutQuote(cut: string, quotes: OwnerQuote[]): OwnerQuote | undefined {
+  const cited = /\bowner words\s+(\d+)\b/i.exec(cut);
+  return cited ? quotes.find(q => q.n === Number(cited[1])) : quotes.find(q => cutDrops(cut, q.text));
+}
+
+/** A cut the plan marks as dropping something the owner asked for: `Asked for: <what>[; size: <n>][; leave out: <reason>]` (R140). */
+export interface DroppedAsk { cut: string; what: string; size?: string; leave_out?: string }
+export function droppedAsk(cut: string): DroppedAsk | undefined {
+  const m = /^\W*asked for\s*:\s*(.+)$/i.exec(cut);
+  if (!m) return undefined;
+  const out: DroppedAsk = { cut, what: '' };
+  const what: string[] = [];
+  for (const part of m[1]!.split(';').map(p => p.trim()).filter(Boolean)) {
+    const opt = /^(size|(?:recommend )?leave out)\s*:\s*(.+)$/i.exec(part);
+    if (!opt) what.push(part);
+    else if (/^size$/i.test(opt[1]!)) out.size = opt[2]!.trim();
+    else out.leave_out = opt[2]!.trim();
+  }
+  out.what = what.join('; ');
+  return out.what ? out : undefined;
+}
+
+/**
+ * What the plan itself leaves out of what the owner asked for, each needing a lettered gate choice: a quote whose line is
+ * `choice`, a quote a cut drops (one the owner's recorded ruling covers aside), and every `Asked for:` cut that drops no quote.
+ */
+export function droppedRequests(planText: string, quotes: CheckedQuote[] = []): Array<{ key: string; text: string }> {
+  const open = quotes.filter(q => !ruledByOwner(q));
+  const cuts = parseCuts(planText);
+  const cutQuotes = new Set(cuts.map(c => cutQuote(c, open)?.n).filter((n): n is number => n !== undefined));
+  return [...quotes.filter(q => q.line?.kind === 'choice' || cutQuotes.has(q.n)).map(q => ({ key: `quote:${q.n}`, text: q.text })),
+    ...cuts.filter(c => !cutQuote(c, open)).map(droppedAsk).filter((a): a is DroppedAsk => !!a).map(a => ({ key: `asked:${wordKey(a.what).trim()}`, text: a.what }))];
+}
 
 /** A quote as the gate shows it: whether its words, and a ruled-out line's ruling, were found in the owner's recorded replies. */
 export type CheckedQuote = OwnerQuote & { verified?: boolean; ruling_verified?: boolean };
@@ -154,12 +186,15 @@ export const FIRST_USE_LINE = "Before you're asked to try it, an agent from anot
 
 /**
  * What the owner reads first at the gate (lib/captain-brief.ts, lib/owner-brief.ts): the quoted owner words, each with what
- * this version does with them, then the day-one table, then what it won't do yet. A cut that drops a quoted line is asked
- * beside that quote as a lettered choice, never listed under "What it won't do yet". Empty when the plan has none of them.
+ * this version does with them, then the day-one table, then what it asked for that the plan leaves out, then what it won't
+ * do yet. A cut that drops a quoted line is asked beside that quote, and an `Asked for:` cut on its own line, each as a lettered
+ * choice and never listed under "What it won't do yet" (R140). Empty when the plan has none of them.
  */
 export function renderOwnerPage(planText: string, quotes: CheckedQuote[] = [], o: { firstVersion?: boolean } = {}): string[] {
   const day = parseDayOne(planText);
-  const cuts = parseCuts(planText).filter(c => !cutQuote(c, quotes.filter(q => !ruledByOwner(q))));
+  const open = quotes.filter(q => !ruledByOwner(q));
+  const asked = parseCuts(planText).filter(c => !cutQuote(c, open)).map(droppedAsk).filter((a): a is DroppedAsk => !!a);
+  const cuts = parseCuts(planText).filter(c => !cutQuote(c, open) && !droppedAsk(c));
   const out: string[] = [];
   if (quotes.length) out.push('### Your words this plan follows', '', ...quotes.map(q => `- ${q.who}: “${q.text}”${q.verified === false ? ' (not found in your recorded replies)' : ''} → ${lineText(q)}`), '',
     'A reviewer who wants to change one of these needs your answer. Anything else in the plan was written by the planning agent, so a reviewer\'s change to it is recommended below.', '');
@@ -167,6 +202,7 @@ export function renderOwnerPage(planText: string, quotes: CheckedQuote[] = [], o
     out.push('### Day one', '', 'What you can do with it on day one:', '', '| What you do | How often | Feature | How you get there | First build with it | How we check it works |', '|---|---|---|---|---|---|',
       ...day.rows.map(r => `| ${r.action}${r.assumed ? ' (our guess: asked below)' : ''} | ${r.frequency} | ${r.feature} | ${r.route} | ${r.first_build} | ${r.check} |`), '');
   }
+  if (asked.length) out.push('### What you asked for that this plan leaves out', '', ...asked.map(a => `- ${a.what} → a lettered choice below`), '');
   if (cuts.length) out.push("### What it won't do yet", '', ...cuts.map(c => `- ${c}`), '');
   if (o.firstVersion) out.push(FIRST_USE_LINE, '');
   return out;

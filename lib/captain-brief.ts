@@ -22,7 +22,7 @@ import { parseReply, recHash, type GateEli5, type GateItem } from './gate-list';
 import { renderUrgentBlock } from './headless-artifacts';
 import { renderOwnerPage } from './autoplan-owner-text';
 import { findSection, firstTitle } from './markdown-sections';
-import type { BriefInputs } from './owner-brief';
+import { unletteredDrops, type BriefInputs } from './owner-brief';
 
 export const BRIEF_SECTIONS = [
   { title: 'Before → after', aliases: ['Before → after', 'Before -> after', 'Before and after', 'Before/after'] },
@@ -97,7 +97,9 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const eli5 = list.eli5 ? buildEli5(plan.text, plan.file ?? 'plan.md') : undefined;
   const fromGate = eli5 ? [eli5.before_after, eli5.why, eli5.cause, eli5.decisions] : [];
   const sections = BRIEF_SECTIONS.map((s, i) => ({ title: s.title, found: eli5 ? { body: fromGate[i]! } : findSection(plan.text, [...s.aliases]) }));
-  const missing = [...(eli5 && !eli5.summary.trim() ? [ELI5_SECTION.title] : []), ...sections.filter(s => !s.found || !s.found.body.trim()).map(s => s.title)];
+  const unlettered = unletteredDrops(plan.text, list);
+  const missing = [...(eli5 && !eli5.summary.trim() ? [ELI5_SECTION.title] : []), ...sections.filter(s => !s.found || !s.found.body.trim()).map(s => s.title),
+    ...(unlettered.length ? [`a lettered choice for each thing the owner asked for that the plan leaves out (${unlettered.join('; ')})`] : [])];
   const urgent = inputs.findings.some(r => r.urgent === true || r.outside_plan === true) ? [renderUrgentBlock(inputs.findings).trimEnd(), ''] : [];
   const items = list.items.filter(i => i.id !== 'p1');
   const asked = [...items, ...(p1 ? [p1] : [])];

@@ -92,8 +92,8 @@ export const CAPY_RESULT_CODES = {
   },
   CAPTAIN_BRIEF_INCOMPLETE: {
     anchor: 'captain-brief-incomplete',
-    summary: 'the plan lacks one or more of the sections the Captain brief needs (ELI5 on a run whose gate carries it, Before → after, Why it matters, What caused this work, Big decisions), so the brief is not ready for approval',
-    fix: 'add the named sections to the plan, revise the run if the plan is under review, and render again; --allow-incomplete prints a preview that still says it is not ready',
+    summary: 'the plan lacks one or more of the sections the Captain brief needs (ELI5 on a run whose gate carries it, Before → after, Why it matters, What caused this work, Big decisions), or a lettered choice for something the owner asked for that it leaves out, so the brief is not ready for approval',
+    fix: 'add the named sections to the plan, revise the run if the plan is under review (that rebuilds the gate, lettering each request it leaves out), and render again; --allow-incomplete prints a preview that still says it is not ready',
   },
   CAPTAIN_BRIEF_WILL_REOPEN: {
     anchor: 'captain-brief-will-reopen',
@@ -217,7 +217,7 @@ export const CAPY_RESULT_CODES = {
   },
   FIRST_USE_PLAY_SPEC_INCOMPLETE: {
     anchor: 'first-use-play-spec-incomplete',
-    summary: 'the play spec is missing one or more of the ten parts every ask to play or try a build carries',
+    summary: 'the play spec is missing one or more of the ten parts every ask to play or try a build carries, its one user task or its single install link, or points at the machine running the check instead of the delivered build',
     fix: 'fill in the parts the line names in the play spec JSON (docs/first-use-check.md#play-spec), then run start again',
   },
   FIRST_USE_SAME_FAMILY: {

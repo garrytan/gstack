@@ -373,8 +373,10 @@ the PRs waiting to merge.
 A lane that builds something plans first. Its first act after the session-start install
 check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
 brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
-naming the first five things the owner will do on day one, checked with `gstack-first-use`
-before the owner tries it (below). Bug fixes need no plan. The
+naming the first five things the owner will do on day one, proves a working slice of it for
+at most $250 and 3 threads before fanning out into a bigger multi-thread build
+([first-use-check.md](../../docs/first-use-check.md#new-app-slice)), and is checked with
+`gstack-first-use` before the owner tries it (below). Bug fixes need no plan. The
 full run's phases run in order, CEO, then design, then DX, then eng, with design and DX only when the
 scope has them. A bug fix gets no plan review and a feature gets the lean run (both below). On Capy the
 unattended loop is `autoplan/DRIVER.md` in the gstack checkout. New functionality a lane
@@ -455,10 +457,14 @@ plan quotes the owner's own messages that state the job under `### Owner's words
 its time and a line: `does it`, `choice` (a lettered choice recommending the build unless the
 line gives a reason to leave it out). Nothing his words
 asked for sits under "What it won't do yet"; the gate letters it, and every cut on a first
-version gets its own letter. The five day-one rows cite those quotes. Before the owner is asked
+version gets its own letter. On any plan, something the owner asked for that the plan leaves
+out is written `Asked for: <what>` under that heading (or the cut cites `owner words <n>`), and
+the gate makes it its own lettered choice (A1 build it, A2 leave it out) with the
+recommendation and its cost; a captain brief whose gate misses one is not ready. The five day-one rows cite those quotes. Before the owner is asked
 to try it, the build clears `gstack-first-use` ([docs/first-use-check.md](../../docs/first-use-check.md)):
-an agent from another model family follows the exact try-it message on the real target and
-records a verdict per step. A one-page day-one plan written without `/autoplan` (an app build
+an agent from another model family follows the exact try-it message on the exact delivered
+build, from the install or invite link the owner will use, finishes one real task with it,
+and records a verdict per step; a local copy (localhost, a dev server) never stands in. A one-page day-one plan written without `/autoplan` (an app build
 under the owner's standing rule) carries the same two sections, so the same check reads it.
 
 The copy-paste brief is [`captain/templates/brief.md`](../../captain/templates/brief.md): the

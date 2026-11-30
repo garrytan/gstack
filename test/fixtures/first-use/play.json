@@ -2,11 +2,12 @@
   "links": [
     {
       "label": "TestFlight invite",
-      "url": "http://127.0.0.1:PORT/testflight"
+      "url": "https://testflight.apple.com/join/PLNTPAL1",
+      "install": true
     },
     {
       "label": "Account page",
-      "url": "http://127.0.0.1:PORT/account",
+      "url": "https://plantpal.example/account",
       "login_gated": true
     }
   ],
@@ -30,6 +31,10 @@
       "writes": "a Plantpal account"
     }
   ],
+  "task": {
+    "text": "Add a fourth plant by photo, then mark it watered",
+    "writes": "a plant and a watering in the test account"
+  },
   "controls": "Tap to open, swipe left on a plant to mark it watered.",
   "minutes": 10,
   "learn": "Whether the Today list is the first thing you want every morning.",

@@ -112,7 +112,8 @@ For an autoplan run, open the plan with `## ELI5` (5-10 plain sentences), then w
 gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"
 ```
 
-It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, `### What it won't do yet`
+It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, what the owner asked for that
+the plan leaves out (each one also a lettered choice below; a gate missing one makes the brief not ready), `### What it won't do yet`
 and the owner's words it follows (each when the plan has it), the `### ELI5` summary (on a run whose gate
 carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), and "What we need from you", one lettered
 line per choice in the ask format, closed by "do it", then a `### Cost` section (spent so far, worst case, and the estimate for
@@ -187,7 +188,8 @@ owner; it never raises the cap itself. The owner's answer runs the RECOVER line 
 
 An ask for the owner to try a first version or an app build, and any "v1 is ready" report, goes out only after the
 build clears `gstack-first-use` (`docs/first-use-check.md` in the checkout): an agent from another model family follows
-the exact try-it message, step by step, on the real target (the owner's setup, or a copy loaded with realistic data when
+the exact try-it message, step by step, on the exact delivered build from the install or invite link he will use, never a
+local copy, and finishes one real task with it, on the real target (the owner's setup, or a copy loaded with realistic data when
 a step writes; his own Mac through Aside for anything installed there) and records useful, thin, wrong or broken and one
 line per step. The message opens with the owner's quoted words and what this version does with each, names every thin
 step and every notice he'll see, and names the known defects in the build he holds now. Send the text
