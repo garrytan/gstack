@@ -183,7 +183,7 @@ describe('release-benchmark: which record decides', () => {
       const s = benchmarkStatus({ read: r, git: inCandidate, candidate: CAND, stable: STABLE, now: Date.parse('2026-12-08T00:00:00Z') });
       expect(s.state).toBe('clear');
       expect(s.line).toContain('BENCHMARK: stale (9 d) ' + v);
-      expect(s.line).toEndWith('(report only)');
+      expect(s.line).toEndWith('(holding)');
     }
   });
 
@@ -198,9 +198,10 @@ describe('release-benchmark: what the cut does (benchmarkGate)', () => {
   const gate = (s: BenchmarkStatus, trigger: Parameters<typeof benchmarkGate>[1]['trigger'], o: Partial<Parameters<typeof benchmarkGate>[1]> = {}) =>
     benchmarkGate(s, { hold: true, trigger, important: [], exception: null, waiver: null, ...o });
 
-  test('report only (the shipped default) never stops a cut', () => {
-    expect(BENCHMARK.hold).toBe(false);
-    for (const t of ['regular', 'forced', 'important', 'hand'] as const) expect(benchmarkGate(hold, { trigger: t, important: [], exception: null, waiver: null })).toEqual({ action: 'pass' });
+  test('holding is the shipped default, and with it switched off nothing stops a cut', () => {
+    expect(BENCHMARK.hold).toBe(true);
+    expect(benchmarkGate(hold, { trigger: 'hand', important: [], exception: null, waiver: null })).toMatchObject({ action: 'refuse', code: 'REFUSED_BENCHMARK' });
+    for (const t of ['regular', 'forced', 'important', 'hand'] as const) expect(benchmarkGate(hold, { hold: false, trigger: t, important: [], exception: null, waiver: null })).toEqual({ action: 'pass' });
   });
 
   test('a HOLD: regular and blocker-only cuts wait, the forced cut is STABLE_STALE, a hand cut is refused', () => {
