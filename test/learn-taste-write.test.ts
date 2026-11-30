@@ -35,17 +35,22 @@ function repo(): string {
   return dir;
 }
 
+const stateRoot = (cwd: string) => cwd + '-state';
+
 function run(cwd: string, script: string): string {
-  const res = Bun.spawnSync(['bash', '-c', script], { cwd, env: { ...process.env, TMPDIR: cwd }, timeout: 60_000 });
+  const res = Bun.spawnSync(['bash', '-c', script], { cwd, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot(cwd) }, timeout: 60_000 });
   expect(res.exitCode, res.stderr.toString()).toBe(0);
   return res.stdout.toString();
 }
 
-function prepare(cwd: string): { cand: string; target: string } {
-  const out = run(cwd, PREPARE);
+function prepare(cwd: string, convert = false): { cand: string; target: string } {
+  dirs.push(stateRoot(cwd));
+  expect(PREPARE).toContain('CONVERT="no"');
+  const out = run(cwd, convert ? PREPARE.replace('CONVERT="no"', 'CONVERT="yes"') : PREPARE);
   const cand = out.match(/^TASTE_CANDIDATE: (.+)$/m)![1];
   const target = out.match(/^TASTE_TARGET: (.+)$/m)![1];
-  dirs.push(path.dirname(cand));
+  expect(cand.startsWith(stateRoot(cwd) + path.sep)).toBe(true);
+  expect(fs.statSync(path.dirname(cand)).mode & 0o777).toBe(0o700);
   return { cand, target };
 }
 
@@ -79,7 +84,7 @@ describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shi
     expect(out).toContain('TASTE_CHECK_FAILED');
     expect(out).not.toContain('TASTE_WRITTEN');
     expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(SPEC);
-    expect(fs.readdirSync(dir).sort()).toEqual(['DESIGN.md', path.basename(path.dirname(cand))].sort());
+    expect(fs.readdirSync(dir)).toEqual(['DESIGN.md']);
   });
 
   test('a kept legacy file must stay legacy: a candidate that turns spec-shaped is refused', () => {
@@ -91,6 +96,30 @@ describe.skipIf(process.platform === 'win32')('/learn taste DESIGN.md write (shi
     expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(LEGACY);
     fs.writeFileSync(cand, LEGACY + '| 2026-11-30 | Tables use tabular figures | numbers line up (/learn taste) |\n');
     expect(write(dir, cand, target, 'legacy')).toContain('TASTE_WRITTEN');
+  });
+
+  test('an approved legacy conversion lands only in the copy, so a failed check leaves the legacy file byte-identical', () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), LEGACY);
+    const { cand, target } = prepare(dir, true);
+    expect(fs.readFileSync(cand, 'utf8')).not.toBe(LEGACY);
+    expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(LEGACY);
+    fs.writeFileSync(cand, fs.readFileSync(cand, 'utf8').replace(/^name: /m, 'name: ['));
+    expect(write(dir, cand, target)).toContain('TASTE_CHECK_FAILED');
+    expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(LEGACY);
+    expect(fs.readdirSync(dir)).toEqual(['DESIGN.md']);
+  });
+
+  test('an empty candidate never replaces an unknown-format file', () => {
+    const dir = repo();
+    const UNKNOWN = 'Just some notes about colors.\n';
+    fs.writeFileSync(path.join(dir, 'DESIGN.md'), UNKNOWN);
+    const { cand, target } = prepare(dir);
+    fs.writeFileSync(cand, '');
+    expect(write(dir, cand, target, 'unknown')).toContain('TASTE_CHECK_FAILED');
+    expect(fs.readFileSync(path.join(dir, 'DESIGN.md'), 'utf8')).toBe(UNKNOWN);
+    fs.writeFileSync(cand, UNKNOWN + '- Cards use 16px padding.\n');
+    expect(write(dir, cand, target, 'unknown')).toContain('TASTE_WRITTEN');
   });
 
   test('no DESIGN.md: preparing creates nothing, and an empty candidate is refused', () => {
@@ -147,7 +176,9 @@ describe('/learn taste section contract', () => {
     at('It never edits component code');
     at('context compaction');
     at('\x60missing\x60: add "create DESIGN.md');
-    at('gstack-design-md.ts convert DESIGN.md --write');
+    at('gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md"');
+    at('Step 4 converts only the temporary copy');
+    at('edits those rule lines in place');
     at('\x60taste prune\x60 skips steps 1 and 2');
     at('docs/howto-build-something-new.md');
   });

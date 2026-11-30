@@ -37,7 +37,7 @@ For each correction, or group of corrections that share a cause:
 DESIGN.md state decides what else goes in the list. Run `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check DESIGN.md` (from the repo root) and note its `DESIGN_MD_FORMAT` line:
 
 - `missing`: add "create DESIGN.md in the spec format with these rules" as an item, and offer /design-consultation for a full design system instead.
-- `legacy` without a `legacy-keep` marker: add "convert DESIGN.md to the spec format first (`gstack-design-md.ts convert DESIGN.md --write`, which keeps a backup)" as an item. If the user declines it, the rules go into the legacy file as it is.
+- `legacy` without a `legacy-keep` marker: add "convert DESIGN.md to the spec format" as an item. Step 4 converts only the temporary copy, so a failed check leaves the legacy file exactly as it was. If the user declines it, the rules go into the legacy file as it is.
 - `unknown`: say why (its `DESIGN_MD_REASON` line); rules are added to the file as it is, and the check must still print `unknown` afterwards.
 
 When no CLAUDE.md or AGENTS.md at the repo root tells agents to read DESIGN.md before UI work, add that line as an item, shown as the exact diff (the file, where the line goes, and the line).
@@ -57,32 +57,38 @@ When there are at most 4 items and AskUserQuestion is available, a multi-select 
 
 Approved items are written together. Nothing is written until DESIGN.md's new text passes the check.
 
-1. If the user approved converting a legacy file, run the convert command first and use its result as the starting point.
-2. Make a temporary copy (from the repo root):
+1. Make the temporary copy from the repo root. Set CONVERT to `yes` only when the user approved converting a legacy file; the copy is then the converted text, and the real file is not touched:
    ```bash
+   CONVERT="no"
+   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
-   TASTE_DIR="${TMPDIR:-/tmp}/gstack-taste-$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
-   mkdir -p "$TASTE_DIR" && rm -- "$TASTE_DIR/DESIGN.md" 2>/dev/null
-   [ -f "$REAL" ] && cp "$REAL" "$TASTE_DIR/DESIGN.md"
+   TASTE_DIR="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
+   mkdir -p "$GSTACK_STATE_ROOT/taste" && mkdir -p -m 700 "$TASTE_DIR" && rm -- "$TASTE_DIR/DESIGN.md" 2>/dev/null
+   if [ "$CONVERT" = yes ]; then
+     bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md"
+   elif [ -f "$REAL" ]; then
+     cp "$REAL" "$TASTE_DIR/DESIGN.md"
+   fi
    echo "TASTE_CANDIDATE: $TASTE_DIR/DESIGN.md"
    echo "TASTE_TARGET: $REAL"
    ```
-3. Edit only the candidate: add each approved rule to its section (create the section if the file has none), with an HTML comment above it holding today's date and the user's words (`<!-- taste 2026-11-30: "too much padding on cards" -->`), and one Decisions Log row per rule: `| <date> | <rule> | <why> (/learn taste) |`. For a new file, write the spec format with only these rules and the Decisions Log. Leave every other line as it is.
-4. Check the candidate and replace DESIGN.md only when it passes. Set WANT to the format the file had before (`spec` for a new or converted file), and run it from the repo root:
+2. Edit only the candidate: add each approved rule to its section (create the section if the file has none), with an HTML comment above it holding today's date and the user's words (`<!-- taste 2026-11-30: "too much padding on cards" -->`), and one Decisions Log row per rule: `| <date> | <rule> | <why> (/learn taste) |`. An approved stricter rewrite, merge or removal (every `taste prune` item is one) edits those rule lines in place, with the same dated comment above what remains and one Decisions Log row saying what changed. For a new file, write the spec format with only these rules and the Decisions Log. Leave every other line as it is.
+3. Check the candidate and replace DESIGN.md only when it passes. Set WANT to the format the file had before (`spec` for a new or converted file), and run it from the repo root:
    ```bash
    WANT="spec"
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
-   CAND="${TMPDIR:-/tmp}/gstack-taste-$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)/DESIGN.md"
+   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+   CAND="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)/DESIGN.md"
    OUT=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check "$CAND"); RC=$?
    printf '%s\n' "$OUT"
-   if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "DESIGN_MD_FORMAT: $WANT"; then
+   if [ "$RC" -eq 0 ] && [ -s "$CAND" ] && printf '%s\n' "$OUT" | grep -qx "DESIGN_MD_FORMAT: $WANT"; then
      if cp "$CAND" "$REAL.taste-tmp" && mv "$REAL.taste-tmp" "$REAL"; then echo "TASTE_WRITTEN: $REAL"; else echo "TASTE_WRITE_FAILED: DESIGN.md unchanged"; fi
    else
      echo "TASTE_CHECK_FAILED: DESIGN.md, CLAUDE.md, AGENTS.md and learnings untouched"
    fi
    ```
-   The check always exits 0 when it runs, so the format line is the test. Without `TASTE_WRITTEN`, stop: print the check output, say which edit broke the format (usually the front matter or a heading), and offer to fix the candidate and rerun this step. Write nothing else.
-5. After `TASTE_WRITTEN` only: apply the approved CLAUDE.md or AGENTS.md diff exactly as shown, then log each rule with `~/.claude/skills/gstack/bin/gstack-learnings-log` (its `--help` shows the JSON): skill `learn`, type `preference`, key `taste-` plus a kebab-case name for the rule, insight the rule and its reason in one sentence, confidence 9, source `user-stated`, files `["DESIGN.md"]`. A learnings-log failure leaves DESIGN.md written: name the rules that did not log and offer to retry them.
-6. Remove the temporary directory and report what was written, where, and the lint follow-ups the user may want.
+   The check always exits 0 when it runs, so the format line and a non-empty candidate are the test. An `unknown` file passes any text, so for one, show the user the diff between DESIGN.md and the candidate before running this step. Without `TASTE_WRITTEN`, stop: print the check output, say which edit broke the format (usually the front matter or a heading), and offer to fix the candidate and rerun this step. Write nothing else.
+4. After `TASTE_WRITTEN` only: apply the approved CLAUDE.md or AGENTS.md diff exactly as shown, then log each rule with `~/.claude/skills/gstack/bin/gstack-learnings-log` (its `--help` shows the JSON): skill `learn`, type `preference`, key `taste-` plus a kebab-case name for the rule, insight the rule and its reason in one sentence, confidence 9, source `user-stated`, files `["DESIGN.md"]`. A learnings-log failure leaves DESIGN.md written: name the rules that did not log and offer to retry them.
+5. Remove the temporary directory and report what was written, where, and the lint follow-ups the user may want.
 
 End with one line: "Next: start the next piece of UI with `/design-shotgun live`; the design skills now read these rules. The whole loop is in gstack's docs/howto-build-something-new.md."
