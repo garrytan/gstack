@@ -919,11 +919,12 @@ accepts, every job that must have passed (each exactly once), and the artifact
 holding the run's `tree.json`. `max_age_hours` (1–168, default 24) bounds how
 old the run may be, and `os` (`Linux`, `macOS`, `Windows`) requires
 `tree.json` to record that runner OS. <a id="skippable"></a>`skippable`
-(`{ jobs, gate, scripts }`, GST-1190) lets named jobs be skipped by a path
-filter: a skipped job counts only in a `pull_request` run (whose gate diffs
+(`{ jobs, gate, scripts, dispatch? }`, GST-1190) lets named jobs be skipped by a
+path filter: a skipped job counts only in a `pull_request` run (whose gate diffs
 against the pull request's base; a push or dispatch gate diffs against the last
-push, which the branch's push history controls), when the `gate` job (the one
-whose output decides the skip) succeeded in the same attempt, and the workflow
+push, which the branch's push history controls), or in a `workflow_dispatch` run
+of a profile that opts in with [`dispatch: true`](#skippable-dispatch), when
+the `gate` job (the one whose output decides the skip) succeeded in the same attempt, and the workflow
 file plus the gate's inputs are byte-identical to `origin/<base>`. Those inputs
 are the declared `scripts`, which must list every repo file the gate reads,
 plus every path the gate job's steps name in the base copy of the workflow
