@@ -2,7 +2,7 @@
 name: sync-gbrain
 preamble-tier: 2
 version: 1.0.0
-description: "Keep gbrain current with this repo's code and refresh agent search guidance in CLAUDE.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)"
+description: "Keep gbrain current with this repo's code and refresh agent search guidance in CLAUDE.md and AGENTS.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)"
 triggers:
   - sync gbrain
   - refresh gbrain
@@ -110,7 +110,7 @@ claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No co
 You are running the canonical "keep this brain up to date" verb. /setup-gbrain
 installs gbrain once; /sync-gbrain runs every time the user wants the brain
 refreshed against this repo's current state, and refreshes the agent-side
-guidance in CLAUDE.md so the coding agent knows when to prefer `gbrain`
+guidance in CLAUDE.md (and AGENTS.md, which Codex reads) so the coding agent knows when to prefer `gbrain`
 search over Grep.
 
 **Architecture:** This skill uses gbrain v0.20.0+'s
@@ -509,7 +509,7 @@ only that a cycle has run, not that edges exist (a non-code-aware pack reports
 
 ---
 
-## Step 4: Refresh `## GBrain Search Guidance` block in CLAUDE.md
+## Step 4: Refresh `## GBrain Search Guidance` block in CLAUDE.md and AGENTS.md
 
 Capability check:
 
@@ -532,11 +532,15 @@ or an unverified response) is NOT evidence that the brain is unusable. A
 `--audit` means no code-read probe was attempted. Do not run a write probe,
 switch to another source, or claim a successful read.
 
-Then update CLAUDE.md based on the helper's status:
+Then update the guidance files based on the helper's status. The targets are
+the repo root's CLAUDE.md, plus AGENTS.md (Codex reads AGENTS.md, not
+CLAUDE.md) when AGENTS.md exists or you are running in Codex. Resolve each with
+`realpath` first: AGENTS.md is often a symlink to CLAUDE.md or the reverse, so
+handle each resolved file once.
 
-**If `status=ready`** — write or update the block. Idempotent: find the
-HTML-comment-delimited block; replace its body if it exists; append at the
-end of CLAUDE.md if it doesn't. NEVER duplicate. Block is machine-AGNOSTIC
+**If `status=ready`** — write or update the block in every target.
+Idempotent: find the HTML-comment-delimited block; replace its body if it
+exists; append at the end of the file if it doesn't. NEVER duplicate. Block is machine-AGNOSTIC
 (no engine, no page counts, no last-sync time — those are in the existing
 `## GBrain Configuration` block).
 
@@ -604,17 +608,22 @@ sync code walk for them requires an explicit `--allow-reclone` opt-in.
 <!-- gstack-gbrain-search-guidance:end -->
 ```
 
-Read CLAUDE.md once and compute its new content. The replacement target is
+For each resolved target, read it once and compute its new content. The replacement target is
 the entire region from `<!-- gstack-gbrain-search-guidance:start -->` through
 `<!-- gstack-gbrain-search-guidance:end -->`. If those markers are missing,
 search for `## GBrain Search Guidance (configured by /sync-gbrain)` heading
 and replace from there to the next `## ` or EOF. If no heading exists, append
-the entire block at the end of CLAUDE.md.
+the entire block at the end of the file (an AGENTS.md created for Codex holds
+just the block).
 
-**Atomic write (the only write path; do not Edit CLAUDE.md in place):** Write
-the complete new content to `CLAUDE.md.sync-gbrain.tmp` beside it, then `mv` it
-over CLAUDE.md, so a crash mid-write never leaves the file half-modified. Verify
-the block count in the same Bash call as the `mv`, then go to Step 5.
+**Atomic write (the only write path; do not Edit either file in place):**
+Write the complete new content to `<resolved>.sync-gbrain.tmp` beside the
+resolved file (start it with `cp -p <resolved> <tmp>` so it keeps the file's
+mode on macOS and Linux; a file that does not exist yet skips `realpath` and
+`cp -p` and is written fresh at the repo-root path), then `mv` it over that resolved path (never over a symlink, which would replace the link
+with a copy), so a crash mid-write never leaves the file half-modified. Skip,
+with a warning, a resolved file outside the repo (`git rev-parse --show-toplevel`). Verify each file's block count is 1 in the same Bash
+call as its `mv`, then go to Step 5.
 
 **If `status=unknown`** — preserve the existing guidance block, if any, and
 report the helper's reason as WARN with advice to retry `/sync-gbrain` or the
@@ -625,8 +634,8 @@ could not verify it. The `## GBrain Configuration` block stays in place.
 **If `status=skipped`** — leave guidance unchanged. Report that code readiness
 was not probed in this mode, not that it passed or failed.
 
-Do NOT crash if CLAUDE.md is missing or unwritable — log a warning and
-continue.
+Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable — log a
+warning and continue.
 
 ---
 
@@ -649,6 +658,7 @@ gbrain status: GREEN
   Memory sync ..... OK   <artifacts_sync_mode>
   Transcripts ..... OK   <recent|all> | INFO <off|not set>: skipped
   CLAUDE.md ....... OK   ## GBrain Search Guidance present
+  AGENTS.md ....... OK   ## GBrain Search Guidance present | N/A no AGENTS.md, not Codex
   Last sync ....... OK   <last_sync from state file>
 
 Run `/sync-gbrain` again any time gbrain feels off; safe and idempotent.
@@ -691,7 +701,7 @@ in flight. Stale locks (process died) auto-clear after 5 minutes.
 ## Cross-machine note
 
 The `## GBrain Search Guidance` block is committed to the repo's CLAUDE.md
-and travels with `git push`/`git pull` — NOT through `~/.gstack/.brain-allowlist`
+(and AGENTS.md) and travels with `git push`/`git pull` — NOT through `~/.gstack/.brain-allowlist`
 (which is for `~/.gstack/` brain-sync only). On a different machine with a synced
 CLAUDE.md but no local gbrain, /sync-gbrain reports an unknown read and
 preserves the block rather than deleting committed instructions based on a
