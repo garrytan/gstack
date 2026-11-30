@@ -71,6 +71,11 @@ describe("creds.basic_auth_url on reserved example hosts (#4909)", () => {
     url("http", "user:pass", "host.evil.com"),
     url("http", "user:pass", "host@evil.com"),
     url("http", "user:pass", "localhost"),
+    `["${url("https", "ci:Fake9Zq", "svc.test")}","${url("https", "admin:Zx81Kq7vLm", "db.corp-internal.net")}"]`,
+    `ES=${url("https", "ci:Fake9Zq", "proxy.example:8080")},${url("https", "admin:Zx81Kq7vLm", "es.corp-internal.net")}`,
+    `${url("http", "user:pass", "host")};${url("HTTP", "admin:Zx81Kq7vLm", "es.corp-internal.net")}`,
+    `${url("http", "u:p", "a.example")})(${url("http", "admin:Zx81Kq7vLm", "10.0.0.5")}`,
+    url("http", "user:realpass", "svc.test?next=evil.com:8080"),
   ];
   for (const input of controls) {
     test(`blocks: ${input}`, () => expect(fires(input)).toBe(true));

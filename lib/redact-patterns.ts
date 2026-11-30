@@ -813,12 +813,14 @@ const POSTGRES_LOOPBACK_DEFAULT =
  * documentation form `user:pass@host` (port digits or the word `port`).
  * `localhost`, `*.localhost`, IP literals and every other host still report:
  * local and staging credentials are often real. The span may hold only one
- * `@` and no `\`, and the authority must end at the span's end, a quote,
- * bracket, `,`, `;`, `?` or `#` (after at most one `.`), so a URL that a
- * parser would send to another host (`example.com@evil.com`,
+ * `@` and no `\`, and no `:` after the port, because the span runs on to the
+ * next `/` and would swallow the scheme of a second URL joined by `,` `;` or
+ * `","`, hiding that URL's credential from the scan. The authority must end
+ * at the span's end, a quote, bracket, `,`, `;`, `?` or `#` (after at most one
+ * `.`), so a URL that a parser would send to another host (`example.com@evil.com`,
  * `example.com.evil.com`, `example.com"@evil.com`) keeps the finding.
  */
-const URL_AUTHORITY_END = String.raw`(?!.*[@\\])\.?(?:$|["'\`)\]}>,;?#])`;
+const URL_AUTHORITY_END = String.raw`(?!.*[@\\:])\.?(?:$|["'\`)\]}>,;?#])`;
 const BASIC_AUTH_RESERVED_HOST = new RegExp(
   String.raw`^https?:\/\/[^:\s/@]+:[^@\s/]+@(?:(?:[a-z0-9-]+\.)*example(?:\.(?:com|net|org))?|(?:[a-z0-9-]+\.)+(?:test|invalid))\.?(?::\d{1,5})?` + URL_AUTHORITY_END,
   "i",
