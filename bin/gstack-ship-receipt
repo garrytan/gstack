@@ -389,6 +389,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const edits = targeted?.ok ? targeted.targeted.ruled_edits ?? [] : [];
   if (targeted?.ok && edits.length && !keepsInternalIds(edits.map(e => e.by).join(' '), repoRoot, process.env, flag(rest, '--repo'))) targeted.targeted.ruled_edits = edits.map(e => ({ ...e, by: redactInternalIds(e.by) }));
+  for (const [read, m] of targeted?.ok ? moved : []) for (const p of m?.carried ?? []) process.stderr.write(`TARGETED_CARRIED: ${p} (the targeted record read at ${read.slice(0, 12)} carries across it: only a base merge moved it since the read)\n`);
   for (const e of targeted?.ok ? targeted.targeted.ruled_edits ?? [] : []) process.stderr.write(`TARGETED_RULED: ${e.path} (the targeted record read at ${targeted!.ok ? targeted!.targeted.read?.slice(0, 12) : ''} carries across the edit ruled by ${e.by}, approval ${e.approval}; no targeted class changed)\n`);
   const approval = approvalForReceipt({ repoRoot, base, head, citationText: [bodyText, ...flags(rest, '--approval')].join('\n'), runDirs: flags(rest, '--approval-run') });
   if (approval.kind === 'invalid') {

@@ -653,10 +653,11 @@ function productChangeSince(root: string, base: string, from: string, head: stri
  * The paths of the PR's own change since the targeted read `from` (productChangeSince) that only a base merge moved, which the
  * targeted carry leaves at `from` (GBRA-108, docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code). A path
  * qualifies when comparePath (lib/ship-patch.ts, the receipt carry's rule) finds the PR's own hunks there are the ones the reader
- * read: `same` or `context` (only base lines next to them moved), or `spliced` (the merge kept the base's tokens inside them)
- * when the path is also a registered output the pregate regen check proved (`generated`, verifiedOutputs: a regenerated table)
- * or a clean scoped reader read the splice (`scoped`, the paths of finish's --context-reviewed record). Such a path holds no byte
- * the PR wrote that the reader did not read. Every other path stays in the change: a branch edit, a merge resolution that changed
+ * read: `same` or `context` (only base lines next to them moved), or `spliced` (each current line is the base's new line plus
+ * the same tokens, in the same order, that the PR added to the read line; comparePath does not check where they sit) when the
+ * path is also a registered output the pregate regen check proved (`generated`, verifiedOutputs: a regenerated table) or a clean
+ * scoped reader read the splice (`scoped`, the paths of finish's --context-reviewed record), so a splice never carries on
+ * comparePath alone. Every other path stays in the change: a branch edit, a merge resolution that changed
  * the PR's own tokens, or a generated output whose own rows changed (`changed`), so a handwritten money, gate, auth or secret
  * edit after the read still refuses. `uncovered` names the spliced paths neither proof covers. Null when git cannot build it.
  */
