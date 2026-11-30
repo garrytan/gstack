@@ -88,16 +88,20 @@ Substitute: TIMESTAMP = ISO 8601 datetime, STATUS = "clean" if 0 findings or "is
 // NOTE: review/design-checklist.md is GENERATED (scripts/resolvers/design-checklist.ts)
 // from lib/design-catalog.ts, the same catalog category 9 below renders. Edit the
 // catalog, never the checklist; gen-skill-docs rewrites it.
+// design-review's own motion list covers these until the shared motion table
+// replaces it (GST-4409 PR 2); /review's checklist and design-lint carry them now.
+const DESIGN_REVIEW_DEFERRED_TELLS = new Set(['ease-in-ui', 'scale-zero-entrance', 'popover-center-origin', 'keyframes-rapid-trigger', 'ungated-hover-motion', 'motion-on-high-frequency', 'slow-ui-duration']);
+
 export function generateDesignMethodology(ctx: TemplateContext): string {
   // Category 9 renders the catalog in three registers: the 11 legacy lines verbatim,
   // detector-known slop with bracketed ids (impact above polish), and the gstack-only
   // judgment tells as prose. Polish-level slop is one compact line so the category
   // stays inside design-review's eager budget.
   const detectorAll = detectorSlopEntries();
-  const judgmentAll = judgmentTellEntries();
+  const judgmentAll = judgmentTellEntries().filter(e => !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id));
   const detectorSlop = detectorSlopEntries({ omitPolish: true });
   const judgmentTells = judgmentTellEntries({ omitPolish: true });
-  const polishTells = selectCatalog({ kind: 'slop' }).filter(e => !e.legacyBlacklist && e.impact === 'polish');
+  const polishTells = selectCatalog({ kind: 'slop' }).filter(e => !e.legacyBlacklist && e.impact === 'polish' && !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id));
   return `## Modes
 
 ### Full (default)
@@ -971,7 +975,7 @@ export function generateDesignHardRules(ctx: TemplateContext): string {
   // design-review renders DESIGN_METHODOLOGY too, whose category 9 carries the
   // full catalog with ids; there the slop section is a pointer, not a second copy.
   const slopSection = ctx.skillName === 'design-review'
-    ? `**AI Slop blacklist:** the ${AI_SLOP_BLACKLIST.length} legacy patterns, the ${detectorSlop.length} detector rules, and the ${judgmentTells.length} judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.`
+    ? `**AI Slop blacklist:** the ${AI_SLOP_BLACKLIST.length} legacy patterns, the ${detectorSlop.length} detector rules, and the ${judgmentTells.filter(e => !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id)).length} judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.`
     : `**AI Slop blacklist** (the ${AI_SLOP_BLACKLIST.length} patterns that scream "AI-generated"):
 ${slopItems}
 
