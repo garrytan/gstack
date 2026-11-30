@@ -279,6 +279,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         continue;
       }
       if (!f.user_challenge || !directionIsOwners(owner, [f])) continue;
+      challenged.add(f.id);
       const why = `one voice (${f.voice}) recommends changing your stated direction${carried.includes(f) ? '; raised in an earlier round and still open' : ''}`;
       if (reran && !f.changes) { push(agentDecision(`d${++d}`, `${f.title} [${f.id}]`, phase, why), f.id); continue; }
       if (!quoted) { kept.push(`d${d + 1}`); keptIds.push(f.id); }

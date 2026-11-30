@@ -111,6 +111,25 @@ describe('pre-owner revise keeps unanswered Round-1 Critical and High findings (
     expect(JSON.stringify(items[0])).not.toContain('apply the fix');
   });
 
+  test('a disagree pair whose native row is a one-voice challenge is asked once, as the challenge it already was', () => {
+    const { out, ceo1 } = preOwner({ native: [{ ...HIGH, user_challenge: true }], outside: [{ ...HIGH, severity: 'Low' }] });
+    expect(naming(out, ceo1.native[0].id).length).toBe(1);
+    expect(gateOf(out).items.filter((i: any) => i.item_class === 'disagree').length).toBe(0);
+  });
+
+  for (const pick of ['a', 'b']) test(`a disagree item the owner answered ${pick} is not asked again after the revise`, () => {
+    const other = { severity: 'High', title: 'Job row migration has no rollback', file: 'lib/jobs.ts', line: 9, fix: 'add a down migration' };
+    const { out, ceo1 } = preOwner({ native: [HIGH, other], outside: [{ ...HIGH, severity: 'Low' }] }, NONE, { answer1: run => {
+      const g = gateOf(run);
+      const d = g.items.find((i: any) => i.item_class === 'disagree'), fix = g.items.find((i: any) => i.item_class === 'finding');
+      const ans = answer(run, 1, fix.id + 'a ' + d.id + pick + ' p1b');
+      expect(ans.status, ans.stderr + ans.stdout).toBe(0);
+      return pick === 'b' ? fix.id + ',' + d.id : fix.id;
+    } });
+    expect(naming(out, ceo1.native[0].id).length).toBe(0);
+    expect(naming(out, ceo1.outside[0].id).length).toBe(0);
+  });
+
   test("a Round-1 High with 'changes' and no user_challenge on a plan with no owner quotes is not dropped", () => {
     const { out, gate1, ceo1 } = preOwner({ native: [{ ...HIGH, changes: 'scope' }], outside: [] });
     const id = ceo1.native[0].id;
