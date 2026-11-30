@@ -14,9 +14,9 @@ fixture and fix clear breaks; /qa-only changes nothing in the repository.
   in-memory store. Never write it to a database (local, shared or production), a database
   seed file included, and never send it to a remote API, staging included.
 - If the screen gets its data only from a live database, a database seed or a remote API, stop before any
-  write and use AskUserQuestion: A) add a small dev-only mock at the fetch boundary (/qa
-  only), B) inject the data in the browser only, C) skip the worst-case pass. /qa-only
-  offers B and C.
+  write and use AskUserQuestion: A) add a small dev-only mock at the fetch boundary, B) skip
+  the worst-case pass and report why. /qa-only skips and reports why. Never inject into a
+  live-backed page: autosave, sync or an offline queue can send the values back.
 - Swap data at the same boundary the demo data uses. Never fake a state by editing markup,
   copy or CSS; component and CSS changes wait for /qa's fix loop, after the report.
 
@@ -70,7 +70,7 @@ esac
 The snapshot leaves out `.gstack/qa-reports`, the default report folder; a custom output
 folder inside the repository will read as a change, so name it in the report. A refused or
 unavailable scratch folder blocks the pass. Prefer a switch the app already has (an
-earlier /qa run's `?qa-data=`). Otherwise inject in the browser only: feed the fixture to
+earlier /qa run's `?qa-data=`). Otherwise, for local data only, inject in the browser: feed the fixture to
 the page's own data layer (the response it fetches, a store or a mock hook it exposes) and
 re-render. Replacing rendered
 text in the page is the last resort; label those findings "text-only injection: layout

@@ -33,7 +33,8 @@ describe('worst-case data pass wiring', () => {
     expect(SECTION).toContain('never send it to a remote API');
     expect(SECTION).toContain('a database\n  seed file included');
     expect(SECTION).not.toContain('fixture or seed file');
-    expect(SECTION).toMatch(/A\) add a small dev-only mock at the fetch boundary \(\/qa\s+only\), B\) inject the data in the browser only, C\) skip the worst-case pass\. \/qa-only\s+offers B and C\./);
+    expect(SECTION).toMatch(/A\) add a small dev-only mock at the fetch boundary, B\) skip\s+the worst-case pass and report why\. \/qa-only skips and reports why\. Never inject into a\s+live-backed page/);
+    expect(SECTION).not.toContain('inject the data in the browser only');
     expect(SECTION).toContain('Never fake a state by editing markup');
   });
 
