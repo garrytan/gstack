@@ -155,6 +155,9 @@ const pages: Record<string, string> = {
   '/no-id': single(''),
   '/top': single('share-menu-7k2m', 'placement="top"'),
   '/slots': slots(),
+  '/blind': '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' +
+    '<section data-variant="k3x9">one</section><section data-variant="p7qa">two</section><section data-variant="z2mw">three</section>' +
+    '<gstack-variant-switcher choice-id="share-menu-7k2m" blind></gstack-variant-switcher><script src="/variant-switcher.js"></script></body></html>',
 };
 
 async function visible(page: Page): Promise<string[]> {
@@ -364,6 +367,19 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('design-shotgun variant switcher (Playwrigh
     expect(await shadow<boolean>(page, 'return r.querySelector(".pick").disabled && r.querySelector(".copy").disabled;')).toBe(true);
     expect(await shadow<string>(page, 'return r.querySelector(".status").textContent;')).toContain('no valid choice-id');
     expect(errors.join('\n')).toContain('choice-id');
+    await page.context().close();
+  });
+
+  test('blind mode labels options by position only and copies the opaque id', async () => {
+    const { page } = await open('/blind');
+    const labels = await shadow<string[]>(page, 'return [...r.querySelectorAll(".variants button")].map(b => b.textContent + "|" + b.getAttribute("aria-label"));');
+    expect(labels).toEqual(['Option 1|Option 1, 1 of 3', 'Option 2|Option 2, 2 of 3', 'Option 3|Option 3, 3 of 3']);
+    await page.keyboard.press('2');
+    const shown = await visible(page);
+    expect(shown.length).toBe(1);
+    expect(['k3x9', 'p7qa', 'z2mw']).toContain(shown[0]);
+    await clickIn(page, '.pick');
+    expect(await line(page)).toBe('share-menu-7k2m: ' + shown[0]);
     await page.context().close();
   });
 

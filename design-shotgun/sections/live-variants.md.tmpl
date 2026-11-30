@@ -49,7 +49,8 @@ characters (`share-menu-7k2m`). Every new round (a hybrid, a redo) mints a new i
   `data-variant-name="Sheet"` in V1..Vn order, then place
   `<gstack-variant-switcher choice-id="<choice-id>"></gstack-variant-switcher>` after them.
   Order and labels stay fixed (never shuffled); add `blind` only when the user asks for a
-  blind eval. Comparing several parts at once (header and body)? Give each group
+  blind eval, and then use random ids (`k3x9`) with no `data-variant-name`, since the URL
+  and the copied line carry the ids. Comparing several parts at once (header and body)? Give each group
   `data-slot="1"`, `"2"`, ...; the copied line becomes `<choice-id>: 1:V2 2:V1`.
   Options: `placement="top"`, `param` (URL key, default `variant`).
 - **Content:** every version fully works (open, close, keyboard, focus, states) with
@@ -92,6 +93,8 @@ apply it. Every id must be one you built. Then:
 
 ### 7. Promote, in this order
 
+0. Before touching a real file, copy each one you will change that already has uncommitted
+   edits (`git status --porcelain -- <file>` prints a line) to `$_DESIGN_DIR/pre-promote/`.
 1. Copy the picked version into the real code on the project's conventions (real
    component location, tokens, tests beside it), with no `data-variant` wrappers or
    switcher references. List every real file you changed or created.
@@ -101,7 +104,8 @@ apply it. Every id must be one you built. Then:
 
 If the build, a check or the cleanup check fails, stop there and change nothing else.
 Report the failing output or the leftover file:line list, and the exact revert command
-for your own changes: `git restore -- <each real file you changed>` plus
+for your own changes: `git restore -- <each changed file that was clean before>`,
+`cp "$_DESIGN_DIR/pre-promote/<file>" <file>` for each one saved in step 0, and
 `rm -- <each real file you created>`.
 
 **Abandon** deletes the `scratch` list, undoes the `registration` lines and runs the same
