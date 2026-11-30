@@ -13,7 +13,7 @@
         "html-to-docx": "1.8.0",
         "html-to-vdom": "0.7.0",
         "marked": "^18.3.0",
-        "playwright": "^1.65.0",
+        "playwright": "^1.65.1",
         "sharp": "^0.35.4",
         "socks": "^2.8.11",
         "xterm": "^5.3.0",
@@ -25,9 +25,6 @@
         "typescript": "7.0.2",
       },
     },
-  },
-  "patchedDependencies": {
-    "playwright-core@1.65.0": "patches/playwright-core@1.65.0.patch",
   },
   "overrides": {
     "@hono/node-server": "2.1.6",
@@ -144,13 +141,13 @@
 
     "@ngrok/ngrok-linux-arm-gnueabihf": ["@ngrok/ngrok-linux-arm-gnueabihf@1.8.1", "", { "os": "linux", "cpu": "arm" }, "sha512-/Wo/wFRyeOSPgn2kmnAX9GgpZ7cwTt4fpZ4pKdAS7/5kM4TiZs20BJpGBYmUvSS44VM/nRhL/h4ipkqHNt750w=="],
 
-    "@ngrok/ngrok-linux-arm64-gnu": ["@ngrok/ngrok-linux-arm64-gnu@1.8.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-Rm/DgUhxzXcL7HAQcZYyOmMwxIUKe7wBwUIKD/aUOkS/OD9F6bLpohl48/IBBdQjz1xwpOC+wy7PCsGEXJDSgQ=="],
+    "@ngrok/ngrok-linux-arm64-gnu": ["@ngrok/ngrok-linux-arm64-gnu@1.8.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-Rm/DgUhxzXcL7HAQcZYyOmMwxIUKe7wBwUIKD/aUOkS/OD9F6bLpohl48/IBBdQjz1xwpOC+wy7PCsGEXJDSgQ=="],
 
-    "@ngrok/ngrok-linux-arm64-musl": ["@ngrok/ngrok-linux-arm64-musl@1.8.1", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-G+4JzU8NqxzQF7EFNda4HLlpyIOOQct07ht3Hc0R/DQ5vaij8w+UdyvTv9H5La5+Tf90W2cTeBay72KCDz2XaQ=="],
+    "@ngrok/ngrok-linux-arm64-musl": ["@ngrok/ngrok-linux-arm64-musl@1.8.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-G+4JzU8NqxzQF7EFNda4HLlpyIOOQct07ht3Hc0R/DQ5vaij8w+UdyvTv9H5La5+Tf90W2cTeBay72KCDz2XaQ=="],
 
-    "@ngrok/ngrok-linux-x64-gnu": ["@ngrok/ngrok-linux-x64-gnu@1.8.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-SJ/FbKD5xCIvjy5BLxj7oqdkteD5gdnXELNjfpBEv0Gzr/3bIzsxNOxW7QtAAv9YS69P6On6CZBrddD66BEOhQ=="],
+    "@ngrok/ngrok-linux-x64-gnu": ["@ngrok/ngrok-linux-x64-gnu@1.8.1", "", { "os": "linux", "cpu": "x64" }, "sha512-SJ/FbKD5xCIvjy5BLxj7oqdkteD5gdnXELNjfpBEv0Gzr/3bIzsxNOxW7QtAAv9YS69P6On6CZBrddD66BEOhQ=="],
 
-    "@ngrok/ngrok-linux-x64-musl": ["@ngrok/ngrok-linux-x64-musl@1.8.1", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-Z5dM/xPPw0FYte5SIQX1Oz+je5p+OOFUlUhtc+f6Nn47fBhk5F82bFRGUbX1JlgpEb57ppamYVJZoseAuDQaCg=="],
+    "@ngrok/ngrok-linux-x64-musl": ["@ngrok/ngrok-linux-x64-musl@1.8.1", "", { "os": "linux", "cpu": "x64" }, "sha512-Z5dM/xPPw0FYte5SIQX1Oz+je5p+OOFUlUhtc+f6Nn47fBhk5F82bFRGUbX1JlgpEb57ppamYVJZoseAuDQaCg=="],
 
     "@ngrok/ngrok-win32-arm64-msvc": ["@ngrok/ngrok-win32-arm64-msvc@1.8.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-0U0PNbu0HiBm5i8v4o6zkDaadRtBkvEgLHYHhBrlwpvkfML8jXNxhzx6z1Is5r2miYBVYZFo9J7j9pA/oLxDzQ=="],
 
@@ -466,9 +463,9 @@
 
     "platform": ["platform@1.3.6", "", {}, "sha512-fnWVljUchTro6RiCFvCXBbNhJc2NijN7oIQxbwsyL0buWJPG85v81ehlHI9fXrJsMNgTofEoWIQeClKpgxFLrg=="],
 
-    "playwright": ["playwright@1.65.0", "", { "dependencies": { "playwright-core": "1.65.0" }, "bin": { "playwright": "cli.js" } }, "sha512-F3AMWcR44qMBt4kq+6Kb6mX7bjGXshktKFOPULd7reED6ZJWevjbNRqysP7q+AATE9kdPEZBibex1BYsvpVoeA=="],
+    "playwright": ["playwright@1.65.1", "", { "dependencies": { "playwright-core": "1.65.1" }, "bin": { "playwright": "cli.js" } }, "sha512-vJ1FuoOrNwOKHUIVEvSt3jT1L+wjjDpwhwIstKtfvTh8XIG4FG4bIFuvNdMxi81LGfAhUgUZleVFaOLY4RIUUw=="],
 
-    "playwright-core": ["playwright-core@1.65.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-vNSKgH6YqtN7cdT/L334zo0a+YwkrpicyrHJlWWPIm/Q+Nn2SWInil01oT0mbu96U4GgoRtCYQD9CzJQgju+lA=="],
+    "playwright-core": ["playwright-core@1.65.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw=="],
 
     "process": ["process@0.11.10", "", {}, "sha512-cdGef/drWFoydD1JsMzuFf8100nZl+GT+yacc2bEced5f9Rjk4z+WtFUTBu9PhOi9j/jfmBPu0mMEY4wIdAF8A=="],
 
