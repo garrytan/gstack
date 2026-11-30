@@ -403,7 +403,8 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 
 Branches:
 - `read-write` → import this repo: `gbrain import "$(pwd)" --no-embed`.
-  Its embedding backfill starts after Step 9's smoke test.
+  Step 9 starts its backfill (`--repo` ends here, so it runs
+  `gbrain embed --stale --yes &` now).
 - `read-only` → skip import entirely (this tier is enforced by the future
   auto-import hook + by gbrain resolver injection, not here).
 - `deny` → do nothing.
@@ -564,10 +565,8 @@ Windows, gbrain failed to read a piped page. On failure, surface
 `gbrain doctor --json` output and STOP with a NEEDS_CONTEXT escalation.
 
 If Step 6 imported this repo, now start `gbrain embed --stale --yes &`
-(`read-write` was the consent; gbrain 0.60+ stops at `confirmation_required`
-without `--yes`). Only now: on PGLite it holds the one write lock until done,
-so other gbrain calls fail after 30 s. Step 10's `engine-locked` means it is
-still running; `/sync-gbrain` waits until `pgrep -f 'gbrain embed'` is empty.
+(`read-write` is the consent; without `--yes` gbrain 0.60+ embeds nothing). Only now: on PGLite it holds the one write lock until done,
+so other gbrain calls fail after 30 s (Step 10's `engine-locked`).
 
 ---
 
@@ -672,7 +671,7 @@ gbrain status: GREEN  (mode: remote-http)
   Transcripts ..... OK   {recent|all}: route to artifacts repo → remote brain | INFO {off|not set}: skipped
   Code search ..... {OK local-pglite (~/.gbrain/pglite) | N/A declined at Step 4d}
   CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A (no AGENTS.md, no Codex)
+  AGENTS.md ....... OK | N/A
   Smoke test ...... INFO printed for post-restart manual verification
 
 Restart Claude Code and Codex to pick up the gbrain tools.
@@ -703,7 +702,7 @@ gbrain status: GREEN  (mode: local-stdio)
   Artifacts sync .. OK   <artifacts_sync_mode> to <remote>
   Transcripts ..... OK   <recent|all>: <N> sessions, last ingest <when> | INFO <off|not set>: skipped
   CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A (no AGENTS.md, no Codex)
+  AGENTS.md ....... OK | N/A
   Smoke test ...... OK   put → search round-trip
 
 Run `/setup-gbrain` again any time gbrain feels off; it's safe and idempotent.
@@ -726,7 +725,8 @@ This skill does not write the `## GBrain Search Guidance` block in CLAUDE.md or 
 the verdict is RED, AskUserQuestion: "Run `/sync-gbrain` now to index this
 repo and add the search guidance to CLAUDE.md?" A) Run it now (read and
 follow the sync-gbrain skill) B) Later. If B, or with `SESSION_KIND: spawned`
-or `headless`, end by naming `/sync-gbrain` as the next step.
+or `headless`, end by naming `/sync-gbrain` as the next step. On PGLite, while
+`pgrep -f 'gbrain embed'` finds the backfill, recommend B, or wait for it to end.
 
 ---
 

@@ -100,12 +100,18 @@ describe('the repo backfill starts after Step 9\'s smoke test (PGLite has one wr
   test('Step 6 imports without embedding; the backfill starts after gbrain put, before Step 9.5', () => {
     const step6 = SETUP.slice(SETUP.indexOf('## Step 6:'), SETUP.indexOf('## Step 7:'));
     expect(step6).toContain('gbrain import "$(pwd)" --no-embed');
-    expect(step6).not.toContain('gbrain embed');
+    expect(step6).toContain('(`--repo` ends here, so it runs\n  `gbrain embed --stale --yes &` now)');
     const put = SETUP.indexOf('gbrain put "$SLUG"');
-    const backfill = SETUP.indexOf('gbrain embed --stale --yes &');
+    const backfill = SETUP.indexOf('gbrain embed --stale --yes &', SETUP.indexOf('## Step 9: Smoke test'));
     expect(put).toBeGreaterThan(SETUP.indexOf('## Step 9: Smoke test'));
     expect(backfill).toBeGreaterThan(put);
     expect(backfill).toBeLessThan(SETUP.indexOf('## Step 9.5'));
+  });
+
+  test('/sync-gbrain is not promised a wait; Step 10 recommends Later while the PGLite backfill runs', () => {
+    expect(SETUP).not.toContain('`/sync-gbrain` waits');
+    const next = SETUP.slice(SETUP.indexOf('### Next: `/sync-gbrain`'));
+    expect(next).toContain("On PGLite, while\n`pgrep -f 'gbrain embed'` finds the backfill, recommend B, or wait for it to end.");
   });
 });
 
@@ -196,6 +202,7 @@ describe('Codex registration (item 2)', () => {
     expect(PERSIST).toContain('`git rev-parse --show-toplevel`');
     expect(PERSIST).toContain('`cp -p <resolved> <tmp>`');
     expect(PERSIST).not.toContain('chmod --reference');
+    expect(PERSIST).toContain('A file\nthat does not exist yet skips `realpath` and `cp -p`');
   });
 
   test('/sync-gbrain Step 4 refreshes the search guidance in AGENTS.md too', () => {
@@ -206,6 +213,7 @@ describe('Codex registration (item 2)', () => {
     expect(step4).toContain('`git rev-parse --show-toplevel`');
     expect(step4).toContain('`cp -p <resolved> <tmp>`');
     expect(step4).not.toContain('chmod --reference');
+    expect(step4).toContain('a file that does not exist yet skips `realpath` and\n`cp -p`');
     expect(step4).toContain('Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable');
   });
 });

@@ -48,7 +48,9 @@ CLAUDE.md or the reverse, so write each resolved file once. Write the complete
 new content to `<resolved>.setup-gbrain.tmp` beside the resolved file and
 `mv` it over that resolved path, never over the link (which would replace the
 link with a copy). Start the tmp with `cp -p <resolved> <tmp>` so it keeps the
-file's mode on macOS and Linux, then write the new content into it. Skip, with a warning, a resolved file outside the repo
+file's mode on macOS and Linux, then write the new content into it. A file
+that does not exist yet skips `realpath` and `cp -p`: write the tmp fresh
+beside the repo-root path and `mv` it there. Skip, with a warning, a resolved file outside the repo
 (`git rev-parse --show-toplevel`). Do not crash if a file is unwritable: warn
 and continue.
 
