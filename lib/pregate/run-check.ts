@@ -24,11 +24,11 @@ import type { RunCheck } from './index';
 
 /**
  * Null when a skippable profile's workflow, its declared `scripts` and every repo path its gate job names are byte-identical
- * at HEAD and origin/<base> (GST-1190); else the first that differs. Named paths are read from the gate job's block in the base
+ * at `rev` (the run's head, which decided the skip; HEAD when none is given) and origin/<base> (GST-1190); else the first that differs. Named paths are read from the gate job's block in the base
  * workflow (after `${{ … }}` prefixes, and also under each working-directory), plus package.json when the job runs a package
  * script. Files the gate reaches indirectly (imports, a package script's own files) count only when `scripts` declares them.
  */
-export function gateInputsChanged(root: string, base: string, p: RunProfile): string | null {
+export function gateInputsChanged(root: string, base: string, p: RunProfile, rev = 'HEAD'): string | null {
   const ref = `origin/${base.replace(/^origin\//, '')}`;
   const wf = `.github/workflows/${p.workflow}`;
   const gate = p.skippable?.gate;
@@ -52,7 +52,7 @@ export function gateInputsChanged(root: string, base: string, p: RunProfile): st
   const pkg = /\b(bun|npm|pnpm|yarn)\s+(run\s+)?[\w:-]+/.test(text) ? dirs.map(d => `${d}package.json`) : [];
   for (const f of [wf, ...(p.skippable!.scripts ?? []), ...named, ...pkg]) {
     const a = blob(ref, f);
-    const b = blob('HEAD', f);
+    const b = blob(rev, f);
     if (a === null && b === null && f !== wf && !p.skippable!.scripts?.includes(f)) continue;
     if (a === null || a !== b) return `${f} differs from ${ref}`;
   }
@@ -101,7 +101,7 @@ export function buildRunCheck(root: string, lane: string | null, allowRepoComman
   if (!repo) return { error: 'origin is not a github.com repository; run evidence is read from GitHub Actions', profiled: lane === null ? false : lane === REMOTE_GATE_LANE ? !!loaded.config.remote_gate_runs : !!loaded.config.run_profiles[lane] };
   return {
     repo, deps: ghRunDeps(repo, root), failures: ghArtifactDeps(repo), profiles: loaded.config.run_profiles, gateRuns: loaded.config.remote_gate_runs, now: new Date(),
-    unchanged: p => gateInputsChanged(root, base, p),
+    unchanged: (p, head) => gateInputsChanged(root, base, p, head),
     dispatchable: p => canDispatch(root, policy === 'head' ? 'HEAD' : `origin/${base}`, p),
     onlyBaseMoved: (merge, head) => onlyBaseMoved(root, { merge, head, baseRef: `origin/${base}` }),
     docsOnly: head => {

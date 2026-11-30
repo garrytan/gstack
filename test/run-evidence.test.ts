@@ -491,3 +491,70 @@ describe('job-level reruns (GST-2284, HARN-56 run 42724981450)', () => {
     });
   });
 });
+
+describe('workflow_dispatch path skips behind an opted-in gate (GBRA-108)', () => {
+  const ARM = 'native-locks / darwin-arm64 / Bun 1.4.4';
+  const X64 = 'native-locks / darwin-x64 / Bun 1.4.4';
+  const OPTED: RunProfile = { ...PROFILE, jobs: ['full-suite', ARM, X64], skippable: { jobs: [ARM, X64], gate: 'changes', scripts: ['scripts/ci-macos-scope.sh', '.github/workflows/native-locks.yml'], dispatch: true } };
+  const MARKERS = ['2026-10-29T10:01:00.0000000Z ##[group]Run set -euo pipefail', '2026-10-29T10:01:00.1000000Z   echo "GSTACK_SKIP ${ARM}"', '2026-10-29T10:01:02.0000000Z macOS cells: skip', `2026-10-29T10:01:02.1000000Z GSTACK_SKIP ${ARM}`, `2026-10-29T10:01:02.2000000Z GSTACK_SKIP ${X64}\r`].join('\n');
+  const skipped = (over: Partial<World> = {}): World => world({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'skipped' }], ...over });
+  const verify = (w: World, o: { profile?: RunProfile; unchanged?: ((p: RunProfile, head?: string) => string | null) | null; log?: string | Error } = {}) => {
+    const log = 'log' in o ? o.log : MARKERS;
+    const d: RunDeps = { ...deps(w), jobLog: id => { if (id !== 7 || log instanceof Error) throw log instanceof Error ? log : new Error('HTTP 404'); return log!; } };
+    return verifyRun(d, { repo: REPO, runRef: '100', profileName: 'native-locks.yml/native', profile: o.profile ?? OPTED, now: NOW, ...(o.unchanged === null ? {} : { unchanged: o.unchanged ?? (() => null) }) });
+  };
+  const outcome = (v: ReturnType<typeof verifyRun>) => (v.ok ? ['ok', v.evidence.skipped_jobs] : [v.reason, v.detail]);
+
+  test('a dispatch run whose gate succeeded, printed the skip line for each job and ran unchanged inputs counts, skipped or matrix-excluded', () => {
+    expect(outcome(verify(skipped()))).toEqual(['ok', [ARM, X64]]);
+    expect(outcome(verify(skipped(), { unchanged: (_p, rev) => (rev === HEAD ? null : `compared at ${rev}`) }))).toEqual(['ok', [ARM, X64]]);
+    expect(outcome(verify(skipped({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'success' }, { name: X64, conclusion: 'success' }] }), { log: new Error('never read') }))).toEqual(['ok', undefined]);
+  });
+
+  test('a failed, cancelled or unapproved skip still refuses', () => {
+    const jobsWith = (arm: string | null, gate = 'success') => [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: gate }, ...(arm ? [{ name: ARM, conclusion: arm }] : [])];
+    const cases: Array<[string, ReturnType<typeof verifyRun>]> = [
+      ['job_not_success', verify(skipped({ jobs: jobsWith('failure') }))],
+      ['job_not_success', verify(skipped({ jobs: jobsWith('cancelled') }))],
+      ['job_skipped', verify(skipped({ jobs: jobsWith('skipped', 'failure') }))],
+      ['job_skipped', verify(skipped({ jobs: jobsWith('skipped', 'cancelled') }))],
+      ['job_skipped', verify(skipped({ jobs: jobsWith('skipped', 'skipped') }))],
+      ['job_skipped', verify(skipped(), { unchanged: () => 'scripts/ci-macos-scope.sh differs from origin/master' })],
+      ['job_skipped', verify(skipped(), { unchanged: null })],
+      ['job_skipped', verify(skipped(), { log: MARKERS.split('\n').filter(l => !l.endsWith(`GSTACK_SKIP ${ARM}`)).join('\n') })],
+      ['job_missing', verify(skipped(), { log: MARKERS.split('\n').filter(l => !l.includes(`GSTACK_SKIP ${X64}`)).join('\n') })],
+      ['job_skipped', verify(skipped(), { log: new Error('HTTP 410') })],
+      ['job_skipped', verify(skipped({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'skipped' }] }))],
+      ['job_skipped', verify(skipped({ jobs: [{ name: 'full-suite', conclusion: 'skipped' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'skipped' }] }))],
+      ['job_skipped', verify(skipped(), { profile: { ...OPTED, skippable: { ...OPTED.skippable!, dispatch: undefined } } })],
+      ['job_skipped', verify(skipped({ run: { ...world().run, event: 'push' } }))],
+    ];
+    for (const [want, v] of cases) expect([want, v.ok ? 'ok' : v.reason]).toEqual([want, want]);
+    const unopted = verify(skipped(), { profile: { ...OPTED, skippable: { ...OPTED.skippable!, dispatch: undefined } } });
+    expect(unopted.ok ? '' : unopted.detail).toContain('skippable.dispatch');
+  });
+
+  test('without the opt-in a missing job stays job_missing, and a pull_request run never accepts a missing job', () => {
+    const plain = { ...OPTED, skippable: { ...OPTED.skippable!, dispatch: undefined } };
+    expect(outcome(verify(skipped({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'success' }] }), { profile: plain }))[0]).toBe('job_missing');
+    const pr = verify(skipped({ run: { ...world().run, event: 'pull_request' } }), { profile: { ...OPTED, events: ['pull_request'] } });
+    expect(pr.ok ? 'ok' : pr.reason).toBe('job_missing');
+  });
+
+  test("gstack's own free-tests profile stays strict on a dispatch run, even with a gate and a skip line", () => {
+    const own = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, '..', '.gstack', 'pregate.json'), 'utf8')).run_profiles as Record<string, RunProfile>;
+    for (const p of Object.values(own)) expect(p.skippable?.dispatch).toBeUndefined();
+    const profile = own['ci-reuse/free-tests']!;
+    const jobs = [...profile.jobs.map(name => ({ name, conclusion: name === 'macos-named-regressions' ? 'skipped' : 'success' })), { id: 7, name: 'docs-scope', conclusion: 'success' }];
+    const w = world({ run: { ...world().run, path: '.github/workflows/free-tests.yml' }, jobs, artifact: { run_id: 100, run_attempt: 1, event: 'workflow_dispatch', sha: HEAD, tree: TREE, files: ['test/a.test.ts'], tests: 1, os: 'Linux' } });
+    const v = verify(w, { profile, log: '2026-10-29T10:01:02.1000000Z GSTACK_SKIP macos-named-regressions' });
+    expect(v.ok ? 'ok' : [v.reason, v.detail.includes('workflow_dispatch')]).toEqual(['job_skipped', true]);
+  });
+
+  test('runProfileErrors accepts skippable.dispatch true or false and refuses anything else', () => {
+    const at = (dispatch: unknown) => runProfileErrors({ p: { ...OPTED, skippable: { ...OPTED.skippable!, dispatch } } }, undefined).map(e => e.path);
+    expect(at(true)).toEqual([]);
+    expect(at(false)).toEqual([]);
+    expect(at('yes')).toEqual(['run_profiles["p"].skippable']);
+  });
+});
