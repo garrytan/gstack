@@ -375,7 +375,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (scoped && !scoped.ok) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--context-reviewed: ${scoped.message}; nothing written`) + '\n'); return EXIT.fail; }
   let targeted: ReturnType<typeof parseReviewTargeted> | undefined;
   const moved = new Map<string, ReturnType<typeof baseMovedSince>>();
-  const movedSince = (read: string) => { if (!moved.has(read)) moved.set(read, baseMovedSince(repoRoot, read, headSha ?? head, base, { generated: verifiedOutputs(repoRoot, base, pregateFile), scoped: scoped?.ok ? scoped.review.paths : [] })); return moved.get(read)!; };
+  const movedSince = (read: string) => { if (!moved.has(read)) moved.set(read, baseMovedSince(repoRoot, read, headSha ?? head, base, scoped?.ok ? scoped.review.paths : [])); return moved.get(read)!; };
   const carriedSince = (read: string) => movedSince(read)?.carried ?? [];
   if (flag(rest, '--review-targeted') !== undefined) {
     try { targeted = parseReviewTargeted(jsonArg(flag(rest, '--review-targeted')), product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, review.exclude.state === 'active' ? review.exclude.excluded : undefined, carriedSince(read)), read => plainDocsSince(repoRoot, read, headSha ?? head, base, carriedSince(read)), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledChangeSince(repoRoot, read, headSha ?? head, base, carriedSince(read))); } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
@@ -383,7 +383,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (targeted && !targeted.ok) {
     const read = [...moved.keys()][0];
     const spliced = read ? moved.get(read)?.uncovered ?? [] : [];
-    const hint = spliced.length ? `; the base merge spliced lines into the hunks the reader read in ${spliced.join(', ')}: pass finish's clean scoped-review record with --context-reviewed <record.json> (or, for a registered generated output, the --pregate whose regen check proved it) and write carries the record across them` : '';
+    const hint = spliced.length ? `; the base merge spliced lines into the hunks the reader read in ${spliced.join(', ')}: pass finish's clean scoped-review record with --context-reviewed <record.json> and write carries the record across them` : '';
     process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targeted.message}${hint}; nothing written`) + '\n');
     return EXIT.fail;
   }

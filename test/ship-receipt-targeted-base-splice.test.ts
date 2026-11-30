@@ -4,8 +4,8 @@
  * (`SCOPED_REVIEW: clean`, `RULED_EDIT`), and `gstack-ship-receipt write` still refused the targeted record with RECEIPT_INVALID:
  * the change since the read counted the base's tokens the merge spliced into the PR's row as the PR's own money change. Now a path
  * that only a base merge moved since the read stays at the read, when the PR's own hunks there are the read ones (comparePath
- * same or context) or the splice is proven (a clean scoped reader's --context-reviewed record, or the pregate regen check for a
- * registered output). A handwritten money, auth or secret edit after the read still refuses, and so does a merge resolution
+ * same or context, and the base changed the path) or a clean scoped reader read the splice (its --context-reviewed record),
+ * regenerated or not. A handwritten money, auth or secret edit after the read still refuses, and so does a merge resolution
  * that changes the PR's own tokens.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
@@ -38,13 +38,13 @@ const write = (repo: FixtureRepo, args: string[]) => runBin(repo, 'gstack-ship-r
  * GBRA-939's sequence: the PR adds `--dry-run` to the table's money row and the targeted reader reads that head; main then adds
  * `--template` to the same row; the merge conflicts on it and is resolved by regenerating the table with both flags.
  */
-function readThenMerge(afterRead: Record<string, string> = {}, resolvedRow = MERGED_ROW) {
+function readThenMerge(afterRead: Record<string, string> = {}, resolvedRow = MERGED_ROW, readExtra: Record<string, string> = {}, mergeMessage?: string) {
   const repo = makeFixtureRepo({ prefix: 'gbra108-' });
   repos.push(repo);
   commit(repo, { [TABLE]: table(BASE_ROW), 'src/commands/skills.ts': 'export const skillsDir = (s: string) => s.trim();\n' }, 'main: flag table');
   repo.git('push', '-q', 'origin', 'main');
   repo.git('checkout', '-q', '-b', 'feat');
-  const read = commit(repo, { [TABLE]: table(PR_ROW), 'src/commands/skills.ts': 'export const skillsDir = (s: string) => s.trim() || "skills";\n' }, 'add --dry-run');
+  const read = commit(repo, { [TABLE]: table(PR_ROW), 'src/commands/skills.ts': 'export const skillsDir = (s: string) => s.trim() || "skills";\n', ...readExtra }, 'add --dry-run');
   const record = path.join(repo.root, 'targeted.json');
   fs.writeFileSync(record, JSON.stringify({ classes: ['money', 'gate'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 0, raised_by: 'targeted', head: read }));
   if (Object.keys(afterRead).length) commit(repo, afterRead, 'edit after the targeted read');
@@ -56,7 +56,7 @@ function readThenMerge(afterRead: Record<string, string> = {}, resolvedRow = MER
   expect(conflicts(repo)).toBe(true);
   put(repo, { [TABLE]: table(resolvedRow) });
   repo.git('add', '-A');
-  repo.git('commit', '-q', '--no-edit');
+  repo.git('commit', '-q', ...(mergeMessage ? ['-m', mergeMessage] : ['--no-edit']));
   return { repo, read, head: repo.git('rev-parse', 'HEAD'), record };
 }
 function conflicts(repo: FixtureRepo): boolean {
@@ -88,13 +88,11 @@ describe('a base merge spliced into a read generated table keeps the targeted re
     expect(inRepo(repo, () => targetedClassesSince(repo.work, read, head, 'main', undefined, [TABLE]))).toEqual([]);
   });
 
-  // Value: protects=a registered output the pregate regen check proved needs no scoped reader for the splice, while one whose
-  //   own rows changed stays in the change; fails_when=a proven output with an edited PR row carries; seam=baseMovedSince
-  test('a regen-proven output carries its splice; a proven output whose own row changed does not', () => {
-    const spliced = readThenMerge();
-    expect(inRepo(spliced.repo, () => baseMovedSince(spliced.repo.work, spliced.read, spliced.head, 'main', { generated: [TABLE] }))).toEqual({ carried: [TABLE], uncovered: [] });
+  // Value: protects=a scoped record covers only the splice it read: a merge resolution that adds a token of its own to the PR's
+  //   row stays in the change even when the record names the file; fails_when=an edited PR row carries; seam=baseMovedSince
+  test('a scoped record does not carry a resolution whose own row changed', () => {
     const edited = readThenMerge({}, ['--charge', '--credits', '--dry-run', '--help', '--json', '--template']);
-    expect(inRepo(edited.repo, () => baseMovedSince(edited.repo.work, edited.read, edited.head, 'main', { generated: [TABLE], scoped: [TABLE] }))).toEqual({ carried: [], uncovered: [] });
+    expect(inRepo(edited.repo, () => baseMovedSince(edited.repo.work, edited.read, edited.head, 'main', [TABLE]))).toEqual({ carried: [], uncovered: [] });
     const refused = write(edited.repo, ['--review-targeted', `@${edited.record}`, '--context-reviewed', scopedRecord(edited.repo, [TABLE])]);
     expect(refused.status).toBe(EXIT.fail);
     expect(refused.err).toContain(`the targeted reader read ${edited.read.slice(0, 12)}`);
@@ -156,6 +154,20 @@ describe('a base merge spliced into a read generated table keeps the targeted re
     const ok = write(repo, ['--review-targeted', `@${record}`]);
     expect(ok.status, ok.err).toBe(EXIT.ok);
     expect(ok.err).toContain(`TARGETED_CARRIED: ${TABLE}`);
+  });
+
+  // Value: protects=the carry never hides what only the gate scan sees: a CI skip marker in the merge commit after the read is
+  //   gate class even when every path carried, and a path the base never touched (comparePath masks generated ids) never
+  //   carries; fails_when=write accepts the skip marker, or baseMovedSince carries the untouched path; seam=targetedClassesSince
+  test('a skip marker after the read refuses beside the carried table, and a path the base never moved stays in the change', () => {
+    const marked = readThenMerge({}, MERGED_ROW, {}, 'Merge main [skip ci]');
+    expect(inRepo(marked.repo, () => targetedClassesSince(marked.repo.work, marked.read, marked.head, 'main', undefined, [TABLE]))).toContain('gate');
+    const refused = write(marked.repo, ['--review-targeted', `@${marked.record}`, '--context-reviewed', scopedRecord(marked.repo, [TABLE])]);
+    expect(refused.status).toBe(EXIT.fail);
+    const lookup = 'src/lookup.ts';
+    const key = (id: string) => `export const KEY = 'gstack shared preamble \`${id}\`';\n`;
+    const masked = readThenMerge({ [lookup]: key('ba9876543210') }, MERGED_ROW, { [lookup]: key('0123456789ab') });
+    expect(inRepo(masked.repo, () => baseMovedSince(masked.repo.work, masked.read, masked.head, 'main', [TABLE]))).toEqual({ carried: [TABLE], uncovered: [] });
   });
 
   test('a scoped record bound to another tree is refused', () => {

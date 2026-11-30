@@ -564,7 +564,8 @@ export function ownChangeSince(root: string, base: string, from: string, head: s
 
 /**
  * The targeted classes of what the PR's own change did from `from` to `head` against origin/<base> (ownChangeSince), with
- * gstack-gate-diff run over that change whenever a non-docs path moved (a test edit that skips a case is gate class); null when
+ * gstack-gate-diff run over that change whenever a non-docs path moved or a path was carried (a test edit that skips a case, or a
+ * CI skip marker in a commit message since the read, is gate class); null when
  * `from` is not an ancestor of `head`, the change cannot be built, the gate scan did not run, or a class input is unreadable.
  * `excluded` is the head's active review_exclude_paths selection (receiptReviewAtHead): those paths name no class (GST-1900).
  * `carried` (baseMovedSince) keeps the paths a base merge alone moved at `from`, so they name no class either (GBRA-108).
@@ -575,7 +576,7 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   if (!since) return null;
   const at = headInputs(root, from, since, undefined, true);
   let gateTagged: number | null = 0;
-  if (gateScanNeeded(at.c.paths, at.c.root)) {
+  if (carried.length || gateScanNeeded(at.c.paths, at.c.root)) {
     const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
     if (g.status !== 0 || !m) return null;
@@ -654,14 +655,14 @@ function productChangeSince(root: string, base: string, from: string, head: stri
  * targeted carry leaves at `from` (GBRA-108, docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code). A path
  * qualifies when comparePath (lib/ship-patch.ts, the receipt carry's rule) finds the PR's own hunks there are the ones the reader
  * read: `same` or `context` (only base lines next to them moved), or `spliced` (each current line is the base's new line plus
- * the same tokens, in the same order, that the PR added to the read line; comparePath does not check where they sit) when the
- * path is also a registered output the pregate regen check proved (`generated`, verifiedOutputs: a regenerated table) or a clean
- * scoped reader read the splice (`scoped`, the paths of finish's --context-reviewed record), so a splice never carries on
- * comparePath alone. Every other path stays in the change: a branch edit, a merge resolution that changed
- * the PR's own tokens, or a generated output whose own rows changed (`changed`), so a handwritten money, gate, auth or secret
- * edit after the read still refuses. `uncovered` names the spliced paths neither proof covers. Null when git cannot build it.
+ * the same tokens, in the same order, that the PR added to the read line; comparePath does not check where they sit) when a
+ * clean scoped reader read the splice (`scoped`, the paths of finish's --context-reviewed record), so a splice never carries on
+ * comparePath alone, regenerated or not. Every other path stays in the change: a branch edit, a merge resolution that changed
+ * the PR's own tokens (`changed`), so a handwritten money, gate, auth or secret edit after the read still refuses, and so does
+ * any path the base did not change between the read's merge base and HEAD's (comparePath reads generated ids masked, so only a
+ * base move may explain a path). `uncovered` names the spliced paths no scoped record covers. Null when git cannot build it.
  */
-export function baseMovedSince(root: string, from: string, head: string, base: string, proofs: { generated?: readonly string[]; scoped?: readonly string[] } = {}): { carried: string[]; uncovered: string[] } | null {
+export function baseMovedSince(root: string, from: string, head: string, base: string, scoped: readonly string[] = []): { carried: string[]; uncovered: string[] } | null {
   const change = productChangeSince(root, base, from, head);
   const c = change ? collectCommit(root, from, change.since) : null;
   if (!c || c.errors.length) return null;
@@ -671,8 +672,10 @@ export function baseMovedSince(root: string, from: string, head: string, base: s
   const sides = { reviewedBase: reviewedBase!.out, reviewed: from, currentBase: currentBase!.out, current: head };
   const carried: string[] = [], uncovered: string[] = [];
   for (const p of c.paths) {
+    const [was, now] = [sides.reviewedBase, sides.currentBase].map(ref => git(root, ['rev-parse', `${ref}:${p}`]));
+    if (!was!.ok || !now!.ok || was!.out === now!.out) continue;
     const verdict = comparePath(root, sides, p);
-    if (verdict === 'same' || verdict === 'context' || (verdict === 'spliced' && (proofs.generated?.includes(p) || proofs.scoped?.includes(p)))) carried.push(p);
+    if (verdict === 'same' || verdict === 'context' || (verdict === 'spliced' && scoped.includes(p))) carried.push(p);
     else if (verdict === 'spliced') uncovered.push(p);
   }
   return { carried, uncovered };
