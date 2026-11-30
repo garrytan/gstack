@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PHASES } from './autoplan-prompts';
 import type { ConsensusRecord } from './autoplan-reconcile';
-import { RULING_ORIGIN } from './autoplan-confirm';
+import { RULING_ORIGIN, carriedFindings } from './autoplan-confirm';
 import { decisionId } from './gate-list';
 import { readDecisions, readJournal, voiceRows, type DispatchCounts, type RunState, type Voice } from './autoplan-state';
 import type { FindingRow, TaskRow } from './headless-artifacts';
@@ -63,6 +63,12 @@ export function aggregateFindings(state: RunState): FindingRow[] {
     }
     const carried = ps.deferred?.carried_file && path.join(state.out, ps.deferred.carried_file);
     if (carried && fs.existsSync(carried)) out.push(...(readJsonl(carried).rows as unknown as FindingRow[]).map(row => ({ ...row, native_counterpart: null, disposition: 'deferred' as const })));
+    // An earlier round's Critical/High item still owed (unanswered after a pre-owner revise, or carried into the build) keeps its rows, so its task survives.
+    if (ps.deferred) continue;
+    for (const g of carriedFindings(state, phase, [...voiceRows(state, phase, 'native'), ...voiceRows(state, phase, 'outside')])) {
+      const native = g.rows.find(r => r.voice === 'native');
+      out.push(...g.rows.map(row => ({ ...row, native_counterpart: row.voice === 'outside' && native ? native.id : null })));
+    }
   }
   return out;
 }
