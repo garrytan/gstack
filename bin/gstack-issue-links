@@ -151,7 +151,7 @@ function main(argv: string[]): number {
     named.push(...mentionsIn(entry.slice(nl + 1), `commit ${entry.slice(0, nl).trim().slice(0, 12)}`));
   }
   const readable = (issue: number): boolean => {
-    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), ['issue', String(issue)], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 });
+    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), ['issue', String(issue)], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
     return r.status === 0 && r.stdout.length > 0;
   };
   const gh = ghLookups(repoRoot);
