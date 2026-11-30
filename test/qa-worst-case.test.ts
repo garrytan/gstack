@@ -46,6 +46,7 @@ describe('worst-case data pass wiring', () => {
       expect(SECTION).toContain(phrase);
     }
     expect(SECTION).toContain('reads `wc-7k2q: 1b 2a` and cannot collide with another open ask');
+    expect(SECTION).toContain('Emulation.setEmulatedMedia');
   });
 
   test('every email and URL in the values reference uses a domain that never resolves', () => {
