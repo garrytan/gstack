@@ -1829,7 +1829,9 @@ construction:
    `blocking` is a CRITICAL defect: a test that would fail, a production break, a
    security or data-loss defect. Everything else (an advisory, an informational
    item, a test gap, a wording note) is below the floor. Pass 1 fixes findings in
-   the diff (`scope: fix`). A blocking finding in code the PR did not change is
+   the diff (`scope: fix`). A CRITICAL `testing` finding on a test file (a test the
+   diff breaks) is a blocking defect and `scope: fix` wherever that file sits, since
+   the test passed on the base (HARN-92). Any other blocking finding in code the PR did not change is
    `scope: defer`: `gstack-review-scope defer` records it for the PR, files no
    issue, and `render` writes it under `## Deferred findings` in the PR body, which
    goes through the PR body's publication scan. Below-floor findings outside the diff,

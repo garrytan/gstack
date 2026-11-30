@@ -58,7 +58,7 @@ whatever class it resembles.
 | **bounded repeat work** | A re-dispatch on every call, a redundant screen after main moves, an orphaned scratch branch, a refusal that could come one step earlier in the sequence, a settle that could wait one more check. | The operation completes, nothing is lost, and the cost is one more bounded run; uncapped spend is the sideways sweep's CRITICAL, not this class. |
 | **conservative refusal** | Stale state scoped wider than its cause: a RED verdict that keeps refusing a head after main moved, a pending result that keeps refusing after it settled. | A refusal costs a rerun and never passes something wrong; a wrong pass would be the floor. |
 | **artifact presentation** | A string from an artifact printed verbatim into a parsed line (whitespace, control characters); a classifier that reads a non-zero exit code beside a non-RED verdict as RED. | Display and classification of the repository's own output; it forges no parsed field. |
-| **test gap** | A state-matrix cell without a test, a coverage percentage, a weak or flaky test, a fixture that shares the coordinator's environment. | Category `testing`, below the floor by definition above; a gap is work for the test audit, not a defect in the diff. Precedence for state machines: the specialist still reports each untested cell CRITICAL so `gstack-state-matrix check` proves the matrix complete, and `gstack-state-matrix findings` maps it to INFORMATIONAL per matrix cell before the merge; a wrong row or collapsed kinds stays CRITICAL, and a cell with a second finding keeps both. |
+| **test gap** | A state-matrix cell without a test, a coverage percentage, a weak or flaky test, a fixture that shares the coordinator's environment. | Category `testing`, below the floor by definition above; a gap is work for the test audit, not a defect in the diff. A CRITICAL `testing` finding placed on a test file says that test fails with the diff: the floor's first clause, so it is a blocking defect, fixed in this PR wherever the test file sits (HARN-92); a gap sits on the path of the code it leaves untested. Precedence for state machines: the specialist still reports each untested cell CRITICAL so `gstack-state-matrix check` proves the matrix complete, and `gstack-state-matrix findings` maps it to INFORMATIONAL per matrix cell before the merge; a wrong row or collapsed kinds stays CRITICAL, and a cell with a second finding keeps both. |
 
 A reviewer that wants a class promoted argues it against the floor with a
 reaching input, in the finding, and the owner rules; the table records the
@@ -103,7 +103,9 @@ incomplete coverage, which blocks until the reviewer is rerun.
    review stops for the Captain. The cap limits fix rounds, not Step 11's voices: on gate
    class a stop waits for Step 11's adversarial, outside and targeted voices
    (`NEXT: voices`), so gate code never reaches "ship with open notes" without
-   them (GST-967). The cap approves nothing. This cap counts rounds inside one
+   them (GST-967), and so does a loop that is done (HARN-92): a clean pass before
+   Step 11 ran plans `NEXT: voices`, never `NEXT: done`, so the plan, Step 11's
+   `pass --voices` and the receipt agree that the head still owes them. The cap approves nothing. This cap counts rounds inside one
    run. Across heads and runs the PR's own count applies ([rounds per pull
    request](#rounds-per-pull-request)).
    Owner grants of a fix-check and round grants are gone (GST-3562 part 4):
@@ -248,6 +250,7 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a fix after that read-only review | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)), or the fix goes to a new /gstack-ship run's read-only full review |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
 | a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
+| done (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran`, which plans done (HARN-92) |
 
 GST-3562 A retired the fix-check (`nextStep` plans none; its 3,932,160-case replay
 against main's table is `test/fixtures/review-pins/replays/GST-3562-A.json`), and
@@ -256,7 +259,7 @@ GST-3562 part 4 removed the grants that still planned one.
 `NEXT: voices` runs Step 11 as `done` does, from the last full pass's
 manifest; /gstack-ship then asks the plan again with `--adversarial-ran` (a blocking
 finding the voices queued counts as `--blocking-open`, never a new Step 9), and
-the stop it names stands.
+the stop or done it names stands.
 
 <a id="scoped-pass"></a>
 The **scoped pass is retired** (GST-3562 part 3, 2026-11-24): every round 2 is a

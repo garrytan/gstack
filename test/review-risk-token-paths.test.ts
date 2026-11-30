@@ -16,6 +16,7 @@ import { matchRisk, secretPath } from '../lib/review-risk';
 import { targetedClasses } from '../lib/review-targeted';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
+import { asMainBeforeHarn92 } from './helpers/harn92-replay';
 
 const GODOT_TOKENS = ['class_name UIToken', 'extends RefCounted', 'const COLOR_PRIMARY := Color("#ff6a00")', 'const SPACING_MD := 12', 'const LABEL_PLAY := "Play"'];
 const BENIGN: Record<string, string[]> = {
@@ -160,6 +161,7 @@ describe('GST-1350 no-loss check', () => {
     };
     const gst3562: Record<string, number> = {};
     const gst4140: Record<string, number> = {};
+    const harn92: Record<string, number> = {};
     type Row = { name: string; fullPasses: number; last: string; bits: number; adversarialRan: boolean; targeted: string[]; class: string; depth: string; step: string; dispatches: { role: string; name: string; effort: string; checklists: string[] }[] };
     const grid = (pick: 0 | 1) => {
       const rows: Row[] = [];
@@ -170,14 +172,17 @@ describe('GST-1350 no-loss check', () => {
         for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
           const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
           const input = { paths, added, removed: {}, scope: {}, gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan, targeted: { classes: t } };
-          const replay = asMainBeforeGst3562(input, planReview(input));
+          const harn = asMainBeforeHarn92(input, planReview(input));
+          if (harn.added) harn92[`${pick}:${name}`] = (harn92[`${pick}:${name}`] ?? 0) + 1;
+          const replay = asMainBeforeGst3562(input, harn.plan);
           if (replay.kind) gst3562[`${pick}:${replay.kind}`] = (gst3562[`${pick}:${replay.kind}`] ?? 0) + 1;
           const back = asMainBeforeGst4140(input, replay.plan);
           if (back.kind) gst4140[`${pick}:${back.kind}`] = (gst4140[`${pick}:${back.kind}`] ?? 0) + 1;
           let p = back.plan;
           if (pick && last === 'full' && bits === 8) {
             expect(['full', 'stop', 'voices']).toContain(p.next.step);
-            p = planReview({ ...input, history: { ...history, touchedGate: false } });
+            const mainInput = { ...input, history: { ...history, touchedGate: false } };
+            p = asMainBeforeHarn92(mainInput, planReview(mainInput)).plan;
             expect(p.next).toEqual({ step: 'done', reason: 'the step applied no edits' });
           }
           rows.push({ name, fullPasses, last, bits, adversarialRan, targeted: t, class: p.class, depth: p.depth, step: p.next.step, dispatches: p.dispatches.map(d => ({ role: d.role, name: d.name, effort: d.effort, checklists: d.checklists ?? [] })) });
@@ -214,5 +219,6 @@ describe('GST-1350 no-loss check', () => {
     }]);
     expect(gst3562).toEqual(GST3562_1350_CASES);
     expect(gst4140).toEqual({ '0:outside': 398, '1:outside': 388 });
+    expect(harn92).toEqual({ '0:credentials-json': 6, '0:dotenv': 6, '0:id-rsa': 6, '0:pem': 6, '0:secrets-dir': 6, '0:token-json': 6, '0:token-secret': 6, '0:token-ts': 6, '0:tokens-db': 6, '1:credentials-json': 6, '1:secrets-dir': 6, '1:token-gd': 6, '1:token-json': 6, '1:token-secret': 6, '1:token-ts': 6, '1:tokens-css': 6, '1:tokens-db': 6 });
   });
 });

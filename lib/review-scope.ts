@@ -19,6 +19,7 @@ import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
+import { TEST_PATH_ERE } from './frontend-scope';
 
 export type Locus = 'diff' | 'fix-range' | 'outside';
 export type Kind = 'defect' | 'test-gap' | 'advisory';
@@ -192,9 +193,21 @@ export function mapStateMatrixOutput(text: string): { text: string; mapped: numb
   return { text: lines.join('\n'), mapped };
 }
 
-/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect. */
+const TEST_PATH = new RegExp(TEST_PATH_ERE);
+
+/**
+ * A CRITICAL test finding placed on a test file: the reviewer says that test fails with the diff, which is the floor's first
+ * clause, not a gap (HARN-92). A gap names the code it leaves untested, so it sits on that code's path.
+ */
+function breaksTest(finding: ScopeFinding): boolean {
+  const where = typeof finding.path === 'string' ? finding.path : fingerprintPath(finding.fingerprint);
+  return TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase()) && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !!where && TEST_PATH.test(where);
+}
+
+/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect, a test the diff breaks included. */
 export function kindOf(finding: ScopeFinding): Kind {
   if (finding.advisory === true) return 'advisory';
+  if (breaksTest(finding)) return 'defect';
   if (TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase())) return 'test-gap';
   if (finding.state_matrix === UNTESTED_CELL && String(finding.severity ?? '').toUpperCase() !== 'CRITICAL') return 'test-gap';
   return 'defect';
@@ -222,7 +235,8 @@ export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks
  * the previous pass or in the diff; defer blocking findings outside; note
  * everything else. Step 11's voices and a fix-check read after pass 1 has
  * finished, so even at `--pass 1` their below-floor findings are notes and
- * never send the loop back for another pass (CREW rules 23 and 30a).
+ * never send the loop back for another pass (CREW rules 23 and 30a). A test the diff breaks is fixed wherever the test file
+ * sits: it passed on the base, so it is this PR's defect, never one to defer (HARN-92).
  */
 export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInput): ScopedFinding[] {
   return findings.map(finding => {
@@ -235,7 +249,7 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
     else if (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) scope = 'note';
-    else if (locus === 'outside') scope = !blocking ? 'note' : input.policy === 'diff-plus-blocking' || !placed ? 'fix' : 'defer';
+    else if (locus === 'outside') scope = !blocking ? 'note' : input.policy === 'diff-plus-blocking' || !placed || breaksTest(finding) ? 'fix' : 'defer';
     else if (input.pass <= 1 && !AFTER_PASS_RAISERS.includes(raised)) scope = 'fix';
     else scope = blocking ? 'fix' : 'note';
     return { ...finding, locus, kind, blocking, scope, raised_by: raised };
