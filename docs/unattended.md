@@ -118,7 +118,19 @@ Not every workflow writes this line or a run directory today:
   helper writes its `gate.json` yet (`gstack-gate` renders and parses a gate
   list; it does not create one). Read each skill's own record instead:
   the review-log rows (`gstack-review-read`) for `/review` and the
-  `qa-report-*.md` file for `/qa`. For a `/gstack-ship` run from before the result
+  `qa-report-*.md` file for `/qa`. For `/canary` and `/land-and-deploy`, the
+  one line a controller can read is the one each prints as it finishes:
+  `SKILL_END: recorded outcome=<outcome> duration_s=<seconds>`, from
+  `gstack-skill-end`. The outcome is whatever the session passed in (the
+  skill asks for `success`, `error`, `abort` or `unknown`, and nothing checks
+  it), `duration_s` is `unknown` when the session lost its start time, the
+  line has no `status=` or `run=`, and a session that stops early prints no
+  `SKILL_END` line at all. For evidence rather than a self-report, read
+  `/land-and-deploy`'s CI gate line, `VERDICT <verdict> <sha>` from
+  `gstack-ci-gate` (the verdict is `PASS`, `FAIL`, `PENDING`, `NO_CHECKS` or
+  `ERROR`), and `/canary`'s report in
+  `.gstack/canary-reports/<date>-canary.json`, whose `status` is `HEALTHY`,
+  `DEGRADED` or `BROKEN`. For a `/gstack-ship` run from before the result
   line, read the receipt instead: when the run did not push (an unattended run
   must not), read the receipt file in the child's checkout with
   `gstack-ship-receipt read --body .gstack/tmp/ship-receipt.md --json`;
