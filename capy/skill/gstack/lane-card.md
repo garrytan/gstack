@@ -1,6 +1,6 @@
 # Lane start card
 
-For a crew lane (a thread working for a Captain). Read this once `gstack: ok <revision> for=<skill>` is in hand from this machine's install check, instead of the rest of [SKILL.md](SKILL.md). It keeps what a lane needs between the check and /gstack-ship. Before you run /gstack-ship, read SKILL.md § "Unattended runs for a parent agent" and § "Plan, approve, ship". For anything else (an upgrade that fails, driving /autoplan, loading another workflow, maintenance), read the matching SKILL.md section.
+For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision> for=<skill>` is in hand from this machine's install check, instead of the rest of [SKILL.md](SKILL.md). Before you run /gstack-ship, read SKILL.md § "Unattended runs for a parent agent" and § "Plan, approve, ship". For anything else (a failed upgrade, /autoplan, another workflow), read the matching SKILL.md section.
 
 ## After the check
 
@@ -19,13 +19,13 @@ For a crew lane (a thread working for a Captain). Read this once `gstack: ok <re
 - /gstack-ship runs at the final pushed head before any READY; `SHIP_RECEIPT: pr=<n> head=<head>` names that head, and a later push needs a new /gstack-ship.
 - Run /gstack-ship in this thread (`ship/DRIVER.md`), with its reviewers as your subagents, never in a subagent of its own. After the receipt, read the PR's checks and comments once and run `gstack-ship-queue ready`.
 - Never merge. The controller merges on a recorded standing approval.
-- A first version (an app, a Mac helper, a new route on the owner's box): the plan quotes the owner's messages under `### Owner's words` with a line each, and the build clears `gstack-first-use` (`docs/first-use-check.md`) before any ask to try it or "v1 is ready" report.
+- A first version (an app, a Mac helper, a new route on the owner's box): a new app skips `/autoplan` for one approved page of five day-one steps; the plan quotes the owner's messages under `### Owner's words` with a line each, and the build clears `gstack-first-use` (`docs/first-use-check.md`) before any ask to try it or "v1 is ready" report.
 - UI work (recommended, never a READY prerequisite): once the change renders, run `install.sh --check --for design-review` and `gstack-browser-ensure`, launch with the printed `GSTACK_LAUNCH` line, then `/design-review --build <preview url>`, and paste its one `DESIGN_BUILD:` line in READY. A start that prints `GSTACK_RESULT: skill=design-review status=refused` is `DESIGN_BUILD: unrendered code=INSTALL` (`gstack-design-build admit <saved start output>` prints it). `incomplete` does not count as having run it.
 
 ## Under a Captain
 
 - Asks go to the Captain as a needs-you report, never to the person. Cite a standing approval instead of asking again.
-- A fresh ask is always needed for a product or behaviour decision, spend over a stated cap, anything published outside the repository, a change to a threshold, budget or trial count, closing someone's contribution without landing it, and anything destructive.
+- Always ask fresh for a product or behaviour decision, spend over a stated cap, anything published outside the repository, a change to a threshold, budget or trial count, closing the owner's issue or PR, and anything destructive. Triage outside issues and PRs; ask only in doubt.
 - Record every answer with `gstack-approvals add` or `gstack-approvals import`; `gstack-approvals render` prints the table for your report and the PR body. Full guide: [captain.md](captain.md).
 
 ## Keep context cheap

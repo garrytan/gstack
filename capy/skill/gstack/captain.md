@@ -21,16 +21,19 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   place of it, because a summary repeated unchecked is how a wrong claim reaches the owner.
 - **Scope.** An answer covers the thread and scope it was asked for. It is not a blanket approval for
   later work.
-- **Standing approvals** are the ones the Captain lists in its own rules, for example "merge when green,
-  through a merge train", "paid eval gates are pre-approved" or "a single-case flaky rerun". Cite the rule
+- **Standing approvals** are the ones the Captain lists in its own rules, for example "merge when green",
+  "paid eval gates are pre-approved" or "a single-case flaky rerun". Cite the rule
   (with its date and words) instead of asking again. gstack ships no standing approvals of its own.
 - **Always a fresh ask:**
   - a product or behaviour decision;
   - spend over a stated cap;
   - anything published outside the repository (advisories, releases, posts);
   - a change to a threshold, budget, trial count or test kind;
-  - closing someone's contribution without landing it;
+  - closing the owner's own issue or PR;
   - anything destructive or irreversible.
+- **Outside issues and PRs need no ask.** Triage each on arrival: fix a valid bug, take a plainly correct
+  small fix, close an irrelevant, invalid or incomplete one politely, saying what is missing, and ask only
+  when in doubt.
 - **Observable questions are not the person's to answer.** A question a command, a render or a measurement
   can settle locally, read-only and for free ("is the new path faster", "does the test endpoint take this
   payload", "does the test still fail") is settled by the thread: it runs the thing and reports the result.
@@ -51,7 +54,7 @@ cited standing approval).
 gstack-approvals add --ask "Spend up to \$40 on a paid eval rerun for the ship cases" \
   --words "yes go" --by "Garry (via GStack Minder)" --scope "one rerun of the 6 ship cases, cap \$40"
 gstack-approvals add --outcome standing --ask "Merge #3330 when green" \
-  --words "yes merge when green" --by "Garry, 2026-10-16 (Captain rule)" --scope "every crew PR, through a train"
+  --words "yes merge when green" --by "Garry, 2026-10-16 (Captain rule)" --scope "every crew PR"
 gstack-approvals import --autoplan <run dir> --by Garry   # after gstack-autoplan answer; idempotent
 gstack-approvals import --autoplan <run dir> --by Garry --stack b1,b2   # a stacked PR set: every branch, or none
 gstack-approvals render                                    # the ## Approvals section
@@ -139,7 +142,9 @@ autoplan gate, write the same five parts by hand.
 
 ## 4. Merge asks: the shape
 
-Every PR you send READY on, and the READY report itself, has:
+Every PR you send READY on, and the READY report itself, has the items below. In the PR body they sit in
+collapsed sections under at most three plain lines (what changed for a user, why, and anything the reader has
+to do), with Agent notes last.
 
 1. **What changed.** One to three before/after images, highest-signal first, each with a one-line caption
    (what changed and why) and a collapsed text version under it.

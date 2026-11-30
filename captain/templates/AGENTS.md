@@ -17,7 +17,8 @@ again. Append; never rewrite an owner's words.
   batched.
 
 ## Merging (<owner>, <date>: "<words>")
-- One controller merges, through a train (`/captain`, the merge-train section). Lanes send
+- One controller merges (`/captain`): under `merge: direct` each PR lands on its own green
+  head with `gstack-ship-queue land --pin`, otherwise through a train. Lanes send
   READY and never merge. Standing approval to merge when green: "<words>".
 - A merge outside a train costs a backstop gate; none without the owner's words.
 
