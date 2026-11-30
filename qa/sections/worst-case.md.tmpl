@@ -7,11 +7,11 @@ fixture and fix clear breaks; /qa-only changes nothing in the repository.
 
 ## 1. Data safety comes first
 
-- Worst-case data enters only through in-memory or mock layers: the fixture or seed file
-  the demo data already comes from, a mock or stubbed API handler, component props or a
-  story, or an in-memory store. Never write it to a database (local, shared or production)
-  and never send it to a remote API, staging included.
-- If the screen gets its data only from a live database or remote API, stop before any
+- Worst-case data enters only through in-memory or mock layers: the fixture file the demo
+  data already comes from, a mock or stubbed API handler, component props or a story, or an
+  in-memory store. Never write it to a database (local, shared or production), a database
+  seed file included, and never send it to a remote API, staging included.
+- If the screen gets its data only from a live database, a database seed or a remote API, stop before any
   write and use AskUserQuestion: A) add a small dev-only mock at the fetch boundary (/qa
   only), B) inject the data in the browser only, C) skip the worst-case pass. /qa-only
   offers B and C.
@@ -37,8 +37,7 @@ section's `sections/` folder) in full. If it is missing, say so and use the valu
 it would cover: names, emails and URLs, labels and translations, counts, locale numbers,
 long lists and missing optional fields.
 
-Pick values that fit each row's type and real limit: things a real person could enter or a
-real system could return, never past a limit the data cannot exceed. Build one worst-case
+Pick plausible values that fit each row's type and stay within its real limit. Build one worst-case
 fixture next to the demo data, in the same format and loader. Spread the failures across
 the first visible rows (the hardest value in row 1, one hard field per row) so one screen
 shows them, and keep some rows ordinary. Add **empty**, **one** and **many** states (many

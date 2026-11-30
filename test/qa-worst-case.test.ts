@@ -31,6 +31,8 @@ describe('worst-case data pass wiring', () => {
   test('data enters only through mock layers, and live-only data stops with exact options', () => {
     expect(SECTION).toContain('Never write it to a database (local, shared or production)');
     expect(SECTION).toContain('never send it to a remote API');
+    expect(SECTION).toContain('a database\n  seed file included');
+    expect(SECTION).not.toContain('fixture or seed file');
     expect(SECTION).toMatch(/A\) add a small dev-only mock at the fetch boundary \(\/qa\s+only\), B\) inject the data in the browser only, C\) skip the worst-case pass\. \/qa-only\s+offers B and C\./);
     expect(SECTION).toContain('Never fake a state by editing markup');
   });
