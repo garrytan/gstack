@@ -80,8 +80,8 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
       expect(r.error).toBeUndefined();
       return r.stdout.trim();
     };
-    const scratch = (tmpdir: string) => run(bashBlock('mktemp -d').replaceAll('<REPORT_DIR, repo-relative>', REPORT), tmpdir);
-    const check = (dir: string) => run(bashBlock('WORST_CASE_TREE').replaceAll('<REPORT_DIR, repo-relative>', REPORT).replaceAll('<WORST_CASE_SCRATCH path>', dir), ROOT);
+    const scratch = (tmpdir: string) => run(bashBlock('WORST_CASE_SCRATCH: $_WC_REAL'), tmpdir);
+    const check = () => run(bashBlock('WORST_CASE_TREE'), ROOT);
     const writeReport = () => {
       fs.mkdirSync(path.join(root, REPORT, 'screenshots'), { recursive: true });
       fs.writeFileSync(path.join(root, REPORT, 'qa-report-localhost-2026-11-30.md'), '# report\n');
@@ -101,24 +101,24 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
 
   test('a report-only pass that writes only its report and scratch fixture is unchanged', () => {
     const app = product();
-    const dir = started(app);
+    started(app);
     app.writeReport();
-    expect(app.check(dir)).toBe('WORST_CASE_TREE: unchanged');
+    expect(app.check()).toBe('WORST_CASE_TREE: unchanged');
   });
 
   test('a tracked source edit is caught', () => {
     const app = product();
-    const dir = started(app);
+    started(app);
     app.writeReport();
     fs.appendFileSync(path.join(app.root, 'src/members.json'), '[]\n');
-    expect(app.check(dir)).toBe('WORST_CASE_TREE: CHANGED');
+    expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
   });
 
   test('a fixture left in the repository is caught', () => {
     const app = product();
-    const dir = started(app);
+    started(app);
     fs.writeFileSync(path.join(app.root, 'src/members.worst-case.json'), '[]\n');
-    expect(app.check(dir)).toBe('WORST_CASE_TREE: CHANGED');
+    expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
   });
 
   test('a scratch folder that would land inside the repository is refused and removed', () => {
@@ -128,6 +128,7 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
     expect(app.scratch(inside)).toBe('WORST_CASE_SCRATCH: refused (inside the repository; set TMPDIR outside it)');
     expect(fs.readdirSync(inside)).toEqual([]);
     fs.rmdirSync(inside);
+    expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
     expect(app.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
   });
 });
