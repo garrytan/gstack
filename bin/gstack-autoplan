@@ -539,8 +539,9 @@ async function main(argv: string[]): Promise<number> {
         const state = readState(out);
         refuseCeoOnly(state, 'recommend');
         const lines = recommendGate(state, Number(rev), item.toLowerCase(), option.toLowerCase(), basis.trim(), flag(rest, '--by') ?? 'parent');
+        const cost = gateCostOf(state, out);
         writeState(state);
-        emit(json, [...lines, resultLineFor(state.status, out)], { run: state.run, status: state.status, gate_rev: state.gate_rev, out });
+        emit(json, [...(cost?.will_reopen.length ? [...lines.filter(l => !l.startsWith('RELAY: ')), willReopenLine(cost, out)] : lines), resultLineFor(state.status, out)], { run: state.run, status: state.status, gate_rev: state.gate_rev, out });
         return EXIT.ok;
       }));
     }

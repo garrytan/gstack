@@ -29,7 +29,7 @@ import { FILES, RunError, journal as journalRow, now, readDecisions, voiceRows, 
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
 import { evaluateCarry, gateEvidence, voidPendingCheck } from './autoplan-carry';
 import { buildEli5, capyRelayLine } from './captain-brief';
-import { FINDING_ORIGIN, RULING_ORIGIN, openEarlier, previousReview, reviewRows, settledIds } from './autoplan-confirm';
+import { FINDING_ORIGIN, RULING_ORIGIN, carriedFindings, openEarlier, previousReview, reviewRows, settledIds } from './autoplan-confirm';
 import { lineText } from './autoplan-owner-text';
 import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, narrowedQuoteOf, ownerApprovedEarlier, ownerContext, ownerQuoteOf, ownerSettled, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
 import { phaseClose } from './autoplan-timing';
@@ -285,18 +285,28 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       push({ id: `d${++d}`, title: `${f.title} [${f.id}]`, kind: 'auto', recommended: 'a', phase, item_class: 'challenge1', why, ...(f.changes ? { changes: f.changes } : {}),
         cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: [KEEP('keep your direction'), { key: 'b', text: 'accept the change', changes_plan: true }] }, f.id);
     }
-    // An open Critical or High finding the items above do not cover: rec applies its fix to the plan.
+    // An open Critical or High finding the items above do not cover: rec applies its fix to the plan. An earlier round's
+    // finding or disagree item nobody answered (a pre-owner revise archived its gate) comes back in the shape it was asked.
     const pairedOutside = new Set(twins.values());
-    for (const f of [...native, ...outside] as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>) {
-      if (f.voice === 'outside' && pairedOutside.has(f.id)) continue;
-      const group = [f, ...(twins.has(f.id) ? [byId.get(twins.get(f.id)!)!] : [])] as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>;
+    const groups = [...native, ...outside].filter(f => !(f.voice === 'outside' && pairedOutside.has(f.id))).map(f => ({ rows: [f, ...(twins.has(f.id) ? [byId.get(twins.get(f.id)!)!] : [])], earlier: false }));
+    const stillOpen = '; raised in an earlier round and still open (the plan was revised before its gate was answered)';
+    for (const g of carriedFindings(state, phase, [...native, ...outside])) {
+      const n = g.rows.find(r => r.voice === 'native'), o = g.rows.find(r => r.voice === 'outside');
+      if (g.answered || g.rows.some(r => challenged.has(r.id))) continue;
+      if (g.item_class !== 'disagree' || !n || !o) { groups.push({ rows: g.rows, earlier: true }); continue; }
+      push({ id: `d${++d}`, title: `${n.title} [${n.id} vs ${o.id}]`, kind: 'auto', recommended: 'a', phase, item_class: 'disagree',
+        why: `voices disagree: native ${n.severity}, outside ${o.severity}${stillOpen}`, cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
+        options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `outside position (${o.severity})`, changes_plan: true }] }, `${n.id}+${o.id}`);
+    }
+    for (const { rows, earlier } of groups) {
+      const group = rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>, f = group[0]!;
       if (group.some(g => challenged.has(g.id) || (g.user_challenge && directionIsOwners(owner, [g])) || g.settled_by)) continue;
       const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
       if (!severity) continue;
       const ids = group.map(g => g.id);
       const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
       push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', phase, item_class: 'finding', finding: ids,
-        why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
+        why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);
     }
   }

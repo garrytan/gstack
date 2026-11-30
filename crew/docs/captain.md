@@ -388,7 +388,9 @@ prints that from the plan's `## ELI5`, `## Before → after`, `## Why it matters
 `gate.json`, so `gstack-gate render` opens with them), with the cost lines
 (`GATE_SPEND:`, `GATE_REC_COST:`) and a last line for the controller; a plan missing a
 section exits `CAPTAIN_BRIEF_INCOMPLETE`, so the lane adds the section and renders again
-([capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) § 3 lists them). The lane
+([capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) § 3 lists them), and a gate
+whose answer would reopen review (`GATE_WILL_REOPEN_REVIEW: yes`) exits `CAPTAIN_BRIEF_WILL_REOPEN`,
+so the lane revises first and passes `--allow-reopen` only for a real product fork. The lane
 sends it whole, as a needs-you report, and builds nothing yet.
 
 **What the controller relays.** One ask to the owner in shape B below, its choices in

@@ -618,7 +618,14 @@ The example above is the full run. The first `next` also takes `--kind`:
    onto a `uc` item. Without that
    section the default stays, plus one `confirm_direction` auto item when a
    one-voice challenge keeps it. An earlier round's open challenge stays until
-   answered or marked fixed (`resolves`). `### Day one` and `### What it won't
+   answered or marked fixed (`resolves`). So does an earlier Critical or High
+   finding (or disagree) item nobody answered because `revise` ran while the
+   gate was pending: it comes back once, in its old shape, unless a Critical or
+   High finding repeats it or a row `resolves` it; answered items never return.
+   `GATE_WILL_REOPEN_REVIEW: yes` (with `recommend`'s output, no `RELAY:` line)
+   means relaying now reopens review: revise first, or relay a real product
+   fork with `gstack-owner-brief render --captain --allow-reopen`, which
+   otherwise refuses with `CAPTAIN_BRIEF_WILL_REOPEN`. `### Day one` and `### What it won't
    do yet` add `day_one` and `cut` approval items (a missing day-one page on a
    UI plan, each `assumed` row, each cut that drops a day-one row) and one
    `cuts` auto item for the rest. A first version (a `### Day one` section or
