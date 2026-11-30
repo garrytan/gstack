@@ -7641,10 +7641,12 @@ used.
 ### `APPROVAL_DIFF_UNREADABLE`
 
 **Meaning.** The base resolved and its approval classes were read, but the
-branch's own diff could not be: `git diff` failed, or the added lines gstack
-parsed for a file disagree with git's count for that file. Nothing was
-checked, so `check` exits 3 and `gstack-ship-receipt write` writes no
-receipt. The line names the file and both counts.
+branch's own diff could not be: `git diff` failed, git's per-file line counts
+hold an entry that is not one file's count, the counts and the changed-file
+list disagree on a file, or the added lines gstack parsed for a file disagree
+with git's count for that file. Nothing was checked, so `check` exits 3 and
+`gstack-ship-receipt write` writes no receipt. The line names the file, and
+both counts when they disagree.
 
 **Fix.** Rerun once on the same head. If the same line comes back, report it as
 a gstack bug with that line. Fetching the base does not help.

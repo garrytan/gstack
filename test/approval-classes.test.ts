@@ -420,10 +420,11 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     }
   }, 60_000);
 
+  const tail = Array.from({ length: 40 }, (_, i) => (i % 2 ? '' : `// tail ${i} `.padEnd(60, 'x')));
+  const cache = (mid: string[]) => ['head', ...mid, ...tail].join('\n') + '\n';
+
   test('GST-4331: an edit whose blank line git aligns differently at -U0 and at its default context is scanned, not refused', () => {
     const repo = classRepo();
-    const tail = Array.from({ length: 40 }, (_, i) => (i % 2 ? '' : `// tail ${i} `.padEnd(60, 'x')));
-    const cache = (mid: string[]) => ['head', ...mid, ...tail].join('\n') + '\n';
     repo.git('checkout', '-q', 'main');
     commit(repo, { 'src/cache.ts': cache(['old1', 'old2', '', 'old3']) }, 'base cache');
     repo.git('push', '-q', 'origin', 'main');
@@ -440,5 +441,75 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     expect(w.status).toBe(EXIT.fail);
     expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/cache\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
   }, 30_000);
+
+  test('GST-4365: tabbed, binary, deleted and realigned files in one diff are scanned, not refused, and no patch text reaches the line counts', () => {
+    const repo = classRepo();
+    repo.git('checkout', '-q', 'main');
+    commit(repo, {
+      'scripts/baseline.tsv': 'file\tkind\tcount\nlib/a.ts\tcatch_empty\t3\nlib/b.ts\tcatch_log\t1\n',
+      'Makefile': 'build:\n\tbun run build\n',
+      'cmd/main.go': 'package main\n\nfunc main() {\n\tprintln("a")\n}\n',
+      'assets/logo.png': '\u0000PNG\u0001old',
+      'docs/old.md': 'old\n',
+      'src/cache.ts': cache(['old1', 'old2', '', 'old3']),
+    }, 'base files');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--ff-only', 'main');
+    fs.rmSync(path.join(repo.work, 'docs', 'old.md'));
+    commit(repo, {
+      'scripts/baseline.tsv': 'file\tkind\tcount\nlib/a.ts\tcatch_empty\t3\nlib/b.ts\tcatch_log\t2\nlib/c.ts\tcatch_empty\t\t4\n',
+      'Makefile': 'build:\n\tbun run build && bun test\n',
+      'cmd/main.go': 'package main\n\nfunc main() {\n\tprintln("b")\n}\n',
+      'assets/logo.png': '\u0000PNG\u0001new',
+      'src/cache.ts': cache(['new1', 'new2', 'new3', 'new4', 'new5', 'new6', 'new7', 'new8', '', 'new9']),
+      'src/config.ts': 'export const DEFAULT_TOKENMAX = true;\n',
+    });
+    expect(repo.git('diff', '--unified=0', 'main', 'HEAD', '--', 'scripts/baseline.tsv')).toMatch(/^@@ [^@]+ @@ lib\/a\.ts\tcatch_empty\t3$/m);
+    const c = check(repo);
+    expect(c.err).not.toMatch(/APPROVAL_(SOURCE_UNAVAILABLE|DIFF_UNREADABLE)|catch_empty|diff --git/);
+    expect(c.status, c.err).toBe(EXIT.fail);
+    expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/config\.ts:1 \(pattern\)/m);
+    const w = write(repo, '');
+    expect(w.status).toBe(EXIT.fail);
+    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/config\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
+  }, 30_000);
+
+  test('GST-4365: a git that prints no numstat beside --unified or --no-patch, as before 2.42, still gets the counts', () => {
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const repo = defaultRepo();
+    const dir = path.join(repo.root, 'git-shim-old');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in *" --numstat "*" --unified"*|*" --numstat "*" -U"*|*" --numstat "*" --no-patch "*|*" --unified"*" --numstat "*|*" --no-patch "*" --numstat "*) exit 0 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], { PATH: `${dir}:${process.env.PATH ?? ''}` });
+    expect(c.err).not.toMatch(/APPROVAL_DIFF_UNREADABLE/);
+    expect(c.status, c.err).toBe(EXIT.fail);
+    expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/config\.ts:1 \(pattern\)/m);
+  }, 30_000);
+
+  test('GST-4365: line counts that miss a changed file or carry patch text still fail closed with APPROVAL_DIFF_UNREADABLE', () => {
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const shims = [
+      { name: 'empty-counts', arm: '*" --numstat "*) exit 0 ;;', reason: /git's line counts and the changed files disagree on src\/(config|other)\.ts/ },
+      { name: 'dropped-file', arm: `*" --numstat "*) printf '1\\t0\\tsrc/config.ts\\0'; exit 0 ;;`, reason: /git's line counts and the changed files disagree on src\/other\.ts/ },
+      { name: 'patch-text', arm: `*" --numstat "*) "${real}" "$@"; printf 'diff --git a/x b/x\\n+a\\tb\\tc\\n'; exit 0 ;;`, reason: /git's line counts for [0-9a-f]{40}(?: \S+)? hold an entry that is not one file's count/ },
+    ];
+    for (const shim of shims) {
+      const repo = classRepo();
+      commit(repo, { 'src/config.ts': 'export const DEFAULT_TOKENMAX = true;\n', 'src/other.ts': 'export const other = 1;\n' });
+      const dir = path.join(repo.root, `git-shim-${shim.name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in ${shim.arm} esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH ?? ''}` };
+      const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], env);
+      expect(c.status, shim.name).toBe(EXIT.refused);
+      expect(c.err, shim.name).toMatch(shim.reason);
+      expect(c.err, shim.name).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
+      expect(c.err, shim.name).not.toMatch(/diff --git/);
+      const w = write(repo, '', [], env);
+      expect(w.status, shim.name).toBe(EXIT.fail);
+      expect(w.err, shim.name).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
+    }
+  }, 60_000);
 });
 
