@@ -251,7 +251,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
     const cleared = `cleared ${url}/attempts/1`;
     const PROFILE: RunProfile = { workflow: 'a.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['scope', 'job'], artifact: 'tested-tree', skippable: { jobs: ['job'], gate: 'scope', scripts: ['scripts/scope.sh'] } };
-    const run = (o: { job?: string | ApiJob[]; gate?: string; event?: string; at?: string; profile?: RunProfile; unchanged?: (p: RunProfile) => string | null; log?: string }) => {
+    const run = (o: { job?: string | ApiJob[]; gate?: string; event?: string; at?: string; profile?: RunProfile; unchanged?: (p: RunProfile, head?: string) => string | null; log?: string }) => {
       const jobs = Array.isArray(o.job) ? o.job : [{ id: 7, name: 'scope', conclusion: o.gate ?? 'success' }, { name: 'job', conclusion: o.job ?? 'success' }];
       const c = runOfWorkflow(repo, o.at ?? head, 'a.yml', undefined, jobs);
       const read = c.deps.run;
@@ -279,6 +279,16 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     expect(msg(run({ job: 'skipped', profile: opted }))).toContain('reason=job_skipped');
     expect(msg(run({ job: 'skipped', profile: opted, log: '2026-10-29T10:01:00.0000000Z GSTACK_SKIP job' }))).toBe(cleared);
     expect(msg(run({ job: 'skipped', profile: opted, log: '2026-10-29T10:01:00.0000000Z GSTACK_SKIP job', event: 'push' }))).toContain('reason=job_skipped');
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: PROFILE, unchanged: (_p, rev) => (rev === head ? null : `compared at ${rev}, not the run's head`) }))).toBe(cleared);
+    const rerun = runOfWorkflow(repo, head, 'a.yml', undefined, [{ name: 'job', conclusion: 'success' }]);
+    let reads = 0;
+    const first = rerun.deps.run;
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: { ...rerun, deps: { ...rerun.deps, run: id => (reads++ ? { ...first(id), run_attempt: 2, status: 'in_progress', conclusion: null } : first(id)) } } }, repo.work))).toContain('reason=run_changed — run 300 moved to attempt 2 (in_progress) while it was being verified');
+    fs.writeFileSync(path.join(repo.work, '.github/workflows/e.yml'), 'name: E\non: [workflow_dispatch]\njobs:\n  cell:\n    name: ${{ matrix.label }}\n    runs-on: macos-latest\n    strategy:\n      matrix:\n        label: [mac]\n    steps:\n      - run: echo e\n');
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'expression-named job');
+    const named: PregateFile = { ...file, head: repo.git('rev-parse', 'HEAD'), tree: repo.git('rev-parse', 'HEAD^{tree}'), requires_remote: [...base.requires_remote!, { lane: 'e.yml/cell', platform: 'macos', workflow: 'e.yml', job: 'cell', tests: ['test/a.test.ts'], receipt: null }] };
+    expect(msg(clearDecision(named, 'e.yml/cell', { runUrl: url, evidence: runOfWorkflow(repo, named.head!, 'e.yml', undefined, [{ name: 'docs-scope', conclusion: 'success' }]) }, repo.work))).toContain('reason=job_missing — e.yml\'s cell job is named only by an expression');
   }, 120_000);
 
   test('a reusable-workflow lane (workflow_call only) clears from a run of a caller whose job uses ./.github/workflows/<lane workflow>; an unrelated workflow still refuses, and no fix line dispatches a workflow without workflow_dispatch (GST-971)', async () => {

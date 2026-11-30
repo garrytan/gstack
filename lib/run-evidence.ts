@@ -195,7 +195,7 @@ export const normalPath = (f: string): string => f.replace(/^(\.\/)+/, '');
  * The verdict for run `runRef` under `profile`. `vetoHeads` are further heads
  * whose newer runs of the same workflow can veto (the consumer's own head).
  */
-export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove }): RunVerdict {
+export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove }): RunVerdict {
   const id = parseRunRef(o.runRef, o.repo);
   if (id === null) return fail('run_ref_invalid', `${JSON.stringify(o.runRef)} is not a run id or a run URL on ${o.repo}`);
   const p = o.profile;
@@ -306,20 +306,20 @@ const SKIP_LOG_LINE = /^\S+Z GSTACK_SKIP (.+?)\r?$/;
 /**
  * Why job `name`, skipped in `run`'s attempt `jobs` (or, in an opted-in workflow_dispatch run, left out by its matrix), does not
  * count as `p`'s gate skipping it; null when it does (GST-1190). The job is one `skippable` lists, the `gate` job succeeded in
- * the same attempt, and `unchanged` finds the workflow and the gate's inputs byte-identical to the base; a caller that passes no
+ * the same attempt, and `unchanged` finds the workflow and the gate's inputs at the run's head byte-identical to the base; a caller that passes no
  * `unchanged` (main-push reuse, land's merged-tree run) never accepts a skip. A pull_request run's gate diffs against the pull
  * request's base. A workflow_dispatch run counts only when the base profile sets `skippable.dispatch` (its gate diffs against
  * the base on a dispatch too) and the gate job's own log holds `GSTACK_SKIP <name>` (GBRA-108); a push run never counts.
  * `logs` caches each gate log read.
  */
-export function skipRefusal(deps: RunDeps, run: ApiRun, jobs: ApiJob[], p: RunProfile, name: string, unchanged: ((p: RunProfile) => string | null) | undefined, at: string, logs = new Map<number, string>()): string | null {
+export function skipRefusal(deps: RunDeps, run: ApiRun, jobs: ApiJob[], p: RunProfile, name: string, unchanged: ((p: RunProfile, head?: string) => string | null) | undefined, at: string, logs = new Map<number, string>()): string | null {
   const skip = p.skippable;
   if (!skip?.jobs.includes(name)) return `${at}'s ${name} job was skipped`;
   const dispatch = run.event === 'workflow_dispatch' && skip.dispatch === true;
   if (run.event !== 'pull_request' && !dispatch) return `${at}'s ${name} job was skipped in a ${run.event} run; only a pull_request run's gate diffs against the PR base, so only its skip counts${run.event === 'workflow_dispatch' ? ' (a workflow_dispatch skip counts only when the base profile sets skippable.dispatch)' : ''}`;
   const gate = jobs.filter(j => j.name === skip.gate);
   if (gate.length !== 1 || gate[0]!.conclusion !== 'success') return `${at}'s ${name} job was skipped and its gate job ${skip.gate} ${gate.length === 1 ? `concluded ${gate[0]!.conclusion}` : gate.length ? 'is ambiguous' : 'is missing'}`;
-  const changed = unchanged ? unchanged(p) : 'no base copy of the workflow was compared';
+  const changed = unchanged ? unchanged(p, run.head_sha) : 'no base copy of the workflow was compared';
   if (changed) return `${at}'s ${name} job was skipped, but ${changed}, so this branch decided the skip`;
   if (!dispatch) return null;
   const id = gate[0]!.id;
@@ -427,7 +427,7 @@ export function uncoveredFiles(inventory: string[], evidence: RunEvidence[], ski
 /** What a run check reads: the repository, the verifier's dependencies, the base branch's profiles and the clock. */
 /** `unchanged` (the lane carry and pregate's run clears, never main-push reuse): null when a profile's workflow and gate inputs match the base, else which file differs. */
 /** `onlyBaseMoved`: onlyBaseMoved bound to the checkout and its base branch, so a lane carry counts a run whose base moved (GST-3567). */
-export interface RunSource { repo: string; deps: RunDeps; profiles: Record<string, RunProfile>; now: Date; unchanged?: (p: RunProfile) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: (p: RunProfile) => boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove }
+export interface RunSource { repo: string; deps: RunDeps; profiles: Record<string, RunProfile>; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: (p: RunProfile) => boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove }
 export type FromRunVerdict = { ok: true; evidence: RunEvidence; receipt: string } | { ok: false; reason: string; detail: string };
 
 /**

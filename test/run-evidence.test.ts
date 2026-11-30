@@ -507,6 +507,7 @@ describe('workflow_dispatch path skips behind an opted-in gate (GBRA-108)', () =
 
   test('a dispatch run whose gate succeeded, printed the skip line for each job and ran unchanged inputs counts, skipped or matrix-excluded', () => {
     expect(outcome(verify(skipped()))).toEqual(['ok', [ARM, X64]]);
+    expect(outcome(verify(skipped(), { unchanged: (_p, rev) => (rev === HEAD ? null : `compared at ${rev}`) }))).toEqual(['ok', [ARM, X64]]);
     expect(outcome(verify(skipped({ jobs: [{ name: 'full-suite', conclusion: 'success' }, { id: 7, name: 'changes', conclusion: 'success' }, { name: ARM, conclusion: 'success' }, { name: X64, conclusion: 'success' }] }), { log: new Error('never read') }))).toEqual(['ok', undefined]);
   });
 

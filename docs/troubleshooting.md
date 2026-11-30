@@ -5077,7 +5077,8 @@ ran at a commit other than pregate.json's head), `tree_mismatch` (that head's
 tree is not pregate.json's tree), `job_missing` (the lane's job is not in the
 run), `job_not_success` (the lane's job or one of its matrix cells failed, was
 cancelled or timed out) or `job_skipped` (the lane's job was skipped, and no
-base run profile's gate verifiably decided that skip; GST-4324). Each prints a
+base run profile's gate verifiably decided that skip; GST-4324), or `run_changed`
+(a new attempt of the run started while it was being read). Each prints a
 fix line; clear again with a finished green run of the lane's own workflow at
 pregate.json's head in which the lane's job ran
 ([run evidence](pregate.md#run-evidence)). For a lane whose

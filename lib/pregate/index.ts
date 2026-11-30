@@ -285,7 +285,7 @@ function userPolicyChange(file: PregateFile): string | null {
 
 export interface ClearInput { runUrl?: string; bundleLane?: string; receiptPath?: string; runs?: string[]; evidence?: RunCheck; flaky?: FlakyInput; allowRepoCommands?: boolean; /** The branch whose run profiles `evidence` holds (gstack-pregate clear: the record's own); absent, origin/HEAD's. */ base?: string }
 /** What a run clear needs: the base branch's run profiles, the verifier's dependencies, the clock, and the remote gate's inventory. */
-export interface RunCheck { repo: string; deps: RunDeps; profiles: Record<string, RunProfile>; gateRuns: RemoteGateRuns | null; now: Date; unchanged?: (p: RunProfile) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: (p: RunProfile) => boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; inventory: (command: string, tree: string, selected?: string[]) => string[] | { error: string }; failures?: FailureDeps }
+export interface RunCheck { repo: string; deps: RunDeps; profiles: Record<string, RunProfile>; gateRuns: RemoteGateRuns | null; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: (p: RunProfile) => boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; inventory: (command: string, tree: string, selected?: string[]) => string[] | { error: string }; failures?: FailureDeps }
 export type ClearDecision = { receipt: string; attested: boolean; substitution?: PregateReceiptSubstitution; exception?: PregateException } | { refused: 'usage' | 'PREGATE_RECEIPT_INVALID'; message: string; fix?: string };
 
 /**
@@ -390,6 +390,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     } else {
       const own = jobs.filter(j => new RegExp(`^${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`).test(j.name));
       const runsIt = `clear with a ${target.workflow} run in which that job runs${dispatch ? ` (gh workflow run ${target.workflow} --ref <branch>)` : ''}, ${green}`;
+      if (!jobName.replace(/\$\{\{.*?\}\}/g, '').trim()) return invalid(`job_missing — ${target.workflow}'s ${target.job} job is named only by an expression (${jobName}), so no job in ${at} can be matched to it`, `give the job a name with literal text, then ${runsIt}`);
       if (!own.length) return invalid(`job_missing — ${at} has no job named "${jobName}", so ${lane} did not run in it`, runsIt);
       const red = own.find(j => j.conclusion !== 'success' && j.conclusion !== 'skipped');
       if (red) return invalid(`job_not_success — ${at}'s ${red.name} job concluded ${red.conclusion}`, `rerun it (gh run rerun ${id} --failed${dispatch ? `, or gh workflow run ${target.workflow} --ref <branch>` : ''}), ${green}`);
@@ -398,6 +399,10 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
         if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
       }
     }
+    let moved: string | null;
+    try { moved = runChanged(evidence.deps, id, run.run_attempt); }
+    catch (e: any) { return invalid(`api_error — reading run ${id} again failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
+    if (moved) return invalid(`run_changed — ${moved}`, `wait for run ${id} to finish green, ${green}`);
     return { receipt: `https://github.com/${repo}/actions/runs/${id}/attempts/${run.run_attempt}`, attested: false };
   }
   const receipt = input.runUrl ?? (input.bundleLane ? `bundle-lane:${input.bundleLane}` : undefined);

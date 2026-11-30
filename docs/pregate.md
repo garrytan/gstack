@@ -950,7 +950,7 @@ dispatched branch's open pull request, say) can opt a profile in with `"dispatch
    job, printed by the gate (`echo "GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4"`), so the gate, not a dispatch
    input, decided the skip;
 3. the workflow file and every gate input (`skippable.scripts`, the paths the gate's steps name, `package.json` when it
-   runs a package script) are byte-identical to `origin/<base>`.
+   runs a package script) are byte-identical at the run's head commit and at `origin/<base>`.
 
 A job that failed, was cancelled or timed out still refuses as `job_not_success`; a skip without the gate's line, with a
 red or missing gate, with changed gate inputs, of a job `skippable` does not list, or in a `push` run refuses as
@@ -1190,7 +1190,10 @@ a cell a dynamic matrix left out is not checked) must have succeeded (`job_not_s
 skipped cell counts only when a base run profile on the same workflow lists it
 under `skippable` and the skip passes that profile's gate checks
 ([skippable](#skippable), [on a dispatch](#skippable-dispatch)); any other skip
-refuses as `job_skipped`. The test files and age are not checked there; that is
+refuses as `job_skipped`. A job named only by an expression (`name: ${{ matrix.label }}`)
+refuses as `job_missing`, since no run job can be matched to it, and the run is
+read again before the receipt is written (`run_changed` when a new attempt
+started meanwhile). The test files and age are not checked there; that is
 what a run profile adds. `test_backend/<backend>` lanes and `--bundle-lane` are
 unchanged. When the base config or the GitHub origin cannot be read, `--run`
 fails, and so do `--run-url` and `--bundle-lane` unless the base was read and
