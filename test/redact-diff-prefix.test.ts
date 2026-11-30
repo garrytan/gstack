@@ -47,6 +47,7 @@ const SAMPLES: Record<string, string> = {
   "pem.private_key": j("-----BEGIN RSA ", "PRIVATE KEY-----"),
   "db.url_with_password": j("postgres://admin:", "Xk9pQ2vLm7Rt", "@db.acme.io/prod"),
   "creds.basic_auth_url": j("https://deploy:", "Xk9pQ2vLm7Rt", "@ci.acme.io/hook"),
+  "creds.basic_auth_url_reserved_host": j("https://deploy:", "Xk9pQ2vLm7Rt", "@ci.example.com/hook"),
   "stripe.publishable": j("pk_live_", "a1B2c3D4e5F6g7H8i9J0k1L2"),
   "google.api_key": j("AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
   "jwt": ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),

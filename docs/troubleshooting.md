@@ -3156,7 +3156,9 @@ any case, optional port), or when the URL is the literal documentation form
 addresses and every other name still block, because local and staging
 passwords are often real. A URL with a second `@` or a `\` after the host
 also blocks: a parser can send it to a different host than the one it names
-(#4909).
+(#4909). An exempt URL is still reported, as the LOW finding
+`creds.basic_auth_url_reserved_host`, so redacted logs and evidence keep
+masking it; LOW findings never block a push or pregate.
 
 **Fix.** Put fake credentials in fixtures on a reserved host, for example
 `proxy.example:8080` or `svc.test`. If the credential is real, rotate it.

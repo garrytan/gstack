@@ -806,7 +806,9 @@ const POSTGRES_LOOPBACK_DEFAULT =
 
 /**
  * #4909: an HTTP(S) URL whose credentials can never reach a real server, so
- * creds.basic_auth_url skips it. Either the host is a name RFC 2606 / RFC 6761
+ * creds.basic_auth_url skips it and creds.basic_auth_url_reserved_host reports
+ * it LOW instead: nothing blocks on it, and redacted output still masks it.
+ * Either the host is a name RFC 2606 / RFC 6761
  * reserve and that never resolves (`example`, `example.com`, `example.net`,
  * `example.org` and their subdomains, `*.test`, `*.invalid`; any case, one
  * optional trailing dot, optional numeric port), or the URL is the literal
@@ -1940,6 +1942,15 @@ export const PATTERNS: RedactPattern[] = [
     // or the URL cannot carry a live credential (reserved host, doc form).
     validate: (span) =>
       !urlPasswordIsPlaceholder(span) && !BASIC_AUTH_RESERVED_HOST.test(span) && !BASIC_AUTH_DOC_PLACEHOLDER.test(span),
+  },
+  {
+    id: "creds.basic_auth_url_reserved_host",
+    tier: "LOW",
+    category: "secret",
+    description: "HTTP(S) URL with basic-auth credentials on a reserved, never-resolving host or the user:pass@host placeholder",
+    regex: /(https?:\/\/[^:\s/@]+:[^@\s/]+@[^\s/]+)/,
+    validate: (span) =>
+      !urlPasswordIsPlaceholder(span) && (BASIC_AUTH_RESERVED_HOST.test(span) || BASIC_AUTH_DOC_PLACEHOLDER.test(span)),
   },
 
   // ===== MEDIUM — demoted credential-shaped (high-FP / context-variable) =====

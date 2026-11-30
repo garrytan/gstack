@@ -9,9 +9,10 @@
  * credential-shaped URL for the secrets scan.
  */
 import { describe, test, expect } from "bun:test";
-import { scan } from "../lib/redact-engine";
+import { scan, exitCodeFor, redactFindingSpans } from "../lib/redact-engine";
 
 const ID = "creds.basic_auth_url";
+const LOW_ID = "creds.basic_auth_url_reserved_host";
 const url = (scheme: string, userinfo: string, rest: string): string => scheme + "://" + userinfo + "@" + rest;
 const fires = (text: string): boolean => scan(text, { repoVisibility: "private" }).findings.some((f) => f.id === ID);
 
@@ -36,7 +37,15 @@ describe("creds.basic_auth_url on reserved example hosts (#4909)", () => {
     url("https", "user:pass", "host:8080/path"),
   ];
   for (const input of benign) {
-    test(`clean: ${input}`, () => expect(fires(input)).toBe(false));
+    test(`clean: ${input}`, () => {
+      const result = scan(input, { repoVisibility: "private" });
+      expect(fires(input)).toBe(false);
+      expect(result.findings.find((f) => f.id === LOW_ID)?.severity).toBe("LOW");
+      expect(exitCodeFor({ ...result, counts: { ...result.counts, MEDIUM: 0 } })).toBe(0);
+      const redacted = redactFindingSpans(input) ?? "";
+      expect(redacted).toMatch(new RegExp(`<REDACTED-[^>]*${LOW_ID.replaceAll(".", "\\.")}`));
+      expect(redacted).not.toMatch(/s3cret|hunter2|Xk9pQ2vLm7Rt|user:pass/);
+    });
   }
 
   const controls = [
@@ -78,6 +87,9 @@ describe("creds.basic_auth_url on reserved example hosts (#4909)", () => {
     url("http", "user:realpass", "svc.test?next=evil.com:8080"),
   ];
   for (const input of controls) {
-    test(`blocks: ${input}`, () => expect(fires(input)).toBe(true));
+    test(`blocks: ${input}`, () => {
+      expect(fires(input)).toBe(true);
+      expect(scan(input, { repoVisibility: "private" }).findings.find((f) => f.id === ID)?.severity).toBe("HIGH");
+    });
   }
 });
