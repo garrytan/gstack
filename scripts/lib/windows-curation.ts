@@ -121,6 +121,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'the fixture invokes real POSIX detector/verifier helpers through executable shebang wrappers',
   },
   {
+    file: 'test/setup-gbrain-harness-ownership.test.ts',
+    reason: 'runs the setup-gbrain MCP registration fences under bash with uname/gbrain/claude/codex shebang stubs on a colon-separated PATH',
+  },
+  {
     file: 'test/setup-gbrain-windows-mcp.test.ts',
     reason: 'drives the Windows MCP registration branch on POSIX by putting uname/claude shebang stubs on a colon-separated PATH and comparing POSIX path spellings; the console behavior it guards needs a manual Windows check',
   },

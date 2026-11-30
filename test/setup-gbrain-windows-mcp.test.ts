@@ -15,7 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILL = fs.readFileSync(path.join(ROOT, 'setup-gbrain', 'SKILL.md'), 'utf-8');
+const SKILL = fs.readFileSync(path.join(ROOT, 'setup-gbrain', 'sections', 'local-mcp.md'), 'utf-8');
 
 function localStdioFence(): string {
   const section = SKILL.indexOf('### Paths 1, 2a, 2b, 3 (Local stdio)\n\nRegister at **user scope**');
