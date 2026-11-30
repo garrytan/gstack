@@ -106,7 +106,7 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
 export function intersectHunks(range: HunkMap, diff: HunkMap): HunkMap {
   const out: HunkMap = {};
   for (const [p, r] of Object.entries(range)) {
-    const d = diff[p];
+    const d = Object.hasOwn(diff, p) ? diff[p] : undefined;
     if (d === undefined) continue;
     if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
     const both = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
@@ -120,8 +120,9 @@ export function normalizePath(p: string): string {
 }
 
 function inHunks(hunks: HunkMap, path: string, line: number | undefined, context: number): boolean {
-  const ranges = hunks[normalizePath(path)];
-  if (ranges === undefined) return false;
+  const key = normalizePath(path);
+  if (!Object.hasOwn(hunks, key)) return false;
+  const ranges = hunks[key]!;
   if (ranges === 'whole' || line === undefined || !Number.isFinite(line)) return true;
   return ranges.some(([a, b]) => line >= a - context && line <= b + context);
 }

@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { intersectHunks } from '../lib/review-scope';
+import { intersectHunks, locusOf, type HunkMap } from '../lib/review-scope';
 
 const BIN = path.join(import.meta.dir, '..', 'bin');
 const dirs: string[] = [];
@@ -72,6 +72,15 @@ describe('round 2 after a merge of the base branch reads only the PR (GST-4280)'
     expect(r.stdout).not.toContain('RANGE_BASE_MOVED');
     expect(m.diff_base).toBe(f.r1);
   }, 240_000);
+
+  // Value: protects=a --diff-base git cannot resolve is not reported as a base merge and silently swapped for the merge base;
+  //   fails_when=any non-zero exit of merge-base --is-ancestor (128 for an unknown commit) counts as "not an ancestor";
+  //   seam=gstack-review-dispatch pass; no_claim=how the pass then fails
+  test('an unknown --diff-base is no base merge', () => {
+    const f = fixture(true);
+    const r = run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.work, '.state-run'), '--pass', 'p2', '--diff-base', 'deadbeef'.repeat(5), '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', f.r1, '--gate-tagged', '0'], f.work, f.env);
+    expect(r.stdout + r.stderr).not.toContain('RANGE_BASE_MOVED');
+  }, 240_000);
 });
 
 describe('review-scope classify across a merge of the base branch (GST-4280)', () => {
@@ -112,5 +121,13 @@ describe('intersectHunks keeps only lines both diffs touched (GST-4280)', () => 
     expect(intersectHunks({ 'a.ts': 'whole' }, { 'a.ts': 'whole' })).toEqual({ 'a.ts': 'whole' });
     expect(intersectHunks({ 'a.ts': [[7, 7]] }, { 'a.ts': [[7, 7]] })).toEqual({ 'a.ts': [[7, 7]] });
     expect(intersectHunks({ 'up.ts': 'whole', 'a.ts': [[1, 2]] }, { 'a.ts': [[5, 6]] })).toEqual({});
+  });
+
+  // Value: protects=a file the base merge brought whose name is an Object.prototype key (constructor, toString) is absent from
+  //   the PR's hunks, never an inherited function that crashes classify; fails_when=intersectHunks or inHunks index the maps
+  //   without an own-key check; seam=lib/review-scope.ts intersectHunks and locusOf; no_claim=none
+  test('a path named like an Object.prototype key is absent, not inherited', () => {
+    expect(intersectHunks(JSON.parse('{"constructor":"whole","toString":[[1,2]]}') as HunkMap, {})).toEqual({});
+    expect(locusOf({ path: 'constructor', line: 3, severity: 'CRITICAL' }, {}, {})).toBe('outside');
   });
 });

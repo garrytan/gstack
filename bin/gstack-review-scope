@@ -142,7 +142,7 @@ function cmdClassify(rest: string[], json: boolean): number {
     if (!ancestor.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
-    const baseMerged = !git(['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], repoRoot).ok;
+    const baseMerged = spawnSync('git', ['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }).status === 1;
     if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so the fix range keeps only lines the PR itself changed\n`);
     rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks) : parseHunks(range.out, untracked);
   }
