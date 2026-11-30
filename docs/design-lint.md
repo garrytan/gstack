@@ -562,7 +562,14 @@ matches (`__title`, `__headline`, `display`) is read as display type unless
 its name is also a label's or a control's, so a 12px uppercase tracked
 `.card__title` is caught by the markup half only when its text is typed in
 capitals. `em-dash-overuse` does not count an en dash between two digits (a
-range).
+range). The four `motion`-gate rules (`ease-in-ui`, `scale-zero-entrance`,
+`ungated-hover-motion`, `slow-ui-duration`) read plain CSS rules only, never
+Tailwind utilities, and skip rules inside a `prefers-reduced-motion: reduce`
+block (`ungated-hover-motion` excepted); `slow-ui-duration` also skips a page
+made with `/design-motion` (one carrying `data-motion-clip`). The checklist's
+other three motion items, a popover scaling from its own center, keyframes on
+something fired rapidly, and motion on a high-frequency action, stay with the
+LLM pass.
 
 ## What is deliberately not ported
 
