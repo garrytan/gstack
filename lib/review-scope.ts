@@ -99,6 +99,21 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
   return map;
 }
 
+/**
+ * The lines both hunk maps touched. A fix range read across a merge of the base (`git diff <range-base>`) also holds what
+ * that merge brought; only the lines the branch diff touched too are the PR's own change since the range base (GST-4280).
+ */
+export function intersectHunks(range: HunkMap, diff: HunkMap): HunkMap {
+  const out: HunkMap = {};
+  for (const [p, r] of Object.entries(range)) {
+    const d = diff[p];
+    if (d === undefined) continue;
+    if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
+    out[p] = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
+  }
+  return out;
+}
+
 export function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\.\//, '');
 }

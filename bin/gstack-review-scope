@@ -26,7 +26,7 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
-  deferredRecord, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
@@ -142,7 +142,9 @@ function cmdClassify(rest: string[], json: boolean): number {
     if (!ancestor.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
-    rangeHunks = parseHunks(range.out, untracked);
+    const baseMerged = !git(['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], repoRoot).ok;
+    if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so the fix range keeps only lines the PR itself changed\n`);
+    rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks) : parseHunks(range.out, untracked);
   }
   const scoped = scopeFindings(findings, { policy, pass, diffHunks, rangeHunks });
   const line = scopeLine(policy, pass, scoped);
