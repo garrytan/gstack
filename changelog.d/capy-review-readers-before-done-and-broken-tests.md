@@ -1,4 +1,0 @@
----
-important: blocker
----
-**`/gstack-ship` no longer finishes review early on changes to safety checks, and a test the change breaks now blocks the release.** On a change that touches a safety check, a review pass that made no edits used to say review was done before the second-model reviewers had read it, so their step ran nothing while the release record still refused to be written without them. The plan now asks for those reviewers first and says done only after they have read the change. Separately, a reviewer's critical report that the change breaks an existing test was filed as a missing-test suggestion and listed as a note, even when CI then failed on those tests. Such a report now blocks and is fixed in the same pull request, even when the broken test file is not part of the change. Suggestions to add a missing test are still listed as notes.
