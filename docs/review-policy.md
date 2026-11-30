@@ -684,7 +684,14 @@ that commit is an ancestor of HEAD, its product patch is the receipt's, and noth
 after it carries a targeted class, with the gate scan run over that change. What changed after the
 read is the PR's own change, on `product_patch_id`'s basis: the paths whose part of the PR's diff
 against its merge base differs between the read and HEAD, so files only a base merge brought in never
-count, while a branch edit or a merge resolution that changes the PR's own hunks does (GST-1593). Any other product change
+count, while a branch edit or a merge resolution that changes the PR's own hunks does (GST-1593). A file both sides edited
+stays out too when the PR's own hunks in it are the ones the reader read: only base lines next to them moved, or each merged line
+is the base's line plus the same tokens, in the same order, that the PR added (a regenerated table where both sides added
+a flag to one row; the check does not compare where the tokens sit) and a scoped reader read that splice: `write --context-reviewed <record.json>` (the clean scoped-review record finish took
+for HEAD's tree), whether or not the file is a regenerated output (GBRA-108). Only a path the base changed qualifies. The
+record never covers a path whose own tokens changed, so a handwritten money, gate, auth or secret edit after the read, or a
+merge resolution that adds a token of its own, still refuses, and a CI skip marker in a commit message since the read is
+gate class even when every path was left out. Write prints a `TARGETED_CARRIED:` line for each path it carried this way. Any other product change
 after the read refuses with `RECEIPT_INVALID`, and so does a test edit the gate scan tags (a
 skipped case). A release stamp after the read always carries the record: a path whose change
 is a stamp under the base policy's stamp rule (`stamp_files`, `stamp_paths`, `stamp_patterns`,

@@ -34,6 +34,7 @@ import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides } from './stamp-only';
 import { classifyFiles } from './tree-receipt';
+import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
@@ -182,7 +183,8 @@ export type ReviewTargeted = NonNullable<ShipReceipt['review_targeted']>;
  * record binds only on an equal product patch, or with `plainDocs` across a change after the read that is plain docs
  * (plainDocsSince, GST-1195), and with `classesSince` also only when nothing changed after the read carries a targeted class (a
  * test change the gate scan tags is gate class though the product patch leaves tests out), so a record never vouches for work it
- * did not read (GST-986). `ancestor` only words the refusal: a read commit that is not HEAD's ancestor is named as such (GST-1700).
+ * did not read (GST-986). gstack-ship-receipt write hands each predicate the paths only a base merge moved (baseMovedSince), which
+ * they leave at the read (GBRA-108). `ancestor` only words the refusal: a read commit that is not HEAD's ancestor is named as such (GST-1700).
  */
 export function parseReviewTargeted(value: unknown, productPatchId: string, productPatchOf: (head: string) => string | undefined, classesSince?: (read: string) => readonly TargetedClass[] | null, plainDocs?: (read: string) => boolean, ancestor?: (read: string) => boolean, ruledSince?: (read: string) => readonly RuledNote[] | null): { ok: true; targeted: ReviewTargeted } | { ok: false; message: string } {
   const bad = (message: string) => ({ ok: false as const, message });
@@ -198,7 +200,7 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
   const read = productPatchOf(v.head);
   const moved = read !== productPatchId && !plainDocs?.(v.head);
   const ruled = moved ? ruledSince?.(v.head) ?? null : null;
-  if ((moved && !ruled) || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path the owner ruled with no targeted class in it), so run the targeted reader on HEAD and verify again`);
+  if ((moved && !ruled) || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path the owner ruled with no targeted class in it, beside paths only a base merge moved), so run the targeted reader on HEAD and verify again`);
   const classes = TARGETED_CLASSES.filter(c => (v.classes as string[]).includes(c));
   return { ok: true, targeted: { classes, rules: v.rules as string, brief_sha: v.brief_sha, product_patch_id: productPatchId, status: v.status as ReviewTargeted['status'], findings: v.findings, raised_by: (v.raised_by as string).trim(), ...(ruled ? { read: v.head, ruled_edits: ruled.map(n => ({ path: n.finding.slice('edit:'.length), approval: n.approval, by: n.by })) } : {}) } };
 }
@@ -562,17 +564,19 @@ export function ownChangeSince(root: string, base: string, from: string, head: s
 
 /**
  * The targeted classes of what the PR's own change did from `from` to `head` against origin/<base> (ownChangeSince), with
- * gstack-gate-diff run over that change whenever a non-docs path moved (a test edit that skips a case is gate class); null when
+ * gstack-gate-diff run over that change whenever a non-docs path moved or a path was carried (a test edit that skips a case, or a
+ * CI skip marker in a commit message since the read, is gate class); null when
  * `from` is not an ancestor of `head`, the change cannot be built, the gate scan did not run, or a class input is unreadable.
  * `excluded` is the head's active review_exclude_paths selection (receiptReviewAtHead): those paths name no class (GST-1900).
+ * `carried` (baseMovedSince) keeps the paths a base merge alone moved at `from`, so they name no class either (GBRA-108).
  */
-export function targetedClassesSince(root: string, from: string, head: string, base: string, excluded?: ReadonlySet<string>): readonly TargetedClass[] | null {
+export function targetedClassesSince(root: string, from: string, head: string, base: string, excluded?: ReadonlySet<string>, carried: readonly string[] = []): readonly TargetedClass[] | null {
   if (!git(root, ['merge-base', '--is-ancestor', from, head]).ok) return null;
-  const since = productChangeSince(root, base, from, head)?.since;
+  const since = productChangeSince(root, base, from, head, carried)?.since;
   if (!since) return null;
   const at = headInputs(root, from, since, undefined, true);
   let gateTagged: number | null = 0;
-  if (gateScanNeeded(at.c.paths, at.c.root)) {
+  if (carried.length || gateScanNeeded(at.c.paths, at.c.root)) {
     const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
     if (g.status !== 0 || !m) return null;
@@ -594,13 +598,13 @@ export function targetedClassesSince(root: string, from: string, head: string, b
  * any path is not docs class or is binary. Null when `from` is not an ancestor or the change is unreadable.
  */
 export interface DocsChange { verdict: 'plain' | 'claim' | 'code'; stamps: readonly string[]; paths: readonly string[] }
-export function docsChangeSince(root: string, from: string, head: string, base: string): DocsChange | null {
+export function docsChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = []): DocsChange | null {
   if (!git(root, ['merge-base', '--is-ancestor', from, head]).ok) return null;
-  const change = productChangeSince(root, base, from, head);
+  const change = productChangeSince(root, base, from, head, carried);
   if (!change) return null;
   const { since, stamps } = change;
   const c = collectCommit(root, from, since);
-  if (c.errors.length || !(c.paths.length || stamps.length)) return null;
+  if (c.errors.length || !(c.paths.length || stamps.length || carried.length)) return null;
   const paths = c.paths;
   const verdict = (v: DocsChange['verdict']): DocsChange => ({ verdict: v, stamps, paths });
   if (!paths.length) return verdict('plain');
@@ -611,8 +615,8 @@ export function docsChangeSince(root: string, from: string, head: string, base: 
   if (lines.some(l => l.toLowerCase().split(/[^a-z0-9]+/).some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a))))) return verdict('claim');
   return verdict(platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim');
 }
-/** Whether the PR's own change since `from` carries a targeted record: release stamps and plain docs only (docsChangeSince). */
-export const plainDocsSince = (root: string, from: string, head: string, base: string): boolean => docsChangeSince(root, from, head, base)?.verdict === 'plain';
+/** Whether the PR's own change since `from` carries a targeted record: release stamps, plain docs and `carried` paths only (docsChangeSince). */
+export const plainDocsSince = (root: string, from: string, head: string, base: string, carried: readonly string[] = []): boolean => docsChangeSince(root, from, head, base, carried)?.verdict === 'plain';
 
 /**
  * The owner's `edit:<path>` rulings (docs/ship-policy.md#ruled-edits) that clear every path the PR's own change moved from `from`
@@ -620,13 +624,13 @@ export const plainDocsSince = (root: string, from: string, head: string, base: s
  * gstack-review-plan read them (ruledEdits); null when a path has no clearing ruling, the change cannot be built, or it is a docs claim
  * (docsChangeSince), which gstack-review-plan's targeted-only read still reads fresh (lib/review-targeted-delta.ts), so a ruling
  * never carries the record past it. A targeted record carries across such a change only when nothing in it carries a targeted
- * class (parseReviewTargeted, HARN-1 #638).
+ * class (parseReviewTargeted, HARN-1 #638). `carried` paths (baseMovedSince) need no ruling: a base merge alone moved them.
  */
-export function ruledChangeSince(root: string, from: string, head: string, base: string): RuledNote[] | null {
+export function ruledChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = []): RuledNote[] | null {
   const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
-  const change = edits.length ? productChangeSince(root, base, from, head) : null;
+  const change = edits.length ? productChangeSince(root, base, from, head, carried) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
-  if (!c || c.errors.length || !c.paths.length || docsChangeSince(root, from, head, base)?.verdict === 'claim') return null;
+  if (!c || c.errors.length || !c.paths.length || docsChangeSince(root, from, head, base, carried)?.verdict === 'claim') return null;
   const { ruled } = ruledEdits(root, c.paths, head, edits);
   return ruled.size === c.paths.length ? [...ruled.values()] : null;
 }
@@ -634,15 +638,47 @@ export function ruledChangeSince(root: string, from: string, head: string, base:
 /**
  * ownChangeSince less its release stamps: `since` holds the PR's own change after `from` with every path whose change is a
  * release stamp under the base policy (`stamps`, stampPathsSince) kept at `from`, the change the targeted classes and the docs
- * rule read, since a stamp moves only versions and always carries a targeted record (GST-1689). Null when git cannot build it.
+ * rule read, since a stamp moves only versions and always carries a targeted record (GST-1689). Paths in `keep` (baseMovedSince's
+ * carried paths) also stay at `from`. Null when git cannot build it.
  */
-function productChangeSince(root: string, base: string, from: string, head: string): { since: string; stamps: string[] } | null {
-  const own = ownChangeSince(root, base, from, head);
+function productChangeSince(root: string, base: string, from: string, head: string, keep: readonly string[] = []): { since: string; stamps: string[] } | null {
+  const own = ownChangeSince(root, base, from, head, keep);
   if (!own) return null;
   const stamps = stampPathsSince(root, base, from, own, head);
   if (!stamps.length) return { since: own, stamps };
-  const since = ownChangeSince(root, base, from, head, stamps);
+  const since = ownChangeSince(root, base, from, head, [...keep, ...stamps]);
   return since ? { since, stamps } : null;
+}
+
+/**
+ * The paths of the PR's own change since the targeted read `from` (productChangeSince) that only a base merge moved, which the
+ * targeted carry leaves at `from` (GBRA-108, docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code). A path
+ * qualifies when comparePath (lib/ship-patch.ts, the receipt carry's rule) finds the PR's own hunks there are the ones the reader
+ * read: `same` or `context` (only base lines next to them moved), or `spliced` (each current line is the base's new line plus
+ * the same tokens, in the same order, that the PR added to the read line; comparePath does not check where they sit) when a
+ * clean scoped reader read the splice (`scoped`, the paths of finish's --context-reviewed record), so a splice never carries on
+ * comparePath alone, regenerated or not. Every other path stays in the change: a branch edit, a merge resolution that changed
+ * the PR's own tokens (`changed`), so a handwritten money, gate, auth or secret edit after the read still refuses, and so does
+ * any path the base did not change between the read's merge base and HEAD's (comparePath reads generated ids masked, so only a
+ * base move may explain a path). `uncovered` names the spliced paths no scoped record covers. Null when git cannot build it.
+ */
+export function baseMovedSince(root: string, from: string, head: string, base: string, scoped: readonly string[] = []): { carried: string[]; uncovered: string[] } | null {
+  const change = productChangeSince(root, base, from, head);
+  const c = change ? collectCommit(root, from, change.since) : null;
+  if (!c || c.errors.length) return null;
+  const baseSha = writeBase(root, base).sha;
+  const [reviewedBase, currentBase] = [from, head].map(rev => (baseSha ? git(root, ['merge-base', baseSha, rev]) : { ok: false, out: '' }));
+  if (!reviewedBase!.ok || !currentBase!.ok) return { carried: [], uncovered: [] };
+  const sides = { reviewedBase: reviewedBase!.out, reviewed: from, currentBase: currentBase!.out, current: head };
+  const carried: string[] = [], uncovered: string[] = [];
+  for (const p of c.paths) {
+    const [was, now] = [sides.reviewedBase, sides.currentBase].map(ref => git(root, ['rev-parse', `${ref}:${p}`]));
+    if (!was!.ok || !now!.ok || was!.out === now!.out) continue;
+    const verdict = comparePath(root, sides, p);
+    if (verdict === 'same' || verdict === 'context' || (verdict === 'spliced' && scoped.includes(p))) carried.push(p);
+    else if (verdict === 'spliced') uncovered.push(p);
+  }
+  return { carried, uncovered };
 }
 
 /**
