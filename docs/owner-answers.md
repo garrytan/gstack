@@ -211,15 +211,18 @@ be silently dropped. A reply with no id still parses as before, so a bare `A2` i
 still refused: it could be meant for any open ask.
 
 For an autoplan gate the id is made from the run name, the gate revision and the
-recommendations, so an answer from an older page is refused too.
+recommendations and the letter order (an answer already given at the gate moves
+it to option 1), so a line from an older page is refused instead of being read
+against a different order. A line carrying the id binds to the recommendations its
+page showed, the way `--rec-hash` does.
 `gstack-owner-brief render --captain` prints it in the reply line, and
 `--choice-id <id>` replaces it for that gate revision (saved as `choice-id.json` in
 the run directory). `gstack-autoplan answer --reply "<pasted line>"` takes the
 person's line as written, letters included.
 
 **The single page.** `gstack-owner-brief render --html pick.html --out <run dir>`
-writes the same lettered ask, with its URGENT block and cost, as one self-contained
-page: no network, light and dark, phone width and up. Like `--captain`, it is held
+writes the same lettered ask, with the brief's URGENT block, day-one page, sections
+and cost, as one self-contained page: no network, light and dark, phone width and up. Like `--captain`, it is held
 when answering would reopen review (`CAPTAIN_BRIEF_WILL_REOPEN`). Clicking an option picks it, clicking it again unpicks
 it, **Take all recommendations** picks every option 1, and the sticky bar shows the
 exact line to paste back with a **Copy choices** button (if the browser blocks the
@@ -237,10 +240,13 @@ A spec is `{ "title", "subtitle"?, "captain"?, "intro"?, "choice_id"?, "decision
 image and audio files are inlined. Labelled pages keep one letter per decision and
 the spec's option order. `--blind` is for model or skill comparisons: it shuffles each
 decision's options, hides their labels, sources and recommendations, gives each
-build a fresh choice id (so a reply to an older build is refused), writes the order
+build a fresh choice id (so a reply to an older build is refused; a fixed `choice_id`
+is refused with `--blind`), writes the order
 to the key file (mode 0600, never in the page), and refuses to write a page
 that still shows a source, label or `leak_terms` entry (`CHOICE_PAGE_LEAK`). The
-check reads text, so strip image metadata yourself first.
+check reads the page's visible text, so strip image metadata yourself first. `read`
+takes an unpicked choice as its recommendation when every choice has one, as the
+page says, and marks it.
 
 On Capy, save the page in the person's Drive and send its share link, or serve it
 from the machine and publish the port as a preview; either way the file works

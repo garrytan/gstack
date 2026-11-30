@@ -3,7 +3,8 @@
  * `<run slug>-<4 hex of run, gate_rev and rec_hash>` (lib/choice-page.ts), so a new revision or a changed
  * recommendation gets a new id and a reply pasted from an older page is refused. `gstack-owner-brief render
  * --choice-id <id>` replaces it for this gate revision and recommendation set by writing choice-id.json in the
- * run directory. `letteredItems` is the one order of the lettered ask (items, then the plan approval; each
+ * run directory. A reply carrying the id is bound to the recommendations its page showed, as `--rec-hash` is.
+ * `letteredItems` is the one order of the lettered ask (items, then the plan approval; each
  * item's recommendation first), shared by the Captain brief, its HTML page and `resolveGateReply`, which turns
  * `<id>: A2 C1` into `rec except <tokens>` and passes `rec`, `do it`, gate tokens and unprefixed replies through unchanged.
  */
@@ -14,23 +15,32 @@ import { parseReply, recHash, type GateItem, type GateList, type GateOption } fr
 
 export const CHOICE_FILE = 'choice-id.json';
 
-/** The id a gate gets with no override. Run ids end `-<6 letters>-<14 digits>` (lib/autoplan-run.ts); the slug drops that tail. */
-export function gateChoiceId(list: GateList): string {
-  return makeChoiceId(list.run.replace(/-[a-z]{6}-\d{14}$/, ''), `${list.run}\n${list.gate_rev}\n${recHash(list)}`);
+/** The letter-to-token map the page and brief show (`A1=d1a,d1b B1=…`); an answer given at the gate reorders it. */
+export function letterMap(list: GateList, prior: Record<string, string> = {}): string {
+  return letteredItems(list, prior).map(l => `${l.letter}=${l.options.map(o => l.item.id + o.key).join(',')}`).join(' ');
 }
 
-/** The override written for this gate revision and recommendation set, else the computed id. */
-export function expectedChoiceId(outDir: string, list: GateList): string {
+/**
+ * The id a gate gets with no override. Run ids end `-<6 letters>-<14 digits>` (lib/autoplan-run.ts); the slug drops
+ * that tail. The hash covers the letter map too, so a page shown before an answer at this gate reordered the options
+ * gets a different id and its reply is refused rather than read against the new order.
+ */
+export function gateChoiceId(list: GateList, prior: Record<string, string> = {}): string {
+  return makeChoiceId(list.run.replace(/-[a-z]{6}-\d{14}$/, ''), `${list.run}\n${list.gate_rev}\n${recHash(list)}\n${letterMap(list, prior)}`);
+}
+
+/** The override written for this gate revision, recommendation set and letter map, else the computed id. */
+export function expectedChoiceId(outDir: string, list: GateList, prior: Record<string, string> = {}): string {
   try {
     const bound = JSON.parse(fs.readFileSync(path.join(outDir, CHOICE_FILE), 'utf8'));
-    if (bound.gate_rev === list.gate_rev && bound.rec_hash === recHash(list) && typeof bound.choice_id === 'string' && validChoiceId(bound.choice_id)) return bound.choice_id;
+    if (bound.gate_rev === list.gate_rev && bound.rec_hash === recHash(list) && bound.letters === letterMap(list, prior) && typeof bound.choice_id === 'string' && validChoiceId(bound.choice_id)) return bound.choice_id;
   } catch { /* no override */ }
-  return gateChoiceId(list);
+  return gateChoiceId(list, prior);
 }
 
-export function bindChoiceId(outDir: string, list: GateList, id: string): void {
+export function bindChoiceId(outDir: string, list: GateList, id: string, prior: Record<string, string> = {}): void {
   if (!validChoiceId(id)) throw new Error(`--choice-id ${JSON.stringify(id)} must look like ui-craft-7f2a: lower-case words joined by dashes, ending in 4 hex characters`);
-  fs.writeFileSync(path.join(outDir, CHOICE_FILE), JSON.stringify({ choice_id: id, gate_rev: list.gate_rev, rec_hash: recHash(list) }) + '\n');
+  fs.writeFileSync(path.join(outDir, CHOICE_FILE), JSON.stringify({ choice_id: id, gate_rev: list.gate_rev, rec_hash: recHash(list), letters: letterMap(list, prior) }) + '\n');
 }
 
 export interface LetteredItem { letter: string; item: GateItem; options: GateOption[] }
@@ -51,9 +61,9 @@ const REC_LEAD = /^\s*(rec|all|approve all|accept all|take all recommendations|d
  * `rec except …`, because in the lettered ask an unnamed choice takes its recommendation; `d1 b` stays a gate token
  * pair. A reply with no id is returned as written, so a bare `A2`, which could be meant for any open ask, still fails.
  */
-export function resolveGateReply(text: string, list: GateList, prior: Record<string, string>, expected: string): { ok: true; reply: string } | { ok: false; expected: string; received: string[] } {
+export function resolveGateReply(text: string, list: GateList, prior: Record<string, string>, expected: string): { ok: true; reply: string; bound: boolean } | { ok: false; expected: string; received: string[] } {
   const part = extractChoiceReply(text, expected);
-  if (!part.ok || !part.choiceId) return part.ok ? { ok: true, reply: part.reply } : part;
+  if (!part.ok || !part.choiceId) return part.ok ? { ok: true, reply: part.reply, bound: false } : part;
   const letters = new Map(letteredItems(list, prior).map(l => [l.letter, l]));
   const ids = new Set(list.items.map(i => i.id));
   const tokens = part.reply.split(/\s+/).filter(Boolean);
@@ -66,5 +76,5 @@ export function resolveGateReply(text: string, list: GateList, prior: Record<str
     named = true;
     return `${l.item.id}${option.key}`;
   }).join(' ');
-  return { ok: true, reply: named && !/^\s*as-is\b/i.test(out) ? `rec except ${out.replace(REC_LEAD, '')}` : out };
+  return { ok: true, reply: named && !/^\s*as-is\b/i.test(out) ? `rec except ${out.replace(REC_LEAD, '')}` : out, bound: true };
 }

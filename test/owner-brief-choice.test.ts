@@ -49,6 +49,7 @@ describe('gate choice ids', () => {
     const changed = { ...gate, items: gate.items.map(i => (i.id === 'd1' ? { ...i, title: 'Split it differently' } : i)) };
     expect(recHash(changed)).not.toBe(recHash(gate));
     expect(gateChoiceId(changed)).not.toBe(id);
+    expect(gateChoiceId(gate, { d1: 'b' })).not.toBe(id);
   });
 
   test('--choice-id binds to this gate revision and recommendation set only', () => {
@@ -57,6 +58,7 @@ describe('gate choice ids', () => {
     bindChoiceId(dir, gate, 'gst4437-a3b1');
     expect(expectedChoiceId(dir, gate)).toBe('gst4437-a3b1');
     expect(expectedChoiceId(dir, { ...gate, gate_rev: 2 })).toBe(gateChoiceId({ ...gate, gate_rev: 2 }));
+    expect(expectedChoiceId(dir, gate, { d1: 'b' })).toBe(gateChoiceId(gate, { d1: 'b' }));
   });
 });
 
@@ -68,15 +70,15 @@ describe('resolveGateReply', () => {
     expect(letteredItems(gate).map(l => `${l.letter}:${l.options.map(o => l.item.id + o.key).join(',')}`)).toEqual(['A:d1a,d1b', 'B:d2b,d2a', 'C:p1b,p1a,p1e']);
   });
   test('the id is stripped; do it and gate tokens pass through; letters become rec except tokens', () => {
-    expect(resolve(`${id}: do it`)).toEqual({ ok: true, reply: 'do it' });
-    expect(resolve(`${id}: A2`)).toEqual({ ok: true, reply: 'rec except d1b' });
-    expect(resolve(`${id}: A1 B2 C1`)).toEqual({ ok: true, reply: 'rec except d1a d2a p1b' });
-    expect(resolve(`${id}: do it except B2`)).toEqual({ ok: true, reply: 'rec except d2a' });
-    expect(resolve('A2')).toEqual({ ok: true, reply: 'A2' });
+    expect(resolve(`${id}: do it`)).toEqual({ ok: true, reply: 'do it', bound: true });
+    expect(resolve(`${id}: A2`)).toEqual({ ok: true, reply: 'rec except d1b', bound: true });
+    expect(resolve(`${id}: A1 B2 C1`)).toEqual({ ok: true, reply: 'rec except d1a d2a p1b', bound: true });
+    expect(resolve(`${id}: do it except B2`)).toEqual({ ok: true, reply: 'rec except d2a', bound: true });
+    expect(resolve('A2')).toEqual({ ok: true, reply: 'A2', bound: false });
     expect(parseReply('A2', gate).valid).toBe(false);
-    expect(resolve('d1 b p1b')).toEqual({ ok: true, reply: 'd1 b p1b' });
-    expect(resolve('rec except d1b')).toEqual({ ok: true, reply: 'rec except d1b' });
-    expect(resolve('A9 Z1')).toEqual({ ok: true, reply: 'A9 Z1' });
+    expect(resolve('d1 b p1b')).toEqual({ ok: true, reply: 'd1 b p1b', bound: false });
+    expect(resolve('rec except d1b')).toEqual({ ok: true, reply: 'rec except d1b', bound: false });
+    expect(resolve('A9 Z1')).toEqual({ ok: true, reply: 'A9 Z1', bound: false });
     for (const text of [`${id}: A2`, `${id}: do it except A2`]) {
       const parsed = parseReply((resolve(text) as { reply: string }).reply, gate, gate.gate_rev);
       expect(parsed.valid).toBe(true);
@@ -90,6 +92,16 @@ describe('resolveGateReply', () => {
   });
 });
 
+describe('an answer at the gate reorders the letters, so the old page\'s id stops matching', () => {
+  test('A2 meant d1b on the first page; after d1b is recorded, that page\'s line is refused instead of taking d1a', () => {
+    const { gate } = gateDir();
+    const first = gateChoiceId(gate);
+    const after = gateChoiceId(gate, { d1: 'b' });
+    expect(letteredItems(gate, { d1: 'b' })[0]!.options.map(o => o.key)).toEqual(['b', 'a']);
+    expect(resolveGateReply(`${first}: A2`, gate, { d1: 'b' }, after)).toEqual({ ok: false, expected: after, received: [first] });
+  });
+});
+
 describe('gstack-owner-brief', () => {
   test('the briefs print the choice id; --choice-id replaces it and saves choice-id.json', () => {
     const { dir, gate } = gateDir();
@@ -99,7 +111,7 @@ describe('gstack-owner-brief', () => {
     expect(JSON.parse(captain.out).choice_id).toBe(id);
     expect(JSON.parse(captain.out).brief).toContain(`Reply: **${id}: do it**, or name options such as **${id}: A2**`);
     expect(brief(['render', '--captain', '--out', dir, '--choice-id', 'gst4437-a3b1']).out).toContain('Reply: **gst4437-a3b1: do it**');
-    expect(JSON.parse(fs.readFileSync(path.join(dir, CHOICE_FILE), 'utf8'))).toEqual({ choice_id: 'gst4437-a3b1', gate_rev: 1, rec_hash: recHash(gate) });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, CHOICE_FILE), 'utf8'))).toEqual({ choice_id: 'gst4437-a3b1', gate_rev: 1, rec_hash: recHash(gate), letters: 'A=d1a,d1b B=d2b,d2a C=p1b,p1a,p1e' });
     expect(brief(['render', '--out', dir, '--choice-id', 'Not An Id']).status).toBe(2);
   });
 
@@ -115,6 +127,7 @@ describe('gstack-owner-brief', () => {
     expect(page).toContain('<span class="tag">B1</span><span class="name">cap at 256 MB (changes the plan)</span><span class="rec">Recommended</span>');
     expect(page).toContain('Approve the plan &quot;Widget export fix&quot;');
     expect(page).toContain('<div class="captain">GStack Minder</div>');
+    for (const s of ['Why it matters', 'What caused this work', 'Big decisions', 'Stream rows.']) expect(page).toContain(s);
     expect(page).toContain('<strong>Cost</strong>');
     fs.writeFileSync(path.join(dir, 'findings.jsonl'), JSON.stringify({ id: 'F9', severity: 'High', title: 'Token leaks in logs', urgent: true, suggested_owner: 'security' }) + '\n');
     expect(brief(['render', '--html', html, '--out', dir]).status).toBe(0);

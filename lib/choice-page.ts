@@ -43,13 +43,13 @@ export function validChoiceId(id: string): boolean {
   return id.length <= MAX_ID && CHOICE_ID_RE.test(id);
 }
 
-/** The spec's choice id: its own `choice_id` when valid, else one from its title and decisions. */
+/** The spec's choice id: its own `choice_id` when valid, else one from its title and every decision field (letters, recommendations, text, diffs, media files). */
 export function specChoiceId(spec: ChoiceSpec): string {
   if (spec.choice_id !== undefined) {
     if (!validChoiceId(spec.choice_id)) throw new Error(`choice_id ${JSON.stringify(spec.choice_id)} must look like ui-craft-7f2a: lower-case words joined by dashes, ending in 4 hex characters`);
     return spec.choice_id;
   }
-  return makeChoiceId(spec.title, JSON.stringify(spec.decisions.map(d => [d.title, d.options.map(o => [o.label ?? '', o.body ?? '', o.source ?? ''])])));
+  return makeChoiceId(spec.title, JSON.stringify([spec.title, spec.decisions]));
 }
 
 const PREFIX_RE = /^[\s>*_\x60]*([a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{4})[*_\x60]*\s*:\s*(.*?)[\s*_\x60]*$/i;
@@ -93,13 +93,15 @@ export function readPicks(reply: string, key: Pick<ChoiceKey, 'decisions'>): { d
 /** The labelled key of a spec (spec order, no page built), for reading a reply against a page built without --blind. */
 export function labelledKey(spec: ChoiceSpec): ChoiceKey & { recommended: Record<string, number> } {
   const decisions = spec.decisions.map((d, i) => ({ letter: (d.letter ?? choiceLabel(i)).toUpperCase(), title: d.title, order: d.options.map((o, k) => ({ n: k + 1, ...(o.label ? { label: o.label } : {}), ...(o.source ? { source: o.source } : {}) })) }));
-  const recommended = Object.fromEntries(spec.decisions.flatMap((d, i) => (d.recommended ? [[decisions[i]!.letter, d.recommended]] : [])));
+  const recommended = Object.fromEntries(spec.decisions.flatMap((d, i) => (d.recommended && d.recommended >= 1 && d.recommended <= d.options.length ? [[decisions[i]!.letter, d.recommended]] : [])));
   return { choice_id: specChoiceId(spec), blind: false, decisions, recommended };
 }
 
-/** Terms found in the page outside its inlined media: names a blind page must not show. */
+/** Terms the page shows: its visible text (tags dropped, entities decoded, so markup cannot hide a name) or, for a script's data, the raw text. */
 export function leakCheck(html: string, terms: string[]): string[] {
-  const text = html.replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, '').toLowerCase();
+  const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+  const text = html.replace(/<style>[\s\S]*?<\/style>/gi, ' ').replace(/<script>[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]*>/g, ' ')
+    .replace(/&(amp|lt|gt|quot|#39);/g, (_, k: string) => entities[k]!).replace(/\s+/g, ' ').toLowerCase();
   return [...new Set(terms.map(t => t.trim()).filter(t => t.length >= 2))].filter(t => new RegExp(`(^|[^a-z0-9])${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`).test(text));
 }
 
@@ -146,7 +148,8 @@ function shuffled<T>(items: T[], random: (n: number) => number): T[] {
 export function renderChoicePage(spec: ChoiceSpec, o: { blind?: boolean; baseDir?: string; random?: (n: number) => number } = {}): { html: string; choiceId: string; key: ChoiceKey; leaks: string[] } {
   if (!spec.title?.trim() || !Array.isArray(spec.decisions) || !spec.decisions.length) throw new Error('a choice spec needs a title and at least one decision');
   const blind = o.blind === true;
-  const choiceId = blind && spec.choice_id === undefined ? makeChoiceId(spec.title, `${specChoiceId(spec)}\nblind\n${randomUUID()}`) : specChoiceId(spec);
+  if (blind && spec.choice_id !== undefined) throw new Error('--blind makes a fresh choice id for every build, so a reply to an older build is refused; drop choice_id / --choice-id');
+  const choiceId = blind ? makeChoiceId(spec.title, `${specChoiceId(spec)}\nblind\n${randomUUID()}`) : specChoiceId(spec);
   const baseDir = o.baseDir ?? process.cwd();
   const letters = spec.decisions.map((d, i) => (d.letter ?? choiceLabel(i)).toUpperCase());
   if (new Set(letters).size !== letters.length || letters.some(l => !/^[A-Z]+$/.test(l))) throw new Error(`decision letters must be unique capital letters: ${letters.join(' ')}`);
@@ -190,7 +193,8 @@ export function renderChoicePage(spec: ChoiceSpec, o: { blind?: boolean; baseDir
     `<script>const PAGE=${data};${JS}</script></body></html>`,
   ].join('\n');
   const terms = blind ? [...spec.decisions.flatMap(d => d.options.flatMap(x => [x.source ?? '', x.label ?? ''])), ...(spec.leak_terms ?? [])] : spec.leak_terms ?? [];
-  return { html, choiceId, key, leaks: leakCheck(html.replace(/<style>[\s\S]*<\/style>/, '').replace(/<script>[\s\S]*<\/script>/, ''), terms).concat(leakCheck(data, terms)).filter((t, i, a) => a.indexOf(t) === i) };
+  const inData = [...new Set(terms.map(t => t.trim()).filter(t => t.length >= 2))].filter(t => data.toLowerCase().includes(t.toLowerCase()));
+  return { html, choiceId, key, leaks: [...new Set([...leakCheck(html, terms), ...inData])] };
 }
 
 const CSS = [

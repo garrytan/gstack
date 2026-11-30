@@ -483,8 +483,11 @@ export function answerGate(state: RunState, gateRev: number, reply: string, answ
   const list = JSON.parse(fs.readFileSync(gateFile, 'utf8')) as GateList;
   const rows = readDecisions(state.out);
   const prior = Object.fromEntries(rows.filter(r => r.gate_rev === list.gate_rev && r.chosen != null && r.status !== 'pending' && r.label).map(r => [r.label!.toLowerCase(), r.chosen!]));
-  const expected = expectedChoiceId(state.out, list);
-  const resolve = (text: string) => { const r = resolveGateReply(text, list, prior, expected); if (!r.ok) throw new RunError('CHOICE_ID_MISMATCH', choiceMismatch(r), 3); return r.reply; };
+  const expected = expectedChoiceId(state.out, list, prior);
+  const resolved = (text: string) => { const r = resolveGateReply(text, list, prior, expected); if (!r.ok) throw new RunError('CHOICE_ID_MISMATCH', choiceMismatch(r), 3); return r; };
+  const resolve = (text: string) => resolved(text).reply;
+  // A reply carrying this gate's choice id was copied from a page bound to these recommendations: it binds as --rec-hash does.
+  if (o.recHash === undefined && [reply, o.ownerReply].some(t => t !== undefined && resolved(t).bound)) o = { ...o, recHash: recHash(list) };
   const parsed = parseReply(resolve(reply), list, gateRev, prior);
   if (parsed.error === 'GATE_REV_STALE') throw new RunError('GATE_REV_STALE', `reply names gate_rev=${gateRev}, current gate_rev=${list.gate_rev}`, 3);
   if (!parsed.valid) throw new RunError('GATE_REPLY_UNPARSED', parsed.error === 'GATE_EMPTY' ? 'empty reply' : `unparsed: ${parsed.unparsed.join(', ')}`);

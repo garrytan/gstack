@@ -41,6 +41,9 @@ describe('choice ids', () => {
     expect(makeChoiceId('A very long plan title that keeps going', 'x')).toMatch(/^a-very-long-plan-[0-9a-f]{4}$/);
     expect(makeChoiceId('!!!', 'x')).toMatch(/^choice-[0-9a-f]{4}$/);
     expect(specChoiceId(SPEC)).toBe(specChoiceId(structuredClone(SPEC)));
+    const moved = structuredClone(SPEC);
+    moved.decisions[0]!.recommended = 2;
+    expect(specChoiceId(moved)).not.toBe(specChoiceId(SPEC));
   });
 
   test('only <words>-<4 hex> is an id, so gate tokens and words with colons never read as one', () => {
@@ -116,7 +119,9 @@ describe('renderChoicePage', () => {
     expect(renderChoicePage({ ...SPEC, intro: 'arm-one wrote the first option' }, { blind: true }).leaks).toEqual(['arm-one']);
     const ids = new Set([page.choiceId, flipped.choiceId, specChoiceId(SPEC)]);
     expect(ids.size).toBe(3);
-    expect(renderChoicePage({ ...SPEC, choice_id: 'voice-test-ab12' }, { blind: true }).choiceId).toBe('voice-test-ab12');
+    expect(() => renderChoicePage({ ...SPEC, choice_id: 'voice-test-ab12' }, { blind: true })).toThrow('--blind makes a fresh choice id');
+    expect(renderChoicePage({ ...SPEC, intro: 'by arm-<b>one</b>' }, { blind: true, random: () => 0 }).leaks).toEqual([]);
+    expect(renderChoicePage({ ...SPEC, leak_terms: ['R&D'], intro: 'made in R&D' }, { blind: true }).leaks).toEqual(['R&D']);
     expect(leakCheck(`<p>x</p><img src="${PNG}">`, ['AAAA'])).toEqual([]);
   });
 });
@@ -131,6 +136,8 @@ describe('bin/gstack-choice-page', () => {
     expect(fs.readFileSync(path.join(d, 'p.html'), 'utf8')).toContain('ui-craft-7f2a');
     const doIt = cli(['read', '--spec', path.join(d, 'spec.json'), '--choice-id', 'ui-craft-7f2a', '--reply', 'ui-craft-7f2a: do it', '--json']);
     expect(JSON.parse(doIt.out).picks.map((p: any) => `${p.letter}${p.n}=${p.label}`)).toEqual(['A1=Serif', 'B2=Rename']);
+    const partial = JSON.parse(cli(['read', '--spec', path.join(d, 'spec.json'), '--choice-id', 'ui-craft-7f2a', '--reply', 'ui-craft-7f2a: B3', '--json']).out);
+    expect(partial.picks.map((p: any) => `${p.letter}${p.n}${p.defaulted ? '*' : ''}`)).toEqual(['A1*', 'B3']);
     const wrong = cli(['read', '--spec', path.join(d, 'spec.json'), '--choice-id', 'ui-craft-7f2a', '--reply', 'gst4409-a3b1: A1 B1']);
     expect(wrong.status).toBe(1);
     expect(wrong.err).toContain('(CHOICE_ID_MISMATCH)');

@@ -88,7 +88,6 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const title = firstTitle(plan.text) ?? 'this plan';
   const list = inputs.gate;
   const hash = recHash(list);
-  const choiceId = o.choiceId ?? expectedChoiceId(o.outDir, list);
   const p1 = list.items.find(i => i.id === 'p1');
   const rowOf = (id: string) => inputs.decisions.filter(d => d.gate_rev === list.gate_rev).find(d => (d.label ?? '').toLowerCase() === id);
   const p1Row = p1 ? rowOf('p1') : undefined;
@@ -103,6 +102,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const items = list.items.filter(i => i.id !== 'p1');
   const asked = [...items, ...(p1 ? [p1] : [])];
   const prior = priorChoices(o.outDir, list.gate_rev);
+  const choiceId = o.choiceId ?? expectedChoiceId(o.outDir, list, prior);
   const rec = parseReply('rec', list, undefined, prior).choices;
   const recKey = (i: GateItem) => rec.find(c => c.id === i.id)?.chosen ?? i.recommended;
   const recOption = (i: GateItem) => i.options.find(x => x.key === recKey(i));
@@ -165,21 +165,23 @@ export function capyRelayLine(outDir: string, env: NodeJS.ProcessEnv = process.e
   return `RELAY: gstack-owner-brief render --captain --out ${outDir} (Capy: send it to your Captain, or to the person when you report to none; it carries the rec_hash to answer with)`;
 }
 
-/** The gate's lettered ask as a choice-page spec (gstack-owner-brief render --html): the same letters, order and wording as the brief. */
+/** The gate's lettered ask as a choice-page spec (gstack-owner-brief render --html): the same letters, order, wording and owner-facing sections as the brief. */
 export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; captainName?: string; choiceId?: string }): ChoiceSpec {
   const plan = reviewedPlan(o.outDir, inputs.run);
   const title = firstTitle(plan.text) ?? 'this plan';
   const list = inputs.gate;
   const eli5 = list.eli5 ? buildEli5(plan.text, plan.file ?? 'plan.md') : undefined;
-  const before = eli5?.before_after ?? findSection(plan.text, [...BRIEF_SECTIONS[0].aliases])?.body ?? '';
-  const intro = [eli5?.summary.trim() ?? '', before.trim() ? `**Before → after**\n\n${before.trim()}` : ''].filter(Boolean).join('\n\n');
+  const fromGate = eli5 ? [eli5.before_after, eli5.why, eli5.cause, eli5.decisions] : [];
+  const sections = BRIEF_SECTIONS.map((s, i) => ({ title: s.title, body: (eli5 ? fromGate[i] : findSection(plan.text, [...s.aliases])?.body)?.trim() ?? '' }));
+  const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version }).join('\n').trim();
+  const intro = [eli5?.summary.trim() ?? '', dayOne, ...sections.filter(s => s.body).map(s => `**${s.title}**\n\n${s.body}`)].filter(Boolean).join('\n\n');
   const prior = priorChoices(o.outDir, list.gate_rev);
   const context = (item: GateItem, first: string | undefined) => [
     prior[item.id] === first && first ? 'Option 1 is your answer at this gate.' : item.carried?.chosen === first && first ? `Option 1 is your answer at gate_rev ${item.carried!.gate_rev}, carried forward.` : '',
     item.recommended_basis?.trim() ? `Why option 1 is recommended: ${item.recommended_basis.trim()}` : '',
   ].filter(Boolean).join(' ');
   return {
-    choice_id: o.choiceId ?? expectedChoiceId(o.outDir, list), title: `Approve the plan "${title}"`, captain: o.captainName, intro,
+    choice_id: o.choiceId ?? expectedChoiceId(o.outDir, list, prior), title: `Approve the plan "${title}"`, captain: o.captainName, intro,
     subtitle: 'Pick an option for each choice, or take all recommendations, then Copy choices and paste the line back as your reply.',
     decisions: letteredItems(list, prior).map(({ letter, item, options }) => ({
       letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), recommended: 1,

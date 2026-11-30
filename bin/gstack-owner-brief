@@ -36,6 +36,7 @@ import { captainChoiceSpec, renderCaptainBrief } from '../lib/captain-brief';
 import { renderChoicePage } from '../lib/choice-page';
 import { BRIEF_FILE, closeDraftDirectionsFile, loadBriefInputs, renderBrief } from '../lib/owner-brief';
 import { bindChoiceId } from '../lib/owner-brief-choice';
+import { priorChoices } from '../lib/autoplan-gate-cost';
 import { resultLine } from '../lib/result-codes';
 
 const HELP = `gstack-owner-brief — one page for the owner: summary, URGENT block, numbered decisions (docs/unattended.md#owner-brief)
@@ -63,7 +64,7 @@ function main(argv: string[]): number {
   const json = rest.includes('--json');
   const choiceId = flag(rest, '--choice-id');
   if (cmd === 'render' && choiceId !== undefined) {
-    try { bindChoiceId(path.resolve(out), loaded.inputs.gate, choiceId); } catch (e: any) { process.stderr.write(`gstack-owner-brief: ${e.message}\n`); return EXIT.usage; }
+    try { bindChoiceId(path.resolve(out), loaded.inputs.gate, choiceId, priorChoices(path.resolve(out), loaded.inputs.gate.gate_rev)); } catch (e: any) { process.stderr.write(`gstack-owner-brief: ${e.message}\n`); return EXIT.usage; }
   }
 
   const html = flag(rest, '--html');
