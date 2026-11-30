@@ -27,14 +27,14 @@ never only a color or copy change. Show the list, then mint the choice id once p
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-_PIECE="<piece-name>"
+_PIECE="<screen-name>"
 _CHOICE_ID="$_PIECE-$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c4)"
 _DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/$_CHOICE_ID"
 mkdir -p "$_DESIGN_DIR"
 echo "CHOICE_ID: $_CHOICE_ID"; echo "DESIGN_DIR: $_DESIGN_DIR"
 ```
 
-`<piece-name>` is a short lowercase kebab name (`share-menu`); the id adds 4 random
+`<screen-name>` is a short lowercase kebab name for the piece (`share-menu`); the id adds 4 random
 characters (`share-menu-7k2m`). Every new round (a hybrid, a redo) mints a new id.
 
 ### 3. Build every version for real
