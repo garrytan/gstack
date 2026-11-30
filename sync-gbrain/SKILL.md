@@ -618,8 +618,8 @@ just the block).
 
 **Atomic write (the only write path; do not Edit either file in place):**
 Write the complete new content to `<resolved>.sync-gbrain.tmp` beside the
-resolved file, keep its mode (`chmod --reference=<resolved> <tmp>`), then `mv`
-it over that resolved path (never over a symlink, which would replace the link
+resolved file (start it with `cp -p <resolved> <tmp>` so it keeps the file's
+mode on macOS and Linux), then `mv` it over that resolved path (never over a symlink, which would replace the link
 with a copy), so a crash mid-write never leaves the file half-modified. Skip,
 with a warning, a resolved file outside the repo (`git rev-parse --show-toplevel`). Verify each file's block count is 1 in the same Bash
 call as its `mv`, then go to Step 5.

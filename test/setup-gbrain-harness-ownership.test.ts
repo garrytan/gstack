@@ -181,6 +181,8 @@ describe('Codex registration (item 2)', () => {
     expect(PERSIST).toContain('`<resolved>.setup-gbrain.tmp`');
     expect(PERSIST).toContain('never written to CLAUDE.md or AGENTS.md');
     expect(PERSIST).toContain('`git rev-parse --show-toplevel`');
+    expect(PERSIST).toContain('`cp -p <resolved> <tmp>`');
+    expect(PERSIST).not.toContain('chmod --reference');
   });
 
   test('/sync-gbrain Step 4 refreshes the search guidance in AGENTS.md too', () => {
@@ -189,6 +191,8 @@ describe('Codex registration (item 2)', () => {
     expect(step4).toContain('`realpath`');
     expect(step4).toContain('`<resolved>.sync-gbrain.tmp`');
     expect(step4).toContain('`git rev-parse --show-toplevel`');
+    expect(step4).toContain('`cp -p <resolved> <tmp>`');
+    expect(step4).not.toContain('chmod --reference');
     expect(step4).toContain('Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable');
   });
 });
