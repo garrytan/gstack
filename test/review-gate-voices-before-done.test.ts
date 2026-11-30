@@ -76,6 +76,22 @@ describe('HARN-92 through the bins', () => {
     const docs = spawnSync(PLAN, ['--base', 'main', '--gate-tagged', '0', ...harn92Flags(head)], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
     expect(docs.stdout).toMatch(/^NEXT: done \(the step applied no edits\)$/m);
   }, 120_000);
+  test('a plain-docs commit after the targeted read carries it: the voices stand, with no review_required_no_readers refusal', () => {
+    const r = repo();
+    const read = r.git('rev-parse', 'HEAD');
+    const first = spawnSync(PLAN, ['--base', 'main', '--gate-tagged', '1', '--pass', '1', '--last', 'full', '--range-base', read], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
+    const readPatch = /targeted_patch_id=(\S+)/.exec(first.stdout)![1]!;
+    fs.mkdirSync(path.join(r.dir, 'docs'));
+    fs.writeFileSync(path.join(r.dir, 'docs/howto.md'), '# How to\nRun it twice.\n'); r.git('add', '.'); r.git('commit', '-qm', 'docs');
+    const p = spawnSync(PLAN, ['--base', 'main', '--gate-tagged', '1', '--pass', '2', '--last', 'full', '--range-base', read, '--targeted-ran', readPatch], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toMatch(/^NEXT: voices \(gate class: Step 11's voices \(adversarial, outside, targeted\) run before the loop is done/m);
+    expect(p.stdout).toMatch(/^DISPATCH: adversarial-native adversarial /m);
+  }, 120_000);
+  test('Step 11 after voices that stand before done finishes as after done: queued fixes take decision 2', () => {
+    const text = fs.readFileSync(path.join(import.meta.dir, '..', 'ship', 'sections', 'adversarial.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain("After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`: queued fixes take decision 2");
+  });
   test('a gate-class pass naming no fix while the PR has unreviewed runtime commits since --range-base still refuses', () => {
     const r = repo();
     const passHead = r.git('rev-parse', 'HEAD');

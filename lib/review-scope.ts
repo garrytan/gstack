@@ -196,19 +196,20 @@ export function mapStateMatrixOutput(text: string): { text: string; mapped: numb
 const TEST_PATH = new RegExp(TEST_PATH_ERE);
 
 /**
- * A CRITICAL test finding placed on a test file the diff does not touch: the PR changed none of that test, so the reviewer
- * says it fails with the diff, which is the floor's first clause, not a gap (HARN-92). A gap names the code it leaves untested,
- * and a weak, flaky or isolation finding names a test the diff adds or changes, so neither sits outside the diff on a test file.
+ * A CRITICAL test finding placed on a test file the diff does not touch at all: the PR changed nothing in that file, so the
+ * reviewer says it fails with the diff, which is the floor's first clause, not a gap (HARN-92). A gap names the code it leaves
+ * untested, and a weak, flaky or isolation finding names a test in a file the diff adds or changes, so neither sits on a test
+ * file the diff leaves alone.
  */
-function breaksTest(finding: ScopeFinding): boolean {
+function breaksTest(finding: ScopeFinding, diffHunks: HunkMap): boolean {
   const where = typeof finding.path === 'string' ? finding.path : fingerprintPath(finding.fingerprint);
-  return TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase()) && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !!where && TEST_PATH.test(where);
+  return TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase()) && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !!where && TEST_PATH.test(where) && !Object.hasOwn(diffHunks, where);
 }
 
-/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect, an unchanged test the diff breaks included (given the locus of its own path, whatever its cause names). */
-export function kindOf(finding: ScopeFinding, locus?: Locus): Kind {
+/** A finding's kind: optional advice, a test finding (a gap, a weak or flaky test, an untested state-matrix cell still below CRITICAL), or a product defect, a test in a file the diff leaves alone that the diff breaks included (given the diff's hunks; its own path decides, whatever its cause names). */
+export function kindOf(finding: ScopeFinding, diffHunks?: HunkMap): Kind {
   if (finding.advisory === true) return 'advisory';
-  if (locus === 'outside' && breaksTest(finding)) return 'defect';
+  if (diffHunks && breaksTest(finding, diffHunks)) return 'defect';
   if (TEST_GAP_CATEGORIES.includes(String(finding.category ?? '').toLowerCase())) return 'test-gap';
   if (finding.state_matrix === UNTESTED_CELL && String(finding.severity ?? '').toUpperCase() !== 'CRITICAL') return 'test-gap';
   return 'defect';
@@ -242,7 +243,7 @@ export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks
 export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInput): ScopedFinding[] {
   return findings.map(finding => {
     const locus = locusOf(finding, input.diffHunks, input.pass > 1 ? input.rangeHunks : null, input.context);
-    const kind = kindOf(finding, finding.cause ? locusOf({ ...finding, cause: undefined }, input.diffHunks, input.pass > 1 ? input.rangeHunks : null, input.context) : locus);
+    const kind = kindOf(finding, input.diffHunks);
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
     // A blocking finding nobody could place cannot be filed against a path; the diff's author resolves it now.
@@ -250,7 +251,7 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
     else if (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) scope = 'note';
-    else if (locus === 'outside') scope = !blocking ? 'note' : input.policy === 'diff-plus-blocking' || !placed || breaksTest(finding) ? 'fix' : 'defer';
+    else if (locus === 'outside') scope = !blocking ? 'note' : input.policy === 'diff-plus-blocking' || !placed || breaksTest(finding, input.diffHunks) ? 'fix' : 'defer';
     else if (input.pass <= 1 && !AFTER_PASS_RAISERS.includes(raised)) scope = 'fix';
     else scope = blocking ? 'fix' : 'note';
     return { ...finding, locus, kind, blocking, scope, raised_by: raised };

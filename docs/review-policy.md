@@ -257,9 +257,10 @@ against main's table is `test/fixtures/review-pins/replays/GST-3562-A.json`), an
 GST-3562 part 4 removed the grants that still planned one.
 
 `NEXT: voices` runs Step 11 as `done` does, from the last full pass's
-manifest; /gstack-ship then asks the plan again with `--adversarial-ran` (a blocking
+manifest. Before a stop, /gstack-ship then asks the plan again with `--adversarial-ran` (a blocking
 finding the voices queued counts as `--blocking-open`, never a new Step 9), and
-the stop or done it names stands.
+the stop it names stands. Before done (the reason says `before the loop is done`, HARN-92),
+Step 11 finishes as after `done`: queued fixes take a fix round while the round cap allows one.
 
 <a id="scoped-pass"></a>
 The **scoped pass is retired** (GST-3562 part 3, 2026-11-24): every round 2 is a
