@@ -171,4 +171,17 @@ describe('keepSameTreeClears (GST-1627)', () => {
     expect(carried(main('cccccccccccc'))).toEqual([1, RUN_URL, substitution]);
     expect(carried(main('dddddddddddd'))).toEqual([0, null, null]);
   });
+
+  // Value: protects=a receipt from a run whose gate skipped every job ran no tests, so only the base commit whose gate inputs and skippable.dispatch accepted it can carry it (GBRA-963 second-model review); fails_when=it carries past a moved base, or a same-base rerun drops it; seam=keepSameTreeClears
+  test('a receipt whose gate skipped every job carries at the same base commit and fails closed when the base moved', () => {
+    const skipped = `run tree=${'a'.repeat(12)} tests=0 gate_skipped=1 runs=300/1 profiles=${LANE} heads=${'b'.repeat(12)} verified=2026-11-06T00:00:00.000Z`;
+    const main = (sha: string) => ({ policy: `origin/main@${sha}:.gstack/pregate.json`, base: `origin/main@${sha}` });
+    const carried = (to: { policy: string; base: string }) => {
+      const next = file([obligation()], to);
+      keepSameTreeClears(file([obligation({ receipt: skipped })], main('cccccccccccc')), next);
+      return next.requires_remote![0]!.receipt;
+    };
+    expect(carried(main('cccccccccccc'))).toBe(skipped);
+    expect(carried(main('dddddddddddd'))).toBeNull();
+  });
 });

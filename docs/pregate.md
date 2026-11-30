@@ -976,6 +976,17 @@ print untrusted text, such as a changed file's name, at the start of a log line:
 }
 ```
 
+<a id="skippable-dispatch-all"></a>**When the gate skips every job of a platform lane's profile (GBRA-963).** A
+dispatch run whose gate skipped every job its profile lists (a TypeScript-only change on a workflow whose one job is a
+macOS cell, say) ran no tests, so it has no `tree.json` and no runner OS to check. `gstack-pregate clear --remote
+<lane> --run-url <url>` still clears that platform lane from it when every check above holds for every job and the run
+is at pregate.json's exact head and tree (a stamp-only predecessor refuses as `gate_skipped_head_mismatch`). The
+receipt says so: `run tree=<tree> tests=0 gate_skipped=<n> runs=…`, where n counts the lane's selected test files the
+gate skipped. A rerun at the same head and tree keeps that receipt only while the base commit is unchanged. The remote gate,
+a `test_backend/<backend>` obligation and a Linux lane never clear this way, a profile with even one job that ran still needs that job's
+`tree.json`, OS and tests, and CI carry, main-push reuse and land's merged-tree run still refuse such a run as
+`artifact_missing`.
+
 <a id="tree-log-step"></a>**When artifact storage is full: `tree_log_step` (HARN-118).** A
 private repository whose GitHub Actions storage quota is spent still runs its
 jobs green, but `upload-artifact` fails with "Artifact storage quota has been
@@ -1143,7 +1154,8 @@ verification is named with its own reason (`fork_run`, `event_mismatch`,
 `os_mismatch`, `api_error`, …); the clear-level codes are `base_mismatch`,
 `no_verified_run`, `tree_mismatch` (runs on different trees),
 `tree_not_stamp_only`, `no_tests`, `inventory_failed`, `inventory_empty`,
-`skipped_failed`, `paid_only`, `inventory_uncovered` (the remote gate) and `tests_uncovered` (a lane's own
+`skipped_failed`, `paid_only`, `gate_skipped_not_platform` and `gate_skipped_head_mismatch`
+([all jobs skipped](#skippable-dispatch-all)), `inventory_uncovered` (the remote gate) and `tests_uncovered` (a lane's own
 selected tests). A wrong run count, a repeated run or a lane with no
 profile is a usage error (exit 2), not a REUSE refusal.
 
