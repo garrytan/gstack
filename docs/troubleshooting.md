@@ -3145,6 +3145,34 @@ Bypass once: `GSTACK_REDACT_PREPUSH=skip git push`.
 If the URL is a reviewed, public dev-only value, list it in
 [`.gstack-redact-allowlist`](#redact-allowlist).
 
+<a id="redact-basic-auth-reserved-host"></a>
+### `creds.basic_auth_url` HIGH on a test URL whose host is `localhost`, an IP or a made-up name
+
+**Meaning.** A password in an `http://` or `https://` URL is exempt only when
+the host is a name RFC 2606 and RFC 6761 reserve for documentation and
+testing (`example`, `example.com`,
+`example.net`, `example.org` and their subdomains, `*.test`, `*.invalid`,
+any case, optional port), or when the URL is the literal documentation form
+`user:pass@host` (optionally `:port`). `localhost`, `*.localhost`, IP
+addresses and every other name still block, because local and staging
+passwords are often real. A URL with a second `@` or a `\` after the host
+also blocks: a parser can send it to a different host than the one it names.
+So does a `\`, `?` or `#` in the user or password, and a host followed by a
+tab or a line break and more host text. After a closing quote, the URL counts
+as finished only before `,` `;` `:`, a closing bracket, a space and a word, a
+line comment or the end of the line; anything else (`+`, `.replace(...)`, a
+second literal, a block comment) may join it to more text, so it blocks
+(#4909). A bare URL in a `.env` or YAML file ends at the line break. An exempt URL is still reported, as the LOW finding
+`creds.basic_auth_url_reserved_host`, so output that gstack masks finding by
+finding (telemetry error text, published PR text) keeps masking it; LOW
+findings never block a push or pregate.
+
+**Fix.** Put fake credentials in fixtures on a reserved host, for example
+`proxy.example:8080` or `svc.test`. If the credential is real, rotate it.
+A reviewed fixture that must use another host goes in the policy's
+`allowlist` ([docs/pregate.md](pregate.md#allowlist)) or in
+[`.gstack-redact-allowlist`](#redact-allowlist).
+
 <a id="redact-allowlist"></a>
 ### `.gstack-redact-allowlist (<n> entries) suppressed <m> finding(s) in this push`
 
