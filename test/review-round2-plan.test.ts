@@ -114,14 +114,17 @@ describe('GST-3187: a plan that would ship unreviewed commits refuses instead of
     expect(plan.stdout).not.toContain('NEXT: done');
   }, 180_000);
 
-  // Value: protects=the refusal fires only on unreviewed commits: no commit since the reviewed head is still done, and a flagged
+  // Value: protects=the refusal fires only on unreviewed commits: no commit since the reviewed head is still not refused (on gate class Step 11's voices come first, HARN-92), and a flagged
   //   below-floor fix still plans its fix-check; fails_when=the guard refuses a clean pass 1 or a flagged fix;
   //   seam=gstack-review-plan; no_claim=the fix-check's verdict
   test('no commit since the reviewed head is done, and a flagged fix plans its review', () => {
     const f = fixture();
     const clean = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--range-base', f.pass1]);
     expect(clean.status, clean.stderr).toBe(0);
-    expect(clean.stdout).toContain('NEXT: done (the step applied no edits)');
+    expect(clean.stdout).toContain("NEXT: voices (gate class: Step 11's voices (adversarial, outside, targeted) run before the loop is done, then ask again with --adversarial-ran (the step applied no edits))");
+    const afterVoices = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--adversarial-ran', '--range-base', f.pass1]);
+    expect(afterVoices.status, afterVoices.stderr).toBe(0);
+    expect(afterVoices.stdout).toContain('NEXT: done (the step applied no edits)');
     f.commit({ 'src/b.ts': 'export const b = 3;\n' }, 'fix: b');
     const flagged = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', f.pass1]);
     expect(flagged.status, flagged.stderr).toBe(0);

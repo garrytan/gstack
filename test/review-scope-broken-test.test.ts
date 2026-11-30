@@ -1,6 +1,6 @@
 /**
- * HARN-92 (harness-evals#681, pass 2): a CRITICAL testing finding that names an existing test the diff breaks is a blocking
- * defect, fixed in this PR even though the test file sits outside the diff; a missing or weak test stays a test gap below the floor.
+ * HARN-92 (harness-evals#681, pass 2): a CRITICAL testing finding on a test file the diff does not touch names an existing test
+ * the diff breaks: a blocking defect, fixed in this PR; a missing, weak or flaky test stays a test gap below the floor.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -22,16 +22,20 @@ const shape = (f: ScopedFinding) => ({ locus: f.locus, kind: f.kind, blocking: f
 //   seam=kindOf, isBlocking, scopeFindings; no_claim=whether the reviewer's claim is true (the lead's judgment, Step 9.3)
 describe('HARN-92: a CRITICAL testing finding on a test the diff breaks', () => {
   test('is a blocking defect, fixed under frozen on every pass even outside the diff', () => {
-    expect(kindOf(HARN_92)).toBe('defect');
-    expect(isBlocking(HARN_92)).toBe(true);
+    expect(kindOf(HARN_92, 'outside')).toBe('defect');
+    expect(isBlocking(HARN_92, kindOf(HARN_92, 'outside'))).toBe(true);
     for (const pass of [1, 2]) expect(shape(scopeFindings([HARN_92], { policy: 'frozen', pass, diffHunks: diff, rangeHunks: range })[0]!)).toEqual({ locus: 'outside', kind: 'defect', blocking: true, scope: 'fix' });
     expect(scopeFindings([{ ...HARN_92, stated: { blocks: 'no' } }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!.scope).toBe('note');
-    expect(kindOf({ ...HARN_92, path: undefined, fingerprint: 'test/a.test.ts:9:testing' })).toBe('defect');
+    expect(kindOf({ ...HARN_92, path: undefined, fingerprint: 'test/a.test.ts:9:testing' }, 'outside')).toBe('defect');
   });
-  test('missing, weak or untested-cell findings stay test gaps below the floor', () => {
+  test('missing, weak, flaky or untested-cell findings stay test gaps below the floor', () => {
+    const flaky = { ...HARN_92, path: 'tests/new-export.test.ts', line: 4, summary: 'the new test sleeps 50 ms and races the writer' };
+    const inDiff = parseHunks('diff --git a/tests/new-export.test.ts b/tests/new-export.test.ts\nnew file mode 100644\n--- /dev/null\n+++ b/tests/new-export.test.ts\n@@ -0,0 +1,9 @@\n+a\n');
+    for (const pass of [1, 2]) expect(shape(scopeFindings([flaky], { policy: 'frozen', pass, diffHunks: inDiff, rangeHunks: null })[0]!)).toMatchObject({ locus: 'diff', kind: 'test-gap', blocking: false });
+    expect(kindOf(HARN_92)).toBe('test-gap');
     expect(shape(scopeFindings([GAP], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!)).toEqual({ locus: 'fix-range', kind: 'test-gap', blocking: false, scope: 'note' });
-    expect(kindOf({ ...HARN_92, severity: 'INFORMATIONAL' })).toBe('test-gap');
-    expect(kindOf({ ...HARN_92, path: 'src/auth.ts', summary: 'denied path has no test' })).toBe('test-gap');
+    expect(kindOf({ ...HARN_92, severity: 'INFORMATIONAL' }, 'outside')).toBe('test-gap');
+    expect(kindOf({ ...HARN_92, path: 'src/auth.ts', summary: 'denied path has no test' }, 'outside')).toBe('test-gap');
     expect(kindOf({ category: 'test-gap', severity: 'CRITICAL' })).toBe('test-gap');
   });
 });
