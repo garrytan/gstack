@@ -4,8 +4,8 @@
 
 A full audit grades category 7 against this table. A `motion` run reviews the branch's motion code (rule 4 binds the audit only) and changes nothing:
 
-1. **Scope:** `git diff <base>...HEAD` (base as in Diff-aware mode), hunks touching transitions, animations, keyframes, transforms, `:hover`, reduced-motion or pointer queries, or a motion library. None: **Approve**, stop.
+1. **Scope:** `git diff <base>...HEAD` (base as in Diff-aware mode), motion hunks (transitions, keyframes, transforms, `:hover`, motion media queries, a motion library). None: **Approve**, stop.
 2. **Lint:** `{{BIN_DIR}}/gstack-design-lint <changed files> --scope component`; each motion `LINT:` line is a finding.
-3. **Walk the table** over each hunk, reading the whole file for what opens the motion (keyboard or pointer) and how often.
-4. **Report** one table with columns Before (`file:line`, `[id]`, code as written), After (exact fix), Why (what the user feels), grouped feel-breaking, noticeable, polish; then what already follows the table.
-5. **Verdict:** **Block** while a feel-breaking row stands (a Gate, Origin, Curve, Duration, Interrupt, Reduced-motion or Pointer break), else **Approve**. It is this review's own verdict, advisory to /gstack-ship.
+3. **Walk the table** over each hunk; the whole file shows what opens the motion (a shortcut or a pointer) and how often.
+4. **Report** one table with columns Before (`file:line`, `[id]`, code as written), After (exact fix), Why (what the user feels), grouped feel-breaking, noticeable, polish; then what already follows it.
+5. **Verdict:** **Block** while a feel-breaking row stands (a Gate, Origin, Curve, Duration, Interrupt, Reduced-motion or Pointer break), else **Approve**. The verdict is advisory to /gstack-ship.
