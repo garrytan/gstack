@@ -396,20 +396,49 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     refusedWithoutCitation(repo);
   }, 30_000);
 
-  test('P1-4: a content diff that is missing or disagrees with git\'s count fails closed with APPROVAL_SOURCE_UNAVAILABLE', () => {
-    const repo = defaultRepo();
+  test('P1-4: a content diff that is missing or disagrees with git\'s count fails closed with APPROVAL_DIFF_UNREADABLE, never blaming the base ref', () => {
     const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const dir = path.join(repo.root, 'git-shim');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in *" --unified=0 "*) exit 0 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
-    const env = { PATH: `${dir}:${process.env.PATH ?? ''}` };
-    const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], env);
-    expect(c.status).toBe(EXIT.refused);
-    expect(c.err).toMatch(/the content diff for src\/config\.ts shows 0 added line\(s\) but git counts 1; the content diff could not be read, so nothing was checked.*\(APPROVAL_SOURCE_UNAVAILABLE\)$/m);
-    const w = write(repo, '', [], env);
+    const shims = [
+      { name: 'blank-patch', arm: '*" --numstat "*) ;; *" --unified=0 "*) exit 0 ;;', shows: 0, counts: 1 },
+      { name: 'tampered-count', arm: '*" --numstat "*) printf \'2\\t0\\tsrc/config.ts\\0\'; exit 0 ;;', shows: 1, counts: 2 },
+    ];
+    for (const shim of shims) {
+      const repo = defaultRepo();
+      const dir = path.join(repo.root, `git-shim-${shim.name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in ${shim.arm} esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+      const env = { PATH: `${dir}:${process.env.PATH ?? ''}` };
+      const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], env);
+      expect(c.status, shim.name).toBe(EXIT.refused);
+      expect(c.err).toMatch(new RegExp(`the content diff for src/config\\.ts shows ${shim.shows} added line\\(s\\) but git counts ${shim.counts}; the content diff could not be read, so nothing was checked.*\\(APPROVAL_DIFF_UNREADABLE\\)$`, 'm'));
+      expect(c.err).not.toMatch(/is not a resolvable commit/);
+      const w = write(repo, '', [], env);
+      expect(w.status, shim.name).toBe(EXIT.fail);
+      expect(w.err).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
+      expect(w.err).not.toMatch(/is not a resolvable commit/);
+      expect(w.out).toBe('');
+    }
+  }, 60_000);
+
+  test('GST-4331: an edit whose blank line git aligns differently at -U0 and at its default context is scanned, not refused', () => {
+    const repo = classRepo();
+    const tail = Array.from({ length: 40 }, (_, i) => (i % 2 ? '' : `// tail ${i} `.padEnd(60, 'x')));
+    const cache = (mid: string[]) => ['head', ...mid, ...tail].join('\n') + '\n';
+    repo.git('checkout', '-q', 'main');
+    commit(repo, { 'src/cache.ts': cache(['old1', 'old2', '', 'old3']) }, 'base cache');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--ff-only', 'main');
+    commit(repo, { 'src/cache.ts': cache(['const DEFAULT_TOKENMAX = 8;', 'new2', 'new3', 'new4', 'new5', 'new6', 'new7', 'new8', '', 'new9']) });
+    const stat = (...extra: string[]) => repo.git('diff', '--numstat', ...extra, 'main', 'HEAD', '--', 'src/cache.ts');
+    expect(stat()).not.toBe(stat('--unified=0'));
+    const c = check(repo);
+    expect(c.err).not.toMatch(/APPROVAL_(SOURCE_UNAVAILABLE|DIFF_UNREADABLE)/);
+    expect(c.status, c.err).toBe(EXIT.fail);
+    expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/cache\.ts:2 \(pattern\)/m);
+    const w = write(repo, '');
     expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/\(APPROVAL_SOURCE_UNAVAILABLE\)$/m);
-    expect(w.out).toBe('');
+    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/cache\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
   }, 30_000);
 });
 
