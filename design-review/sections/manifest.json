@@ -11,6 +11,12 @@
       "trigger": "a --build run"
     },
     {
+      "id": "motion-review",
+      "file": "motion-review.md",
+      "title": "Motion review: /design-review motion",
+      "trigger": "a `motion` run, or grading category 7"
+    },
+    {
       "id": "craft-audit",
       "file": "craft-audit.md",
       "title": "Craft audit: Persuade pages and redesigns",

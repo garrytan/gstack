@@ -55,23 +55,21 @@ Look for `DESIGN.md`, `design-system.md`, or similar in the repo root, then for 
 
 **`--build`:** skip the clean-tree check; run **Check the Aside browser**, then its STOP in Phases 1-6, not the audit.
 
+**`motion`** ("/design-review motion"): skip the clean-tree and browser checks; run its STOP in Phases 1-6, not the audit.
+
 **Check for clean working tree:**
 
 ```bash
 git status --porcelain
 ```
 
-If the output is non-empty (working tree is dirty), **STOP** and use AskUserQuestion:
+If the tree is dirty, **STOP** and use AskUserQuestion: "Your working tree has uncommitted changes. /design-review needs a clean tree so each design fix gets its own atomic commit."
 
-"Your working tree has uncommitted changes. /design-review needs a clean tree so each design fix gets its own atomic commit."
-
-- A) Commit my changes — commit all current changes with a descriptive message, then start design review
-- B) Stash my changes — stash, run design review, pop the stash after
+- A) Commit my changes with a descriptive message, then start design review
+- B) Stash my changes, run design review, pop the stash after
 - C) Abort — I'll clean up manually
 
-RECOMMENDATION: Choose A because uncommitted work should be preserved as a commit before design review adds its own fix commits.
-
-After the user chooses, execute their choice (commit or stash), then continue with setup.
+RECOMMENDATION: Choose A because uncommitted work should be preserved as a commit before design review adds its own fix commits. Carry out the choice, then continue setup.
 
 **Check the Aside browser:**
 
@@ -118,6 +116,8 @@ Remember `RUN_ID` and restate it literally in later blocks (each bash block is a
 
 {{SECTION:build-loop}}
 
+{{SECTION:motion-review}}
+
 {{SECTION:craft-audit}}
 
 Record baseline design score and AI slop score at end of Phase 6.
@@ -126,21 +126,7 @@ Record baseline design score and AI slop score at end of Phase 6.
 
 ## Output Structure
 
-```
-$GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/
-├── design-audit-{domain}.md  # Structured report
-├── screenshots/
-│   ├── first-impression.jpg  # Phase 1
-│   ├── {page}-annotated.png  # Per-page annotated
-│   ├── {page}-mobile.jpg  # Responsive
-│   ├── {page}-tablet.jpg
-│   ├── {page}-desktop.jpg
-│   ├── finding-001-before.png  # Before fix
-│   ├── finding-001-target.png  # Target mockup (if generated)
-│   ├── finding-001-after.png  # After fix
-│   └── ...
-└── design-baseline.json  # For regression mode
-```
+Everything goes under `$GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/`: the report `design-audit-{domain}.md`, `design-baseline.json` for regression mode, and `screenshots/` (`first-impression.jpg`, `{page}-annotated.png`, `{page}-{mobile,tablet,desktop}.jpg`, `finding-NNN-{before,target,after}.png`).
 
 ---
 
@@ -150,13 +136,7 @@ $GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/
 
 ## Phase 7: Triage
 
-Sort all discovered findings by impact, then decide which to fix:
-
-- **High Impact:** Fix first. These affect the first impression and hurt user trust.
-- **Medium Impact:** Fix next. These reduce polish and are felt subconsciously.
-- **Polish:** Fix if time allows. These separate good from great.
-
-Mark findings that cannot be fixed from source code (e.g., third-party widget issues, content problems requiring copy from the team) as "deferred" regardless of impact.
+Sort findings by impact and fix in that order: **High** (hurts the first impression and trust), **Medium** (felt as lost polish), **Polish** (if time allows). A finding source code cannot fix (a third-party widget, copy the team must write) is "deferred" at any impact.
 
 Detector findings carry their `[rule-id]`; a deferred one ends with its `handoff=` command when `IMPECCABLE_SKILL: present` (Phase 0 lists them), and nothing when the detector did not run.
 
@@ -168,14 +148,7 @@ For each fixable finding, in impact order:
 
 ### 8a. Locate source
 
-```bash
-# Search for CSS classes, component names, style files
-# Glob for file patterns matching the affected page
-```
-
-- Find the source file(s) responsible for the design issue
-- ONLY modify files directly related to the finding
-- Prefer CSS/styling changes over structural component changes
+Grep and glob for the CSS classes, components and style files behind the finding. Modify ONLY files directly related to it; prefer CSS over structural changes.
 
 ### 8a.5. Target Mockup (if DESIGN_READY)
 
@@ -194,17 +167,13 @@ printf '%s\n' "$_OUT"; echo "EXIT: $_RC"; [ "$_RC" != 0 ] || rm "$BRIEF_FILE"
 
 Record the printed `outputPath` for this finding (images are never overwritten, so it may be bumped); later steps use that path. Exit 2: no mockup was saved; skip it for this finding.
 
-Show the user: "Here's the current state (screenshot) and here's what it should look like (mockup). Now I'll fix the source to match."
+Show the user the current screenshot beside the target mockup, then fix the source to match.
 
 This step is optional — skip for trivial CSS fixes (wrong hex color, missing padding value). Use it for findings where the intended design isn't obvious from the description alone.
 
 ### 8b. Fix
 
-- Read the source code, understand the context
-- Make the **minimal fix** — smallest change that resolves the design issue
-- If a target mockup was generated in 8a.5, use it as the visual reference for the fix
-- CSS-only changes are preferred (safer, more reversible)
-- Do NOT refactor surrounding code, add features, or "improve" unrelated things
+Read the source for context, then make the **minimal fix** (CSS-only when possible: safer, more reversible), matching the 8a.5 target mockup when there is one. Do NOT refactor, add features or "improve" unrelated things.
 
 ### 8c. Commit
 
@@ -213,36 +182,25 @@ git add <only-changed-files>
 git commit -m "style(design): FINDING-NNN — short description"
 ```
 
-- One commit per fix. Never bundle multiple fixes.
-- Message format: `style(design): FINDING-NNN — short description`
+One commit per fix; never bundle fixes.
 
 ### 8d. Re-test
 
-Re-run the Phase 3 read script on the affected page, one script per finding, saving `saveArtifact("finding-NNN-after.png", await pg.screenshot({ type: "png", fullPage: true }))` in place of the annotated screenshot. Read its `SAVED=` file next to the before shot. `CONSOLE_ERRORS=` must be `[]` (or no worse than the baseline) — a new error is a regression.
-
-Take **before/after screenshot pair** for every fix.
+Re-run the Phase 3 read script on the affected page, one script per finding, saving `saveArtifact("finding-NNN-after.png", await pg.screenshot({ type: "png", fullPage: true }))` in place of the annotated screenshot. Read its `SAVED=` file next to the before shot. `CONSOLE_ERRORS=` must be `[]` (or no worse than the baseline) — a new error is a regression. Every fix gets a **before/after screenshot pair**.
 
 ### 8e. Classify
 
-- **verified**: re-test confirms the fix works, no new errors introduced
-- **best-effort**: fix applied but couldn't fully verify (e.g., needs specific browser state)
-- **reverted**: regression detected → `git revert HEAD` → mark finding as "deferred"
+**verified** (re-test confirms the fix, no new errors), **best-effort** (applied, not fully verifiable, e.g. needs a specific browser state) or **reverted** (regression: `git revert HEAD`, mark it "deferred").
 
 ### 8e.5. Regression Test (design-review variant)
 
-Design fixes are typically CSS-only. Only generate regression tests for fixes involving
-JavaScript behavior changes — broken dropdowns, animation failures, conditional rendering,
-interactive state issues.
-
-For CSS-only fixes: skip entirely. CSS regressions are caught by re-running /design-review.
+Skip CSS-only fixes (re-running /design-review catches those). Write a regression test only for a JavaScript behavior fix: a broken dropdown, an animation failure, conditional rendering, interactive state.
 
 If the fix involved JS behavior and no test command is known yet (none in CLAUDE.md or TESTING.md, none found earlier this run):
 
 {{SECTION:test-bootstrap}}
 
-Then follow the same procedure as /qa Phase 8e.5 (study existing
-test patterns, write a regression test encoding the exact bug condition, run it, commit if
-passes or defer if fails). Commit format: `test(design): regression test for FINDING-NNN`.
+Then follow /qa Phase 8e.5: study the existing test patterns, encode the exact bug condition, run it, commit on a pass (`test(design): regression test for FINDING-NNN`) or defer on a failure.
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
 
@@ -266,8 +224,6 @@ DESIGN-FIX RISK:
 
 ## Phase 9: Final Design Audit
 
-After all fixes are applied:
-
 1. Re-run the design audit on all affected pages
 2. If target mockups were generated during the fix loop AND `DESIGN_READY`: run `$D verify --mockup "<outputPath printed for finding NNN>" --screenshot "$REPORT_DIR/screenshots/finding-NNN-after.png"` to compare the fix result against the target. Include pass/fail in the report.
 3. Compute final design score and AI slop score
@@ -278,41 +234,24 @@ After all fixes are applied:
 
 ## Phase 10: Report
 
-Write the report to `$REPORT_DIR` (already set up in the setup phase):
-
-**Primary:** `$REPORT_DIR/design-audit-{domain}.md`
-
-**Also write a summary to the project index:**
+Write the report to `$REPORT_DIR/design-audit-{domain}.md`, and a summary to the project index:
 ```bash
 {{SLUG_SETUP}}
 ```
 Write a one-line summary to `<PROJECT_DIR>/{user}-{branch}-design-audit-{datetime}.md` (`PROJECT_DIR` printed above) with a pointer to the full report in `$REPORT_DIR`.
 
-**Per-finding additions** (beyond standard design audit report):
-- Fix Status: verified / best-effort / reverted / deferred
-- Commit SHA (if fixed)
-- Files Changed (if fixed)
-- Before/After screenshots (if fixed)
+**Per finding:** fix status (verified / best-effort / reverted / deferred) and, when fixed, commit SHA, files changed and before/after screenshots.
 
-**Summary section:**
-- Total findings
-- Fixes applied (verified: X, best-effort: Y, reverted: Z)
-- Deferred findings
-- Design score delta: baseline → final
-- AI slop score delta: baseline → final
-- Detector: N → M (counted findings; "not installed" or "off" when it did not run)
+**Summary:** total findings; fixes applied (verified: X, best-effort: Y, reverted: Z); deferred findings; design score and AI slop score, baseline → final; Detector: N → M (counted findings; "not installed" or "off" when it did not run).
 
-**PR Summary:** Include a one-line summary suitable for PR descriptions:
+**PR Summary**, one line for PR descriptions:
 > "Design review found N issues, fixed M. Design score X → Y, AI slop score X → Y."
 
 ---
 
 ## Phase 11: TODOS.md Update
 
-If the repo has a `TODOS.md`:
-
-1. **New deferred design findings** → add as TODOs with impact level, category, and description
-2. **Fixed findings that were in TODOS.md** → annotate with "Fixed by /design-review on {branch}, {date}"
+If the repo has a `TODOS.md`, add each new deferred finding as a TODO (impact, category, description), and annotate fixed ones already listed "Fixed by /design-review on {branch}, {date}".
 
 ---
 
@@ -325,5 +264,5 @@ If the repo has a `TODOS.md`:
 The audit rule "Never read source code" governs the Phases 1-6 audit only; the Phase 8 fix loop reads and edits source.
 
 11. **Clean tree, one commit per fix, revert on regression, CSS-first, self-regulate** (Setup and Phase 8).
-12. **Only modify tests when generating regression tests in Phase 8e.5.** Never modify CI configuration. Never modify existing tests — only create new test files.
-13. **DESIGN.md export.** You MAY write a DESIGN.md file if the user accepts the offer from Phase 2. Write it in the open DESIGN.md format (front matter tokens plus the canonical sections, the Phase 6 template in /design-consultation); an existing file keeps its persisted format choice, and this skill never offers a conversion.
+12. **Tests only in Phase 8e.5, as new files.** Never modify existing tests or CI configuration.
+13. **DESIGN.md export.** Write DESIGN.md only if the user accepts the Phase 2 offer, in the open DESIGN.md format (front matter tokens plus the canonical sections, the Phase 6 template in /design-consultation); an existing file keeps its persisted format, and this skill never offers a conversion.

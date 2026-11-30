@@ -28,14 +28,7 @@ Each `blocks` or `ask` line is one category 9 finding under its rule id and line
 
 Beyond the document: a made-up path returns a designed 404 with a way back, every page has a way out, and cookie consent appears where the jurisdiction requires it.
 
-**Motion.** These govern the one authored motion moment and state transitions; they license no more motion.
-- Content is visible by default; script adds the hidden start state only after the observer is set up (`.motion-ready` on `<html>`), so a script failure or a crawler sees everything and the CTA never waits on an animation.
-- Reveal with `IntersectionObserver` (`threshold: 0`, bottom `rootMargin` about −20%, once). Never an unthrottled `window.addEventListener('scroll')`; scroll-linked effects read scroll inside `requestAnimationFrame`.
-- Animate `transform`, `opacity`, `filter`, `clip-path` only; blur 14px or less.
-- No object grows from `scale(0)` (start at 0.85 or more); only lines and bars grow from zero. A data bar fills as a left-to-right `clip-path` wipe, 0.7–1.1s.
-- Stagger in reading order inside one section (30–80ms), never across the page.
-- Curves are named tokens: DESIGN.md's, else `cubic-bezier(0.16, 1, 0.3, 1)` for entrances and `cubic-bezier(0.65, 0, 0.35, 1)` for wipes; `linear` only for constant motion.
-- Loops pause off-screen. `prefers-reduced-motion: reduce` shows the final state. Full-height sections use `min-height: 100dvh`, not `100vh`.
+**Motion.** Category 7 and its motion table; on a page, content shows without script and reveals use `IntersectionObserver`, never a scroll listener.
 
 ### 3. Persuade pages
 

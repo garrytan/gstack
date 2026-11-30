@@ -88,31 +88,20 @@ Substitute: TIMESTAMP = ISO 8601 datetime, STATUS = "clean" if 0 findings or "is
 // NOTE: review/design-checklist.md is GENERATED (scripts/resolvers/design-checklist.ts)
 // from lib/design-catalog.ts, the same catalog category 9 below renders. Edit the
 // catalog, never the checklist; gen-skill-docs rewrites it.
-// design-review and plan-design-review leave these to their own motion lines
-// until the shared motion table lands (GST-4409 PR 2); /review's checklist and
-// design-lint carry them now.
-const DESIGN_REVIEW_DEFERRED_TELLS = new Set(['ease-in-ui', 'scale-zero-entrance', 'popover-center-origin', 'keyframes-rapid-trigger', 'ungated-hover-motion', 'motion-on-high-frequency', 'slow-ui-duration']);
-
 export function generateDesignMethodology(ctx: TemplateContext): string {
   // Category 9 renders the catalog in three registers: the 11 legacy lines verbatim,
   // detector-known slop with bracketed ids (impact above polish), and the gstack-only
   // judgment tells as prose. Polish-level slop is one compact line so the category
   // stays inside design-review's eager budget.
   const detectorAll = detectorSlopEntries();
-  const judgmentAll = judgmentTellEntries().filter(e => !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id));
+  const judgmentAll = judgmentTellEntries();
   const detectorSlop = detectorSlopEntries({ omitPolish: true });
   const judgmentTells = judgmentTellEntries({ omitPolish: true });
-  const polishTells = selectCatalog({ kind: 'slop' }).filter(e => !e.legacyBlacklist && e.impact === 'polish' && !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id));
+  const polishTells = selectCatalog({ kind: 'slop' }).filter(e => !e.legacyBlacklist && e.impact === 'polish');
   return `## Modes
 
-### Full (default)
-Systematic review of all pages reachable from homepage. Visit 5-8 pages. Full checklist evaluation, responsive screenshots, interaction flow testing. Produces complete design audit report with letter grades.
-
-### Quick (\`--quick\`)
-Homepage + 2 key pages only. First Impression + Design System Extraction + abbreviated checklist. Fastest path to a design score.
-
-### Deep (\`--deep\`)
-Comprehensive review: 10-15 pages, every interaction flow, exhaustive checklist. For pre-launch audits or major redesigns.
+### Full (default), Quick (\`--quick\`), Deep (\`--deep\`)
+Full: the pages reachable from the homepage (visit 5-8), the whole checklist, responsive screenshots and flow tests, a graded report. Quick: homepage + 2 key pages, First Impression, Design System Extraction and an abbreviated checklist. Deep: 10-15 pages, every flow, the exhaustive checklist (pre-launch audits, redesigns).
 
 ### Diff-aware (automatic when on a feature branch with no URL)
 When on a feature branch, scope to pages affected by the branch changes:
@@ -122,7 +111,7 @@ When on a feature branch, scope to pages affected by the branch changes:
 4. Audit only affected pages, compare design quality before/after
 
 ### Regression (\`--regression\` or previous \`design-baseline.json\` found)
-Run full audit, then load previous \`design-baseline.json\`. Compare: per-category grade deltas, new findings, resolved findings. Output regression table in report.
+Run a full audit, then compare with the previous \`design-baseline.json\` (see Regression Output).
 
 ---
 
@@ -144,9 +133,9 @@ console.log("GSTACK_STEP_OK");
 
 2. Read the \`SAVED=\` file. Check the \`URL=\` line against Auth Detection (Phase 3) before you critique a login wall by mistake.
 3. Write the **First Impression** using this structured critique format:
-   - "The site communicates **[what]**." (what it says at a glance — competence? playfulness? confusion?)
-   - "I notice **[observation]**." (what stands out, positive or negative — be specific)
-   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (hierarchy check — are these the 3 things the designer intended? If not, the visual hierarchy is lying.)
+   - "The site communicates **[what]**." (at a glance: competence? playfulness? confusion?)
+   - "I notice **[observation]**." (what stands out, good or bad, specifically)
+   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (if the designer did not intend these 3, the hierarchy is lying)
    - "If I had to describe this in one word: **[word]**." (gut verdict)
 
 **Narration mode:** write it in first person as a user scanning the page for the first time, naming each element, its position and its visual weight; an element you cannot name is a platitude, not a scan.
@@ -174,11 +163,7 @@ console.log("GSTACK_STEP_OK");
 '
 \`\`\`
 
-Structure findings as an **Inferred Design System**:
-- **Fonts:** list with usage counts. Flag if >3 distinct font families.
-- **Colors:** palette extracted. Flag if >12 unique non-gray colors. Note warm/cool/mixed.
-- **Heading Scale:** h1-h6 sizes. Flag skipped levels, non-systematic size jumps.
-- **Spacing Patterns:** sample padding/margin values. Flag non-scale values.
+Structure findings as an **Inferred Design System**: **fonts** with usage counts (flag >3 families), **colors** (flag >12 non-gray; note warm/cool/mixed), **heading scale** h1-h6 (flag skipped levels, unsystematic jumps), **spacing** samples (flag off-scale values).
 
 After extraction, offer: *"Want me to save this as your DESIGN.md? I can lock in these observations as your project's design system baseline."*
 
@@ -337,7 +322,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Success: confirmation animation or color, auto-dismiss
 - Touch targets >= 44px on all interactive elements
 - \`cursor: pointer\` on all clickable elements
-- Mindless choice audit: every decision point (button, link, dropdown, modal choice) is a mindless click (obvious what happens). If a click requires thought about whether it's the right choice, flag as HIGH.
+- Mindless choice audit: every decision point (button, link, dropdown, modal choice) is an obvious click; one that needs thought about whether it is right is HIGH.
 - Browser surfaces themed from the palette: \`::selection\`, caret, scrollbars, focus ring, underline offset, tabular numerals. Left at defaults, the page reads as assembled, not designed
 
 **6. Responsive Design** (6 items)
@@ -348,14 +333,9 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Forms usable on mobile (correct input types, no autoFocus on mobile)
 - No \`user-scalable=no\` or \`maximum-scale=1\` in viewport meta
 
-**7. Motion & Animation** (7 items)
-- Easing: ease-out to enter and exit, ease-in-out to move; flag plain ease-in
-- Duration: 50-700ms range (nothing slower unless page transition)
-- Purpose: every animation communicates something (state change, attention, spatial relationship)
+**7. Motion & Animation** (grade against the motion table in \`sections/motion-review.md\`)
 - \`prefers-reduced-motion\` respected (check: \`await pg.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)\`)
-- No \`transition: all\` — properties listed explicitly
-- Only \`transform\` and \`opacity\` animated (not layout properties like width, height, top, left)
-- One authored motion moment per page: not the same entrance on every section, not a hover effect on everything. Ease-out from an already-visible default; content never hides behind animation timing
+- One authored motion moment per page: not the same entrance on every section, not a hover effect on everything. Content never hides behind animation timing
 
 **8. Content & Microcopy** (8 items)
 - Button labels specific ("Save API Key" not "Continue" or "Submit")
@@ -416,11 +396,7 @@ console.log("GSTACK_STEP_OK");
 
 Chain more steps inside the same script for a longer flow (re-snapshot before clicking by ref again). Forms may be filled but not submitted on a non-local target without the one-time consent in BROWSER SETUP.
 
-Evaluate:
-- **Response feel:** Does clicking feel responsive? Any delays or missing loading states?
-- **Transition quality:** Are transitions intentional or generic/absent?
-- **Feedback clarity:** Did the action clearly succeed or fail? Is the feedback immediate?
-- **Form polish:** Focus states visible? Validation timing correct? Errors near the source?
+Evaluate response feel (delays, missing loading states), transition quality (intentional, or generic or absent), feedback clarity (did the action visibly succeed or fail, at once) and form polish (focus states, validation timing, errors at the source).
 
 **Narration mode:** narrate the flow in first person ("I click 'Sign Up'... still spinning after 3 seconds..."), naming each element, its position and its visual weight.
 
@@ -442,12 +418,7 @@ Below 30 = critical UX debt, 30-60 = needs work, above 60 = healthy. File the bi
 
 ## Phase 5: Cross-Page Consistency
 
-Compare screenshots and observations across pages for:
-- Navigation bar consistent across all pages?
-- Footer consistent?
-- Component reuse vs one-off designs (same button styled differently on different pages?)
-- Tone consistency (one page playful while another is corporate?)
-- Spacing rhythm carries across pages?
+Compare pages for a consistent nav bar and footer, reused components (never one button styled per page), one tone (not playful here, corporate there) and a spacing rhythm that carries across.
 
 ---
 
@@ -489,19 +460,7 @@ The report goes where Phase 10 says. Write \`$REPORT_DIR/design-baseline.json\` 
 
 **Grade computation:** Each category starts at A. Each High-impact finding drops one letter grade. Each Medium-impact finding drops half a letter grade. Polish findings are noted but do not affect grade. Minimum is F.
 
-**Category weights for Design Score:**
-| Category | Weight |
-|----------|--------|
-| Visual Hierarchy | 15% |
-| Typography | 15% |
-| Spacing & Layout | 15% |
-| Color & Contrast | 10% |
-| Interaction States | 10% |
-| Responsive | 10% |
-| Content Quality | 10% |
-| AI Slop | 5% |
-| Motion | 5% |
-| Performance Feel | 5% |
+**Design Score weights:** Visual Hierarchy, Typography, Spacing & Layout 15% each; Color & Contrast, Interaction States, Responsive, Content Quality 10% each; AI Slop, Motion, Performance Feel 5% each.
 
 AI Slop is 5% of Design Score but also graded independently as a headline metric.
 
@@ -972,7 +931,7 @@ export function generateDesignHardRules(ctx: TemplateContext): string {
   const rejectionItems = OPENAI_HARD_REJECTIONS.map((item, i) => `${i + 1}. ${item}`).join('\n');
   const litmusItems = OPENAI_LITMUS_CHECKS.map((item, i) => `${i + 1}. ${item}`).join('\n');
   const detectorSlop = detectorSlopEntries();
-  const judgmentTells = judgmentTellEntries().filter(e => !DESIGN_REVIEW_DEFERRED_TELLS.has(e.id));
+  const judgmentTells = judgmentTellEntries();
   // design-review renders DESIGN_METHODOLOGY too, whose category 9 carries the
   // full catalog with ids; there the slop section is a pointer, not a second copy.
   const slopSection = ctx.skillName === 'design-review'
@@ -996,7 +955,7 @@ Judgment tells with no detector rule: ${judgmentTells.map(e => e.name.toLowerCas
 
   return `${isPlanReview ? '####' : '###'} Design Hard Rules
 
-${isPlanReview ? 'Review these as UI requirements in the plan, approved mockups, and referenced existing contracts. Inspect pixels or computed values when a rendered surface is available; otherwise assess what the plan specifies and identify concrete gaps.\n\n' : ''}**Classifier: name the mode before you ${isPlanReview ? 'apply the rules' : 'judge a pixel'}.** The mode is what the visitor's win looks like on THIS surface, not what the product is. A dev tool's landing page is Persuade. A fashion house's docs are Read.
+${isPlanReview ? 'Review these as UI requirements in the plan, approved mockups and referenced contracts: inspect pixels or computed values when a surface is rendered, else the plan text, and name concrete gaps.\n\n' : ''}**Classifier: name the mode before you ${isPlanReview ? 'apply the rules' : 'judge a pixel'}.** The mode is what the visitor's win looks like on THIS surface, not what the product is. A dev tool's landing page is Persuade. A fashion house's docs are Read.
 - **PERSUADE** (MARKETING/LANDING PAGE: hero-driven, brand-forward, pricing, campaigns) → they decide and act. Design IS the product. Apply Landing Page Rules.
 - **OPERATE** (APP UI: dashboards, admin, settings, editors, tools) → they finish a task. Scanability and native expectations beat expression; the brand lives in the details. Apply App UI Rules.
 - **READ** (docs, articles, guides, changelogs) → they understand something. Structure for comprehension, then make staying worth it. Apply Read Rules.

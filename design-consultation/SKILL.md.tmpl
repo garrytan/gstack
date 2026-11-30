@@ -94,9 +94,7 @@ ls "$GSTACK_STATE_ROOT"/projects/$SLUG/*office-hours* 2>/dev/null | head -5
 ls .context/*office-hours* .context/attachments/*office-hours* 2>/dev/null | head -5
 ```
 
-If office-hours output exists, read it — the product context is pre-filled.
-
-If the codebase is empty and purpose is unclear, say: *"I don't have a clear picture of what you're building yet. Want to explore first with `/office-hours`? Once we know the product direction, we can set up the design system."*
+Office-hours output, when present, pre-fills the product context. An empty codebase with an unclear purpose: offer `/office-hours` first to set the product direction, then the design system.
 
 **Check the Aside browser (optional — enables visual competitive research):**
 
@@ -124,7 +122,7 @@ Phase 5: `DESIGN_READY` uses AI mockups on realistic product screens; `DESIGN_NO
 
 ## Phase 1: Product Context
 
-**AskUserQuestion Q1 — one brief that confirms context AND decides research.** Never ask a confirm-only question first. In the ELI10, state your pre-filled read (from README, product files or office-hours output): what the product is, who it's for, its space and project type (web app, dashboard, marketing site, editorial, internal tool, etc.). Options:
+**AskUserQuestion Q1 — one brief that confirms context AND decides research.** Never ask a confirm-only question first. In the ELI10, state your pre-filled read (from README, product files or office-hours output): what the product is, who it's for, its space and project type (web app, dashboard, marketing site, editorial, internal tool). Options:
 - A) Context right — research what top products in this space do for design first
 - B) Context right — work from design knowledge only
 - C) Context wrong or incomplete — I'll correct it
