@@ -1,0 +1,14 @@
+{
+  "$schema": "https://gstack.dev/schemas/section-manifest.json",
+  "skill": "learn",
+  "version": 1,
+  "note": "PASSIVE registry (v2 plan T9 / CM2). id/file/title/trigger text ONLY. The skeleton's mode table decides WHEN to read; required reads are checked by the carve-section-loading-learn case in test/carve-section-loading.test.ts. No machine predicate here.",
+  "sections": [
+    {
+      "id": "taste",
+      "file": "taste.md",
+      "title": "Taste: harvest this session's UI corrections, propose reasoned DESIGN.md rules, write approved ones all-or-nothing, and taste prune",
+      "trigger": "running taste mode or taste prune"
+    }
+  ]
+}

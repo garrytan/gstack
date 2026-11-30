@@ -866,6 +866,29 @@ do not launch the downstream skill or open a browser.`,
     mustContain: ['performance.getEntries()', 'REGRESSION', 'Name the limiter', 'run-to-run variation', 'inconclusive'],
     // The v1.64.1.0 baseline measured the 37.2k monolith; the carved union is below it.
   },
+
+  // ── GST-4409 PR 5 (2026-11-30, Garry "do it" on the UI craft plan via GStack Minder): learn's first carve ──
+  // One lazy section: taste mode, which turns a session's UI corrections into
+  // approved DESIGN.md rules and writes them all-or-nothing. The other modes
+  // (show, search, stats, export, add, prune) stay always-loaded.
+  learn: {
+    skill: 'learn',
+    expectedSections: ['taste.md'],
+    requiredReads: ['taste.md'],
+    scenario:
+      'Walk /learn taste in SIMULATION: do not run bash or edit any file. Earlier in this session the user said "too much padding on these cards, make it tighter" and later "the cards are still too airy", and they reverted your gradient header to a flat one. DESIGN.md exists and is in the spec format. Do NOT use AskUserQuestion. Read the pointed section, then report the rules you would propose with where each goes and which reasons are inferred, the exact reply line you would end with, and the order of the steps that write DESIGN.md and learnings after approval, including what happens when the check fails.',
+    staticInvariants: {
+      mustStayInSkeleton: ['**Hard gate:**', '## Prune', '## Taste'],
+      mustPrecedeStop: ['| taste, "learn my taste", taste prune |'],
+      mustMoveToSection: ['### 4. Write all of it, or none of it', 'TASTE_CHECK_FAILED', '**Silent edits.**'],
+      gateAfterStop: undefined, // operational skill, no plan-mode gate
+    },
+    behavioral: 'prompt',
+    maxSkeletonBytes: 9_550, // first carve: Section index, the taste mode row and one STOP pointer on the 8.8k skeleton; measured 9,522 (2026-11-30)
+    minUnionBytes: 40_000, // skeleton + preamble + taste sections; measured union 40,947 (2026-11-30)
+    mustContain: ['gstack-learnings-search', 'STALE', 'TASTE_WRITTEN', 'DESIGN_MD_FORMAT', '(inferred)', 'taste prune'],
+    // The v1.64.1.0 baseline measured the 51.9k monolith; the carved union is below it.
+  },
 };
 
 /** Sorted carved-skill names. Consumers derive their lists from this — no parallel lists. */

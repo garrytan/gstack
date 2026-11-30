@@ -37,7 +37,7 @@ Detailed guides for every gstack skill — philosophy, workflow, and examples.
 | [`/devex-review`](../devex-review/SKILL.md) | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
 | [`/spec`](../spec/SKILL.md) | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
-| [`/learn`](#learn) | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. |
+| [`/learn`](#learn) | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. `/learn taste` turns the UI corrections you made this session into DESIGN.md rules you approve. |
 | [`/context-save`](../context-save/SKILL.md) | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
 | [`/context-restore`](../context-restore/SKILL.md) | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |
 | [`/health`](../health/SKILL.md) | **Code Quality Dashboard** | Wraps type checker, linter, tests, dead code detection. Computes a weighted 0-10 score; tracks trends over time. |
@@ -1352,6 +1352,8 @@ Claude: 23 learnings for this project (14 high confidence, 6 medium, 3 low)
         - "auth middleware uses JWT" — auth/middleware.ts was deleted
         [Remove, keep, or update each one?]
 ```
+
+**Taste mode** (`/learn taste`, or say "learn my taste"). At the end of a UI session, gstack collects the corrections you made: what you said ("too much padding"), files you fixed yourself without saying so, the same nudge given twice, changes you reverted or rejected, and non-obvious choices you confirmed. It skips bug fixes and one-off copy edits, turns each correction into the narrowest rule that would have prevented the next mistake, and says when it guessed the reason. You approve rules by number with a reply that starts with the list's own ID (`taste-7f3a: 1 3`). Approved rules go into DESIGN.md together, each dated with your words and a Decisions Log row; gstack checks the new file first and changes nothing at all if the check fails. It also suggests a design-lint rule when a rule can be checked in code, and `/learn taste prune` merges and sharpens the rules later. Taste mode never edits component code. It is the last step of [Build something new](howto-build-something-new.md), gstack's five-step loop for new UI.
 
 ---
 
