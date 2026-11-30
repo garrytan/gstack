@@ -982,7 +982,8 @@ macOS cell, say) ran no tests, so it has no `tree.json` and no runner OS to chec
 <lane> --run-url <url>` still clears that platform lane from it when every check above holds for every job and the run
 is at pregate.json's exact head and tree (a stamp-only predecessor refuses as `gate_skipped_head_mismatch`). The
 receipt says so: `run tree=<tree> tests=0 gate_skipped=<n> runs=…`, where n counts the lane's selected test files the
-gate skipped. The remote gate never clears this way, a profile with even one job that ran still needs that job's
+gate skipped. A rerun at the same head and tree keeps that receipt only while the base commit is unchanged. The remote gate
+and a `test_backend/<backend>` obligation never clear this way, a profile with even one job that ran still needs that job's
 `tree.json`, OS and tests, and CI carry, main-push reuse and land's merged-tree run still refuse such a run as
 `artifact_missing`.
 
