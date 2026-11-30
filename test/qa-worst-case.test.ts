@@ -62,21 +62,23 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
   const IDENTITY = { GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com' };
   const REPORT = '.gstack/qa-reports/run-20261130T000000Z';
 
-  function product() {
+  function product(withGit = true) {
     const root = fs.mkdtempSync(path.join(ROOT, 'app-'));
     const git = (...args: string[]) => {
       const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10_000, env: { ...process.env, ...IDENTITY } });
       expect(r.status, r.stderr).toBe(0);
       return r.stdout;
     };
-    git('init', '-q');
     fs.mkdirSync(path.join(root, 'src'));
     fs.writeFileSync(path.join(root, 'src/members.json'), '[{"name":"Kalani","email":"kalani@example.test"}]\n');
     fs.writeFileSync(path.join(root, 'src/MemberRow.tsx'), 'export const MemberRow = () => null;\n');
-    git('add', '.');
-    git('commit', '-q', '-m', 'seed');
+    if (withGit) {
+      git('init', '-q');
+      git('add', '.');
+      git('commit', '-q', '-m', 'seed');
+    }
     const run = (script: string, tmpdir: string) => {
-      const r = spawnSync('bash', ['-c', script], { cwd: root, encoding: 'utf8', timeout: 10_000, env: { ...process.env, TMPDIR: tmpdir } });
+      const r = spawnSync('bash', ['-c', script], { cwd: root, encoding: 'utf8', timeout: 10_000, env: { ...process.env, TMPDIR: tmpdir, GIT_CEILING_DIRECTORIES: ROOT } });
       expect(r.error).toBeUndefined();
       return r.stdout.trim();
     };
@@ -128,7 +130,32 @@ describe.skipIf(process.platform === 'win32')('/qa-only worst-case leaves the wo
     expect(app.scratch(inside)).toBe('WORST_CASE_SCRATCH: refused (inside the repository; set TMPDIR outside it)');
     expect(fs.readdirSync(inside)).toEqual([]);
     fs.rmdirSync(inside);
-    expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
+    expect(app.check()).toBe('WORST_CASE_TREE: unavailable (no snapshot from this run)');
     expect(app.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+  });
+
+  test('a further edit to a file that was already modified or untracked is caught', () => {
+    for (const file of ['src/members.json', 'notes.txt']) {
+      const app = product();
+      fs.appendFileSync(path.join(app.root, file), 'before\n');
+      started(app);
+      fs.appendFileSync(path.join(app.root, file), 'during\n');
+      expect(app.check()).toBe('WORST_CASE_TREE: CHANGED');
+    }
+  });
+
+  test('outside git the tree is reported unavailable, never unchanged', () => {
+    const app = product(false);
+    started(app);
+    expect(app.check()).toBe('WORST_CASE_TREE: unavailable (not a git repository)');
+  });
+
+  test('a scratch folder that is a symlink is refused', () => {
+    const app = product();
+    const tmp = fs.mkdtempSync(path.join(ROOT, 'tmp-'));
+    const dir = app.scratch(tmp).slice('WORST_CASE_SCRATCH: '.length);
+    fs.rmSync(dir, { recursive: true });
+    fs.symlinkSync(fs.mkdtempSync(path.join(ROOT, 'other-')), dir);
+    expect(app.scratch(tmp)).toBe('WORST_CASE_SCRATCH: unavailable (not created, a symlink or not yours)');
   });
 });

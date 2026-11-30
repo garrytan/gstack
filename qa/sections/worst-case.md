@@ -59,11 +59,12 @@ documents; never add the switcher for this pass alone.
 ```bash
 _WC_REPO=$(cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd -P)
 _WC_DIR="${TMPDIR:-/tmp}/gstack-worst-case-$(printf '%s' "$_WC_REPO" | cksum | cut -d ' ' -f 1)"
-mkdir -p "$_WC_DIR" && _WC_REAL=$(cd "$_WC_DIR" && pwd -P) || _WC_REAL=
+_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff HEAD --binary -- . "$_x" 2>/dev/null; git -C "$_WC_REPO" -c core.quotePath=false ls-files -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && git hash-object --stdin-paths); }
+mkdir -p "$_WC_DIR" && [ ! -L "$_WC_DIR" ] && [ -O "$_WC_DIR" ] && chmod 700 "$_WC_DIR" && _WC_REAL=$(cd "$_WC_DIR" && pwd -P) || _WC_REAL=
 case "$_WC_REAL/" in
-  /) echo "WORST_CASE_SCRATCH: unavailable" ;;
+  /) echo "WORST_CASE_SCRATCH: unavailable (not created, a symlink or not yours)" ;;
   "$_WC_REPO"/*) rmdir "$_WC_DIR" 2>/dev/null; echo "WORST_CASE_SCRATCH: refused (inside the repository; set TMPDIR outside it)" ;;
-  *) git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . ':(exclude).gstack/qa-reports' > "$_WC_REAL/tree-before.txt"; echo "WORST_CASE_SCRATCH: $_WC_REAL" ;;
+  *) git -C "$_WC_REPO" rev-parse --git-dir >/dev/null 2>&1 && _wc_tree > "$_WC_REAL/tree-before.txt"; echo "WORST_CASE_SCRATCH: $_WC_REAL" ;;
 esac
 ```
 
@@ -121,7 +122,13 @@ field that handled every state, with the values it was tested with.
 ```bash
 _WC_REPO=$(cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd -P)
 _WC_DIR="${TMPDIR:-/tmp}/gstack-worst-case-$(printf '%s' "$_WC_REPO" | cksum | cut -d ' ' -f 1)"
-git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . ':(exclude).gstack/qa-reports' | cmp -s - "$_WC_DIR/tree-before.txt" && echo "WORST_CASE_TREE: unchanged" || echo "WORST_CASE_TREE: CHANGED"
+_wc_tree() { _x=':(exclude).gstack/qa-reports'; git -C "$_WC_REPO" status --porcelain=v1 --untracked-files=all -- . "$_x"; git -C "$_WC_REPO" diff HEAD --binary -- . "$_x" 2>/dev/null; git -C "$_WC_REPO" -c core.quotePath=false ls-files -o --exclude-standard -- . "$_x" | (cd "$_WC_REPO" && git hash-object --stdin-paths); }
+if ! git -C "$_WC_REPO" rev-parse --git-dir >/dev/null 2>&1; then echo "WORST_CASE_TREE: unavailable (not a git repository)"
+elif [ -L "$_WC_DIR" ] || [ ! -O "$_WC_DIR" ] || [ ! -f "$_WC_DIR/tree-before.txt" ]; then echo "WORST_CASE_TREE: unavailable (no snapshot from this run)"
+elif _wc_tree | cmp -s - "$_WC_DIR/tree-before.txt"; then echo "WORST_CASE_TREE: unchanged"
+else echo "WORST_CASE_TREE: CHANGED"; fi
 ```
 
   CHANGED is a contract breach: report the changed paths and do not try to restore them.
+  Unavailable means the tree was not compared; say so, never report it as unchanged.
+  Ignored files are outside the comparison.
