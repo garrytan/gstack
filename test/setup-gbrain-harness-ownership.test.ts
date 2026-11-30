@@ -96,6 +96,19 @@ describe('embed backfills carry --yes (item 1)', () => {
   });
 });
 
+describe('the repo backfill starts after Step 9\'s smoke test (PGLite has one write lock)', () => {
+  test('Step 6 imports without embedding; the backfill starts after gbrain put, before Step 9.5', () => {
+    const step6 = SETUP.slice(SETUP.indexOf('## Step 6:'), SETUP.indexOf('## Step 7:'));
+    expect(step6).toContain('gbrain import "$(pwd)" --no-embed');
+    expect(step6).not.toContain('gbrain embed');
+    const put = SETUP.indexOf('gbrain put "$SLUG"');
+    const backfill = SETUP.indexOf('gbrain embed --stale --yes &');
+    expect(put).toBeGreaterThan(SETUP.indexOf('## Step 9: Smoke test'));
+    expect(backfill).toBeGreaterThan(put);
+    expect(backfill).toBeLessThan(SETUP.indexOf('## Step 9.5'));
+  });
+});
+
 describe('Claude Code local stdio registration belongs to gbrain setup (item 3)', () => {
   test('gbrain setup writes the entry; nothing else touches ~/.claude.json', () => {
     const { calls } = run(claudeLocal(), {});

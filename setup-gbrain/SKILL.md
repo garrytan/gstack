@@ -336,8 +336,8 @@ If `BRAIN_OK` is `true`, proceed; skill checks never count. Note any
 
 ## Step 5a: Register gbrain as an MCP server for Claude Code and Codex
 
-Only for the agents whose CLI resolves: `command -v claude` (Claude Code) and
-`command -v codex` (Codex). Ask once, naming the ones found: "Give <Claude Code
+Only for agents whose CLI resolves (`command -v claude`, `command -v codex`).
+Ask once, naming the ones found: "Give <Claude Code
 / Codex> a typed tool surface for gbrain? (recommended yes)"
 
 The registration form depends on the path picked in Step 2:
@@ -364,8 +364,7 @@ Code's own credential surface for every MCP server). This trade-off is
 documented in `setup-gbrain/memory.md`. If a future Claude Code release adds
 a stdin or env-var input form for headers, switch to that.
 
-**Codex (remote):** Codex stores only the name of the variable that holds the
-bearer, never the token:
+**Codex (remote):** Codex stores the variable's name, never the token:
 
 ```bash
 codex mcp remove gbrain >/dev/null 2>&1 || true
@@ -373,9 +372,8 @@ codex mcp add gbrain --url "$MCP_URL" --bearer-token-env-var GBRAIN_MCP_TOKEN
 codex mcp list | grep gbrain
 ```
 
-Tell the user: "Codex reads the gbrain token from `GBRAIN_MCP_TOKEN` when it
-starts. Set that variable in the environment you launch Codex from (for
-example from your password manager), never in a file inside a repository."
+Tell the user: "Codex reads the gbrain token from `GBRAIN_MCP_TOKEN` at start.
+Set it where you launch Codex, never in a file inside a repository."
 
 ### Paths 1, 2a, 2b, 3 (Local stdio)
 
@@ -404,11 +402,8 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 ```
 
 Branches:
-- `read-write` → import this repo: `gbrain import "$(pwd)" --no-embed` then
-  `gbrain embed --stale --yes &` in the background. Choosing `read-write` is
-  the user's consent to index this repo; without `--yes`, gbrain 0.60 and
-  newer stop an unattended backfill at `confirmation_required` and embed
-  nothing.
+- `read-write` → import this repo: `gbrain import "$(pwd)" --no-embed`.
+  Its embedding backfill starts after Step 9's smoke test.
 - `read-only` → skip import entirely (this tier is enforced by the future
   auto-import hook + by gbrain resolver injection, not here).
 - `deny` → do nothing.
@@ -568,6 +563,12 @@ Confirms the round trip. The page goes in from a temp file, not a pipe: on
 Windows, gbrain failed to read a piped page. On failure, surface
 `gbrain doctor --json` output and STOP with a NEEDS_CONTEXT escalation.
 
+If Step 6 imported this repo, now start `gbrain embed --stale --yes &`
+(`read-write` was the consent; gbrain 0.60+ stops at `confirmation_required`
+without `--yes`). Only now: on PGLite it holds the one write lock until done,
+so other gbrain calls fail after 30 s. Step 10's `engine-locked` means it is
+still running; `/sync-gbrain` waits until `pgrep -f 'gbrain embed'` is empty.
+
 ---
 
 ## Step 9.5: Brain trust policy
@@ -671,7 +672,7 @@ gbrain status: GREEN  (mode: remote-http)
   Transcripts ..... OK   {recent|all}: route to artifacts repo → remote brain | INFO {off|not set}: skipped
   Code search ..... {OK local-pglite (~/.gbrain/pglite) | N/A declined at Step 4d}
   CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A no AGENTS.md and Codex not registered
+  AGENTS.md ....... OK | N/A (no AGENTS.md, no Codex)
   Smoke test ...... INFO printed for post-restart manual verification
 
 Restart Claude Code and Codex to pick up the gbrain tools.
@@ -702,7 +703,7 @@ gbrain status: GREEN  (mode: local-stdio)
   Artifacts sync .. OK   <artifacts_sync_mode> to <remote>
   Transcripts ..... OK   <recent|all>: <N> sessions, last ingest <when> | INFO <off|not set>: skipped
   CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A no AGENTS.md and Codex not registered
+  AGENTS.md ....... OK | N/A (no AGENTS.md, no Codex)
   Smoke test ...... OK   put → search round-trip
 
 Run `/setup-gbrain` again any time gbrain feels off; it's safe and idempotent.
