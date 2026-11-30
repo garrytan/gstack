@@ -100,7 +100,8 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       <id> is letters, digits and dashes, read as lowercase (P1 is p1): the manifest, reader titles and a resume use that form.
       A fix-check reader (stage specialists) renders from decision 3.5's --fix-list, --hunks, --tests and --callers files.
       --diff-base sets every reader's base, except the targeted reader and, before Step 11 has run (no --adversarial-ran),
-      the native adversarial and outside voice, which keep the merge base.
+      the native adversarial and outside voice, which keep the merge base. A --diff-base the merge base is not an ancestor
+      of (a merge of the base since it) gives way to the merge base for every reader and prints RANGE_BASE_MOVED:.
       An existing manifest for the same --pass is reused (resumed). --extras: [{"name","prompt_file","first"?,"model"?}]
       --audit-only skips the plan: the --extras readers are the whole pass (Step 14.5's docs audit)
       Before anything is written (and again before stage renders), each reviewer's diff is read once with a
@@ -481,7 +482,10 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const diffBase = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined) ?? mergeBase;
+  const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
+  const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
+  if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
+  const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const extrasFile = flag('--extras');
@@ -489,7 +493,7 @@ function pass(): number {
   planLines.push(...lines);
   const m = buildManifest({ pass: id, out, ledger: flag('--ledger') ?? path.join(out, 'review-ledger.jsonl'), base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
-    targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') ? undefined : rangeBase,
+    targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices') });

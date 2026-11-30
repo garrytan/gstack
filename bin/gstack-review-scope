@@ -26,7 +26,7 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
-  deferredRecord, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
@@ -142,7 +142,11 @@ function cmdClassify(rest: string[], json: boolean): number {
     if (!ancestor.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
-    rangeHunks = parseHunks(range.out, untracked);
+    const baseMerged = spawnSync('git', ['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }).status === 1;
+    if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so in the files that merge changed the fix range keeps only lines the PR itself changed\n`);
+    const before = baseMerged ? git(['merge-base', baseRef, rangeBase], repoRoot) : undefined;
+    const brought = before?.ok ? git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', before.out.trim(), mergeBase.out.trim()], repoRoot) : undefined;
+    rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks, brought?.ok ? new Set(brought.out.split('\n').filter(Boolean)) : undefined) : parseHunks(range.out, untracked);
   }
   const scoped = scopeFindings(findings, { policy, pass, diffHunks, rangeHunks });
   const line = scopeLine(policy, pass, scoped);

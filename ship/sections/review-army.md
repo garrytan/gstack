@@ -45,6 +45,9 @@ Red Team, the Step 11 reviewers) carries a literal sha you write in:
 `DIFF_BASE=<diff-base>`, the merge base on pass 1 and `RANGE_BASE` from pass 2 on.
 A reviewer never sees your shell's `RANGE_BASE`; a variable left in a prompt
 re-reads the whole branch. An outside backend receives the range `RANGE_BASE..HEAD`.
+A merge of `<base>` since `RANGE_BASE` would put everything it brought in that range, so the
+core read and every brief then use the merge base (the dispatcher prints `RANGE_BASE_MOVED:`);
+`--range-base` and the log row keep `RANGE_BASE`.
 Under `review_scope all` every pass reads the full diff. The gate scan (2.5) and
 the QA probes keep the whole candidate:
 they are tools, not reviewers. `NO FINDINGS` is the expected result for a clean range.

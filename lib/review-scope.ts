@@ -99,13 +99,32 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
   return map;
 }
 
+/**
+ * The lines both hunk maps touched, for the paths in `only` (every path when omitted); other paths keep their range. A fix
+ * range read across a merge of the base (`git diff <range-base>`) also holds what that merge brought; in the files the merge
+ * changed, only the lines the branch diff touched too are the PR's own change since the range base (GST-4280).
+ */
+export function intersectHunks(range: HunkMap, diff: HunkMap, only?: ReadonlySet<string>): HunkMap {
+  const out: HunkMap = {};
+  for (const [p, r] of Object.entries(range)) {
+    if (only && !only.has(p)) { out[p] = r; continue; }
+    const d = Object.hasOwn(diff, p) ? diff[p] : undefined;
+    if (d === undefined) continue;
+    if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
+    const both = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
+    if (both.length) out[p] = both;
+  }
+  return out;
+}
+
 export function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 function inHunks(hunks: HunkMap, path: string, line: number | undefined, context: number): boolean {
-  const ranges = hunks[normalizePath(path)];
-  if (ranges === undefined) return false;
+  const key = normalizePath(path);
+  if (!Object.hasOwn(hunks, key)) return false;
+  const ranges = hunks[key]!;
   if (ranges === 'whole' || line === undefined || !Number.isFinite(line)) return true;
   return ranges.some(([a, b]) => line >= a - context && line <= b + context);
 }

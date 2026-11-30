@@ -278,7 +278,12 @@ and, before Step 11 has run (no `--adversarial-ran`), the native adversarial's a
 the outside voice's, which keep the merge base and read the whole PR. The range holds only
 the PR's own change since `RANGE_BASE`: when a base merge lands inside it, what
 the base brought is not counted, and neither is its gate class (GST-2229,
-harness-evals #354). A full pass 1, a fix that touched a gate-class path, a larger
+harness-evals #354). Nor is it read: `git diff RANGE_BASE` would hold every
+commit that merge brought, so when the merge base is no longer an ancestor of
+`RANGE_BASE` the dispatcher gives every reader the merge base instead and prints
+`RANGE_BASE_MOVED:`, and `gstack-review-scope classify` keeps in the fix range
+of each file that merge changed only the lines the PR's own diff also changed
+(GST-4280). A full pass 1, a fix that touched a gate-class path, a larger
 range, or a range, classifier or depth it cannot read gets the plain full pass 2.
 An old `review` row with `"scope":"scoped"` still counts toward the cap. The
 no-loss replay against main's table is
