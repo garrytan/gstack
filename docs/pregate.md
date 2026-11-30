@@ -2335,7 +2335,8 @@ entry names the file's exact bytes instead (GST-4446, HARN-202):
   PR, then the PR that adds the bytes. When that pin is stale, the
   `PREGATE_SECRETS` fix says to re-pin instead of rotating a credential.
 - Files are exact repo-relative paths (no globs), each pinned in one entry
-  only; `findings` lists at most 32 ids or categories; `source` says on one
+  only. A path holding U+FFFD is refused: an invalid UTF-8 byte in a git
+  path reads as that character, so two different files could share one pin; `findings` lists at most 32 ids or categories; `source` says on one
   line where the bytes come from (upstream repository@commit and the command
   that built them); `reason` as always. At most 1,024 files are pinned per
   policy, apart from the 64 shape entries.

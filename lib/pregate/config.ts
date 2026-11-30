@@ -239,6 +239,7 @@ export function pinPathError(p: string): string | null {
   if (why) return why;
   if (/[\x00-\x1f\x7f]/.test(p)) return 'contains a control character';
   if (p.includes('\\')) return 'must use / separators';
+  if (p.includes('\uFFFD')) return 'holds U+FFFD, the character an invalid UTF-8 byte in a git path decodes to, so two different files could share it; rename the file';
   if (p.startsWith('/') || p.startsWith('./') || p.includes('//') || p.endsWith('/') || p.split('/').includes('.')) return 'must be an exact repo-relative file path (no leading ./ or /, no empty or . segment, no trailing /)';
   return null;
 }

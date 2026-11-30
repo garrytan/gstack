@@ -196,6 +196,25 @@ describe('pin entries: which bytes are trusted', () => {
     expect(hashPinnable(repo.work, ['f/plain.tar'], false).inert.get('f/plain.tar')).toContain('unreviewed copy');
   });
 
+  // Value: protects=two git paths whose names decode to the same text (an invalid UTF-8 byte reads as U+FFFD) never share a pin, so
+  //   a credential in one cannot pass on the other's reviewed digest (GST-4446 review, outside voice); fails_when=a pin names a path
+  //   holding U+FFFD, or a lossy-decoded path borrows a pin; why_new=pins are new; seam=bin/gstack-pregate --only secrets;
+  //   no_claim=core.quotepath=false (it decodes to the same U+FFFD key, which the same refusal covers)
+  test('a path whose name is not valid UTF-8 never borrows another file\'s pin', () => {
+    const name = 'f/a\uFFFD.tar';
+    const repo = fixture({ ...BASE_PREGATE, allowlist: [pin({ [name]: sha(TAR) })] });
+    fs.mkdirSync(path.join(repo.work, 'f'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, name), TAR);
+    fs.writeFileSync(Buffer.concat([Buffer.from(path.join(repo.work, 'f/a')), Buffer.from([0xff]), Buffer.from('.tar')]), TAR.replace(TOKEN, TOKEN.split('').reverse().join('')));
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'lossy');
+    const run = secrets(repo);
+    expect(run.status).not.toBe(EXIT.ok);
+    expect(run.out + run.err).toContain('PREGATE_CONFIG_INVALID');
+    expect(run.out + run.err).not.toContain('pin covered');
+    expect(codes({ allowlist: [pin({ [name]: DIGEST })] })).toEqual([`PREGATE_CONFIG_INVALID:allowlist[0].files[${JSON.stringify(name)}]`]);
+  });
+
   // Value: protects=an untracked file over 4 MiB is now scanned (it was skipped without a word), so a credential in it fails;
   //   fails_when=the old silent skip returns; why_new=F17 (GST-4446 review); seam=bin/gstack-pregate --only secrets;
   //   no_claim=the 64 MiB not-scanned path (same branch, size only)
