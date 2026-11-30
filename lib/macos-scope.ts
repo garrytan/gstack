@@ -3,8 +3,9 @@
  *
  * GitHub's personal-account macOS runners queue for 20 minutes or more, so a pull request that cannot reach the macOS
  * named regressions skips that job. The job runs when any changed path (a rename's or deletion's old path included):
- *   - matches MACOS_ALWAYS_RUN: the workflow and its actions, install and build inputs, browse/, the helpers the
- *     job's tests drive, the pin files and this classifier; or
+ *   - matches MACOS_ALWAYS_RUN: the workflow and its actions, install and build inputs, bun's test preload, browse/,
+ *     the skill files and resolvers the zsh and probe tests walk, the helpers the job's tests drive, the pin files and
+ *     this classifier; or
  *   - is in macosClosure: the files the job's test files and MACOS_ENTRY_POINTS reach through runtime imports
  *     (type-only imports never run), through quoted repo paths in the test files, the test-tree helpers they import
  *     directly, bin/ entrypoints and shell scripts (a test spawns a bin, a bin sources a sibling), through the
@@ -34,7 +35,8 @@ export const MACOS_SCOPE_MAX_FILES = 300;
 /** Paths whose change always runs the macOS job: what it installs, builds and drives outside its test files, and the rule itself. */
 export const MACOS_ALWAYS_RUN: readonly string[] = [
   '.github/workflows/free-tests.yml', '.github/actions/**',
-  'package.json', 'bun.lock', 'tsconfig.json', 'setup', 'scripts/build*', 'scripts/ci-*',
+  'package.json', 'bun.lock', 'tsconfig.json', 'bunfig.toml', 'test-setup.ts', 'setup', 'scripts/build*', 'scripts/ci-*',
+  '**/SKILL.md', '**/*.md.tmpl', 'scripts/resolvers/**',
   'browse/**',
   'bin/gstack-codex-probe*', 'bin/gstack-settings-hook*', 'bin/gstack-memory-ingest*', 'bin/gstack-design-detect*',
   'bin/gstack-paths*', 'bin/gstack-state-root*', 'bin/gstack-bun-version*', 'ubicloud/**',

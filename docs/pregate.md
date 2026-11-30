@@ -1831,7 +1831,9 @@ run included, always run it.
 any changed path, a rename's or deletion's old path included, either:
 
 - matches `MACOS_ALWAYS_RUN`: `free-tests.yml` and `.github/actions/**`, `package.json`, `bun.lock`,
-  `tsconfig.json`, `setup`, `scripts/build*`, `scripts/ci-*`, `browse/**`, the helpers the job's tests drive
+  `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
+  `browse/**`, the files the zsh and probe tests walk (`**/SKILL.md`, `**/*.md.tmpl`, `scripts/resolvers/**`), the
+  helpers the job's tests drive
   (`bin/gstack-codex-probe*`, `bin/gstack-settings-hook*`, `bin/gstack-memory-ingest*`, `bin/gstack-design-detect*`,
   `bin/gstack-paths*`, `bin/gstack-state-root*`, `bin/gstack-bun-version*`, `ubicloud/**`), the pin files and the
   classifier itself; or

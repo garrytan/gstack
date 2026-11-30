@@ -99,7 +99,7 @@ describe('classifyMacosScope on a fixture repository', () => {
     expect(judge(f => { f.git('mv', 'lib/deep.ts', 'lib/deeper.ts'); f.write('lib/used.ts', "import { deep } from './deeper';\nexport const used = deep;\n"); }).run).toBe(true);
   });
   test('the workflow, install inputs and browse/ always run it', () => {
-    for (const file of ['.github/workflows/free-tests.yml', 'package.json', 'bun.lock', 'setup', 'browse/src/x.ts', 'bin/gstack-codex-probe', 'lib/macos-scope.ts']) {
+    for (const file of ['.github/workflows/free-tests.yml', 'package.json', 'bun.lock', 'setup', 'browse/src/x.ts', 'bin/gstack-codex-probe', 'lib/macos-scope.ts', 'bunfig.toml', 'test-setup.ts', 'review/SKILL.md', 'review/SKILL.md.tmpl', 'scripts/resolvers/new-thing.ts']) {
       const v = judge(f => f.write(file, 'x\n'));
       expect([file, v.run, v.reason]).toEqual([file, true, `${file} always runs the macOS job`]);
     }
@@ -174,6 +174,11 @@ describe('the real macOS lane', () => {
     const named = candidates.filter(p => tracked.has(p));
     expect(named).toEqual(expect.arrayContaining(['bin/gstack-host-renders.sh', 'scripts/write-version-files.sh', 'design/src/cli.ts', 'make-pdf/src/cli.ts', 'bin/gstack-global-discover.ts']));
     for (const p of named) expect([p, c.files.has(p) || matchesAny(MACOS_ALWAYS_RUN, p)]).toEqual([p, true]);
+  });
+  test('bun\'s test preload and the skill files and resolvers the zsh and probe tests walk run the job, added files included', () => {
+    for (const p of ['bunfig.toml', 'test-setup.ts', 'review/SKILL.md', 'office-hours/SKILL.md.tmpl', 'scripts/resolvers/design-checklist.ts', 'scripts/resolvers/new-thing.ts']) {
+      expect([p, decideMacosScope(ROOT, [{ status: 'M', path: p, mode: '100644', oldMode: '100644' }]).run]).toEqual([p, true]);
+    }
   });
   test('every always-run glob names a tracked file', () => {
     for (const glob of MACOS_ALWAYS_RUN) {
