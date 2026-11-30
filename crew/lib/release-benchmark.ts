@@ -1,17 +1,17 @@
 /**
  * release-benchmark: the stable cut reads gstack-evals' weekly benchmark (docs/releases.md#weekly-benchmark).
  * Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" gstack-evals measures the release
- * candidate against stable and no gstack every Saturday and publishes weekly.json on a GitHub release tagged
+ * candidate against stable and no gstack every Friday night (from 22:00 UTC) and publishes weekly.json on a GitHub release tagged
  * weekly-<yyyy>-w<nn> (-r<k> for a re-measure or correction; lanes/weekly-stable in garrytan/gstack-evals). The
  * newest record by run start that is not INCOMPLETE decides, the same rule gstack-evals' own resolver uses, so both
  * sides agree on whether a HOLD stands. A HOLD never goes stale; GAIN, NO_CHANGE and FLAG lines stop counting at
- * their stale_after time. With BENCHMARK.hold false (the first two weekly records) the cut only prints the
- * BENCHMARK: line. Repo-local type imports only, so gstack-evals' shim still loads release-cut.ts in a bare clone.
+ * their stale_after time. BENCHMARK.hold is on from weekly-2026-w48 (GST-3606): a standing HOLD keeps its commit
+ * off stable as benchmarkGate says; switched off, the cut only prints the BENCHMARK: line. Repo-local type imports only, so gstack-evals' shim still loads release-cut.ts in a bare clone.
  */
 import type { ImportantChange, Trigger } from '../scripts/release-cadence';
 import type { Gh, Git } from '../scripts/release-cut';
 
-export const BENCHMARK = { repo: 'garrytan/gstack-evals', asset: 'weekly.json', hold: false } as const;
+export const BENCHMARK = { repo: 'garrytan/gstack-evals', asset: 'weekly.json', hold: true } as const;
 export const VERDICTS = ['HOLD', 'GAIN', 'NO_CHANGE', 'INCOMPLETE'] as const;
 export type Verdict = (typeof VERDICTS)[number];
 const TAG = /^weekly-\d{4}-w\d{2}(-r\d+)?$/;

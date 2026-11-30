@@ -8,7 +8,8 @@ is also a tagged release, and new installs and team-mode installs follow it
 instead of every merge. It is cut twice a week, and since November 2026 a daily
 check also cuts it within about a day of an important change and never lets it
 go more than a week stale while main has gated changes ([the daily
-check](#the-daily-check)).
+check](#the-daily-check)), unless the [weekly benchmark](#weekly-benchmark)
+holds the candidate: then the week-old cut goes red instead of cutting.
 
 Land a release PR before each cut. The cut tags the VERSION it finds, and a
 version is tagged once: if no release PR landed since the last cut, the next
@@ -379,10 +380,11 @@ held.
 <a id="weekly-benchmark"></a>
 ## Weekly benchmark
 
-Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" Every Saturday at 06:00 UTC,
-gstack-evals measures the release candidate against `stable` and against no gstack. The candidate is the newest
+Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" Every Friday at 22:00 UTC,
+gstack-evals starts measuring the release candidate against `stable` and against no gstack. The run finishes around
+05:30 UTC Saturday, so its record is out before that day's 14:00 UTC daily check and Monday's regular cut. The candidate is the newest
 commit this tool reads as green and gated. The run uses 130 real Python bug fixes with Claude Opus 5.5 in Claude Code.
-gstack-evals publishes the result by Monday 10:00 UTC as `weekly.json` on a release of garrytan/gstack-evals tagged
+gstack-evals then publishes the result as `weekly.json` on a release of garrytan/gstack-evals tagged
 `weekly-<yyyy>-w<nn>`, or `-r<k>` for a re-measure or correction. A published record is never edited. The runbook is
 `lanes/weekly-stable` in that repository.
 
@@ -402,9 +404,9 @@ Every cut plan, dry runs included, prints one `BENCHMARK:` line read from those 
   Every list and download is retried once. A no-gstack comparison (`vs_none`) with a missing or non-numeric
   number is left out of the line instead.
 
-**Holding is off for the first two weekly records** (`BENCHMARK.hold` is `false`), so for now the line is only
-reported. Once two records have arrived on time with their results checks passed, a one-line change turns it on.
-From then on, a standing HOLD does this:
+**Holding is on** (`BENCHMARK.hold` is `true`). It was switched on after the first record, `weekly-2026-w48`
+(NO_CHANGE), read cleanly, and before `weekly-2026-w49` runs. Each line ends `(holding)`, or `(report only)` if it
+is switched off again. A standing HOLD does this:
 
 | Cut | What happens |
 |---|---|
