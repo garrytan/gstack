@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.105.4.0] - 2026-11-30
+
+**`/gstack-ship` no longer refuses a valid pull request that touches a file with tabs in it, such as a TSV file, a Makefile or Go code.** Since v1.105.3.0 the approval check read git's per-file line counts with the whole branch diff attached, so a changed line holding two tabs looked like a broken count and stopped the pull request with `APPROVAL_DIFF_UNREADABLE`, printing part of the diff in the error. The check now reads the counts alone, and it still refuses when git's counts are missing a changed file or hold anything other than one count per file. Nothing to do: the fix is automatic.
+
+**QM's gstack edition includes `gstack-review` again, rewritten as a read-only review that reports only the bugs worth blocking a merge.** The skill no longer edits code or lists informational and style notes, and it has the reviewer check each suspected bug against what the README, docs and tests say the code should do before reporting it. Its description now matches review-only requests, so models load it when asked to review a branch. An internal check suggested it helps, and a counted run will measure it. gstack's own `/review` for Claude Code and Codex is unchanged. To update a QM deployment, copy `qm/sandbox/skills/gstack-review/` into its `sandbox/skills/` folder and run `qm up`.
+
 ## [1.105.3.0] - 2026-11-30
 
 - **`gstack-ship-receipt write` no longer refuses a valid pull request because git lined up a blank line two different ways.** The approval-class check compared git's added-line count, taken at git's default context, with a diff taken at zero context. On some edits git aligns a repeated line (usually a blank one) differently in those two modes, so the counts differed by one and the receipt failed with a message blaming an unresolvable `origin/<base>`. Both reads now use zero context, so git gives the same diff to each. When the branch's diff really can't be read, the check now says so with its own code, `APPROVAL_DIFF_UNREADABLE`, instead of telling you to fetch the base.
