@@ -25,12 +25,12 @@ const FILES = {
 const PROFILES = JSON.parse(read('.gstack/pregate.json')).run_profiles as Record<string, { workflow: string; jobs: string[]; artifact: string; events: string[]; os: string }>;
 
 /** Evaluate a job condition the way the runner would for one reuse outcome (status functions true: nothing cancelled). */
-function runs(cond: string, s: { result: string; reused: string; plan?: string; docsScope?: string; docsOnly?: string }): boolean {
+function runs(cond: string, s: { result: string; reused: string; plan?: string; docsScope?: string; docsOnly?: string; runMacos?: string }): boolean {
   const expr = cond.replace(/^\$\{\{\s*|\s*\}\}$/g, '')
     .replace(/!cancelled\(\)|always\(\)/g, 'true')
     .replace(/needs\.reuse\.result/g, JSON.stringify(s.result)).replace(/needs\.reuse\.outputs\.reused/g, JSON.stringify(s.reused))
     .replace(/needs\.(free|windows)-plan\.result/g, JSON.stringify(s.plan ?? 'success')).replace(/inputs\.record_durations/g, 'false')
-    .replace(/needs\.docs-scope\.result/g, JSON.stringify(s.docsScope ?? 'skipped')).replace(/needs\.docs-scope\.outputs\.docs_only/g, JSON.stringify(s.docsOnly ?? ''));
+    .replace(/needs\.docs-scope\.result/g, JSON.stringify(s.docsScope ?? 'skipped')).replace(/needs\.docs-scope\.outputs\.docs_only/g, JSON.stringify(s.docsOnly ?? '')).replace(/needs\.docs-scope\.outputs\.run_macos/g, JSON.stringify(s.runMacos ?? ''));
   expect(expr).not.toMatch(/needs\.|inputs\.|github\.|steps\./);
   return new Function(`return (${expr});`)() as boolean;
 }
@@ -109,8 +109,8 @@ for (const [file, spec] of Object.entries(FILES)) {
       expect(steps.length).toBe(upload + 1);
       expect(steps[upload].uses).toStartWith('actions/upload-artifact@');
       expect(steps[upload].with['if-no-files-found']).toBe('error');
-      expect(steps[record].env).toEqual({ PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}', ...(spec.pullRequest ? { SIZING_OVERRIDE: '${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}' } : {}) });
-      expect(steps[1].run).toMatch(/set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+$/);
+      expect(steps[record].env).toEqual({ PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}', ...(spec.pullRequest ? { SIZING_OVERRIDE: '${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}', MACOS_REGRESSIONS_RESULT: '${{ needs.macos-named-regressions.result }}' } : {}) });
+      expect(steps[1].run).toMatch(spec.docsScope ? /set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+if \[ "\$MACOS_REGRESSIONS_RESULT" = skipped \] && .*\n.*\nelse\n  test "\$MACOS_REGRESSIONS_RESULT" = success\nfi\n$/ : /set -eu\n(test "\$[A-Z_]+_RESULT" = success\n)+$/);
     });
 
     test.skipIf(!Bun.which('bash'))(`the route step takes the reuse branch only for a well-formed reuse on a main push${spec.pullRequest ? ' or a pull request' : ''}, and fails rather than passes on anything else claiming reuse`, () => {

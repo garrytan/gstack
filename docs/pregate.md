@@ -1819,6 +1819,55 @@ the full suites. Pushes to the base branch always run the full suites. A reposit
 gstack, or has no `docs-scope` job, gets the class in pregate, /gstack-ship and land only: bump the pin first, then add the
 `docs-scope` job from [CI](#docs-only) (never gating its own docs checks), then add the block.
 
+<a id="macos-scope"></a>
+## macOS regressions on pull requests (GST-4288)
+
+GitHub's macOS runners for a personal account are shared five at a time, so `free-tests.yml`'s
+`macos-named-regressions` job waited 20 minutes or more for a runner while every Linux shard finished in under five.
+A pull request that can't reach that job's tests now skips it. Pushes to main and dispatch runs, land's merged-tree
+run included, always run it.
+
+**What runs it.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) runs the job when
+any changed path, a rename's or deletion's old path included, either:
+
+- matches `MACOS_ALWAYS_RUN`: `free-tests.yml` and `.github/actions/**`, `package.json`, `bun.lock`,
+  `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
+  `browse/**`, the files the zsh and probe tests walk (`**/SKILL.md`, `**/*.md.tmpl`, `scripts/resolvers/**`), the
+  helpers the job's tests drive
+  (`bin/gstack-codex-probe*`, `bin/gstack-settings-hook*`, `bin/gstack-memory-ingest*`, `bin/gstack-design-detect*`,
+  `bin/gstack-paths*`, `bin/gstack-state-root*`, `bin/gstack-bun-version*`, `ubicloud/**`), the pin files and the
+  classifier itself; or
+- is a file the job reaches: starting from the test files the workflow names in the job and from `scripts/build.sh`
+  and `bin/gstack-codex-probe` (the job's build and zsh probe steps), it follows runtime imports at any depth, quoted
+  repo paths in the test files, in the test helpers they import directly, in `bin/` entrypoints and in shell scripts,
+  the unquoted, `$ROOT/`- and `$(dirname "$0")/`-style paths a shell script runs outside its comments (`bash scripts/write-version-files.sh`
+  in `scripts/build.sh`), the `bin/<name>` naming convention, and `.gstack/pregate.json` `dependencies` from the base branch. A path that
+  names a directory counts every file under it.
+
+Type-only imports never run, and a path named only in a data table that a helper imports is not followed, so a
+change to such a file skips the job. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
+test files, a base policy that can't be read, and any error run the job. A template change needs no rule of its own:
+the freshness check already requires its regenerated output in the same diff.
+
+**CI.** The `docs-scope` job runs the base branch's copy of the classifier on the merge commit, `HEAD^1..HEAD`, after
+the docs-scope action, so a branch can't change the rule that judges it. It writes `run_macos=false` only for a
+pull request it skips, and `run_macos=true` when the base has no classifier yet or on any error. The macOS job skips
+only when `docs-scope` succeeded and said `run_macos=false`. The required `free-tests` aggregate accepts a skipped
+macOS job only on a pull request with that same output, so a skip for any other reason, or a cancelled macOS job,
+fails it. A run that skipped the job records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
+
+**Reuse and the CI carry.** `ci-reuse/free-tests` lists `macos-named-regressions` as skippable behind the
+`docs-scope` gate and lists the classifier's files in `skippable.scripts`. A main push never reuses a pull request
+run that skipped the job (`job_skipped`: only the carry passes the gate-inputs check), so main runs it on every
+merged tree. `gstack-ci-carry` accepts the skip, naming it in the evidence's `skipped_jobs`, only while the
+workflow and the classifier's files match the base byte for byte. Pregate's own lane selection is looser on purpose
+(any literal path in a helper selects a test), so a branch may still owe
+`requires-remote free-tests.yml/macos-named-regressions`. `gstack-pregate clear --remote
+free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run
+whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run. The carry's
+`pregate.json/remote_gate` clear and `--stage tests --from-run` take the same skip under the same check as the
+carry: the workflow and the gate's scripts must match the base.
+
 <a id="flaky-exception"></a>
 ## Owner-granted flaky exception
 

@@ -167,6 +167,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       tests: ${{ steps.scope.outputs.tests }}
+      run_macos: ${{ steps.macos.outputs.run_macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -177,6 +178,23 @@ jobs:
           bun-version: 1.4.2
       - id: scope
         uses: ./.github/actions/docs-scope
+      # GST-4288 (docs/pregate.md#macos-scope): the base branch's gstack-macos-scope, run on the same merge commit,
+      # decides whether this pull request needs macos-named-regressions. It writes run_macos=false only when no changed
+      # path reaches the job's tests or inputs; a base without the classifier, an error or a crash runs the job.
+      - id: macos
+        name: Decide whether the macOS regressions run
+        run: |
+          set -u
+          exclude="$(git rev-parse --git-path info/exclude)" && mkdir -p "$(dirname "$exclude")" && echo '/.docs-scope-base/' >> "$exclude"
+          if [ ! -f .docs-scope-base/bin/gstack-macos-scope ]; then
+            echo 'MACOS_SCOPE: run (the base branch has no gstack-macos-scope yet)'
+            echo 'run_macos=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=0
+          bun --no-env-file --config=/dev/null .docs-scope-base/bin/gstack-macos-scope --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD --github-output "$GITHUB_OUTPUT" || code=$?
+          if [ "$code" -gt 1 ]; then echo "::warning::gstack-macos-scope exited $code; the macOS regressions run"; fi
+          exit 0
 
   docs-lane:
     needs: docs-scope
@@ -280,10 +298,12 @@ jobs:
   # default, and the job fails if that layout is not symlinked. It also sources
   # the Codex probe from zsh, macOS's default shell (#3024; no paid call), runs
   # ubi-runner under macOS's bsdtar and one-true-awk (#3680, #3679), and runs
-  # the native terminal-agent ownership and linked-settings tests.
+  # the native terminal-agent ownership and linked-settings tests. A pull
+  # request that reaches none of that skips it (docs-scope run_macos=false,
+  # GST-4288); pushes to main and dispatch runs always run it.
   macos-named-regressions:
     needs: [reuse, docs-scope]
-    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
+    if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.run_macos == 'false') }}
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -877,19 +897,27 @@ jobs:
           echo "Reused $REUSE_RUN_URL, which passed on tree $REUSE_TREE; this push ran no suite of its own." >> "$GITHUB_STEP_SUMMARY"
           echo 'reused=true' >> "$GITHUB_OUTPUT"
           echo 'skip=true' >> "$GITHUB_OUTPUT"
-      - name: Require the free suite, typecheck, the quick tier on the default Bun, and the macOS regressions
+      # The macOS regressions may be skipped only on a pull request whose docs-scope
+      # job succeeded and said run_macos=false; any other skip or cancellation fails.
+      - name: Require the free suite, typecheck, the quick tier on the default Bun, and the macOS regressions unless the macOS scope skipped them
         if: steps.route.outputs.skip != 'true'
         env:
           FREE_SUITE_RESULT: ${{ needs.free-suite.result }}
           TYPECHECK_RESULT: ${{ needs.typecheck.result }}
           QUICK_BUN_DEFAULT_RESULT: ${{ needs.quick-bun-default.result }}
           MACOS_REGRESSIONS_RESULT: ${{ needs.macos-named-regressions.result }}
+          DOCS_SCOPE_RESULT: ${{ needs.docs-scope.result }}
+          RUN_MACOS: ${{ needs.docs-scope.outputs.run_macos }}
         run: |
           set -eu
           test "$FREE_SUITE_RESULT" = success
           test "$TYPECHECK_RESULT" = success
           test "$QUICK_BUN_DEFAULT_RESULT" = success
-          test "$MACOS_REGRESSIONS_RESULT" = success
+          if [ "$MACOS_REGRESSIONS_RESULT" = skipped ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DOCS_SCOPE_RESULT" = success ] && [ "$RUN_MACOS" = false ]; then
+            echo 'macos-named-regressions skipped: no changed path reaches its tests or inputs (docs-scope run_macos=false; docs/pregate.md#macos-scope). The tested tree records no macOS.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$MACOS_REGRESSIONS_RESULT" = success
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.route.outputs.skip != 'true'
         with:
@@ -930,7 +958,11 @@ jobs:
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SIZING_OVERRIDE: ${{ inputs.free_runner }}${{ inputs.free_shards }}${{ inputs.free_jobs }}
-        run: bun run scripts/ci-tree-reuse.ts record --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" --os Linux,macOS,Windows --out "$RUNNER_TEMP/tested-tree/tree.json"
+          MACOS_REGRESSIONS_RESULT: ${{ needs.macos-named-regressions.result }}
+        run: |
+          os=Linux,Windows
+          if [ "$MACOS_REGRESSIONS_RESULT" = success ]; then os=Linux,macOS,Windows; fi
+          bun run scripts/ci-tree-reuse.ts record --plan "$RUNNER_TEMP/free-plan.json" --results "$RUNNER_TEMP/free-results" --os "$os" --out "$RUNNER_TEMP/tested-tree/tree.json"
       - name: Upload the tested tree
         if: steps.route.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
