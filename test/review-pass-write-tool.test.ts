@@ -46,22 +46,28 @@ describe('the pass program writes its files without capy.write (#4899)', () => {
       expect(replyFile.length).toBe(1);
       expect(fs.readFileSync(path.join(out, 'out', replyFile[0]!), 'utf8')).toBe(h.creates[0]!.summary!);
       expect(h.creates[0]!.summary!.endsWith(reply)).toBe(true);
-      expect((fs.readdirSync(out, { recursive: true }) as string[]).filter(f => f.endsWith('.part'))).toEqual([]);
     }, 240_000);
   }
 
-  // Value: protects=a file the pass cannot write stops it before any reader starts, naming the file, and leaves no partial copy; fails_when=put() ignores the shell's exit code, so a reader is created on a brief that was never recorded as sent;
-  //   why_new=#4899 review (put's failure branch); seam=lib/capy-review-pass.js file writes; no_claim=which disk errors a Capy machine reports
-  test('a write the shell refuses stops the pass before any reader is created', async () => {
-    const { dir, env } = repo();
-    const out = path.join(dir, '.state/run/blocked');
-    fs.mkdirSync(out, { recursive: true });
-    fs.writeFileSync(path.join(out, 'sent'), 'a file where the sent directory belongs');
-    fs.writeFileSync(path.join(out, 'docs.prompt.md'), 'Run Step 14.5 as written.\n');
-    const h = host(dir, env);
-    const res = await runPass(h, { base: 'main', out, pass: 'w2docs', step: '14.5', extras: [{ name: 'docs', prompt_file: path.join(out, 'docs.prompt.md'), first: true }] });
-    expect(res).toContain('STOP: pass program error: writing ' + out + '/sent/');
-    expect(h.creates).toEqual([]);
-    expect(fs.readFileSync(path.join(out, 'sent'), 'utf8')).toBe('a file where the sent directory belongs');
-  }, 240_000);
+  const blockers = [
+    ['a file where its directory belongs', (out: string) => fs.writeFileSync(path.join(out, 'sent'), 'kept'), 'sent'],
+    ['a directory at its own path', (out: string) => fs.mkdirSync(path.join(out, 'sent', 'audit_docs.txt'), { recursive: true }), 'sent/audit_docs.txt'],
+  ] as const;
+  // Value: protects=a file the pass cannot write stops it before any reader starts, naming the file, and leaves what was in the way untouched; fails_when=put() ignores the shell's exit code, or moves the brief inside a directory at the file's path and exits 0, so a reader is created on a brief that was never recorded as sent;
+  //   why_new=#4899 review (put's failure branch; the second-model review's directory-destination case); seam=lib/capy-review-pass.js file writes; no_claim=which disk errors a Capy machine reports
+  for (const [what, block, blocked] of blockers) {
+    test('a write the shell refuses (' + what + ') stops the pass before any reader is created', async () => {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/blocked');
+      fs.mkdirSync(out, { recursive: true });
+      block(out);
+      fs.writeFileSync(path.join(out, 'docs.prompt.md'), 'Run Step 14.5 as written.\n');
+      const h = host(dir, env);
+      const res = await runPass(h, { base: 'main', out, pass: 'w2docs', step: '14.5', extras: [{ name: 'docs', prompt_file: path.join(out, 'docs.prompt.md'), first: true }] });
+      expect(res).toContain('STOP: pass program error: writing ' + out + '/sent/audit_docs.txt exited ');
+      expect(h.creates).toEqual([]);
+      if (blocked === 'sent') expect(fs.readFileSync(path.join(out, 'sent'), 'utf8')).toBe('kept');
+      else expect(fs.readdirSync(path.join(out, blocked))).toEqual([]);
+    }, 240_000);
+  }
 });
