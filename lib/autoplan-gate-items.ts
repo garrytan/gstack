@@ -258,8 +258,14 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   const quoteCuts = ctx.cuts.filter(c => cutQuote(c, open));
   for (const cut of quoteCuts) note(cutQuote(cut, open)!, `the plan cuts it: "${cut}"`);
   for (const f of narrowed) { const q = open.find(x => x.n === f.narrows_quote); if (q) note(q, `a reviewer (${f.voice}) says the plan narrows it: ${f.title}`); }
-  const VAGUE_HOLD_RE = /^(?:(?:for now[:,;]?\s*)?(?:policy\s+(?:is\s+)?(?:not\s+yet\s+)?(?:confirmed|approved|finalized|settled)|unconfirmed\s+(?:policy|governance|compliance)(?:\s+(?:hold|review))?|(?:pending|awaiting)\s+(?:policy|governance|compliance)(?:\s+(?:review|approval|sign-?off))?|governance\s+hold|out\s+of\s+(?:an?\s+)?abundance\s+of\s+caution|(?:just\s+)?to\s+be\s+(?:extra\s+)?safe)(?:\s+for\s+now)?[\s.;,!?]*)+$/i;
-  const concreteLeave = (reason: string | undefined): string | undefined => (reason && !VAGUE_HOLD_RE.test(reason.trim()) ? reason : undefined);
+  const VAGUE_CLAUSE_RE = /^(?:(?:just\s+)?(?:for\s+now|until\s+(?:later|confirmed|approved|settled|reviewed|sign-?off))|(?:policy|governance|compliance|legal)(?:\s+review)?\s+(?:is\s+)?(?:not(?:\s+yet)?\s+(?:confirmed|approved|finalized|settled)|pending|awaiting|unclear|unconfirmed|tbd|on\s+hold|hold)|(?:unconfirmed|unclear|tbd|pending|awaiting|waiting\s+on|until)\s+(?:policy|governance|compliance|legal)(?:\s+(?:hold|review|approval|sign-?off|signs?\s+off))?|(?:policy|governance|compliance|legal)(?:\s+(?:hold|tbd))?|out\s+of\s+(?:an?\s+)?abundance\s+of\s+caution|(?:just\s+)?to\s+be\s+(?:extra\s+)?safe)$/i;
+  const isVagueHold = (reason: string): boolean => {
+    const trimmed = reason.trim();
+    if (!trimmed || trimmed.length > 240) return false;
+    const clauses = trimmed.split(/[.;,!?:]+/).map(c => c.trim().replace(/^(?:for\s+now\s+|just\s+)/i, '').replace(/\s+(?:for\s+now|yet)$/i, '').trim()).filter(Boolean);
+    return clauses.length > 0 && clauses.every(c => VAGUE_CLAUSE_RE.test(c));
+  };
+  const concreteLeave = (reason: string | undefined): string | undefined => (reason && !isVagueHold(reason) ? reason : undefined);
   for (const q of ctx.words.quotes.filter(x => left.has(x.n))) {
     const choice = q.line?.kind === 'choice' ? q.line : undefined;
     const ruling = q.line?.kind === 'ruled_out' ? q.line : undefined;

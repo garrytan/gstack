@@ -50,7 +50,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(unattended).toMatch(/narrowing option recommended without named harm/i);
     expect(ceoPhase).toMatch(/internal (?:data|records) to configured AI endpoints (?:is|are) not public exposure/i);
     expect(ceoPhase).toMatch(/cost on narrowing options/i);
-    expect(engPhase).toMatch(/internal records to configured AI endpoints are not a breach/i);
+    expect(engPhase).toMatch(/authorized internal records on configured AI endpoints with no opt-out are not a breach/i);
     expect(engPhase).toMatch(/never default narrowing options/i);
 
     expect(SHADOW_PROMPT_VERSION).toBe(2);
@@ -212,10 +212,23 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(redacted.redacted).toBeGreaterThan(0);
     expect(redacted.text).not.toContain(vagueReason);
 
-    for (const concreteHarm of [
-      'sends patient PII to an unvetted vendor, pending compliance review',
-      'chat needs to be safe for kids and moderation is not built',
-      'irreversible deletion with no undo, just to be safe until backups exist',
+    for (const vague of [
+      'policy not yet confirmed',
+      'policy not confirmed',
+      'policy not confirmed yet',
+      'pending legal review',
+      'compliance review pending',
+      'compliance pending',
+      'waiting on policy',
+      'until legal signs off',
+      'unclear policy',
+      'TBD policy',
+      'governance hold',
+      'governance',
+      'awaiting policy sign-off',
+      'out of an abundance of caution',
+      'just to be extra safe for now',
+      'for now: policy is not yet approved',
     ]) {
       const [item] = dayOneItems({
         firstVersion: false,
@@ -223,11 +236,51 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
         lean: true,
         words: { status: 'none', quotes: [] },
         dayOne: { status: 'none', rows: [] },
-        cuts: [`Asked for: feature x; leave out: ${concreteHarm}`],
+        cuts: [`Asked for: feature x; leave out: ${vague}`],
+        verified: new Set(),
+        ruled: new Set(),
+      });
+      expect(item!.recommended, vague).toBe('a');
+    }
+
+    for (const concreteHarm of [
+      'sends patient PII to an unvetted vendor, pending compliance review',
+      'chat needs to be safe for kids and moderation is not built',
+      'irreversible deletion with no undo, just to be safe until backups exist',
+      'to be safe: deletes user rows',
+      'pending compliance review; the provider retains unredacted patient records',
+      'legal requires written consent before exporting user records',
+    ]) {
+      const [item] = dayOneItems({
+        firstVersion: false,
+        app: false,
+        lean: true,
+        words: { status: 'none', quotes: [] },
+        dayOne: { status: 'none', rows: [] },
+        cuts: [`Asked for: forward ticket attachments; leave out: ${concreteHarm}`],
         verified: new Set(),
         ruled: new Set(),
       });
       expect(item!.recommended, concreteHarm).toBe('b');
+      expect(item!.title, concreteHarm).toContain('forward ticket attachments');
+      expect(item!.title, concreteHarm).not.toContain('unredacted patient records');
     }
+
+    const startMs = performance.now();
+    const [adversarialInput] = dayOneItems({
+      firstVersion: false,
+      app: false,
+      lean: true,
+      words: { status: 'none', quotes: [] },
+      dayOne: { status: 'none', rows: [] },
+      cuts: [`Asked for: feature x; leave out: ${'governance hold for now '.repeat(40)}x`],
+      verified: new Set(),
+      ruled: new Set(),
+    });
+    expect(performance.now() - startMs).toBeLessThan(200);
+    expect(adversarialInput!.recommended).toBe('b');
+
+    const engPhase = read('autoplan/sections/eng-phase.md');
+    expect(engPhase).toMatch(/authorized analysis of internal records on configured AI endpoints unless breaking an explicit owner\/user opt-out/i);
   });
 });
