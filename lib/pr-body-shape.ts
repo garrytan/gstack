@@ -9,7 +9,7 @@
  * policy, a heading whose first line below is KEEP_UNFOLDED_MARKER.
  */
 import { AGENT_NOTES_MARKER } from './agent-notes';
-import { isReceiptFooterLine } from './pr-receipt-footer';
+import { isManagedReceiptFooterLine } from './pr-receipt-footer';
 import { maskProse } from './prose-lint';
 
 export const VISIBLE_LINES = 3;
@@ -231,7 +231,7 @@ export function checkBodyShape(body: string, terms: readonly string[] = [], keep
   if (notesAt >= 0) {
     const close = lines.findIndex((l, i) => i > notesAt && !l.fenced && l.text.trim() === '</details>' && l.depth === 1);
     const after = close < 0 ? '' : lines.slice(close + 1)
-      .filter((_, idx) => !isReceiptFooterLine(raw[close + 1 + idx]?.text ?? ''))
+      .filter((_, idx) => !isManagedReceiptFooterLine(raw[close + 1 + idx]?.text ?? ''))
       .map(l => l.text).join('\n')
       .replace(/<a href="https:\/\/capy\.ai\/[\s\S]*?<\/a>/g, '').trim();
     if (after) add('receipt-placement', after.split('\n')[0]!.slice(0, 80), 'the Agent notes section ends the body; move this text above it');

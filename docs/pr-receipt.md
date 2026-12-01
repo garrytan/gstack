@@ -30,14 +30,14 @@ Anyone reading a pull request on GitHub can check that the footer matches the co
    - `review_loop.passes` shows how many review passes completed.
    - `outside_voice` shows the independent model's `status`, `model`, `family`, and `native_family` when `second-model reviewed` is listed.
    - `ci` or `ci_carried` (matched against `head_tree`) shows the green CI run recorded when `tests run` is listed.
-4. With gstack installed, you can also verify the record from the command line:
+4. With gstack installed, you can verify the record read-only from the command line and compare its `head` against the pull request's latest commit:
 
 ```bash
-gstack-ship-receipt read --pr <number> --repo <owner/repo>
-gstack-ship-receipt result --pr <number> --repo <owner/repo> --head <full-40-char-sha>
+gstack-ship-receipt read --pr <number> --repo <owner/repo> --check-prose
+gh pr view <number> --repo <owner/repo> --json headRefOid --jq .headRefOid
 ```
 
-`gstack-ship-receipt result` exits `0` only when the pull request body holds a valid record bound to that exact commit SHA.
+`gstack-ship-receipt read` parses and validates the record without editing the pull request, and exits `0` only when the record is valid and its quoted counts match.
 
 ## When the footer updates or disappears
 

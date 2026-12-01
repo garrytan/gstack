@@ -615,13 +615,19 @@ function cmdResult(rest: string[], json: boolean): number {
   if (!footerSync.footer && footerSync.reason && footerSync.reason !== 'disabled') {
     process.stderr.write(`RECEIPT_FOOTER: ${footerSync.action} (${footerSync.reason}: ${footerSync.detail})\n`);
   }
+  let footerAction: string = footerSync.action;
   if (footerSync.changed) {
     const err = postBody(rest, pr, footerSync.body, { stderrHandoff: json });
-    if (err) return incomplete(`${err}; the PR footer was not updated`);
+    if (err) {
+      process.stderr.write(`RECEIPT_FOOTER: failed to update PR body (${err})\n`);
+      footerAction = 'failed';
+    }
   }
-  const footerExtra = footerSync.footer
-    ? { footer: footerSync.footer, footer_action: footerSync.action }
-    : footerSync.action === 'removed' ? { footer: null, footer_action: 'removed' } : undefined;
+  const footerExtra = footerAction === 'failed'
+    ? { footer: footerSync.footer, footer_action: 'failed' }
+    : footerSync.footer
+      ? { footer: footerSync.footer, footer_action: footerAction }
+      : footerAction === 'removed' ? { footer: null, footer_action: 'removed' } : undefined;
   return writeRunRecord({ receipt: bound.receipt, head, pr, source, repoRoot, out: flag(rest, '--out'), json, line: bound.line, incomplete, extra: footerExtra, status: 'complete' });
 }
 

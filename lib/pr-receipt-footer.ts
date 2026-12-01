@@ -67,7 +67,7 @@ const CLAIMS_ORDERED = '(?:reviewed(?:, second-model reviewed)?(?:, tests run)?|
 const FOOTER_LINE_RE = new RegExp(
   `^\\[Shipped with gstack\\]\\(https://[^\\s)]+\\) \\(\`[0-9a-f]{7,12}\`(?:: ${CLAIMS_ORDERED})?\\) <!-- gstack:pr-receipt-footer -->$`,
 );
-const MANAGED_FOOTER_RE = /^\[Shipped with gstack\]\([^\s)]+\).*<!-- gstack:pr-receipt-footer -->$/;
+const MANAGED_FOOTER_RE = /^\[Shipped with gstack\]\(https:\/\/[^\s)]+\)[^\r\n]*<!-- gstack:pr-receipt-footer -->$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const CONTROL_CHARS = /[\x00-\x1f\x7f\u2028\u2029]/;
 const TRACKER_CODE = /\b[A-Z]{2,6}-[1-9]\d*\b/;
@@ -195,7 +195,7 @@ function runMatchesReceipt(entry: ReceiptRun, receipt: ShipReceipt): boolean {
   return sameShaPrefix(entry.head, receipt.head);
 }
 
-/** Plain reason the receipt cannot carry a public footer (blocked, conditional, voided, abandoned), or null when eligible. */
+/** Plain reason the receipt cannot carry a public footer (blocked, conditional, voided, abandoned, stopped), or null when eligible. */
 export function isReceiptBlocked(receipt: ShipReceipt, runs: readonly ReceiptRun[] = []): string | null {
   if (receipt.base_red) return 'receipt is paused on a failing base check (base_red)';
   if (recheckCarried(receipt)) return 'receipt was carried via a retired scoped re-check';
@@ -204,6 +204,9 @@ export function isReceiptBlocked(receipt: ShipReceipt, runs: readonly ReceiptRun
   if (receipt.review_targeted?.status === 'failed') return 'targeted review failed';
   if (isPlainObject(receipt.approval) && receipt.approval.status === 'blocked') return 'approval check is blocked';
   for (const entry of runs) {
+    if (entry.mark === 'stop' && (runMatchesReceipt(entry, receipt) || sameShaPrefix(entry.head, receipt.head))) {
+      return 'ship run stopped at review limit';
+    }
     if (!runMatchesReceipt(entry, receipt)) continue;
     if (entry.status === 'voided') return 'ship run was voided';
     if (entry.mark === 'abandoned') return 'ship run was abandoned';
@@ -235,7 +238,9 @@ export function isReceiptFooterLine(line: string): boolean {
   return !CONTROL_CHARS.test(line) && FOOTER_LINE_RE.test(line.trim());
 }
 
-function isManagedFooterLine(line: string): boolean {
+/** Whether `line` is a marker-anchored single-line gstack PR footer (forward-compatible across claim additions). */
+export function isManagedReceiptFooterLine(line: string): boolean {
+  if (CONTROL_CHARS.test(line)) return false;
   const trimmed = line.trim();
   return isReceiptFooterLine(trimmed) || MANAGED_FOOTER_RE.test(trimmed);
 }
@@ -324,7 +329,7 @@ function footerLineIndexes(lines: readonly string[]): number[] {
     }
     const open = FENCE_OPEN.exec(bare);
     if (open) { fence = open[1]!; continue; }
-    if (isManagedFooterLine(bare)) hits.push(i);
+    if (isManagedReceiptFooterLine(bare)) hits.push(i);
   }
   return hits;
 }

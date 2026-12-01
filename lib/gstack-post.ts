@@ -36,7 +36,7 @@ import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
-import { isReceiptFooterLine } from "./pr-receipt-footer";
+import { isManagedReceiptFooterLine } from "./pr-receipt-footer";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -241,7 +241,7 @@ function splitSections(body: string): Section[] {
     }
     const fenceOpen: RegExpExecArray | null = fence === null ? /^ {0,3}(`{3,}|~{3,})/.exec(bare) : null;
     const outside = fence === null && !fenceOpen;
-    if (outside && notes && i > notes.close && isReceiptFooterLine(bare)) {
+    if (outside && notes && i > notes.close && isManagedReceiptFooterLine(bare)) {
       open("footer:pr-receipt-footer", "gstack footer");
       out.at(-1)!.text += line;
       openText();

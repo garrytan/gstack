@@ -310,6 +310,16 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
         receipt: FULL_MULTI_MODEL,
         runs: [{ head: HEAD_A, run: 'ship-42', mark: 'abandoned', by: 'owner', reason: 'superseded' }],
       },
+      {
+        label: 'stopped same run',
+        receipt: FULL_MULTI_MODEL,
+        runs: [{ head: HEAD_A, run: 'ship-42', mark: 'stop', tree: TREE_A, at: '2026-12-01T00:00:00Z' }],
+      },
+      {
+        label: 'stopped later run at same head',
+        receipt: FULL_MULTI_MODEL,
+        runs: [{ head: HEAD_A, run: 'ship-later', mark: 'stop', tree: TREE_A, at: '2026-12-01T01:00:00Z' }],
+      },
     ];
 
     for (const c of blockedCases) {
@@ -322,11 +332,18 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
     }
   });
 
-  test('an earlier voided run with a different run id does not block a fresh replacement receipt', () => {
+  test('an earlier voided run with a different run id does not block a fresh replacement receipt, and a stop on an older commit does not block a new commit', () => {
     const olderVoid: ReceiptRun[] = [{ head: HEAD_A, run: 'ship-old', status: 'voided' }];
     expect(isReceiptBlocked(FULL_MULTI_MODEL, olderVoid)).toBeNull();
     const res = renderReceiptFooter(FULL_MULTI_MODEL, { expectedHead: HEAD_A, runs: olderVoid });
     expect(res.ok).toBe(true);
+
+    const olderStop: ReceiptRun[] = [{ head: HEAD_A, run: 'ship-42', mark: 'stop', tree: TREE_A, at: '2026-12-01T00:00:00Z' }];
+    const freshCommit = renderReceiptFooter(
+      { ...FULL_MULTI_MODEL, head: HEAD_B, run: 'ship-43' },
+      { expectedHead: HEAD_B, runs: olderStop },
+    );
+    expect(freshCommit.ok).toBe(true);
   });
 });
 
@@ -588,6 +605,94 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
     const handoffMatch = /body-file=(\S+)/.exec(capyRes.err);
     expect(handoffMatch).not.toBeNull();
     expect(extractReceiptFooter(fs.readFileSync(handoffMatch![1]!, 'utf8'))).toBe(parsed.footer);
+
+    // Failed gh pr edit on a bound receipt warns without turning GSTACK_RESULT into status=incomplete.
+    const failShimDir = path.join(repo.root, 'gh-edit-fail');
+    fs.mkdirSync(failShimDir, { recursive: true });
+    fs.writeFileSync(path.join(failShimDir, 'pr.json'), JSON.stringify({ headRefOid: head, body: initialBody }));
+    const failGh = [
+      '#!/bin/sh',
+      'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then',
+      `  cat "${path.join(failShimDir, 'pr.json')}"`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then',
+      '  echo "HTTP 403 forbidden" >&2',
+      '  exit 1',
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(failShimDir, 'gh'), failGh, { mode: 0o755 });
+    const failRes = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '7', '--json', '--out', path.join(repo.root, 'run-edit-fail')], {
+      PATH: `${failShimDir}:${process.env.PATH ?? ''}`,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_HOME: state,
+      GSTACK_CAPY: '0',
+    });
+    expect(failRes.status).toBe(EXIT.ok);
+    const failParsed = JSON.parse(failRes.out);
+    expect(failParsed.status).toBe('complete');
+    expect(failParsed.footer_action).toBe('failed');
+    expect(failRes.err).toContain('RECEIPT_FOOTER: failed to update PR body');
+  });
+
+  test('stop --body removes an existing footer and subsequent result does not re-add it', () => {
+    const repo = fixture();
+    const head = repo.git('rev-parse', 'HEAD');
+    const tree = repo.git('rev-parse', 'HEAD^{tree}');
+    const state = path.join(repo.root, 'state-stop');
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'pr_receipt_footer: true\n');
+    const env = { GSTACK_STATE_ROOT: state, GSTACK_HOME: state };
+
+    // Seed a valid bound receipt and append the opted-in footer via result.
+    const bodyFile = path.join(repo.root, 'stop-body.md');
+    fs.writeFileSync(bodyFile, placeReceipt(OPENING, {
+      schema_version: 1,
+      head,
+      base: 'main',
+      run: 'run-orig',
+      review_loop: { passes: 1, blocking_found: 0, deferred: 0 },
+    }));
+    const r1 = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-before-stop')], env);
+    expect(r1.status).toBe(EXIT.ok);
+    expect(hasReceiptFooter(fs.readFileSync(bodyFile, 'utf8'))).toBe(true);
+
+    // Record a bound via:ship review row in this repo's review log so `stop` binds cleanly.
+    const slugRes = runBin(repo, 'gstack-slug', [], env);
+    expect(slugRes.status).toBe(0);
+    const slugMatch = /^SLUG=(.+)$/m.exec(slugRes.out);
+    expect(slugMatch).not.toBeNull();
+    const reviewDir = path.join(state, 'projects', slugMatch![1]!);
+    fs.mkdirSync(reviewDir, { recursive: true });
+    const branch = repo.git('rev-parse', '--abbrev-ref', 'HEAD');
+    const reviewRow = {
+      skill: 'review',
+      via: 'ship',
+      timestamp: '2026-12-01T00:05:00Z',
+      status: 'issues_found',
+      completed: true,
+      converged: false,
+      commit: head.slice(0, 7),
+      commit_full: head,
+      tree,
+      wtree: tree,
+      review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
+    };
+    fs.writeFileSync(path.join(reviewDir, `${branch}-reviews.jsonl`), JSON.stringify(reviewRow) + '\n');
+
+    const stopRes = runBin(repo, 'gstack-ship-receipt', [
+      'stop', '--body', bodyFile, '--run', 'run-stopped', '--since', '2026-12-01T00:00:00Z',
+    ], env);
+    expect(stopRes.status).toBe(EXIT.ok);
+    expect(hasReceiptFooter(fs.readFileSync(bodyFile, 'utf8'))).toBe(false);
+
+    // A later result call at the same head sees the stop marker and keeps the footer absent.
+    const r2 = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-after-stop')], env);
+    expect(r2.status).toBe(EXIT.ok);
+    expect(hasReceiptFooter(fs.readFileSync(bodyFile, 'utf8'))).toBe(false);
+    expect(r2.err).toContain('ship run stopped at review limit');
   });
 });
 
@@ -615,6 +720,11 @@ describe('PR body shape, folding, merging, and plain-title compatibility', () =>
     expect(checkReceiptProse(FULL_MULTI_MODEL as unknown as Record<string, unknown>, folded).mismatches).toEqual([]);
     expect(foldSections(unfoldSections(folded), policy!.unfolded_headings)).toBe(folded);
     expect(openingLines(folded)).not.toContain('Shipped with gstack');
+
+    // Forward-compatible managed footer with a future claim wording still passes checkBodyShape.
+    const futureFooter = `[Shipped with gstack](${PR_RECEIPT_EXPLAINER_URL}) (\`1be3d56\`: reviewed, design checked) ${PR_RECEIPT_FOOTER_MARKER}`;
+    const withFuture = placeReceiptFooter(withRec, futureFooter);
+    expect(checkBodyShape(foldSections(withFuture, policy!.unfolded_headings), policy!.terms, keepFor(policy))).toEqual([]);
 
     // Forged trailing text carrying only the marker is still refused by checkBodyShape.
     const forged = `${withRec.replace(badge, '').trimEnd()}\n\nArbitrary trailing prose ${PR_RECEIPT_FOOTER_MARKER}\n`;
