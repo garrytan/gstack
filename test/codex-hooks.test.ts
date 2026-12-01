@@ -349,10 +349,16 @@ describe('gstack-settings-hook: hardening after #4512 and #4522 (GST-3197)', () 
       declare(matcher);
       expect({ matcher, code: ensureGuard().code }).toEqual({ matcher, code: 0 });
     }
-    fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = "apply_patch"\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
-    const clash = ensureFreeze();
-    expect(clash.code).toBe(3);
-    expect(clash.out).toContain('already declares gstack hook gstack-freeze under [hooks.PreToolUse], and Codex would run it twice');
+    for (const matcher of ['apply_patch', 'Edit', 'Write', 'Edit|Write', '^Edit$', '(?i)^write$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      const clash = ensureFreeze();
+      expect({ matcher, code: clash.code }).toEqual({ matcher, code: 3 });
+      expect(clash.out).toContain('already declares gstack hook gstack-freeze under [hooks.PreToolUse], and Codex would run it twice');
+    }
+    for (const matcher of ['Bash', 'PowerShell', '^Bash$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      expect({ matcher, code: ensureFreeze().code }).toEqual({ matcher, code: 0 });
+    }
   });
 
   test('trust-status keys on the hooks.json in the canonical CODEX_HOME, the way Codex does, even when hooks.json itself is a link', () => {

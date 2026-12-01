@@ -15,7 +15,7 @@ import {
   codexFreezeDecision,
   extractApplyPatchPaths,
   extractFreezePayload,
-  resolvePatchTargetPath,
+  resolvePatchTargetPaths,
 } from '../hosts/codex/hooks/codex-freeze-hook.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -144,12 +144,13 @@ describe('extractApplyPatchPaths', () => {
     });
   });
 
-  test('negative control: diff content lines looking like headers inside a hunk do not false-trigger', () => {
+  test('negative control: diff content lines looking like headers or End of File inside a hunk do not false-trigger', () => {
     const patch = [
       '*** Begin Patch',
       '*** Update File: allowed/doc.md',
       '@@',
       ' *** Add File: /etc/passwd',
+      ' *** End of File',
       '-*** Delete File: /etc/shadow',
       '+*** Update File: /etc/hosts',
       '*** End Patch',
@@ -191,14 +192,31 @@ describe('extractFreezePayload and resolvePatchTargetPath', () => {
     expect(extractFreezePayload(JSON.stringify({ tool_name: 'apply_patch', cwd: 'bad\npath', tool_input: { command: p } }))).toMatchObject({ ok: false });
   });
 
-  test('resolves relative paths against cwd while leaving absolute, tilde, and traversal segments for check-freeze.sh', () => {
-    expect(resolvePatchTargetPath('allowed/../outside/x.ts', workDir)).toEqual({
+  test('resolves relative paths against cwd with platform/base-aware rules and dual-checks POSIX tilde paths', () => {
+    expect(resolvePatchTargetPaths('allowed/../outside/x.ts', workDir, { platform: 'linux' })).toEqual({
       ok: true,
-      filePath: `${workDir}/allowed/../outside/x.ts`,
+      filePaths: [`${workDir}/allowed/../outside/x.ts`],
     });
-    expect(resolvePatchTargetPath('/etc/passwd', workDir)).toEqual({ ok: true, filePath: '/etc/passwd' });
-    expect(resolvePatchTargetPath('~/secret.txt', workDir)).toEqual({ ok: true, filePath: '~/secret.txt' });
-    expect(resolvePatchTargetPath('rel.txt', 'relative/cwd').ok).toBe(false);
+    expect(resolvePatchTargetPaths('/etc/passwd', workDir, { platform: 'linux' })).toEqual({
+      ok: true,
+      filePaths: ['/etc/passwd'],
+    });
+    expect(resolvePatchTargetPaths('~/secret.txt', workDir, { platform: 'linux' })).toEqual({
+      ok: true,
+      filePaths: [`${workDir}/~/secret.txt`, '~/secret.txt'],
+    });
+    expect(resolvePatchTargetPaths('a:pwn.txt', outsideDir, { platform: 'linux' })).toEqual({
+      ok: true,
+      filePaths: [`${outsideDir}/a:pwn.txt`],
+    });
+    expect(resolvePatchTargetPaths('rel.txt', 'relative/cwd', { platform: 'linux' }).ok).toBe(false);
+    expect(resolvePatchTargetPaths('\\outside.txt', 'C:\\work\\allowed', { platform: 'win32' }).ok).toBe(false);
+    expect(resolvePatchTargetPaths('C:rel.txt', 'C:\\work\\allowed', { platform: 'win32' }).ok).toBe(false);
+    expect(resolvePatchTargetPaths('/c/work/allowed/pwn.txt', 'D:\\other', { platform: 'win32' }).ok).toBe(false);
+    expect(resolvePatchTargetPaths('\\\\srv\\share\\ok.txt', 'C:\\work\\allowed', { platform: 'win32' })).toEqual({
+      ok: true,
+      filePaths: ['\\\\srv\\share\\ok.txt'],
+    });
   });
 });
 
@@ -298,5 +316,128 @@ describe('codex-freeze-hook end-to-end', () => {
     const out = runShim(payload, env);
     expect(out?.hookSpecificOutput?.permissionDecision).toBe('deny');
     expect(out?.hookSpecificOutput?.permissionDecisionReason).toContain('fail closed');
+  });
+
+  test('blocks Windows drive-root-relative, drive-relative, leading-slash, malformed UNC, and POSIX letter-colon/backslash/tilde bypasses', () => {
+    // Windows-shaped boundary & cwd
+    fs.writeFileSync(path.join(stateDir, 'freeze-dir.txt'), 'C:\\work\\allowed\n');
+    for (const [label, patchPath, cwd] of [
+      ['single backslash drive-root-relative', '\\outside.txt', 'C:\\work\\allowed'],
+      ['drive-relative C:rel', 'C:outside.txt', 'C:\\work\\allowed'],
+      ['drive-relative C:', 'C:', 'C:\\work\\allowed'],
+      ['leading forward slash on different drive', '/c/work/allowed/pwn.txt', 'D:\\other'],
+      ['malformed UNC triple backslash', '\\\\\\srv\\share\\x.txt', 'C:\\work\\allowed'],
+      ['malformed UNC device prefix', '\\\\?\\C:\\work\\allowed\\x.txt', 'C:\\work\\allowed'],
+      ['Windows tilde path', '~/work/allowed/x.txt', 'C:\\work\\allowed'],
+      ['Windows trailing dot component', 'C:\\work\\allowed\\evil.', 'C:\\work\\allowed'],
+    ] as const) {
+      const payload = JSON.stringify(patchPayload(`*** Begin Patch\n*** Add File: ${patchPath}\n+no\n*** End Patch`, cwd));
+      const out = codexFreezeDecision(payload, { stateRoot: stateDir });
+      expect(out?.hookSpecificOutput.permissionDecision, label).toBe('deny');
+    }
+    const winAllowed = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: C:\\work\\allowed\\ok.txt\n+yes\n*** End Patch', 'C:\\work\\allowed'));
+    expect(codexFreezeDecision(winAllowed, { stateRoot: stateDir })).toBeNull();
+
+    // POSIX boundary with process.cwd() inside allowedDir and payload.cwd outside
+    setFreeze(allowedDir);
+    const origCwd = process.cwd();
+    process.chdir(allowedDir);
+    try {
+      for (const name of ['a:pwn.txt', '~\\pwn.txt', '\\\\\\pwn.txt', '\\\\', '\\\\/pwn.txt']) {
+        const payload = JSON.stringify(patchPayload(`*** Begin Patch\n*** Add File: ${name}\n+no\n*** End Patch`, outsideDir));
+        const out = codexFreezeDecision(payload, { stateRoot: stateDir, platform: 'linux' });
+        expect(out?.hookSpecificOutput.permissionDecision, name).toBe('deny');
+      }
+    } finally {
+      process.chdir(origCwd);
+    }
+
+    // POSIX tilde expansion mismatch: freezeDir under $HOME, cwd outside freezeDir
+    const fakeHome = path.join(dir, 'home');
+    const homeRepo = path.join(fakeHome, 'repo');
+    const homeFrozen = path.join(homeRepo, 'src');
+    fs.mkdirSync(homeFrozen, { recursive: true });
+    setFreeze(homeFrozen);
+    const tildeEscape = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: ~/repo/src/escaped.txt\n+no\n*** End Patch', homeRepo));
+    expect(codexFreezeDecision(tildeEscape, { stateRoot: stateDir, env: { ...process.env, HOME: fakeHome }, platform: 'linux' })?.hookSpecificOutput.permissionDecision).toBe('deny');
+    setFreeze(fakeHome);
+    const bareTilde = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: ~\n+no\n*** End Patch', outsideDir));
+    expect(codexFreezeDecision(bareTilde, { stateRoot: stateDir, env: { ...process.env, HOME: fakeHome }, platform: 'linux' })?.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  test('verifies 300 in-boundary paths and 18 ./-padded paths + escape well below the 10s Codex hook timeout', () => {
+    setFreeze(allowedDir);
+    const manyLines = ['*** Begin Patch'];
+    for (let i = 0; i < 300; i++) {
+      manyLines.push(`*** Add File: allowed/f${i}.ts`, '+x');
+    }
+    manyLines.push('*** End Patch');
+    const t0 = Date.now();
+    expect(codexFreezeDecision(JSON.stringify(patchPayload(manyLines.join('\n'))), { stateRoot: stateDir })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(2000);
+
+    const pad = './'.repeat(1850);
+    const dosLines = ['*** Begin Patch'];
+    for (let i = 0; i < 18; i++) {
+      dosLines.push(`*** Add File: allowed/${pad}ok${i}.ts`, '+x');
+    }
+    dosLines.push('*** Add File: /tmp/outside-escape.txt', '+boom', '*** End Patch');
+    const t1 = Date.now();
+    const out = codexFreezeDecision(JSON.stringify(patchPayload(dosLines.join('\n'))), { stateRoot: stateDir });
+    expect(out?.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(Date.now() - t1).toBeLessThan(2000);
+  });
+
+  test.skipIf(process.platform === 'win32')('fails closed when custom checkScript exits non-zero, returns empty/malformed/unrecognized JSON, or exceeds wall-clock budget', () => {
+    setFreeze(allowedDir);
+    const payload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/a.ts\n+x\n*** End Patch'));
+    for (const [label, body] of [
+      ['non-zero exit', '#!/bin/sh\nexit 1\n'],
+      ['empty stdout', '#!/bin/sh\nexit 0\n'],
+      ['malformed json', '#!/bin/sh\necho not-json\n'],
+      ['unrecognized json', '#!/bin/sh\necho \'{"allow":true}\'\n'],
+    ] as const) {
+      const stub = path.join(dir, label.replace(/\s+/g, '-') + '.sh');
+      fs.writeFileSync(stub, body, { mode: 0o755 });
+      const out = codexFreezeDecision(payload, { stateRoot: stateDir, checkScript: stub });
+      expect(out?.hookSpecificOutput.permissionDecision, label).toBe('deny');
+      expect(out?.hookSpecificOutput.permissionDecisionReason, label).toContain('fail closed');
+    }
+
+    const slowStub = path.join(dir, 'slow-stub.sh');
+    fs.writeFileSync(slowStub, '#!/bin/sh\nsleep 1\necho "{}"\n', { mode: 0o755 });
+    const multiPayload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/a.ts\n+x\n*** Add File: allowed/b.ts\n+y\n*** End Patch'));
+    const timedOut = codexFreezeDecision(multiPayload, { stateRoot: stateDir, checkScript: slowStub, totalTimeoutMs: 150 });
+    expect(timedOut?.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(timedOut?.hookSpecificOutput.permissionDecisionReason).toContain('fail closed');
+  });
+
+  test.skipIf(process.platform === 'win32')('in-process evaluator matches freeze/bin/check-freeze.sh across symlinks, link/.., non-existent dirs, prefix siblings, and oversized paths', () => {
+    setFreeze(allowedDir);
+    fs.mkdirSync(path.join(workDir, 'allowed-sibling'), { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(allowedDir, 'link-out'));
+    const subAllowed = path.join(allowedDir, 'sub');
+    fs.mkdirSync(subAllowed, { recursive: true });
+    fs.symlinkSync(subAllowed, path.join(outsideDir, 'link-in'));
+    const realCheckFreeze = path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh');
+
+    const cases: Array<[string, string, 'allow' | 'deny']> = [
+      ['nested new file inside', 'allowed/deep/new/file.ts', 'allow'],
+      ['symlink into allowed stays allowed', 'outside/link-in/file.ts', 'allow'],
+      ['symlink pointing outside', 'allowed/link-out/new.ts', 'deny'],
+      ['link/.. lexical outside trap', 'outside/link-in/../file.ts', 'deny'],
+      ['link/.. physical outside trap', 'allowed/link-out/../ok.txt', 'deny'],
+      ['prefix sibling', 'allowed-sibling/x.ts', 'deny'],
+      ['dotdot traversal out', 'allowed/sub/../../outside/x.ts', 'deny'],
+      ['path over 4096 chars', 'allowed/' + 'a/'.repeat(2100) + 'x.ts', 'deny'],
+    ];
+
+    for (const [label, target, expected] of cases) {
+      const payload = JSON.stringify(patchPayload(`*** Begin Patch\n*** Add File: ${target}\n+x\n*** End Patch`));
+      const fastOut = codexFreezeDecision(payload, { stateRoot: stateDir });
+      const scriptOut = codexFreezeDecision(payload, { stateRoot: stateDir, checkScript: realCheckFreeze });
+      expect(fastOut ? 'deny' : 'allow', `in-process: ${label}`).toBe(expected);
+      expect(scriptOut ? 'deny' : 'allow', `check-freeze.sh: ${label}`).toBe(expected);
+    }
   });
 });

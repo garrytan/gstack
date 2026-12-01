@@ -233,38 +233,43 @@ test("removing gstack's group before yours leaves an empty group, and Codex stil
             + sse({ type: 'response.completed', response: { id: 'resp_2', usage } }), { headers: { 'content-type': 'text/event-stream' } });
         },
       });
+      let stderr = '';
       try {
-        const child = spawn('codex', ['exec', '--skip-git-repo-check', ...extraArgs, '-m', 'gpt-6.2-sol', '-s', 'workspace-write',
+        // Use danger-full-access in this hermetic local-stub test: Ubuntu 24.04 CI runners
+        // restrict unprivileged user namespaces for bubblewrap under workspace-write, which
+        // would block even allowed apply_patch writes after the PreToolUse hook approves.
+        const child = spawn('codex', ['exec', '--skip-git-repo-check', ...extraArgs, '-m', 'gpt-6.2-sol', '-s', 'danger-full-access',
           '-c', 'model_provider=gstack_stub',
           '-c', `model_providers.gstack_stub={name="stub",base_url="http://127.0.0.1:${server.port}/v1",wire_api="responses"}`, 'apply the patch'], {
           cwd: work,
-          stdio: ['ignore', 'ignore', 'ignore'],
+          stdio: ['ignore', 'ignore', 'pipe'],
           env: {
             PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash',
             GSTACK_STATE_ROOT: state, GSTACK_INSTALLED_SKILLS_DIR: path.join(home(), 'skills'),
           },
         });
+        child.stderr.on('data', d => { stderr += d; });
         const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
         await new Promise(resolve => child.on('exit', resolve));
         clearTimeout(killer);
       } finally {
         server.stop(true);
       }
-      return toolOutput;
+      return { toolOutput, stderr };
     };
 
     const blockedAdd = await runApplyPatch('*** Begin Patch\n*** Add File: outside.txt\n+nope\n*** End Patch');
-    expect(fs.existsSync(path.join(work, 'outside.txt'))).toBe(false);
-    expect(blockedAdd).toContain('[freeze] Blocked');
+    expect(fs.existsSync(path.join(work, 'outside.txt')), blockedAdd.toolOutput + '\n' + blockedAdd.stderr).toBe(false);
+    expect(blockedAdd.toolOutput, blockedAdd.stderr).toContain('[freeze] Blocked');
 
     const blockedMove = await runApplyPatch('*** Begin Patch\n*** Update File: allowed/inside.txt\n*** Move to: escaped.txt\n@@\n-old\n+new\n*** End Patch');
-    expect(fs.existsSync(path.join(work, 'escaped.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(work, 'escaped.txt')), blockedMove.toolOutput + '\n' + blockedMove.stderr).toBe(false);
     expect(fs.readFileSync(path.join(allowed, 'inside.txt'), 'utf8')).toBe('old\n');
-    expect(blockedMove).toContain('[freeze] Blocked');
+    expect(blockedMove.toolOutput, blockedMove.stderr).toContain('[freeze] Blocked');
 
     const allowedAdd = await runApplyPatch('*** Begin Patch\n*** Add File: allowed/ok.txt\n+yes\n*** End Patch');
-    expect(fs.existsSync(path.join(allowed, 'ok.txt'))).toBe(true);
-    expect(allowedAdd).not.toContain('[freeze] Blocked');
+    expect(fs.existsSync(path.join(allowed, 'ok.txt')), allowedAdd.toolOutput + '\n' + allowedAdd.stderr).toBe(true);
+    expect(allowedAdd.toolOutput, allowedAdd.stderr).not.toContain('[freeze] Blocked');
 
     const clear = spawnSync('bash', [path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh'), 'clear'], {
       env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: state },
@@ -272,8 +277,8 @@ test("removing gstack's group before yours leaves an empty group, and Codex stil
       timeout: 30_000,
     });
     expect(clear.status, clear.stderr).toBe(0);
-    await runApplyPatch('*** Begin Patch\n*** Add File: outside.txt\n+after-unfreeze\n*** End Patch');
-    expect(fs.existsSync(path.join(work, 'outside.txt'))).toBe(true);
+    const afterUnfreeze = await runApplyPatch('*** Begin Patch\n*** Add File: outside.txt\n+after-unfreeze\n*** End Patch');
+    expect(fs.existsSync(path.join(work, 'outside.txt')), afterUnfreeze.toolOutput + '\n' + afterUnfreeze.stderr).toBe(true);
   }, 180_000);
 
   test('negative controls: an unknown key makes Codex skip the whole file, and untrusted hooks never run', async () => {
