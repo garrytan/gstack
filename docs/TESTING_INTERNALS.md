@@ -1102,6 +1102,29 @@ never forwards `UBICLOUD_*`. All of this is pinned offline in
 `test/ubicloud-runner*.test.ts` against a fake API and a fake `ssh`, including
 a fixture whose fake API creates, so `run` and `verify` execute end to end.
 
+`sweep [--apply] [--keep-file PATH]` is the one command that destroys other
+owners' VMs, for a host's hourly scheduled job; gstack ships no scheduler. It
+takes every `ubirun-<owner>-<epoch>-<suffix>-t<hours>` name, whatever the owner,
+whose TTL ended more than the reaper's ten-minute grace ago, and prints one
+`UBI_SWEEP: candidate <location>/<name> owner=<o> ttl_ended_min=<m>` line each.
+Without `--apply`, or with `UBI_REAP=0`, it destroys nothing. With `--apply` it
+destroys each candidate through `down` in a subshell (`UBI_SWEEP: destroyed` or
+`failed`), so one failure never stops the rest, then prints
+`UBI_SWEEP_SUMMARY: candidates=<n> destroyed=<n> failed=<n> kept=<n>` and exits 1
+when any destroy failed; a rerun finds only what is still listed. A VM with no
+TTL, an untagged `ubirun-<epoch>-*` name and a name outside the prefix are never
+candidates. A keep-file line `<vm name or prefix> [until=<YYYY-MM-DD>]
+[reason=<text>]` (blank and `#` lines skipped) spares matching VMs through the
+end of that UTC day (`UBI_SWEEP: kept`); a past or missing `until` spares
+nothing and is logged. It fails closed before any API call on a keep-file that
+is missing, unreadable or has a line of any other shape, `until=` after
+`reason=` included (`UBI_SWEEP_KEEP_INVALID`), and before any destroy on a VM
+list that fails, has an unreadable line or was cut off mid-transfer
+(`UBI_SWEEP_LIST_FAILED`): `cli` reads a transfer curl did not finish as no
+answer, even after a 200 status line. An owner whose VM was swept settles its
+stale record as gone: `down` exits 0, `attach` says the VM no longer exists,
+and a rerun of the same command starts a fresh VM.
+
 `run` and `verify` start their setup, command and tier phases detached on the
 VM (output, leader pid and exit status in `~/.ubirun-<phase>.*`) and key each
 run locally before any VM exists (content tree, command, setup content, env,
