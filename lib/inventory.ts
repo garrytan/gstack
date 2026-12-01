@@ -282,18 +282,18 @@ const skillOf = (first: string) => /^\[`\/([a-z0-9-]+)`\]/.exec(first)?.[1];
 /**
  * docs/skills.md with its first table's Evidence column set from the ledger: each row naming a skill
  * shows that key's status in plain words (EVIDENCE_LABELS), a key with no row shows "no row", and
- * section and spacer rows leave it empty. A table without the column gets it after Skill.
+ * section and spacer rows leave it empty. A row without the column (three cells, as in a table
+ * that predates it or a row copied from the README) gets it after Skill.
  */
 export function renderSkillsEvidence(text: string, parts: Record<string, LedgerEntry>): string {
   const lines = text.split('\n');
   const head = lines.findIndex(l => /^\| Skill \|/.test(l));
   if (head < 0) return text;
-  const had = cellsOf(lines[head]!)[1] === 'Evidence';
   lines[head] = SKILLS_HEADER;
   lines[head + 1] = '|-------|----------|----------------|--------------|';
   for (let i = head + 2; i < lines.length && lines[i]!.startsWith('|'); i++) {
     const cells = cellsOf(lines[i]!);
-    const rest = had ? cells.slice(2) : cells.slice(1);
+    const rest = cells.slice(cells.length >= 4 ? 2 : 1);
     const name = skillOf(cells[0]!);
     const entry = name ? parts[keyOf(name)] : undefined;
     const label = name ? (entry ? EVIDENCE_LABELS[entry.status] ?? entry.status : 'no row') : '';

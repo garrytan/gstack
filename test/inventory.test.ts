@@ -245,6 +245,8 @@ describe('docs/inventory.md and docs/skills.md follow the ledger', () => {
     expect(renderSkillsEvidence(out, parts)).toBe(out);
     expect(renderSkillsEvidence(out, { ...parts, alpha: { status: 'helps' } })).toContain('| [`/alpha`](#alpha) | helps | **A** |');
     expect(renderSkillsEvidence('no table here\n', parts)).toBe('no table here\n');
+    const added = out.replace('| [`/gstack-beta`](#beta) | safety | **B** | Guards. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |');
+    expect(renderSkillsEvidence(added, parts)).toBe(out);
   });
 
   test('a ledger change the docs do not show fails --check until bin/gstack-inventory rewrites both', () => {
