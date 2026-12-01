@@ -2971,7 +2971,7 @@ describe('Codex generation (--host codex)', () => {
       }
     }
     expect(bad).toEqual([]);
-    const codexRow = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf-8').split('\n').find(l => l.startsWith('| OpenAI Codex CLI |'));
+    const codexRow = fs.readFileSync(path.join(ROOT, 'docs', 'hosts.md'), 'utf-8').split('\n').find(l => l.startsWith('| OpenAI Codex CLI |'));
     const first = codexRow?.split('|')[4]?.match(/`\$([a-z0-9-]+)`/)?.[1];
     expect(first && listed.has(first) ? first : codexRow).toBe('office-hours');
   });
