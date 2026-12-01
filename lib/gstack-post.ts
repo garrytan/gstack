@@ -36,6 +36,7 @@ import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
+import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -240,6 +241,12 @@ function splitSections(body: string): Section[] {
     }
     const fenceOpen: RegExpExecArray | null = fence === null ? /^ {0,3}(`{3,}|~{3,})/.exec(bare) : null;
     const outside = fence === null && !fenceOpen;
+    if (outside && notes && i > notes.close && isManagedReceiptFooterLine(bare)) {
+      open("footer:pr-receipt-footer", "gstack footer");
+      out.at(-1)!.text += line;
+      openText();
+      continue;
+    }
     if (fenceOpen && bare.trim() === "```" + RECEIPT_FENCE) { open("receipt", "ship receipt"); fence = "receipt"; }
     else if (fence === "receipt") { out.at(-1)!.text += line; if (closes("```")) { fence = null; openText(); } continue; }
     else if (fenceOpen) fence = fenceOpen[1]!;
@@ -307,7 +314,9 @@ export function mergeBodySections(current: string, incoming: string): { body: st
   const after = next[next.indexOf(lone!) + 1];
   const rest = next.filter(n => n !== lone).map(n => n !== after || !n.key.startsWith("text:") ? n : { ...n, key: "text:after-receipt", text: n.text.replace(RUNS_BLOCK_RE, "") });
   const m = mergeSplit(now, rest.filter(n => !(n.key.startsWith("text:") && n.text.trim() === "")), incoming);
-  return { ...m, body: placeReceipt(m.body, intoNotes), replaced: [...m.replaced, "ship receipt"] };
+  const placed = placeReceipt(m.body, intoNotes);
+  const body = next.some(n => n.key === "footer:pr-receipt-footer") ? placed : removeReceiptFooter(placed);
+  return { ...m, body, replaced: [...m.replaced, "ship receipt"] };
 }
 
 const RUNS_BLOCK_RE = new RegExp("^```" + RUNS_FENCE + "[ \\t]*\\r?\\n[\\s\\S]*?\\r?\\n```[ \\t]*(?:\\r?\\n|$)", "m");
@@ -350,10 +359,12 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   };
   const firstHeading = next.findIndex(n => n.key.startsWith("h2:"));
   const isNotes = (s: Section | undefined) => s?.key === NOTES_KEY;
-  const fileNotes = next.filter(n => n.key !== "badge:capy-badge" && n.text.trim() !== "").at(-1);
+  const isFooter = (s: Section | undefined) => s?.key === "footer:pr-receipt-footer";
+  const fileNotes = next.filter(n => n.key !== "badge:capy-badge" && !isFooter(n) && n.text.trim() !== "").at(-1);
   const notesPost = isNotes(fileNotes);
   const managed = notesPost || (firstHeading > 0 && next.slice(0, firstHeading).some(n => n.key === "receipt"));
   const movedReceipt = notesPost && extractReceipt(fileNotes!.text).found;
+  const touchesReceipt = movedReceipt || notesPost || next.some(n => n.key === "receipt" || n.key === NOTES_KEY);
   const stale = managed ? preamble(now) : [];
   const ours = managed ? preamble(next) : [];
   const paired = new Set<Section>([...stale.slice(0, ours.length), ...ours.slice(0, stale.length)]);
@@ -363,6 +374,8 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   for (const [i, s] of now.entries()) {
     if (movedReceipt && s.key === "receipt") { replaced.push(s.label); continue; }
     if (movedReceipt && now[i - 1]?.key === "receipt" && s.key.startsWith("text:") && !s.text.trim()) continue;
+    if (touchesReceipt && isFooter(s) && !next.some(isFooter)) { dropped.push(s.label); continue; }
+    if (touchesReceipt && isFooter(now[i - 1]) && s.key.startsWith("text:") && !s.text.trim()) continue;
     if (stale.includes(s)) {
       const line = s.text.trim().split(/\r?\n/)[0]!;
       if (paired.has(s)) replaced.push(s.label);
@@ -377,16 +390,18 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   const fresh = next.filter(n => !used.has(n));
   for (const n of next) if (fresh.includes(n) || (ours.includes(n) && !paired.has(n))) added.push(n.label);
   const badge = (s: Section) => s.key === "badge:capy-badge";
-  const first = fresh.filter(n => !n.key.startsWith("h2:") && !badge(n) && !isNotes(n));
+  const first = fresh.filter(n => !n.key.startsWith("h2:") && !badge(n) && !isFooter(n) && !isNotes(n));
   if (now.length === 0) return { body: incoming, replaced, kept, added, dropped };
   const lead = merged[0]?.key === "text:lead" && merged[0].text.trim() ? 1 : 0;
   const tail = merged.length && badge(merged.at(-1)!) ? merged.length - 1 : merged.length;
-  const all = [...merged.slice(0, lead), ...first, ...merged.slice(lead, tail), ...fresh.filter(n => n.key.startsWith("h2:")), ...merged.slice(tail), ...fresh.filter(badge)];
+  const all = [...merged.slice(0, lead), ...first, ...merged.slice(lead, tail), ...fresh.filter(n => n.key.startsWith("h2:")), ...merged.slice(tail), ...fresh.filter(isFooter), ...fresh.filter(badge)];
   for (const t of [...ours].reverse()) all.splice(all.indexOf(next[next.indexOf(t) - 1]!) + 1, 0, t);
   const sectionNotes = [...all, ...fresh.filter(isNotes)].filter((s, i, list) => isNotes(s) || (s.key.startsWith("text:") && !s.text.trim() && isNotes(list[i - 1])));
   const rest = all.filter(s => !sectionNotes.includes(s));
-  const badges = rest.length && badge(rest.at(-1)!) ? rest.splice(rest.findLastIndex(s => !badge(s)) + 1) : [];
-  all.splice(0, all.length, ...rest, ...sectionNotes, ...badges);
+  const footers = rest.filter(isFooter);
+  const withoutFooters = rest.filter((s, i, list) => !isFooter(s) && !(s.key.startsWith("text:") && !s.text.trim() && isFooter(list[i - 1])));
+  const badges = withoutFooters.length && badge(withoutFooters.at(-1)!) ? withoutFooters.splice(withoutFooters.findLastIndex(s => !badge(s)) + 1) : [];
+  all.splice(0, all.length, ...withoutFooters, ...sectionNotes, ...footers, ...badges);
   const fromFile = (s: Section) => next.includes(s);
   const body = all.map((s, i) => {
     const after = all[i + 1];
