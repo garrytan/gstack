@@ -52,7 +52,10 @@ export function modelFamily(model: string): string {
   const head = id.split(/[-_.:\s]|(?<=[a-z])(?=\d)/)[0]!;
   return MODEL_LABS[head] ?? head;
 }
-const MODEL_LABS: Record<string, string> = { claude: 'anthropic', gpt: 'openai', o: 'openai', codex: 'openai', chatgpt: 'openai', gemini: 'google', gemma: 'google', grok: 'xai', llama: 'meta', muse: 'meta', kimi: 'moonshotai', glm: 'zai', deepseek: 'deepseek', qwen: 'qwen' };
+const MODEL_LABS: Record<string, string> = { claude: 'anthropic', gpt: 'openai', o: 'openai', codex: 'openai', chatgpt: 'openai', gemini: 'google', gemma: 'google', grok: 'xai', llama: 'meta', muse: 'meta', kimi: 'moonshotai', moonshot: 'moonshotai', glm: 'zai', chatglm: 'zai', deepseek: 'deepseek', qwen: 'qwen', mistral: 'mistral', mixtral: 'mistral', codestral: 'mistral', pixtral: 'mistral', ministral: 'mistral', devstral: 'mistral', magistral: 'mistral', command: 'cohere', aya: 'cohere', nova: 'amazon', titan: 'amazon', nemotron: 'nvidia', minimax: 'minimax', mimo: 'xiaomi', hunyuan: 'tencent', hy: 'tencent' };
+const KNOWN_LABS = new Set(Object.values(MODEL_LABS));
+const PROVIDER_ALIASES: Record<string, string> = { anthropicai: 'anthropic', googleai: 'google', googledeepmind: 'google', deepmind: 'google', metallama: 'meta', metaai: 'meta', facebook: 'meta', mistralai: 'mistral', moonshot: 'moonshotai', zhipu: 'zai', zhipuai: 'zai', bigmodel: 'zai', deepseekai: 'deepseek', cohereai: 'cohere', alibaba: 'qwen', alibabacloud: 'qwen', tongyi: 'qwen', qwenlm: 'qwen', perplexityai: 'perplexity', pplx: 'perplexity', stabilityai: 'stability', inflectionai: 'inflection', minimaxai: 'minimax', nvidiaai: 'nvidia' };
+const MODEL_ROUTERS = /^(openrouter|vertex(ai)?|bedrock|azure|together(ai)?|fireworks(ai)?|groq|deepinfra|replicate|cloudflare)$/;
 
 /**
  * The eval-loop checks (docs/TESTING_INTERNALS.md#eval-loop-checks), dated
@@ -78,13 +81,14 @@ const SMALLER = /\b(smaller (?:change|diff|patch)|less code|fewer lines|shorter 
 
 /**
  * Stage 0 and quick-look exits (docs/TESTING_INTERNALS.md#eval-loop-checks), dated STAGE0_CHECKS_SINCE. A counted run
- * paid above INTERIM_LOOK_ABOVE_USD first cites a smoke check of at most STAGE0_MAX_USD: at least
+ * paid STAGE0_MIN_PAID_USD or more first cites a smoke check under STAGE0_MAX_USD: at least
  * STAGE0_MIN_ACTIVATION_PCT of its tasks used the part under test without being told to, and the baseline arm passed
  * below STAGE0_MAX_BASELINE_PCT, so there is room for a change to show. A quick look names what PROCEED, REVISE and KILL
  * each do before it starts, and a quick look that iterates on a skill draws its tasks from a Stage-0 file with headroom.
  * A plan frozen before STAGE0_CHECKS_SINCE gets the Stage-0 lines as warnings and needs no exits.
  */
 export const STAGE0_CHECKS_SINCE = '2026-12-08';
+export const STAGE0_MIN_PAID_USD = 500;
 export const STAGE0_MAX_USD = 25;
 export const STAGE0_MIN_ACTIVATION_PCT = 50;
 export const STAGE0_MAX_BASELINE_PCT = 75;
@@ -96,7 +100,7 @@ export interface Stage0Run { spent_usd: number; activation_pct: number; baseline
 export const STAGE0_TEMPLATE = `
 
 ## Stage 0
-<!-- Required when paid is above $${INTERIM_LOOK_ABOVE_USD}: a smoke check of at most $${STAGE0_MAX_USD}, run before this plan is frozen. \`spent: $<n>\`; \`activation: <n>%\` of its tasks used the part under test without being told to (at least ${STAGE0_MIN_ACTIVATION_PCT}%); \`baseline: <n>%\`, the pass rate of the arm without the change (below ${STAGE0_MAX_BASELINE_PCT}%, so a change has room to show); \`tasks: <n>\`; \`run: <file>\`, the result as JSON {"spent_usd", "activation_pct", "baseline_pct", "tasks"}, relative to this plan, which must agree with these lines. Delete this section when paid is $${INTERIM_LOOK_ABOVE_USD} or less. -->`;
+<!-- Required when paid is $${STAGE0_MIN_PAID_USD} or more: a smoke check under $${STAGE0_MAX_USD}, run before this plan is frozen. \`spent: $<n>\` (below $${STAGE0_MAX_USD}); \`activation: <n>%\` of its tasks used the part under test without being told to (at least ${STAGE0_MIN_ACTIVATION_PCT}%); \`baseline: <n>%\`, the pass rate of the arm without the change (below ${STAGE0_MAX_BASELINE_PCT}%, so a change has room to show); \`tasks: <n>\`; \`run: <file>\`, the result as JSON {"spent_usd", "activation_pct", "baseline_pct", "tasks"}, relative to this plan, which must agree with these lines. Delete this section when paid is below $${STAGE0_MIN_PAID_USD}. -->`;
 /** The exit lines of the quick-look template, after its cap. */
 export const QUICK_LOOK_EXITS = `
 proceed: <what a PROCEED verdict does, e.g. open a counted run>
@@ -115,14 +119,14 @@ function readStage0(file: string, readRun: ReadRun): { run: Stage0Run | null; er
   return { run: row as unknown as Stage0Run, error: null };
 }
 
-/** `## Stage 0`: the smoke check a counted run paid above INTERIM_LOOK_ABOVE_USD cites; with readRun, its `run:` file must agree. */
+/** `## Stage 0`: the smoke check a counted run paid STAGE0_MIN_PAID_USD or more cites; with readRun, its `run:` file must agree. */
 export function checkStage0(body: string[] | null, readRun?: ReadRun): string[] {
-  if (!body?.length) return [`missing: a counted run paid above $${INTERIM_LOOK_ABOVE_USD} first runs a Stage-0 smoke check of at most $${STAGE0_MAX_USD} (spent:, activation:, baseline:, tasks:, run:)`];
+  if (!body?.length) return [`missing: a counted run paid $${STAGE0_MIN_PAID_USD} or more first runs a Stage-0 smoke check under $${STAGE0_MAX_USD} (spent:, activation:, baseline:, tasks:, run:)`];
   const kv = keyValues(body);
   const signed = (v: string | undefined) => { const m = /-?\d+(?:\.\d+)?/.exec(v ?? ''); return m ? Number(m[0]) : null; };
   const stated = { spent_usd: dollars(kv.spent), activation_pct: signed(kv.activation), baseline_pct: signed(kv.baseline), tasks: signed(kv.tasks) };
   const errors: string[] = [];
-  if (stated.spent_usd === null || stated.spent_usd > STAGE0_MAX_USD) errors.push(`spent: a plain dollar amount of at most $${STAGE0_MAX_USD}; a bigger smoke check is a quick look or a counted run of its own`);
+  if (stated.spent_usd === null || stated.spent_usd >= STAGE0_MAX_USD) errors.push(`spent: a plain dollar amount below $${STAGE0_MAX_USD}; a smoke check of $${STAGE0_MAX_USD} or more is a quick look or a counted run of its own`);
   if (stated.activation_pct === null || !/%/.test(kv.activation ?? '') || stated.activation_pct < STAGE0_MIN_ACTIVATION_PCT || stated.activation_pct > 100) errors.push(`activation: at least ${STAGE0_MIN_ACTIVATION_PCT}% of Stage-0 tasks used the part under test without being told to; below that, the counted run would mostly measure tasks where it never ran`);
   if (stated.baseline_pct === null || !/%/.test(kv.baseline ?? '') || stated.baseline_pct < 0 || stated.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`baseline: below ${STAGE0_MAX_BASELINE_PCT}%; a baseline that already passes ${STAGE0_MAX_BASELINE_PCT}% or more leaves too little room for a change to show, so pick harder tasks`);
   if (stated.tasks === null || stated.tasks < 1 || !Number.isInteger(stated.tasks)) errors.push('tasks: how many tasks the Stage-0 check ran, a whole number of at least 1');
@@ -132,7 +136,7 @@ export function checkStage0(body: string[] | null, readRun?: ReadRun): string[] 
     if (error) errors.push(`run: ${error}`);
     else {
       for (const k of Object.keys(stated) as Array<keyof Stage0Run>) if (stated[k] !== null && Math.abs(run![k] - stated[k]!) > 0.05) errors.push(`run: ${kv.run} says ${k} ${run![k]}, the section says ${stated[k]}`);
-      if (run!.spent_usd > STAGE0_MAX_USD || run!.activation_pct < STAGE0_MIN_ACTIVATION_PCT || run!.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`run: ${kv.run} itself misses a bar (spent at most $${STAGE0_MAX_USD}, activation at least ${STAGE0_MIN_ACTIVATION_PCT}%, baseline below ${STAGE0_MAX_BASELINE_PCT}%)`);
+      if (run!.spent_usd >= STAGE0_MAX_USD || run!.activation_pct < STAGE0_MIN_ACTIVATION_PCT || run!.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`run: ${kv.run} itself misses a bar (spent below $${STAGE0_MAX_USD}, activation at least ${STAGE0_MIN_ACTIVATION_PCT}%, baseline below ${STAGE0_MAX_BASELINE_PCT}%)`);
     }
   }
   return errors;
@@ -164,7 +168,7 @@ export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck 
   return { cap, errors };
 }
 
-export interface LoopCheck { paid: number | null; interim_required: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
+export interface LoopCheck { paid: number | null; interim_required: boolean; stage0_required?: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
 export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null; stage0?: string[] | null; readRun?: ReadRun }
 /** The dated eval-loop checks over a counted run's preregistration sections. */
 export function checkLoop(s: LoopSections): LoopCheck {
@@ -202,6 +206,9 @@ export function checkLoop(s: LoopSections): LoopCheck {
       if (!/o['’]?brien[- ]fleming/i.test(kv.bounds ?? '')) add('Interim look', 'bounds: O\'Brien-Fleming stop bounds, with their values');
       if (!filled(kv.futility)) add('Interim look', 'futility: the result at the look that stops the run as unable to reach its bar');
     }
+  }
+  const stage0_required = paid !== null && paid >= STAGE0_MIN_PAID_USD;
+  if (stage0_required) {
     const stage0Late = s.frozen !== null && s.frozen !== undefined && s.frozen < STAGE0_CHECKS_SINCE;
     for (const message of checkStage0(s.stage0 ?? null, s.readRun)) (stage0Late ? warnings : errors).push({ section: 'Stage 0', message });
   }
@@ -210,7 +217,7 @@ export function checkLoop(s: LoopSections): LoopCheck {
   if (s.heldOut?.length && !filled(answers?.trim().replace(/^`(.*)`$/, '$1'))) add('Held-out exposure', 'answers: how each task machine was checked, before any session, for answers the agent could read there');
   const grader = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?grader:(.*)$/i.exec(l)?.[1]?.trim().replace(/^`(.*)`$/, '$1')).find(v => v !== undefined);
   if (s.heldOut?.length && !(s.frozen && s.frozen < GRADER_CHECK_SINCE) && !(grader && (/^none\b/i.test(grader) || filled(grader)))) add('Held-out exposure', 'grader: how a grader that runs git in the agent\'s repo treats that repo as hostile (eval-plan/SKILL.md, "A grader treats the agent\'s repo as hostile"), or none when no grader runs git there');
-  return { paid, interim_required, errors, warnings };
+  return { paid, interim_required, stage0_required, errors, warnings };
 }
 
 /**
@@ -323,8 +330,8 @@ export function checkScoring(body: string[] | null, arms: string[], frozen: stri
  * label is the one holding a strict majority of the panel's family weight, else "can't tell"; can't-tell rows leave the
  * kappa pairs, and more than PANEL_MAX_CANT_TELL_PCT of them fails the check.
  */
-export const PANEL_MIN_FAMILIES = 2;
-export const PANEL_MAX_CANT_TELL_PCT = 20;
+export const PANEL_MIN_FAMILIES = 3;
+export const PANEL_MAX_CANT_TELL_PCT = 15;
 export const CANT_TELL = "can't tell";
 const MODEL_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9.:-]*$/i;
 /** The models of a `panel <model>, <model>, ...` labels-by value; null when it names no panel. */
@@ -332,17 +339,42 @@ export function panelModels(by: string): string[] | null {
   const m = /^panel\s+(.+)$/i.exec(by.trim());
   return m ? [...new Set(m[1]!.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1').toLowerCase()).filter(Boolean))] : null;
 }
-/** A panel model's provider family: the <provider> of a <provider>/<model> id (so two models from one provider share a vote), else modelFamily. */
+/** A panel model's provider family: normalized lab or provider prefix (so aliases like mistral/ and mistralai/ share one vote). */
 export const panelFamily = (model: string) => {
   const lab = modelFamily(model);
-  const provider = model.includes('/') ? model.split('/')[0]!.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
-  return Object.values(MODEL_LABS).includes(lab) || !provider || /^(openrouter|vertex(ai)?|bedrock|azure)$/.test(provider) ? lab : provider;
+  if (KNOWN_LABS.has(lab)) return lab;
+  const parts = model.split('#')[0]!.toLowerCase().split('/');
+  const norm = (s: string) => s.replace(/[^a-z0-9]/g, '');
+  let rawProvider = parts.length >= 2 ? norm(parts[0]!) : '';
+  if (MODEL_ROUTERS.test(rawProvider)) rawProvider = parts.length >= 3 ? norm(parts[1]!) : '';
+  const provider = PROVIDER_ALIASES[rawProvider] ?? rawProvider;
+  return provider || lab;
 };
-const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!;
-/** Each panel model's vote weight: 1.0 per provider family, split evenly inside it; the judge's family is left out. */
+const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!.replace(/:(?:free|beta|nitro|exacto|extended|online|floor)$/, '');
+const canonicalPanelModel = (model: string) => `${panelFamily(model)}/${bareModel(model)}`;
+const isJudgeExcluded = (model: string, judge: string) => panelFamily(model) === panelFamily(judge) || bareModel(model) === bareModel(judge);
+function panelDuplicates(models: string[]): string[] {
+  const first = new Map<string, string>();
+  const dups: string[] = [];
+  for (const m of models) {
+    const canon = canonicalPanelModel(m);
+    const prev = first.get(canon);
+    if (prev) dups.push(`${m} duplicates ${prev}`);
+    else first.set(canon, m);
+  }
+  return dups;
+}
+/** Each panel model's vote weight: 1.0 per provider family, split evenly across deduplicated models; the judge's family is left out. */
 export function panelWeights(models: string[], judge: string): Map<string, number> {
   const byFamily = new Map<string, string[]>();
-  for (const m of models) if (panelFamily(m) !== panelFamily(judge) && bareModel(m) !== bareModel(judge)) byFamily.set(panelFamily(m), [...(byFamily.get(panelFamily(m)) ?? []), m]);
+  const seen = new Set<string>();
+  for (const m of models) {
+    const canon = canonicalPanelModel(m);
+    if (isJudgeExcluded(m, judge) || seen.has(canon)) continue;
+    seen.add(canon);
+    const fam = panelFamily(m);
+    byFamily.set(fam, [...(byFamily.get(fam) ?? []), m]);
+  }
   return new Map([...byFamily.values()].flatMap(ms => ms.map(m => [m, 1 / ms.length] as [string, number])));
 }
 /** The label holding a strict majority of the panel's family weight, else CANT_TELL. */
@@ -364,6 +396,8 @@ function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: str
   const errors: string[] = [];
   if (!/^code\b/i.test(kv['label-kind'] ?? '')) errors.push(`label-kind: code (model-made labels count only for a judge that grades code; labels for anything else, quality and taste included, come from people, construction or a rule) (R126, R124)`);
   if (panel) {
+    const dups = panelDuplicates(panel);
+    if (dups.length) errors.push(`labels-by: panel lists the same model through multiple routes (${dups.join(', ')}); list each model once`);
     const families = panelFamilies(panelWeights(panel, judge));
     if (families < PANEL_MIN_FAMILIES) errors.push(`labels-by: the panel needs models from at least ${PANEL_MIN_FAMILIES} provider families once the judge's family (${panelFamily(judge)}) is left out; it has ${families}`);
   } else {
@@ -468,13 +502,15 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
   let panel: PanelCheck | undefined;
   if (panelList) {
     const weights = panelWeights(panelList, scoring.judge!);
+    const dups = panelDuplicates(panelList);
     if (!panelList.every(m => MODEL_ID.test(m))) problems.push('labels-by: a panel names each model as <provider>/<model>');
+    if (dups.length) problems.push(`labels-by: panel lists the same model through multiple routes (${dups.join(', ')}); list each model once`);
     if (panelFamilies(weights) < PANEL_MIN_FAMILIES) problems.push(`labels-by: the panel needs models from at least ${PANEL_MIN_FAMILIES} provider families once the judge's family (${panelFamily(scoring.judge!)}) is left out; it has ${panelFamilies(weights)}`);
     const labelled = panelRows(labelsText, weights, 'human', 'labels');
     labelsText = labelled.text;
     problems.push(...labelled.problems);
     if (anchorsText !== null) { const answered = panelRows(anchorsText, weights, 'label', 'anchors'); anchorsText = answered.text; problems.push(...answered.problems); }
-    panel = { models: [...weights.keys()], excluded: panelList.filter(m => !weights.has(m)), families: panelFamilies(weights), rows: 0, cant_tell: 0 };
+    panel = { models: [...weights.keys()], excluded: panelList.filter(m => isJudgeExcluded(m, scoring.judge!)), families: panelFamilies(weights), rows: 0, cant_tell: 0 };
   }
   const pairs: Array<[string, string]> = [];
   const ids = new Set<string>();
@@ -499,7 +535,7 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
     pairs.push([String(row.human), String(row.judge)]);
     if (arm) byArm.set(arm, [...(byArm.get(arm) ?? []), [String(row.human), String(row.judge)]]); else unarmed++;
   });
-  const overCantTell = (c: { rows: number; cant_tell: number }) => c.rows > 0 && (100 * c.cant_tell) / c.rows > PANEL_MAX_CANT_TELL_PCT;
+  const overCantTell = (c: { rows: number; cant_tell: number }) => c.rows > 0 && 100 * c.cant_tell > PANEL_MAX_CANT_TELL_PCT * c.rows;
   if (panel && overCantTell(panel)) problems.push(`the panel can't tell ${panel.cant_tell} of ${panel.rows} rows, above ${PANEL_MAX_CANT_TELL_PCT}%; a judge checked only on the rows the panel agrees on hides its hard cases`);
   if (panel && scoring.per_arm) for (const [arm, c] of cantByArm) if (arm && overCantTell(c)) problems.push(`arm ${arm}: the panel can't tell ${c.cant_tell} of its ${c.rows} rows, above ${PANEL_MAX_CANT_TELL_PCT}%`);
   const kappa = cohensKappa(pairs);
