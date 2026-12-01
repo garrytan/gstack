@@ -12,6 +12,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 |---|---|---|
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
+| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
@@ -26,7 +27,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Where gstack keeps its state](state-root.md) | reference | State-root precedence (`GSTACK_HOME`, `~/.gstack`), what files live there, and how to move state safely. |
 | [Privacy and telemetry](privacy.md) | reference | What network traffic gstack sends (telemetry, update checks, outside reviews), how each switch works, and what stays local. |
 | [Model policy](model-policy.md) | reference | Recommended model tiers by workflow role, reasoning effort settings, and configuration precedence. |
-| [Standalone binaries](standalone-binaries.md) | reference | Standalone `gstack-*` CLIs outside slash commands (egress auditor, context bill, model benchmark, ledgers, iOS daemon). |
+| [Standalone binaries](standalone-binaries.md) | reference | Standalone `gstack-*` CLIs outside slash commands (`gstack-pr-wait`, egress auditor, context bill, model benchmark, ledgers, iOS daemon). |
 | [design-lint](design-lint.md) | reference | Free, deterministic static and rendered design lint (`gstack-design-lint`), CLI flags, tiers, rules, and waivers. |
 | [Build something new (UI loop)](howto-build-something-new.md) | how-to | Five-step UI workflow: explore live variants, add motion, stress-test worst-case data, check motion, and save taste rules. |
 | [Preview a frontend for /design-review --build](howto-preview-a-frontend.md) | how-to | Run a loopback preview with canned API fixtures and record a `gstack-design-build` receipt. |
@@ -38,7 +39,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Run a human playtest](howto-run-human-playtests.md) | how-to | Design and run human playtests for games and first-run app screens without order bias. |
 | [QA without a webpage](qa-without-a-webpage.md) | how-to | Run `/qa` and `/qa-only` against CLIs, APIs, background jobs, workers, and webhooks with no browser. |
 | [QA deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets, and exit behavior for bounded exploratory QA (`gstack-qa-deadline`). |
-| [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes in gstack's fallback `$B` browser engine across sessions. |
+| [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes and raw CDP escape hatches in gstack's fallback `$B` browser engine across sessions. |
 | [Remote browser access](REMOTE_BROWSER_ACCESS.md) | how-to | Pair a remote agent with a live GStack Browser session via `/pair-agent`, including connection flow and scopes. |
 | [gstack and OpenClaw integration](OPENCLAW.md) | how-to | Integrate gstack skills and dispatch routing with OpenClaw's ACP runtime. |
 | [GBrain with gstack: quick tour](gbrain-quick-tour.md) | how-to | Overview of connecting GBrain persistent memory with `/setup-gbrain`, trust tiers, and memory sync. |

@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { brokenLinks } from '../lib/doc-links';
+import { classifyEntries } from '../lib/docs-only';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DOCS_DIR = path.join(ROOT, 'docs');
@@ -30,6 +31,44 @@ interface ValidationResult {
   missingDocs: string[];
   duplicateDocs: string[];
   invalidDiataxis: string[];
+}
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return null;
+  const inner = trimmed.replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === '\\' && inner[i + 1] === '|') {
+      current += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function normalizeDocTarget(raw: string): string {
+  const withoutAnchor = raw.split('#', 1)[0]!;
+  let decoded = withoutAnchor;
+  try {
+    decoded = decodeURIComponent(withoutAnchor);
+  } catch {
+    decoded = withoutAnchor;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(decoded) || decoded.startsWith('//')) return decoded;
+  const normalized = path.posix.normalize(decoded);
+  if (normalized.startsWith('../docs/')) return normalized.slice('../docs/'.length);
+  return normalized;
 }
 
 function parseIndexRows(markdown: string): { sectionsSeen: Set<string>; rows: IndexRow[] } {
@@ -67,17 +106,17 @@ function parseIndexRows(markdown: string): { sectionsSeen: Set<string>; rows: In
       continue;
     }
 
-    if (!currentSection || !line.startsWith('|')) continue;
-    const cells = line.split('|').slice(1, -1).map(c => c.trim());
-    if (cells.length < 3) continue;
+    if (!currentSection) continue;
+    const cells = splitTableRow(line);
+    if (!cells || cells.length < 3) continue;
     if (cells[0] === 'Page' || /^-+$/.test(cells[0]!.replace(/:/g, ''))) continue;
 
-    const linkMatch = /\[[^\]]+\]\(\s*<?([^)\s>]+)>?/.exec(cells[0]!);
+    const linkMatch = /\[[^\]]+\]\(\s*(?:<([^>]+)>|([^)\s]+))/.exec(cells[0]!);
     if (!linkMatch) continue;
-    const rawTarget = linkMatch[1]!.split('#', 1)[0]!.replace(/^\.\//, '');
+    const rawTarget = (linkMatch[1] ?? linkMatch[2])!;
     rows.push({
       section: currentSection,
-      target: rawTarget,
+      target: normalizeDocTarget(rawTarget),
       diataxis: cells[1]!.toLowerCase(),
       line: i + 1,
     });
@@ -146,24 +185,48 @@ describe('docs/README.md index', () => {
     ).toEqual([]);
   });
 
-  test('validator catches missing docs, duplicates, bad Diataxis types, and missing sections', () => {
+  test('validator catches missing docs, duplicates, GFM pipe variants, bad Diataxis types, and skips fenced or non-reader tables', () => {
     const sample = [
       '## Use gstack',
       '| Page | Type | What it covers |',
       '|---|---|---|',
-      '| [Alpha](./alpha.md#top) | tutorial | Walk through alpha. |',
-      '| [Alpha again](alpha.md) | guide | Duplicate with bad type. |',
+      '  | [Alpha \\| A](././alpha.md#top) | tutorial | Walk through alpha. |',
+      '| [Alpha again](../docs/alpha.md) | guide | Duplicate without trailing pipe',
+      '| [With Space](with%20space.md) | reference | Percent-encoded filename. |',
       '| [Subdir](designs/note.md) | explanation | Ignored for top-level completeness. |',
+      '```markdown',
+      '| [Fenced](gamma.md) | bogus | Ignored inside code fence. |',
+      '```',
+      '## GBrain — non-reader section',
+      '| [Outside](gamma.md) | bogus | Ignored outside reader sections. |',
       '## Run a crew',
       '| Page | Type | What it covers |',
       '|---|---|---|',
       '| [Beta](beta.md) | how-to | Operate beta. |',
     ].join('\n');
-    const check = validateDocsIndex(sample, ['alpha.md', 'beta.md', 'gamma.md']);
+    const check = validateDocsIndex(sample, ['alpha.md', 'beta.md', 'gamma.md', 'with space.md']);
     expect(check.missingSections).toEqual(['Maintain gstack']);
     expect(check.missingDocs).toEqual(['gamma.md']);
     expect(check.duplicateDocs).toEqual(['alpha.md (listed 2 times)']);
     expect(check.invalidDiataxis).toHaveLength(1);
     expect(check.invalidDiataxis[0]).toContain('invalid Diataxis type "guide"');
+  });
+
+  test('docs-only classifier selects test/docs-index.test.ts on docs/ edits and renames out of docs/', () => {
+    const edited = classifyEntries(
+      [{ status: 'M', path: 'docs/guide.md', mode: '100644', oldMode: '100644' }],
+      ROOT,
+      () => [],
+    );
+    expect(edited.docsOnly).toBe(true);
+    expect(edited.tests).toContain('test/docs-index.test.ts');
+
+    const renamedOut = classifyEntries(
+      [{ status: 'R', from: 'docs/old.md', path: 'changelog.d/note.md', mode: '100644', oldMode: '100644' }],
+      ROOT,
+      () => [],
+    );
+    expect(renamedOut.docsOnly).toBe(true);
+    expect(renamedOut.tests).toContain('test/docs-index.test.ts');
   });
 });

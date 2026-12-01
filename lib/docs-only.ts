@@ -255,7 +255,8 @@ export function classifyEntries(entries: readonly DiffEntry[], root: string, ref
   if (!entries.length) refusals.push({ path: '-', reason: 'no changed paths' });
   const docsOnly = refusals.length === 0;
   const repoTests = entries.some(e => !builtIn(e.path) || (e.from !== undefined && !builtIn(e.from))) ? repo.tests : [];
-  const tests = docsOnly ? [...new Set([...DOCS_READER_TESTS.filter(t => files.some(f => t.tree.test(f))).flatMap(t => t.tests), ...repoTests])] : [];
+  const touched = entries.flatMap(e => (e.from ? [e.from, e.path] : [e.path]));
+  const tests = docsOnly ? [...new Set([...DOCS_READER_TESTS.filter(t => touched.some(f => t.tree.test(f))).flatMap(t => t.tests), ...repoTests])] : [];
   return { docsOnly, files, refusals, tests };
 }
 
