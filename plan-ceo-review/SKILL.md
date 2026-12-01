@@ -2,7 +2,7 @@
 name: plan-ceo-review
 preamble-tier: 3
 version: 1.0.0
-description: "CEO/founder-mode plan review. Use for: think bigger, expand scope, strategy review. (gstack)"
+description: CEO/founder-mode plan review. (gstack)
 allowed-tools:
   - Read
   - Grep
@@ -46,6 +46,7 @@ gbrain:
       sort: updated_at_desc
       limit: 5
       render_as: "## Recent CEO review activity"
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

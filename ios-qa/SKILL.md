@@ -2,7 +2,7 @@
 name: ios-qa
 preamble-tier: 3
 version: 1.0.0
-description: "Live-device iOS QA for SwiftUI apps. Use for: ios qa, test the iphone app, test the ipad app. (gstack)"
+description: Live-device iOS QA for SwiftUI apps. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -19,6 +19,7 @@ triggers:
   - test my ios app
   - find bugs on the device
   - qa the ios app
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

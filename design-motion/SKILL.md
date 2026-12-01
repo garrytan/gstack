@@ -2,7 +2,7 @@
 name: design-motion
 preamble-tier: 2
 version: 1.0.0
-description: "Design motion: animate UI in code, or loop an approved design as MP4/GIF. Use for: animate this component, animate this design. (gstack)"
+description: "Design motion: animate UI in code, or loop an approved design as MP4/GIF. (gstack)"
 triggers:
   - animate this component
   - animate this design
@@ -17,6 +17,7 @@ allowed-tools:
   - Grep
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

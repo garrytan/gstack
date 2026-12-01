@@ -2,7 +2,7 @@
 name: runaway-stopper
 preamble-tier: 1
 version: 0.1.0
-description: "Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. Use for: find runaway threads, stop runaway jobs. (gstack)"
+description: Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. (gstack)
 triggers:
   - find runaway threads
   - stop runaway jobs
@@ -13,6 +13,7 @@ allowed-tools:
   - Read
   - Write
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

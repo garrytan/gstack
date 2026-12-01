@@ -19,6 +19,7 @@ allowed-tools:
   - Grep
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

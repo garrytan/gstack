@@ -2,7 +2,7 @@
 name: pair-agent
 preamble-tier: 2
 version: 0.1.0
-description: "Pair a remote AI agent with your browser. Use for: pair with agent, connect remote agent. (gstack)"
+description: Pair a remote AI agent with your browser. (gstack)
 triggers:
   - pair with agent
   - connect remote agent
@@ -13,6 +13,7 @@ allowed-tools:
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
 
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

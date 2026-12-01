@@ -2,7 +2,7 @@
 name: retro
 preamble-tier: 2
 version: 2.0.0
-description: "Weekly engineering retrospective. Use for: weekly retro, what did we ship. (gstack)"
+description: Weekly engineering retrospective. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -34,6 +34,7 @@ gbrain:
       glob: "{gstack_state_root}/projects/{repo_slug}/learnings.jsonl"
       tail: 10
       render_as: "## Recent learnings"
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

@@ -436,7 +436,10 @@ export function applyCatalogTrim(content: string, skillName: string): { content:
   const parts = splitCatalogDescription(descText);
   // If lead + (gstack) is already most of the text, no trim needed.
   if (buildTrimmedDescription({ ...parts, routingProse: '' }).length >= descText.length - 20) return null;
-  const newDesc = buildTrimmedDescription(parts, frontmatterList(content, 'triggers'));
+  const isManualOnly = /^disable-model-invocation:\s*true$/m.test(frontmatter);
+  const newDesc = isManualOnly
+    ? buildTrimmedDescription({ ...parts, routingProse: '' })
+    : buildTrimmedDescription(parts, frontmatterList(content, 'triggers'));
 
   // Replace description in frontmatter — keep trailing newline so the next
   // YAML field doesn't collide on the same line as the description value.
@@ -521,7 +524,14 @@ function transformFrontmatter(content: string, host: Host): string {
         content = content.replace(new RegExp(`^${field}:\\s*.*\\n`, 'm'), '');
       }
     }
-    return conditionalLines ? content.replace('\n---\n', () => `\n${conditionalLines}---\n`) : content;
+    const { name } = extractNameAndDescription(content);
+    const passiveLine = fm.modelInvocableSkills && name && !fm.modelInvocableSkills.includes(name)
+      && !/^disable-model-invocation:/m.test(templateFrontmatter)
+      && !conditionalLines.includes('disable-model-invocation:')
+      ? 'disable-model-invocation: true\n'
+      : '';
+    const addedLines = conditionalLines + passiveLine;
+    return addedLines ? content.replace('\n---\n', () => `\n${addedLines}---\n`) : content;
   }
 
   // Allowlist mode: reconstruct frontmatter with only allowed fields

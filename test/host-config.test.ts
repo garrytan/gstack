@@ -881,6 +881,24 @@ describe('Manual-only skills on Claude Code and Cursor', () => {
       expect(host.frontmatter.conditionalFields).toEqual([{ if: { manual_only: true }, add: { 'disable-model-invocation': true } }]);
     }
   });
+
+  test('claude keeps only core routed and safety skills model-invocable to trim passive catalog bloat', () => {
+    const allowed = new Set(claude.frontmatter.modelInvocableSkills ?? []);
+    expect([...allowed].sort()).toEqual([
+      'build-check', 'careful', 'freeze', 'gstack-ship', 'guard', 'office-hours', 'qa', 'review', 'unfreeze',
+    ]);
+    const dirs = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'SKILL.md.tmpl')) && fs.existsSync(path.join(ROOT, d, 'SKILL.md')));
+    for (const dir of dirs) {
+      const fm = frontmatter(path.join(ROOT, dir, 'SKILL.md'));
+      const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim() ?? '';
+      if (allowed.has(name)) {
+        expect(fm, `${dir} (${name}) should stay model-invocable`).not.toContain('disable-model-invocation');
+      } else {
+        expect(fm, `${dir} (${name}) should disable passive model invocation`).toMatch(/^disable-model-invocation: true$/m);
+      }
+    }
+    expect(frontmatter(path.join(ROOT, 'SKILL.md'))).toMatch(/^disable-model-invocation: true$/m);
+  });
 });
 
 describe('Antigravity CLI host render', () => {

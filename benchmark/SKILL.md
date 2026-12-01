@@ -2,7 +2,7 @@
 name: benchmark
 preamble-tier: 1
 version: 1.0.0
-description: "Web performance regression detection. Use for: web performance benchmark, check page speed. (gstack)"
+description: Web performance regression detection. (gstack)
 triggers:
   - web performance benchmark
   - check page speed
@@ -14,6 +14,7 @@ allowed-tools:
   - Glob
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

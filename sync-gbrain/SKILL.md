@@ -2,7 +2,7 @@
 name: sync-gbrain
 preamble-tier: 2
 version: 1.0.0
-description: "Keep gbrain current with this repo's code and refresh agent search guidance in CLAUDE.md and AGENTS.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)"
+description: Keep gbrain current with this repo's code and refresh agent search guidance in CLAUDE.md and AGENTS.md. (gstack)
 triggers:
   - sync gbrain
   - refresh gbrain
@@ -17,6 +17,7 @@ allowed-tools:
   - Grep
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

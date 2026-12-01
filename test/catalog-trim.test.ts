@@ -317,6 +317,19 @@ Original body content here.
     expect(result!.content).toMatch(/\(gstack\)"?\n[a-z-]+:/);
   });
 
+  test('drops the Use-for clause when disable-model-invocation is true', () => {
+    const withTriggers = minimalSkill.replace(
+      'preamble-tier: 2\n',
+      'preamble-tier: 2\ntriggers:\n  - example trigger\ndisable-model-invocation: true\n',
+    );
+    const trimmed = applyCatalogTrim(withTriggers, 'example');
+    expect(trimmed).not.toBeNull();
+    const desc = trimmed!.content.match(/^description:\s*(.+)$/m)?.[1] ?? '';
+    expect(desc).toContain('Example skill: this is the first sentence');
+    expect(desc).not.toContain('Use for:');
+    expect(desc).not.toContain('Use when asked');
+  });
+
   test('returns null on content without proper frontmatter', () => {
     expect(applyCatalogTrim('no frontmatter here', 'whatever')).toBeNull();
     expect(applyCatalogTrim('---\nincomplete frontmatter', 'whatever')).toBeNull();

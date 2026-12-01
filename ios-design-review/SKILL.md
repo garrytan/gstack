@@ -2,7 +2,7 @@
 name: ios-design-review
 preamble-tier: 2
 version: 1.0.0
-description: "Visual design audit for iOS apps on real hardware. Use for: review the ios design, audit the iphone app visuals. (gstack)"
+description: Visual design audit for iOS apps on real hardware. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -14,6 +14,7 @@ triggers:
   - review the ios design
   - audit the iphone app visuals
   - design qa the ios app
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

@@ -2,7 +2,7 @@
 name: context-restore
 preamble-tier: 2
 version: 1.0.0
-description: "Restore working context saved earlier by /context-save. Use for: resume where i left off, restore context, where was i. (gstack)"
+description: Restore working context saved earlier by /context-save. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -16,6 +16,7 @@ triggers:
   - where was i
   - pick up where i left off
   - context restore
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

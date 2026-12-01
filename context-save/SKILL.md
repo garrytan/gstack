@@ -2,7 +2,7 @@
 name: context-save
 preamble-tier: 2
 version: 1.0.0
-description: "Save working context. Use for: save progress, save state, save my work, context save. (gstack)"
+description: Save working context. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -16,6 +16,7 @@ triggers:
   - save state
   - save my work
   - context save
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

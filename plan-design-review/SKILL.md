@@ -2,7 +2,7 @@
 name: plan-design-review
 preamble-tier: 3
 version: 2.0.0
-description: "Designer's eye plan review — interactive, like CEO and Eng review. Use for: design plan review, review ux plan. (gstack)"
+description: Designer's eye plan review — interactive, like CEO and Eng review. (gstack)
 allowed-tools:
   - Read
   - Edit
@@ -15,6 +15,7 @@ triggers:
   - design plan review
   - review ux plan
   - check design decisions
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
