@@ -345,6 +345,46 @@ describe.skipIf(process.platform !== 'linux')('bootstrap attempt retention bound
     } finally { read.mockRestore(); link.mockRestore(); }
   });
 
+  // Value: protects=retention survives a sibling same-UID process whose Linux kernel do_exit() (PF_EXITING, EACCES on
+  //   /proc/<pid>/fd) takes longer than 20 ms under parallel shard load (Trunk flake 2026-11-30 on quick-bun-default
+  //   run 46514842818); fails_when=exitedDuringCensus gives up after 20 ms while the process is still tearing down;
+  //   why_new=the settled case above transitioned on observation 2 (~1 ms), never past 20 ms; seam=fs.readdirSync and
+  //   fs.readFileSync on /proc/<pid>
+  test('permission denial on /proc/<pid>/fd during slow kernel exit (>20 ms) settles cleanly', async () => {
+    const { temporary, scope } = fixture();
+    const root = project(temporary);
+    const retention = register(root, scope);
+    installed(root);
+    await settled(retention, root);
+    const child = await censusProcess('');
+    const originalRead = fs.readFileSync;
+    const originalDir = fs.readdirSync;
+    let deniedAt = 0;
+    const read = spyOn(fs, 'readFileSync').mockImplementation(((file: any, ...args: any[]) => {
+      const content = (originalRead as any)(file, ...args);
+      if (file !== `/proc/${child.pid}/stat` || !deniedAt) return content;
+      const boundary = content.lastIndexOf(') ') + 2;
+      const fields = content.slice(boundary).split(' ');
+      fields[6] = String(Number(fields[6]) | 4);
+      if (Date.now() - deniedAt >= 60) fields[0] = 'Z';
+      return content.slice(0, boundary) + fields.join(' ');
+    }) as any);
+    const dir = spyOn(fs, 'readdirSync').mockImplementation(((file: any, ...args: any[]) => {
+      if (file === `/proc/${child.pid}/fd`) {
+        if (!deniedAt) deniedAt = Date.now();
+        throw Object.assign(new Error('exit teardown fd denied'), { code: 'EACCES', syscall: 'scandir', path: file });
+      }
+      return (originalDir as any)(file, ...args);
+    }) as any);
+    try {
+      const receipt = retention.retain();
+      expect(deniedAt).toBeGreaterThan(0);
+      expect(receipt.quiescent).toBe(true);
+      expect(receipt.complete).toBe(true);
+      expect(receipt.errors).toEqual([]);
+    } finally { read.mockRestore(); dir.mockRestore(); }
+  });
+
   test('unreadable owned installation is never acknowledged as complete', async () => {
     const { temporary, scope } = fixture();
     const root = project(temporary);
