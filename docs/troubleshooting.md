@@ -1206,6 +1206,217 @@ bun upgrade
 **Expected result.** `bun --version` prints 1.4.2 or newer and setup finishes
 with no Bun warning.
 
+<a id="setup-bun-noninteractive"></a>
+### `SETUP_BUN_NONINTERACTIVE: cannot prompt to auto-install Bun <version> in a non-interactive shell.`
+
+**Meaning.** `./setup` needed to install or upgrade Bun (missing or below the
+security floor), but stdin, stdout, or stderr is not an interactive terminal
+(or `--quiet` was passed), and neither `--yes` nor `GSTACK_INSTALL_BUN=1`
+was set. Setup fails fast instead of hanging on a prompt.
+
+**What is kept.** Nothing was downloaded, unpacked, or changed.
+
+**Fix.** Opt into checksum-verified auto-install explicitly, or install Bun
+manually and re-run:
+
+```bash
+./setup --yes
+# or:
+GSTACK_INSTALL_BUN=1 ./setup
+```
+
+On Windows, automatic Bun installation runs through Git Bash (`./setup --yes`
+or `GSTACK_INSTALL_BUN=1 ./setup`); `.\setup.ps1` expects Bun to be on
+`PATH` first.
+
+**Expected result.** Setup downloads the SHA-256 verified Bun archive into
+`~/.local/share/gstack-bun/<version>/`, links it into `~/.local/bin`, and
+continues.
+
+<a id="setup-bun-declined"></a>
+### `SETUP_BUN_DECLINED: automatic Bun <version> install was declined or timed out.`
+
+**Meaning.** The interactive prompt to auto-install Bun was answered with No
+(or timed out), or `GSTACK_INSTALL_BUN=0` was set while Bun was missing or
+below the security floor.
+
+**What is kept.** Nothing was downloaded, unpacked, or changed.
+
+**Fix.** Install Bun 1.4.2 or newer manually from https://bun.sh, or re-run
+with `./setup --yes` or `GSTACK_INSTALL_BUN=1 ./setup`.
+
+**Expected result.** `bun --version` reports 1.4.2 or newer and `./setup`
+completes.
+
+<a id="setup-bun-version-invalid"></a>
+### `SETUP_BUN_VERSION_INVALID: GSTACK_BUN_INSTALL_VERSION=<version> has no verified archive ...`
+
+**Meaning.** `GSTACK_BUN_INSTALL_VERSION` requested a Bun version that is
+below the supported minimum or does not have a pinned SHA-256 checksum in
+`bin/gstack-bun-version.sh`. Setup refuses to install an unverified archive.
+
+**What is kept.** Nothing was downloaded, unpacked, or changed.
+
+**Fix.** Unset `GSTACK_BUN_INSTALL_VERSION` to use the default verified
+version, or set it to one of the verified versions printed in the error line,
+then re-run `./setup --yes`.
+
+**Expected result.** Setup selects a verified Bun version and proceeds.
+
+<a id="setup-bun-unsupported-platform"></a>
+### `SETUP_BUN_UNSUPPORTED_PLATFORM: no verified Bun <version> archive for <os> <arch>.`
+
+**Meaning.** Your OS, CPU architecture, or C library (for example Alpine musl,
+FreeBSD, or a 32-bit target) does not have a pinned checksum entry in
+`bin/gstack-bun-version.sh`. Supported auto-install targets are macOS
+(`darwin-aarch64`, `darwin-x64`, `darwin-x64-baseline`), Linux glibc
+(`linux-x64`, `linux-x64-baseline`, `linux-aarch64`), and Windows Git Bash
+(`windows-x64`, `windows-x64-baseline`).
+
+**What is kept.** Nothing was downloaded, unpacked, or changed.
+
+**Fix.** Install Bun manually for your platform from https://bun.sh so `bun`
+is on `PATH`, then re-run `./setup`.
+
+**Expected result.** `command -v bun` resolves to Bun 1.4.2 or newer and
+`./setup` uses it without auto-installing.
+
+<a id="setup-bun-missing-tool"></a>
+### `SETUP_BUN_MISSING_TOOL: required tool '<tool>' is not installed on PATH.`
+
+**Meaning.** Auto-installing Bun requires `curl` to download the release zip,
+`sha256sum` or `shasum` to verify its SHA-256 checksum, and `unzip` (or
+`powershell.exe` on Windows) to extract it. One of those tools is missing, so
+setup stopped before downloading anything.
+
+**What is kept.** Nothing was downloaded, unpacked, or changed.
+
+**Fix.** Install the named tool (for example `sudo apt-get install -y unzip`
+or `brew install unzip`), or install Bun manually from https://bun.sh, then
+re-run `./setup --yes`.
+
+**Expected result.** All preflight tools resolve on `PATH` and setup
+downloads, verifies, and links Bun.
+
+<a id="setup-bun-download-failed"></a>
+### `SETUP_BUN_DOWNLOAD_FAILED: could not download <url> (curl exit <code>).`
+
+**Meaning.** `curl` could not fetch the pinned Bun release archive from
+GitHub Releases (or `GSTACK_BUN_DOWNLOAD_BASE_URL` if configured).
+
+**What is kept.** The temporary download directory was removed; no Bun binary
+or `~/.local/bin` link was installed.
+
+**Fix.** Check network access and proxy settings for `github.com` and re-run
+`./setup --yes`, or install Bun manually from https://bun.sh and run
+`./setup`.
+
+**Expected result.** The release zip downloads cleanly and passes SHA-256
+verification.
+
+<a id="setup-bun-checksum-mismatch"></a>
+### `SETUP_BUN_CHECKSUM_MISMATCH: bun-<target>.zip SHA-256 mismatch for Bun <version> (expected <hash>, got <hash>).`
+
+**Meaning.** The downloaded archive's SHA-256 did not match the pinned hash in
+`bin/gstack-bun-version.sh`. Setup rejected the download before unpacking or
+executing anything.
+
+**What is kept.** The unverified archive and temporary directory were deleted;
+nothing was unpacked, installed, or linked.
+
+**Fix.** Re-run `./setup --yes` to retry against a clean download. If the
+mismatch repeats, inspect `SHASUMS256.txt` on the matching Bun release page
+or install Bun manually.
+
+**Expected result.** The archive hash matches the pinned SHA-256 and setup
+completes.
+
+<a id="setup-bun-extract-failed"></a>
+### `SETUP_BUN_EXTRACT_FAILED: could not unpack or verify Bun <version> ...`
+
+**Meaning.** Extracting the verified archive, checking the unpacked binary's
+`--version`, acquiring the install lock, creating the tool folder
+(`~/.local/share/gstack-bun/<version>`), or writing the `~/.local/bin` link
+failed.
+
+**What is kept.** Temporary staging files were removed and no partial binary
+was linked into `~/.local/bin`. If failure happened only while linking into
+`~/.local/bin`, the verified binary remains at
+`~/.local/share/gstack-bun/<version>` and can be removed to undo.
+
+**Fix.** Check free disk space and write permissions on `~/.local/share` and
+`~/.local/bin` (or set `GSTACK_BUN_TOOL_ROOT` and `GSTACK_BUN_BIN_DIR`),
+confirm `unzip` works, and re-run `./setup --yes`.
+
+**Expected result.** Setup unpacks, verifies, and links Bun cleanly.
+
+<a id="setup-bun-link-conflict"></a>
+### `SETUP_BUN_LINK_CONFLICT: ~/.local/bin/bun already exists and is not a gstack-bun link; left untouched.`
+
+**Meaning.** `~/.local/bin/bun` (or `bun.exe` on Windows) already exists
+and does not point into `~/.local/share/gstack-bun/`. Setup never overwrites
+a user-managed binary, a foreign symlink, or a per-directory Bun shim in
+`~/.local/bin`.
+
+**What is kept.** Your existing `~/.local/bin/bun` is untouched. The verified
+Bun archive was unpacked under `~/.local/share/gstack-bun/<version>/` (delete
+that folder to undo).
+
+**Fix.** Upgrade or remove the existing `~/.local/bin/bun`, or prepend the
+printed `~/.local/share/gstack-bun/<version>` directory to `PATH`, then
+re-run `./setup`.
+
+**Expected result.** `command -v bun` resolves to Bun 1.4.2 or newer and
+`./setup` completes.
+
+<a id="setup-bun-path-missing"></a>
+### `SETUP_BUN_PATH_MISSING: installed Bun <version> to ~/.local/share/gstack-bun/<version> and linked ~/.local/bin/bun, but ~/.local/bin is not on PATH.`
+
+**Meaning.** Setup installed and linked the verified Bun binary, but
+`~/.local/bin` is not on your shell's `PATH`. Because gstack's
+`#!/usr/bin/env -S bun` helpers and skills look up `bun` on `PATH`, setup
+does not report success and never edits shell profiles automatically.
+
+**What is kept.** The verified Bun binary stays installed at
+`~/.local/share/gstack-bun/<version>/` and linked at `~/.local/bin/bun`. To
+undo, delete those paths.
+
+**Fix.** Run the exact `export PATH=...` line printed by setup (and add it to
+your shell profile such as `~/.zshrc` or `~/.bashrc` if you want it in new
+shells), then re-run `./setup`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+./setup
+```
+
+**Expected result.** `command -v bun` prints `~/.local/bin/bun`, fresh
+shells can run `#!/usr/bin/env -S bun` helpers, and `./setup` completes
+without re-downloading Bun.
+
+<a id="setup-bun-path-shadowed"></a>
+### `SETUP_BUN_PATH_SHADOWED: installed Bun <version> ..., but PATH still resolves bun to <other_path> (version <old>).`
+
+**Meaning.** Setup installed and linked the verified Bun binary into
+`~/.local/bin`, but an older `bun` binary appears earlier on `PATH`, so
+new shells would still run the older Bun. Setup never edits shell profiles
+automatically.
+
+**What is kept.** The verified Bun binary stays installed at
+`~/.local/share/gstack-bun/<version>/` and linked at `~/.local/bin/bun`. To
+undo, delete those paths.
+
+**Fix.** Put `~/.local/bin` ahead of the older directory on `PATH` (or
+upgrade/remove the older `bun`), then re-run `./setup`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+./setup
+```
+
+**Expected result.** `command -v bun` resolves to `~/.local/bin/bun`
+reporting the installed version and `./setup` completes.
+
 <a id="auto-update-bun-too-old"></a>
 ### `gstack auto-update: update held (bun-too-old: found Bun <version> at <path>; gstack <version> needs <floor> or newer); nothing was installed or changed. Fix now: ...`
 
