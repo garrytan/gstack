@@ -587,7 +587,9 @@ function asksForWork(window: string, trigger: string): boolean {
  * another agent or session sent (promptKind): it reports work, and asks the person's session for nothing. Another installed
  * skill's trigger that claims bug reports (claimsBugReports) routes nothing. A report of a defect is not a request to find bugs, so /review and /qa are not named for it unless it holds one of their triggers'
  * words in order and never asks for a fix (holdsWords: "review my PR, the login page is broken") (GSTA-759: three long reports
- * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. Any
+ * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. A
+ * bug report (isBugPrompt) is not routed to /build-check either, so test-passing phrases in a bug report do not hijack it
+ * away from the bug-fix discipline nudge while standalone check requests still route to /build-check. Any
  * other prompt goes to the skills whose triggers reach the threshold. All of this reads the prompt's prose, never its Markdown
  * code (splitCode), except that an exception name in code reports a bug.
  */
@@ -603,7 +605,12 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
   const asks = () => !words(window).some(w => FIX_WORD.test(w))
     && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
   const defect = reportSigns(prompt).defect;
-  const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
+  const isBug = isBugPrompt(prompt);
+  const findsOnly = (c: RouteCandidate) =>
+    c.gstack && (
+      (!asks() && defect && ['review', 'qa'].includes(baseName(c.skill)))
+      || (isBug && baseName(c.skill) === 'build-check')
+    );
   const seq = tokens(window);
   const mentionOnly = (trigger: string) => (nounPhrase(trigger) || reordered(seq, contentTokens(trigger))) && !asksForWork(window, trigger);
   const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
@@ -681,14 +688,18 @@ function hasExplicitWorkflowInvoke(prompt: string, host: HookHost = 'claude'): b
   return false;
 }
 
-export function shouldEmitBugDiscipline(prompt: string, decision: RouteDecision, host: HookHost = 'claude'): boolean {
-  if (decision.route) return false;
-  if (decision.reason !== 'below-threshold' && decision.reason !== 'mention') return false;
-  if (hasExplicitWorkflowInvoke(prompt, host)) return false;
+function isBugPrompt(prompt: string): boolean {
   if (bugReport(prompt)) return true;
   if (featureTitled(promptWindow(splitCode(prompt, EXCEPTION_NAME).prose))) return false;
   const { prose, code } = splitCode(prompt);
   return EXTRA_BUG_SIGNAL.test(lowered(promptWindow(prose))) || CODE_BUG_SIGNAL.test(promptWindow(code));
+}
+
+export function shouldEmitBugDiscipline(prompt: string, decision: RouteDecision, host: HookHost = 'claude'): boolean {
+  if (decision.route) return false;
+  if (decision.reason !== 'below-threshold' && decision.reason !== 'mention') return false;
+  if (hasExplicitWorkflowInvoke(prompt, host)) return false;
+  return isBugPrompt(prompt);
 }
 
 /** First sentence under a skill body's first "Step 1", "Phase 1" or "How to work" heading, plain text, at most 200 chars; '' without one. */

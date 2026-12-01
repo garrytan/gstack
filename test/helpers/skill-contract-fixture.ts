@@ -19,9 +19,9 @@ export const SKILLS: Record<string, string> = {
 name: build-check
 description: Fixture copy for the contract tests. (gstack)
 triggers:
-  - debug this
-  - fix this bug
-  - this test fails
+  - run the checks
+  - make the tests pass
+  - make it green
 contract:
   version: 1
   items:
