@@ -429,6 +429,7 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     expect(checkJudgeLabels(s, voted(labels(100, 10), i => i < 5 || (i >= 50 && i < 55)), arms, anchors(12)).problems).toEqual(['90 labelled outputs, needs 100']);
     const frac = checkJudgeLabels(s, voted(labels(26, 2), i => i < 2 || (i >= 13 && i < 15)), arms, anchors(12));
     expect(renderJudgeLabels(frac)).toMatch(/^JUDGE_PANEL: .* cant_tell=4\/26 share=15\.4% max=15%\n/);
+    expect(renderJudgeLabels({ ...frac, panel: { ...frac.panel!, rows: 1013, cant_tell: 152, max_cant_tell_pct: 15 } })).toMatch(/^JUDGE_PANEL: .* cant_tell=152\/1013 share=>15% max=15%\n/);
   });
 
   test('plans frozen before PANEL_RULES_RAISED_SINCE keep the legacy panel bounds', () => {
@@ -444,6 +445,8 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     const oldOk = checkJudgeLabels(oldPlan.scoring, oldVoted(labels(125, 10), i => i < 12 || (i >= 63 && i < 75)), arms, oldAnchors);
     expect(oldOk).toMatchObject({ ok: true, n: 101, panel: { families: 2, rows: 125, cant_tell: 24, max_cant_tell_pct: PANEL_MAX_CANT_TELL_PCT_LEGACY } });
     expect(renderJudgeLabels(oldOk)).toMatch(new RegExp(`^JUDGE_PANEL: families=2 .* max=${PANEL_MAX_CANT_TELL_PCT_LEGACY}%\n`));
+    expect(checkPrereg(late(twoPanel, '2026-11-30')).scoring.errors).toEqual([]);
+    expect(checkPrereg(late(twoPanel, '2026-12-01')).scoring.errors).toEqual(["labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
     expect(checkPrereg(late(twoPanel, null)).scoring.errors).toEqual(["labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
   });
 
@@ -493,6 +496,14 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     expect(checkPrereg(late(PANEL.replace(FIVE, `openrouter/auto, ${NEON}, ${GROK}`))).scoring.errors).toEqual(['labels-by: openrouter/auto uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)', "labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
     expect(checkPrereg(late(PANEL.replace(FIVE, `thinkingmachines/inkling-2-small, openrouter/thinkingmachines/inkling-2-small, ${NEON}, ${OPUS}`))).scoring.errors).toEqual(['labels-by: panel lists the same model through multiple routes (openrouter/thinkingmachines/inkling-2-small duplicates thinkingmachines/inkling-2-small); list each model once']);
     expect(checkPrereg(late(PANEL.replace(FIVE, `thinkingmachines/inkling-2-small, openrouter/inkling-2-small, ${NEON}`))).scoring.errors).toEqual(['labels-by: openrouter/inkling-2-small uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)', 'labels-by: panel lists the same model through multiple routes (openrouter/inkling-2-small duplicates thinkingmachines/inkling-2-small); list each model once', "labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
+    expect(panelWeights(['openrouter/openrouter/auto', NEON, GROK], 'gpt-6.2-astra')).toEqual(new Map([[NEON, 1], [GROK, 1]]));
+    expect(checkPrereg(late(PANEL.replace(FIVE, `openrouter/openrouter/auto, ${NEON}, ${GROK}`))).scoring.errors).toEqual(['labels-by: openrouter/openrouter/auto uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)', "labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
+    expect(panelFamily('bedrock/us.anthropic.claude-opus-5-5-v1:0')).toBe('anthropic');
+    expect(panelWeights(['bedrock/us.anthropic.claude-opus-5-5-v1:0', NEON, GROK], 'gpt-6.2-astra')).toEqual(new Map([['bedrock/us.anthropic.claude-opus-5-5-v1:0', 1], [NEON, 1], [GROK, 1]]));
+    expect(checkPrereg(late(PANEL.replace(FIVE, `bedrock/us.anthropic.claude-opus-5-5-v1:0, ${NEON}, ${GROK}`))).scoring.errors).toEqual([]);
+    expect(checkPrereg(late(PANEL.replace(FIVE, `${OPUS}, bedrock/us.anthropic.claude-opus-5-5-v1:0, ${NEON}, ${GROK}`))).scoring.errors).toEqual(['labels-by: panel lists the same model through multiple routes (bedrock/us.anthropic.claude-opus-5-5-v1:0 duplicates anthropic/claude-opus-5-5); list each model once']);
+    expect(panelWeights(['ollama/qwen3:32b', 'ollama/qwen3:8b', NEON, GROK], 'gpt-6.2-astra')).toEqual(new Map([['ollama/qwen3:32b', 0.5], ['ollama/qwen3:8b', 0.5], [NEON, 1], [GROK, 1]]));
+    expect(checkPrereg(late(PANEL.replace(FIVE, `ollama/qwen3:32b, ollama/qwen3:8b, ${NEON}, ${GROK}`))).scoring.errors).toEqual([]);
   });
 
   test('a panel tie never scores an anchor right, and judge --check fails on the plan\'s own scoring errors', () => {

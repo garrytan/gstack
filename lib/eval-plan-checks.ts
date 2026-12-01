@@ -347,24 +347,42 @@ export function panelModels(by: string): string[] | null {
   const m = /^panel\s+(.+)$/i.exec(by.trim());
   return m ? [...new Set(m[1]!.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1').toLowerCase()).filter(Boolean))] : null;
 }
-const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!.replace(/:[a-z0-9.-]+$/, '');
+const normProvider = (s: string) => s.replace(/[^a-z0-9]/g, '');
+const ROUTE_TAGS = /:(?:free|beta|nitro|exacto|extended|online|floor|thinking)$/;
+const BEDROCK_PREFIX = /^(?:(?:us|eu|ap|apac|ca|sa|me|af|global)\.)?([a-z0-9-]+)\.([a-z0-9][a-z0-9.:-]*)$/;
+const bedrockLab = (tail: string): { lab: string; model: string } | null => {
+  const m = BEDROCK_PREFIX.exec(tail);
+  if (!m) return null;
+  const p = normProvider(m[1]!);
+  const lab = PROVIDER_ALIASES[p] ?? p;
+  return KNOWN_LABS.has(lab) ? { lab, model: m[2]!.replace(/-v\d+:\d+$/, '') } : null;
+};
+const bareModel = (model: string) => {
+  const tail = model.toLowerCase().split('#')[0]!.split('/').pop()!;
+  const br = bedrockLab(tail);
+  return (br ? br.model : tail).replace(ROUTE_TAGS, '');
+};
 const knownPanelLab = (model: string): string | null => {
+  const tail = model.toLowerCase().split('#')[0]!.split('/').pop()!;
+  const br = bedrockLab(tail);
+  if (br) return br.lab;
   if (bareModel(model) === 'particle-1') return 'deepseek';
   const lab = modelFamily(model);
   return KNOWN_LABS.has(lab) ? lab : null;
 };
 const opaqueRoutedModel = (model: string) => {
   const parts = model.split('#')[0]!.toLowerCase().split('/');
-  return parts.length === 2 && MODEL_ROUTERS.test(parts[0]!.replace(/[^a-z0-9]/g, '')) && knownPanelLab(model) === null;
+  if (parts.length < 2 || !MODEL_ROUTERS.test(normProvider(parts[0]!))) return false;
+  if (knownPanelLab(model) !== null) return false;
+  return parts.length === 2 || MODEL_ROUTERS.test(normProvider(parts[1]!));
 };
 /** A panel model's provider family: normalized lab or provider prefix (so aliases like mistral/ and mistralai/, or particle-1 and deepseek, share one vote). */
 export const panelFamily = (model: string) => {
   const lab = knownPanelLab(model);
   if (lab) return lab;
   const parts = model.split('#')[0]!.toLowerCase().split('/');
-  const norm = (s: string) => s.replace(/[^a-z0-9]/g, '');
-  let rawProvider = parts.length >= 2 ? norm(parts[0]!) : '';
-  if (MODEL_ROUTERS.test(rawProvider)) rawProvider = parts.length >= 3 ? norm(parts[1]!) : '';
+  let rawProvider = parts.length >= 2 ? normProvider(parts[0]!) : '';
+  if (MODEL_ROUTERS.test(rawProvider)) rawProvider = parts.length >= 3 && !MODEL_ROUTERS.test(normProvider(parts[1]!)) ? normProvider(parts[1]!) : '';
   const provider = PROVIDER_ALIASES[rawProvider] ?? rawProvider;
   return provider || modelFamily(model);
 };
@@ -584,6 +602,12 @@ const formatPanelShare = (cantTell: number, rows: number, maxPct: number) => {
   if (!rows) return '0';
   if ((100 * cantTell) % rows === 0) return String((100 * cantTell) / rows);
   const pct = (100 * cantTell) / rows;
-  return 100 * cantTell > maxPct * rows && Number(pct.toFixed(1)) <= maxPct ? pct.toFixed(2) : pct.toFixed(1);
+  if (100 * cantTell > maxPct * rows) {
+    const d1 = pct.toFixed(1);
+    if (Number(d1) > maxPct) return d1;
+    const d2 = pct.toFixed(2);
+    return Number(d2) > maxPct ? d2 : `>${maxPct}`;
+  }
+  return pct.toFixed(1);
 };
 export const renderJudgeLabels = (c: JudgeLabelCheck) => (c.panel ? `JUDGE_PANEL: families=${c.panel.families} models=${c.panel.models.join(',')}${c.panel.excluded.length ? ` excluded=${c.panel.excluded.join(',')}` : ''} cant_tell=${c.panel.cant_tell}/${c.panel.rows} share=${formatPanelShare(c.panel.cant_tell, c.panel.rows, c.panel.max_cant_tell_pct ?? PANEL_MAX_CANT_TELL_PCT)}% max=${c.panel.max_cant_tell_pct ?? PANEL_MAX_CANT_TELL_PCT}%\n` : '') + (c.anchors ? `JUDGE_ANCHORS: ${c.anchors.need_right !== null && c.anchors.right >= c.anchors.need_right && c.anchors.n === c.anchors.need_n && c.anchors.frozen ? 'ok' : 'missed'} labeller=${c.anchors.labeller} right=${c.anchors.right}/${c.anchors.n} pass=${c.anchors.need_right ?? '?'} frozen=${c.anchors.frozen ? 'match' : 'mismatch'}\n` : '') + c.arms.map(a => `JUDGE_ARM: ${a.arm} n=${a.n} kappa=${a.kappa === null ? 'undefined' : a.kappa.toFixed(2)} bar=${c.need_kappa}\n`).join('') + `JUDGE_AGREEMENT: ${c.ok ? 'ok' : 'unchecked'} judge=${c.judge} n=${c.n}/${c.need_n} kappa=${c.kappa === null ? 'undefined' : c.kappa.toFixed(2)} bar=${c.need_kappa}${c.labels_by ? ` labels_by=${c.labels_by}` : ''}\n` + (c.labels_by ? `JUDGE_RESULTS_LINE: ${thirdModelLine(c.labels_by, c.judge)}\n` : '');
