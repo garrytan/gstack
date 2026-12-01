@@ -102,14 +102,16 @@ describe('extractApplyPatchPaths', () => {
     expect(extractApplyPatchPaths(patch)).toEqual({
       ok: true,
       paths: ['allowed/new.ts', 'allowed/old.ts', 'allowed/renamed.ts', 'allowed/gone.ts'],
+      unlinkingPaths: ['allowed/old.ts', 'allowed/gone.ts'],
     });
   });
 
-  test('normalizes CRLF, lenient heredoc wrapper, and leading/trailing header whitespace matching codex-apply-patch', () => {
+  test('normalizes CRLF, lenient heredoc wrapper, and leading whitespace while keeping untrimmed trailing whitespace for dual checking', () => {
     const heredoc = "<<'EOF'\r\n*** Begin Patch\r\n  *** Add File: a.txt   \r\n+hi\r\n\t*** Add File: b.txt\r\n+yo\r\n*** End Patch\r\nEOF";
     expect(extractApplyPatchPaths(heredoc)).toEqual({
       ok: true,
-      paths: ['a.txt', 'b.txt'],
+      paths: ['a.txt', 'a.txt   ', 'b.txt'],
+      unlinkingPaths: [],
     });
   });
 
@@ -125,6 +127,7 @@ describe('extractApplyPatchPaths', () => {
     expect(extractApplyPatchPaths(afterAdd)).toEqual({
       ok: true,
       paths: ['allowed/ok.txt', 'outside/sneaked.txt'],
+      unlinkingPaths: [],
     });
 
     const afterEof = [
@@ -141,6 +144,7 @@ describe('extractApplyPatchPaths', () => {
     expect(extractApplyPatchPaths(afterEof)).toEqual({
       ok: true,
       paths: ['allowed/ok.txt', 'outside/after-eof.txt'],
+      unlinkingPaths: [],
     });
   });
 
@@ -158,6 +162,7 @@ describe('extractApplyPatchPaths', () => {
     expect(extractApplyPatchPaths(patch)).toEqual({
       ok: true,
       paths: ['allowed/doc.md'],
+      unlinkingPaths: [],
     });
   });
 
@@ -388,28 +393,93 @@ describe('codex-freeze-hook end-to-end', () => {
     expect(Date.now() - t1).toBeLessThan(2000);
   });
 
-  test.skipIf(process.platform === 'win32')('fails closed when custom checkScript exits non-zero, returns empty/malformed/unrecognized JSON, or exceeds wall-clock budget', () => {
+  test.skipIf(process.platform === 'win32')('blocks Delete File and Update File + Move to targeting outside symlinks whose targets resolve inside the frozen directory', () => {
     setFreeze(allowedDir);
-    const payload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/a.ts\n+x\n*** End Patch'));
-    for (const [label, body] of [
-      ['non-zero exit', '#!/bin/sh\nexit 1\n'],
-      ['empty stdout', '#!/bin/sh\nexit 0\n'],
-      ['malformed json', '#!/bin/sh\necho not-json\n'],
-      ['unrecognized json', '#!/bin/sh\necho \'{"allow":true}\'\n'],
+    fs.writeFileSync(path.join(allowedDir, 'inside.txt'), 'ok\n');
+    fs.symlinkSync(path.join(allowedDir, 'inside.txt'), path.join(outsideDir, 'link-in-file'));
+    fs.symlinkSync(allowedDir, path.join(outsideDir, 'link-in-dir'));
+    fs.symlinkSync(path.join(allowedDir, 'nonexistent.txt'), path.join(outsideDir, 'dangling-in'));
+    fs.symlinkSync(path.join(outsideDir, 'link-in-file'), path.join(outsideDir, 'hop1'));
+    fs.symlinkSync(path.join(allowedDir, 'inside.txt'), path.join(allowedDir, 'inner-link'));
+    fs.symlinkSync(outsideDir, path.join(allowedDir, 'link-out'));
+
+    for (const [label, patch, cwd] of [
+      ['Delete File on outside symlink to inside file', `*** Begin Patch\n*** Delete File: ${path.join(outsideDir, 'link-in-file')}\n*** End Patch`, workDir],
+      ['Delete File on outside symlink to inside dir', `*** Begin Patch\n*** Delete File: ${path.join(outsideDir, 'link-in-dir')}\n*** End Patch`, workDir],
+      ['Delete File on outside dir symlink with trailing slash', `*** Begin Patch\n*** Delete File: ${path.join(outsideDir, 'link-in-dir')}/\n*** End Patch`, workDir],
+      ['Delete File on outside dangling symlink pointing inside', `*** Begin Patch\n*** Delete File: ${path.join(outsideDir, 'dangling-in')}\n*** End Patch`, workDir],
+      ['Delete File relative from outside cwd', '*** Begin Patch\n*** Delete File: link-in-file\n*** End Patch', outsideDir],
+      ['Delete File on multi-hop outside chain pointing inside', `*** Begin Patch\n*** Delete File: ${path.join(outsideDir, 'hop1')}\n*** End Patch`, workDir],
+      ['Update File + Move to from outside symlink to inside', `*** Begin Patch\n*** Update File: ${path.join(outsideDir, 'link-in-file')}\n*** Move to: ${path.join(allowedDir, 'moved.txt')}\n@@\n-ok\n+new\n*** End Patch`, workDir],
+      ['Delete File on inside symlink pointing outside', `*** Begin Patch\n*** Delete File: ${path.join(allowedDir, 'link-out')}\n*** End Patch`, workDir],
     ] as const) {
-      const stub = path.join(dir, label.replace(/\s+/g, '-') + '.sh');
-      fs.writeFileSync(stub, body, { mode: 0o755 });
-      const out = codexFreezeDecision(payload, { stateRoot: stateDir, checkScript: stub });
+      const out = codexFreezeDecision(JSON.stringify(patchPayload(patch, cwd)), { stateRoot: stateDir });
       expect(out?.hookSpecificOutput.permissionDecision, label).toBe('deny');
-      expect(out?.hookSpecificOutput.permissionDecisionReason, label).toContain('fail closed');
     }
 
-    const slowStub = path.join(dir, 'slow-stub.sh');
-    fs.writeFileSync(slowStub, '#!/bin/sh\nsleep 1\necho "{}"\n', { mode: 0o755 });
-    const multiPayload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/a.ts\n+x\n*** Add File: allowed/b.ts\n+y\n*** End Patch'));
-    const timedOut = codexFreezeDecision(multiPayload, { stateRoot: stateDir, checkScript: slowStub, totalTimeoutMs: 150 });
+    // Deleting a symlink that lives inside allowedDir and points inside allowedDir stays allowed.
+    const innerDelete = `*** Begin Patch\n*** Delete File: ${path.join(allowedDir, 'inner-link')}\n*** End Patch`;
+    expect(codexFreezeDecision(JSON.stringify(patchPayload(innerDelete)), { stateRoot: stateDir })).toBeNull();
+  });
+
+  test('blocks trailing whitespace, tabs, and bare CRs on patch headers that name siblings outside the boundary', () => {
+    setFreeze(allowedDir);
+    for (const [label, patch] of [
+      ['Add File trailing space on freezeDir', `*** Begin Patch\n*** Add File: ${allowedDir} \n+x\n*** End Patch`],
+      ['Move to trailing space on freezeDir', `*** Begin Patch\n*** Update File: allowed/a.ts\n*** Move to: ${allowedDir} \n@@\n-a\n+b\n*** End Patch`],
+      ['Move to trailing tab on freezeDir', `*** Begin Patch\n*** Update File: allowed/a.ts\n*** Move to: ${allowedDir}\t\n@@\n-a\n+b\n*** End Patch`],
+      ['Add File trailing bare CR', `*** Begin Patch\n*** Add File: ${allowedDir}\r\r\n+x\n*** End Patch`],
+      ['Move to trailing bare CR', `*** Begin Patch\n*** Update File: allowed/a.ts\n*** Move to: ${allowedDir}\r\r\n@@\n-a\n+b\n*** End Patch`],
+    ] as const) {
+      const out = codexFreezeDecision(JSON.stringify(patchPayload(patch)), { stateRoot: stateDir });
+      expect(out?.hookSpecificOutput.permissionDecision, label).toBe('deny');
+    }
+
+    // Windows trailing-space guard on header path
+    fs.writeFileSync(path.join(stateDir, 'freeze-dir.txt'), 'C:\\work\\allowed\n');
+    const winTrailingSpace = '*** Begin Patch\n*** Add File: C:\\work\\allowed\\a.ts \n+x\n*** End Patch';
+    expect(codexFreezeDecision(JSON.stringify(patchPayload(winTrailingSpace, 'C:\\work\\allowed')), { stateRoot: stateDir })?.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  test.skipIf(process.platform === 'win32')('fails closed on wall-clock budget expiry, symlink loops, >2 MiB stdin, dangling/relative freeze-dir.txt, and env isolation', () => {
+    setFreeze(allowedDir);
+    const okPayload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/a.ts\n+x\n*** End Patch'));
+
+    // 1. Shared wall-clock budget expiry
+    const timedOut = codexFreezeDecision(okPayload, { stateRoot: stateDir, totalTimeoutMs: 0 });
     expect(timedOut?.hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(timedOut?.hookSpecificOutput.permissionDecisionReason).toContain('fail closed');
+    expect(timedOut?.hookSpecificOutput.permissionDecisionReason).toContain('wall-clock budget');
+
+    // 2. Mutual symlink loop inside frozen directory
+    fs.symlinkSync(path.join(allowedDir, 'loop-b'), path.join(allowedDir, 'loop-a'));
+    fs.symlinkSync(path.join(allowedDir, 'loop-a'), path.join(allowedDir, 'loop-b'));
+    const loopPayload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: allowed/loop-a/x.ts\n+x\n*** End Patch'));
+    expect(codexFreezeDecision(loopPayload, { stateRoot: stateDir })?.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    // 3. Oversized >2 MiB stdin via bash shim fails closed cleanly (no EPIPE crash)
+    const oversized = runShim('x'.repeat(2 * 1024 * 1024 + 128));
+    expect(oversized?.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(oversized?.hookSpecificOutput?.permissionDecisionReason).toContain('exceeded');
+
+    // 4. opts.env GSTACK_STATE_ROOT forwarding without opts.stateRoot
+    const outsidePayload = JSON.stringify(patchPayload('*** Begin Patch\n*** Add File: outside/x.ts\n+x\n*** End Patch'));
+    expect(codexFreezeDecision(outsidePayload, { env: { GSTACK_STATE_ROOT: stateDir }, platform: 'linux' })?.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    // 5. Dangling symlink freeze-dir.txt fails closed
+    fs.rmSync(path.join(stateDir, 'freeze-dir.txt'));
+    fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(stateDir, 'freeze-dir.txt'));
+    expect(codexFreezeDecision(okPayload, { stateRoot: stateDir })?.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    // 6. Legacy relative freeze-dir.txt fails closed
+    fs.rmSync(path.join(stateDir, 'freeze-dir.txt'));
+    fs.writeFileSync(path.join(stateDir, 'freeze-dir.txt'), 'relative/dir\n');
+    expect(codexFreezeDecision(okPayload, { stateRoot: stateDir })?.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    // 7. Tilde boundary with opts.env omitting HOME fails closed instead of reading process.env.HOME
+    fs.writeFileSync(path.join(stateDir, 'freeze-dir.txt'), '~\n');
+    const noHome = codexFreezeDecision(okPayload, { stateRoot: stateDir, env: {}, platform: 'linux' });
+    expect(noHome?.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(noHome?.hookSpecificOutput.permissionDecisionReason).toContain('without HOME');
   });
 
   test.skipIf(process.platform === 'win32')('in-process evaluator matches freeze/bin/check-freeze.sh across symlinks, link/.., non-existent dirs, prefix siblings, and oversized paths', () => {
@@ -420,6 +490,18 @@ describe('codex-freeze-hook end-to-end', () => {
     fs.mkdirSync(subAllowed, { recursive: true });
     fs.symlinkSync(subAllowed, path.join(outsideDir, 'link-in'));
     const realCheckFreeze = path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh');
+    const runCheckFreezeScript = (target: string): 'allow' | 'deny' => {
+      const absTarget = target.startsWith('/') ? target : `${workDir}/${target}`;
+      const r = spawnSync('bash', [realCheckFreeze], {
+        input: JSON.stringify({ tool_name: 'apply_patch', tool_input: { file_path: absTarget } }),
+        env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: stateDir },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const parsed = JSON.parse(r.stdout.trim());
+      return parsed?.hookSpecificOutput?.permissionDecision === 'deny' ? 'deny' : 'allow';
+    };
 
     fs.symlinkSync('/', path.join(allowedDir, 's-root1'));
     fs.symlinkSync('//', path.join(allowedDir, 's-root2'));
@@ -446,9 +528,9 @@ describe('codex-freeze-hook end-to-end', () => {
     for (const [label, target, expected] of cases) {
       const payload = JSON.stringify(patchPayload(`*** Begin Patch\n*** Add File: ${target}\n+x\n*** End Patch`));
       const fastOut = codexFreezeDecision(payload, { stateRoot: stateDir });
-      const scriptOut = codexFreezeDecision(payload, { stateRoot: stateDir, checkScript: realCheckFreeze });
+      const scriptVerdict = runCheckFreezeScript(target);
       expect(fastOut ? 'deny' : 'allow', `in-process: ${label}`).toBe(expected);
-      expect(scriptOut ? 'deny' : 'allow', `check-freeze.sh: ${label}`).toBe(expected);
+      expect(scriptVerdict, `check-freeze.sh: ${label}`).toBe(expected);
     }
   });
 });

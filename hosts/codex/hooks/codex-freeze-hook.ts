@@ -5,14 +5,14 @@
  * gstack state root. While a freeze boundary is set, parses every target path
  * from Codex's apply_patch payload (Add File, Update File, Move to, Delete File)
  * and verifies each path in-process with the same dual physical/lexical symlink
- * and Windows canonicalization rules as freeze/bin/check-freeze.sh, under a
- * shared wall-clock budget safely below Codex's 10-second PreToolUse timeout.
- * Polarity is fail-closed while frozen.
+ * and Windows canonicalization rules as freeze/bin/check-freeze.sh, plus an
+ * unfollowed leaf check for unlinking operations (Delete File and Move to
+ * sources), under a shared wall-clock budget safely below Codex's 10-second
+ * PreToolUse timeout. Polarity is fail-closed while frozen.
  * Docs: docs/skill-routing-and-contracts.md#codex.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { resolveWindowsBashCached, runScriptSync } from '../../../lib/script-invocation';
 import { resolveStateRoot } from '../../../lib/state-root';
 
 const BEGIN_PATCH = '*** Begin Patch';
@@ -37,13 +37,14 @@ export type CodexFreezeOutput = {
   };
 };
 
-export type PatchParseResult = { ok: true; paths: string[] } | { ok: false; reason: string };
+export type PatchParseResult =
+  | { ok: true; paths: string[]; unlinkingPaths: string[] }
+  | { ok: false; reason: string };
 export type PayloadParseResult = { ok: true; patch: string; cwd?: string } | { ok: false; reason: string } | { ignore: true };
 export type TargetResolveResult = { ok: true; filePaths: string[] } | { ok: false; reason: string };
 
 export type CodexFreezeOptions = {
   stateRoot?: string;
-  checkScript?: string;
   env?: NodeJS.ProcessEnv;
   totalTimeoutMs?: number;
   platform?: NodeJS.Platform;
@@ -69,12 +70,16 @@ function unwrapHeredoc(lines: string[]): string[] {
   return lines;
 }
 
-function pushPath(paths: string[], raw: string, label: string): string | null {
+function pushPath(paths: string[], unlinking: Set<string>, raw: string, label: string, unlinks: boolean): string | null {
   if (raw.includes('\r') || raw.includes('\0')) return `invalid control character in ${label} path`;
   const trimmed = raw.trim();
   if (!trimmed) return `empty path in ${label} header`;
   paths.push(trimmed);
-  if (raw !== trimmed) paths.push(raw);
+  if (unlinks) unlinking.add(trimmed);
+  if (raw !== trimmed) {
+    paths.push(raw);
+    if (unlinks) unlinking.add(raw);
+  }
   return null;
 }
 
@@ -113,8 +118,10 @@ function consumeUpdateChunks(lines: string[], start: number, end: number): { nex
 
 /**
  * Parse every file path touched by a Codex V4A apply_patch payload (Add,
- * Delete, Update, Move to). Mirrors codex-apply-patch's line-trimming rules for
- * hunk headers and fails closed on unknown directives or malformed envelopes.
+ * Delete, Update, Move to). Mirrors codex-apply-patch's leading-whitespace
+ * header matching while preserving trailing whitespace and bare CRs for
+ * fail-closed checking, and marks unlinking operations (Delete File, and Update
+ * File source paths paired with Move to) for unfollowed final-symlink checks.
  */
 export function extractApplyPatchPaths(patch: string): PatchParseResult {
   if (typeof patch !== 'string' || !patch.trim()) return { ok: false, reason: 'empty apply_patch payload' };
@@ -124,30 +131,34 @@ export function extractApplyPatchPaths(patch: string): PatchParseResult {
     return { ok: false, reason: 'apply_patch payload is missing *** Begin Patch / *** End Patch markers' };
   }
   const paths: string[] = [];
+  const unlinking = new Set<string>();
   const end = lines.length - 1;
   let i = 1;
   while (i < end) {
-    const header = lines[i].trim();
-    if (!header) { i++; continue; }
+    if (!lines[i].trim()) { i++; continue; }
+    const header = lines[i].trimStart();
     if (header.startsWith(ADD_PREFIX)) {
-      const err = pushPath(paths, header.slice(ADD_PREFIX.length), 'Add File');
+      const err = pushPath(paths, unlinking, header.slice(ADD_PREFIX.length), 'Add File', false);
       if (err) return { ok: false, reason: err };
       i++;
       while (i < end && lines[i].startsWith('+')) i++;
       continue;
     }
     if (header.startsWith(DELETE_PREFIX)) {
-      const err = pushPath(paths, header.slice(DELETE_PREFIX.length), 'Delete File');
+      const err = pushPath(paths, unlinking, header.slice(DELETE_PREFIX.length), 'Delete File', true);
       if (err) return { ok: false, reason: err };
       i++;
       continue;
     }
     if (header.startsWith(UPDATE_PREFIX)) {
-      const err = pushPath(paths, header.slice(UPDATE_PREFIX.length), 'Update File');
-      if (err) return { ok: false, reason: err };
+      const srcRaw = header.slice(UPDATE_PREFIX.length);
       i++;
-      if (i < end && lines[i].trim().startsWith(MOVE_PREFIX)) {
-        const moveErr = pushPath(paths, lines[i].trim().slice(MOVE_PREFIX.length), 'Move to');
+      const moveLine = i < end ? lines[i].trimStart() : '';
+      const hasMove = moveLine.startsWith(MOVE_PREFIX);
+      const err = pushPath(paths, unlinking, srcRaw, 'Update File', hasMove);
+      if (err) return { ok: false, reason: err };
+      if (hasMove) {
+        const moveErr = pushPath(paths, unlinking, moveLine.slice(MOVE_PREFIX.length), 'Move to', false);
         if (moveErr) return { ok: false, reason: moveErr };
         i++;
       }
@@ -156,10 +167,10 @@ export function extractApplyPatchPaths(patch: string): PatchParseResult {
       i = res.next;
       continue;
     }
-    return { ok: false, reason: `unrecognized apply_patch header: ${header.slice(0, 80)}` };
+    return { ok: false, reason: `unrecognized apply_patch header: ${header.trim().slice(0, 80)}` };
   }
   if (paths.length === 0) return { ok: false, reason: 'apply_patch contains no file operations' };
-  return { ok: true, paths: [...new Set(paths)] };
+  return { ok: true, paths: [...new Set(paths)], unlinkingPaths: [...unlinking] };
 }
 
 /** Extract the apply_patch text and optional cwd from Codex's PreToolUse stdin JSON. */
@@ -218,14 +229,6 @@ function isWindowsShape(p: string): boolean {
 /**
  * Resolve one apply_patch path into one or more concrete candidate paths to
  * verify against the freeze boundary, without collapsing .. or symlinks.
- *
- * Platform/base aware:
- * - In Windows-shaped contexts, fails closed on drive-root-relative ('\x', '/x'),
- *   drive-relative ('C:x'), malformed UNC, and tilde paths; passes through only
- *   rooted drive paths and valid two-component UNC paths.
- * - In POSIX contexts, treats 'a:x', '~\x', and '\\x' as ordinary relative
- *   filenames joined onto cwd, and dual-checks '~' / '~/...' as BOTH the literal
- *   cwd-joined path (Codex Rust apply_patch) and the tilde-expanded form.
  */
 export function resolvePatchTargetPaths(
   patchPath: string,
@@ -304,6 +307,7 @@ function resolveBoundaryPath(
   mode: 'physical' | 'lexical',
   win: boolean,
   isWinHost: boolean,
+  followFinalSymlink = true,
 ): string | null {
   const probe = !(win && !isWinHost);
   let lead = '';
@@ -354,7 +358,8 @@ function resolveBoundaryPath(
     }
     if (win && (part.endsWith('.') || part.endsWith(' '))) return null;
 
-    if (mode === 'lexical' || !probe) {
+    const isFinalLeaf = !followFinalSymlink && !queue.some((p) => p !== '' && p !== '.');
+    if (mode === 'lexical' || !probe || isFinalLeaf) {
       cur.push(part);
       continue;
     }
@@ -404,8 +409,8 @@ function resolveBoundaryPath(
 
   let out = cur.length ? `${lead}/${cur.join('/')}` : (lead || '/');
   if (mode === 'physical' && probe) {
-    const existing = [...cur];
-    const tail: string[] = [];
+    const existing = !followFinalSymlink && cur.length > 0 ? cur.slice(0, -1) : [...cur];
+    const tail: string[] = !followFinalSymlink && cur.length > 0 ? [cur[cur.length - 1]] : [];
     while (existing.length > 0) {
       const probePath = toOsPath(`${lead}/${existing.join('/')}`, isWinHost);
       let isDir = false;
@@ -444,6 +449,10 @@ function isInsideFreeze(resolved: string, freezeDir: string, caseInsensitive: bo
   return r === prefix || r.startsWith(`${prefix}/`);
 }
 
+function envHome(env: NodeJS.ProcessEnv, isWinHost: boolean): string {
+  return env.HOME || (isWinHost ? env.USERPROFILE || '' : '');
+}
+
 type LoadedFreezeBoundary =
   | { active: false }
   | { active: true; raw: string; resolved: string; isWin: boolean }
@@ -471,7 +480,7 @@ function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost
   if (!ownerLine.startsWith('gstack-freeze-v1:')) {
     freezeDir = freezeDir.trim();
   }
-  const home = env.HOME ?? process.env.HOME ?? '';
+  const home = envHome(env, isWinHost);
   if (freezeDir === '~') {
     if (!home) return { active: true, error: '[freeze] Cannot expand ~ in freeze-dir.txt without HOME (fail closed).' };
     freezeDir = home;
@@ -489,6 +498,9 @@ function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost
   if (!normalized.startsWith('/')) {
     return { active: true, error: '[freeze] Legacy relative boundary is ambiguous. Re-run /freeze with an absolute directory chosen by the user; the saved state was preserved.' };
   }
+  if (isWinHost && !/^\/[A-Za-z](\/|$)/.test(normalized) && !normalized.startsWith('//')) {
+    return { active: true, error: '[freeze] Blocked: non-drive POSIX freeze boundary cannot be verified on Windows without a drive root (fail closed). Re-run /freeze with a drive path.' };
+  }
   const resolved = resolveBoundaryPath(normalized, 'physical', isWin, isWinHost);
   if (!resolved) {
     return { active: true, error: `[freeze] Blocked: cannot resolve freeze boundary ${raw} (fail closed). Run /unfreeze to remove the boundary.` };
@@ -501,6 +513,7 @@ function checkPathInProcess(
   boundary: { resolved: string; isWin: boolean },
   env: NodeJS.ProcessEnv,
   isWinHost: boolean,
+  unlinks: boolean,
 ): CodexFreezeOutput | null {
   if (/[\r\n\0]/.test(candidate)) {
     return deny(`[freeze] Blocked: cannot tell where apply_patch ${candidate} lands (a line break or null byte in the path), so the freeze boundary cannot be checked (fail closed).`);
@@ -509,7 +522,7 @@ function checkPathInProcess(
     return deny(`[freeze] Blocked: cannot tell where apply_patch path of ${candidate.length} characters lands (longer than ${MAX_PATH_LENGTH} characters), so the freeze boundary cannot be checked (fail closed).`);
   }
   let target = candidate;
-  const home = env.HOME ?? process.env.HOME ?? '';
+  const home = envHome(env, isWinHost);
   if (target === '~') {
     if (!home) return deny('[freeze] Blocked: cannot expand ~ without HOME (fail closed).');
     target = home;
@@ -533,17 +546,24 @@ function checkPathInProcess(
   if (!normalized.startsWith('/')) {
     return deny(`[freeze] Blocked: cannot tell where apply_patch ${candidate} lands (not an absolute path), so the freeze boundary cannot be checked (fail closed).`);
   }
-  const phys = resolveBoundaryPath(normalized, 'physical', fileWin, isWinHost);
-  const lex = resolveBoundaryPath(normalized, 'lexical', fileWin, isWinHost);
-  const lexPhys = lex ? resolveBoundaryPath(lex, 'physical', fileWin, isWinHost) : null;
+  const phys = resolveBoundaryPath(normalized, 'physical', fileWin, isWinHost, true);
+  const lex = resolveBoundaryPath(normalized, 'lexical', fileWin, isWinHost, true);
+  const lexPhys = lex ? resolveBoundaryPath(lex, 'physical', fileWin, isWinHost, true) : null;
   if (!phys || !lexPhys) {
     return deny(`[freeze] Blocked: cannot tell where apply_patch ${candidate} lands (unresolvable symlink or path), so the freeze boundary cannot be checked (fail closed). Run /unfreeze to remove the boundary.`);
   }
-  if (isInsideFreeze(phys, boundary.resolved, isWinHost) && isInsideFreeze(lexPhys, boundary.resolved, isWinHost)) {
-    return null;
+  const checks: string[] = [phys, lexPhys];
+  if (unlinks) {
+    const noFollow = resolveBoundaryPath(normalized, 'physical', fileWin, isWinHost, false);
+    const lexNoFollow = lex ? resolveBoundaryPath(lex, 'physical', fileWin, isWinHost, false) : null;
+    if (!noFollow || !lexNoFollow) {
+      return deny(`[freeze] Blocked: cannot tell which symlink entry apply_patch ${candidate} unlinks, so the freeze boundary cannot be checked (fail closed). Run /unfreeze to remove the boundary.`);
+    }
+    checks.push(noFollow, lexNoFollow);
   }
-  const shown = isInsideFreeze(phys, boundary.resolved, isWinHost) ? lexPhys : phys;
-  const label = shown !== normalized ? `${candidate} (lands at ${shown})` : candidate;
+  const escaped = checks.find((resolved) => !isInsideFreeze(resolved, boundary.resolved, isWinHost));
+  if (!escaped) return null;
+  const label = escaped !== normalized ? `${candidate} (lands at ${escaped})` : candidate;
   return deny(`[freeze] Blocked: apply_patch ${label} is outside the freeze boundary (${boundary.resolved}). Only edits within the frozen directory are allowed; run /unfreeze to remove the boundary.`);
 }
 
@@ -559,92 +579,21 @@ export function isFreezeActive(stateRoot = resolveStateRoot()): boolean {
   }
 }
 
-function checkWithFreezeScript(
-  filePath: string,
-  checkScript: string,
-  stateRoot: string,
-  timeoutMs: number,
-  env?: NodeJS.ProcessEnv,
-): CodexFreezeOutput | null {
-  const payload = JSON.stringify({ tool_name: 'apply_patch', tool_input: { file_path: filePath } });
-  const r = runScriptSync(checkScript, [], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    input: payload,
-    encoding: 'utf8',
-    timeout: Math.max(50, Math.min(8000, timeoutMs)),
-    ...(env ? { env } : {}),
-  }, {
-    resolve: () => resolveWindowsBashCached(path.join(stateRoot, 'cache', 'windows-bash.json')),
-  });
-  if (r.error || r.status !== 0) {
-    return deny(`[freeze] Freeze boundary check failed to execute for ${filePath} (fail closed). Re-run ./setup --host codex or /unfreeze.`);
-  }
-  const out = (r.stdout ?? '').trim();
-  if (!out) {
-    return deny(`[freeze] Freeze boundary check returned empty output for ${filePath} (fail closed). Re-run ./setup --host codex or /unfreeze.`);
-  }
-  let parsed: { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
-  try {
-    parsed = JSON.parse(out);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'invalid JSON';
-    return deny(`[freeze] Freeze boundary check returned malformed JSON for ${filePath} (${msg}; fail closed). Re-run ./setup --host codex or /unfreeze.`);
-  }
-  if (parsed?.hookSpecificOutput?.permissionDecision === 'deny') {
-    const reason = (parsed.hookSpecificOutput.permissionDecisionReason ?? '').trim();
-    return deny(reason || `[freeze] Blocked: apply_patch ${filePath} is outside the freeze boundary.`);
-  }
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
-    return null;
-  }
-  return deny(`[freeze] Freeze boundary check returned an unrecognized response for ${filePath} (fail closed). Re-run ./setup --host codex or /unfreeze.`);
-}
-
 export function codexFreezeDecision(
   rawInput: string,
   opts: CodexFreezeOptions = {},
 ): CodexFreezeOutput | null {
-  const stateRoot = opts.stateRoot ?? resolveStateRoot();
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const isWinHost = platform === 'win32';
+  const stateRoot = opts.stateRoot ?? resolveStateRoot(env, platform);
   const totalBudget = opts.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const deadline = Date.now() + totalBudget;
 
-  if (!opts.checkScript) {
-    const boundary = loadFreezeBoundary(stateRoot, env, isWinHost);
-    if (!boundary.active) return null;
-    if ('error' in boundary) return deny(boundary.error);
+  const boundary = loadFreezeBoundary(stateRoot, env, isWinHost);
+  if (!boundary.active) return null;
+  if ('error' in boundary) return deny(boundary.error);
 
-    const payload = extractFreezePayload(rawInput);
-    if ('ignore' in payload) return null;
-    if (!payload.ok) {
-      return deny(`[freeze] Blocked: ${payload.reason} (fail closed). Run /unfreeze to remove the boundary.`);
-    }
-    const parsed = extractApplyPatchPaths(payload.patch);
-    if (!parsed.ok) {
-      return deny(`[freeze] Blocked: ${parsed.reason} (fail closed). Run /unfreeze to remove the boundary.`);
-    }
-    for (const patchPath of parsed.paths) {
-      if (Date.now() >= deadline) {
-        return deny('[freeze] Blocked: freeze boundary check exceeded wall-clock budget (fail closed). Run /unfreeze to remove the boundary.');
-      }
-      const resolved = resolvePatchTargetPaths(patchPath, payload.cwd, { platform, freezeDirRaw: boundary.raw });
-      if (!resolved.ok) {
-        return deny(`[freeze] Blocked: ${resolved.reason} (fail closed). Run /unfreeze to remove the boundary.`);
-      }
-      for (const candidate of resolved.filePaths) {
-        if (Date.now() >= deadline) {
-          return deny('[freeze] Blocked: freeze boundary check exceeded wall-clock budget (fail closed). Run /unfreeze to remove the boundary.');
-        }
-        const verdict = checkPathInProcess(candidate, boundary, env, isWinHost);
-        if (verdict) return verdict;
-      }
-    }
-    return null;
-  }
-
-  if (!isFreezeActive(stateRoot)) return null;
   const payload = extractFreezePayload(rawInput);
   if ('ignore' in payload) return null;
   if (!payload.ok) {
@@ -654,59 +603,101 @@ export function codexFreezeDecision(
   if (!parsed.ok) {
     return deny(`[freeze] Blocked: ${parsed.reason} (fail closed). Run /unfreeze to remove the boundary.`);
   }
-  const boundary = loadFreezeBoundary(stateRoot, env, isWinHost);
-  const freezeDirRaw = boundary.active && !('error' in boundary) ? boundary.raw : undefined;
-  const childEnv = opts.stateRoot ? { ...env, GSTACK_STATE_ROOT: opts.stateRoot } : env;
-
+  const unlinkingSet = new Set(parsed.unlinkingPaths);
   for (const patchPath of parsed.paths) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
+    if (Date.now() >= deadline) {
       return deny('[freeze] Blocked: freeze boundary check exceeded wall-clock budget (fail closed). Run /unfreeze to remove the boundary.');
     }
-    const resolved = resolvePatchTargetPaths(patchPath, payload.cwd, { platform, freezeDirRaw });
+    const resolved = resolvePatchTargetPaths(patchPath, payload.cwd, { platform, freezeDirRaw: boundary.raw });
     if (!resolved.ok) {
       return deny(`[freeze] Blocked: ${resolved.reason} (fail closed). Run /unfreeze to remove the boundary.`);
     }
+    const unlinks = unlinkingSet.has(patchPath);
     for (const candidate of resolved.filePaths) {
-      const left = deadline - Date.now();
-      if (left <= 0) {
+      if (Date.now() >= deadline) {
         return deny('[freeze] Blocked: freeze boundary check exceeded wall-clock budget (fail closed). Run /unfreeze to remove the boundary.');
       }
-      const verdict = checkWithFreezeScript(candidate, opts.checkScript, stateRoot, left, childEnv);
+      const verdict = checkPathInProcess(candidate, boundary, env, isWinHost, unlinks);
       if (verdict) return verdict;
     }
   }
   return null;
 }
 
-async function readBoundedStdin(maxBytes: number): Promise<{ ok: true; text: string } | { ok: false }> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of process.stdin) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > maxBytes) return { ok: false };
-    chunks.push(buf);
-  }
-  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+type StdinReadResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: string };
+
+function readBoundedStdin(maxBytes: number, timeoutMs: number): Promise<StdinReadResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let exceeded = false;
+    let settled = false;
+    const finish = (result: StdinReadResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.removeListener('data', onData);
+      process.stdin.removeListener('end', onEnd);
+      process.stdin.removeListener('error', onError);
+      process.stdin.pause();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: false, reason: exceeded ? `apply_patch hook payload exceeded ${maxBytes} bytes` : 'timed out reading PreToolUse hook stdin' });
+    }, Math.max(100, timeoutMs));
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        exceeded = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      if (exceeded) {
+        finish({ ok: false, reason: `apply_patch hook payload exceeded ${maxBytes} bytes` });
+        return;
+      }
+      finish({ ok: true, text: Buffer.concat(chunks).toString('utf8') });
+    };
+    const onError = (err: Error) => {
+      finish({ ok: false, reason: `stdin read error: ${err.message}` });
+    };
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onError);
+    process.stdin.resume();
+  });
+}
+
+function writeStdoutFlushed(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
 }
 
 async function main(): Promise<void> {
+  const started = Date.now();
   if (!isFreezeActive()) return;
-  const raw = await readBoundedStdin(MAX_STDIN_BYTES);
+  const raw = await readBoundedStdin(MAX_STDIN_BYTES, DEFAULT_TOTAL_TIMEOUT_MS);
   if (!raw.ok) {
-    process.stdout.write(JSON.stringify(deny(`[freeze] Blocked: apply_patch hook payload exceeded ${MAX_STDIN_BYTES} bytes (fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
+    await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Blocked: ${raw.reason} (fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
     return;
   }
-  const out = codexFreezeDecision(raw.text);
-  if (out) process.stdout.write(JSON.stringify(out) + '\n');
+  const remaining = Math.max(0, DEFAULT_TOTAL_TIMEOUT_MS - (Date.now() - started));
+  const out = codexFreezeDecision(raw.text, { totalTimeoutMs: remaining });
+  if (out) await writeStdoutFlushed(JSON.stringify(out) + '\n');
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
+  main().catch(async (err) => {
     if (isFreezeActive()) {
       const msg = err instanceof Error ? err.message : 'unexpected error';
-      process.stdout.write(JSON.stringify(deny(`[freeze] Codex freeze hook hit an unexpected error (${msg}; fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
+      await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Codex freeze hook hit an unexpected error (${msg}; fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
     }
   }).finally(() => process.exit(0));
 }
