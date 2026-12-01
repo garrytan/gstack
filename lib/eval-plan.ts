@@ -103,7 +103,7 @@ cap: $100${QUICK_LOOK_EXITS}
 export function sectionBody(text: string, name: string): string[] | null {
   const lines = text.split('\n');
   const headings = lines.map((l, i) => ({ i, m: /^#{1,6}\s+(.+?)\s*$/.exec(l) })).filter(x => x.m) as Array<{ i: number; m: RegExpExecArray }>;
-  const idx = headings.findIndex(h => h.m[1]!.toLowerCase().replace(/[^a-z]/g, '') === name.toLowerCase().replace(/[^a-z]/g, ''));
+  const idx = headings.findIndex(h => h.m[1]!.toLowerCase().replace(/^\d+[.)]\s*/, '').replace(/[^a-z0-9]/g, '') === name.toLowerCase().replace(/[^a-z0-9]/g, ''));
   if (idx < 0) return null;
   const end = idx + 1 < headings.length ? headings[idx + 1]!.i : lines.length;
   return lines.slice(headings[idx]!.i + 1, end).join('\n').replace(/<!--[\s\S]*?-->/g, '').split('\n').filter(l => l.trim());

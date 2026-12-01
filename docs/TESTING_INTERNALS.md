@@ -2198,9 +2198,10 @@ checks on Monday 2026-12-07, against $1,922 per decision and 23.7% settling
 nothing. That count reads each plan's `ledger:` file.
 
 A `frozen: YYYY-MM-DD` line before 2026-11-21 keeps the rules it was frozen
-under: the PREREG line shows `loop_checks=exempt`. Before 2026-12-08, the Stage-0
-lines print as `PREREG_WARN:` and the PREREG line shows `stage0=warn`; quick-look
-exits are not required. Frozen plans also keep the
+under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
+2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
+`stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
+line gets the full checks. Frozen plans also keep the
 models they named; new plans name `gpt-6.2-sol`.
 
 ## Frontier models under test

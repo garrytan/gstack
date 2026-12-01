@@ -422,6 +422,23 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     expect(panelFamily('deepseek/r1')).toBe(panelFamily('deepseek/deepseek-v4-pro'));
     expect(panelWeights(['deepseek/deepseek-v4-pro', 'deepseek/r1', NEON], 'gpt-6.2-astra')).toEqual(new Map([['deepseek/deepseek-v4-pro', 0.5], ['deepseek/r1', 0.5], [NEON, 1]]));
     expect([...panelWeights(['openai/chatgpt-4o-latest', NEON, OPUS], 'openai/gpt-6.2-astra').keys()]).toEqual([NEON, OPUS]);
+    expect([...panelWeights(['openrouter/claude-sonnet-5-5', NEON, ASTRA], 'anthropic/claude-opus-5-5').keys()]).toEqual([NEON, ASTRA]);
+    expect([...panelWeights(['moonshotai/kimi-k3.1-pro', NEON, OPUS], 'kimi-k3.1-pro').keys()]).toEqual([NEON, OPUS]);
+    expect([...panelWeights(['acme/widget-1', NEON, OPUS], 'widget-1').keys()]).toEqual([NEON, OPUS]);
+  });
+
+  test('a panel tie never scores an anchor right, and judge --check fails on the plan\'s own scoring errors', () => {
+    const s = checkPrereg(late(PANEL)).scoring;
+    const tied = Array.from({ length: 12 }, (_, i) => JSON.stringify({ id: `anchor-${i}`, expected: CANT_TELL, votes: { [NEON]: 'bug', [CARBON]: 'bug', [OPUS]: 'feature', [ASTRA]: 'bug' } })).join('\n') + '\n';
+    expect(checkJudgeLabels(s, voted(labels(100, 10)), arms, tied).anchors).toMatchObject({ right: 0 });
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-panel-judge-')); dirs.push(d);
+    fs.writeFileSync(path.join(d, 'prereg.md'), late(PANEL.replace('blind: yes', 'blind: no')));
+    fs.writeFileSync(path.join(d, 'labels.jsonl'), voted(labels(100, 10)));
+    fs.writeFileSync(path.join(d, 'anchors.jsonl'), anchors(12));
+    const r = spawnSync(BIN, ['judge', '--check', 'prereg.md', '--labels', 'labels.jsonl', '--anchors', 'anchors.jsonl'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('(EVAL_JUDGE_UNCHECKED)');
+    expect(r.stderr).toContain('blind');
   });
 
   test('judge --check refuses a panel left with one family, and panel models face the generation check', () => {

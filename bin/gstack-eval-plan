@@ -210,7 +210,8 @@ function doJudge(rest: string[]): number {
   const preregText = fs.readFileSync(prereg, 'utf8');
   const { scoring } = checkPrereg(preregText);
   if (!scoring.judge || scoring.judge.toLowerCase() === 'none') return usage('judge --check needs a preregistration whose ## Scoring names a judge model');
-  const r = checkJudgeLabels(scoring, fs.readFileSync(labels, 'utf8'), armIdentities(preregText), anchors === undefined ? null : fs.readFileSync(anchors, 'utf8'));
+  const checked = checkJudgeLabels(scoring, fs.readFileSync(labels, 'utf8'), armIdentities(preregText), anchors === undefined ? null : fs.readFileSync(anchors, 'utf8'));
+  const r = { ...checked, ok: checked.ok && !scoring.errors.length, problems: [...scoring.errors, ...checked.problems] };
   process.stdout.write(rest.includes('--json') ? JSON.stringify({ prereg, labels, ...r }) + '\n' : renderJudgeLabels(r));
   if (!r.ok) { process.stderr.write(resultLine('gstack-eval-plan judge', 'EVAL_JUDGE_UNCHECKED', r.problems.join('; ')) + '\n'); return EXIT.fail; }
   return EXIT.ok;

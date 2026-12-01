@@ -163,6 +163,7 @@ describe('quick-look exits and loops', () => {
     expect(checkPrereg(quick('\nverdict: KILL\n')).ok).toBe(true);
     expect(checkPrereg(quick('\nverdict: proceed\n')).ok).toBe(true);
     expect(checkPrereg(quick('\nverdict: maybe later\n')).quick!.errors).toEqual(['verdict: is one of PROCEED, REVISE, KILL']);
+    expect(checkPrereg(quick('\nverdict: TBD\n')).quick!.errors).toEqual(['verdict: is one of PROCEED, REVISE, KILL']);
   });
 
   test(`a quick look frozen before ${STAGE0_CHECKS_SINCE} needs no exits`, () => {
@@ -177,6 +178,7 @@ describe('quick-look exits and loops', () => {
     expect(checkPrereg(quick('\nloop: yes\ntasks-from: s0.json\n'), stage0(40)).ok).toBe(true);
     expect(checkPrereg(quick('\nloop: yes\ntasks-from: s0.json\n'), stage0(75)).quick!.errors).toEqual(['tasks-from: s0.json has a baseline of 75%, not below 75%; iterate only on tasks with room to improve']);
     expect(checkPrereg(quick('\nloop: yes\ntasks-from: s0.json\n'), () => null).quick!.errors).toEqual(['tasks-from: s0.json is not a readable file']);
+    expect(checkPrereg(quick('\nloop: yes\ntasks-from: s0.json\n'), () => JSON.stringify({ spent_usd: 500, activation_pct: 80, baseline_pct: 25, tasks: 10 })).quick!.errors[0]).toMatch(/^tasks-from: s0.json spent \$500, more than this quick look's cap of \$/);
     expect(checkPrereg(quick('\nloop: yes\ntasks-from: s0.json\n'), () => '{"baseline_pct": 10}').quick!.errors[0]).toContain('is not JSON with numeric spent_usd, activation_pct, baseline_pct, tasks');
   });
 });
@@ -208,6 +210,10 @@ describe('## Stage 0 above $500 paid', () => {
     expect(messages(big({ stage0: { ...STAGE0, baseline: '-5%' } }))).toEqual(['Stage 0: baseline:']);
     expect(messages(big({ stage0: { ...STAGE0, tasks: '2.5' } }))).toEqual(['Stage 0: tasks:']);
     expect(checkPrereg(big(), reader({ ...RUN, baseline_pct: -5 })).loop.errors[0]!.message).toContain('a percentage outside 0 to 100');
+    expect(messages(big({ stage0: { ...STAGE0, baseline: '40' } }))).toEqual(['Stage 0: baseline:']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, baseline: '74.999%' } }), reader({ ...RUN, baseline_pct: 75 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent at most $25, activation at least 50%, baseline below 75%)']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, activation: '66.7%' } }), reader({ ...RUN, activation_pct: 66.6667 })).ok).toBe(true);
+    expect(checkPrereg(big().replace('\n## Stage 0', '\n## Stage 1\nnotes\n\n## Stage 0'), reader(RUN)).ok).toBe(true);
     expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$25', activation: '50%', baseline: '74%' } })).ok).toBe(true);
   });
 

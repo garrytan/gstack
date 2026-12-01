@@ -50,9 +50,9 @@ export const grandfathered = (text: string) => { const d = frozenDate(text); ret
 export function modelFamily(model: string): string {
   const id = model.split('#')[0]!.toLowerCase().split('/').pop()!;
   const head = id.split(/[-_.:\s]|(?<=[a-z])(?=\d)/)[0]!;
-  const labs: Record<string, string> = { claude: 'anthropic', gpt: 'openai', o: 'openai', codex: 'openai', gemini: 'google', gemma: 'google', grok: 'xai', llama: 'meta', muse: 'meta' };
-  return labs[head] ?? head;
+  return MODEL_LABS[head] ?? head;
 }
+const MODEL_LABS: Record<string, string> = { claude: 'anthropic', gpt: 'openai', o: 'openai', codex: 'openai', chatgpt: 'openai', gemini: 'google', gemma: 'google', grok: 'xai', llama: 'meta', muse: 'meta', kimi: 'moonshotai', glm: 'zai', deepseek: 'deepseek', qwen: 'qwen' };
 
 /**
  * The eval-loop checks (docs/TESTING_INTERNALS.md#eval-loop-checks), dated
@@ -123,14 +123,17 @@ export function checkStage0(body: string[] | null, readRun?: ReadRun): string[] 
   const stated = { spent_usd: dollars(kv.spent), activation_pct: signed(kv.activation), baseline_pct: signed(kv.baseline), tasks: signed(kv.tasks) };
   const errors: string[] = [];
   if (stated.spent_usd === null || stated.spent_usd > STAGE0_MAX_USD) errors.push(`spent: a plain dollar amount of at most $${STAGE0_MAX_USD}; a bigger smoke check is a quick look or a counted run of its own`);
-  if (stated.activation_pct === null || stated.activation_pct < STAGE0_MIN_ACTIVATION_PCT || stated.activation_pct > 100) errors.push(`activation: at least ${STAGE0_MIN_ACTIVATION_PCT}% of Stage-0 tasks used the part under test without being told to; below that, the counted run would mostly measure tasks where it never ran`);
-  if (stated.baseline_pct === null || stated.baseline_pct < 0 || stated.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`baseline: below ${STAGE0_MAX_BASELINE_PCT}%; a baseline that already passes ${STAGE0_MAX_BASELINE_PCT}% or more leaves too little room for a change to show, so pick harder tasks`);
+  if (stated.activation_pct === null || !/%/.test(kv.activation ?? '') || stated.activation_pct < STAGE0_MIN_ACTIVATION_PCT || stated.activation_pct > 100) errors.push(`activation: at least ${STAGE0_MIN_ACTIVATION_PCT}% of Stage-0 tasks used the part under test without being told to; below that, the counted run would mostly measure tasks where it never ran`);
+  if (stated.baseline_pct === null || !/%/.test(kv.baseline ?? '') || stated.baseline_pct < 0 || stated.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`baseline: below ${STAGE0_MAX_BASELINE_PCT}%; a baseline that already passes ${STAGE0_MAX_BASELINE_PCT}% or more leaves too little room for a change to show, so pick harder tasks`);
   if (stated.tasks === null || stated.tasks < 1 || !Number.isInteger(stated.tasks)) errors.push('tasks: how many tasks the Stage-0 check ran, a whole number of at least 1');
   if (!filled(kv.run)) errors.push('run: the Stage-0 result file, JSON with spent_usd, activation_pct, baseline_pct and tasks');
   else if (readRun) {
     const { run, error } = readStage0(kv.run!, readRun);
     if (error) errors.push(`run: ${error}`);
-    else for (const k of Object.keys(stated) as Array<keyof Stage0Run>) if (stated[k] !== null && Math.abs(run![k] - stated[k]!) > 0.005) errors.push(`run: ${kv.run} says ${k} ${run![k]}, the section says ${stated[k]}`);
+    else {
+      for (const k of Object.keys(stated) as Array<keyof Stage0Run>) if (stated[k] !== null && Math.abs(run![k] - stated[k]!) > 0.05) errors.push(`run: ${kv.run} says ${k} ${run![k]}, the section says ${stated[k]}`);
+      if (run!.spent_usd > STAGE0_MAX_USD || run!.activation_pct < STAGE0_MIN_ACTIVATION_PCT || run!.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`run: ${kv.run} itself misses a bar (spent at most $${STAGE0_MAX_USD}, activation at least ${STAGE0_MIN_ACTIVATION_PCT}%, baseline below ${STAGE0_MAX_BASELINE_PCT}%)`);
+    }
   }
   return errors;
 }
@@ -148,12 +151,13 @@ export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck 
   if (cap === null || cap > QUICK_LOOK_MAX_USD) errors.push(`cap: needs a plain dollar amount (such as $100) of at most $${QUICK_LOOK_MAX_USD}; anything bigger is a counted run with a full preregistration`);
   const frozen = frozenDate(text);
   if (!(frozen !== null && frozen < STAGE0_CHECKS_SINCE)) for (const k of ['proceed', 'revise', 'kill'] as const) if (!filled(kv[k])) errors.push(`no ${k}: line (what a ${k.toUpperCase()} verdict does, written before the look starts)`);
-  if (filled(kv.verdict) && !(QUICK_LOOK_VERDICTS as readonly string[]).includes(kv.verdict!.trim().toUpperCase())) errors.push(`verdict: is one of ${QUICK_LOOK_VERDICTS.join(', ')}`);
+  if (kv.verdict?.trim() && !(QUICK_LOOK_VERDICTS as readonly string[]).includes(kv.verdict!.trim().toUpperCase())) errors.push(`verdict: is one of ${QUICK_LOOK_VERDICTS.join(', ')}`);
   if (/^yes\b/i.test(kv.loop ?? '')) {
     if (!filled(kv['tasks-from'])) errors.push(`tasks-from: a quick look that iterates on a skill draws its tasks from a Stage-0 result file whose baseline is below ${STAGE0_MAX_BASELINE_PCT}%, run inside the quick look's own cap`);
     else if (readRun) {
       const { run, error } = readStage0(kv['tasks-from']!, readRun);
       if (error) errors.push(`tasks-from: ${error}`);
+      else if (cap !== null && run!.spent_usd > cap) errors.push(`tasks-from: ${kv['tasks-from']} spent $${run!.spent_usd}, more than this quick look's cap of $${cap}`);
       else if (run!.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`tasks-from: ${kv['tasks-from']} has a baseline of ${run!.baseline_pct}%, not below ${STAGE0_MAX_BASELINE_PCT}%; iterate only on tasks with room to improve`);
     }
   }
@@ -329,11 +333,16 @@ export function panelModels(by: string): string[] | null {
   return m ? [...new Set(m[1]!.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1').toLowerCase()).filter(Boolean))] : null;
 }
 /** A panel model's provider family: the <provider> of a <provider>/<model> id (so two models from one provider share a vote), else modelFamily. */
-export const panelFamily = (model: string) => (model.includes('/') ? model.split('/')[0]!.toLowerCase().replace(/[^a-z0-9]/g, '') : modelFamily(model));
+export const panelFamily = (model: string) => {
+  const lab = modelFamily(model);
+  const provider = model.includes('/') ? model.split('/')[0]!.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  return Object.values(MODEL_LABS).includes(lab) || !provider || /^(openrouter|vertex(ai)?|bedrock|azure)$/.test(provider) ? lab : provider;
+};
+const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!;
 /** Each panel model's vote weight: 1.0 per provider family, split evenly inside it; the judge's family is left out. */
 export function panelWeights(models: string[], judge: string): Map<string, number> {
   const byFamily = new Map<string, string[]>();
-  for (const m of models) if (panelFamily(m) !== panelFamily(judge)) byFamily.set(panelFamily(m), [...(byFamily.get(panelFamily(m)) ?? []), m]);
+  for (const m of models) if (panelFamily(m) !== panelFamily(judge) && bareModel(m) !== bareModel(judge)) byFamily.set(panelFamily(m), [...(byFamily.get(panelFamily(m)) ?? []), m]);
   return new Map([...byFamily.values()].flatMap(ms => ms.map(m => [m, 1 / ms.length] as [string, number])));
 }
 /** The label holding a strict majority of the panel's family weight, else CANT_TELL. */
@@ -422,7 +431,7 @@ export function checkAnchors(l: ModelLabeller, anchorsText: string | null, label
   const { rows, problems } = anchorRows(anchorsText, true);
   for (const r of rows) if (labelIds.has(r.id)) problems.push(`anchor ${r.id} is also a label row; anchors do not count toward the labels`);
   if (anchorSetDigest(rows) !== l.anchors_digest) problems.push(`the anchor ids and expected answers hash to ${anchorSetDigest(rows)}, not the frozen anchors-digest ${l.anchors_digest ?? '(none)'}; score the labeller on the anchors frozen with the plan`);
-  const right = rows.filter(r => r.label === r.expected).length;
+  const right = rows.filter(r => r.label === r.expected && !(r.label === CANT_TELL && panelModels(l.model))).length;
   const check: AnchorCheck = { labeller: l.model, n: rows.length, right, need_n: l.anchors, need_right: l.anchor_pass, frozen: anchorSetDigest(rows) === l.anchors_digest };
   if (l.anchors !== null && rows.length !== l.anchors) problems.push(`${rows.length} anchors answered, the plan froze ${l.anchors}`);
   if (l.anchor_pass === null || right < l.anchor_pass) problems.push(`${l.model} answered ${right} of ${rows.length} anchors right, below the pass line ${l.anchor_pass ?? '?'}; its labels do not count`);
