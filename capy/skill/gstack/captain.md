@@ -40,6 +40,8 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   A call that changes state, reaches a live system or spends money is still an ask. Only a product or preference call
   goes up, with the observation already made. A Captain that receives an observable question sends it
   back with the check that answers it instead of relaying it.
+- **Spend.** A crew works under a weekly list-price share, and its Captain runs a daily spend audit and a blind
+  self-audit: `crew/docs/captain.md` (Spend ceilings and self-correction sweeps) in the gstack checkout.
 - **What a gstack workflow does in Capy.** Launched with `GSTACK_SESSION_KIND=unattended`, a workflow takes
   each recommended option, writes everything else as a pending gate item, and stops. Your job is to carry
   those pending items to the Captain or person in the shape below, then feed the answer back.

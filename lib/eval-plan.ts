@@ -20,7 +20,7 @@ import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, PRICING, pric
 import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
-import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, frozenDate, grandfathered, isQuickLook, loopGrandfathered, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
+import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, frozenDate, grandfathered, isQuickLook, labellerModels, loopGrandfathered, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
 
 // ---------------------------------------------------------------------------
 // preregistration
@@ -58,7 +58,7 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- Required with \`stack: loaded\`: \`arms:\` one \`<model>#no-gstack\` Arms line per model; \`inputs:\` the same rows and fixture; \`prompt:\` the task only (no SKILL.md, preamble, hooks or installed skills); \`panel:\` the same E2E kind, trials and judge; \`report:\` its row beside the variants; \`masking:\` how the run agent is kept from gstack (an empty directory bind-mounted over ~/.capy/drive/user-garry-tan and ~/.capy/drive/org-gstack-gbrain before it starts, or a container that sees no Capy drive); \`install:\` no gstack at ~/.local/share/gstack or ~/.claude/skills; \`audit:\` the per-arm drive-read audit (an arm that read a gstack skill file is contaminated and gets zero credit). -->
 
 ## Scoring
-<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; GPT-6 Astra or GPT-6.2 Astra judges Claude arms, Claude Opus 5.5 judges GPT arms. \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: google/gemini-4-neon\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
+<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; GPT-6 Astra or GPT-6.2 Astra judges Claude arms, Claude Opus 5.5 judges GPT arms. \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: google/gemini-4-neon\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people"; or a blind panel from two or more provider families besides the judge's, each family one vote (\`labels-by: panel google/gemini-4-neon, x-ai/grok-4.7\`, label rows carrying \`"votes"\`), whose results say "judge checked against a model panel (<models>), one vote per provider family, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
 
 ## Models
 <!-- Optional: every other model the run starts, as \`reader: <model>\` and \`simulator: <model>\` lines. R116 refuses gpt-4o, any model lib/pricing.ts marks \`superseded_by\` and an unpriced older generation of a priced family in every role, arms and the judge included, and names the replacement. \`vendor-default: <model> <system>\` keeps a competitor system's built-in model when that system (an arm) is tested as its vendor ships it; the check records it and the results must name it. -->
@@ -70,7 +70,7 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- \`paid: $<the counted run's paid budget>\`; \`meter: <expected agent and machine spend, or $0>\`; \`ledger: <the private file where the actual cost and the decision it settled are written>\`. A public results page carries the decision, not the cost, unless the cost is the lesson. -->
 
 ## Interim look
-<!-- Required when paid is above $500: \`at: 50%\` of the units; \`looks: 1\`; \`bounds: O'Brien-Fleming\` with the values (for one look at half: stop for effect at |z| >= 2.80, final |z| >= 1.98); \`futility: <the result at the look that stops the run>\`. No other look is taken. Delete this section when paid is $500 or less. -->
+<!-- Required when paid is above $500: \`at: 50%\` of the units; \`looks: 1\`; \`bounds: O'Brien-Fleming\` with the values (for one look at half: stop for effect at |z| >= 2.80, final |z| >= 1.98); \`futility: <the result at the look that stops the run>\`. No other look is taken. Delete this section when paid is $500 or less. -->${STAGE0_TEMPLATE}
 
 ## Decoys
 <!-- Inputs the scorer must reject or score low; how many, how they were made, what a decoy pass proves. -->
@@ -94,8 +94,8 @@ kind: quick look
 question: <the one question, e.g. does this edit help on these 10 tasks>
 decision: <if it helps: open a counted run with a preregistration; if not: close the question>
 stop: <when it stops: the cap, or the first result that answers the question>
-cap: $100
-<!-- At most $100 paid and one day. A quick look publishes no number: \`results --check\` refuses it. It only opens or closes a question. -->
+cap: $100${QUICK_LOOK_EXITS}
+<!-- At most $100 paid and one day. A quick look publishes no number: \`results --check\` refuses it. It only opens or closes a question: when it is done, add \`verdict: PROCEED\`, \`REVISE\` or \`KILL\` and do what that line says. A quick look that iterates on a skill adds \`loop: yes\` and \`tasks-from: <Stage-0 result file>\`, tasks whose baseline passed below 75%, checked inside this cap. -->
 `;
 }
 
@@ -103,7 +103,7 @@ cap: $100
 export function sectionBody(text: string, name: string): string[] | null {
   const lines = text.split('\n');
   const headings = lines.map((l, i) => ({ i, m: /^#{1,6}\s+(.+?)\s*$/.exec(l) })).filter(x => x.m) as Array<{ i: number; m: RegExpExecArray }>;
-  const idx = headings.findIndex(h => h.m[1]!.toLowerCase().replace(/[^a-z]/g, '') === name.toLowerCase().replace(/[^a-z]/g, ''));
+  const idx = headings.findIndex(h => h.m[1]!.toLowerCase().replace(/^\d+[.)]\s*/, '').replace(/[^a-z0-9]/g, '') === name.toLowerCase().replace(/[^a-z0-9]/g, ''));
   if (idx < 0) return null;
   const end = idx + 1 < headings.length ? headings[idx + 1]!.i : lines.length;
   return lines.slice(headings[idx]!.i + 1, end).join('\n').replace(/<!--[\s\S]*?-->/g, '').split('\n').filter(l => l.trim());
@@ -167,13 +167,13 @@ function checkNoGstackArm(text: string, stack: ComparisonCheck['stack']): NoGsta
   return { required: true, ok: problems.length === 0, arms: listed, problems };
 }
 
-export function checkPrereg(text: string): PreregCheck {
+export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const present: string[] = []; const missing: string[] = []; const empty: string[] = [];
   const exempt = grandfathered(text);
   const loopExempt = loopGrandfathered(text);
-  const noLoop: LoopCheck = { paid: null, interim_required: false, errors: [] };
+  const noLoop: LoopCheck = { paid: null, interim_required: false, errors: [], warnings: [] };
   if (isQuickLook(text)) {
-    const quick = checkQuickLook(text);
+    const quick = checkQuickLook(text, readRun);
     return { ok: !quick.errors.length, models: checkModelGenerations({ arms: [] }), present, missing, empty, comparison: { stack: null, why: null, errors: [] }, no_gstack: { required: false, ok: true, arms: [], problems: [] }, diagnostics: null, decisions: { outcomes: [], errors: [] }, scoring: { judge: null, labels: null, agreement: null, errors: [] }, frozen: frozenDate(text), grandfathered: exempt, loop: noLoop, loop_grandfathered: loopExempt, quick };
   }
   for (const name of PREREG_SECTIONS) {
@@ -188,8 +188,8 @@ export function checkPrereg(text: string): PreregCheck {
   const decisions = exempt ? { outcomes: [], errors: [] } : checkDecisions(sectionBody(text, 'Decisions'));
   const scoring = exempt ? { judge: null, labels: null, agreement: null, errors: [] } : checkScoring(sectionBody(text, 'Scoring'), armIdentities(text), frozenDate(text));
   const section = (name: string) => sectionBody(text, name);
-  const loop = loopExempt ? noLoop : checkLoop({ pilot: section('Pilot'), cost: section('Cost'), interim: section('Interim look'), scoring: section('Scoring'), bars: section('Bars'), arms: section('Arms'), heldOut: section('Held-out exposure'), frozen: frozenDate(text) });
-  const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, models: section('Models'), frozen: frozenDate(text) });
+  const loop = loopExempt ? noLoop : checkLoop({ pilot: section('Pilot'), cost: section('Cost'), interim: section('Interim look'), scoring: section('Scoring'), bars: section('Bars'), arms: section('Arms'), heldOut: section('Held-out exposure'), frozen: frozenDate(text), stage0: section('Stage 0'), readRun });
+  const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, labellers: labellerModels(scoring.labeller), models: section('Models'), frozen: frozenDate(text) });
   const ok = missing.length === 0 && empty.length === 0 && !comparison.errors.length && no_gstack.ok && !diagnostics?.errors.length && !decisions.errors.length && !scoring.errors.length && !loop.errors.length && models.ok;
   return { ok, models, present, missing, empty, comparison, no_gstack, diagnostics, decisions, scoring, frozen: frozenDate(text), grandfathered: exempt, loop, loop_grandfathered: loopExempt, quick: null };
 }

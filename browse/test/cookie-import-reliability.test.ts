@@ -640,7 +640,6 @@ describe('cookie import reliability', () => {
     };
     const lists = {
       'commands.ts': line('browse/src/commands.ts', "'cookie-import-browser':"),
-      'README row': line('README.md', '| `/setup-browser-cookies` |'),
       'BROWSER.md sessions row': line('BROWSER.md', '| Your sessions are already there |'),
       'BROWSER.md picker': line('BROWSER.md', 'The picker recognizes'),
       'docs/skills.md row': line('docs/skills.md', '| [`/setup-browser-cookies`]'),

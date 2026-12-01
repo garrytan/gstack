@@ -18,6 +18,7 @@ import { newestModel } from './model-families';
 
 export const LEDGER_PATH = 'docs/inventory/evidence.json';
 export const DOC_PATH = 'docs/inventory.md';
+export const SKILLS_DOC = 'docs/skills.md';
 export const ROOT_KEY = 'gstack';
 
 export interface SharedPart { key: string; label: string; load: string; files: string[] }
@@ -27,8 +28,8 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'catalog', label: 'skill catalog (every skill\'s frontmatter)', load: 'every session', files: [] },
   { key: 'capy-skill', label: 'capy/skill/gstack/SKILL.md', load: 'every Capy session', files: ['capy/skill/gstack/SKILL.md'] },
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
-  { key: 'ship-review-panel', label: '/ship review panel (review-army and adversarial sections)', load: 'every /ship run, by depth', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
-  { key: 'ship-docs-audit', label: '/ship docs audit (Step 14.5)', load: 'every /ship run', files: ['ship/sections/documentation.md'] },
+  { key: 'ship-review-panel', label: '/gstack-ship review panel (review-army and adversarial sections)', load: 'every /gstack-ship run, by depth', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
+  { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
   { key: 'autoplan-phases', label: '/autoplan CEO, design, DX and eng phases', load: 'every /autoplan run, by scope', files: ['autoplan/sections/ceo-phase.md', 'autoplan/sections/design-phase.md', 'autoplan/sections/dx-phase.md', 'autoplan/sections/eng-phase.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);
@@ -42,7 +43,7 @@ export const DISPATCHES: Dispatch[] = [
   { skill: 'ship', what: 'Step 9 review, pass 1, full depth', count: 'the batched specialist on the whole diff and the Red Team always', file: 'docs/review-policy.md', quote: '| **full** |' },
   { skill: 'ship', what: 'targeted reader on money, gate, auth or secret code', count: '+1 at every depth', file: 'docs/review-policy.md', quote: '`gstack-review-plan` dispatches one' },
   { skill: 'ship', what: 'audits (Steps 7, 8 and 14.5)', count: '3', file: 'lib/ship-budget-calibration.json', quote: 'each audit dispatch (Steps 7, 8, 14.5)' },
-  { skill: 'ship', what: 'measured: one /ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
+  { skill: 'ship', what: 'measured: one /gstack-ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
   { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
   { skill: 'autoplan', what: 'voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
   { skill: 'autoplan', what: 'phases per round: CEO and Eng always, Design with UI scope, DX with developer-facing scope', count: '2 to 4, so 4 to 8 voice dispatches a round', file: 'autoplan/SKILL.md.tmpl', quote: 'Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing' },
@@ -74,7 +75,7 @@ export type LedgerCode =
   | 'LEDGER_SOURCES_MISSING' | 'LEDGER_MODELS_NOT_FRONTIER' | 'LEDGER_PROMPT_NOT_PRESET' | 'LEDGER_SCOPE_MISSING'
   | 'LEDGER_UNMASKED' | 'LEDGER_R48_MISSING' | 'LEDGER_PLAN_MISSING' | 'LEDGER_PLAN_NONE_NEW' | 'LEDGER_PLAN_NOT_CONCRETE'
   | 'LEDGER_REASON_MISSING' | 'LEDGER_OWNER_MISSING' | 'LEDGER_MEASURE_BY_MISSING' | 'LEDGER_PRIOR_INVALID' | 'LEDGER_FIELD_INVALID'
-  | 'INVENTORY_SOURCE_MISSING' | 'INVENTORY_PART_MISSING';
+  | 'INVENTORY_SOURCE_MISSING' | 'INVENTORY_PART_MISSING' | 'INVENTORY_DOC_STALE' | 'SKILLS_DOC_STALE';
 export interface LedgerProblem { key: string; code: LedgerCode; message: string }
 export interface LedgerEntry { status: Status; grandfathered?: boolean; plan?: string; prior?: Array<{ ref: string; why: string[]; note?: string }>; reason?: string; owner?: string; measure_by?: string; sources?: string[]; models?: string[]; prompt?: string; scope?: string; masked?: boolean; r48?: { verdict: string; ref: string }; caveats?: string[]; seed?: string; aliases?: string[]; note?: string }
 export interface Ledger { parts: Record<string, LedgerEntry>; unmapped?: Array<{ row: string; why: string }>; [k: string]: unknown }
@@ -169,6 +170,9 @@ export function evidenceRef(e: LedgerEntry): string {
   if (e.status === 'safety') return `reason: ${e.reason}`;
   return `sources: ${(e.sources ?? []).join(', ')}${e.r48 ? `; R48 ${e.r48.verdict}` : ''}${e.caveats ? `; caveats: ${e.caveats.join('; ')}` : ''}`;
 }
+
+/** The word the public skill table shows for each status. */
+export const EVIDENCE_LABELS: Record<Status, string> = { helps: 'helps', 'no-effect': 'no difference', hurts: 'hurts', untested: 'untested', safety: 'safety' };
 
 /** gstack-skill-bill's EVIDENCE line for one skill folder in a gstack checkout. */
 export function skillEvidence(root: string, dir: string): { key: string; status: Status | 'missing' | 'unreadable'; ref: string; line: string } {
@@ -271,11 +275,81 @@ export function buildInventory(root: string): Inventory {
   };
 }
 
+const SKILLS_HEADER = '| Skill | Evidence | Your specialist | What they do |';
+const cellsOf = (row: string) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim());
+const skillOf = (first: string) => /^\[`\/([a-z0-9-]+)`\]/.exec(first)?.[1];
+
+/**
+ * docs/skills.md with its first table's Evidence column set from the ledger: each row naming a skill
+ * shows that key's status in plain words (EVIDENCE_LABELS), a key with no row shows "no row", and
+ * section and spacer rows leave it empty. A row without the column (three cells, as in a table
+ * that predates it or a row copied from the README) gets it after Skill.
+ */
+export function renderSkillsEvidence(text: string, parts: Record<string, LedgerEntry>): string {
+  const lines = text.split('\n');
+  const head = lines.findIndex(l => /^\| Skill \|/.test(l));
+  if (head < 0) return text;
+  lines[head] = SKILLS_HEADER;
+  lines[head + 1] = '|-------|----------|----------------|--------------|';
+  for (let i = head + 2; i < lines.length && lines[i]!.startsWith('|'); i++) {
+    const cells = cellsOf(lines[i]!);
+    const rest = cells.slice(cells.length >= 4 ? 2 : 1);
+    const name = skillOf(cells[0]!);
+    const entry = name ? parts[keyOf(name)] : undefined;
+    const label = name ? (entry ? EVIDENCE_LABELS[entry.status] ?? entry.status : 'no row') : '';
+    lines[i] = `|${[cells[0]!, label, ...rest].map(c => (c ? ` ${c} ` : ' ')).join('|')}|`;
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Whether the two generated docs still match the ledger: docs/inventory.md's status counts and each
+ * part's status and source (token counts and ranks are left out, so a skill edit alone never stales
+ * it), and docs/skills.md's Evidence column. Run by --check; the CLI's write clears both.
+ */
+export function docsProblems(root: string, ledger: Ledger, keys: string[]): LedgerProblem[] {
+  const problems: LedgerProblem[] = [];
+  const parts = ledger.parts;
+  const fix = 'rerun bin/gstack-inventory and commit the result';
+  const docFile = path.join(root, DOC_PATH);
+  if (fs.existsSync(docFile)) {
+    const doc = fs.readFileSync(docFile, 'utf8').split('\n');
+    const statuses = keys.map(k => parts[k]).filter((p): p is LedgerEntry => !!p);
+    const count = (s: string) => statuses.filter(p => p.status === s).length;
+    const planned = statuses.filter(p => p.status === 'untested' && p.plan !== 'none').length;
+    const summary = [...(['helps', 'no-effect', 'hurts'] as const).map(s => `| ${s} | ${count(s)} |`), `| untested, with a plan | ${planned} |`, `| untested, plan none | ${count('untested') - planned} |`, `| safety | ${count('safety')} |`];
+    for (const line of summary) if (!doc.includes(line)) problems.push({ key: DOC_PATH, code: 'INVENTORY_DOC_STALE', message: `its status counts lack "${line}"; ${fix}` });
+    const start = doc.indexOf('## Parts by load per run');
+    const rows = new Map<string, string[]>();
+    for (let i = start + 1; start >= 0 && i < doc.length && !doc[i]!.startsWith('## '); i++) {
+      const c = cellsOf(doc[i]!);
+      if (/^\d+$/.test(c[0] ?? '')) rows.set(c[1]!, c);
+    }
+    for (const key of keys) {
+      const entry = parts[key];
+      const row = rows.get(key);
+      if (!entry) continue;
+      if (!row) problems.push({ key, code: 'INVENTORY_DOC_STALE', message: `no row in ${DOC_PATH}; ${fix}` });
+      else if (row[7] !== entry.status || row[8] !== cell(evidenceRef(entry))) problems.push({ key, code: 'INVENTORY_DOC_STALE', message: `${DOC_PATH} shows ${row[7]} where ${LEDGER_PATH} says ${entry.status}, or its source differs; ${fix}` });
+    }
+    for (const key of rows.keys()) if (!keys.includes(key)) problems.push({ key, code: 'INVENTORY_DOC_STALE', message: `${DOC_PATH} lists a part that is no longer a key; ${fix}` });
+  }
+  const skillsFile = path.join(root, SKILLS_DOC);
+  if (fs.existsSync(skillsFile)) {
+    const text = fs.readFileSync(skillsFile, 'utf8');
+    const want = renderSkillsEvidence(text, parts).split('\n');
+    text.split('\n').forEach((line, i) => {
+      if (line !== want[i]) problems.push({ key: SKILLS_DOC, code: 'SKILLS_DOC_STALE', message: `line ${i + 1} differs from what bin/gstack-inventory writes from ${LEDGER_PATH}; ${fix}` });
+    });
+  }
+  return problems;
+}
+
 const n = (v: number | null) => (v === null ? 'n/a' : v.toLocaleString('en-US'));
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
 
 function renderRanking(inv: Inventory): string[] {
-  const out = ['## Parts by load per run', '', 'Load per run: a skill\'s SKILL.md plus the files it must read on every use (`perInvocationTokens` in lib/context-bill.ts); a shared part\'s files. Tier 2+ skills also read the shared preamble once per session (its own row). On demand: the skill\'s other sections/ and references/ files, read when a step asks for them; files a shared row also counts, such as /ship\'s review sections, appear in both. Always-on: frontmatter every session\'s skill scanner reads.', '',
+  const out = ['## Parts by load per run', '', 'Load per run: a skill\'s SKILL.md plus the files it must read on every use (`perInvocationTokens` in lib/context-bill.ts); a shared part\'s files. Tier 2+ skills also read the shared preamble once per session (its own row). On demand: the skill\'s other sections/ and references/ files, read when a step asks for them; files a shared row also counts, such as /gstack-ship\'s review sections, appear in both. Always-on: frontmatter every session\'s skill scanner reads.', '',
     '| Rank | Part | Kind | Load per run (tokens) | On demand (tokens) | Always-on (tokens) | Loads | Status | Source, plan or reason |', '|---|---|---|---|---|---|---|---|---|'];
   inv.parts.forEach((p, i) => out.push(`| ${i + 1} | ${p.key} | ${p.kind} | ${n(p.loadTokens)} | ${n(p.onDemandTokens)} | ${n(p.alwaysOnTokens)} | ${cell(p.loads)} | ${p.status} | ${cell(p.ref)} |`));
   return out;

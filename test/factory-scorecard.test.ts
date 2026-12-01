@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  BENCHMARKS, DEFAULTS, classifyGate, collectScorecard, fixtureSource, flakeRecords, fmtHours, gateOutcome, inWindow, passCount, percentile, readComments, receiptRounds, renderCsv,
+  BENCHMARKS, DEFAULTS, classifyGate, collectScorecard, fixtureSource, flakeRecords, fmtHours, gateOutcome, inWindow, parsePlumbingPaths, passCount, percentile, readComments, receiptRounds, renderCsv,
   renderMarkdown, scorecardRows, searchRange, verdictCost, type FixtureFile, type ScorecardOptions,
 } from '../lib/factory-scorecard';
 
@@ -345,6 +345,96 @@ describe('factory-scorecard: recorded window', () => {
   });
 });
 
+describe('factory-scorecard: self-plumbing PR share', () => {
+  const filesKey = (pr: number, page = 1) => `repos/acme/widgets/pulls/${pr}/files?per_page=100&page=${page}`;
+  const withFiles = (files: Record<number, Array<{ filename: string; previous_filename?: string }>>) => {
+    const fx = fixture();
+    for (const [pr, list] of Object.entries(files)) fx.responses[filesKey(Number(pr))] = list;
+    return fx;
+  };
+  const plumbingRow = (fx: FixtureFile, plumbingPaths?: string[] | null) => {
+    const source = fixtureSource(fx, scratch());
+    const card = collectScorecard(source, options({ plumbingPaths }));
+    return { card, source, row: scorecardRows(card).find(r => r.id === 'plumbing')! };
+  };
+
+  test('unset or empty --plumbing-paths prints "not configured" and reads no changed-file list', () => {
+    // Value: protects=the share is opt-in: without globs the row says so and no per-PR files read is spent; fails_when=the row defaults to 0% or the files read runs without globs; why_new=new opt-in row; seam=fixtureSource; no_claim=live GitHub reads
+    for (const plumbingPaths of [undefined, null, []]) {
+      const { card, source, row } = plumbingRow(fixture(), plumbingPaths);
+      expect(card.plumbing).toBeNull();
+      expect(card.unavailable).toEqual([]);
+      expect(row.value).toBe('not configured (pass --plumbing-paths)');
+      expect(row.rule).toStartWith('off by default;');
+      expect(source.calls.filter(c => c.includes('/files?'))).toEqual([]);
+    }
+  });
+
+  test('a PR counts only when every changed path matches; mixed plumbing and product PRs count as product', () => {
+    // Value: protects=the every-file rule, rename old paths and a PR that lists no files; fails_when=one matching file is enough, a rename out of product code counts, or an empty list counts as plumbing; why_new=new row; seam=fixtureSource; no_claim=GitHub's 3,000-file listing limit
+    const fx = withFiles({
+      101: [{ filename: 'scripts/ci/run.sh' }, { filename: 'scripts/lib/a.ts' }],
+      102: [{ filename: 'scripts/ci/run.sh' }, { filename: 'src/app.ts' }],
+      103: [{ filename: 'scripts/moved.ts', previous_filename: 'src/moved.ts' }],
+    });
+    const { card, row } = plumbingRow(fx, ['scripts/**']);
+    expect(card.unavailable).toEqual([]);
+    expect(card.plumbing).toEqual({ globs: ['scripts/**'], prs: [101] });
+    expect(row.value).toBe('33% (1 of 3 merged PRs)');
+    expect(row.rule).toContain('matches one of: `scripts/**`');
+    fx.responses[filesKey(103)] = [];
+    expect(plumbingRow(fx, ['scripts/**']).row.value).toBe('33% (1 of 3 merged PRs)');
+  });
+
+  test('several comma-separated globs: a PR whose files spread across them counts, * stays inside one folder', () => {
+    // Value: protects=a file may match any one glob and the CLI string splits into globs; fails_when=all files must match the same glob or * crosses folders; why_new=new row; seam=fixtureSource; no_claim=none beyond protects
+    const globs = parsePlumbingPaths(' ./bin/*, .github/** ,, /scripts/');
+    expect(globs).toEqual(['bin/*', '.github/**', 'scripts/**']);
+    const fx = withFiles({
+      101: [{ filename: 'bin/gstack-x' }, { filename: '.github/workflows/ci.yml' }, { filename: 'scripts/a.ts' }],
+      102: [{ filename: 'bin/nested/tool' }],
+      103: [{ filename: '.github/CODEOWNERS' }],
+    });
+    const { card, row } = plumbingRow(fx, globs);
+    expect(card.plumbing!.prs).toEqual([101, 103]);
+    expect(row.value).toBe('67% (2 of 3 merged PRs)');
+  });
+
+  test('zero merged PRs prints n/a; an unreadable files list or merged-PR list marks the row unavailable', () => {
+    // Value: protects=no 0/0 and no silent 0% when an input fails; fails_when=the share divides by zero or a failed files read prints a clean count; why_new=new row; seam=fixtureSource; no_claim=none beyond protects
+    const empty = fixture();
+    for (const key of Object.keys(empty.responses)) if (key.includes('/pulls?')) empty.responses[key] = [];
+    const none = plumbingRow(empty, ['scripts/**']);
+    expect(none.card.unavailable).toEqual([]);
+    expect(none.row.value).toBe('n/a (no merges)');
+    const partial = plumbingRow(withFiles({ 101: [{ filename: 'scripts/a.ts' }] }), ['scripts/**']);
+    expect(partial.card.unavailable).toHaveLength(1);
+    expect(partial.card.unavailable[0]).toStartWith('self-plumbing PRs: ');
+    expect(partial.row.value).toStartWith('unavailable (');
+    expect(byId(scorecardRows(partial.card)).merged).toBe('3 (crew 2, outside 1)');
+    for (const bad of [{ message: 'Not Found' }, [{ filename: 'scripts/a.ts' }, { status: 'added' }]]) {
+      const fx = withFiles({ 101: [{ filename: 'scripts/a.ts' }], 102: [{ filename: 'scripts/b.ts' }] });
+      fx.responses[filesKey(103)] = bad;
+      const malformed = plumbingRow(fx, ['**']);
+      expect(malformed.card.unavailable).toHaveLength(1);
+      expect(malformed.card.unavailable[0]).toStartWith('self-plumbing PRs: changed files of PR #103: unexpected response');
+      expect(malformed.row.value).toStartWith('unavailable (');
+    }
+    const noPrs = fixture();
+    for (const key of Object.keys(noPrs.responses)) if (key.includes('/pulls?')) delete noPrs.responses[key];
+    expect(plumbingRow(noPrs, ['scripts/**']).row.value).toStartWith('unavailable (');
+  });
+
+  test('empty or oversized globs are refused with a reason; bracket characters match literally', () => {
+    // Value: protects=a blank or uncompilable --plumbing-paths fails before any read instead of printing a share over no globs; fails_when=blanks pass through or globToRegExp errors escape unexplained; why_new=new flag; seam=none; no_claim=none beyond protects
+    expect(() => parsePlumbingPaths('')).toThrow('needs at least one glob');
+    expect(() => parsePlumbingPaths(' , ,')).toThrow('needs at least one glob');
+    expect(() => parsePlumbingPaths('x'.repeat(5000))).toThrow(/^x+: /);
+    const fx = withFiles({ 101: [{ filename: 'tools/[draft].md' }], 102: [{ filename: 'tools/d.md' }], 103: [{ filename: 'tools/[draft].md' }] });
+    expect(plumbingRow(fx, parsePlumbingPaths('tools/[draft]*')).card.plumbing!.prs).toEqual([101, 103]);
+  });
+});
+
 describe('factory-scorecard: pieces', () => {
   test('gate kind by train prefix, backstop and screen titles; outcome by conclusion', () => {
     expect(classifyGate({ branch: 'train/gate.train-x', title: 'E2E Evals [eval-bg gate.train-x]' }, 'train/')).toBe('train');
@@ -487,6 +577,24 @@ describe('factory-scorecard: the bin', () => {
     expect(help.status).toBe(0);
     expect(help.stdout).toContain('gstack-factory-scorecard [--repo owner/name]');
     expect(help.stdout).not.toContain(' * ');
+    expect(help.stdout).toContain('[--plumbing-paths <glob,glob>]');
+    const blank = run(['--plumbing-paths', ' , ', '--fixtures', FIXTURE], cwd);
+    expect(blank.status).toBe(2);
+    expect(blank.stderr).toContain('--plumbing-paths needs at least one glob');
+  });
+
+  test('--plumbing-paths turns the self-plumbing line on; without it the line says not configured', () => {
+    const cwd = scratch();
+    const off = run(['--repo', 'acme/widgets', '--fixtures', FIXTURE, '--now', '2026-10-26T12:00:00Z'], cwd);
+    expect(off.status, off.stderr).toBe(0);
+    expect(off.stdout).toContain('| Self-plumbing PR share | not configured (pass --plumbing-paths) |');
+    const fx = fixture();
+    for (const pr of [101, 102, 103]) fx.responses[`repos/acme/widgets/pulls/${pr}/files?per_page=100&page=1`] = [{ filename: pr === 102 ? 'src/app.ts' : 'bin/tool' }];
+    const file = path.join(cwd, 'with-files.json');
+    fs.writeFileSync(file, JSON.stringify(fx));
+    const on = run(['--repo', 'acme/widgets', '--fixtures', file, '--now', '2026-10-26T12:00:00Z', '--plumbing-paths', 'bin/**,scripts/**'], cwd);
+    expect(on.status, on.stderr).toBe(0);
+    expect(on.stdout).toContain('| Self-plumbing PR share | 67% (2 of 3 merged PRs) |');
   });
 
   test('the retro template runs the bin from the runtime root and reads its table', () => {

@@ -21,7 +21,7 @@ Homes are paths in the gstack checkout the lane checked at session start.
 | `MERGE_METHOD` | `<squash \| merge>` |
 | `STAMP_FILES` | `<VERSION, package.json, CHANGELOG.md, …>` |
 | `KNOWN_INFRA_FLAKES` | `<named jobs a lane may rerun once per PR, or none>` |
-| `SPEND` | `<pre-approved paid runs; cap per rerun>` |
+| `SPEND` | `<pre-approved paid runs; cap per rerun>`; weekly share and checks in [spend-ceiling.md](spend-ceiling.md) |
 | `CONTROLLER` | `<thread code or name every ask and READY goes to>` |
 | `GUARD_CHECKS` | `<the repository's cheap guards to clear before paid work: generated content, size and prompt budgets, credential scan>` |
 | `REMOTE_PREGATE` | `<the remote test-tier command and its cost, or none>` |
