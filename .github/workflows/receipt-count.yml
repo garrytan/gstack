@@ -1,0 +1,136 @@
+name: Weekly PR receipt count
+
+# Counts public GitHub PRs carrying verified, head-bound "Shipped with gstack"
+# receipts via the public GitHub REST API (no private telemetry; anyone can
+# reproduce locally with bin/gstack-receipt-count). Runs weekly on Monday and
+# publishes the shields.io endpoint JSON (receipt-count.json) plus report to
+# the dedicated orphan `badges` branch, never pushing to main.
+#
+# Least privilege: the `count` job runs repo code with contents: read only;
+# the separate `publish` job holds contents: write and commits only the
+# schema-validated JSON artifacts to refs/heads/badges.
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'  # Monday 08:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run the count and upload artifacts without updating the badges branch'
+        type: boolean
+        default: true
+
+concurrency:
+  group: receipt-count
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  count:
+    name: Count verified public PR receipts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+      - name: Run verified receipt count and self-census check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/receipt-count"
+          mkdir -p "$out_dir"
+          bun --no-env-file --config=/dev/null --no-install bin/gstack-receipt-count \
+            --verify-self \
+            --self-repo "$GITHUB_REPOSITORY" \
+            --max-pr-checks 1000 \
+            --json \
+            --badge-out "$out_dir/receipt-count.json" \
+            > "$out_dir/receipt-count-report.json"
+          jq -e '
+            type == "object" and
+            .schemaVersion == 1 and
+            (.label | type == "string" and length > 0) and
+            (.message | type == "string" and length > 0) and
+            (.color | type == "string" and length > 0)
+          ' "$out_dir/receipt-count.json" >/dev/null
+          {
+            echo "## Weekly verified PR receipt count"
+            echo ""
+            jq -r '"- **Scope:** \(.scope) (\(.scope_reason))\n- **Count:** \(.count)\n- **Badge:** \(.badge.label): \(.badge.message) (\(.badge.color))\n- **Global search:** raw=\(.global.raw_total_count // 0), verified=\(.global.verified_count // 0), excluded=\(.global.excluded_count // 0), repos=\(.global.verified_repos // 0)\n- **Self-census (\(.self_census.repo)):** basis=\(.self_census.comparison_basis), census=\(.self_census.census_count), matched=\(.self_census.search_matched_count), missing=\(.self_census.missing_from_search), undercount=\(((.self_census.undercount_ratio * 1000) | round) / 10)%"' "$out_dir/receipt-count-report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload badge and count report artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: receipt-count
+          path: ${{ runner.temp }}/receipt-count/
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish shields.io endpoint JSON to badges branch
+    needs: count
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: receipt-count
+          path: ${{ runner.temp }}/receipt-count
+      - name: Validate and publish badge JSON to orphan badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          badge="$RUNNER_TEMP/receipt-count/receipt-count.json"
+          report="$RUNNER_TEMP/receipt-count/receipt-count-report.json"
+          jq -e '
+            type == "object" and
+            ((keys - ["schemaVersion", "label", "message", "color", "namedLogo"]) | length == 0) and
+            .schemaVersion == 1 and
+            (.label | type == "string" and length > 0 and length <= 120) and
+            (.message | type == "string" and length > 0 and length <= 120) and
+            (.color | type == "string" and length > 0 and length <= 40) and
+            (if has("namedLogo") then (.namedLogo | type == "string" and length > 0 and length <= 40) else true end)
+          ' "$badge" >/dev/null
+          jq -e 'type == "object" and .schema_version == 1 and (.count | type == "number")' "$report" >/dev/null
+          gh auth setup-git
+          work="$RUNNER_TEMP/badges-repo"
+          mkdir -p "$work"
+          cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git remote add origin "$remote"
+          ls_rc=0
+          git ls-remote --exit-code --heads origin badges >/dev/null 2>&1 || ls_rc=$?
+          if [ "$ls_rc" -eq 0 ]; then
+            git fetch -q --depth=1 origin badges
+            git checkout -q -B badges FETCH_HEAD
+          elif [ "$ls_rc" -eq 2 ]; then
+            git checkout -q --orphan badges
+          else
+            echo "::error::git ls-remote for origin/badges failed with exit code $ls_rc"
+            exit 1
+          fi
+          cp "$badge" receipt-count.json
+          cp "$report" receipt-count-report.json
+          git add receipt-count.json receipt-count-report.json
+          if git diff --cached --quiet; then
+            echo "Badges branch is already up to date." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit -q -m "chore(badges): update weekly verified PR count"
+          git push origin HEAD:refs/heads/badges
+          echo "Published receipt-count.json to refs/heads/badges." >> "$GITHUB_STEP_SUMMARY"

@@ -64,3 +64,55 @@ Turn it off again at any time:
 ```bash
 gstack-config set pr_receipt_footer false
 ```
+
+## Public count
+
+gstack publishes a weekly count of merged public GitHub pull requests that carry the footer and pass full check-record validation. The counter reads only the public GitHub REST API, with no private telemetry, so anyone can reproduce the published number locally.
+
+### What gets counted and what gets excluded
+
+Raw footer text is never enough to be counted. Mentioning the HTML marker in prose or inside a code fence, or pasting a footer without a backing record, is excluded before a pull request enters the total. Every candidate pull request returned by GitHub Search must pass all of the following checks against its live pull request data.
+
+1. The pull request is merged (or open when `--state all` is passed); closed, unmerged pull requests are always excluded.
+2. The body contains a canonical column-0 `[Shipped with gstack]` footer outside code fences using the canonical explainer URL.
+3. The body contains a schema-valid `gstack-ship-receipt` JSON block matching the pull request number and the pull request's live head commit SHA.
+4. The record is not blocked, voided, abandoned, stopped at a review limit, or paused on a failing base branch check, and it passes the public-safety leak filter.
+5. The claims and short commit SHA printed in the footer match the fields proven by the underlying record.
+
+Private repositories and public pull requests where `pr_receipt_footer` stays at its default (`false`) are not included in the public count.
+
+### Weekly shields.io endpoint badge
+
+Every Monday at 08:00 UTC, `.github/workflows/receipt-count.yml` runs `bin/gstack-receipt-count --verify-self --json --badge-out ...` using only `GITHUB_TOKEN` and publishes the resulting shields.io endpoint JSON to the repository's orphan `badges` branch without touching `main`.
+
+The badge JSON follows the shields.io endpoint schema (`schemaVersion: 1`, `label`, `message`, `color`, `namedLogo`) and is served from:
+
+```text
+https://raw.githubusercontent.com/garrytan/gstack/badges/receipt-count.json
+```
+
+Shields.io renders that endpoint at:
+
+```text
+https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgarrytan%2Fgstack%2Fbadges%2Freceipt-count.json
+```
+
+### Search undercount safeguard
+
+GitHub Search can miss pull requests during indexing lag or on very long pull request bodies. Every weekly run passes `--verify-self`, which reads recent merged pull requests directly from `garrytan/gstack` (up to `--self-limit`, default 100) through the repository Pulls API, verifies their records, and checks whether GitHub Search returned each of those exact pull request numbers. The check compares opted-in footer pull requests when any exist in the sample, or verified `gstack-ship-receipt` pull requests before any opted-in pull request has merged.
+
+If GitHub Search misses more than 10% of that direct census during an unfiltered merged count, the tool refuses to publish a misleading global undercount. Instead, it sets `scope` to `"repo-only"`, publishes only the verified `garrytan/gstack` census onto the badge (labeled `garrytan/gstack shipped` for opted-in footer pull requests or `garrytan/gstack receipts` when falling back to the receipt census, and noting the inspected window when the sample is bounded), and includes the full comparison in the JSON report. Explicit `--repo` filters and non-merged `--state` queries keep their requested scope while still reporting the `self_census` diagnostic.
+
+### Reproduce the count locally
+
+Run the public count yourself from a gstack checkout:
+
+```bash
+# Global verified count with self-census check (JSON report, no file written)
+bin/gstack-receipt-count --verify-self --json --dry-run
+
+# Single-repository count that writes a shields.io endpoint JSON file
+bin/gstack-receipt-count --repo garrytan/gstack --badge-out ./receipt-count.json
+```
+
+The command works without credentials against public repositories. Setting `GITHUB_TOKEN` (or running `gh auth login` on `github.com`) raises GitHub's API rate limits from 10 to 30 search requests per minute and 60 to 5,000 core requests per hour. When pagination hits the Search API ceiling or GitHub returns `incomplete_results: true`, the CLI exits non-zero with a coded error rather than printing a partial total.

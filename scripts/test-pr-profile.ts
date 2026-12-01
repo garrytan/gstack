@@ -283,6 +283,7 @@ export const FREE_ONLY_PR_FILES = [
   '.github/workflows/plain-title.yml',
   '.github/workflows/pr-title-sync.yml',
   '.github/workflows/quality-gate.yml',
+  '.github/workflows/receipt-count.yml', // Weekly public PR receipt count badge workflow; runs bin/gstack-receipt-count, never runs or feeds a paid case.
   '.github/workflows/scorecard.yml',
   '.github/workflows/skill-docs.yml',
   '.github/workflows/test-changes.yml',
