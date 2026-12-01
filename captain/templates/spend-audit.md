@@ -14,47 +14,55 @@ price, never billed.
 | `REREAD_RATIO` | `<100>` until the calibration week below sets the crew's own figure |
 | `STALL_HOURS` | `<8>` |
 | `STANDING_ROTATE` | 250M own tokens or 3 days ([Lane context](../../crew/docs/captain.md#lane-context) owns this rule) |
-| `SNAPSHOT` | `<path under the machine's work folder or a drive handoff for yesterday's figures>` |
+| `SNAPSHOT` | `<a drive path for yesterday's figures, such as handoffs/spend-audit-snapshot.json>` |
 
 ## The program
 
 On Capy, run this inside one `execute` program. It reads the crew's threads, changes no
 thread, and writes only `SNAPSHOT`. Each thread's cost is a running total, so the window's
-spend is today's total minus yesterday's snapshot; a thread missing from the snapshot counts
-its whole total. The controller's own thread is not in its crew list: add its line by hand
-from `tools.thread.get`.
+spend is today's total minus the snapshot's; threads quiet today keep their old snapshot
+line. Keep `SNAPSHOT` in the controller's drive whenever an automation runs the audit,
+because each automation thread starts on a fresh machine. With no snapshot to read, the run
+only records a baseline and the top five and reread sections wait for tomorrow. The
+controller's own thread is not in its crew list: add its line by hand from
+`tools.thread.get`. The program counts own tokens for the 250M side of rotation; the 3-day
+side is checked by hand.
 
 ```js
+const CONTROLLER = "<controller thread code>";
 const SNAPSHOT = "<path>";
 const WINDOW_HOURS = 24, REREAD_RATIO = 100, STALL_HOURS = 8;
 const since = new Date((await now()) - WINDOW_HOURS * 3600e3).toISOString();
-const usd = s => Number(String(s ?? "0").replace(/[$,]/g, "")) || 0;
-let prev = {};
+const usd = s => Number(String(s).replace(/[$,]/g, ""));
+let prev = null;
 try { prev = JSON.parse((await tools.capy.read({ path: SNAPSHOT })).content); } catch {}
 const rows = []; let cursor;
 do {
-  const page = await tools.thread.list({ scope: "crew", updated_since: since, include_archived: true, limit: 100, cursor });
+  const page = await tools.thread.list({ captain: CONTROLLER, updated_since: since, include_archived: true, limit: 100, cursor });
   for (const t of page.items) {
-    const k = t.cost?.token_kinds ?? {};
-    const cur = [usd(t.cost?.dollars), (k.uncached_input ?? 0) + (k.cache_write ?? 0), k.cache_read ?? 0, k.output ?? 0, t.cost?.tokens ?? 0];
-    const d = cur.map((v, i) => v - (prev[t.code]?.[i] ?? 0));
-    rows.push({ code: t.code, title: t.title, cur, spent: Math.round(d[0] * 100) / 100, uncached: d[1], cache_read: d[2], output: d[3], tokens: cur[4] });
+    if (!t.cost?.token_kinds) throw new Error(`no cost on ${t.code}: run this from the controller or name CONTROLLER`);
+    const k = t.cost.token_kinds;
+    const cur = [usd(t.cost.dollars), (k.uncached_input ?? 0) + (k.cache_write ?? 0), k.cache_read ?? 0, k.output ?? 0];
+    const d = cur.map((v, i) => v - (prev?.[t.code]?.[i] ?? 0));
+    rows.push({ code: t.code, title: t.title, cur, spent: Math.round(d[0] * 100) / 100, uncached: d[1], cache_read: d[2], output: d[3], own_tokens: t.cost.own?.tokens ?? t.cost.tokens });
   }
   cursor = page.cursor;
 } while (cursor);
 const stalled = []; cursor = undefined;
 do {
-  const page = await tools.thread.list({ scope: "crew", status: ["idle", "waiting", "failed"], limit: 100, cursor });
+  const page = await tools.thread.list({ captain: CONTROLLER, status: ["idle", "waiting", "failed"], limit: 100, cursor });
   for (const t of page.items) if ((t.idle_seconds ?? 0) >= STALL_HOURS * 3600)
     stalled.push({ code: t.code, status: t.status, idle_h: Math.round(t.idle_seconds / 3600), open_prs: t.open_pull_requests.map(p => p.repo + "#" + p.number) });
   cursor = page.cursor;
 } while (cursor);
-await tools.capy.write({ path: SNAPSHOT, content: JSON.stringify(Object.fromEntries(rows.map(r => [r.code, r.cur]))) });
+await tools.capy.write({ path: SNAPSHOT, content: JSON.stringify({ ...prev, ...Object.fromEntries(rows.map(r => [r.code, r.cur])) }) });
+const past_250m = rows.filter(r => r.own_tokens > 250e6).map(r => r.code);
+if (!prev) return { baseline_only: true, threads: rows.length, past_250m, stalled };
 return {
   top5: [...rows].sort((a, b) => b.spent - a.spent).slice(0, 5).map(({ code, title, spent }) => ({ code, title, spent })),
   reread: rows.filter(r => r.output > 0).map(r => ({ code: r.code, ratio: Math.round(r.uncached / r.output), uncached: r.uncached, cache_read: r.cache_read, output: r.output }))
     .sort((a, b) => b.ratio - a.ratio).slice(0, 10).map(r => ({ ...r, flag: r.ratio > REREAD_RATIO })),
-  past_250m: rows.filter(r => r.tokens > 250e6).map(r => r.code),
+  past_250m,
   stalled,
 };
 ```

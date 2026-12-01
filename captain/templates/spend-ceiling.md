@@ -38,21 +38,23 @@ number and starts blank.
 ## The check
 
 On Capy, run this inside one `execute` program from the controller or any thread in its
-crew. It reads the crew's rolled-up spend and changes nothing. Record
+crew, naming the controller. It reads the crew's rolled-up spend and changes nothing. Record
 `total_list_usd` at each `WEEK_RESET` as `WEEK_START_LIST_USD`.
 
 ```js
+const CONTROLLER = "<controller thread code>";
+const WARN_AT = [75, 100];       // WARN_AT, in percent
 const WEEK_START_LIST_USD = 0;   // total_list_usd recorded at the last WEEK_RESET
 const CREW_SHARE = 0;            // this crew's weekly share, list-price dollars
 const SEAT_METERED = [];         // e.g. ["<provider>/<model>"]
-const s = await tools.captain.status({});
+const s = await tools.captain.status({ captain: CONTROLLER });
 const spent = s.spend.total_list_usd - WEEK_START_LIST_USD;
 const pct = CREW_SHARE ? Math.round(100 * spent / CREW_SHARE) : null;
 return {
   as_of: s.as_of,
   spent_list_usd: Math.round(spent * 100) / 100,
   share_pct: pct,
-  level: pct === null ? "NO_SHARE_SET" : pct >= 100 ? "STOP_NEW_THREADS" : pct >= 75 ? "WARN" : "OK",
+  level: pct === null ? "NO_SHARE_SET" : pct >= WARN_AT[1] ? "STOP_NEW_THREADS" : pct >= WARN_AT[0] ? "WARN" : "OK",
   tripwire: s.spend.by_model
     .filter(m => SEAT_METERED.includes(m.model_id) && m.route === "paid" && m.charged_usd > 0)
     .map(m => `${m.model_id} billed ${m.charged_usd}`),
