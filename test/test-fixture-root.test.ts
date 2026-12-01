@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FIXTURE_MARKER } from '../lib/fixture-marker';
-import { shipFixture } from './helpers/ship-bin-fixture';
+import { RELEASE, shipFixture } from './helpers/ship-bin-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -74,5 +74,21 @@ describe('the per-process test fixture root (GST-1695)', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(fs.readFileSync(report, 'utf8'))).toEqual({ tmp: work, root: process.env.GSTACK_TEST_TMP });
     expect(fs.readdirSync(work).sort()).toEqual(['nested.test.ts', 'report.json']);
+  });
+
+  // Value: protects=shipFixture().run() executes both bash-shebang and bun-shebang scripts through runScriptSync on
+  //   Windows and POSIX instead of failing with ENOENT/undefined status (Windows Free Tests 46617126183);
+  //   fails_when=shipFixture().run() calls raw spawnSync on extensionless shebang scripts; seam=test/helpers/ship-bin-fixture.ts
+  test('shipFixture.run executes bash-shebang and bun-shebang scripts cross-platform', () => {
+    const fx = shipFixture();
+    const binDir = path.dirname(RELEASE);
+    try {
+      const wtree = fx.run(path.join(binDir, 'gstack-wtree'), []);
+      expect(wtree.status, wtree.stderr).toBe(0);
+      expect(wtree.stdout.trim()).toMatch(/^[0-9a-f]{40,64}$/);
+      const docs = fx.run(path.join(binDir, 'gstack-docs-candidate'), ['--help']);
+      expect(docs.status, docs.stderr).toBe(0);
+      expect(docs.stdout).toContain('gstack-docs-candidate');
+    } finally { fx.cleanup(); }
   });
 });

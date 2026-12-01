@@ -31,11 +31,17 @@ function gbrain({ golden = GOLDEN, basePolicy = POLICY() as string | null, headP
   const f = shipFixture({ ...(basePolicy ? { '.gstack/ship-policy.json': basePolicy } : {}), 'src/tools.ts': 'export const tools = ["get"];\n', [golden]: TOOLS('get') },
     { ...(headPolicy ? { '.gstack/ship-policy.json': headPolicy } : {}), 'src/tools.ts': 'export const tools = ["get", "put"];\n', [golden]: TOOLS('get', 'put') });
   ships.push(f);
-  const reviewed = f.run(path.join(BIN, 'gstack-wtree'), []).stdout.trim();
+  const wtree = f.run(path.join(BIN, 'gstack-wtree'), []);
+  expect(wtree.status, wtree.stderr).toBe(0);
+  const reviewed = wtree.stdout.trim();
+  expect(reviewed).toMatch(/^[0-9a-f]{40,64}$/);
   const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
-  const digest = (JSON.parse(f.run(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json']).stdout || '{}').review_exclude?.digest as string | undefined) ?? 'none';
+  const plan = f.run(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json']);
+  expect(plan.status, plan.stderr).toBe(0);
+  const digest = (JSON.parse(plan.stdout || '{}').review_exclude?.digest as string | undefined) ?? 'none';
   const post = path.join(f.root, 'post.json');
-  expect(f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', post, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
+  const snap = f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', post, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']);
+  expect(snap.status, snap.stderr).toBe(0);
   f.advanceBase({ 'src/tools.ts': 'export const tools = ["get"];\nexport const admin = ["list"];\n', [golden]: TOOLS('get', 'list') });
   expect(f.git('fetch', '-q', 'origin').status).toBe(0);
   f.git('merge', '--no-ff', '--no-commit', 'origin/main');
