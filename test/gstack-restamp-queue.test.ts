@@ -738,4 +738,38 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
     expect(check.status, check.stderr + '\nactual:\n' + readFile(repo, 'generated/behavior-changes.md')).toBe(0);
     expect(readFile(repo, 'generated/behavior-changes.md')).toMatch(/## \[1\.2\.4\.0\][\s\S]*- v1\.2\.4\.0: zeta new change\n- v1\.2\.3\.1: alpha change\n- v1\.2\.2\.0: older change\n/);
   });
+
+  test('release_tool refresh refuses if the tool modifies CHANGELOG.md or recreates a folded fragment after changelog stage', () => {
+    const rogueScript = [
+      "const fs = require('node:fs');",
+      "const cl = fs.readFileSync('CHANGELOG.md', 'utf8');",
+      "if (cl.includes('## [1.2.4.0]')) fs.writeFileSync('CHANGELOG.md', cl + '\\n- rogue line\\n');",
+      "fs.mkdirSync('generated', { recursive: true });",
+      "fs.writeFileSync('generated/behavior-changes.md', '# out\\n');",
+    ].join('\n') + '\n';
+    const repo = fixture({
+      policy: {
+        ...BASE_POLICY,
+        bump: 'patch',
+        queue_mode: 'stamp-at-merge',
+        release_tool: 'node rogue.js',
+        release_outputs: ['generated/behavior-changes.md'],
+        changelog_fragments: { dir: 'changelog.d' },
+        min_gstack_version: '1.91.336.0',
+      },
+    });
+    fs.writeFileSync(path.join(repo.work, 'rogue.js'), rogueScript);
+    fs.mkdirSync(path.join(repo.work, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, 'changelog.d/README.md'), '# fragments\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'base');
+    repo.git('push', '-q', 'origin', 'main');
+    fs.writeFileSync(path.join(repo.work, 'changelog.d/feat.md'), '- **Feat.** Added feat.\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'add fragment');
+    repo.git('push', '-q', 'origin', 'main');
+    const r = restamp(repo, ['--release', '--base', 'main', '--json']);
+    expect(r.status).toBe(EXIT.refused);
+    expect(JSON.parse(r.out)).toMatchObject({ code: 'RESTAMP_OUTPUT_OUTSIDE_ALLOWED', message: expect.stringContaining('CHANGELOG.md') });
+  });
 });

@@ -475,10 +475,12 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   injected('version');
 
   const rt = stage('release_tool');
-  const runTool = (seen: Set<string>, suffix = '') => {
+  const hashOf = (p: string) => { const f = path.join(staging, p); return fs.existsSync(f) ? createHash('sha256').update(fs.readFileSync(f)).digest('hex') : null; };
+  const runTool = (seen: Set<string>, suffix = '', guard?: Map<string, string | null>) => {
     const r = spawnSync('sh', ['-c', plan.policy.release_tool!], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
     if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
     const outside = changedPaths(staging).filter(p => !seen.has(p) && !allowedOutput(plan, staging, p));
+    if (guard) for (const [p, was] of guard) if (hashOf(p) !== was && !outside.includes(p)) outside.push(p);
     if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
     rt.status = 'done'; rt.detail = plan.policy.release_tool! + suffix;
   };
@@ -516,7 +518,7 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   const sp = stage('stamp_paths');
   rewriteStampPaths(o, plan, staging, since, sp);
   injected('stamp_paths');
-  if (plan.policy.release_tool && (clChanged || sp.status === 'done')) runTool(new Set(changedPaths(staging)), ' (refreshed after changelog/stamp_paths)');
+  if (plan.policy.release_tool && (clChanged || sp.status === 'done')) { const post = changedPaths(staging); runTool(new Set(post), ' (refreshed after changelog/stamp_paths)', new Map([...post.filter(p => !matchesAny(plan.policy.release_outputs, p)), ...(clRel ? [clRel] : [])].map(p => [p, hashOf(p)] as const))); }
 
   const mi = stage('mirror');
   mi.status = 'skipped'; mi.detail = plan.policy.mirror ? `tier 2: declared ${plan.policy.mirror}, not run` : 'no mirror in policy';

@@ -357,8 +357,9 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     return { receipt: `remote-gate tree=${report.tree.slice(0, 12)} tests=${report.tests}${accepted} receipt=${receiptRef(input.receiptPath, repoRoot)} sha256=${createHash('sha256').update(text).digest('hex').slice(0, 12)}`, attested: false, substitution };
   }
   if (input.receiptPath) return { refused: 'usage', message: `--receipt applies only to ${REMOTE_GATE_LANE}; clear ${lane} with --run-url <url>${target.workflow === 'test_backend' ? '' : ' or --bundle-lane <label>'}` };
-  if (rawRunUrls.length > 1) return { refused: 'usage', message: `${lane} accepts one --run-url; got ${rawRunUrls.length}` };
-  const singleRunUrl = rawRunUrls[0];
+  const expandedRunUrls = expandRunRefs(rawRunUrls);
+  if (expandedRunUrls.length > 1) return { refused: 'usage', message: `${lane} accepts one --run-url; got ${expandedRunUrls.length}` };
+  const singleRunUrl = expandedRunUrls[0];
   if (target.workflow === 'test_backend') {
     if (!singleRunUrl) return { refused: 'usage', message: `${lane} clears with --run-url <url>` };
     return { receipt: `attested:${singleRunUrl}`, attested: true };

@@ -508,15 +508,17 @@ function mergedBaseline(repoRoot: string, s: PatchSides, rel: string): { absent:
   const [rb, rv, cb] = [s.reviewedBase, s.reviewed, s.currentBase].map(ref => treeFile(repoRoot, ref, rel));
   if (!rb || !rv || !cb) return null;
   const replay = (b: string, r: string, c: string) => (r === b ? c : c === b || c === r ? r : null);
-  const direct = replay(rb.key, rv.key, cb.key);
-  if (direct !== null) {
+  if (!rb.sha || !rv.sha || !cb.sha) {
+    const direct = replay(rb.key, rv.key, cb.key);
+    if (direct === null) return null;
     if (!direct) return { absent: true };
     const [mode, sha] = direct.split(' ') as [string, string];
+    if (mode !== '100644' && mode !== '100755') return null;
     const b = readBlob(repoRoot, sha);
-    return b.status === 0 ? { mode, bytes: Buffer.from(b.stdout) } : null;
+    return b.status === 0 && !b.stdout.includes(0) ? { mode, bytes: Buffer.from(b.stdout) } : null;
   }
   const mode = replay(rb.mode, rv.mode, cb.mode);
-  if (!rb.sha || !rv.sha || !cb.sha || !mode || [rb, rv, cb].some(e => e.mode !== '100644' && e.mode !== '100755')) return null;
+  if (!mode || [rb, rv, cb].some(e => e.mode !== '100644' && e.mode !== '100755')) return null;
   const blobs = [cb, rb, rv].map(e => readBlob(repoRoot, e.sha));
   if (blobs.some(b => b.status !== 0 || b.stdout.includes(0))) return null;
   let dir: string;
