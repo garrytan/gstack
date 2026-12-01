@@ -1210,9 +1210,9 @@ with no Bun warning.
 ### `SETUP_BUN_NONINTERACTIVE: cannot prompt to auto-install Bun <version> in a non-interactive shell.`
 
 **Meaning.** `./setup` needed to install or upgrade Bun (missing or below the
-security floor), but stdin or stdout is not an interactive terminal (or
-`--quiet` was passed), and neither `--yes` nor `GSTACK_INSTALL_BUN=1` was
-set. Setup fails fast instead of hanging on a prompt.
+security floor), but stdin, stdout, or stderr is not an interactive terminal
+(or `--quiet` was passed), and neither `--yes` nor `GSTACK_INSTALL_BUN=1`
+was set. Setup fails fast instead of hanging on a prompt.
 
 **What is kept.** Nothing was downloaded, unpacked, or changed.
 
