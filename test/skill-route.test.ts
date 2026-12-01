@@ -580,14 +580,16 @@ describe('bug-fix discipline nudge', () => {
     expect(BUG_DISCIPLINE_HINT).not.toContain('\n');
     expect(/^[\x20-\x7E]+$/.test(BUG_DISCIPLINE_HINT)).toBe(true);
     expect(BUG_DISCIPLINE_HINT.length).toBeGreaterThanOrEqual(400);
-    expect(BUG_DISCIPLINE_HINT.length).toBeLessThanOrEqual(650);
+    expect(BUG_DISCIPLINE_HINT.length).toBeLessThanOrEqual(750);
     const jsonOut = JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: BUG_DISCIPLINE_HINT } });
-    expect(jsonOut.length).toBeLessThanOrEqual(650);
+    expect(jsonOut.length).toBeLessThanOrEqual(850);
     expect(BUG_DISCIPLINE_HINT).toContain('UserPromptSubmit hook');
     expect(BUG_DISCIPLINE_HINT).toContain('off: gstack-config set skill_routing off');
     expect(BUG_DISCIPLINE_HINT).toContain('Minimal diff');
     expect(BUG_DISCIPLINE_HINT).toContain('Protect existing tests');
     expect(BUG_DISCIPLINE_HINT).toContain('verified snapshot');
+    expect(BUG_DISCIPLINE_HINT).toContain('symmetric sibling paths');
+    expect(BUG_DISCIPLINE_HINT).toContain('existing harness and conventions');
     expect(BUG_DISCIPLINE_HINT).toContain('regression test or runnable check');
   });
 
