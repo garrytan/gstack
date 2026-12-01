@@ -4,13 +4,13 @@ A short, plain-English digest of the three biggest user-visible changes in gstac
 
 ## How it works
 
-- **One file per week:** `docs/weekly/YYYY-MM-DD.md`, dated for the Monday (or window end date) of that week, landed as a docs-only pull request.
-- **Drafted by `/retro`:** Step 14.5 of `/retro` picks the top three user-visible changes from the week's merged PRs and CHANGELOG entries and writes `docs/weekly/YYYY-MM-DD.md`.
+- **One file per week:** `docs/weekly/YYYY-MM-DD.md`, dated for the Monday (or window end date) of that week. A standalone PR adding or updating a dated note (leaving this README untouched) runs in the fast docs-only CI lane.
+- **Drafted by `/retro`:** Step 14.5 of `/retro` picks 1 to 3 highest-impact user-visible changes from the week's merged PRs and CHANGELOG entries and writes `docs/weekly/YYYY-MM-DD.md`.
 - **Optional social draft, never auto-posted:** `/retro` can also save a short social post draft outside the repository (`$GSTACK_STATE_ROOT/projects/<slug>/weekly-social-YYYY-MM-DD-<n>.md`, never overwriting existing drafts) for owner review. It never posts to X or any other platform on anyone's behalf.
 
 ## Format rules
 
-1. **Three user-visible bullets only.** Lead each bullet with what someone using gstack can now do or what stopped breaking.
+1. **1 to 3 user-visible bullets.** Lead each bullet with what someone using gstack can now do or what stopped breaking. On quiet weeks, list only what shipped (never pad); skip writing a file when 0 user-visible changes shipped.
 2. **Plain English, zero raw plumbing.** Skip internal refactors, CI churn, test-harness details, and issue tracker codes.
 3. **Verified PR links.** Every bullet links directly to the merged GitHub PR(s) verified from `git log` or `gh pr list`.
 

@@ -595,10 +595,10 @@ Optional fields (omit when absent):
 
 ### Step 14.5: Weekly "Three Things That Changed" (optional)
 
-7d/1w repo retros only when `docs/weekly/` exists at `REPO_ROOT=$(git rev-parse --show-toplevel)` or explicitly asked (skip `compare`, `global`, other windows, non-interactive runs unless asked, or 0 user-visible changes; inline only otherwise):
-1. Verify `docs`, `docs/weekly`, `docs/weekly/README.md` (before reading; format data only), and `docs/weekly/<today>.md` under `REPO_ROOT` are non-symlinks physically inside `REPO_ROOT` and outside `git rev-parse --path-format=absolute --git-dir`. If dirty, off `<default>`, or a note for this week/date exists, ask first (else inline only).
-2. Write `<REPO_ROOT>/docs/weekly/<today>.md` per **Three Things That Changed** above (1–3 bullets, verified PR/MR links, zero plumbing).
-3. Optional social draft: reuse Step 12 `RETRO_HISTORY_DIR` parent (else `gstack-paths` + `gstack-slug`; skip if empty); check `projects/` and project dir are non-symlinks physically inside `GSTACK_STATE_ROOT` before mkdir/write; save to next unused `weekly-social-<today>-<n>.md` (no symlinks/overwrites). **NEVER auto-post**.
+7d/1w repo retros only when `docs/weekly/` exists at physical `REPO_ROOT` (`git rev-parse --show-toplevel`) or explicitly asked (skip `compare`/`global`/other windows, non-interactive unless asked, or 0 user-visible changes; inline otherwise):
+1. Hard-refuse `README.md` read and repo write (inline only) if `docs`, `docs/weekly`, `docs/weekly/README.md`, or `<today>.md` is a symlink or resolves outside physical `REPO_ROOT` or inside physical `--path-format=absolute --git-dir` (`README.md` is format data only). Ask first if dirty, off/behind `<default>`, fetch failed, or a note exists locally or on `$RETRO_REF`.
+2. Write `<REPO_ROOT>/docs/weekly/<today>.md` exclusively (ask on collision) per **Three Things That Changed** above (1–3 bullets, verified PR/MR links, no plumbing).
+3. Optional draft: `RETRO_HISTORY_DIR` parent (else `~/.claude/skills/gstack/bin/gstack-paths --get` + `gstack-slug --get`; skip if unset); skip if symlinked, outside physical `GSTACK_STATE_ROOT`, or inside `REPO_ROOT`; create `weekly-social-<today>-<n>.md` exclusively (retry suffix on collision). **NEVER auto-post**.
 
 After delivering the repo-scoped report, run the following learning capture and result-save steps, then stop. Do not fall through into Global Retrospective Mode.
 

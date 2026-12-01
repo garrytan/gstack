@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { classifyDocsOnly, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
+import { classifyDocsOnly, classifyEntries, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
 import { addedLines, brokenLinks } from '../lib/doc-links';
 import { mergedChecksFor } from '../lib/land-docs-only';
 import { landPolicyErrors } from '../lib/land-merged-checks';
@@ -235,13 +235,17 @@ describe('link check', () => {
 });
 
 test('every test that reads docs by directory or lists every tracked file is registered', () => {
-  const READER = /\['ls-files', '-z'\]|git\(\['ls-files', '-z'\]\)|git\('ls-files', '-z'\)|'ls-files', '-z', '--cached', '--others'|join\(ROOT, '(?:docs|changelog\.d)'\)/;
+  const READER = /\['ls-files', '-z'\]|git\(\['ls-files', '-z'\]\)|git\('ls-files', '-z'\)|'ls-files', '-z', '--cached', '--others'|join\(ROOT, '(?:docs|changelog\.d)'(?:, '[^'.]+')*\)/;
   const listed = new Set([...DOCS_READER_TESTS.flatMap(t => t.tests), ...Object.keys(DOCS_READER_EXEMPT)]);
   for (const f of listed) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
   const files = (spawnSync('git', ['ls-files', '-z', '--', 'test'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').split('\0')
     .filter(f => f.endsWith('.ts') && f !== 'test/docs-only.test.ts' && !f.startsWith('test/fixtures/'));
   const unregistered = files.filter(f => READER.test(fs.readFileSync(path.join(ROOT, f), 'utf8')) && !listed.has(f));
   expect(unregistered.map(f => `${f} reads docs by directory or every tracked file; add it to DOCS_READER_TESTS or DOCS_READER_EXEMPT in lib/docs-only.ts`)).toEqual([]);
+
+  const weekly = classifyEntries([{ status: 'A', path: 'docs/weekly/2026-12-07.md', mode: '100644', oldMode: '000000' }], ROOT, () => []);
+  expect(weekly.docsOnly).toBe(true);
+  expect(weekly.tests).toContain('test/retro-weekly-changelog.test.ts');
 });
 
 describe('land and pregate use the same class', () => {
