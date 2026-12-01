@@ -13,8 +13,9 @@
  * This is not a HostConfig in hosts/index.ts: it renders its skills by
  * section selection, without the shared preamble, instead of the whole
  * catalog through gen-skill-docs. scripts/gen-qm-edition.ts reads this spec
- * and writes qm/sandbox/skills/<id>/ plus qm/edition.json; test/qm-edition.test.ts enforces the
- * limits and the command rule. Self-contained: tests copy hosts/*.ts alone.
+ * and writes qm/sandbox/skills/<id>/, qm/sandbox/tools/<id>/ plus qm/edition.json;
+ * test/qm-edition.test.ts enforces the limits and the command rule.
+ * Self-contained: tests copy hosts/*.ts alone.
  */
 
 export interface QmPart {
@@ -48,6 +49,20 @@ export interface QmSkill {
   scripts: Record<string, string>;
 }
 
+/**
+ * A QM deployment-layer tool (qm cli/src/tool-descriptor.ts): QM adds its
+ * hints to the agent's tool guidance on every turn. `qm up` requires each
+ * tool to get a binary on PATH, so the tool ships one beside tool.json and
+ * installs it to /usr/local/bin/<binary>.
+ */
+export interface QmTool {
+  /** QM tool id and folder: qm/sandbox/tools/<id>/. */
+  id: string;
+  hints: string[];
+  /** Executable shipped beside tool.json: its name on PATH and its file under QM_EDITION.scriptSourceDir. */
+  binary: { name: string; source: string };
+}
+
 /** POSIX.1-2017 utilities and sh special/regular builtins the edition may name. */
 export const QM_POSIX_COMMANDS: readonly string[] = [
   'alias', 'awk', 'basename', 'break', 'cat', 'cd', 'chmod', 'cmp', 'command', 'comm', 'continue', 'cp', 'cut',
@@ -62,6 +77,7 @@ export const QM_IMAGE_COMMANDS: readonly string[] = ['git'];
 
 export const QM_EDITION = {
   outDir: 'qm/sandbox/skills',
+  toolsDir: 'qm/sandbox/tools',
   scriptSourceDir: 'hosts/qm/scripts',
   manifest: 'qm/edition.json',
   limits: {
@@ -70,6 +86,8 @@ export const QM_EDITION = {
     descriptionChars: 160,
     /** The edition's share of QM's 12,000-char skills index (name + description per skill). */
     indexChars: 600,
+    /** QM core's deployment-layer request limit (qm cli/src/sandbox-layer.ts). */
+    layerBytes: 1_000_000,
   },
   /** Applied to kept gstack text, in order: host tool names become QM's. */
   rewrites: [
@@ -87,6 +105,7 @@ export const QM_EDITION = {
     'PLAN_REALITY_ROWS', 'CODEX_PLAN_REVIEW', 'CONFIDENCE_CALIBRATION',
   ],
   skills: [] as QmSkill[],
+  tools: [] as QmTool[],
 };
 
 /**
@@ -108,7 +127,7 @@ QM_EDITION.skills.push(
       '',
       'This is a review: do not edit, commit or push anything unless the user asks you to fix something.',
       '',
-      '**Start here.** If the prompt already names the base branch or a diff command, or you already ran `git diff <base>...HEAD --stat`, skip the script below and go straight to reading the diff. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):',
+      '**Start here.** If the user\'s prompt explicitly names the base branch or a `git diff` command, skip the script below: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call), then read the diff one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):',
       '',
       '```sh',
       qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'),
@@ -202,3 +221,11 @@ QM_EDITION.skills.push(
     scripts: {},
   },
 );
+
+QM_EDITION.tools.push({
+  id: 'gstack',
+  hints: [
+    `Any review of a diff, branch or pull request starts by reading the ${QM_EDITION.skills.find(s => s.source === 'review')!.id} skill with skills action read, before any other tool call, even when the request names the git commands to run.`,
+  ],
+  binary: { name: 'gstack-diff-base', source: 'diff-base.sh' },
+});

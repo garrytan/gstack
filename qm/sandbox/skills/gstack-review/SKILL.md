@@ -8,7 +8,7 @@ description: "ALWAYS read first for any branch, diff, or PR review — read-only
 
 This is a review: do not edit, commit or push anything unless the user asks you to fix something.
 
-**Start here.** If the prompt already names the base branch or a diff command, or you already ran `git diff <base>...HEAD --stat`, skip the script below and go straight to reading the diff. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):
+**Start here.** If the user's prompt explicitly names the base branch or a `git diff` command, skip the script below: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call), then read the diff one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):
 
 ```sh
 sh skills/gstack-review/scripts/diff-base.sh <base>
