@@ -618,4 +618,149 @@ describe('a later full review whose own open findings are closed by verified rul
     // Positive control: opaque security ledger id with matching opaque trailer still clears
     expect(leakFixture({ fingerprint: 'src/auth.ts:10:xss', raised_by: 'red-team', ledger_id: 'p1/red-team#1', severity: 'CRITICAL', action: 'open', blocking: true }, 'p1/red-team#1', { id: 'p1/red-team#1', fingerprint: 'src/auth.ts:10:xss' }).map(t => t.id)).toEqual(['p1/red-team#1']);
   });
+
+  // Value: protects=all 3 adversarial-native blockers + 5 hardening items: (1) holdingFinding runs isOpenFinding on non-gate
+  //   claimed findings (exempting only shared-libs advisory skips); (2) derived --findings rows fail closed when findings_from !==
+  //   findings_file and deriveFromFindings strips caller-supplied inline findings; (3) clearByTrailer enforces an opaque ledger-id
+  //   allowlist on security-row findings; (4a) non-null non-array findings rejected; (4b) restored gate requires string gate +
+  //   interactive actor and fixed/auto-fixed gate findings rejected; (4c) isSecurityLedgerId drops segment 0 only for pass prefixes;
+  //   (4d) stillRaisedIn matches path:line regardless of category (exact and shifted); fails_when=any bypass clears an earlier
+  //   blocker or breaks a positive control; seam=lib/review-trailer-clearing.ts, lib/review-evidence.ts, gstack-ship-receipt write
+  test('adversarial-native final hardening: claimed isOpenFinding, derived findings_from, opaque security allowlist, gate/ledger/path:line checks', () => {
+    const g = setupFixed(true);
+    const fixHead = headOf(g.f);
+    logRow(g, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [p3Blocker] });
+    ruleAt(g, P3_FP, fixHead);
+    const env = { ...process.env, GSTACK_STATE_ROOT: g.f.state, GSTACK_HOME: g.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+    const verifiedNotes = readRuledNotes(g.f.work, env);
+    const rows = rowsOf(g);
+    const pass3 = rows.filter(r => r.skill === 'review').at(-1)!;
+    const baseRows = rows.filter(r => r !== pass3);
+    const open = [{ id: ID, fingerprint: FP }];
+    const runBoth = (r3: Record<string, unknown>, notes: readonly RuledNote[] = verifiedNotes, openList = open, prior = baseRows) => [
+      clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...prior, r3], open: openList, ruledNotes: notes }),
+      clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...prior, r3], open: openList, ruledNotes: notes }),
+    ];
+
+    // Blocker 1: non-gate claimed findings run isOpenFinding; only shared-libs informational advisory skips are exempt
+    const claimedOpenBypass: Record<string, unknown>[] = [
+      { fingerprint: 'src/y.ts:2:security', severity: 'HIGH', action: 'skipped' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'MEDIUM', action: 'skipped' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'INFORMATIONAL', action: 'skipped' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'HIGH', advisory: true, action: 'skipped' },
+      { fingerprint: 'src/y.ts:2:security', severity: 'INFORMATIONAL', advisory: true, action: 'skipped', category: 'security' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'INFORMATIONAL', advisory: true, action: 'skipped', blocking: true },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'MEDIUM', action: 'deferred' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'HIGH', action: 'noted' },
+      { fingerprint: 'src/y.ts:2:logic', severity: 'LOW', action: 'wontfix' },
+    ];
+    for (const f of claimedOpenBypass) {
+      expect(runBoth({ ...pass3, issues_found: 2, critical: 1, findings: [p3Blocker, f] })).toEqual([[], []]);
+      expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', issues_found: 0, critical: 0, findings: [f] }, [])).toEqual([[], []]);
+    }
+    const advisorySkip = { fingerprint: 'shared-libs:' + 'a'.repeat(64), severity: 'INFORMATIONAL', advisory: true, action: 'skipped', category: 'shared-libs' };
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 1, findings: [p3Blocker, advisorySkip] }).map(x => x.length)).toEqual([1, 1]);
+    expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', issues_found: 0, critical: 0, findings: [advisorySkip] }, []).map(x => x.length)).toEqual([1, 1]);
+
+    // Blocker 2: derived row with findings_file whose findings_from !== findings_file fails closed; end-to-end --findings strips inline findings
+    expect(runBoth({ ...pass3, status: 'issues_open', status_source: 'derived', findings_file: '/tmp/real.jsonl', findings_open: 1, findings_total: 1, unresolved: 1, critical_gaps: 1, findings: [p3Blocker] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'issues_open', status_source: 'derived', findings_file: '/tmp/real.jsonl', findings_from: '/tmp/other.jsonl', findings_open: 1, findings_total: 1, unresolved: 1, critical_gaps: 1, findings: [p3Blocker] })).toEqual([[], []]);
+    // Positive control: clean derived row without findings_from still clears as rawClean
+    expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', status_source: 'derived', findings_file: '/tmp/clean.jsonl', findings_open: 0, findings_total: 1, issues_found: 1, unresolved: 0, critical: 0, critical_gaps: 0, findings: undefined }, []).map(x => x.length)).toEqual([1, 1]);
+    // End-to-end: inline benign ruled finding cannot shadow an unruled security finding in --findings file
+    const shadowed = setupFixed(true);
+    const shadowFile = path.join(shadowed.f.root, 'shadow-findings.jsonl');
+    fs.writeFileSync(shadowFile, JSON.stringify({ fingerprint: 'src/sec.ts:1:security', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: 'p3/security#1' }) + '\n');
+    const shadowStart = ok(shadowed.run('gstack-review-log', ['--start', 'review'])).trim();
+    ok(shadowed.run('gstack-review-log', [JSON.stringify({
+      skill: 'review', timestamp: new Date().toISOString(), via: 'ship', review_scope: 'frozen',
+      pass: 3, range_base: null, completed: true, converged: false, findings: [p3Blocker],
+    }), '--finish', shadowStart, '--findings', shadowFile]));
+    ruleAt(shadowed, P3_FP);
+    const shadowP3 = rowsOf(shadowed).filter(r => r.skill === 'review' && r.pass === 3).at(-1)!;
+    expect(shadowP3.findings_from).toBe(shadowFile);
+    expect(shadowP3.findings[0].fingerprint).toBe('src/sec.ts:1:security');
+    const sw = summaryThenWrite(shadowed).w;
+    expect(sw.status).toBe(3);
+    expect(sw.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+
+    // Blocker 3: clearByTrailer requires opaque ledger-id allowlist on security-row findings (no colon-free file paths or slugs)
+    const secTrailerFx = (finding: Record<string, unknown>, trailerFinding: string, openEntry: string | { id: string; fingerprint: string }) => {
+      const f = shipFixture({ 'src/auth.ts': 'export const a = 1;\n' }, { 'src/auth.ts': 'export const a = 2;\n' });
+      fxs.push(f);
+      const run = (bin: string, args: string[]) => f.run(path.join(BIN, bin), args, { GSTACK_APPROVALS_MIRROR: '0' });
+      const fx = { run } as LoggedRun;
+      logRow(fx, 'review', { pass: 1, ...CLEAN });
+      logRow(fx, 'adversarial-review', { status: 'issues_found', source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true, findings: [finding] });
+      f.write({ 'src/auth.ts': 'export const a = 3;\n' });
+      f.git('add', '-A');
+      f.git('commit', '-qm', 'fix security finding', '--trailer', 'Review-Finding: ' + trailerFinding + ' reader=security');
+      logRow(fx, 'review', { pass: 2, ...CLEAN });
+      return clearByTrailer(f.work, { head: headOf(f), baseRef: 'origin/main', rows: rowsOf(fx), open: [openEntry] });
+    };
+    expect(secTrailerFx({ fingerprint: 'src/auth.ts', specialist: 'security', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts', 'src/auth.ts')).toEqual([]);
+    expect(secTrailerFx({ fingerprint: 'auth-bypass-login', category: 'security', severity: 'CRITICAL', action: 'open', blocking: true }, 'auth-bypass-login', 'auth-bypass-login')).toEqual([]);
+    expect(secTrailerFx({ fingerprint: 'src/auth.ts#line10', raised_by: 'red-team', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts#line10', 'src/auth.ts#line10')).toEqual([]);
+    // Mixed raised rows: one with matching opaque ledger_id and one without ledger_id fails closed
+    const mixedSec = baseRows.map(r => r.skill === 'adversarial-review'
+      ? {
+          ...r,
+          findings: [
+            { fingerprint: FP, severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: 'p1/red-team#1', raised_by: 'red-team' },
+            { fingerprint: FP, severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'red-team' },
+          ],
+        }
+      : r);
+    expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...mixedSec, { ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', issues_found: 0, critical: 0, findings: [] }], open: [{ id: 'p1/red-team#1', fingerprint: FP }] })).toEqual([]);
+
+    // Hardening (a): non-null non-array r.findings rejected
+    for (const badFindings of [2, 'open', { action: 'open' }, true]) {
+      expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', issues_found: 0, critical: 0, findings: badFindings }, [])).toEqual([[], []]);
+      expect(runBoth({ ...pass3, findings: badFindings })).toEqual([[], []]);
+    }
+    expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' }, status: 'clean', issues_found: 0, critical: 0, findings: null }, []).map(x => x.length)).toEqual([1, 1]);
+
+    // Hardening (b): restored gate requires string gate + interactive actor; fixed/auto-fixed gate findings rejected
+    const badGateFindings: Record<string, unknown>[] = [
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'restored', actor: 'unattended', blocking: false },
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'restored', blocking: false },
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: true, action: 'restored', actor: 'interactive', blocking: false },
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate_id: 'g1', action: 'restored', actor: 'interactive', blocking: false },
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'fixed', actor: 'interactive', blocking: false },
+      { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'auto-fixed', actor: 'interactive', blocking: false },
+    ];
+    for (const gf of badGateFindings) {
+      expect(runBoth({ ...pass3, issues_found: 2, critical: 1, findings: [p3Blocker, gf] })).toEqual([[], []]);
+    }
+    const validRestoredGate = { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'restored', actor: 'interactive', blocking: false };
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 1, findings: [p3Blocker, validRestoredGate] }).map(x => x.length)).toEqual([1, 1]);
+
+    // Hardening (c): isSecurityLedgerId drops segment 0 only when it is a pass prefix (p<n> or fc)
+    for (const secLid of ['security/xss#1', 'red-team/bypass#2', 'auth/oauth#1', 'secret/token#1', 'fc/red-team#1']) {
+      const f = { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: secLid };
+      expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [f] }, [{ ...verifiedNotes[0]!, finding: secLid }])).toEqual([[], []]);
+      expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [f] }, [{ ...verifiedNotes[0]!, finding: 'src/y.ts:1:logic' }])).toEqual([[], []]);
+    }
+    const fcNonSec = { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'fc/correctness#1' };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [fcNonSec] }, [{ ...verifiedNotes[0]!, finding: 'fc/correctness#1' }]).map(x => x.length)).toEqual([1, 1]);
+
+    // Hardening (d): stillRaisedIn matches path:line regardless of category (exact and shifted)
+    const diffCatSameLine = { fingerprint: 'src/x.ts:1:correctness', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/correctness#1' };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [diffCatSameLine] }, [{ ...verifiedNotes[0]!, finding: 'src/x.ts:1:correctness' }])).toEqual([[], []]);
+    const shiftedDiffCat = raised({ 'src/x.ts': lines(20), 'src/y.ts': 'export const y = 2;\n' }, { ...blocker, fingerprint: 'src/x.ts:10:outside-voice', ledger_id: ID });
+    shiftedDiffCat.f.write({ 'src/x.ts': lines(5, 'top') + lines(20) });
+    shiftedDiffCat.f.git('add', '-A');
+    shiftedDiffCat.f.git('commit', '-qm', 'shift unfixed line', '--trailer', 'Review-Finding: ' + ID + ' reader=outside-voice');
+    logRow(shiftedDiffCat, 'review', {
+      pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+      findings: [{ fingerprint: 'src/x.ts:15:correctness', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/correctness#1' }],
+    });
+    ruleAt(shiftedDiffCat, 'src/x.ts:15:correctness');
+    const sdcW = summaryThenWrite(shiftedDiffCat).w;
+    expect(sdcW.status).toBe(3);
+    expect(sdcW.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    // Positive control: a ruled finding on a different line of the same file still clears
+    const diffLineSameFile = { fingerprint: 'src/x.ts:2:correctness', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/correctness#2' };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [diffLineSameFile] }, [{ ...verifiedNotes[0]!, finding: 'src/x.ts:2:correctness' }]).map(x => x.length)).toEqual([1, 1]);
+  });
 });

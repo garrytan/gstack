@@ -161,6 +161,13 @@ describe('lib: deriveFromFindings, bindReview order and reviewFreshness', () => 
     expect(caught).toBeInstanceOf(ReviewLogError);
     expect((caught as ReviewLogError).code).toBe('REVIEW_STATUS_MISMATCH');
     expect(deriveFromFindings({ skill: 'x' }, file)).toMatchObject({ status: 'issues_open', findings_open: 5, critical_gaps: 3 });
+    const stripped = deriveFromFindings({ skill: 'x', findings: [{ fingerprint: 'spoof.ts:1:logic', action: 'open' }] }, file);
+    expect(stripped.findings).toBeUndefined();
+    expect(stripped.findings_file).toBe(file);
+    const bound = bindReview({ skill: 'review', completed: true, converged: true, findings: [{ fingerprint: 'spoof.ts:1:logic', action: 'open' }], findings_from: '/tmp/spoof.jsonl', findings_unread: 'spoof' }, 'not-a-token', {}, file);
+    expect(bound.findings).toBeUndefined();
+    expect(bound.findings_from).toBeUndefined();
+    expect(bound.findings_unread).toBeUndefined();
   });
 
   test('bindReview validates the findings file before touching the token file', () => {

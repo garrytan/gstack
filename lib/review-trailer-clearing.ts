@@ -21,6 +21,8 @@ export interface TrailerClearing { id: string; commit: string; review: string }
 
 const SHA = /^[0-9a-f]{40}$/;
 const APPROVAL_ID = /^a-[0-9a-f]{12}$/;
+const PASS_PREFIX = /^(?:p\d+|fc)$/i;
+const PATH_LINE = /^(.+:[1-9]\d*):[^:\s]+$/;
 const git = (cwd: string, args: string[]) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   return r.status === 0 ? r.stdout ?? '' : null;
@@ -36,7 +38,8 @@ const isSecurityReader = (s: unknown): boolean =>
 const isSecurityLedgerId = (s: unknown): boolean => {
   if (typeof s !== 'string' || s.includes(':') || !s.includes('#')) return false;
   const segs = s.split('#')[0]!.split('/').filter(Boolean);
-  return segs.length > 0 && (segs.length > 1 ? segs.slice(1) : segs).some(seg => isSecurityFinding({ specialist: seg }));
+  const body = segs.length > 1 && PASS_PREFIX.test(segs[0]!) ? segs.slice(1) : segs;
+  return body.some(seg => isSecurityFinding({ specialist: seg }));
 };
 const isSecurityId = (s: unknown): boolean => typeof s === 'string' && (isSecurityFinding(s) || isSecurityLedgerId(s));
 const isSecurityRowFinding = (f: Row): boolean =>
@@ -45,17 +48,32 @@ const isSecurityRowFinding = (f: Row): boolean =>
   || isSecurityReader(f.raised_by)
   || isSecurityId(f.ledger_id);
 const hasStatusField = (f: Row): boolean => typeof f.status === 'string' || typeof f.disposition === 'string';
+const isAdvisorySkip = (f: Row): boolean =>
+  f.advisory === true
+  && typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational'
+  && f.action === 'skipped'
+  && !isSecurityRowFinding(f);
 const holdingGate = (f: Row): boolean =>
   isGateFinding(f)
-  && f.action !== 'fixed' && f.action !== 'auto-fixed' && f.action !== 'restored'
-  && !(typeof f.gate === 'string' && f.gate.length > 0 && f.action === 'kept' && f.actor === 'interactive');
+  && !(typeof f.gate === 'string' && f.gate.length > 0 && f.actor === 'interactive' && (f.action === 'kept' || f.action === 'restored'));
 const holdingFinding = (f: Row, derived: boolean): boolean =>
   holdsOpen(f)
-  || ((derived || typeof f.action !== 'string' || hasStatusField(f)) && isOpenFinding(f))
-  || holdingGate(f);
+  || holdingGate(f)
+  || (isGateFinding(f)
+    ? (derived || hasStatusField(f)) && isOpenFinding(f)
+    : (derived || hasStatusField(f) || !isAdvisorySkip(f)) && isOpenFinding(f));
 const fingerprintOf = (f: Row): string => {
   if (typeof f.fingerprint === 'string' && f.fingerprint.length > 0) return f.fingerprint;
   if (typeof f.path === 'string' && f.path.length > 0 && typeof f.category === 'string' && f.category.length > 0) return findingIdentity(f);
+  return '';
+};
+const pathLineOf = (f: Row): string => {
+  const fp = fingerprintOf(f);
+  const fromFp = PATH_LINE.exec(fp)?.[1];
+  if (fromFp) return fromFp;
+  if (typeof f.path === 'string' && f.path.length > 0 && typeof f.line === 'number' && Number.isInteger(f.line) && f.line > 0) {
+    return `${f.path}:${f.line}`;
+  }
   return '';
 };
 
@@ -92,17 +110,27 @@ function stillRaisedIn(cwd: string, r: Row, b: OpenBlocker, raised: readonly Rai
   const commit = String(r.commit_full);
   const ids = new Set<string>([nameOf(b)]);
   const fps = new Set<string>();
+  const pathLines = new Set<string>();
+  const addPrint = (fp: string) => {
+    if (!fp) return;
+    fps.add(fp);
+    const pl = PATH_LINE.exec(fp)?.[1];
+    if (pl) pathLines.add(pl);
+  };
   const rawFp = typeof b === 'string' ? b : b.fingerprint;
-  if (rawFp) fps.add(rawFp);
+  addPrint(rawFp);
   const fromPrints: Array<{ fp: string; from: string }> = [];
   for (const x of raised) {
     if (typeof x.f.ledger_id === 'string' && x.f.ledger_id) ids.add(x.f.ledger_id);
     const xfp = fingerprintOf(x.f);
-    if (xfp) fps.add(xfp);
+    addPrint(xfp);
+    const xpl = pathLineOf(x.f);
+    if (xpl) pathLines.add(xpl);
     const from = String(x.r.commit_full ?? '');
     if (SHA.test(from)) {
       if (xfp) fromPrints.push({ fp: xfp, from });
       if (rawFp && rawFp !== xfp) fromPrints.push({ fp: rawFp, from });
+      if (!xfp && xpl) fromPrints.push({ fp: `${xpl}:_`, from });
     }
   }
   const traced = new Set<string>();
@@ -112,21 +140,28 @@ function stillRaisedIn(cwd: string, r: Row, b: OpenBlocker, raised: readonly Rai
     if (seenTrace.has(key)) continue;
     seenTrace.add(key);
     const t = traceFinding(cwd, fp, from, commit, { allowSecurity: true });
-    if (t && t !== 'changed') traced.add(t);
+    if (t && t !== 'changed') {
+      traced.add(t);
+      const tpl = PATH_LINE.exec(t)?.[1];
+      if (tpl) pathLines.add(tpl);
+    }
   }
-  const derived = r.status_source === 'derived';
   return findingsOf(r).some(f => {
-    if ((f.action === 'fixed' || f.action === 'auto-fixed') && !((derived || hasStatusField(f)) && isOpenFinding(f))) return false;
+    if ((f.action === 'fixed' || f.action === 'auto-fixed') && !isOpenFinding(f)) return false;
     const lid = typeof f.ledger_id === 'string' ? f.ledger_id : '';
     const fp = fingerprintOf(f);
-    return (!!lid && ids.has(lid)) || (!!fp && (fps.has(fp) || traced.has(fp)));
+    const pl = pathLineOf(f);
+    return (!!lid && ids.has(lid)) || (!!fp && (fps.has(fp) || traced.has(fp))) || (!!pl && pathLines.has(pl));
   });
 }
 
 function rowCleanAfterRulings(r: Row, rulings: readonly RuledNote[]): boolean {
+  if (r.findings != null && !Array.isArray(r.findings)) return false;
+  if (r.findings_file != null && typeof r.findings_file !== 'string') return false;
   const rawFindings = Array.isArray(r.findings) ? r.findings : [];
   const allFindings = findingsOf(r);
   if (rawFindings.length !== allFindings.length || r.findings_unread) return false;
+  if (r.status_source === 'derived' && typeof r.findings_file === 'string' && r.status !== 'clean' && r.findings_from !== r.findings_file) return false;
   const findingsOpen = countOf(r.findings_open);
   const unresolved = countOf(r.unresolved);
   const issuesFound = countOf(r.issues_found);
@@ -143,6 +178,7 @@ function rowCleanAfterRulings(r: Row, rulings: readonly RuledNote[]): boolean {
   if (rawClean) return true;
 
   if (!rulings.length) return false;
+  if (r.status_source === 'derived' && typeof r.findings_file === 'string' && r.findings_from !== r.findings_file) return false;
   if (r.status !== 'clean' && r.status !== 'issues_found' && r.status !== 'issues_open') return false;
   const bindingState = r.review_binding?.state;
   const validBinding = (r.converged === true && bindingState === 'verified')
@@ -175,9 +211,10 @@ function cleanReviewOf(cwd: string, o: {
 }): Row | undefined {
   const inRange = (from: unknown) => from == null || (typeof from === 'string' && (b => !!b && !ancestor(cwd, o.fix, b))(git(cwd, ['rev-parse', '--verify', '--quiet', `${from}^{commit}`])?.trim()));
   return o.rows.find(r => r?.skill === 'review' && r.via === 'ship' && r.completed === true && r.scope !== 'fix-range' && r.scope !== 'scoped' && rowTime(r) > o.after && (!o.whole || r.range_base == null)
-    && inRange(r.range_base) && typeof r.tree === 'string' && r.review_binding?.start_wtree === r.tree && r.review_binding?.end_wtree === r.tree
-    && SHA.test(String(r.commit_full)) && treeOf(cwd, r.commit_full) === r.tree && ancestor(cwd, o.fix, r.commit_full) && ancestor(cwd, r.commit_full, o.head)
-    && !stillRaisedIn(cwd, r, o.blocker, o.raised) && rowCleanAfterRulings(r, o.rulings));
+    && typeof r.tree === 'string' && r.review_binding?.start_wtree === r.tree && r.review_binding?.end_wtree === r.tree
+    && SHA.test(String(r.commit_full)) && rowCleanAfterRulings(r, o.rulings)
+    && inRange(r.range_base) && treeOf(cwd, r.commit_full) === r.tree && ancestor(cwd, o.fix, r.commit_full) && ancestor(cwd, r.commit_full, o.head)
+    && !stillRaisedIn(cwd, r, o.blocker, o.raised));
 }
 
 /** The rows that hold blocker `b` open, each with its finding. */
@@ -202,7 +239,8 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const t = trailers.find(x => x.finding === id || (alone && x.finding === fp));
     if (!t || !raised.length || raised.some(x => isGateFinding(x.f))
       || isSecurityFinding(t.finding) || isSecurityFinding(id)
-      || (raised.some(x => isSecurityRowFinding(x.f)) && (t.finding.includes(':') || id.includes(':')))) return [];
+      || (raised.some(x => isSecurityRowFinding(x.f))
+        && !(t.finding === id && !id.includes(':') && id.includes('#') && raised.every(x => x.f.ledger_id === id)))) return [];
     const review = cleanReviewOf(cwd, { rows: o.rows, after: Math.max(...raised.map(x => rowTime(x.r))), fix: t.commit, head: o.head, whole: false, blocker: b, raised, rulings });
     return review ? [{ id, commit: t.commit, review: review.commit_full as string }] : [];
   });
