@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { ruledCarries } from '../lib/review-targeted-delta';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(120_000);
@@ -89,5 +90,6 @@ describe('gstack-review-plan schedules targeted when all changed paths are ruled
     expect(p.status, p.stderr).toBe(0);
     expect(next(p.stdout)).toStartWith('NEXT: targeted (');
     expect(p.stdout).not.toContain('SKIP: targeted-only read');
+    expect(ruledCarries(repo.work, passHead, head, 'main')).toBe(false);
   });
 });
