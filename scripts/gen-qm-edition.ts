@@ -1,6 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * Generate the QM edition (hosts/qm.ts) into qm/sandbox/skills/<id>/ and qm/edition.json.
+ * Generate the QM edition (hosts/qm.ts) into qm/sandbox/skills/<id>/,
+ * qm/sandbox/tools/<id>/ and qm/edition.json.
  *
  * Each skill is a QM-authored header plus sections cut by heading from its
  * gstack sources, so source edits flow in on the next run. Generation fails
@@ -14,7 +15,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { QM_EDITION, QM_IMAGE_COMMANDS, QM_POSIX_COMMANDS, type QmPart, type QmSkill } from '../hosts/qm';
+import { QM_EDITION, QM_IMAGE_COMMANDS, QM_POSIX_COMMANDS, type QmPart, type QmSkill, type QmTool } from '../hosts/qm';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const HEADING = /^(#{1,6}) +(.+?) *$/;
@@ -134,10 +135,32 @@ export function renderSkill(skill: QmSkill): Map<string, string> {
   return files;
 }
 
+/** QM's tool id and install.binary rule (qm cli/src/tool-descriptor.ts TOOL_ID_RE). */
+const QM_TOOL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** One tool's files, keyed by path inside its folder: the descriptor `qm up` validates and the binary it installs. */
+export function renderTool(tool: QmTool): Map<string, string> {
+  const { name, source } = tool.binary;
+  const descriptor = {
+    id: tool.id,
+    hints: tool.hints,
+    install: { binary: name, files: [{ from: name, to: `/usr/local/bin/${name}`, mode: '0755' }] },
+  };
+  return new Map([
+    ['tool.json', JSON.stringify(descriptor, null, 2) + '\n'],
+    [name, fs.readFileSync(path.join(ROOT, QM_EDITION.scriptSourceDir, source), 'utf-8')],
+  ]);
+}
+
+/** Edition paths that must be executable: each tool's binary. */
+export function qmExecutableFiles(): string[] {
+  return QM_EDITION.tools.map(t => path.posix.join(QM_EDITION.toolsDir, t.id, t.binary.name));
+}
+
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']);
 const CLOSERS = new Set(['fi', 'done', 'esac', '}']);
 const NOT_QM = new Set(['bun', 'bunx', 'node', 'npm', 'npx', 'pnpm', 'yarn', 'python', 'python3', 'pip', 'jq', 'curl', 'gh', 'rg', 'claude', 'codex', 'make']);
-const ALLOWED = new Set([...QM_POSIX_COMMANDS, ...QM_IMAGE_COMMANDS]);
+const ALLOWED = new Set([...QM_POSIX_COMMANDS, ...QM_IMAGE_COMMANDS, ...QM_EDITION.tools.map(t => t.binary.name)]);
 
 /** The words of every simple command in a shell snippet: pipeline stages, list members and $( ) substitutions. */
 export function commandWords(snippet: string): { functions: string[]; commands: string[][] } {
@@ -162,7 +185,7 @@ export function commandWords(snippet: string): { functions: string[]; commands: 
 /** Why the files of skill `id` name something QM's sandbox can't run or the edition doesn't ship; empty when clean. */
 export function qmCommandViolations(id: string, files: Map<string, string>): string[] {
   const shipped = new Set([...files.keys()].filter(f => f.startsWith('scripts/')).map(f => f.slice('scripts/'.length)));
-  const ids = new Set(QM_EDITION.skills.map(s => s.id));
+  const ids = new Set([...QM_EDITION.skills.map(s => s.id), ...QM_EDITION.tools.map(t => t.binary.name)]);
   const problems: string[] = [];
   const check = (snippet: string, where: string) => {
     const { functions, commands } = commandWords(snippet);
@@ -174,7 +197,7 @@ export function qmCommandViolations(id: string, files: Map<string, string>): str
           problems.push(`${where}: sh runs "${script}", not a script shipped in ${prefix}`);
         }
       } else if (!ALLOWED.has(cmd!) && !functions.includes(cmd!)) {
-        problems.push(`${where}: "${cmd}" is neither POSIX, an image binary (${QM_IMAGE_COMMANDS.join(', ')}) nor a shipped script`);
+        problems.push(`${where}: "${cmd}" is neither POSIX, an image binary (${QM_IMAGE_COMMANDS.join(', ')}), a tool binary nor a shipped script`);
       }
     }
   };
@@ -187,7 +210,7 @@ export function qmCommandViolations(id: string, files: Map<string, string>): str
     for (const m of prose.matchAll(/\bgstack-[a-z0-9-]+/g)) {
       if (!ids.has(m[0])) problems.push(`${where}: names "${m[0]}", a gstack command QM doesn't have`);
     }
-    if (file.startsWith('scripts/')) { check(content, where); continue; }
+    if (!/\.(md|json)$/.test(file)) { check(content, where); continue; }
     let fence: string[] | null = null;
     for (const line of content.split('\n')) {
       if (fence) {
@@ -229,26 +252,53 @@ export function renderQmEdition(): Map<string, string> {
     return { id: skill.id, source: skill.source, files: [...files.keys()], first_step: skill.firstStep.command, first_step_marker: skill.firstStep.marker };
   });
   if (index > indexChars) problems.push(`skills index entries total ${index} chars (limit ${indexChars})`);
+  const toolIds = new Set<string>();
+  const toolManifest = QM_EDITION.tools.map(tool => {
+    const files = renderTool(tool);
+    problems.push(...qmCommandViolations(tool.id, files));
+    if (!QM_TOOL_ID.test(tool.id)) problems.push(`tool ${tool.id}: id must match ${QM_TOOL_ID.source}`);
+    if (!QM_TOOL_ID.test(tool.binary.name)) problems.push(`tool ${tool.id}: binary must match ${QM_TOOL_ID.source}`);
+    if (toolIds.has(tool.id)) problems.push(`tool ${tool.id}: duplicate tool id`);
+    toolIds.add(tool.id);
+    if (!tool.hints.length) problems.push(`tool ${tool.id}: needs at least one hint`);
+    for (const [file, content] of files) {
+      if (content.length > fileChars) problems.push(`tool ${tool.id}/${file}: ${content.length} chars (limit ${fileChars})`);
+      out.set(path.posix.join(QM_EDITION.toolsDir, tool.id, file), content);
+    }
+    return { id: tool.id, files: [...files.keys()], binary: tool.binary.name, hints: tool.hints };
+  });
+  const layer = (dir: string, prefix: string) => [...out].filter(([f]) => f.startsWith(`${dir}/`))
+    .map(([f, content]) => ({ path: `${prefix}/${f.slice(dir.length + 1)}`, content }));
+  const layerBytes = Buffer.byteLength(JSON.stringify({ contract: 1, tools: layer(QM_EDITION.toolsDir, 'tools'), skills: layer(QM_EDITION.outDir, 'skills') }));
+  if (layerBytes > QM_EDITION.limits.layerBytes) problems.push(`deployment layer is ${layerBytes} bytes (limit ${QM_EDITION.limits.layerBytes})`);
   if (problems.length) throw new Error(`QM edition is invalid:\n  ${problems.join('\n  ')}`);
-  out.set(QM_EDITION.manifest, JSON.stringify({ edition: 'gstack-qm', layer_root: QM_EDITION.outDir, skills: manifest }, null, 2) + '\n');
+  out.set(QM_EDITION.manifest, JSON.stringify({
+    edition: 'gstack-qm', layer_root: QM_EDITION.outDir, skills: manifest, tools_root: QM_EDITION.toolsDir, tools: toolManifest,
+  }, null, 2) + '\n');
   return out;
 }
 
 function onDisk(): string[] {
-  const dir = path.join(ROOT, QM_EDITION.outDir);
-  const files = fs.existsSync(dir)
-    ? (fs.readdirSync(dir, { recursive: true }) as string[]).map(f => path.posix.join(QM_EDITION.outDir, f.split(path.sep).join('/')))
-    : [];
+  const files = [QM_EDITION.outDir, QM_EDITION.toolsDir].flatMap(rel => {
+    const dir = path.join(ROOT, rel);
+    return fs.existsSync(dir)
+      ? (fs.readdirSync(dir, { recursive: true }) as string[]).map(f => path.posix.join(rel, f.split(path.sep).join('/')))
+      : [];
+  });
   return [...files, QM_EDITION.manifest].filter(f => fs.existsSync(path.join(ROOT, f)) && fs.statSync(path.join(ROOT, f)).isFile());
 }
 
-/** Paths whose committed bytes differ from the generator's, or that only one side has. */
+/** Paths whose committed bytes differ from the generator's, that only one side has, or that should be executable and are not. */
 export function staleQmFiles(): string[] {
   const want = renderQmEdition();
   const stale = onDisk().filter(f => !want.has(f));
   for (const [f, content] of want) {
     const abs = path.join(ROOT, f);
     if (!fs.existsSync(abs) || fs.readFileSync(abs, 'utf-8') !== content) stale.push(f);
+  }
+  for (const f of process.platform === 'win32' ? [] : qmExecutableFiles()) {
+    const abs = path.join(ROOT, f);
+    if (fs.existsSync(abs) && (fs.statSync(abs).mode & 0o111) === 0 && !stale.includes(f)) stale.push(f);
   }
   return stale.sort();
 }
@@ -268,6 +318,7 @@ if (import.meta.main) {
       fs.mkdirSync(path.dirname(path.join(ROOT, f)), { recursive: true });
       fs.writeFileSync(path.join(ROOT, f), content);
     }
+    for (const f of qmExecutableFiles()) fs.chmodSync(path.join(ROOT, f), 0o755);
     console.log(`QM edition: wrote ${want.size} files`);
   }
 }

@@ -23,32 +23,122 @@ GSTACK_BUN_DEFAULT="1.4.4"
 # gstack_bun_archive_sha256 TARGET [VERSION] — the SHA-256 of
 # https://github.com/oven-sh/bun/releases/download/bun-v$VERSION/bun-TARGET.zip
 # (VERSION defaults to $GSTACK_BUN_TESTED) from that release's SHASUMS256.txt,
-# for the targets bin/gstack-capy-install installs on Capy cloud machines (the
-# same exact-archive recipe as .github/docker/Dockerfile.ci;
-# test/bun-version-drift.test.ts keeps the $GSTACK_BUN_TESTED rows equal). A
-# newer version is listed so the installer can follow a project's exact pin
-# above the minimum. Prints nothing and returns 1 without a verified archive.
+# for every macOS, Linux and Windows target ./setup and bin/gstack-capy-install
+# verify (the same exact-archive recipe as .github/docker/Dockerfile.ci;
+# test/bun-version-drift.test.ts keeps the $GSTACK_BUN_TESTED rows equal and
+# verifies every version covers every target in GSTACK_BUN_TARGETS). A newer
+# version is listed so the installer can follow a project's exact pin above
+# the minimum. Prints nothing and returns 1 without a verified archive.
 GSTACK_BUN_VERIFIED="1.4.2 1.4.3 1.4.4"
+GSTACK_BUN_TARGETS="darwin-aarch64 darwin-x64 darwin-x64-baseline linux-x64 linux-x64-baseline linux-aarch64 windows-x64 windows-x64-baseline"
 gstack_bun_archive_sha256() {
   case "${2:-$GSTACK_BUN_TESTED}" in
     1.4.2) case "$1" in
+      darwin-aarch64) echo 90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f ;;
+      darwin-x64) echo 80520d7e17526308c9185d261679ac6d27798d3803a0e9f7ff9121ab8affb012 ;;
+      darwin-x64-baseline) echo bad5bbd6cf14d0980d115f5954c9ff904df619d5e994d2da1ffccd3f316300b0 ;;
       linux-x64) echo 36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913 ;;
       linux-x64-baseline) echo c678040f14fe0440eb839d37cbd0ce4c051a32da72806ac97de6a6aab6bf728f ;;
       linux-aarch64) echo 54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7 ;;
+      windows-x64) echo ce4c17497b2f29712a99d3d53f028de28cd42e3bacb8589599e7f000e49b6405 ;;
+      windows-x64-baseline) echo 78c221c2376f79731ccf4e4af0b3bb46d81fefa3296c5abee09ad8a1b21e68c6 ;;
       *) return 1 ;;
     esac ;;
     1.4.3) case "$1" in
+      darwin-aarch64) echo 80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403 ;;
+      darwin-x64) echo 62660e6438eb872278877acca77e1152d5d031324df368d4a81b428211489d2d ;;
+      darwin-x64-baseline) echo 0fde04e8b092156b97fe6432e899baf16d9ed6ce52cbb4218d2d9c07a2f827ef ;;
       linux-x64) echo 3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18 ;;
       linux-x64-baseline) echo 1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b ;;
       linux-aarch64) echo efa9813da5ed72423bf847f916e8d2c47c0d776add972354026a75e10da9aa21 ;;
+      windows-x64) echo 0bf84e808552beea67bf1202a287a35c6c825d837b287b3f8e9dd513dba35d3d ;;
+      windows-x64-baseline) echo d7a7d3eb216614544aab0cde2d8d9f2e4e87839bf5a30a1cd11d077f02d84e0c ;;
       *) return 1 ;;
     esac ;;
     1.4.4) case "$1" in
+      darwin-aarch64) echo c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510 ;;
+      darwin-x64) echo 50a3491f73abc2fe81673171a85762d3bc2cc1680ccecadd983de99adf77977e ;;
+      darwin-x64-baseline) echo d4a155adfbfd09155eb3ba05c9e3a544f39297d7a68616d3c7759f67ab5c47dc ;;
       linux-x64) echo bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c ;;
       linux-x64-baseline) echo e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76 ;;
       linux-aarch64) echo baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e ;;
+      windows-x64) echo cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5 ;;
+      windows-x64-baseline) echo 0f20ce6674d4f2dbcc8c5d59fdf99f7ba45f8c3b367e0f5781cbfa30a1c78d99 ;;
       *) return 1 ;;
     esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# gstack_bun_target [OS] [ARCH] [AVX2] — print the verified Bun release target
+# (e.g. darwin-aarch64, linux-x64, windows-x64) for the current or named host,
+# or return 1 when the platform has no verified archive. Optional AVX2 is 1 or
+# 0 (probed from host when omitted and OS/ARCH are omitted). Bash 3.2/POSIX/zsh.
+gstack_bun_target() {
+  _gt_live=0
+  if [ $# -eq 0 ]; then
+    _gt_live=1
+    _gt_os=$(uname -s 2>/dev/null || true)
+    _gt_arch=$(uname -m 2>/dev/null || true)
+  else
+    _gt_os="${1:-}"
+    _gt_arch="${2:-}"
+  fi
+  _gt_avx2="${3:-}"
+  case "$_gt_os" in
+    Darwin)
+      case "$_gt_arch" in
+        arm64|aarch64) echo darwin-aarch64; return 0 ;;
+        x86_64|amd64)
+          if [ "$_gt_live" -eq 1 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+            echo darwin-aarch64; return 0
+          fi
+          if [ -z "$_gt_avx2" ]; then
+            if [ "$_gt_live" -eq 1 ] && [ "$(sysctl -n hw.optional.avx2_0 2>/dev/null || echo 1)" = "0" ]; then
+              _gt_avx2=0
+            else
+              _gt_avx2=1
+            fi
+          fi
+          if [ "$_gt_avx2" = "0" ]; then echo darwin-x64-baseline; else echo darwin-x64; fi
+          return 0 ;;
+        *) return 1 ;;
+      esac ;;
+    Linux)
+      if [ "$_gt_live" -eq 1 ]; then
+        if [ -f /etc/alpine-release ]; then return 1; fi
+        if command -v ldd >/dev/null 2>&1; then
+          case "$(ldd --version 2>&1 || true)" in *[Mm][Uu][Ss][Ll]*) return 1 ;; esac
+        fi
+      fi
+      case "$_gt_arch" in
+        x86_64|amd64)
+          if [ -z "$_gt_avx2" ]; then
+            if [ "$_gt_live" -eq 1 ] && [ -r /proc/cpuinfo ] && grep -q '^flags' /proc/cpuinfo 2>/dev/null; then
+              if grep -q avx2 /proc/cpuinfo 2>/dev/null; then _gt_avx2=1; else _gt_avx2=0; fi
+            else
+              _gt_avx2=1
+            fi
+          fi
+          if [ "$_gt_avx2" = "0" ]; then echo linux-x64-baseline; else echo linux-x64; fi
+          return 0 ;;
+        aarch64|arm64) echo linux-aarch64; return 0 ;;
+        *) return 1 ;;
+      esac ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT)
+      case "$_gt_arch" in
+        x86_64|amd64)
+          if [ -z "$_gt_avx2" ]; then
+            if [ "$_gt_live" -eq 1 ] && [ -r /proc/cpuinfo ] && grep -q '^flags' /proc/cpuinfo 2>/dev/null; then
+              if grep -q avx2 /proc/cpuinfo 2>/dev/null; then _gt_avx2=1; else _gt_avx2=0; fi
+            else
+              _gt_avx2=1
+            fi
+          fi
+          if [ "$_gt_avx2" = "0" ]; then echo windows-x64-baseline; else echo windows-x64; fi
+          return 0 ;;
+        *) return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
 }

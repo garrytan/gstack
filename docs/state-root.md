@@ -284,15 +284,30 @@ checkout, or `/gstack-upgrade`.
 
 ## Claude Code plugin installs
 
-gstack does not ship an official Claude Code plugin distribution today (no
-`.claude-plugin` manifest has ever been on `main`; some forks publish one), and
-telemetry does not report plugin-mode installs. When gstack does run as a
-plugin, `CLAUDE_PLUGIN_ROOT` names gstack and state lives in
-`CLAUDE_PLUGIN_DATA`, while a terminal run outside the plugin session uses
-`~/.gstack`. Those are two different roots; run `gstack-paths --explain` in
-each environment to see which one is active. Cross-environment support (a
-pointer from `~/.gstack` to the plugin root) is deferred until a plugin
-distribution exists.
+gstack ships an official Step 1 installer plugin under `plugins/gstack/`
+(indexed by `.claude-plugin/marketplace.json`; see
+[docs/claude-plugin.md](claude-plugin.md)).
+
+Inside a Claude Code plugin hook, Claude Code exports `CLAUDE_PLUGIN_ROOT`
+(whose path contains `gstack`) and `CLAUDE_PLUGIN_DATA`. Without pinning,
+the chain above would select `CLAUDE_PLUGIN_DATA` during plugin hooks while
+regular terminal runs and installed skills use `~/.gstack` (or `GSTACK_HOME`),
+splitting config and state across two directories.
+
+To keep one state root everywhere, both `plugins/gstack/scripts/session-start.sh`
+and `plugins/gstack/commands/gstack-setup.md` explicitly run
+`unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA` before invoking gstack tools.
+That pins the plugin to the user's normal state-root chain
+(`GSTACK_STATE_ROOT` -> `GSTACK_HOME` -> `GSTACK_STATE_DIR` -> `~/.gstack`)
+so plugin sessions and CLI sessions always read and write the same directory.
+`test/claude-plugin.test.ts` verifies this parity against `bin/gstack-paths`.
+
+If you run a custom or third-party native plugin where `CLAUDE_PLUGIN_ROOT`
+contains `gstack` and `CLAUDE_PLUGIN_DATA` is left set, gstack still honors
+step 4 of the chain (`CLAUDE_PLUGIN_DATA`); set `GSTACK_HOME` or unset those
+variables to share state with `~/.gstack`. Full cross-environment bridging
+(a pointer from `~/.gstack` to `CLAUDE_PLUGIN_DATA`) remains deferred until a
+native plugin distribution exists.
 
 ## For contributors
 

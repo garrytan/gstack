@@ -33,7 +33,7 @@ export const EVAL_RESULT_CODES = {
   // The result checks (docs/TESTING_INTERNALS.md#result-checks).
   EVAL_JUDGE_UNCHECKED: {
     anchor: 'eval-judge-unchecked',
-    summary: 'the preregistration names a model judge, and its labels are missing, fewer than the bar, all one class, or agree with the judge below the kappa bar, or a third-model labeller (R126) has no anchor answers or misses its anchor pass line, or a model panel lacks a vote on a row or cannot tell more than 20% of its rows',
+    summary: 'the preregistration names a model judge, and its labels are missing, fewer than the bar, all one class, or agree with the judge below the kappa bar, or a third-model labeller (R126) has no anchor answers or misses its anchor pass line, or a model panel has fewer than 3 provider families left, duplicates a model across routes, lacks a vote on a row, or cannot tell more than 15% of its rows',
     fix: 'label at least the preregistered number of outputs by hand (never held-out rows), or for a code judge by the third-family labels-by: model, write them as {"id", "human", "judge"} JSONL, and pass them with --labels (a model labeller also passes its anchor answers with --anchors); a judge below its bar is replaced or its numbers are not published',
   },
   // R126 (Garry, 2026-11-25): a code judge checked against a third model's labels says so in its results.
@@ -52,11 +52,11 @@ export const EVAL_RESULT_CODES = {
     summary: 'a results table counts failures without an answer-only column beside it, so a rise in failures cannot be compared with the grader\'s own reading',
     fix: 'add a column headed answer-only to the same table, counting failures by the grader\'s rule on the final answer alone, and report both readings',
   },
-  // The Stage-0 smoke check (docs/TESTING_INTERNALS.md#eval-loop-checks): a counted run paid above $500 first shows it can teach something.
+  // The Stage-0 smoke check (docs/TESTING_INTERNALS.md#eval-loop-checks): a counted run paid $500 or more first shows it can teach something.
   EVAL_STAGE0_UNPROVEN: {
     anchor: 'eval-stage0-unproven',
-    summary: 'a counted run paid above $500 has no ## Stage 0 section, or its smoke check cost more than $25, saw the part under test used unforced on under 50% of tasks, had a baseline at 75% or more, or its run: file is missing or disagrees with the section',
-    fix: 'run a smoke check of at most $25 first and add ## Stage 0 with spent: $<n>, activation: <n>% (at least 50), baseline: <n>% (below 75), tasks: <n> and run: <result.json> (JSON with spent_usd, activation_pct, baseline_pct, tasks, beside the plan), for example spent: $18, activation: 70%, baseline: 40%, tasks: 12, run: stage0.json; when activation or baseline misses, change the tasks or the skill, not the bars',
+    summary: 'a counted run paid $500 or more has no ## Stage 0 section, or its smoke check cost $25 or more, saw the part under test used unforced on under 50% of tasks, had a baseline at 75% or more, or its run: file is missing or disagrees with the section',
+    fix: 'run a smoke check under $25 first and add ## Stage 0 with spent: $<n> (below $25), activation: <n>% (at least 50), baseline: <n>% (below 75), tasks: <n> and run: <result.json> (JSON with spent_usd, activation_pct, baseline_pct, tasks, beside the plan), for example spent: $18, activation: 70%, baseline: 40%, tasks: 12, run: stage0.json; when activation or baseline misses, change the tasks or the skill, not the bars',
   },
   // Eval-loop practice R112 (docs/TESTING_INTERNALS.md#eval-loop-checks): a quick look publishes no number.
   EVAL_QUICK_LOOK_NO_NUMBER: {

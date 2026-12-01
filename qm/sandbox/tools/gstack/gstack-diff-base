@@ -1,6 +1,6 @@
 #!/bin/sh
-# gstack-review first step: find the base, the merge base and what changed.
-# Usage: sh diff-base.sh [base]   (POSIX sh and git only)
+# gstack-review first step, installed on PATH as gstack-diff-base: find the base, the merge base and what changed.
+# Usage: gstack-diff-base [base]   (POSIX sh and git only)
 set -u
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "NOT_A_GIT_REPO: $(pwd)"
@@ -14,7 +14,7 @@ no_base() {
     echo "== diff stat against HEAD"
     git diff --stat HEAD --
   fi
-  echo "NEXT: pass the base branch (sh diff-base.sh <base>) or review the uncommitted changes with git diff HEAD"
+  echo "NEXT: pass the base branch (gstack-diff-base <base>) or review the uncommitted changes with git diff HEAD"
   exit 0
 }
 base=${1:-}
