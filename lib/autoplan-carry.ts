@@ -29,6 +29,7 @@ import { BOUNDARY, RESULT_FORMAT, REVIEWER_TRAILER } from './autoplan-prompts';
 import { parseReviewResult } from './autoplan-reconcile';
 import { FILES, RunError, journal, now, readDecisions, readJournal, readState, writeDecisions, writeState, type RunState } from './autoplan-state';
 import { appendTrailRow } from './decision-trail';
+import { CHOICE_ID_RE } from './choice-page';
 import { agentWords, decisionId, parseReply, type GateItem, type GateList } from './gate-list';
 import { readJsonl } from './headless-artifacts';
 import { appendLedger, notEli5Only } from './no-stop';
@@ -38,8 +39,12 @@ import { release, reserve, settle } from './spend-ledger';
 export const DEFAULT_CARRY_CHECK_CAP_USD = 5;
 const HIGH = ['Critical', 'High'];
 const DO_IT = /^\s*(?:(?![^:]*\bcaptain\b)[a-z]+(?: [a-z]+){0,2}:\s*)?do it[\s.!]*$/i;
-/** The owner's verbatim words are a "do it" (optionally after their name), not a Captain's words or an item token (`p3b: do it`) naming one. */
-export const isDoIt = (words: string | undefined): boolean => !!words && DO_IT.test(words);
+/** The owner's verbatim words are a "do it" (optionally after their name or the ask's choice id, `ui-craft-7f2a: do it`), not a Captain's words or an item token (`p3b: do it`) naming one. */
+export const isDoIt = (words: string | undefined): boolean => {
+  if (!words) return false;
+  const id = /^\s*([^\s:]+):\s*/.exec(words);
+  return DO_IT.test(id && CHOICE_ID_RE.test(id[1]!.toLowerCase()) ? words.slice(id[0].length) : words);
+};
 
 export interface CarryCheck {
   attempt: string; prompt: string; result: string; delta_sha256: string; items: string[]; estimate_usd: number;

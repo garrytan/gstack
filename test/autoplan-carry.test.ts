@@ -329,6 +329,11 @@ describe('carry-forward', () => {
     for (const w of ['Do it', 'do it.', 'Garry: Do it', 'Garry Tan: do it!']) expect(isDoIt(w)).toBe(true);
     for (const w of ['rec', 'accept all', 'Captain: Do it', 'GStack Captain: do it', 'p3b: do it', "Captain: rec, Highs as build tasks under Garry's 'Do it'", 'Do it and also improve it']) expect(isDoIt(w)).toBe(false);
   });
+
+  test('isDoIt reads a do it pasted after the ask\'s choice id, so carry-forward keeps working', () => {
+    for (const w of ['ui-craft-7f2a: do it', 'UI-Craft-7F2A: Do it.']) expect(isDoIt(w)).toBe(true);
+    for (const w of ['ui-craft-7f2a: A1', 'ui-craft-7f2a: do it and also improve it', 'ui-craft-7f2a: Captain: do it']) expect(isDoIt(w)).toBe(false);
+  });
 });
 
 describe('the delta check before a carry', () => {

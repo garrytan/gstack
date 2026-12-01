@@ -133,5 +133,7 @@
     "STABLE_RELEASE_UNKNOWN",
     "WTREE_UNAVAILABLE"
   ],
-  "codes": {}
+  "codes": {
+    "PREGATE_PIN_REFUSED": "R56: a security guard (exempt from evidence): gstack-pregate pin refuses to print a pin for bytes the secrets check could not trust, for a configured credential's value, or for a provider-format key not named with --accept (GST-4446)"
+  }
 }

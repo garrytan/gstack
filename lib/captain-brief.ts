@@ -18,11 +18,13 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
+import { choiceLabel, type ChoiceSpec } from './choice-page';
 import { parseReply, recHash, type GateEli5, type GateItem } from './gate-list';
 import { renderUrgentBlock } from './headless-artifacts';
 import { renderOwnerPage } from './autoplan-owner-text';
 import { findSection, firstTitle } from './markdown-sections';
 import { unletteredDrops, type BriefInputs } from './owner-brief';
+import { expectedChoiceId, letteredItems } from './owner-brief-choice';
 
 export const BRIEF_SECTIONS = [
   { title: 'Before → after', aliases: ['Before → after', 'Before -> after', 'Before and after', 'Before/after'] },
@@ -75,17 +77,13 @@ export function buildEli5(planText: string, planFile: string): GateEli5 {
   return { summary: body(ELI5_SECTION.aliases), before_after: before!, why: why!, cause: cause!, decisions: decisions!, plan_file_sha256: createHash('sha256').update(planText).digest('hex') };
 }
 
-/** Choice n's label, counting from 0: A to Z, then AA, AB and on like spreadsheet columns, so every label is capital letters and none repeats. */
-export function choiceLabel(n: number): string {
-  let label = '';
-  for (let k = n + 1; k > 0; k = Math.floor((k - 1) / 26)) label = String.fromCharCode(65 + ((k - 1) % 26)) + label;
-  return label;
-}
+export { choiceLabel };
 
 /** willReopen: phases answering this gate reopens with review rounds left (lib/autoplan-gate-cost.ts), so relaying it now can mean a second owner ask. */
-export interface CaptainBrief { text: string; missing: string[]; pending: boolean; recHash: string; willReopen: string[]; willReopenWhy?: string }
+/** urgent and cost: the brief's URGENT block and price sentence ('' when absent), which its HTML page shows too. */
+export interface CaptainBrief { text: string; missing: string[]; pending: boolean; recHash: string; choiceId: string; urgent: string; cost: string; willReopen: string[]; willReopenWhy?: string }
 
-export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; captainName?: string }): CaptainBrief {
+export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; captainName?: string; choiceId?: string }): CaptainBrief {
   const plan = reviewedPlan(o.outDir, inputs.run);
   const title = firstTitle(plan.text) ?? 'this plan';
   const list = inputs.gate;
@@ -104,6 +102,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const items = list.items.filter(i => i.id !== 'p1');
   const asked = [...items, ...(p1 ? [p1] : [])];
   const prior = priorChoices(o.outDir, list.gate_rev);
+  const choiceId = o.choiceId ?? expectedChoiceId(o.outDir, list, prior);
   const rec = parseReply('rec', list, undefined, prior).choices;
   const recKey = (i: GateItem) => rec.find(c => c.id === i.id)?.chosen ?? i.recommended;
   const recOption = (i: GateItem) => i.options.find(x => x.key === recKey(i));
@@ -121,7 +120,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
     header = [`**Not ready for approval:** the plan "${title}" is missing ${missing.join(', ')}. The thread will add them and send this again; do not approve from this draft.`];
   } else {
     header = [
-      `**Decision needed:** approve the plan "${title}". Reply **do it** to ${kept.length ? 'keep the answers you already gave and take every other recommendation' : 'take every recommendation'} (recommended), or name an option from the lettered list.`,
+      `**Decision needed:** approve the plan "${title}". Reply **${choiceId}: do it** to ${kept.length ? 'keep the answers you already gave and take every other recommendation' : 'take every recommendation'} (recommended), or name an option from the lettered list.`,
       `${asked.length} lettered choice${asked.length === 1 ? '' : 's'} below; do it ${kept.length ? `keeps the ${kept.length} you already answered and takes the recommendation for the rest` : 'takes the recommendation for each'}. Nothing is built until you answer.`,
     ];
   }
@@ -130,7 +129,8 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', ''])];
   const need: string[] = ['### What we need from you', ''];
   const letter = choiceLabel;
-  const ordered = (i: GateItem) => [...i.options.filter(x => x.key === recKey(i)), ...i.options.filter(x => x.key !== recKey(i))];
+  const lettered = letteredItems(list, prior);
+  const ordered = (i: GateItem) => lettered.find(l => l.item === i)!.options;
   const example = asked.findIndex(i => i.options.length > 1);
   if (!pending) need.push('Nothing. This gate is answered.', '');
   else if (missing.length) need.push('Nothing to answer yet: the plan goes out again once it is complete.', '');
@@ -144,11 +144,11 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
       need.push(`- ${letter(n)}: ${ask}. We could: ${opts.map((x, k) => `${k + 1}) ${plainOption(x.text)}`).join('; ')}. Recommendation: ${plainOption(opts[0]?.text ?? recKey(i))}${note}${because}. ${letter(n)}1 to take recommendation.`);
     });
     need.push('', `**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option${example >= 0 ? ` (for example "${letter(example)}2")` : ''} takes that option instead. Anything else, say it in words: a change that alters the plan reopens its review before anything is built.`, '');
-    need.push(`Reply: **do it**${example >= 0 ? `, or name options such as **${letter(example)}2**` : ''}`, '');
+    need.push(`Reply: **${choiceId}: do it**${example >= 0 ? `, or name options such as **${choiceId}: ${letter(example)}2**` : ''}. The choice id ${choiceId} ties your reply to this ask, so it cannot answer a different one.`, '');
   }
   const tokens = rec.map(c => `${c.id}${c.chosen}`).join(' ');
   const letters = pending && !missing.length ? asked.flatMap((i, n) => ordered(i).map((x, k) => `${letter(n)}${k + 1}=${i.id}${x.key}`)).join(' ') : '';
-  const trailer = `_For the relaying agent, not the person:_ run ${list.run}, gate_rev=${list.gate_rev}, rec_hash=${hash}; rec resolves to ${tokens}; "do it" answers as rec;${letters ? ` letters: ${letters}; a named option answers as \`--reply "rec except <token>"\`${example >= 0 ? ` (${letter(example)}2 = rec except ${asked[example]!.id}${ordered(asked[example]!)[1]!.key})` : ''};` : ''} plan ${plan.file ?? '(missing)'} (sha256 ${plan.sha}). Answer with ` +
+  const trailer = `_For the relaying agent, not the person:_ run ${list.run}, gate_rev=${list.gate_rev}, rec_hash=${hash}; rec resolves to ${tokens}; "do it" answers as rec;${letters ? ` letters: ${letters}; a named option answers as \`--reply "rec except <token>"\`${example >= 0 ? ` (${letter(example)}2 = rec except ${asked[example]!.id}${ordered(asked[example]!)[1]!.key})` : ''};` : ''} plan ${plan.file ?? '(missing)'} (sha256 ${plan.sha}); choice_id=${choiceId}: pass the person's pasted line (\`${choiceId}: do it\`, \`${choiceId}: A2\`) to --reply as written, and answer refuses a line for another ask (CHOICE_ID_MISMATCH). Answer with ` +
     `\`gstack-autoplan answer --out ${o.outDir} --gate-rev ${list.gate_rev} --reply rec --rec-hash ${hash} --by agent:<id> --owner-reply "<their exact words>"\`, then \`gstack-approvals import --autoplan ${o.outDir} --by <name>\`.`;
   // The price sits above the trailer: the relaying agent sends everything above that line, so the person approving sees it.
   const run = inputs.run;
@@ -156,11 +156,37 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const cost = price ? ['### Cost', '', gateCostSentence(price), ''] : [];
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version });
   const text = [...urgent, ...header, '', ...dayOne, ...body, ...need, ...cost, '---', '', trailer, ''].join('\n');
-  return { text, missing, pending, recHash: hash, willReopen: price?.will_reopen ?? [], willReopenWhy: price?.will_reopen_why };
+  return { text, missing, pending, recHash: hash, choiceId, urgent: urgent.join('\n').trim(), cost: price ? gateCostSentence(price) : '', willReopen: price?.will_reopen ?? [], willReopenWhy: price?.will_reopen_why };
 }
 
 /** The extra line a gate-producing command prints under Capy (GSTACK_CAPY=1): the owner-facing render to relay. */
 export function capyRelayLine(outDir: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (env.GSTACK_CAPY !== '1') return undefined;
   return `RELAY: gstack-owner-brief render --captain --out ${outDir} (Capy: send it to your Captain, or to the person when you report to none; it carries the rec_hash to answer with)`;
+}
+
+/** The gate's lettered ask as a choice-page spec (gstack-owner-brief render --html): the same letters, order, wording and owner-facing sections as the brief. */
+export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; captainName?: string; choiceId?: string }): ChoiceSpec {
+  const plan = reviewedPlan(o.outDir, inputs.run);
+  const title = firstTitle(plan.text) ?? 'this plan';
+  const list = inputs.gate;
+  const eli5 = list.eli5 ? buildEli5(plan.text, plan.file ?? 'plan.md') : undefined;
+  const fromGate = eli5 ? [eli5.before_after, eli5.why, eli5.cause, eli5.decisions] : [];
+  const sections = BRIEF_SECTIONS.map((s, i) => ({ title: s.title, body: (eli5 ? fromGate[i] : findSection(plan.text, [...s.aliases])?.body)?.trim() ?? '' }));
+  const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version }).join('\n').trim();
+  const intro = [eli5?.summary.trim() ?? '', dayOne, ...sections.filter(s => s.body).map(s => `**${s.title}**\n\n${s.body}`)].filter(Boolean).join('\n\n');
+  const prior = priorChoices(o.outDir, list.gate_rev);
+  const context = (item: GateItem, first: string | undefined) => [
+    prior[item.id] === first && first ? 'Option 1 is your answer at this gate.' : item.carried?.chosen === first && first ? `Option 1 is your answer at gate_rev ${item.carried!.gate_rev}, carried forward.` : '',
+    item.recommended_basis?.trim() ? `Why option 1 is recommended: ${item.recommended_basis.trim()}` : '',
+  ].filter(Boolean).join(' ');
+  return {
+    choice_id: o.choiceId ?? expectedChoiceId(o.outDir, list, prior), title: `Approve the plan "${title}"`, captain: o.captainName, intro,
+    subtitle: 'Pick an option for each choice, or take all recommendations, then Copy choices and paste the line back as your reply.',
+    decisions: letteredItems(list, prior).map(({ letter, item, options }) => ({
+      letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), recommended: 1,
+      ...(context(item, options[0]?.key) ? { context: context(item, options[0]?.key) } : {}),
+      options: options.map(x => ({ label: plainOption(x.text) + (x.changes_plan ? ' (changes the plan)' : '') })),
+    })),
+  };
 }

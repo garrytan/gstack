@@ -3662,6 +3662,28 @@ applied; the unparsed tokens are listed.
 `<id><option>` tokens (`d3b uc1a`), or with `as-is` (the plan as written). A
 bare `yes` or `no` is ambiguous across multi-option items and is never guessed.
 
+<a id="choice-id-mismatch"></a>
+### `CHOICE_ID_MISMATCH`
+
+**Meaning.** The reply starts with a choice id (`ui-craft-7f2a: A1 B2`) that
+belongs to a different ask. Letters A, B and C repeat across asks, so the id is
+what says which ask a pasted line answers; nothing was applied. The message
+names the id this ask expects and the one received.
+
+**Fix.** Answer with the line copied from this ask's page or brief, or send the
+reply to the ask whose id it names. A reply with no id still parses as before.
+
+<a id="choice-page-leak"></a>
+### `CHOICE_PAGE_LEAK`
+
+**Meaning.** `gstack-choice-page build --blind` found an option's `source` or
+`label`, or a `leak_terms` entry, in the page it built, so the page was not
+written. A blind page must not say which system made which option.
+
+**Fix.** Take the name out of the spec's titles, context and option bodies, or
+build a labelled page without `--blind`. Strip image metadata yourself before a
+blind image comparison; the check reads text, not image bytes.
+
 <a id="answer-by-required"></a>
 ### `ANSWER_BY_REQUIRED`
 
@@ -4851,7 +4873,24 @@ included), rerun. Not downgradable. A benign finding (a dummy token, a run id
 read as a phone number, a vendor's public key) is named in the policy's
 `allowlist` by finding id or non-secret category with a path glob or an
 anchored pattern and a reason ([docs/pregate.md](pregate.md#allowlist));
-`env.value`, the whole `secret` category and `engine.*` never.
+`env.value`, the whole `secret` category and `engine.*` never. A vendored file
+is pinned by its SHA-256 instead ([docs/pregate.md](pregate.md#allowlist-pins)); when a
+row says a pin did not apply, the file changed or could not be trusted: re-pin it
+with `gstack-pregate pin` and land the entry on the base branch first, or fix the
+reason the row names.
+
+<a id="pregate-pin-refused"></a>
+### `PREGATE_PIN_REFUSED`
+
+**Meaning.** `gstack-pregate pin` would not print a pin entry: a named file is
+outside the repository, untracked, edited but not committed, flagged
+assume-unchanged or skip-worktree, converted by `.gitattributes`, not a plain
+file, or it holds a configured credential's value (`env.value`), a scanner
+refusal, or a provider-format key or private key not named with `--accept`.
+
+**Fix.** Do what the detail names: commit the file, clear the flag or the
+conversion, remove a real credential, or, for a placeholder or test key you
+have read, rerun with `--accept <id>` ([docs/pregate.md](pregate.md#allowlist-pins)).
 
 <a id="pregate-strays"></a>
 ### `PREGATE_STRAYS`

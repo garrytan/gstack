@@ -57,10 +57,13 @@
  *                 with no test files, GST-1189), plus optional `aliases`:
  *                 other exact commands for the same lane (GST-1190)
  *                 (lib/ci-carry.ts)
- *   allowlist     `{ finding, paths?, pattern?, reason }` entries the `secrets`
- *                 check accepts as benign: a gstack-redact finding id or a
- *                 non-secret category, scoped by path globs and/or a regex
- *                 anchored at the finding (lib/pregate/allowlist.ts); never
+ *   allowlist     `{ finding, paths?, pattern? | patterns?, reason }` entries the
+ *                 `secrets` check accepts as benign: a gstack-redact finding id
+ *                 or a non-secret category, scoped by path globs and/or regexes
+ *                 anchored at the finding (lib/pregate/allowlist.ts); and pin
+ *                 entries `{ findings, files: { path: sha256 }, source, reason }`
+ *                 that accept the named findings only in a file whose exact
+ *                 bytes hash to the pinned digest (lib/pregate/pins.ts); never
  *                 `env.value` (a configured credential's real value) and never
  *                 the whole `secret` category
  *
@@ -121,7 +124,14 @@ export interface PregateConfig {
   local_skip: string[];
 }
 export interface Guard { id: string; when: string[]; command: string; fix?: string; timeout_s?: number }
-export interface AllowlistEntry { finding: string; paths?: string[]; pattern?: string; reason: string }
+/** A shape entry: a finding id or category, scoped by path globs and/or regexes anchored at the finding. */
+export interface PatternEntry { finding: string; paths?: string[]; pattern?: string; patterns?: string[]; reason: string }
+/** A pin entry: the listed findings, only in a file whose exact bytes hash (SHA-256) to the pinned digest. */
+export interface PinEntry { findings: string[]; files: Record<string, string>; source: string; reason: string }
+export type AllowlistEntry = PatternEntry | PinEntry;
+export const isPinEntry = (e: AllowlistEntry): e is PinEntry => 'files' in e;
+/** An entry's regexes: `patterns`, or `pattern` alone; none for a pin or a paths-only entry. */
+export const entryPatterns = (e: AllowlistEntry): string[] => isPinEntry(e) ? [] : e.patterns ?? (e.pattern !== undefined ? [e.pattern] : []);
 export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, step_timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {}, local_skip: [] };
 export interface ConfigError { code: ResultCodeName; path: string; message: string }
 
@@ -131,9 +141,19 @@ const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'str
 const LANE_ID = /^[A-Za-z0-9_.-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
 const MAX_GUARDS = 32;
 const GUARD_KEYS = ['id', 'when', 'command', 'fix', 'timeout_s'];
-const MAX_ALLOWLIST = 64;
-const MAX_PATTERN = 256;
-const ALLOWLIST_KEYS = ['finding', 'paths', 'pattern', 'reason'];
+/** Shape entries (regexes and path globs): the bypass surface, kept scarce. Pin entries do not count. */
+export const MAX_ALLOWLIST = 64;
+export const MAX_PATTERN = 256;
+export const MAX_PATTERNS_PER_ENTRY = 8;
+/** Total regex text across every entry: today's ceiling (64 entries × 256 characters), so `patterns` adds no surface. */
+export const MAX_PATTERN_TEXT = MAX_ALLOWLIST * MAX_PATTERN;
+/** Files pinned across every pin entry. */
+export const MAX_PINNED_FILES = 1024;
+const MAX_PIN_FINDINGS = 32;
+const MAX_SOURCE = 512;
+const ALLOWLIST_KEYS = ['finding', 'paths', 'pattern', 'patterns', 'reason'];
+const PIN_KEYS = ['findings', 'files', 'source', 'reason'];
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const FINDING_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/;
 
 function globError(g: string): string | null {
@@ -170,28 +190,125 @@ function guardErrors(raw: unknown, errors: ConfigError[]): void {
   });
 }
 
+/** Why \`id\` cannot be named by an allowlist entry, or null: a gstack-redact id or an allowlistable category, never env.value, the secret wildcard or engine.*. */
+function findingIdError(id: unknown): string | null {
+  if (typeof id !== 'string' || !FINDING_ID.test(id)) return 'must be a gstack-redact finding id (env.kv, google.api_key, pii.phone.e164, …) or one of the categories pii, internal, hygiene, legal';
+  if (!nonAllowlistable(id)) return null;
+  return `${id} cannot be allowlisted (${id === 'env.value' ? 'the real value of a credential-named environment variable is never benign' : id === 'secret' ? 'name the secret finding by its id, never the whole category' : 'an engine.* finding is the scanner refusing its input, not a finding in it'})`;
+}
+
+/**
+ * Why a pattern can backtrack heavily, or null: a backreference, an unbounded quantifier on a group that already holds
+ * one, or two unbounded quantifiers side by side (`\w*\w*`). A heuristic for gstack-pregate validate's warning, never a
+ * refusal: live policies carry such patterns (harness-evals' env.kv shapes), the check bounds the text it tests
+ * (PATTERN_WINDOW) and the patterns come only from the reviewed base copy.
+ */
+export function patternRisk(src: string): string | null {
+  if (/\\[1-9]|\\k</.test(src)) return 'uses a backreference';
+  const groups: boolean[] = [false];
+  let prevUnbounded = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]!;
+    let closedUnbounded = false;
+    if (c === '\\') i++;
+    else if (c === '[') { i++; if (src[i] === '^') i++; if (src[i] === ']') i++; while (i < src.length && src[i] !== ']') { if (src[i] === '\\') i++; i++; } }
+    else if (c === '(') { groups.push(false); prevUnbounded = false; const m = /^\(\?(?:[:=!]|<[=!]|<[^>]*>)?/.exec(src.slice(i)); if (m) i += m[0].length - 1; continue; }
+    else if (c === ')') { closedUnbounded = groups.pop() ?? false; if (!groups.length) groups.push(false); }
+    else if (c === '|') { prevUnbounded = false; continue; }
+    const unbounded = /^(?:[*+]|\{\d+,\})/.exec(src.slice(i + 1));
+    if (unbounded) {
+      if (closedUnbounded) return 'nests an unbounded quantifier inside another';
+      if (prevUnbounded) return 'puts two unbounded quantifiers side by side';
+      groups[groups.length - 1] = true;
+      prevUnbounded = true;
+      i += unbounded[0].length;
+      if (src[i + 1] === '?') i++;
+      continue;
+    }
+    if (closedUnbounded) groups[groups.length - 1] = true;
+    prevUnbounded = false;
+    const bounded = /^(?:\?|\{\d+(?:,\d+)?\})/.exec(src.slice(i + 1));
+    if (bounded) { i += bounded[0].length; if (src[i + 1] === '?') i++; }
+  }
+  return null;
+}
+
+/** Why a pin's file key is not an exact repo-relative path, or null. */
+export function pinPathError(p: string): string | null {
+  const why = containedRelative(p);
+  if (why) return why;
+  if (/[\x00-\x1f\x7f]/.test(p)) return 'contains a control character';
+  if (p.includes('\\')) return 'must use / separators';
+  if (p.includes('\uFFFD')) return 'holds U+FFFD, the character an invalid UTF-8 byte in a git path decodes to, so two different files could share it; rename the file';
+  if (p.startsWith('/') || p.startsWith('./') || p.includes('//') || p.endsWith('/') || p.split('/').includes('.')) return 'must be an exact repo-relative file path (no leading ./ or /, no empty or . segment, no trailing /)';
+  return null;
+}
+
+function pinEntryErrors(o: Record<string, unknown>, at: string, bad: (p: string, message: string) => void, pinned: Map<string, number>, index: number): void {
+  for (const k of Object.keys(o)) if (!PIN_KEYS.includes(k)) bad(`${at}.${k}`, ALLOWLIST_KEYS.includes(k) ? `${k} belongs to a pattern entry; a pin entry is { ${PIN_KEYS.join(', ')} } and cannot mix the two shapes` : `unknown key; valid keys: ${PIN_KEYS.join(', ')}`);
+  if (!Array.isArray(o.findings) || o.findings.length === 0 || o.findings.length > MAX_PIN_FINDINGS) bad(`${at}.findings`, `must be a non-empty array of at most ${MAX_PIN_FINDINGS} finding ids or categories`);
+  else {
+    (o.findings as unknown[]).forEach((id, j) => { const why = findingIdError(id); if (why) bad(`${at}.findings[${j}]`, why); });
+    if (new Set(o.findings).size !== o.findings.length) bad(`${at}.findings`, 'lists a finding twice');
+  }
+  if (!o.files || typeof o.files !== 'object' || Array.isArray(o.files) || Object.keys(o.files).length === 0) bad(`${at}.files`, 'must be a non-empty object mapping each exact repo-relative file path to the SHA-256 of its bytes');
+  else for (const [p, digest] of Object.entries(o.files as Record<string, unknown>)) {
+    const why = pinPathError(p);
+    if (why) bad(`${at}.files${JSON.stringify([p])}`, `${JSON.stringify(p)} ${why}`);
+    if (typeof digest !== 'string' || !SHA256_HEX.test(digest)) bad(`${at}.files${JSON.stringify([p])}`, 'must be the file\'s SHA-256 as 64 lowercase hex characters (gstack-pregate pin prints it)');
+    const other = pinned.get(p);
+    if (other !== undefined) bad(`${at}.files${JSON.stringify([p])}`, `${JSON.stringify(p)} is already pinned by allowlist[${other}]; a file is pinned in one entry only`);
+    else pinned.set(p, index);
+  }
+  if (typeof o.source !== 'string' || !o.source.trim() || o.source.length > MAX_SOURCE || /[\0\r\n]/.test(o.source)) bad(`${at}.source`, `must say on one line, under ${MAX_SOURCE} characters, where the pinned bytes come from (upstream repository@commit and the command that built them)`);
+}
+
+function patternEntryErrors(o: Record<string, unknown>, at: string, bad: (p: string, message: string) => void): number {
+  const why = findingIdError(o.finding);
+  if (why) bad(`${at}.finding`, why);
+  if (!('paths' in o) && !('pattern' in o) && !('patterns' in o)) bad(at, 'needs paths, pattern (or patterns) or both: an entry with no scope would allowlist every finding of that kind');
+  if ('paths' in o) {
+    if (!Array.isArray(o.paths) || o.paths.length === 0 || o.paths.some(p => typeof p !== 'string')) bad(`${at}.paths`, 'must be a non-empty array of globs');
+    else (o.paths as string[]).forEach((g, j) => { const why = globError(g); if (why) bad(`${at}.paths[${j}]`, `${JSON.stringify(g)} ${why}`); });
+  }
+  if ('pattern' in o && 'patterns' in o) bad(at, 'has both pattern and patterns; use patterns alone');
+  const list = 'patterns' in o ? o.patterns : 'pattern' in o ? [o.pattern] : [];
+  const where = 'patterns' in o ? `${at}.patterns` : `${at}.pattern`;
+  if ('patterns' in o && (!Array.isArray(list) || list.length === 0 || list.length > MAX_PATTERNS_PER_ENTRY)) { bad(where, `must be a non-empty array of at most ${MAX_PATTERNS_PER_ENTRY} regular expressions`); return 0; }
+  let text = 0;
+  (list as unknown[]).forEach((p, j) => {
+    const here = 'patterns' in o ? `${where}[${j}]` : where;
+    if (typeof p !== 'string' || !p.trim() || p.length > MAX_PATTERN) { bad(here, `must be a regular expression under ${MAX_PATTERN} characters, matched at the finding's position in the added line`); return; }
+    text += p.length;
+    try { new RegExp(p); } catch (err: any) { bad(here, `not a valid regular expression: ${err.message}`); }
+  });
+  return text;
+}
+
 function allowlistErrors(raw: unknown, errors: ConfigError[]): void {
   const bad = (p: string, message: string) => errors.push({ code: 'PREGATE_CONFIG_INVALID', path: p, message });
-  if (!Array.isArray(raw)) { bad('allowlist', 'must be an array of { finding, paths?, pattern?, reason }'); return; }
-  if (raw.length > MAX_ALLOWLIST) bad('allowlist', `more than ${MAX_ALLOWLIST} entries`);
+  if (!Array.isArray(raw)) { bad('allowlist', 'must be an array of { finding, paths?, pattern? | patterns?, reason } or { findings, files, source, reason }'); return; }
+  const pinned = new Map<string, number>();
+  let shapes = 0;
+  let text = 0;
   raw.forEach((e, i) => {
     const at = `allowlist[${i}]`;
-    if (!e || typeof e !== 'object' || Array.isArray(e)) { bad(at, 'must be an object { finding, paths?, pattern?, reason }'); return; }
+    if (!e || typeof e !== 'object' || Array.isArray(e)) { bad(at, 'must be an object { finding, paths?, pattern? | patterns?, reason } or { findings, files, source, reason }'); return; }
     const o = e as Record<string, unknown>;
-    for (const k of Object.keys(o)) if (!ALLOWLIST_KEYS.includes(k)) bad(`${at}.${k}`, `unknown key; valid keys: ${ALLOWLIST_KEYS.join(', ')}`);
-    if (typeof o.finding !== 'string' || !FINDING_ID.test(o.finding)) bad(`${at}.finding`, 'must be a gstack-redact finding id (env.kv, google.api_key, pii.phone.e164, …) or one of the categories pii, internal, hygiene, legal');
-    else if (nonAllowlistable(o.finding)) bad(`${at}.finding`, `${o.finding} cannot be allowlisted (${o.finding === 'env.value' ? 'the real value of a credential-named environment variable is never benign' : o.finding === 'secret' ? 'name the secret finding by its id, never the whole category' : 'an engine.* finding is the scanner refusing its input, not a finding in it'})`);
-    if (!('paths' in o) && !('pattern' in o)) bad(at, 'needs paths, pattern or both: an entry with no scope would allowlist every finding of that kind');
-    if ('paths' in o) {
-      if (!Array.isArray(o.paths) || o.paths.length === 0 || o.paths.some(p => typeof p !== 'string')) bad(`${at}.paths`, 'must be a non-empty array of globs');
-      else (o.paths as string[]).forEach((g, j) => { const why = globError(g); if (why) bad(`${at}.paths[${j}]`, `${JSON.stringify(g)} ${why}`); });
-    }
-    if ('pattern' in o) {
-      if (typeof o.pattern !== 'string' || !o.pattern.trim() || o.pattern.length > MAX_PATTERN) bad(`${at}.pattern`, `must be a regular expression under ${MAX_PATTERN} characters, matched at the finding's position in the added line`);
-      else { try { new RegExp(o.pattern); } catch (err: any) { bad(`${at}.pattern`, `not a valid regular expression: ${err.message}`); } }
+    const unknown = Object.keys(o).filter(k => !ALLOWLIST_KEYS.includes(k) && !PIN_KEYS.includes(k));
+    // An entry with a key this gstack does not know is reported by that key alone, so a newer gstack's shape reads as an upgrade (newerGstackErrors), not as a broken policy.
+    if (unknown.length) { for (const k of unknown) bad(`${at}.${k}`, `unknown key; valid keys: ${ALLOWLIST_KEYS.join(', ')} (a pin entry: ${PIN_KEYS.join(', ')})`); return; }
+    if ('files' in o) pinEntryErrors(o, at, bad, pinned, i);
+    else {
+      for (const k of Object.keys(o)) if (!ALLOWLIST_KEYS.includes(k)) bad(`${at}.${k}`, `${k} belongs to a pin entry, which needs files; a pattern entry is { ${ALLOWLIST_KEYS.join(', ')} }`);
+      shapes++;
+      text += patternEntryErrors(o, at, bad);
     }
     if (typeof o.reason !== 'string' || !o.reason.trim()) bad(`${at}.reason`, 'must say why the finding is benign (the record repeats it)');
   });
+  if (shapes > MAX_ALLOWLIST) bad('allowlist', `more than ${MAX_ALLOWLIST} entries with paths or patterns (pin entries do not count)`);
+  if (text > MAX_PATTERN_TEXT) bad('allowlist', `its patterns hold ${text} characters in all, over ${MAX_PATTERN_TEXT}`);
+  if (pinned.size > MAX_PINNED_FILES) bad('allowlist', `pins ${pinned.size} files, over ${MAX_PINNED_FILES}`);
 }
 
 export function validateConfig(raw: unknown, knownChecks: readonly string[] = []): ConfigError[] {
@@ -410,7 +527,7 @@ export function explainConfig(): string {
     'run_profiles: name → { workflow, events, jobs, artifact, max_age_hours?, os? }; the GitHub Actions runs gstack-pregate clear --run verifies as evidence on the identical tree (docs/pregate.md#run-evidence)',
     'remote_gate_runs: { profiles, inventory, skipped? }; the run profiles that together clear the remote gate obligation, the command listing the gate\'s test files they must cover, and an optional command printing which selected files (PREGATE_FILES_FILE) the gate itself does not run, which then need no run (docs/pregate.md#run-evidence)',
     'ship_lanes_from: exact /ship lane command → { profiles, inventory } or { profiles, jobs }, with optional aliases (other exact commands for the same lane); a verified run of each profile at HEAD\'s clean tree whose tree.json covers the inventory, or whose newest attempt ran every named job to success, carries the lane instead of running it again (docs/pregate.md#ci-carry)',
-    `allowlist: [{ finding, paths?, pattern?, reason }]: benign findings the secrets check accepts and names as allowlisted. finding is a gstack-redact id (env.kv, google.api_key, pii.phone.e164, …) or a category (${ALLOWLISTABLE_CATEGORIES.join(', ')}); paths are globs; pattern is a regex matched at the finding's position in the added line; one of the two is required, reason always. Never ${NON_ALLOWLISTABLE.join(' or ')} or engine.* (docs/pregate.md#allowlist)`,
+    `allowlist: [{ finding, paths?, pattern? | patterns?, reason } | { findings, files, source, reason }]: benign findings the secrets check accepts and names as allowlisted. finding is a gstack-redact id (env.kv, google.api_key, pii.phone.e164, …) or a category (${ALLOWLISTABLE_CATEGORIES.join(', ')}); paths are globs; each pattern is a regex matched at the finding's position in the added line (patterns: up to ${MAX_PATTERNS_PER_ENTRY}, any one may match); one of paths or a pattern is required, reason always; at most ${MAX_ALLOWLIST} such entries and ${MAX_PATTERN_TEXT} pattern characters in all. A pin entry accepts the listed findings only in a file whose exact bytes hash to its SHA-256 (gstack-pregate pin prints the entry; at most ${MAX_PINNED_FILES} pinned files; source names where the bytes come from). Never ${NON_ALLOWLISTABLE.join(' or ')} or engine.* (docs/pregate.md#allowlist)`,
     'no .gstack/pregate.json on the base: <state root>/projects/<slug>/pregate.json is read instead (state root: GSTACK_STATE_ROOT, else GSTACK_HOME, else GSTACK_STATE_DIR, else a gstack plugin data dir, else ~/.gstack, per docs/state-root.md; run --explain prints the resolved path; outside the repo, so a PR cannot reach it; a path inside the checkout is ignored)',
   ].join('\n') + '\n';
 }
