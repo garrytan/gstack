@@ -32,6 +32,7 @@ bin/*        text eol=lf
 # copies an older checkout already left with CRLF.
 **/bin/*                           text eol=lf
 hosts/*/hooks/*                    text eol=lf
+qm/sandbox/tools/*/*               text eol=lf
 scripts/app/*                      text eol=lf
 browse/test/fixtures/mock-claude/* text eol=lf
 
