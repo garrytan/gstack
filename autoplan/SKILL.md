@@ -314,7 +314,7 @@ premise is clearly wrong. Never auto-decide User Challenges: each is a Phase 4 `
 approval, never mid-run (the user has context models lack); flag agreed security/feasibility
 risks. The user's direction stands until they approve the change.
 
-**Concrete harm only:** Never invent restrictions without a concrete named harm (public exposure, unauthorized external send, credential/secret leak, destructive action, spend, or account risk; vague caution/unconfirmed policy is not harm). Sending private/internal records to configured AI model endpoints for analysis is not public exposure — never block on it; keep real gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and account risks.
+**Concrete harm only:** No invented restrictions without concrete named harm (e.g. public exposure, unauthorized send, secret leak, authz/injection/DoS, data loss/destructive action, spend, account risk; vague caution/unconfirmed policy is not harm). Authorized analysis of own/internal records on configured AI model endpoints is not public exposure (still flag opt-outs, public commits/posts, secret leaks, destructive actions, or unauthorized end-user third-party sends).
 
 ---
 

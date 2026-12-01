@@ -462,7 +462,7 @@ Do not rerun the preamble or re-offer the prerequisite.
 
 Scope Challenge is mandatory before Section 1. Read the section below: it runs **Review preparation**, then **Scope Challenge**.
 
-**Concrete harm only:** Never invent scope, data, or compliance restrictions without concrete named harm (public exposure, unauthorized external send, credential/secret leak, destructive action, spend, or account risk; vague caution/unconfirmed policy is not harm). Sending private/internal records to configured AI model endpoints for analysis is not public exposure — never block on it; keep real gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and account risks. Narrowing/restrictive options state coverage cost and never default `(recommended)` without concrete named harm.
+**Concrete harm only:** Never invent restrictions without concrete named harm (e.g. public exposure, unauthorized external send, secret leak, authz/injection/DoS, data loss/destructive action, spend, or account risk; vague caution/unconfirmed policy is not harm). Authorized analysis of the user's own/internal records on configured AI model endpoints is not public exposure (still flag explicit opt-outs, public commits/posts, secret leaks, destructive actions, or product code routing end-user data to unauthorized third parties). Narrowing options state coverage cost and never default `(recommended)` without named harm.
 
 **Complexity gate:** while a Scope Challenge complexity question awaits an answer, do not start Section 1, call ExitPlanMode, or write findings or fixes into a plan file. An unchanged copy of the original plan is allowed. An exact prior answer or authorized auto-decision can resolve this gate.
 

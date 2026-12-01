@@ -7,8 +7,10 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { dayOneItems } from '../lib/autoplan-gate-items';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { SHADOW_PROMPT_VERSION } from '../lib/autoplan-shadow';
+import { parseReply, type GateList } from '../lib/gate-list';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
@@ -39,7 +41,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       expect(text, name).toMatch(/not public exposure/i);
       expect(text, name).toMatch(/results?(?:\/| or )coverage/i);
       expect(text, name).toMatch(/public commits\/posts/i);
-      expect(text, name).toMatch(/credential\/?secret leaks?|credential leaks?/i);
+      expect(text, name).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
       expect(text, name).toMatch(/destructive(?:\/irreversible)? actions?/i);
     }
 
@@ -80,7 +82,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     }
 
     expect(ceoSections).toMatch(/No hidden restrictive defaults/i);
-    expect(ceoSections).toMatch(/already-configured AI model endpoints for analysis as public exposure/i);
+    expect(ceoSections).toMatch(/already-configured AI model endpoints is not public exposure/i);
     expect(ceoSections).toMatch(/Attack surface/i);
     expect(ceoSections).toMatch(/input validation/i);
     expect(ceoSections).toMatch(/Authorization/i);
@@ -114,8 +116,11 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const sec = flat(read('review/specialists/security.md'));
     expect(sec).toMatch(/Scope Boundary — Concrete Harm Only/i);
     expect(sec).toMatch(/concrete named harm/i);
-    expect(sec).toMatch(/already-configured AI model endpoints for analysis/i);
+    expect(sec).toMatch(/already-configured AI model endpoints/i);
     expect(sec).toMatch(/not public exposure/i);
+    expect(sec).toMatch(/denial of service or availability loss/i);
+    expect(sec).toMatch(/explicit owner\/user opt-out or disable flag/i);
+    expect(sec).toMatch(/end-user personal data from product code to an unauthorized third party/i);
     expect(sec).toMatch(/policy not yet confirmed/i);
     for (const heading of [
       '### Input Validation at Trust Boundaries',
@@ -133,9 +138,48 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {
     const cap = flat(read('capy/skill/gstack/captain.md'));
     expect(cap).toMatch(/Never invent scope, data, or compliance restrictions/i);
-    expect(cap).toMatch(/already-configured AI model endpoints for analysis is not public exposure/i);
+    expect(cap).toMatch(/already-configured AI model endpoints is not public exposure/i);
     expect(cap).toMatch(/must never be option 1 \(the default recommendation\) unless a concrete named harm/i);
     expect(cap).toMatch(/public commits\/posts, unauthorized third-party sends, credential leaks, destructive actions/i);
     expect(cap).toMatch(/When relaying a bulk approval \(`"do it"`\) across agents, quote the owner's exact words and what they were shown rather than hardening recommended options into mandated standing rules/i);
+  });
+
+  test('dayOneItems refuses to recommend leaving out requested scope on vague policy-hold reasons under bulk rec', () => {
+    const items = dayOneItems({
+      firstVersion: false,
+      app: false,
+      lean: true,
+      words: { status: 'none', quotes: [] },
+      dayOne: { status: 'none', rows: [] },
+      cuts: [
+        'Asked for: including support tickets; leave out: policy not yet confirmed',
+        'Asked for: sending replies from the watch; size: two days; leave out: the watch API is read-only this year',
+      ],
+      verified: new Set(),
+      ruled: new Set(),
+    });
+    expect(items).toHaveLength(2);
+    const [policyHold, concreteLimit] = items;
+    expect(policyHold!.recommended).toBe('a');
+    expect(policyHold!.recommended_basis).toMatch(/names no concrete harm/i);
+    expect(concreteLimit!.recommended).toBe('b');
+
+    const gate: GateList = {
+      schema_version: 1,
+      run: 'test-vague-hold',
+      gate_rev: 1,
+      items: items.map((item, idx) => ({
+        id: `uc${idx + 1}`,
+        title: item.title,
+        kind: item.kind,
+        recommended: item.recommended,
+        options: item.options,
+      })),
+    };
+    const parsed = parseReply('rec', gate);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.pending).toEqual([]);
+    const chosen = Object.fromEntries(parsed.choices.map(c => [c.id, c.chosen]));
+    expect(chosen).toEqual({ uc1: 'a', uc2: 'b' });
   });
 });

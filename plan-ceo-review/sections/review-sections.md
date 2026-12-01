@@ -170,7 +170,7 @@ Rules for this section:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 3: Security & Threat Model
-Flag concrete harms only — never invent scope, data, or compliance restrictions on vague caution or "policy not yet confirmed", and never treat sending private/internal records to already-configured AI model endpoints for analysis as public exposure (keep real gates on public commits/posts, unauthorized external sends, credential/secret leaks, destructive actions, and personal-account risks).
+Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds; authorized analysis of own/internal records on already-configured AI model endpoints is not public exposure (still flag opt-outs or product code sending end-user data to unauthorized third parties).
 Evaluate:
 * Attack surface (endpoints, params, files, jobs) and input validation (nil, empty, wrong type, oversized, unicode, HTML/script).
 * Authorization (user/role scoping, IDOR) and secrets/credentials (env vars only, rotatable).

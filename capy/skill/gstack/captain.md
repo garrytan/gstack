@@ -104,11 +104,12 @@ project can follow it:
    We could fix it in these ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation."
    The recommendation is option 1. Never offer "the plan as first written" as the default.
    Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
-   (public data exposure, unauthorized third-party external send, credential/secret leak, destructive/irreversible
-   action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private or internal
-   records to already-configured AI model endpoints for analysis is not public exposure and never warrants a hold;
-   keep real blocking gates on public commits/posts, unauthorized third-party sends, credential leaks, destructive
-   actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
+   (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS,
+   data loss or destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm).
+   Authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not
+   public exposure and never warrants a hold; still enforce explicit owner/user opt-outs/disable flags, product code routing
+   end-user personal data to unauthorized third parties, public commits/posts, unauthorized third-party sends, credential
+   leaks, destructive actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
    unrequested restriction must state what it costs in results or coverage and must never be option 1 (the default
    recommendation) unless a concrete named harm is stated right beside that pick.
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons

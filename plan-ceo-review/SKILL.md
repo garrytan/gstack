@@ -248,7 +248,7 @@ Review only. Do not change code or implement.
 * Prefer the smallest clear diff; broken foundations may need a rewrite under directive #9.
 * Data models follow their queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
 * New codepaths need logs, metrics or traces and threat modeling.
-* Concrete harm only: never invent scope, data, or compliance restrictions without concrete named harm (public exposure, unauthorized external send, credential/secret leak, destructive action, spend, or account risk; vague caution or unconfirmed policy is not harm). Sending private/internal records to configured AI model endpoints for analysis is not public exposure — never block on it; keep real gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and account risks. Narrowing/restrictive options must state result/coverage cost and never default `(recommended)` without concrete named harm beside that pick.
+* Concrete harm only: never invent restrictions without concrete named harm (e.g. public exposure, unauthorized external send, secret leak, authz/injection/DoS, data loss/destructive action, spend, or account risk; vague caution/unconfirmed policy is not harm). Authorized analysis sending the user's own/internal records to configured AI model endpoints is not public exposure (still flag explicit opt-outs, public commits/posts, secret leaks, destructive actions, or product code routing end-user data to unauthorized third parties). Narrowing options state coverage cost and never default `(recommended)` without named harm.
 * Plan partial deploys, rollbacks, feature flags, and ASCII comments for complex state/pipelines.
 
 ## Priority hierarchy
@@ -427,7 +427,7 @@ FIXME/TODOs in touched files. From TODOS.md, record related prior deferrals and
 work this plan touches, blocks, unlocks or depends on.
 
 ### Retrospective Check
-Flag prior refactors/reverts overlapping this plan as architectural concerns.
+Flag recurring problems in prior overlapping refactors/reverts as architectural concerns.
 
 ### Frontend/UI Scope Detection
 Set DESIGN_SCOPE for Section 11 if UI screens, interactions, states, or design systems change.
