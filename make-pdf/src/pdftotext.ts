@@ -102,6 +102,7 @@ export function resolvePdftotext(env: NodeJS.ProcessEnv = process.env): Pdftotex
     "  macOS:    brew install poppler",
     "  Ubuntu:   sudo apt-get install poppler-utils",
     "  Fedora:   sudo dnf install poppler-utils",
+    "  openSUSE: sudo zypper install poppler-tools",
     "  Windows:  scoop install poppler  (or download from",
     "            https://github.com/oschwartz10612/poppler-windows)",
     "",

@@ -1,0 +1,1 @@
+**The color-emoji font installs on openSUSE, and the Linux fix hints name zypper.** `./setup` now installs `google-noto-coloremoji-fonts` through zypper (checked before dnf, which openSUSE also ships), and the unzip, poppler and Xvfb hints show the openSUSE command.

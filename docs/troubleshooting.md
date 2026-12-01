@@ -1291,9 +1291,9 @@ setup stopped before downloading anything.
 
 **What is kept.** Nothing was downloaded, unpacked, or changed.
 
-**Fix.** Install the named tool (for example `sudo apt-get install -y unzip`
-or `brew install unzip`), or install Bun manually from https://bun.sh, then
-re-run `./setup --yes`.
+**Fix.** Install the named tool (for example `sudo apt-get install -y unzip`,
+`sudo zypper install -y unzip`, or `brew install unzip`), or install Bun
+manually from https://bun.sh, then re-run `./setup --yes`.
 
 **Expected result.** All preflight tools resolve on `PATH` and setup
 downloads, verifies, and links Bun.
