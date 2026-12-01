@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     -d) data="$2"; shift 2 ;;
+    --config) { printf 'CURL_CONFIG_PATH %s\\n' "$2"; cat "$2"; echo; } >> "${curlCallLog}.config"; shift 2 ;;
     --data-binary)
       case "$2" in
         @*) data="$(cat "\${2#@}" 2>/dev/null)" ;;
@@ -84,10 +85,11 @@ exit ${exitCode}
   fs.writeFileSync(path.join(fakeBinDir, 'curl'), script, { mode: 0o755 });
 }
 
-function runVerify(token: string, url: string): { code: number; stdout: string; stderr: string } {
+function runVerify(token: string, url: string, extraEnv: Record<string, string> = {}): { code: number; stdout: string; stderr: string } {
   const result = spawnSync(VERIFY_BIN, [url], {
     env: {
       ...process.env,
+      ...extraEnv,
       PATH: `${fakeBinDir}:${process.env.PATH}`,
       GBRAIN_MCP_TOKEN: token,
       // The probe writes egress receipts — keep them in the temp home.
@@ -242,21 +244,35 @@ describe('gstack-gbrain-mcp-verify', () => {
     expect(log).toContain('text/event-stream');
   });
 
-  test('REGRESSION: token never appears in argv (must be in env, not command line)', () => {
+  // Value: protects=the bearer token stays off curl argv (other local users read argv via ps or /proc) and reaches curl through a private
+  //   --config file deleted on the success and early AUTH exits; fails_when=-H carries the token again, a quote or backslash in the token
+  //   breaks the config syntax, or an exit path leaves the file; why_new=the old test asserted the token WAS in argv; seam=none
+  test('REGRESSION: token stays off curl argv and reaches curl through a private --config file removed on exit', () => {
     const initBody =
       'event: message\ndata: {"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"gbrain","version":"0.27.1"}},"jsonrpc":"2.0","id":1}';
-    makeFakeCurl({ httpCode: '200', bodyOnInit: initBody });
+    const token = 'SECRET-TOKEN-MARKER-12345"q\\b';
+    const expectedHeader = 'header = "Authorization: Bearer SECRET-TOKEN-MARKER-12345\\"q\\\\b"';
+    const authTmp = path.join(tmpDir, 'auth-tmp');
+    fs.mkdirSync(authTmp);
+    for (const [httpCode, expectedExit, expectedCalls] of [['200', 0, 2], ['401', 1, 1]] as const) {
+      fs.writeFileSync(curlCallLog, '');
+      fs.rmSync(`${curlCallLog}.config`, { force: true });
+      makeFakeCurl({ httpCode, bodyOnInit: initBody });
 
-    runVerify('SECRET-TOKEN-MARKER-12345', 'https://example.com/mcp');
+      const r = runVerify(token, 'https://example.com/mcp', { TMPDIR: authTmp });
+      expect(r.code, r.stderr).toBe(expectedExit);
+      expect(r.stdout + r.stderr).not.toContain('SECRET-TOKEN-MARKER-12345');
 
-    const log = fs.readFileSync(curlCallLog, 'utf-8');
-    // The token IS passed as a curl -H header value, so it WILL appear in
-    // the curl argv when the script invokes curl. This is fine for the
-    // shim (it's a localhost-only argv) but the corresponding production
-    // concern (argv visible to ps) is documented in the plan and outside
-    // this script's responsibility. Here we only assert the token doesn't
-    // leak into stdout/stderr of the verify wrapper.
-    expect(log).toContain('SECRET-TOKEN-MARKER-12345'); // it's in the curl call
+      const argvLog = fs.readFileSync(curlCallLog, 'utf-8');
+      expect(argvLog.match(/^CURL_CALL /gm)?.length).toBe(expectedCalls);
+      expect(argvLog).not.toContain('SECRET-TOKEN-MARKER-12345');
+      expect(argvLog).not.toContain('Authorization');
+
+      const configLog = fs.existsSync(`${curlCallLog}.config`) ? fs.readFileSync(`${curlCallLog}.config`, 'utf-8') : '';
+      expect(configLog.match(/^CURL_CONFIG_PATH /gm)?.length ?? 0).toBe(expectedCalls);
+      expect(configLog.split('\n').filter((line) => line === expectedHeader).length).toBe(expectedCalls);
+      expect(fs.readdirSync(authTmp).filter((f) => f.startsWith('gstack-mcp-auth.'))).toEqual([]);
+    }
   });
 
   test('USAGE: missing GBRAIN_MCP_TOKEN env exits 2', () => {
