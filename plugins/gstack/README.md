@@ -17,14 +17,14 @@ Or on earlier Claude Code versions:
 
 gstack's skills rely on compiled browser and document binaries built on your machine by `./setup`. Because Claude Code plugins do not run post-install build scripts, this plugin acts as a lightweight installer companion:
 
-1. **SessionStart check (`hooks/hooks.json` -> `scripts/session-start.sh`)**: Runs locally at session start with no network calls and checks whether gstack is installed and its compiled tools are built. When setup is missing, it tells Claude the exact one-step install command. When gstack is already set up, it stays silent.
-2. **Installer command (`/gstack:gstack-setup`)**: Walks Claude through cloning `https://github.com/garrytan/gstack.git` into `~/.claude/skills/gstack`, running `./setup`, and verifying the installation with `gstack-paths --explain` and `gstack-doctor`.
+1. **SessionStart check (`hooks/hooks.json` -> `scripts/session-start.sh`)**: Runs locally at session start with no network calls and checks only your user-scoped Claude skills directory (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`) for gstack's compiled tools and linked Claude skills—never scanning untrusted project repositories. When setup is missing or incomplete, it tells Claude the exact one-step fix. When gstack is already set up, it stays silent.
+2. **Installer command (`/gstack:gstack-setup`)**: Walks Claude through cloning `https://github.com/garrytan/gstack.git` into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`, running `./setup`, and verifying the installation with `gstack-paths --explain` and `gstack-doctor`.
 3. **Unified state root**: Both the `SessionStart` hook and `/gstack:gstack-setup` clear `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` before invoking gstack tools, so gstack always uses your normal state root (`~/.gstack`, or `GSTACK_HOME` if configured) rather than splitting settings into a separate plugin data directory.
 
 ## Requirements
 
 - Claude Code
-- Git
+- Git (on Windows, Git Bash must be on `PATH` for both the `SessionStart` hook and `./setup`)
 - Bun v1.4.2 or later (Windows also requires Node.js)
 
 ## Privacy and network behavior

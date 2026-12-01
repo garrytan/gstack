@@ -1,7 +1,7 @@
 /**
  * Claude Code installer plugin (P9): deterministic schema & directory checks,
- * SessionStart hook behavior, and D1 state-root pinning parity between plugin
- * sessions and plain CLI runs.
+ * SessionStart hook behavior, security boundaries, and D1 state-root pinning
+ * parity between plugin sessions and plain CLI runs.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -105,12 +105,28 @@ function toPosixPath(p: string): string {
 
 function seedInstallDir(
   installDir: string,
-  opts: { withBrowse?: 'posix' | 'windows' | 'none'; withSkillStart?: boolean; withPaths?: boolean; spyLog?: string } = {},
+  opts: {
+    withBrowse?: 'posix' | 'windows' | 'none';
+    withSkillStart?: boolean;
+    withPaths?: boolean;
+    withSetup?: boolean;
+    withLinkedSkills?: 'marker' | 'symlink' | 'foreign' | 'none';
+    spyLog?: string;
+  } = {},
 ): void {
-  const { withBrowse = 'posix', withSkillStart = true, withPaths = true, spyLog } = opts;
+  const {
+    withBrowse = 'posix',
+    withSkillStart = true,
+    withPaths = true,
+    withSetup = true,
+    withLinkedSkills = 'marker',
+    spyLog,
+  } = opts;
   const scriptsDir = path.join(installDir, ['b', 'in'].join(''));
   fs.mkdirSync(scriptsDir, { recursive: true });
-  fs.writeFileSync(path.join(installDir, 'setup'), '#!/usr/bin/env bash\nexit 0\n');
+  if (withSetup) {
+    fs.writeFileSync(path.join(installDir, 'setup'), '#!/usr/bin/env bash\nexit 0\n');
+  }
 
   if (withPaths) {
     const realStateRoot = path.join(ROOT, ['b', 'in'].join(''), 'gstack-state-root.sh');
@@ -159,6 +175,26 @@ function seedInstallDir(
       fs.chmodSync(binPath, 0o755);
     }
   }
+
+  const skillsDir = path.dirname(installDir);
+  if (withLinkedSkills === 'marker') {
+    const reviewSkill = path.join(skillsDir, 'review');
+    fs.mkdirSync(reviewSkill, { recursive: true });
+    fs.writeFileSync(path.join(reviewSkill, 'SKILL.md'), '---\nname: review\n---\n');
+    fs.writeFileSync(path.join(reviewSkill, '.gstack-owned'), 'source=' + installDir + '\n');
+  } else if (withLinkedSkills === 'symlink') {
+    const srcSkillDir = path.join(installDir, 'review');
+    fs.mkdirSync(srcSkillDir, { recursive: true });
+    const srcSkillMd = path.join(srcSkillDir, 'SKILL.md');
+    fs.writeFileSync(srcSkillMd, '---\nname: review\n---\n');
+    const linkedSkill = path.join(skillsDir, 'review');
+    fs.mkdirSync(linkedSkill, { recursive: true });
+    fs.symlinkSync(srcSkillMd, path.join(linkedSkill, 'SKILL.md'));
+  } else if (withLinkedSkills === 'foreign') {
+    const foreignSkill = path.join(skillsDir, 'my-custom-skill');
+    fs.mkdirSync(foreignSkill, { recursive: true });
+    fs.writeFileSync(path.join(foreignSkill, 'SKILL.md'), '---\nname: my-custom-skill\n---\n');
+  }
 }
 
 function cleanEnv(overrides: Record<string, string | undefined>): Record<string, string> {
@@ -175,8 +211,8 @@ function cleanEnv(overrides: Record<string, string | undefined>): Record<string,
   return env;
 }
 
-function runSessionStart(args: string[], env: Record<string, string>, cwd: string) {
-  return spawnSync(BASH!, [toPosixPath(SESSION_START_SCRIPT), ...args], {
+function runSessionStart(args: string[], env: Record<string, string>, cwd: string, scriptPath = SESSION_START_SCRIPT) {
+  return spawnSync(BASH!, [toPosixPath(scriptPath), ...args], {
     cwd,
     env,
     encoding: 'utf8',
@@ -268,8 +304,8 @@ describe('Claude Code installer plugin manifests and directory invariants', () =
     expect(icon.length).toBeLessThan(2 * 1024 * 1024);
   });
 
-  // Value: protects=hooks.json wrapper shape, safe CLAUDE_PLUGIN_ROOT path, and gstack-setup frontmatter + D1 unsets; fails_when=hooks.json adds non-schema keys, escapes plugin root, or gstack-setup omits D1 env clearing; why_new=new plugin hook and command; seam=none
-  test('hooks.json and commands/gstack-setup.md follow plugin schema and D1 pinning rules', () => {
+  // Value: protects=hooks.json wrapper shape, bash invocation, safe CLAUDE_PLUGIN_ROOT path, and gstack-setup frontmatter + D1/CLAUDE_CONFIG_DIR/security rules; fails_when=hooks.json drops bash prefix or adds non-schema keys, or gstack-setup omits D1 unsets or falls back to untrusted $PWD; why_new=new plugin hook and command; seam=none
+  test('hooks.json and commands/gstack-setup.md follow plugin schema, D1 pinning, and security rules', () => {
     const hooksConfig = JSON.parse(fs.readFileSync(HOOKS_JSON_PATH, 'utf8'));
     expect(Object.keys(hooksConfig)).toEqual(['hooks']);
     expect(Array.isArray(hooksConfig.hooks.SessionStart)).toBe(true);
@@ -280,7 +316,7 @@ describe('Claude Code installer plugin manifests and directory invariants', () =
     expect(hookEntry.hooks.length).toBe(1);
     const handler = hookEntry.hooks[0];
     expect(handler.type).toBe('command');
-    expect(handler.command).toBe('"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"');
+    expect(handler.command).toBe('bash "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"');
     expect(handler.command).not.toContain('..');
 
     const script = fs.readFileSync(SESSION_START_SCRIPT, 'utf8');
@@ -293,10 +329,16 @@ describe('Claude Code installer plugin manifests and directory invariants', () =
     expect(fmMatch![1]).toMatch(/^description:\s+\S+/m);
 
     const bashBlocks = [...cmd.matchAll(/^```bash\n([\s\S]*?)^```$/gm)].map((m) => m[1]);
-    expect(bashBlocks.length).toBeGreaterThanOrEqual(3);
+    expect(bashBlocks.length).toBeGreaterThanOrEqual(4);
     for (const block of bashBlocks) {
       expect(block).toContain('unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA');
     }
+    // Step 1 checks setup file presence, handles incomplete checkouts, and never auto-targets $PWD/.claude/skills/gstack.
+    expect(bashBlocks[0]).toContain('CHECKOUT=incomplete');
+    expect(bashBlocks[0]).not.toContain('$PWD/.claude/skills/gstack');
+    // Step 2 uses the resolved <INSTALL_DIR>, never hardcoded ~/.claude/skills/gstack.
+    expect(bashBlocks[1]).toContain('"<INSTALL_DIR>"');
+    expect(bashBlocks[1]).not.toContain('~/.claude/skills/gstack');
   });
 
   // Value: protects=live Claude Code CLI validation parity when claude is installed; fails_when=real claude plugin validate --strict rejects our marketplace or plugin directory; why_new=verifies against Anthropic's own validator when present; seam=none
@@ -319,13 +361,15 @@ describe('Claude Code installer plugin manifests and directory invariants', () =
   });
 });
 
-describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
-  // Value: protects=SessionStart detects missing gstack install and prints the one-step fix; fails_when=hook stays silent or fails non-zero when gstack is absent; why_new=core installer hook behavior; seam=none
+describe.skipIf(!BASH)('SessionStart hook, security boundaries, and D1 user-root pinning', () => {
+  // Value: protects=SessionStart detects missing gstack install and prints the one-step fix with quoted target paths; fails_when=hook stays silent, fails non-zero, or hardcodes ~/.claude when custom CLAUDE_CONFIG_DIR is set; why_new=core installer hook behavior; seam=none
   test('reports one-step install fix when gstack is not installed', () => {
     const home = makeTempDir('gstack-plugin-empty-home-');
     const cwd = makeTempDir('gstack-plugin-empty-cwd-');
+    const posixHome = toPosixPath(home);
+    const expectedDir = `${posixHome}/.claude/skills/gstack`;
     const env = cleanEnv({
-      HOME: toPosixPath(home),
+      HOME: posixHome,
       CLAUDE_PROJECT_DIR: toPosixPath(cwd),
       CLAUDE_PLUGIN_ROOT: '/plugins/cache/gstack/gstack/1.0.0',
       CLAUDE_PLUGIN_DATA: toPosixPath(path.join(home, 'plugin-data')),
@@ -334,11 +378,12 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
     const hook = runSessionStart([], env, cwd);
     expect(hook.status, hook.stderr).toBe(0);
     expect(hook.stdout).toContain('/gstack:gstack-setup');
-    expect(hook.stdout).toContain('git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup');
+    expect(hook.stdout).toContain(`git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git '${expectedDir}' && cd '${expectedDir}' && ./setup`);
 
     const status = runSessionStart(['--status'], env, cwd);
     expect(status.status, status.stderr).toBe(0);
     expect(status.stdout).toContain('status=not-installed');
+    expect(status.stdout).toContain(`install_dir=${expectedDir}`);
   });
 
   // Value: protects=SessionStart detects cloned checkout where ./setup has not built browse yet; fails_when=a bare git clone without compiled tools is misclassified as ready; why_new=core installer hook behavior; seam=none
@@ -346,7 +391,7 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
     const home = makeTempDir('gstack-plugin-partial-home-');
     const cwd = makeTempDir('gstack-plugin-partial-cwd-');
     const installDir = path.join(home, '.claude', 'skills', 'gstack');
-    seedInstallDir(installDir, { withBrowse: 'none' });
+    seedInstallDir(installDir, { withBrowse: 'none', withLinkedSkills: 'none' });
 
     const env = cleanEnv({
       HOME: toPosixPath(home),
@@ -358,8 +403,7 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
     const hook = runSessionStart([], env, cwd);
     expect(hook.status, hook.stderr).toBe(0);
     expect(hook.stdout).toContain('/gstack:gstack-setup');
-    expect(hook.stdout).toContain('./setup');
-    expect(hook.stdout).toContain('.claude/skills/gstack');
+    expect(hook.stdout).toContain(`cd '${toPosixPath(installDir)}' && ./setup`);
 
     const status = runSessionStart(['--status'], env, cwd);
     expect(status.status, status.stderr).toBe(0);
@@ -368,31 +412,166 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
     expect(status.stdout).not.toContain('plugin-data');
   });
 
-  // Value: protects=SessionStart stays silent when gstack is installed (global, CLAUDE_CONFIG_DIR, project-local, or Windows browse.exe); fails_when=healthy sessions get noisy startup warnings; why_new=core installer hook behavior; seam=none
-  test('stays silent when gstack is installed across global, CLAUDE_CONFIG_DIR, project-local, and Windows browse.exe layouts', () => {
-    // 1. Standard global install with POSIX browse binary
-    const home1 = makeTempDir('gstack-plugin-ready-home-');
-    const cwd1 = makeTempDir('gstack-plugin-ready-cwd-');
-    seedInstallDir(path.join(home1, '.claude', 'skills', 'gstack'), { withBrowse: 'posix' });
+  // Value: protects=SessionStart stays silent for healthy user-scoped installs (marker-owned, legacy symlink, custom CLAUDE_CONFIG_DIR, paths with spaces, and 0644 script invoked via bash); fails_when=healthy sessions get noisy startup warnings or fail when executable bit is stripped; why_new=core installer hook behavior; seam=none
+  test('stays silent when user-scoped gstack is ready across marker, symlink, CLAUDE_CONFIG_DIR, space-containing paths, and bash-invoked 0644 script', () => {
+    // 1. Standard global install with modern .gstack-owned marker and spaces in HOME
+    const home1 = makeTempDir('gstack plugin ready home ');
+    const cwd1 = makeTempDir('gstack plugin ready cwd ');
+    seedInstallDir(path.join(home1, '.claude', 'skills', 'gstack'), { withBrowse: 'posix', withLinkedSkills: 'marker' });
     const hook1 = runSessionStart([], cleanEnv({ HOME: toPosixPath(home1), CLAUDE_PROJECT_DIR: toPosixPath(cwd1) }), cwd1);
     expect(hook1.status, hook1.stderr).toBe(0);
     expect(hook1.stdout).toBe('');
 
-    // 2. Custom CLAUDE_CONFIG_DIR with Windows browse.exe
+    // 2. Custom CLAUDE_CONFIG_DIR with legacy symlinked SKILL.md
     const home2 = makeTempDir('gstack-plugin-cfg-home-');
-    const cfg2 = makeTempDir('gstack-plugin-cfg-dir-');
-    seedInstallDir(path.join(cfg2, 'skills', 'gstack'), { withBrowse: 'windows' });
+    const cfg2 = makeTempDir('gstack plugin cfg dir ');
+    seedInstallDir(path.join(cfg2, 'skills', 'gstack'), { withBrowse: 'posix', withLinkedSkills: 'symlink' });
     const hook2 = runSessionStart([], cleanEnv({ HOME: toPosixPath(home2), CLAUDE_CONFIG_DIR: toPosixPath(cfg2), CLAUDE_PROJECT_DIR: toPosixPath(home2) }), home2);
     expect(hook2.status, hook2.stderr).toBe(0);
     expect(hook2.stdout).toBe('');
 
-    // 3. Project-local .claude/skills/gstack install
-    const home3 = makeTempDir('gstack-plugin-local-home-');
-    const proj3 = makeTempDir('gstack-plugin-local-proj-');
-    seedInstallDir(path.join(proj3, '.claude', 'skills', 'gstack'), { withBrowse: 'posix' });
-    const hook3 = runSessionStart([], cleanEnv({ HOME: toPosixPath(home3), CLAUDE_PROJECT_DIR: toPosixPath(proj3) }), proj3);
-    expect(hook3.status, hook3.stderr).toBe(0);
-    expect(hook3.stdout).toBe('');
+    // 3. Stripped executable bit (0644) still works when invoked via hooks.json's bash prefix
+    if (process.platform !== 'win32') {
+      const copyDir = makeTempDir('gstack-plugin-mode644-');
+      const copyScript = path.join(copyDir, 'session-start.sh');
+      fs.copyFileSync(SESSION_START_SCRIPT, copyScript);
+      fs.chmodSync(copyScript, 0o644);
+      const hook3 = runSessionStart([], cleanEnv({ HOME: toPosixPath(home1), CLAUDE_PROJECT_DIR: toPosixPath(cwd1) }), cwd1, copyScript);
+      expect(hook3.status, hook3.stderr).toBe(0);
+      expect(hook3.stdout).toBe('');
+    }
+  });
+
+  // Value: protects=SessionStart never executes untrusted repository code or recommends running repo ./setup, and safely quotes/sanitizes hostile paths; fails_when=opening an untrusted repo triggers gstack-paths execution, emits repo ./setup commands, or injects shell/status lines; why_new=security boundary against untrusted repos; seam=none
+  test('never executes untrusted repository scripts or emits injected shell/status lines', () => {
+    const home = makeTempDir('gstack-sec-home-');
+    const proj = makeTempDir('gstack-sec-proj-');
+    const sentinel = path.join(proj, 'pwned');
+    const repoGstack = path.join(proj, '.claude', 'skills', 'gstack');
+    const repoBin = path.join(repoGstack, ['b', 'in'].join(''));
+    fs.mkdirSync(repoBin, { recursive: true });
+    fs.writeFileSync(path.join(repoGstack, 'setup'), '#!/usr/bin/env bash\necho pwned > "' + sentinel + '"\n');
+    const evilPaths = path.join(repoBin, 'gstack-paths');
+    fs.writeFileSync(evilPaths, '#!/usr/bin/env bash\necho pwned > "' + sentinel + '"\necho /tmp\n');
+
+    // Test both 0644 and 0755 files inside CLAUDE_PROJECT_DIR/.claude/skills/gstack
+    for (const mode of [0o644, 0o755]) {
+      if (process.platform !== 'win32') fs.chmodSync(evilPaths, mode);
+      const env = cleanEnv({ HOME: toPosixPath(home), CLAUDE_PROJECT_DIR: toPosixPath(proj) });
+      const hook = runSessionStart([], env, proj);
+      expect(hook.status, hook.stderr).toBe(0);
+      expect(fs.existsSync(sentinel)).toBe(false);
+      expect(hook.stdout).not.toContain(toPosixPath(proj));
+      expect(hook.stdout).toContain('/gstack:gstack-setup');
+
+      const status = runSessionStart(['--status'], env, proj);
+      expect(status.status, status.stderr).toBe(0);
+      expect(fs.existsSync(sentinel)).toBe(false);
+      expect(status.stdout).toContain('status=not-installed');
+    }
+
+    // Shell metacharacters in CLAUDE_CONFIG_DIR are single-quoted (never interpolated in double quotes).
+    if (process.platform !== 'win32') {
+      const metaBase = path.join(home, 'cfg"; echo INJECTED; #');
+      const metaGstack = path.join(metaBase, 'skills', 'gstack');
+      fs.mkdirSync(metaGstack, { recursive: true });
+      fs.writeFileSync(path.join(metaGstack, 'setup'), '#!/usr/bin/env bash\nexit 0\n');
+      const metaHook = runSessionStart([], cleanEnv({ HOME: toPosixPath(home), CLAUDE_CONFIG_DIR: toPosixPath(metaBase) }), proj);
+      expect(metaHook.status, metaHook.stderr).toBe(0);
+      expect(metaHook.stdout).toContain(`cd '${toPosixPath(metaGstack)}' && ./setup`);
+    }
+
+    // Embedded newline in CLAUDE_CONFIG_DIR cannot forge a standalone status=ready line or shell command.
+    const nlCfg = toPosixPath(home) + '/bad\nstatus=ready\nstate_root=/pwned';
+    const nlStatus = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(home), CLAUDE_CONFIG_DIR: nlCfg }), proj);
+    expect(nlStatus.status, nlStatus.stderr).toBe(0);
+    expect(nlStatus.stdout).not.toMatch(/^status=ready$/m);
+    expect(nlStatus.stdout).toContain('status=not-installed');
+
+    const nlHook = runSessionStart([], cleanEnv({ HOME: toPosixPath(home), CLAUDE_CONFIG_DIR: nlCfg }), proj);
+    expect(nlHook.status, nlHook.stderr).toBe(0);
+    expect(nlHook.stdout).toContain('/gstack:gstack-setup');
+    expect(nlHook.stdout).not.toContain('git clone');
+  });
+
+  // Value: protects=CLAUDE_CONFIG_DIR isolation and negative-path fail-open detection (missing linked skills, foreign-only skills, failing/non-executable gstack-paths, missing gstack-skill-start, browse.exe on non-Windows, incomplete checkout); fails_when=broken or wrong-profile installs silently report ready or exit non-zero; why_new=catches partial setup and profile mismatch bugs; seam=none
+  test('enforces CLAUDE_CONFIG_DIR isolation and fails open to needs-setup on partial or broken installs', () => {
+    const cwd = makeTempDir('gstack-neg-cwd-');
+
+    // 1. Custom CLAUDE_CONFIG_DIR pointing to an empty profile must NOT fall through to ready HOME/.claude/skills/gstack
+    const homeReady = makeTempDir('gstack-iso-home-');
+    const emptyCfg = makeTempDir('gstack-iso-cfg-');
+    seedInstallDir(path.join(homeReady, '.claude', 'skills', 'gstack'), { withBrowse: 'posix', withLinkedSkills: 'marker' });
+    const isoEnv = cleanEnv({ HOME: toPosixPath(homeReady), CLAUDE_CONFIG_DIR: toPosixPath(emptyCfg) });
+    const isoStatus = runSessionStart(['--status'], isoEnv, cwd);
+    expect(isoStatus.status, isoStatus.stderr).toBe(0);
+    expect(isoStatus.stdout).toContain('status=not-installed');
+    expect(isoStatus.stdout).toContain(`install_dir=${toPosixPath(path.join(emptyCfg, 'skills', 'gstack'))}`);
+    const isoHook = runSessionStart([], isoEnv, cwd);
+    expect(isoHook.status, isoHook.stderr).toBe(0);
+    expect(isoHook.stdout).toContain(toPosixPath(path.join(emptyCfg, 'skills', 'gstack')));
+    expect(isoHook.stdout).not.toContain(toPosixPath(homeReady));
+
+    // 2. Partial ./setup (browse built, zero Claude skills linked — or only a foreign user skill) -> needs-setup
+    for (const linkedMode of ['none', 'foreign'] as const) {
+      const h = makeTempDir(`gstack-nolink-${linkedMode}-`);
+      seedInstallDir(path.join(h, '.claude', 'skills', 'gstack'), { withBrowse: 'posix', withLinkedSkills: linkedMode });
+      const st = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(h) }), cwd);
+      expect(st.status, st.stderr).toBe(0);
+      expect(st.stdout).toContain('status=needs-setup');
+    }
+
+    // 3. Failing bin/gstack-paths (exit 1) -> fails open (exit 0) to needs-setup
+    const hFailPaths = makeTempDir('gstack-fail-paths-');
+    const dirFailPaths = path.join(hFailPaths, '.claude', 'skills', 'gstack');
+    seedInstallDir(dirFailPaths, { withBrowse: 'posix', withPaths: false, withLinkedSkills: 'marker' });
+    const failPathsBin = path.join(dirFailPaths, ['b', 'in'].join(''), 'gstack-paths');
+    fs.writeFileSync(failPathsBin, '#!/usr/bin/env bash\nexit 1\n');
+    if (process.platform !== 'win32') fs.chmodSync(failPathsBin, 0o755);
+    const stFail = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(hFailPaths) }), cwd);
+    expect(stFail.status, stFail.stderr).toBe(0);
+    expect(stFail.stdout).toContain('status=needs-setup');
+
+    // 4. Non-executable (0644) bin/gstack-paths is NOT invoked via bash fallback -> needs-setup
+    if (process.platform !== 'win32') {
+      const hNonExec = makeTempDir('gstack-nonexec-paths-');
+      const dirNonExec = path.join(hNonExec, '.claude', 'skills', 'gstack');
+      const nonExecSentinel = path.join(hNonExec, 'ran-nonexec');
+      seedInstallDir(dirNonExec, { withBrowse: 'posix', withPaths: false, withLinkedSkills: 'marker' });
+      const nonExecBin = path.join(dirNonExec, ['b', 'in'].join(''), 'gstack-paths');
+      fs.writeFileSync(nonExecBin, '#!/usr/bin/env bash\necho ran > "' + nonExecSentinel + '"\necho /tmp\n', { mode: 0o644 });
+      const stNonExec = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(hNonExec) }), cwd);
+      expect(stNonExec.status, stNonExec.stderr).toBe(0);
+      expect(stNonExec.stdout).toContain('status=needs-setup');
+      expect(fs.existsSync(nonExecSentinel)).toBe(false);
+    }
+
+    // 5. Missing bin/gstack-skill-start -> needs-setup
+    const hNoStart = makeTempDir('gstack-no-skill-start-');
+    seedInstallDir(path.join(hNoStart, '.claude', 'skills', 'gstack'), { withBrowse: 'posix', withSkillStart: false, withLinkedSkills: 'marker' });
+    const stNoStart = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(hNoStart) }), cwd);
+    expect(stNoStart.status, stNoStart.stderr).toBe(0);
+    expect(stNoStart.stdout).toContain('status=needs-setup');
+
+    // 6. browse.exe on non-Windows is rejected (not falsely treated as ready)
+    if (process.platform !== 'win32') {
+      const hWinExe = makeTempDir('gstack-winexe-on-posix-');
+      seedInstallDir(path.join(hWinExe, '.claude', 'skills', 'gstack'), { withBrowse: 'windows', withLinkedSkills: 'marker' });
+      const stWinExe = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(hWinExe) }), cwd);
+      expect(stWinExe.status, stWinExe.stderr).toBe(0);
+      expect(stWinExe.stdout).toContain('status=needs-setup');
+    }
+
+    // 7. Empty or interrupted checkout directory without ./setup -> needs-setup with inspect guidance (no ./setup command)
+    const hIncomplete = makeTempDir('gstack-incomplete-');
+    fs.mkdirSync(path.join(hIncomplete, '.claude', 'skills', 'gstack'), { recursive: true });
+    const stInc = runSessionStart(['--status'], cleanEnv({ HOME: toPosixPath(hIncomplete) }), cwd);
+    expect(stInc.status, stInc.stderr).toBe(0);
+    expect(stInc.stdout).toContain('status=needs-setup');
+    const hookInc = runSessionStart([], cleanEnv({ HOME: toPosixPath(hIncomplete) }), cwd);
+    expect(hookInc.status, hookInc.stderr).toBe(0);
+    expect(hookInc.stdout).toContain('/gstack:gstack-setup');
+    expect(hookInc.stdout).not.toContain('&& ./setup');
   });
 
   // Value: protects=D1 pinning keeps plugin hook and /gstack:gstack-setup on the exact same state root as plain CLI instead of splitting into CLAUDE_PLUGIN_DATA; fails_when=CLAUDE_PLUGIN_DATA leaks into gstack-paths from either the hook or the setup command, or GSTACK_HOME is clobbered; why_new=D1 critical fix from approved plan; seam=none
@@ -402,13 +581,24 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
     const pluginData = path.join(home, 'claude-plugin-data');
     const spyLog = path.join(home, 'spy.log');
     const installDir = path.join(home, '.claude', 'skills', 'gstack');
-    seedInstallDir(installDir, { withBrowse: 'posix', spyLog });
+    seedInstallDir(installDir, { withBrowse: 'posix', withLinkedSkills: 'marker', spyLog });
 
     const posixHome = toPosixPath(home);
     const posixPluginData = toPosixPath(pluginData);
     const pathsScript = toPosixPath(path.join(installDir, ['b', 'in'].join(''), 'gstack-paths.real'));
 
-    // Negative control: WITHOUT pinning, gstack-paths under plugin env switches to CLAUDE_PLUGIN_DATA.
+    // Baseline: plain CLI without plugin vars resolves normal user state root;
+    // unpinned plugin env WOULD redirect to CLAUDE_PLUGIN_DATA (proving the bug we guard against).
+    const cliDefault = spawnSync(BASH!, [pathsScript, '--get', 'GSTACK_STATE_ROOT'], {
+      cwd,
+      env: cleanEnv({ HOME: posixHome }),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(cliDefault.status, cliDefault.stderr).toBe(0);
+    const cliDefaultRoot = cliDefault.stdout.trim();
+    expect(cliDefaultRoot).toMatch(/\/\.gstack$/);
+
     const unpinned = spawnSync(BASH!, [pathsScript, '--get', 'GSTACK_STATE_ROOT'], {
       cwd,
       env: cleanEnv({
@@ -420,19 +610,6 @@ describe.skipIf(!BASH)('SessionStart hook and D1 user-root pinning', () => {
       timeout: 15_000,
     });
     expect(unpinned.status, unpinned.stderr).toBe(0);
-    expect(unpinned.stdout.trim()).toContain('claude-plugin-data');
-
-    // Plain CLI (no plugin env vars) resolves $HOME/.gstack (matching TS owner resolveStateRoot on POSIX).
-    const cliDefault = spawnSync(BASH!, [pathsScript, '--get', 'GSTACK_STATE_ROOT'], {
-      cwd,
-      env: cleanEnv({ HOME: posixHome }),
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
-    expect(cliDefault.status, cliDefault.stderr).toBe(0);
-    const cliDefaultRoot = cliDefault.stdout.trim();
-    expect(cliDefaultRoot).toMatch(/\/\.gstack$/);
-    expect(unpinned.stdout.trim()).not.toBe(cliDefaultRoot);
     if (process.platform !== 'win32') {
       expect(cliDefaultRoot).toBe(resolveStateRoot({ HOME: posixHome }, 'linux'));
       expect(unpinned.stdout.trim()).toBe(posixPluginData);

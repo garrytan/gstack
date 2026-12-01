@@ -19,7 +19,7 @@ On earlier Claude Code versions:
 
 Then run `/gstack:gstack-setup` inside Claude Code (or run the setup command the session-start notice prints) to clone gstack and build its compiled tools.
 
-Requirements for `./setup`: Claude Code, Git, and Bun v1.4.2+ (plus Node.js on Windows). See [docs/install.md](install.md) for platform notes and update channels.
+Requirements for the plugin hook and `./setup`: Claude Code, Git (with Git Bash on `PATH` on Windows), and Bun v1.4.2+ (plus Node.js on Windows). See [docs/install.md](install.md) for platform notes and update channels.
 
 ## What the installer plugin does
 
@@ -29,9 +29,9 @@ The repository root holds `.claude-plugin/marketplace.json`, which points at the
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace catalog read by `/plugin marketplace add garrytan/gstack`. Points `gstack` at `./plugins/gstack`. |
 | `plugins/gstack/.claude-plugin/plugin.json` | Plugin manifest (`name: "gstack"`, metadata, license). |
-| `plugins/gstack/hooks/hooks.json` | Registers the `SessionStart` hook command (`"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"`). |
-| `plugins/gstack/scripts/session-start.sh` | Fast, offline, fail-open check run at session start. Checks whether gstack is installed and its compiled browser binary is present; prints the one-step fix when missing and stays silent when ready. |
-| `plugins/gstack/commands/gstack-setup.md` | Defines `/gstack:gstack-setup`, which checks prerequisites, clones `garrytan/gstack` if needed, runs `./setup`, and verifies with `gstack-paths --explain` and `gstack-doctor`. |
+| `plugins/gstack/hooks/hooks.json` | Registers the `SessionStart` hook command (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"`). |
+| `plugins/gstack/scripts/session-start.sh` | Fast, offline, fail-open check run at session start. Checks only the user-scoped Claude skills directory (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`) for the compiled browser binary, `bin/gstack-skill-start`, linked Claude skills, and `bin/gstack-paths` (never scanning untrusted project repositories); prints a shell-quoted one-step fix when missing and stays silent when ready. |
+| `plugins/gstack/commands/gstack-setup.md` | Defines `/gstack:gstack-setup`, which checks prerequisites, targets `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack` (never executing a repo-local `./setup` without explicit confirmation), clones `garrytan/gstack` if needed, runs `./setup`, and verifies with `gstack-paths --explain` and `gstack-doctor`. |
 | `plugins/gstack/README.md`, `LICENSE`, `assets/icon.png` | Listing README, MIT license, and 512x512 square PNG icon required for Anthropic's plugin directory. |
 
 ### Why state does not split under the plugin
