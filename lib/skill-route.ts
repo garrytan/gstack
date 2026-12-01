@@ -322,6 +322,9 @@ export function splitCode(prompt: string, keep?: RegExp): { prose: string; code:
 
 const PASTED_TAG_NAME = 'pr[-_](?:title|body|description|diff|summary)|pull[-_]request|commit[-_]message|commits?|blockquote|quoted?|diff|patch|pr';
 const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
+const SYSTEM_WRAPPER_TAG = 'system[-_](?:instruction|reminder)';
+const SYSTEM_WRAPPER_TOKEN = new RegExp(`<(\\/?)(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
+const SYSTEM_WRAPPER_CLOSER = new RegExp(`(?:</(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>|<(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?/>)`, 'i');
 const BLOCKQUOTE_LINE = /^ {0,3}>/;
 const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
 const DIFF_START = /^(?:diff --git |@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/;
@@ -348,7 +351,40 @@ const DESCRIPTIVE_FIX = /\b(?:(?:this|the)\s+(?:pr|pull[- ]request|change|patch|
 const stripMdPrefix = (line: string) =>
   line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^(?:\*\*|__)([^\n]{1,200}?)(?:\*\*|__)/, '$1').trim();
 
-/** Advance nested pasted-content tag state across one line in strict linear time without trimming per token. */
+const closesFence = (fm: RegExpExecArray | null, open: string) => !!fm && fm[1][0] === open[0] && fm[1].length >= open.length && !fm[2].trim();
+const opensFence = (fm: RegExpExecArray | null) => !!fm && !(fm[1][0] === '`' && fm[2].includes('`'));
+
+/** Character ranges of matched inline backtick code spans within one line in strict linear time. */
+function inlineCodeRanges(line: string): Array<[number, number]> {
+  if (!line.includes('`')) return [];
+  const runs = [...line.matchAll(/`+/g)];
+  if (runs.length < 2) return [];
+  const nextOfLength = new Map<number, number>();
+  const closer: (number | undefined)[] = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    closer[i] = nextOfLength.get(runs[i][0].length);
+    nextOfLength.set(runs[i][0].length, i);
+  }
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < runs.length; i++) {
+    const close = closer[i];
+    if (close === undefined) continue;
+    ranges.push([runs[i].index!, runs[close].index! + runs[close][0].length]);
+    i = close;
+  }
+  return ranges;
+}
+
+/** Stateful O(1)-amortized check for ascending token positions against ascending disjoint ranges. */
+function rangeCursor(ranges: Array<[number, number]>): (pos: number) => boolean {
+  let idx = 0;
+  return (pos: number) => {
+    while (idx < ranges.length && ranges[idx]![1] <= pos) idx++;
+    return idx < ranges.length && pos >= ranges[idx]![0];
+  };
+}
+
+/** Advance nested tag state across one line in strict linear time without trimming per token. */
 function consumeTagLine(
   line: string,
   pastedTag: string,
@@ -372,6 +408,11 @@ function consumeTagLine(
           pastedTag = '';
           pos = tok.index! + tok[0].length;
         }
+      }
+    } else if (tok[0].endsWith('/>')) {
+      if (!pastedTag) {
+        rebuilt += line.slice(pos, tok.index!) + ' ';
+        pos = tok.index! + tok[0].length;
       }
     } else if (!pastedTag) {
       if ((remainingCloses.get(tag) ?? 0) > 0) {
@@ -424,8 +465,7 @@ function stripPastedContent(prompt: string): string {
   let pastedTag = '', pastedDepth = 0;
   let pastedMode: '' | 'leading' | 'rule' | 'label' = '';
   let inDiff = false, inCommit = false, inReview = false, inReadOnlyReview = false, prevBlank = true, prevColon = false;
-  const closesFence = (fm: RegExpExecArray | null, open: string) => !!fm && fm[1][0] === open[0] && fm[1].length >= open.length && !fm[2].trim();
-  const opensFence = (fm: RegExpExecArray | null) => !!fm && !(fm[1][0] === '`' && fm[2].includes('`'));
+
   const keepLine = (line: string) => {
     out.push(line);
     if (!line.trim()) { prevBlank = true; return; }
@@ -548,9 +588,92 @@ function stripInlineQuoted(prose: string): string {
   }).join('\n');
 }
 
-/** The user's own request text, prose, and code, excluding pasted PR/diff/quoted blocks and inline PR titles. */
+/**
+ * Strip host-injected system wrapper blocks (<system_instruction>, <system-instruction>, <system-reminder>,
+ * <system_reminder>) in strict linear time via stack-based tag pairing while respecting CommonMark code fences
+ * and inline code spans, leaving unclosed tags intact and preserving all user text outside the blocks (#4971).
+ */
+export function stripSystemWrappers(prompt: string): string {
+  if (!prompt.includes('<') || !SYSTEM_WRAPPER_CLOSER.test(prompt)) return prompt;
+  type TagTok = { tag: string; kind: 'open' | 'close' | 'self'; start: number; end: number; lineStart: boolean };
+  const toks: TagTok[] = [];
+  const remainingCloses = new Map<string, number>();
+  let userFence = '';
+  let lineStartOffset = 0;
+  let hasSelf = false;
+  for (const line of prompt.split('\n')) {
+    if (userFence) {
+      if (closesFence(FENCE.exec(line), userFence)) userFence = '';
+    } else {
+      const fm = FENCE.exec(line);
+      if (opensFence(fm)) {
+        userFence = fm![1];
+      } else if (line.includes('<')) {
+        const inCode = rangeCursor(inlineCodeRanges(line));
+        let prevEnd = 0;
+        let prevWasClose = false;
+        for (const m of line.matchAll(SYSTEM_WRAPPER_TOKEN)) {
+          const idx = m.index!;
+          if (inCode(idx)) continue;
+          const tag = m[2].toLowerCase();
+          const kind = m[1] ? 'close' : m[0].endsWith('/>') ? 'self' : 'open';
+          const lineStart = (prevEnd === 0 || prevWasClose) && !line.slice(prevEnd, idx).trim();
+          prevEnd = idx + m[0].length;
+          prevWasClose = kind === 'close';
+          toks.push({ tag, kind, start: lineStartOffset + idx, end: lineStartOffset + prevEnd, lineStart });
+          if (kind === 'close') remainingCloses.set(tag, (remainingCloses.get(tag) ?? 0) + 1);
+          else if (kind === 'self') hasSelf = true;
+        }
+      }
+    }
+    lineStartOffset += line.length + 1;
+  }
+  if (!remainingCloses.size && !hasSelf) return prompt;
+  const stacks = new Map<string, { items: Array<{ start: number; lineStart: boolean }>; lineStarts: number }>();
+  const spans: Array<[number, number]> = [];
+  for (const tok of toks) {
+    if (tok.kind === 'self') {
+      spans.push([tok.start, tok.end]);
+    } else if (tok.kind === 'open') {
+      if ((remainingCloses.get(tok.tag) ?? 0) <= 0) continue;
+      let st = stacks.get(tok.tag);
+      if (!st) { st = { items: [], lineStarts: 0 }; stacks.set(tok.tag, st); }
+      st.items.push({ start: tok.start, lineStart: tok.lineStart });
+      if (tok.lineStart) st.lineStarts++;
+    } else {
+      const rem = remainingCloses.get(tok.tag) ?? 0;
+      if (rem > 0) remainingCloses.set(tok.tag, rem - 1);
+      const st = stacks.get(tok.tag);
+      if (!st || !st.items.length) continue;
+      if (st.items.length > rem && st.lineStarts > 0 && !st.items[st.items.length - 1]!.lineStart) {
+        while (st.items.length > rem && !st.items[st.items.length - 1]!.lineStart) st.items.pop();
+      }
+      const open = st.items.pop()!;
+      if (open.lineStart) st.lineStarts--;
+      spans.push([open.start, tok.end]);
+    }
+  }
+  if (!spans.length) return prompt;
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+  let rebuilt = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    const sep = s > 0 && e < prompt.length && !/\s/.test(prompt[s - 1]!) && !/\s/.test(prompt[e]!) ? ' ' : '';
+    rebuilt += prompt.slice(cursor, s) + sep;
+    cursor = e;
+  }
+  return rebuilt + prompt.slice(cursor);
+}
+
+/** The user's own request text, prose, and code, excluding system wrappers, pasted PR/diff/quoted blocks and inline PR titles. */
 function requestParts(prompt: string): { request: string; prose: string; code: string } {
-  const request = stripPastedContent(prompt);
+  const request = stripPastedContent(stripSystemWrappers(prompt));
   const { prose, code } = splitCode(request);
   return { request, prose: stripInlineQuoted(prose), code };
 }
@@ -590,25 +713,54 @@ function holdsWords(text: string, phrase: string): boolean {
   });
 }
 
-/** True when every word in want appears within some run of span consecutive words of seq. */
-function within(seq: string[], want: string[], span: number): boolean {
-  const need = new Set(want);
-  for (let i = 0; i < seq.length; i++) {
-    if (!need.has(seq[i])) continue;
-    if (new Set(seq.slice(i, i + span).filter(w => need.has(w))).size === need.size) return true;
+const SENTENCE_BREAK = /[.!?;]+(?:\s|$)|\n+/;
+const CLAUSE_BREAK = /[.!?;]+(?:\s|$)|\n+|,\s+(?:(?:and\s+)?then|but|while|where|when|because|since|although|though)\b/i;
+
+/**
+ * Largest subset of content words appearing within span consecutive tokens of a single clause, and whether
+ * some best-size window holds those words in the trigger's own order.
+ */
+function bestWindowMatch(clauses: string[][], content: string[], span: number): { shared: string[]; ordered: boolean } {
+  const index = new Map(content.map((w, idx) => [w, idx]));
+  let bestShared: string[] = [];
+  let bestValid = false;
+  let bestOrdered = false;
+  for (const seq of clauses) {
+    for (let i = 0; i < seq.length; i++) {
+      if (!index.has(seq[i])) continue;
+      const seen = new Set<string>();
+      const end = Math.min(seq.length, i + span);
+      for (let j = i; j < end; j++) if (index.has(seq[j])) seen.add(seq[j]);
+      const shared = content.filter(w => seen.has(w));
+      const valid = shared.length === content.length || shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w));
+      const scoreLen = valid ? shared.length : 0;
+      const bestScoreLen = bestValid ? bestShared.length : 0;
+      if (scoreLen < bestScoreLen) continue;
+      let k = 0;
+      for (let j = i; j < end && k < shared.length; j++) if (seq[j] === shared[k]) k++;
+      const ordered = k === shared.length;
+      const better = scoreLen > bestScoreLen
+        || (scoreLen === bestScoreLen && shared.length > bestShared.length)
+        || (scoreLen === bestScoreLen && shared.length === bestShared.length && valid && !bestValid)
+        || (scoreLen === bestScoreLen && shared.length === bestShared.length && valid === bestValid && ordered && !bestOrdered);
+      if (better) {
+        bestShared = shared;
+        bestValid = valid;
+        bestOrdered = ordered;
+        if (bestShared.length === content.length && bestOrdered) return { shared: bestShared, ordered: true };
+      }
+    }
   }
-  return false;
+  return { shared: bestShared, ordered: bestOrdered };
 }
 
 /**
  * Every skill whose best trigger shares a content word with the window (promptWindow) of the prompt's prose (splitCode), best first
- * (score, matched words, name). A trigger's score is 1 when its whole phrase appears in the prompt, else the
- * share of its content words (stopwords dropped, lightly stemmed, defect words read as "bug") that the prompt
- * contains. A trigger with one content word scores only on its whole phrase unless that word is specific
- * (SPECIFIC_WORD). A bug report is full of everyday words (find, test, run, site) and defect words, so two
- * rules keep them from adding up to a request: a trigger only partly present needs a specific word other than
- * "bug" among the words it shares, and a trigger of everyday words only, with no "bug", needs its words within
- * EVERYDAY_SPAN words of each other.
+ * (score, matched words, name). A trigger's score is 1 when its whole phrase appears within one sentence of the prompt, else the
+ * share of its content words (stopwords dropped, lightly stemmed, defect words read as "bug") that appear together within
+ * EVERYDAY_SPAN words of a single clause (or across the window for a defect trigger on a bug report). A trigger whose content
+ * words collapse to one word ("make it green", "is it green") scores only on its whole phrase (#4971), and a partial match
+ * still needs a specific word other than "bug" among the words it shares.
  */
 /** Read-only review/inspection skills win score ties over edit-making skills such as /build-check. */
 const READ_ONLY_SKILLS = new Set([
@@ -619,8 +771,9 @@ const isReadOnlySkill = (c: RouteCandidate) => c.gstack && READ_ONLY_SKILLS.has(
 
 function scoreRequest(parts: { request: string; prose: string }, skills: InstalledSkill[]): RouteCandidate[] {
   const scored = promptWindow(parts.prose);
-  const seq = tokens(scored);
-  const promptSeq = ` ${seq.join(' ')} `;
+  const sentenceTokens = scored.split(SENTENCE_BREAK).map(tokens).filter(s => s.length > 0);
+  const clauseTokens = scored.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const promptSeq = ` ${sentenceTokens.map(s => s.join(' ')).join(' \0 ')} `;
   const promptSet = new Set(contentTokens(scored));
   const reported = bugReport(parts.request);
   const out: RouteCandidate[] = [];
@@ -630,14 +783,16 @@ function scoreRequest(parts: { request: string; prose: string }, skills: Install
     for (const trigger of skill.triggers) {
       const content = contentTokens(trigger);
       if (!content.length) continue;
-      const shared = content.filter(w => promptSet.has(w));
-      const matched = shared.length;
       const phrase = promptSeq.includes(` ${tokens(trigger).join(' ')} `);
-      const weakSingle = content.length === 1 && !SPECIFIC_WORD.test(content[0]);
+      const singleContent = content.length === 1;
+      const bugMatch = reported && content.includes('bug') && promptSet.has('bug');
+      const shared = phrase ? content
+        : bugMatch ? content.filter(w => promptSet.has(w))
+        : singleContent ? []
+        : bestWindowMatch(clauseTokens, content, EVERYDAY_SPAN).shared;
+      const matched = shared.length;
       const thinPartial = matched < content.length && !shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w));
-      const everyday = !content.some(w => (w === 'bug' && reported) || SPECIFIC_WORD.test(w));
-      const scattered = matched === content.length && everyday && !within(seq, content, EVERYDAY_SPAN);
-      const score = phrase ? 1 : weakSingle || thinPartial || scattered ? 0 : Math.round((matched / content.length) * 100) / 100;
+      const score = phrase ? 1 : singleContent || thinPartial || matched === 0 ? 0 : Math.round((matched / content.length) * 100) / 100;
       const tie = !!best && score === best.score && (matched > best.matched || (matched === best.matched && phrase && !bestPhrase));
       if (score > 0 && (!best || score > best.score || tie)) {
         best = { skill: skill.name, score, matched, trigger, file: skill.file, gstack: isGstackSkill(skill) };
@@ -771,7 +926,7 @@ function reportSigns(prompt: string, preSplit?: { prose: string; code: string })
 
 /** True when the prompt reads as a bug report: it reports a defect or asks for a fix (reportSigns). */
 export function bugReport(prompt: string): boolean {
-  const { defect, fix } = reportSigns(prompt);
+  const { defect, fix } = reportSigns(stripSystemWrappers(prompt));
   return defect || fix;
 }
 
@@ -792,43 +947,89 @@ export type PromptKind = 'typed' | 'agent-message' | 'cross-session-message' | '
 
 /** Who sent the prompt, read from its wrapper at the start: a person (typed) or an agent (the wrapper's tag). The hook logs it as kind=. */
 export function promptKind(prompt: string): PromptKind {
-  const trimmed = prompt.trim();
+  const trimmed = stripSystemWrappers(prompt).trim();
   const rest = trimmed.startsWith(AGENT_HEADER) ? trimmed.slice(AGENT_HEADER.length).trimStart() : trimmed;
   const tag = AGENT_TAG.exec(rest)?.[1] as PromptKind | undefined;
   return tag ?? (rest === trimmed ? 'typed' : 'agent-message');
 }
 
 /**
- * A request for the work, not a mention of it (#4802). A trigger that is only a noun phrase (every word a content word: "code
- * review", "pre-landing review"), or a trigger's words side by side in another order ("pr review" for "review this pr"), names the
- * work without asking for it: "even mentioning code review triggers it" holds the phrase. Such a match routes only when a sentence
- * that holds it asks (ASK_CUE: please, can you, let's, I need, or a request verb first, as in "do a code review"), opens with the
+ * A request for the work, not a mention of it (#4802, #4971). A trigger that is only a noun phrase (every word a content word: "code
+ * review", "pre-landing review"), a trigger whose words appear only out of order ("pr review", "the checks already run"), or any
+ * non-bug match in a prompt longer than PROMPT_HEAD_CHARS names the work without necessarily asking for it. Such a match routes only
+ * when a sentence that holds the match asks (ASK_CUE: please, can you, let's, I need, or a request verb first), opens with the
  * trigger as a command does ("fix lint errors in src": the phrase, then nothing or an object word), or says nothing else ("code
  * review", "pr review?").
  */
 const nounPhrase = (trigger: string) => words(trigger).every(w => !STOPWORDS.has(w));
-function reordered(seq: string[], content: string[]): boolean {
-  const want = new Set(content);
-  return content.length > 1 && seq.some((_, i) => {
-    const run = seq.slice(i, i + content.length);
-    return run.length === content.length && new Set(run).size === want.size && run.every(w => want.has(w)) && run.some((w, k) => w !== content[k]);
-  });
-}
-const ASK_CUE = new RegExp(String.raw`\bplease\b|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
+const ASK_CUE = new RegExp(String.raw`\bplease\b(?!\s+(?:do\s+not|don'?t|never)\b)|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
   + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`);
+const LEAD_IN = /^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|finally|after\s+that|once\s+done),?\s+)+/i;
 const THANKS = new Set(['thanks', 'thank', 'thx', 'pls', 'plz']);
 const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with', 'across', 'this', 'that', 'these', 'those', 'the', 'a', 'an',
-  'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after']);
-function asksForWork(window: string, trigger: string): boolean {
-  const want = new Set(contentTokens(trigger));
+  'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after', 'yet']);
+
+/** Like holdsWords, anchored at index 0 of said; returns the token index right after the match, or -1. */
+function holdsWordsAtStart(said: string[], phrase: string): number {
+  const pw = words(phrase);
+  const firstPhrase = pw[0];
+  const firstSaid = said[0];
+  if (!firstPhrase || !firstSaid) return -1;
+  let start = 0;
+  if (STOPWORDS.has(firstPhrase)) {
+    if (concept(stem(firstSaid)) !== concept(stem(firstPhrase))) return -1;
+    start = 1;
+    while (start < said.length && STOPWORDS.has(said[start])) start++;
+  }
+  const want = pw.flatMap((w, i) => STOPWORDS.has(w) ? [] : [{ token: concept(stem(w)), gap: i > 0 && STOPWORDS.has(pw[i - 1]) && pw.slice(0, i).some(p => !STOPWORDS.has(p)) }]);
+  if (!want.length || start >= said.length || STOPWORDS.has(said[start]) || concept(stem(said[start])) !== want[0].token) return -1;
+  let j = start + 1;
+  for (const { token, gap } of want.slice(1)) {
+    const from = j;
+    while (j < said.length && STOPWORDS.has(said[j])) j++;
+    if (j >= said.length || concept(stem(said[j])) !== token || (gap && j === from)) return -1;
+    j++;
+  }
+  return j;
+}
+
+function holdsTriggerMatch(text: string, want: string[], lead: string[], threshold: number): boolean {
+  const sentSeq = ` ${tokens(text).join(' ')} `;
+  if (sentSeq.includes(` ${lead.join(' ')} `)) return true;
+  if (want.length <= 1) return false;
+  const clauses = text.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const { shared } = bestWindowMatch(clauses, want, EVERYDAY_SPAN);
+  if (shared.length < want.length && !shared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w))) return false;
+  return Math.round((shared.length / want.length) * 100) / 100 >= threshold;
+}
+
+function startsWithCommand(clause: string, trigger: string, lead: string[]): boolean {
+  const said = words(clause.trim().replace(LEAD_IN, ''));
+  const head = said[0];
+  if (!head) return false;
+  if (!nounPhrase(trigger)) {
+    const firstTrigger = words(trigger)[0];
+    if (head !== firstTrigger && /(?:ing|ed|s)$/.test(head) && !/ss$/.test(head)) return false;
+    return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+      || holdsWordsAtStart(said, trigger) > 0;
+  }
+  return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+    && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
+}
+
+function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOLD): boolean {
+  const want = contentTokens(trigger);
+  const wantSet = new Set(want);
   const lead = tokens(trigger);
-  return window.split(/[.!?;]+(?:\s|$)|\n+/).some(raw => {
-    const sentence = lowered(raw).trim();
-    const content = contentTokens(sentence);
-    const said = words(sentence);
-    const command = lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
-      && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
-    return content.some(w => want.has(w)) && (command || ASK_CUE.test(sentence) || content.every(w => want.has(w) || THANKS.has(w)));
+  return window.split(CLAUSE_BREAK).some(raw => {
+    const clause = lowered(raw).trim();
+    if (!clause || !holdsTriggerMatch(clause, want, lead, threshold)) return false;
+    const content = contentTokens(clause);
+    if (content.every(w => wantSet.has(w) || THANKS.has(w))) return true;
+    if (ASK_CUE.test(clause)) return true;
+    if (startsWithCommand(clause, trigger, lead)) return true;
+    return clause.split(/,\s+/).slice(1).some(sub =>
+      holdsTriggerMatch(sub, want, lead, threshold) && startsWithCommand(sub, trigger, lead));
   });
 }
 
@@ -842,22 +1043,36 @@ function asksForWork(window: string, trigger: string): boolean {
  * code (splitCode), except that an exception name in code reports a bug.
  */
 export function routePrompt(prompt: string, skills: InstalledSkill[], threshold = ROUTE_THRESHOLD, host: HookHost = 'claude'): RouteDecision {
-  const trimmed = prompt.trim();
+  const unwrapped = stripSystemWrappers(prompt);
+  const trimmed = unwrapped.trim();
   if (!trimmed) return { route: null, reason: 'empty', candidates: [] };
   if (trimmed.startsWith('/')) return { route: null, reason: 'slash-command', candidates: [] };
   if (host === 'codex' && trimmed.startsWith('$')) return { route: null, reason: 'skill-mention', candidates: [] };
   if (promptKind(trimmed) !== 'typed') return { route: null, reason: 'agent-message', candidates: [] };
   const routed = skills.filter(isRouted).map(s => isGstackSkill(s) ? s : { ...s, triggers: s.triggers.filter(t => !claimsBugReports(t)) });
-  const parts = requestParts(prompt);
+  const parts = requestParts(unwrapped);
   const candidates = scoreRequest(parts, routed);
   const window = promptWindow(parts.prose);
   const userAsksFix = words(window.replace(DESCRIPTIVE_FIX, ' ')).some(w => FIX_WORD.test(w));
   const asks = () => !userAsksFix
     && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
-  const defect = reportSigns(parts.request, parts).defect || (userAsksFix && reportSigns(prompt).defect);
+  const defect = reportSigns(parts.request, parts).defect || (userAsksFix && reportSigns(unwrapped).defect);
   const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
-  const seq = tokens(window);
-  const mentionOnly = (trigger: string) => (nounPhrase(trigger) || reordered(seq, contentTokens(trigger))) && !asksForWork(window, trigger);
+  const reported = bugReport(parts.request);
+  const longPrompt = parts.prose.length > PROMPT_HEAD_CHARS;
+  const clauses = window.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const sentenceSeq = ` ${window.split(SENTENCE_BREAK).map(tokens).filter(s => s.length > 0).map(s => s.join(' ')).join(' \0 ')} `;
+  const promptSet = new Set(contentTokens(window));
+  const isBugMatch = (trigger: string) => reported && contentTokens(trigger).includes('bug') && promptSet.has('bug');
+  const outOfOrder = (trigger: string) => {
+    const content = contentTokens(trigger);
+    if (content.length < 2 || isBugMatch(trigger)) return false;
+    if (sentenceSeq.includes(` ${tokens(trigger).join(' ')} `)) return false;
+    return !bestWindowMatch(clauses, content, EVERYDAY_SPAN).ordered;
+  };
+  const mentionOnly = (trigger: string) =>
+    (nounPhrase(trigger) || outOfOrder(trigger) || (longPrompt && !isBugMatch(trigger)))
+    && !asksForWork(window, trigger, threshold);
   const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
   const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
   const asked = mentioned.length ? scoreRequest(parts, routed.map(rescored)) : candidates;
