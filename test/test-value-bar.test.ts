@@ -279,7 +279,7 @@ describe('docs and registration', () => {
   test('/test-audit appears in every registration list', () => {
     const lists: [string, string][] = [
       ['AGENTS.md', '| `/test-audit` |'],
-      ['README.md', '| `/test-audit` | **Test Auditor** |'],
+      ['docs/skills.md', '`/write-skill`, `/test-audit`, `/deslop-shared-libs`'],
       ['docs/skills.md', '| [`/test-audit`](#test-audit) |'],
       ['docs/skills.md', '## `/test-audit`'],
       ['gstack/llms.txt', '[/test-audit](test-audit/SKILL.md)'],

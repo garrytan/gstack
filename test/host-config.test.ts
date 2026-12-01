@@ -774,6 +774,7 @@ describe('host contract: one tier vocabulary everywhere', () => {
   test('ADDING_A_HOST.md no longer claims zero setup code changes', () => {
     expect(hostDoc).not.toMatch(/zero code changes to setup/i);
     expect(readme).not.toMatch(/one TypeScript config file, zero code changes/i);
+    expect(hostsDoc).not.toMatch(/one TypeScript config file, zero code changes/i);
   });
 });
 
