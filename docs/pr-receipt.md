@@ -3,17 +3,17 @@
 When a contributor opts in, `/gstack-ship` appends one line at the bottom of a pull request body after it binds the ship check record to the exact pushed commit:
 
 ```markdown
-[Shipped with gstack](https://github.com/garrytan/gstack/blob/main/docs/pr-receipt.md) (`1be3d56`: reviewed, second-model reviewed, tests run)
+[Shipped with gstack](https://github.com/garrytan/gstack/blob/main/docs/pr-receipt.md) (`1be3d56`: reviewed, second-model reviewed, tests run) <!-- gstack:pr-receipt-footer -->
 ```
 
-The line is off by default (`pr_receipt_footer: false`). It is generated only from the head-bound JSON block stored inside the pull request's collapsed **Agent notes** section, never hand-typed.
+The trailing `<!-- gstack:pr-receipt-footer -->` comment is invisible on GitHub; gstack uses it to find, update and remove its own footer. The line is off by default (`pr_receipt_footer: false`). It is generated only from the head-bound JSON block stored inside the pull request's collapsed **Agent notes** section, never hand-typed.
 
 ## What each part proves
 
 | Part | Shown only when | Omitted when |
 |---|---|---|
 | Short commit SHA (`1be3d56`) | Always shown on an eligible footer; matches the first 7 characters of the checked commit's SHA. | No valid, unblocked record exists for the pull request's pushed head (the entire footer is omitted). |
-| `reviewed` | At least one code-review pass completed on that commit with no unresolved blocking findings (or a matching platform review is bound to that head). | No review pass is recorded or zero passes ran. |
+| `reviewed` | The record shows at least one completed review pass on that commit (`review_loop.passes` above zero), or a platform review bound to that head. | No review pass is recorded or zero passes ran. |
 | `second-model reviewed` | An independent review from a different model family completed and passed cross-family validation. | Only one model family reviewed the pull request, or the second model was skipped or unavailable. |
 | `tests run` | Green CI results are recorded for that commit's exact tree with zero failing lanes. | No green CI result is recorded for that commit, a lane failed, or a follow-up commit changed the tree without fresh CI. |
 
