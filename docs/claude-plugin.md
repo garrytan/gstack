@@ -47,7 +47,7 @@ Keeping `.claude-plugin/marketplace.json` at the repository root and the plugin 
 1. **Existing `~/.claude/skills/gstack/` installs stay untouched.** Claude Code treats any folder under `~/.claude/skills/` that contains `.claude-plugin/plugin.json` as a `@skills-dir` plugin. Putting `plugin.json` at the repository root would convert every existing git-clone install into a plugin automatically, colliding with marketplace installs and activating `CLAUDE_PLUGIN_DATA`.
 2. **Strict validation passes.** `CLAUDE.md` lives at the repository root, and `claude plugin validate --strict` fails with a warning when a plugin root contains `CLAUDE.md`.
 3. **Anthropic directory size and file rules pass.** Anthropic's directory stops validation if any file inside the plugin folder exceeds 5 MiB (`lib/diagram-render/dist/diagram-render.html` is 7.52 MiB), holds plugins with more than 512 files or a lockfile (`package.json` + `bun.lock` + `bunfig.toml`), and blocks claude.ai and Cowork installs for plugins with a top-level `bin/` directory.
-4. **Small cache footprint.** Installing the plugin copies 7 files (about 158 KiB) instead of the entire 86 MiB repository.
+4. **Small cache footprint.** Installing the plugin copies 7 files (about 165 KiB) instead of the entire 86 MiB repository.
 
 ## Native-plugin feasibility spike (Step 2 decision)
 

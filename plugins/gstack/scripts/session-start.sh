@@ -174,15 +174,19 @@ has_linked_claude_skills() {
 
 resolve_state_root() {
   local _dir="$1"
-  local _paths_bin="$_dir/bin/gstack-paths"
-  [ -x "$_paths_bin" ] || return 1
+  local _twin="$_dir/bin/gstack-state-root.sh"
+  [ -x "$_dir/bin/gstack-paths" ] || return 1
+  [ -f "$_twin" ] || return 1
   local _raw _out
   _raw="$({
-    GSTACK_STATE_ROOT=$("$_paths_bin" --get GSTACK_STATE_ROOT 2>/dev/null); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-    printf '%sx' "$GSTACK_STATE_ROOT"
+    # shellcheck disable=SC1090
+    . "$_twin" >/dev/null || exit 1
+    gstack_state_root || exit 1
+    printf 'x'
   } 2>/dev/null)" || return 1
   _out="${_raw%x}"
-  _out="$(printf '%s' "$_out" | tr -d '\r')"
+  _out="$(printf '%sx' "$_out" | tr -d '\r')"
+  _out="${_out%x}"
   [ -n "$_out" ] || return 1
   if has_unsafe_chars "$_out"; then
     return 1

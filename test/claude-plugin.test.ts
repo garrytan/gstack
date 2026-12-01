@@ -131,26 +131,37 @@ function seedInstallDir(
   if (withPaths) {
     const realStateRoot = path.join(ROOT, 'bin', 'gstack-state-root.sh');
     const realPaths = path.join(ROOT, 'bin', 'gstack-paths');
-    fs.copyFileSync(realStateRoot, path.join(scriptsDir, 'gstack-state-root.sh'));
     if (spyLog) {
+      fs.copyFileSync(realStateRoot, path.join(scriptsDir, 'gstack-state-root.real.sh'));
       fs.copyFileSync(realPaths, path.join(scriptsDir, 'gstack-paths.real'));
-      const spyBody = [
-        '#!/usr/bin/env bash',
-        'set -u',
-        '_dir="$(cd "$(dirname "$0")" && pwd)"',
-        '_out="$(bash "$_dir/gstack-paths.real" "$@")"',
-        '_rc=$?',
-        'printf "root=%s\\nplugin_root=%s\\nplugin_data=%s\\n" "$_out" "${CLAUDE_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_DATA:-}" > "${GSTACK_TEST_SPY_LOG}"',
-        'printf "%s\\n" "$_out"',
-        'exit $_rc',
+      const twinSpyBody = [
+        '# shellcheck shell=bash',
+        '. "$(dirname -- "${BASH_SOURCE[0]}")/gstack-state-root.real.sh"',
+        'gstack_state_root() {',
+        '  gstack_state_root_select',
+        '  if [ -n "${GSTACK_TEST_SPY_LOG:-}" ]; then',
+        '    printf "root=%s\\nplugin_root=%s\\nplugin_data=%s\\n" "$_gstack_sr_root" "${CLAUDE_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_DATA:-}" > "${GSTACK_TEST_SPY_LOG}"',
+        '  fi',
+        '  printf \'%s\' "$_gstack_sr_root"',
+        '}',
         '',
       ].join('\n');
-      fs.writeFileSync(path.join(scriptsDir, 'gstack-paths'), spyBody);
+      const pathsSentinelBody = [
+        '#!/usr/bin/env bash',
+        'if [ -n "${GSTACK_TEST_SPY_LOG:-}" ]; then',
+        '  printf "spawned=yes\\n" > "${GSTACK_TEST_SPY_LOG}.paths-spawned"',
+        'fi',
+        'exit 99',
+        '',
+      ].join('\n');
+      fs.writeFileSync(path.join(scriptsDir, 'gstack-state-root.sh'), twinSpyBody);
+      fs.writeFileSync(path.join(scriptsDir, 'gstack-paths'), pathsSentinelBody);
       if (process.platform !== 'win32') {
         fs.chmodSync(path.join(scriptsDir, 'gstack-paths.real'), 0o755);
         fs.chmodSync(path.join(scriptsDir, 'gstack-paths'), 0o755);
       }
     } else {
+      fs.copyFileSync(realStateRoot, path.join(scriptsDir, 'gstack-state-root.sh'));
       fs.copyFileSync(realPaths, path.join(scriptsDir, 'gstack-paths'));
       if (process.platform !== 'win32') {
         fs.chmodSync(path.join(scriptsDir, 'gstack-paths'), 0o755);
@@ -598,13 +609,14 @@ describe.skipIf(!BASH)('SessionStart hook, security boundaries, and D1 user-root
       expect(hk.stdout).toContain('/gstack:gstack-setup');
     }
 
-    // 4. Failing bin/gstack-paths (exit 1) -> fails open (exit 0), emits setup reminder, and leaks zero stderr
+    // 4. Failing bin/gstack-state-root.sh (exit 1) -> fails open (exit 0), emits setup reminder, and leaks zero stderr
     const hFailPaths = makeTempDir('gstack-fail-paths-');
     const dirFailPaths = path.join(hFailPaths, '.claude', 'skills', 'gstack');
     seedInstallDir(dirFailPaths, { withBrowse: 'posix', withPaths: false, withLinkedSkills: 'marker' });
     const failPathsBin = path.join(dirFailPaths, 'bin', 'gstack-paths');
-    fs.writeFileSync(failPathsBin, '#!/usr/bin/env bash\nexit 1\n');
+    fs.writeFileSync(failPathsBin, '#!/usr/bin/env bash\nexit 0\n');
     if (process.platform !== 'win32') fs.chmodSync(failPathsBin, 0o755);
+    fs.writeFileSync(path.join(dirFailPaths, 'bin', 'gstack-state-root.sh'), 'exit 1\n');
     const hkFail = runSessionStart([], cleanEnv({ HOME: toPosixPath(hFailPaths) }), cwd);
     expect(hkFail.status, hkFail.stderr).toBe(0);
     expect(hkFail.stderr).toBe('');
@@ -719,21 +731,46 @@ describe.skipIf(!BASH)('SessionStart hook, security boundaries, and D1 user-root
       expect(unpinned.stdout.trim()).toBe(posixPluginData);
     }
 
-    // 1. Plugin hook in default mode (with spy) clears CLAUDE_PLUGIN_ROOT & CLAUDE_PLUGIN_DATA before calling gstack-paths.
+    // 1. Plugin hook sources bin/gstack-state-root.sh (never spawning bin/gstack-paths),
+    // clears CLAUDE_PLUGIN_ROOT & CLAUDE_PLUGIN_DATA, and leaves $PWD clean even with TMPDIR/TMP unset.
+    const cleanCwd = makeTempDir('gstack-plugin-clean-cwd-');
     const pluginEnv = cleanEnv({
       HOME: posixHome,
-      CLAUDE_PROJECT_DIR: toPosixPath(cwd),
+      TMPDIR: undefined,
+      TMP: undefined,
+      CLAUDE_PROJECT_DIR: toPosixPath(cleanCwd),
       CLAUDE_PLUGIN_ROOT: '/home/u/.claude/plugins/cache/gstack/gstack/1.0.0',
       CLAUDE_PLUGIN_DATA: posixPluginData,
       GSTACK_TEST_SPY_LOG: toPosixPath(spyLog),
     });
-    const hookRun = runSessionStart([], pluginEnv, cwd);
+    const hookRun = runSessionStart([], pluginEnv, cleanCwd);
     expect(hookRun.status, hookRun.stderr).toBe(0);
     expect(hookRun.stdout).toBe('');
+    expect(hookRun.stderr).toBe('');
+    expect(fs.existsSync(path.join(cleanCwd, '.gstack'))).toBe(false);
+    expect(fs.existsSync(spyLog + '.paths-spawned')).toBe(false);
     const spyText = fs.readFileSync(spyLog, 'utf8');
     expect(spyText).toContain(`root=${cliDefaultRoot}\n`);
     expect(spyText).toContain('plugin_root=\n');
     expect(spyText).toContain('plugin_data=\n');
+
+    // Trailing newline in GSTACK_HOME is caught by has_unsafe_chars rather than silently truncated.
+    const trailingNlState = toPosixPath(path.join(home, 'state-nl')) + '\n';
+    const nlStateHook = runSessionStart(
+      [],
+      cleanEnv({ HOME: posixHome, TMPDIR: undefined, TMP: undefined, GSTACK_HOME: trailingNlState }),
+      cleanCwd,
+    );
+    expect(nlStateHook.status, nlStateHook.stderr).toBe(0);
+    expect(nlStateHook.stdout).toContain('/gstack:gstack-setup');
+    const nlStateStatus = runSessionStart(
+      ['--status'],
+      cleanEnv({ HOME: posixHome, TMPDIR: undefined, TMP: undefined, GSTACK_HOME: trailingNlState }),
+      cleanCwd,
+    );
+    expect(nlStateStatus.status, nlStateStatus.stderr).toBe(0);
+    expect(nlStateStatus.stdout).not.toMatch(/^status=ready$/m);
+    expect(fs.existsSync(path.join(cleanCwd, '.gstack'))).toBe(false);
 
     // 2. Plugin hook --status reports the exact same root as plain CLI.
     const statusDefault = runSessionStart(['--status'], pluginEnv, cwd);
