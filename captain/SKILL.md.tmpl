@@ -366,6 +366,21 @@ Credit every contributor (`Contributed by @handle`, `Co-authored-by`), and never
 contributor's PR directly from its fork unless it changes only docs people read and a text
 read checked every link, command and install step.
 
+## Running without Capy (local worktrees)
+
+When Capy is not available, run the same single-controller model on one machine with
+`crew/bin/gstack-crew` (Phase 1 local only; full guide in `docs/captain-without-capy.md`,
+which local users can read directly since `/captain` installs on Capy):
+
+- Each worker runs in its own git worktree via `claude -p` (explicit per-worktree tool
+  and command allowlist, `--permission-mode dontAsk`, `--disallowedTools`; note that
+  allowlisted test runners execute repo code locally) or
+  `codex exec --sandbox workspace-write` (network off).
+- Every worker enforces a per-lane `--spend-cap` (checked live for Claude and after each
+  turn for Codex) and wall-clock `--timeout`, persists state under `GSTACK_STATE_ROOT`
+  for crash recovery (`status`, `resume`, `stop`), and hands merges exclusively to
+  `gstack-ship-queue` (`ready`, `land`).
+
 ## Where the protocols differ, ship both
 
 Crews that run this model well disagree on a few knobs. Each is a line in the rules
