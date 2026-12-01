@@ -439,6 +439,26 @@ describe('codex-freeze-hook end-to-end', () => {
     fs.writeFileSync(path.join(stateDir, 'freeze-dir.txt'), 'C:\\work\\allowed\n');
     const winTrailingSpace = '*** Begin Patch\n*** Add File: C:\\work\\allowed\\a.ts \n+x\n*** End Patch';
     expect(codexFreezeDecision(JSON.stringify(patchPayload(winTrailingSpace, 'C:\\work\\allowed')), { stateRoot: stateDir })?.hookSpecificOutput.permissionDecision).toBe('deny');
+    const winTrailingNel = '*** Begin Patch\n*** Add File: C:\\work\\allowed\\a.txt.\u0085\n+x\n*** End Patch';
+    expect(codexFreezeDecision(JSON.stringify(patchPayload(winTrailingNel, 'C:\\work\\allowed')), { stateRoot: stateDir, platform: 'win32' })?.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  test.skipIf(process.platform === 'win32')('blocks U+0085 (NEL) and U+FEFF (BOM) Rust-vs-JS whitespace differentials on out-pointing symlinks', () => {
+    setFreeze(allowedDir);
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret\n');
+    fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(allowedDir, 'escape-link'));
+
+    for (const [label, patch] of [
+      ['Add File trailing U+0085', '*** Begin Patch\n*** Add File: allowed/escape-link\u0085\n+pwn\n*** End Patch'],
+      ['Update File trailing U+0085', '*** Begin Patch\n*** Update File: allowed/escape-link\u0085\n@@\n-secret\n+pwn\n*** End Patch'],
+      ['Delete File trailing U+0085', '*** Begin Patch\n*** Delete File: allowed/escape-link\u0085\n*** End Patch'],
+      ['Move to trailing U+0085', '*** Begin Patch\n*** Update File: allowed/ok.txt\n*** Move to: allowed/escape-link\u0085\n@@\n-a\n+b\n*** End Patch'],
+      ['Leading U+0085', '*** Begin Patch\n*** Add File: \u0085allowed/escape-link\n+pwn\n*** End Patch'],
+      ['Update File trailing U+FEFF', '*** Begin Patch\n*** Update File: allowed/escape-link\uFEFF\n@@\n-secret\n+pwn\n*** End Patch'],
+    ] as const) {
+      const out = codexFreezeDecision(JSON.stringify(patchPayload(patch)), { stateRoot: stateDir });
+      expect(out?.hookSpecificOutput.permissionDecision, label).toBe('deny');
+    }
   });
 
   test.skipIf(process.platform === 'win32')('fails closed on wall-clock budget expiry, symlink loops, >2 MiB stdin, dangling/relative freeze-dir.txt, and env isolation', () => {

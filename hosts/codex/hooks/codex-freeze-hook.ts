@@ -70,15 +70,16 @@ function unwrapHeredoc(lines: string[]): string[] {
   return lines;
 }
 
+const RUST_WHITESPACE_EDGE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
 function pushPath(paths: string[], unlinking: Set<string>, raw: string, label: string, unlinks: boolean): string | null {
-  if (raw.includes('\r') || raw.includes('\0')) return `invalid control character in ${label} path`;
+  if (raw.includes('\r') || raw.includes('\0') || raw.includes('\u0085')) return `invalid control character in ${label} path`;
+  const rustTrimmed = raw.replace(RUST_WHITESPACE_EDGE, '');
   const trimmed = raw.trim();
-  if (!trimmed) return `empty path in ${label} header`;
-  paths.push(trimmed);
-  if (unlinks) unlinking.add(trimmed);
-  if (raw !== trimmed) {
-    paths.push(raw);
-    if (unlinks) unlinking.add(raw);
+  if (!rustTrimmed || !trimmed) return `empty path in ${label} header`;
+  for (const candidate of new Set([rustTrimmed, trimmed, raw])) {
+    paths.push(candidate);
+    if (unlinks) unlinking.add(candidate);
   }
   return null;
 }
