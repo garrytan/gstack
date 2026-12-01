@@ -674,7 +674,8 @@ export const BUG_DISCIPLINE_HINT =
   'gstack bug-fix discipline (UserPromptSubmit hook; off: gstack-config set skill_routing off): '
   + '(1) Minimal diff: fix the root cause with the smallest change in the fewest files; skip new abstractions, classes, or drive-by refactors when a targeted edit solves it. '
   + '(2) Protect existing tests: never edit, weaken, skip, or overwrite a passing test or verified snapshot; if one fails after your edit, treat it as a bug in your patch. '
-  + '(3) Verify: leave a focused regression test or runnable check reproducing the issue that passes with neighboring existing tests.';
+  + '(3) Check siblings: before finishing, check symmetric sibling paths (encode/decode, read/write, parser/validator, paired handlers) for the same defect. '
+  + '(4) Verify: leave a focused regression test or runnable check matching the file\'s existing harness and conventions, passing with neighboring tests.';
 
 function hasExplicitWorkflowInvoke(prompt: string, host: HookHost = 'claude'): boolean {
   const prose = promptWindow(splitCode(prompt).prose);
