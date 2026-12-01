@@ -20,7 +20,7 @@ import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, PRICING, pric
 import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
-import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, frozenDate, grandfathered, isQuickLook, loopGrandfathered, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
+import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, frozenDate, grandfathered, isQuickLook, labellerModels, loopGrandfathered, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
 
 // ---------------------------------------------------------------------------
 // preregistration
@@ -189,7 +189,7 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const scoring = exempt ? { judge: null, labels: null, agreement: null, errors: [] } : checkScoring(sectionBody(text, 'Scoring'), armIdentities(text), frozenDate(text));
   const section = (name: string) => sectionBody(text, name);
   const loop = loopExempt ? noLoop : checkLoop({ pilot: section('Pilot'), cost: section('Cost'), interim: section('Interim look'), scoring: section('Scoring'), bars: section('Bars'), arms: section('Arms'), heldOut: section('Held-out exposure'), frozen: frozenDate(text), stage0: section('Stage 0'), readRun });
-  const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, models: section('Models'), frozen: frozenDate(text) });
+  const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, labellers: labellerModels(scoring.labeller), models: section('Models'), frozen: frozenDate(text) });
   const ok = missing.length === 0 && empty.length === 0 && !comparison.errors.length && no_gstack.ok && !diagnostics?.errors.length && !decisions.errors.length && !scoring.errors.length && !loop.errors.length && models.ok;
   return { ok, models, present, missing, empty, comparison, no_gstack, diagnostics, decisions, scoring, frozen: frozenDate(text), grandfathered: exempt, loop, loop_grandfathered: loopExempt, quick: null };
 }

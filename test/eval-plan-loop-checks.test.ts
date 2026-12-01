@@ -204,6 +204,10 @@ describe('## Stage 0 above $500 paid', () => {
     expect(messages(big({ stage0: { ...STAGE0, baseline: '75%' } }))).toEqual(['Stage 0: baseline:']);
     expect(messages(big({ stage0: without(STAGE0, 'tasks') }))).toEqual(['Stage 0: tasks:']);
     expect(messages(big({ stage0: { ...STAGE0, run: 'tbd' } }))).toEqual(['Stage 0: run:']);
+    expect(messages(big({ stage0: { ...STAGE0, activation: '-80%' } }))).toEqual(['Stage 0: activation:']);
+    expect(messages(big({ stage0: { ...STAGE0, baseline: '-5%' } }))).toEqual(['Stage 0: baseline:']);
+    expect(messages(big({ stage0: { ...STAGE0, tasks: '2.5' } }))).toEqual(['Stage 0: tasks:']);
+    expect(checkPrereg(big(), reader({ ...RUN, baseline_pct: -5 })).loop.errors[0]!.message).toContain('a percentage outside 0 to 100');
     expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$25', activation: '50%', baseline: '74%' } })).ok).toBe(true);
   });
 
@@ -239,5 +243,30 @@ describe('## Stage 0 above $500 paid', () => {
     expect(warn.status, warn.stderr).toBe(0);
     expect(warn.stdout).toContain(' stage0=warn ');
     expect(warn.stdout).toContain(`PREREG_WARN: stage 0: missing: a counted run paid above $500`);
+  });
+
+  test('results --check verifies the Stage-0 run file too', () => {
+    expect(checkResults(big(), '', null, null, reader(null)).issues.map(i => i.code)).toContain('EVAL_STAGE0_UNPROVEN');
+    expect(checkResults(big(), '', null, null, reader(RUN)).issues.map(i => i.code)).not.toContain('EVAL_STAGE0_UNPROVEN');
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage0-')); dirs.push(d);
+    fs.mkdirSync(path.join(d, 'plans'));
+    fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
+    fs.writeFileSync(path.join(d, 'plans', 'results.md'), '| arm | passed |\n| --- | --- |\n');
+    fs.writeFileSync(path.join(d, 'plans', 'stage0.json'), JSON.stringify({ ...RUN, tasks: 3 }));
+    const r = spawnSync(BIN, ['results', '--check', 'plans/p.md', 'plans/results.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('(EVAL_STAGE0_UNPROVEN)');
+  });
+
+  test('prereg --check reads run files only inside the plan\'s repository or folder', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage0-')); dirs.push(d);
+    fs.mkdirSync(path.join(d, 'plans'));
+    fs.writeFileSync(path.join(d, 'stage0.json'), JSON.stringify(RUN));
+    for (const run of ['../stage0.json', path.join(d, 'stage0.json')]) {
+      fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ stage0: { ...STAGE0, run } }));
+      const r = spawnSync(BIN, ['prereg', '--check', 'plans/p.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`run: ${run} is not a readable file`);
+    }
   });
 });

@@ -12,7 +12,7 @@
  * Reads text only; executes nothing.
  */
 import { armIdentities, checkPrereg } from './eval-plan';
-import { checkJudgeLabels, modelGenerationProblems, thirdModelLine, type JudgeLabelCheck } from './eval-plan-checks';
+import { checkJudgeLabels, modelGenerationProblems, thirdModelLine, type JudgeLabelCheck, type ReadRun } from './eval-plan-checks';
 import type { ResultCodeName } from './result-codes';
 
 export interface ResultsIssue { code: ResultCodeName; message: string }
@@ -43,8 +43,8 @@ export function resultTables(text: string): ResultTable[] {
   return tables;
 }
 
-export function checkResults(preregText: string, resultsText: string, labelsText: string | null = null, anchorsText: string | null = null): ResultsCheck {
-  const prereg = checkPrereg(preregText);
+export function checkResults(preregText: string, resultsText: string, labelsText: string | null = null, anchorsText: string | null = null, readRun?: ReadRun): ResultsCheck {
+  const prereg = checkPrereg(preregText, readRun);
   const issues: ResultsIssue[] = [];
   const tables = resultTables(resultsText);
   const arms = [...new Set(armIdentities(preregText))];
@@ -73,7 +73,8 @@ export function checkResults(preregText: string, resultsText: string, labelsText
       if (!judge) issues.push({ code: 'EVAL_JUDGE_UNCHECKED', message: `the preregistration names judge ${prereg.scoring.judge}; pass --labels <hand labels.jsonl>` });
       else if (!judge.ok) issues.push({ code: 'EVAL_JUDGE_UNCHECKED', message: judge.problems.join('; ') });
       const labeller = prereg.scoring.labeller?.model;
-      if (labeller && !resultsText.toLowerCase().includes(thirdModelLine(labeller).toLowerCase())) issues.push({ code: 'EVAL_REPORT_THIRD_MODEL_UNNAMED', message: `the judge's labels came from ${labeller}; the results say "${thirdModelLine(labeller)}"` });
+      const line = labeller ? thirdModelLine(labeller, prereg.scoring.judge) : '';
+      if (labeller && !resultsText.toLowerCase().includes(line.toLowerCase())) issues.push({ code: 'EVAL_REPORT_THIRD_MODEL_UNNAMED', message: `the judge's labels came from ${labeller}; the results say "${line}"` });
     }
     const planted = new Set((prereg.diagnostics?.expected ?? []).filter(e => e.count >= 1).map(e => e.name.toLowerCase()));
     for (const t of tables) {

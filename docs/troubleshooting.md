@@ -5555,7 +5555,8 @@ lines as `PREREG_WARN:` warnings instead.
 
 **Fix.** Run a smoke check of at most $25 before freezing the plan, write its
 result as JSON (`{"spent_usd", "activation_pct", "baseline_pct", "tasks"}`)
-beside the plan, and add `## Stage 0` with `spent:`, `activation:`,
+beside the plan (`run:` is a relative path inside the plan's repository, or
+its folder outside one), and add `## Stage 0` with `spent:`, `activation:`,
 `baseline:`, `tasks:` and `run:`. When activation is low, fix how the skill
 is found or pick tasks where it applies; when the baseline is high, pick harder
 tasks. Never lower the bars. The rule is in
