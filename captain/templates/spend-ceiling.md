@@ -49,12 +49,12 @@ const CREW_SHARE = 0;            // this crew's weekly share, list-price dollars
 const SEAT_METERED = [];         // e.g. ["<provider>/<model>"]
 const s = await tools.captain.status({ captain: CONTROLLER });
 const spent = s.spend.total_list_usd - WEEK_START_LIST_USD;
-const pct = CREW_SHARE ? Math.round(100 * spent / CREW_SHARE) : null;
+const level = !CREW_SHARE ? "NO_SHARE_SET" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "STOP_NEW_THREADS" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK";
 return {
   as_of: s.as_of,
   spent_list_usd: Math.round(spent * 100) / 100,
-  share_pct: pct,
-  level: pct === null ? "NO_SHARE_SET" : pct >= WARN_AT[1] ? "STOP_NEW_THREADS" : pct >= WARN_AT[0] ? "WARN" : "OK",
+  share_pct: CREW_SHARE ? Math.floor(1000 * spent / CREW_SHARE) / 10 : null,
+  level,
   tripwire: s.spend.by_model
     .filter(m => SEAT_METERED.includes(m.model_id) && m.route === "paid" && m.charged_usd > 0)
     .map(m => `${m.model_id} billed ${m.charged_usd}`),
