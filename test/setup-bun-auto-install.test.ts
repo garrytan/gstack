@@ -874,6 +874,77 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     expect(fs.existsSync(path.join(fx.toolRoot, fx.version, 'pub'))).toBe(false);
   });
 
+  test('./setup --yes --quiet installs Bun cleanly and proceeds under set -e without exiting early', async () => {
+    const fx = createSetupFixture();
+    const nobun = filteredPath(fx.base, ['bun', 'bunx']);
+    const r = await runAsync(['bash', path.join(fx.repo, 'setup'), '--yes', '--quiet', '--claude-model', 'claude-opus-4-8'], {
+      env: {
+        PATH: `${fx.localBin}:${nobun}`,
+        HOME: fx.home,
+        GSTACK_STATE_ROOT: fx.state,
+        GSTACK_BUN_DOWNLOAD_BASE_URL: fx.baseUrl,
+        TMPDIR: fx.base,
+      },
+    });
+    expect(r.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(r.stdout).toBe('');
+    expect(fs.lstatSync(path.join(fx.localBin, 'bun')).isSymbolicLink()).toBe(true);
+  });
+
+  test('stale .install.lock with dead PID is reclaimed cleanly, and an unremovable stale lock fails fast without looping', async () => {
+    // 1. Writable stale lock with dead PID is reclaimed and install proceeds.
+    const fxReclaim = createSetupFixture();
+    const nobun1 = filteredPath(fxReclaim.base, ['bun', 'bunx']);
+    const staleDir = path.join(fxReclaim.toolRoot, '.install.lock');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.writeFileSync(path.join(staleDir, 'pid'), '999999\n');
+    const rOk = await runAsync(['bash', path.join(fxReclaim.repo, 'setup'), '--yes', '--claude-model', 'claude-opus-4-8'], {
+      env: {
+        PATH: `${fxReclaim.localBin}:${nobun1}`,
+        HOME: fxReclaim.home,
+        GSTACK_STATE_ROOT: fxReclaim.state,
+        GSTACK_BUN_DOWNLOAD_BASE_URL: fxReclaim.baseUrl,
+        TMPDIR: fxReclaim.base,
+      },
+    });
+    expect(rOk.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(fs.existsSync(staleDir)).toBe(false);
+    expect(fs.existsSync(path.join(fxReclaim.toolRoot, '.install.reclaim.lock'))).toBe(false);
+
+    // 2. Unremovable stale lock fails fast with SETUP_BUN_EXTRACT_FAILED instead of spinning.
+    if (process.getuid?.() !== 0) {
+      const fx = createSetupFixture();
+      const nobun = filteredPath(fx.base, ['bun', 'bunx']);
+      const lockDir = path.join(fx.toolRoot, '.install.lock');
+      fs.mkdirSync(lockDir, { recursive: true });
+      fs.writeFileSync(path.join(lockDir, 'pid'), '999999\n');
+      fs.chmodSync(lockDir, 0o500);
+      fs.chmodSync(fx.toolRoot, 0o500);
+      try {
+        const started = Date.now();
+        const r = await runAsync(['bash', path.join(fx.repo, 'setup'), '--yes'], {
+          env: {
+            PATH: `${fx.localBin}:${nobun}`,
+            HOME: fx.home,
+            GSTACK_STATE_ROOT: fx.state,
+            GSTACK_BUN_DOWNLOAD_BASE_URL: fx.baseUrl,
+            GSTACK_BUN_LOCK_TIMEOUT: '1',
+            TMPDIR: fx.base,
+          },
+          timeoutMs: 10_000,
+        });
+        expect(Date.now() - started).toBeLessThan(5_000);
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain('SETUP_BUN_EXTRACT_FAILED:');
+        expect(r.stderr).toContain('docs/troubleshooting.md#setup-bun-extract-failed');
+        expect(fx.getRequests()).toBe(0);
+      } finally {
+        fs.chmodSync(fx.toolRoot, 0o700);
+        fs.chmodSync(lockDir, 0o700);
+      }
+    }
+  });
+
   test('every setup-bun-* troubleshooting anchor referenced in setup exists in docs/troubleshooting.md', () => {
     const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
     const docSrc = fs.readFileSync(path.join(ROOT, 'docs', 'troubleshooting.md'), 'utf8');

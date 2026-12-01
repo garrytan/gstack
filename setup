@@ -404,11 +404,16 @@ _link_or_copy() {
 . "$(dirname "$0")/bin/gstack-bun-version.sh" 2>/dev/null || { echo "$0: bin/gstack-bun-version.sh is missing; nothing was installed or changed. Fix: reinstall gstack (git clone https://github.com/garrytan/gstack)" >&2; exit 1; }
 
 _SETUP_BUN_LOCK=""
+_SETUP_BUN_RECLAIM_LOCK=""
 _SETUP_BUN_TMP=""
 _setup_bun_cleanup() {
   if [ -n "${_SETUP_BUN_TMP:-}" ]; then
     rm -rf "$_SETUP_BUN_TMP" 2>/dev/null || true
     _SETUP_BUN_TMP=""
+  fi
+  if [ -n "${_SETUP_BUN_RECLAIM_LOCK:-}" ]; then
+    rm -rf "$_SETUP_BUN_RECLAIM_LOCK" 2>/dev/null || true
+    _SETUP_BUN_RECLAIM_LOCK=""
   fi
   if [ -n "${_SETUP_BUN_LOCK:-}" ]; then
     rm -rf "$_SETUP_BUN_LOCK" 2>/dev/null || true
@@ -517,7 +522,7 @@ _setup_bun_auto_install() {
   local tool_root="" bin_dir="" tool_dir="" bun_is_win=0 bun_exe="bun" bunx_exe="bunx"
   local reply="" need_download=1 existing_ver="" bun_tmp="" base_url="" url=""
   local curl_rc=0 sha_line="" actual_sha="" got_ver="" unpack_src=""
-  local bun_lock="" lock_wait=0 lock_rc=0 holder=""
+  local bun_lock="" reclaim_lock="" lock_wait=0 lock_rc=0 reclaim_rc=0 holder="" holder2="" is_stale=0 kill_err=""
   local resolved_bun="" same_bun=0 rp_res="" rp_tool="" rp_bin="" other_ver=""
 
   if [ "$YES_INSTALL_BUN" -eq 1 ]; then
@@ -676,6 +681,7 @@ _setup_bun_auto_install() {
     trap '_setup_bun_cleanup' EXIT
 
     bun_lock="$tool_root/.install.lock"
+    reclaim_lock="$tool_root/.install.reclaim.lock"
     lock_wait=0
     while :; do
       lock_rc=0
@@ -692,18 +698,54 @@ _setup_bun_auto_install() {
           "setup-bun-extract-failed"
       fi
       holder="$(cat "$bun_lock/pid" 2>/dev/null || true)"
+      is_stale=0
       case "$holder" in
         ''|*[!0-9]*|0)
           if [ -n "$(find "$bun_lock" -maxdepth 0 -mmin +5 2>/dev/null || true)" ]; then
-            rm -rf "$bun_lock" 2>/dev/null || true
-            continue
+            is_stale=1
           fi ;;
         *)
-          if ! kill -0 "$holder" 2>/dev/null; then
-            rm -rf "$bun_lock" 2>/dev/null || true
-            continue
+          if ! kill_err="$(kill -0 "$holder" 2>&1)"; then
+            case "$kill_err" in
+              *[Pp]erm*|*EPERM*) ;;
+              *) is_stale=1 ;;
+            esac
           fi ;;
       esac
+      if [ "$is_stale" -eq 1 ]; then
+        reclaim_rc=0
+        gstack_lock_take "$reclaim_lock" pid "$$" || reclaim_rc=$?
+        if [ "$reclaim_rc" -eq 0 ]; then
+          _SETUP_BUN_RECLAIM_LOCK="$reclaim_lock"
+          holder2="$(cat "$bun_lock/pid" 2>/dev/null || true)"
+          if [ "$holder2" = "$holder" ]; then
+            rm -rf "$bun_lock" 2>/dev/null || true
+            if [ -e "$bun_lock" ] || [ -L "$bun_lock" ]; then
+              _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+                "cannot remove stale Bun install lock $bun_lock (pid ${holder:-unknown})." \
+                "check permissions on $bun_lock and remove it manually, then re-run ./setup." \
+                "nothing was downloaded or changed by this process." \
+                "setup-bun-extract-failed"
+            fi
+            lock_rc=0
+            gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+            if [ "$lock_rc" -eq 0 ]; then
+              _SETUP_BUN_LOCK="$bun_lock"
+            fi
+          fi
+          rm -rf "$reclaim_lock" 2>/dev/null || true
+          _SETUP_BUN_RECLAIM_LOCK=""
+          if [ -n "$_SETUP_BUN_LOCK" ]; then
+            break
+          fi
+        elif [ "$reclaim_rc" -ne 1 ]; then
+          _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+            "cannot reclaim stale Bun install lock $bun_lock in $tool_root (lock exit $reclaim_rc)." \
+            "check write permissions on $tool_root and remove $bun_lock manually, then re-run ./setup." \
+            "nothing was downloaded or changed by this process." \
+            "setup-bun-extract-failed"
+        fi
+      fi
       if [ "$lock_wait" -ge "${GSTACK_BUN_LOCK_TIMEOUT:-120}" ]; then
         _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
           "timed out waiting for another Bun install holding $bun_lock (pid ${holder:-unknown})." \
@@ -732,7 +774,7 @@ _setup_bun_auto_install() {
 
       base_url="${GSTACK_BUN_DOWNLOAD_BASE_URL:-https://github.com/oven-sh/bun/releases/download}"
       url="${base_url%/}/bun-v$want/bun-$target.zip"
-      [ "$QUIET" -eq 0 ] && echo "Installing verified Bun $want ($target) into $tool_dir..."
+      if [ "$QUIET" -eq 0 ]; then echo "Installing verified Bun $want ($target) into $tool_dir..."; fi
       curl_rc=0
       curl --connect-timeout 15 --max-time 300 --retry 2 -fsSL "$url" -o "$(_bun_path "$bun_tmp/bun.zip")" || curl_rc=$?
       if [ "$curl_rc" -ne 0 ]; then
@@ -904,7 +946,10 @@ _setup_bun_auto_install() {
       "setup-bun-path-shadowed"
   fi
 
-  [ "$QUIET" -eq 0 ] && echo "Installed verified Bun $want at $tool_dir/$bun_exe (linked at $bin_dir/$bun_exe)."
+  if [ "$QUIET" -eq 0 ]; then
+    echo "Installed verified Bun $want at $tool_dir/$bun_exe (linked at $bin_dir/$bun_exe)."
+  fi
+  return 0
 }
 
 if ! command -v bun >/dev/null 2>&1; then
