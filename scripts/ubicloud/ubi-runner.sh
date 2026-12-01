@@ -895,15 +895,20 @@ cmd_reap() {
 cmd_sweep() {
   local apply=0 keep_file="" keep_set=0 line n=0 i target has_until until reason today now rows loc name owner expires created
   local kept_by stale candidates=0 destroyed=0 failed=0 kept=0 targets=() untils=() skip_re='^[[:blank:]]*(#.*)?$'
+  local keep_text y mo d dim retry="sweep --apply" name_re="^${PREFIX}-[a-z][a-z0-9]{0,30}-[0-9]{10}-[a-z0-9]+-t[1-9][0-9]{0,2}\$"
   while [ $# -gt 0 ]; do
     case $1 in
       --apply) apply=1; shift ;;
-      --keep-file) [ $# -ge 2 ] || die "sweep: --keep-file needs a path"; keep_file=$2 keep_set=1; shift 2 ;;
+      --keep-file)
+        [ $# -ge 2 ] || die "sweep: --keep-file needs a path"
+        [ "$keep_set" = 0 ] || die "sweep: --keep-file given twice; put every entry in one file; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+        keep_file=$2 keep_set=1 retry="sweep --apply --keep-file $(printf %q "$2")"; shift 2 ;;
       *) die "sweep: unknown option $1 (use --apply, --keep-file PATH)" ;;
     esac
   done
   if [ "$keep_set" = 1 ]; then
-    [ -f "$keep_file" ] && [ -r "$keep_file" ] || die "sweep: keep-file '$keep_file' is missing or unreadable; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+    [ -f "$keep_file" ] && [ -r "$keep_file" ] && keep_text=$(cat -- "$keep_file") \
+      || die "sweep: keep-file '$keep_file' is missing or unreadable; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
     while IFS= read -r line || [ -n "$line" ]; do
       n=$(( n + 1 ))
       line=${line%$'\r'}
@@ -915,9 +920,17 @@ cmd_sweep() {
         || die "sweep: $keep_file line $n puts until= after reason=, where it reads as part of the reason; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
       [ -z "$has_until" ] || [[ "$until" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] \
         || die "sweep: $keep_file line $n: until=$until is not a date YYYY-MM-DD; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      if [ -n "$has_until" ]; then
+        y=$(( 10#${until:0:4} )) mo=$(( 10#${until:5:2} )) d=$(( 10#${until:8:2} )) dim=31
+        case $mo in
+          4|6|9|11) dim=30 ;;
+          2) dim=28; if (( (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 )); then dim=29; fi ;;
+        esac
+        [ "$d" -le "$dim" ] || die "sweep: $keep_file line $n: until=$until is not a calendar date; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      fi
       targets+=("$target")
       untils+=("${until:--}")
-    done <"$keep_file"
+    done <<<"$keep_text"
   fi
   if [ "$apply" = 1 ] && [ "$REAP" = 0 ]; then
     log "sweep: UBI_REAP=0, so --apply runs as a dry run"
@@ -927,7 +940,7 @@ cmd_sweep() {
   rows=$(vm_rows) || die "sweep: could not list the project's VMs, or the list came back cut; nothing destroyed (UBI_SWEEP_LIST_FAILED)"
   now=$(date +%s)
   while read -r loc name owner expires created; do
-    [ -n "$name" ] && [ "$expires" != - ] && [ "$owner" != - ] && [ "$owner" != . ] || continue
+    [ -n "$name" ] && [ "$expires" != - ] && [ "$owner" != - ] && [ "$owner" != . ] && [[ "$name" =~ $name_re ]] || continue
     [ "$now" -ge $(( expires + REAP_GRACE )) ] || continue
     kept_by="" stale=""
     for (( i = 0; i < ${#targets[@]}; i++ )); do
@@ -954,7 +967,7 @@ cmd_sweep() {
   done <<<"$rows"
   [ "$apply" = 1 ] || log "sweep: dry run, nothing destroyed (add --apply to destroy the candidates)"
   echo "UBI_SWEEP_SUMMARY: candidates=$candidates destroyed=$destroyed failed=$failed kept=$kept"
-  [ "$failed" -eq 0 ] || { log "sweep: $failed of $candidates expired VMs could not be destroyed; rerun sweep --apply"; return 1; }
+  [ "$failed" -eq 0 ] || { log "sweep: $failed of $candidates expired VMs could not be destroyed; rerun $retry"; return 1; }
 }
 
 cmd_gc() {
@@ -1683,7 +1696,7 @@ cmd_down() {
   local CREATED=none CREATE_AT=0 CREATE_PID="" IP="" LOCATION="" KEY=""
   if [ -f "$dir/env" ]; then
     load "$name"
-    loc=$LOCATION
+    loc=${loc:-$LOCATION}
     [ ! -f "$dir/sink" ] || [ -z "$IP" ] || sink_flush "$name"
     if [ -S "$dir/ctl" ] && [ -n "$IP" ]; then
       # shellcheck disable=SC2046

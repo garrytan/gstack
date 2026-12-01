@@ -207,7 +207,7 @@ case "$body" in
 esac
 `);
     chmodSync(join(bin, 'curl'), 0o755);
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: state, UBI_POLL_SECONDS: '1', UBI_VM_RECORD: record, UBI_OWNER: mode.owner ?? 'thrd1' };
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: state, UBI_POLL_SECONDS: '1', UBI_VM_RECORD: record, UBI_OWNER: mode.owner ?? 'thrd1', UBI_REAP: '1' };
     const run = (...args: string[]) => Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), ...args], { env, timeout: 90_000 });
     const runWith = (extra: Record<string, string>, ...args: string[]) => Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), ...args], { env: { ...env, ...extra }, timeout: 90_000 });
     return { root, run, runWith, record, listed: join(root, 'listed'), calls: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
@@ -385,7 +385,7 @@ esac
   test('sweep lists every owner\'s expired ubirun VMs and destroys nothing without --apply or under UBI_REAP=0; --apply destroys exactly those, and a rerun finds nothing', () => {
     const now = Math.floor(Date.now() / 1000);
     const listed = ['ubirun-other-1000000000-bbbb-t1', 'ubirun-thrd1-1000000000-hhhh-t1', `ubirun-peer-${now - 3600 - 300}-gggg-t1`, 'ubirun-peer-9999999999-dddd-t1',
-      'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1'].map(n => `eu-central-h1 ${n}\n`).join('');
+      'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1', 'ubirun-blue-1000000000-t1', 'ubirun-blue-1000000000-aaaa-t000'].map(n => `eu-central-h1 ${n}\n`).join('');
     const f = fakeApi({ destroy: 200, listed, owner: 'sweeper' });
     try {
       const dry = f.run('sweep');
@@ -409,7 +409,7 @@ esac
         'UBI_SWEEP_SUMMARY: candidates=2 destroyed=2 failed=0 kept=0',
       ]);
       expect(destroyedNames(f.calls())).toEqual(['ubirun-other-1000000000-bbbb-t1', 'ubirun-thrd1-1000000000-hhhh-t1']);
-      for (const n of ['gggg-t1', 'dddd-t1', 'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1']) expect(readFileSync(f.listed, 'utf8')).toContain(n);
+      for (const n of ['gggg-t1', 'dddd-t1', 'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1', 'ubirun-blue-1000000000-t1', 'ubirun-blue-1000000000-aaaa-t000']) expect(readFileSync(f.listed, 'utf8')).toContain(n);
       const again = f.run('sweep', '--apply');
       expect(again.exitCode).toBe(0);
       expect(again.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=0 destroyed=0 failed=0 kept=0');
@@ -442,7 +442,7 @@ esac
     const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 ubirun-other-1000000000-bbbb-t1\n', owner: 'sweeper' });
     try {
       const bad = ['ubirun-x until=2026-12-05T18:00Z reason=time of day', 'owner=gbx1 | until=2099-01-01 | reason=other format', 'ubirun-x reason=later until=2099-01-01',
-        'ubirun-x until=2099-13-01 reason=no such month', 'UBIRUN-X until=2099-01-01', 'ubirun-x until=2099-01-01 because'];
+        'ubirun-x until=2099-13-01 reason=no such month', 'ubirun-x until=2099-02-29 reason=no such day', 'ubirun-x until=2099-04-31 reason=no such day', 'UBIRUN-X until=2099-01-01', 'ubirun-x until=2099-01-01 because'];
       for (const [i, line] of bad.entries()) {
         const keep = join(f.root, `keep-${i}.txt`);
         writeFileSync(keep, `ubirun-ok until=2099-01-01 reason=fine\n${line}\n`);
@@ -456,6 +456,9 @@ esac
         expect(r.exitCode).toBe(1);
         expect(r.stderr.toString()).toContain(`sweep: keep-file '${path}' is missing or unreadable; nothing destroyed (UBI_SWEEP_KEEP_INVALID)`);
       }
+      const twice = f.run('sweep', '--apply', '--keep-file', join(f.root, 'keep-0.txt'), '--keep-file', join(f.root, 'keep-1.txt'));
+      expect(twice.exitCode).toBe(1);
+      expect(twice.stderr.toString()).toContain('sweep: --keep-file given twice; put every entry in one file; nothing destroyed (UBI_SWEEP_KEEP_INVALID)');
       expect(f.calls()).toBe('');
       const noPath = f.run('sweep', '--keep-file');
       expect(noPath.exitCode).toBe(1);
@@ -485,13 +488,15 @@ esac
     const f = fakeApi({ destroy: 200, listed: names.map(n => `eu-central-h1 ${n}\n`).join(''), owner: 'sweeper' });
     try {
       writeFileSync(f.listed + '.destroy-fails', names[1] + '\n');
-      const first = f.run('sweep', '--apply');
+      const keep = join(f.root, 'keep.txt');
+      writeFileSync(keep, '# nothing kept\n');
+      const first = f.run('sweep', '--apply', '--keep-file', keep);
       expect(first.exitCode).toBe(1);
       expect(sweepLines(first.stdout.toString())).toEqual([
         `UBI_SWEEP: destroyed eu-central-h1/${names[0]} owner=evala`, `UBI_SWEEP: failed eu-central-h1/${names[1]} owner=evalb`,
         `UBI_SWEEP: destroyed eu-central-h1/${names[2]} owner=evalc`, 'UBI_SWEEP_SUMMARY: candidates=3 destroyed=2 failed=1 kept=0',
       ]);
-      expect(first.stderr.toString()).toContain('sweep: 1 of 3 expired VMs could not be destroyed; rerun sweep --apply');
+      expect(first.stderr.toString()).toContain(`sweep: 1 of 3 expired VMs could not be destroyed; rerun sweep --apply --keep-file ${keep}\n`);
       rmSync(f.listed + '.destroy-fails');
       const rerun = f.run('sweep', '--apply');
       expect(rerun.exitCode, rerun.stderr.toString()).toBe(0);
@@ -522,7 +527,7 @@ esac
       }
       expect(vmDirs(f).sort()).toEqual(names);
       for (const n of names) expect(readFileSync(f.record, 'utf8')).toContain(n);
-      const sweep = f.run(['sweep', '--apply'], { UBI_OWNER: 'sweeper', UBI_RUNNER_STATE: join(f.root, 'sweeper-state'), UBI_VM_RECORD: join(f.root, 'sweeper.tsv') });
+      const sweep = f.run(['sweep', '--apply'], { UBI_REAP: '1', UBI_OWNER: 'sweeper', UBI_RUNNER_STATE: join(f.root, 'sweeper-state'), UBI_VM_RECORD: join(f.root, 'sweeper.tsv') });
       expect(sweep.exitCode, sweep.stderr.toString()).toBe(0);
       expect(sweep.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=3 destroyed=3 failed=0 kept=0');
       expect(f.listed()).toBe('');

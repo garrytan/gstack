@@ -86,7 +86,8 @@ destroy failed, and is safe to rerun. A keep-file line
 through that UTC day; a past or missing `until` spares nothing. An unreadable
 or malformed keep-file, or a failed VM list, destroys nothing. VMs with no TTL
 and names outside `ubirun-` are never swept. gstack ships no scheduler: run
-`sweep --apply` from your host's scheduled job once an hour.
+the same `sweep --apply --keep-file <path>` from your host's scheduled job once an
+hour. A run that outlives its `-t<hours>` TTL is swept with its VM.
 
 Quota: with `UBI_QUOTA_VCPUS=<project ceiling>` exported (or after one refusal,
 whose maximum the runner remembers), `up` adds the size's vCPUs to the project's
