@@ -222,6 +222,14 @@ that changed only other lines of the file, a change made only before the finding
 was raised, or one a later round left open, so a real blocker the lane never
 touched stays open. Write prints `REVIEW_CLEAR:` and the PR body says the fix had no trailer.
 
+Both routes also count a later complete full review (including a stopped final
+review bound `incomplete` on unchanged content) when every enumerated open
+finding it raised is a non-security, non-gate finding closed by a verified owner
+ruling bound to that review's commit (`gstack-approvals rule`), with no
+unenumerated counts (`findings_open`, `issues_found`, `critical`, `unresolved`,
+`critical_gaps`, or unreadable `--findings`) and with the earlier finding
+itself no longer raised by ledger id, exact fingerprint, or traced shifted line.
+
 <a id="one-grant-path"></a>
 **A ruling at the cap needs no grant.** The Captain rules a blocker a note with
 `gstack-approvals rule` ([ruled notes](ship-policy.md#ruled-notes)); a ruled

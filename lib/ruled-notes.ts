@@ -69,9 +69,10 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
   const byFinding = new Map<string, RuledNote>();
   for (const r of rows) {
     const scope = SCOPE.exec(r.scope), ask = ASK.exec(r.ask);
-    if (r.outcome !== 'approved' || !scope || !ask || ask[1] !== scope[1] || ask[2] !== scope[2] || isGstackActor(r.by)) continue;
+    if (!scope || !ask || ask[1] !== scope[1] || ask[2] !== scope[2] || isGstackActor(r.by)) continue;
     const finding = scope[1]!, head = scope[2]!, key = `${finding} ${head}`;
     byFinding.delete(key);
+    if (r.outcome !== 'approved') continue;
     const source = r.source.split(' ');
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
     const notSecurity = source.includes('not-security') && RED_TEAM.test(finding);

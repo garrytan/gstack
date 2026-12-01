@@ -7,7 +7,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
-import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
+import { buildRow } from '../lib/approval-record';
+import { readRuledNotes, ruledNotes as parseRuledNotes, shiftedFinding, traceFinding, type RuledNote } from '../lib/ruled-notes';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -253,5 +254,200 @@ describe('GSKI-1 #5: a ruled finding stays ruled when edits above it move its li
     expect(shiftedFinding(edited.f.work, AT43, was, ruledHead)).toBeNull();
     expect(shiftedFinding(edited.f.work, 'src/x.ts::outside-voice', ruledHead, was)).toBeNull();
     expect(shiftedFinding(edited.f.work, 'src/x.ts:5:outside-voice', ruledHead, was)).toBe('src/x.ts:16:outside-voice');
+  });
+});
+
+describe('a later full review whose own open findings are closed by verified rulings clears fixed earlier blockers', () => {
+  const P3_ID = 'p3/specialist-batched#1', P3_FP = 'src/y.ts:1:correctness';
+  const p3Blocker = { fingerprint: P3_FP, severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: P3_ID, raised_by: 'specialist-batched' };
+  const p3Note = { fingerprint: 'src/y.ts:1:style', severity: 'INFORMATIONAL', action: 'noted', blocking: false, gate: null, raised_by: 'specialist-batched' };
+  const ruleAt = (g: LoggedRun, finding: string, head = headOf(g.f), extra: string[] = []) => {
+    ok(g.run('gstack-approvals', ['rule', '--finding', finding, '--head', head, '--reason', 'ships as a note', '--words', 'ship it as a note', '--by', 'Captain Fixture (FX-1)', ...extra]));
+    fs.writeFileSync(g.body, 'Fixes a thing.\n\n' + ok(g.run('gstack-approvals', ['rulings'])));
+  };
+  const logPass3WithFindingsFile = (g: LoggedRun, rows: Record<string, unknown>[], extra: Record<string, unknown> = {}) => {
+    const file = path.join(g.f.root, 'p3-findings.jsonl');
+    fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const start = ok(g.run('gstack-review-log', ['--start', 'review'])).trim();
+    ok(g.run('gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(), via: 'ship', review_scope: 'frozen', pass: 3, range_base: null, completed: true, converged: false, ...extra }), '--finish', start, '--findings', file]));
+    return file;
+  };
+  const setupFixed = (withTrailer: boolean) => {
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n', 'src/y.ts': 'export const y = 2;\n' }, blocker);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix the pass 2 blocker', ...(withTrailer ? ['--trailer', 'Review-Finding: ' + ID + ' reader=outside-voice'] : []));
+    return g;
+  };
+
+  // Value: protects=a complete Pass 3 review whose own non-security, non-gate findings are all closed by verified rulings
+  //   clears fixed Pass 2 blockers via Review-Finding trailer; fails_when=write refuses RECEIPT_BLOCKER_OPEN on the fixed
+  //   Pass 2 blocker because cleanReviewOf checks raw status/findings_open before rulings; seam=gstack-ship-receipt write
+  test('ruled Pass 3 clears fixed Pass 2 via Review-Finding trailer (stopped row and --findings derived row)', () => {
+    const g = setupFixed(true);
+    logRow(g, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 1, informational: 1, findings: [p3Blocker, p3Note] });
+    const before = summaryThenWrite(g);
+    expect(before.w.status).toBe(3);
+    expect(before.w.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    ruleAt(g, P3_FP);
+    const { w } = summaryThenWrite(g);
+    expect(w.status, w.stderr).toBe(0);
+    expect(w.stderr).toContain('TRAILER_CLEAR: ' + ID + ' (fixed by ' + headOf(g.f).slice(0, 12));
+    const receipt = extractReceipt(fs.readFileSync(g.body, 'utf8')).receipt;
+    expect(receipt?.cleared_by_trailer).toEqual([{ id: ID, commit: headOf(g.f), review: headOf(g.f) }]);
+    expect(receipt?.ruled_notes?.map(n => n.finding)).toEqual([P3_FP]);
+
+    const derived = setupFixed(true);
+    logPass3WithFindingsFile(derived, [p3Blocker, p3Note]);
+    ruleAt(derived, P3_FP);
+    const dw = summaryThenWrite(derived).w;
+    expect(dw.status, dw.stderr).toBe(0);
+    expect(dw.stderr).toContain('TRAILER_CLEAR: ' + ID);
+  });
+
+  // Value: protects=a complete read-only Pass 3 whose own non-security, non-gate findings are ruled clears fixed Pass 2
+  //   blockers on the trailerless line-change route too; fails_when=clearByReview rejects the ruled Pass 3 row;
+  //   seam=gstack-ship-receipt write and clearByReview
+  test('ruled Pass 3 clears fixed Pass 2 via line change (clearByReview)', () => {
+    const g = setupFixed(false);
+    logRow(g, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [p3Blocker] });
+    expect(summaryThenWrite(g).w.status).toBe(3);
+    ruleAt(g, P3_FP);
+    const { w } = summaryThenWrite(g);
+    expect(w.status, w.stderr).toBe(0);
+    expect(w.stderr).toContain('REVIEW_CLEAR: ' + ID + ' (fixed by ' + headOf(g.f).slice(0, 12));
+    const receipt = extractReceipt(fs.readFileSync(g.body, 'utf8')).receipt;
+    expect(receipt?.cleared_by_review).toEqual([{ id: ID, commit: headOf(g.f), review: headOf(g.f) }]);
+    expect(receipt?.cleared_by_trailer).toBeUndefined();
+  });
+
+  // Value: protects=a converged:true ruled final review also clears, while a range-limited Pass 3 still cannot clear
+  //   trailerless blockers and every fail-closed invariant (unruled findings, security/gate findings, unenumerated counts,
+  //   wrong-head/unverified/revoked rulings, and incomplete/changed bindings) rejects clearing; fails_when=any negative
+  //   control clears the Pass 2 blocker; seam=clearByTrailer, clearByReview, and ruledNotes
+  test('fail-closed controls: unruled findings, security/gate findings, unenumerated counts, wrong/unverified/revoked rulings, and bad bindings', () => {
+    const g = setupFixed(true);
+    const fixHead = headOf(g.f);
+    const earlierHead = g.f.git('rev-parse', 'HEAD~1').stdout.trim();
+    logRow(g, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 1, informational: 1, findings: [p3Blocker, p3Note] });
+    ruleAt(g, P3_FP, fixHead);
+    const env = { ...process.env, GSTACK_STATE_ROOT: g.f.state, GSTACK_HOME: g.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+    const verifiedNotes = readRuledNotes(g.f.work, env);
+    expect(verifiedNotes).toHaveLength(1);
+    const rows = rowsOf(g);
+    const pass3 = rows.filter(r => r.skill === 'review').at(-1)!;
+    const baseRows = rows.filter(r => r !== pass3);
+    const open = [{ id: ID, fingerprint: FP }];
+    const runBoth = (r3: Record<string, unknown>, notes: readonly RuledNote[] = verifiedNotes) => [
+      clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, r3], open, ruledNotes: notes }),
+      clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, r3], open, ruledNotes: notes }),
+    ];
+
+    // Positive: stopped Pass 3 (converged:false, incomplete) AND converged:true Pass 3 both clear on both routes
+    expect(runBoth(pass3).map(x => x.length)).toEqual([1, 1]);
+    expect(runBoth({ ...pass3, converged: true, review_binding: { ...pass3.review_binding, state: 'verified' } }).map(x => x.length)).toEqual([1, 1]);
+    // Range-limited Pass 3 clears by trailer when fix is in range, never by review (whole-PR required)
+    const rangeP3 = { ...pass3, range_base: earlierHead };
+    expect(runBoth(rangeP3).map(x => x.length)).toEqual([1, 0]);
+
+    // Unruled Pass 3 finding alongside a ruled one (blocking open, INFO open, and noted CRITICAL)
+    const extraOpen = { fingerprint: 'src/y.ts:2:correctness', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: 'p3/specialist-batched#2' };
+    const extraInfoOpen = { fingerprint: 'src/y.ts:2:style', severity: 'INFORMATIONAL', action: 'open' };
+    const extraNotedCrit = { fingerprint: 'src/y.ts:2:correctness', severity: 'CRITICAL', action: 'noted', blocking: false };
+    for (const extra of [extraOpen, extraInfoOpen, extraNotedCrit]) {
+      expect(runBoth({ ...pass3, issues_found: 3, critical: 2, findings: [p3Blocker, p3Note, extra] })).toEqual([[], []]);
+    }
+
+    // Security-class Pass 3 findings never clear even with a matching ruling (including --not-security and raised_by red-team)
+    const secCases: Array<{ fp: string; f: Record<string, unknown>; extra?: string[] }> = [
+      { fp: 'src/y.ts:1:security', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:security' } },
+      { fp: 'src/y.ts:1:auth', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:auth' } },
+      { fp: 'src/y.ts:1:secret', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:secret' } },
+      { fp: 'src/y.ts:1:red-team', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:red-team', raised_by: 'red-team' }, extra: ['--not-security'] },
+      { fp: 'src/y.ts:1:logic', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:logic', raised_by: 'red-team' } },
+      { fp: 'src/y.ts:1:logic', f: { ...p3Blocker, fingerprint: 'src/y.ts:1:logic', category: 'security' } },
+    ];
+    for (const sc of secCases) {
+      const note: RuledNote = { ...verifiedNotes[0]!, finding: sc.fp, ...(sc.extra ? { not_security: true } : {}) };
+      expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [sc.f] }, [note])).toEqual([[], []]);
+    }
+
+    // Gate Pass 3 findings never clear via ruling OR unattended gate disposition rewritten to action:'kept'
+    const gateOpen = { ...p3Blocker, fingerprint: 'test/x.test.ts:1:gate-integrity', gate: 'RH-15', gate_id: 'g-x1' };
+    const gateNote: RuledNote = { ...verifiedNotes[0]!, finding: gateOpen.fingerprint };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [gateOpen] }, [gateNote])).toEqual([[], []]);
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [{ ...gateOpen, action: 'kept', actor: 'unattended', blocking: false }, p3Blocker] }, [gateNote, ...verifiedNotes])).toEqual([[], []]);
+
+    // Invariant 1: unenumerated counts, missing/empty findings, findings_unread, malformed finding entry
+    expect(runBoth({ ...pass3, status: 'issues_open', findings_open: 2, findings: [p3Blocker] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'issues_open', findings_open: 1, findings: [] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'issues_found', findings_open: 0, issues_found: 1, findings: [] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'issues_found', findings_open: 0, issues_found: 1, critical: 0, findings: [p3Note] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, issues_found: 3, findings: [p3Blocker, p3Note] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, critical: 2, findings: [p3Blocker, p3Note] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, findings_unread: 'file changed after logging' })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, findings: [p3Blocker, null] })).toEqual([[], []]);
+
+    // Invariant 2: ruling on earlier head, later head, forged row.ruled_notes, gstack actor, unverified approval id, revoked approval
+    expect(runBoth(pass3, [{ ...verifiedNotes[0]!, head: earlierHead }])).toEqual([[], []]);
+    expect(runBoth(pass3, [{ ...verifiedNotes[0]!, head: 'f'.repeat(40) }])).toEqual([[], []]);
+    expect(runBoth({ ...pass3, ruled_notes: [verifiedNotes[0]!.approval] }, [])).toEqual([[], []]);
+    expect(runBoth(pass3, [{ ...verifiedNotes[0]!, by: 'gstack no-stop default (K1)' }])).toEqual([[], []]);
+    expect(runBoth(pass3, [{ ...verifiedNotes[0]!, approval: 'not-a-valid-id' }])).toEqual([[], []]);
+    expect(runBoth(pass3, [{ ...verifiedNotes[0]!, outcome: 'rejected' } as unknown as RuledNote])).toEqual([[], []]);
+    const approvedRow = buildRow({ scope: `ruled_note ${P3_FP} ${fixHead}`, ask: `ruled_note ${P3_FP} at ${fixHead}: ok`, words: 'ok', by: 'Captain Fixture (FX-1)', outcome: 'approved' }, 'feat', new Date('2026-12-01T10:00:00Z'));
+    const revokedRow = buildRow({ scope: `ruled_note ${P3_FP} ${fixHead}`, ask: `ruled_note ${P3_FP} at ${fixHead}: revoked`, words: 'revoked', by: 'Captain Fixture (FX-1)', outcome: 'rejected' }, 'feat', new Date('2026-12-01T10:05:00Z'));
+    if ('code' in approvedRow || 'code' in revokedRow) throw new Error('fixture row build failed');
+    expect(parseRuledNotes([approvedRow])).toHaveLength(1);
+    expect(parseRuledNotes([approvedRow, revokedRow])).toEqual([]);
+
+    // Invariant 4: bad convergence/binding/status never clear even with valid rulings present
+    expect(runBoth({ ...pass3, completed: false })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, review_binding: { ...pass3.review_binding, state: 'changed' } })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'unavailable' })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] })).toEqual([[], []]);
+  });
+
+  // Value: protects=a ruling bound to an earlier head never clears a Pass 3 finding end-to-end in gstack-ship-receipt write,
+  //   and Pass 3 re-raising the exact Pass 2 blocker (by ledger id, exact fingerprint, or traced shifted line) never self-clears;
+  //   fails_when=write accepts an earlier-head ruling or marks a still-raised blocker cleared_by_trailer/cleared_by_review;
+  //   seam=gstack-ship-receipt write, clearByTrailer, and clearByReview
+  test('fail-closed end-to-end: earlier-head ruling and Pass 3 re-raising the same Pass 2 blocker (exact or shifted line)', () => {
+    // Earlier-head ruling on Pass 3 finding fails closed in gstack-ship-receipt write
+    const early = setupFixed(true);
+    const prevHead = early.f.git('rev-parse', 'HEAD~1').stdout.trim();
+    logRow(early, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [p3Blocker] });
+    ruleAt(early, P3_FP, prevHead);
+    const ew = summaryThenWrite(early).w;
+    expect(ew.status).toBe(3);
+    expect(ew.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(ew.stderr).toContain(ID);
+
+    // Pass 3 re-raising the exact Pass 2 blocker (same fingerprint under new ledger id, only new ledger id ruled)
+    const sameFp = setupFixed(true);
+    const sameP3 = { fingerprint: FP, severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/outside-voice#1', raised_by: 'outside-voice' };
+    logRow(sameFp, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [sameP3] });
+    ruleAt(sameFp, 'p3/outside-voice#1');
+    const sw = summaryThenWrite(sameFp).w;
+    expect(sw.status).toBe(3);
+    expect(sw.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(sw.stderr).toContain(ID);
+    const envSame = { ...process.env, GSTACK_STATE_ROOT: sameFp.f.state, GSTACK_HOME: sameFp.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+    const sameNotes = readRuledNotes(sameFp.f.work, envSame);
+    expect(clearByTrailer(sameFp.f.work, { head: headOf(sameFp.f), baseRef: 'origin/main', rows: rowsOf(sameFp), open: [{ id: ID, fingerprint: FP }], ruledNotes: sameNotes })).toEqual([]);
+    expect(clearByReview(sameFp.f.work, { head: headOf(sameFp.f), baseRef: 'origin/main', rows: rowsOf(sameFp), open: [{ id: ID, fingerprint: FP }], ruledNotes: sameNotes })).toEqual([]);
+
+    // Pass 3 re-raising the Pass 2 blocker at its traced shifted line (5 lines inserted above line 10, unfixed bug now at line 15)
+    const shifted = raised({ 'src/x.ts': lines(20), 'src/y.ts': 'export const y = 2;\n' }, { ...blocker, fingerprint: 'src/x.ts:10:outside-voice', ledger_id: ID });
+    shifted.f.write({ 'src/x.ts': lines(5, 'top') + lines(20) });
+    shifted.f.git('add', '-A');
+    shifted.f.git('commit', '-qm', 'insert five lines above unfixed blocker', '--trailer', 'Review-Finding: ' + ID + ' reader=outside-voice');
+    const shiftedP3 = { fingerprint: 'src/x.ts:15:outside-voice', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/outside-voice#1', raised_by: 'outside-voice' };
+    logRow(shifted, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [shiftedP3] });
+    ruleAt(shifted, 'src/x.ts:15:outside-voice');
+    const trw = summaryThenWrite(shifted).w;
+    expect(trw.status).toBe(3);
+    expect(trw.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(trw.stderr).toContain(ID);
   });
 });
