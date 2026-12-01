@@ -95,7 +95,9 @@ describe('QM edition (hosts/qm.ts)', () => {
       expect(qmCommandViolations(tool.id, files)).toEqual([]);
     }
     expect(new Set(QM_EDITION.tools.map(t => t.id)).size).toBe(QM_EDITION.tools.length);
-    const reviewHint = JSON.parse(edition.get(`${QM_EDITION.toolsDir}/gstack/tool.json`)!).hints[0];
+    const committed = fs.readFileSync(path.join(ROOT, 'qm/sandbox/tools/gstack/tool.json'), 'utf-8');
+    expect(committed).toBe(edition.get(`${QM_EDITION.toolsDir}/gstack/tool.json`)!);
+    const reviewHint = JSON.parse(committed).hints[0];
     expect(reviewHint).toContain('reading the gstack-review skill with skills action read, before any other tool call');
   });
 
