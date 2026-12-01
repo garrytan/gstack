@@ -1,0 +1,1 @@
+**More reliable cross-platform and parallel test runs.** Updated the shipping test fixture to launch scripts cross-platform on Windows, gave the Linux process-cleanup check enough time for exiting sibling processes to finish kernel teardown under load, and aligned remote test-runner test timeouts with CI.

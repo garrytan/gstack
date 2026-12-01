@@ -89,8 +89,10 @@ function alive(native: Native): boolean {
   catch (error: any) { if (error.code === 'ENOENT' || error.code === 'ESRCH') return false; throw error; }
 }
 
+const EXIT_SETTLE_MS = 1000;
+
 function exitedDuringCensus(pid: string, start: string, deadline: number) {
-  const until = Math.min(deadline, Date.now() + 20);
+  const until = Math.min(deadline, Date.now() + EXIT_SETTLE_MS);
   const pause = new Int32Array(new SharedArrayBuffer(4));
   while (true) {
     let stat: string[];
@@ -98,8 +100,9 @@ function exitedDuringCensus(pid: string, start: string, deadline: number) {
     catch (error: any) { if (error.code === 'ENOENT' || error.code === 'ESRCH') return true; throw error; }
     if (stat[19] !== start) return false;
     if (stat[0] === 'Z' || stat[0] === 'X') return true;
-    if (!(Number(stat[6]) & 4) || Date.now() >= until) return false;
-    Atomics.wait(pause, 0, 0, 1);
+    const remaining = until - Date.now();
+    if (!(Number(stat[6]) & 4) || remaining <= 0) return false;
+    Atomics.wait(pause, 0, 0, Math.min(5, remaining));
   }
 }
 
