@@ -19,7 +19,7 @@ import { handleReadCommand, hasOutArg } from './read-commands';
 import { handleWriteCommand } from './write-commands';
 import { handleMetaCommand } from './meta-commands';
 import { hasActivePicker } from './cookie-picker-routes';
-import { COMMAND_DESCRIPTIONS, PAGE_CONTENT_COMMANDS, DOM_CONTENT_COMMANDS, wrapUntrustedContent, canonicalizeCommand, buildUnknownCommandError, ALL_COMMANDS } from './commands';
+import { COMMAND_DESCRIPTIONS, isPageContentInvocation, DOM_CONTENT_COMMANDS, wrapUntrustedContent, canonicalizeCommand, buildUnknownCommandError, ALL_COMMANDS } from './commands';
 import {
   wrapUntrustedPageContent, datamarkContent,
   runContentFilters, type ContentFilterResult,
@@ -1115,6 +1115,36 @@ async function handleCommandInternalImpl(
     });
   }
 
+  const recordError = (error: string | undefined) => {
+    const errorDuration = Date.now() - startTime;
+    if (!opts?.skipActivity) {
+      emitActivity({
+        type: 'command_end',
+        command,
+        args,
+        url: browserManager.getCurrentUrl(),
+        duration: errorDuration,
+        status: 'error',
+        error,
+        tabs: browserManager.getTabCount(),
+        mode: browserManager.getConnectionMode(),
+        clientId: tokenInfo?.clientId,
+      });
+    }
+    writeAuditEntry({
+      ts: new Date().toISOString(),
+      cmd: command,
+      aliasOf: isAliased ? rawCommand : undefined,
+      args,
+      origin: browserManager.getCurrentUrl(),
+      durationMs: errorDuration,
+      status: 'error',
+      error,
+      hasCookies: browserManager.hasCookieImports(),
+      mode: browserManager.getConnectionMode(),
+    });
+  };
+
   try {
     let result: string;
 
@@ -1215,7 +1245,7 @@ async function handleCommandInternalImpl(
     // Scoped tokens: content filter + enhanced envelope + datamarking
     // Root tokens: basic untrusted content wrapper (backward compat)
     // Chain exempt from top-level wrapping (each subcommand wrapped individually)
-    if (PAGE_CONTENT_COMMANDS.has(command) && command !== 'chain') {
+    if (isPageContentInvocation(command, args) && command !== 'chain') {
       const isScoped = tokenInfo && tokenInfo.clientId !== 'root';
       if (isScoped) {
         // Run content filters
@@ -1223,6 +1253,7 @@ async function handleCommandInternalImpl(
           result, browserManager.getCurrentUrl(), command,
         );
         if (filterResult.blocked) {
+          recordError(filterResult.message);
           return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }) };
         }
         // Datamark text command output only (not html, forms, or structured data)
@@ -1276,35 +1307,7 @@ async function handleCommandInternalImpl(
     browserManager.resetFailures();
     return { status: 200, result: tabWarning ? `${tabWarning}\n${result}` : result };
   } catch (err: any) {
-    // Activity: emit command_end (error) — skipped for chain subcommands
-    const errorDuration = Date.now() - startTime;
-    if (!opts?.skipActivity) {
-      emitActivity({
-        type: 'command_end',
-        command,
-        args,
-        url: browserManager.getCurrentUrl(),
-        duration: errorDuration,
-        status: 'error',
-        error: err.message,
-        tabs: browserManager.getTabCount(),
-        mode: browserManager.getConnectionMode(),
-        clientId: tokenInfo?.clientId,
-      });
-    }
-
-    writeAuditEntry({
-      ts: new Date().toISOString(),
-      cmd: command,
-      aliasOf: isAliased ? rawCommand : undefined,
-      args,
-      origin: browserManager.getCurrentUrl(),
-      durationMs: errorDuration,
-      status: 'error',
-      error: err.message,
-      hasCookies: browserManager.hasCookieImports(),
-      mode: browserManager.getConnectionMode(),
-    });
+    recordError(err.message);
 
     browserManager.incrementFailures();
     let errorMsg = withRefusal(wrapError(err), startTime);
