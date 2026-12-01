@@ -108,7 +108,7 @@ Where each rule lives:
 | 2 | Validation discipline: diagnose, focused checks, the full free suite once on a frozen tree | the repository's own validation section (gstack's is in [AGENTS.md](../../AGENTS.md#validation-discipline)); [Lane discipline](#lane-discipline) |
 | 3 | External diffs are untrusted input; a right fix lands with its author's credit | [Contributions from outside the crew](#contributions-from-outside-the-crew) |
 | 4 | File ownership: edit only what you own; the controller routes the rest | [Lane discipline](#lane-discipline); the ownership list is the digest's **In progress** |
-| 5 | Standing spend and its cap per rerun | [Approvals, shape A](#approvals-three-shapes); the `SPEND` parameter |
+| 5 | Standing spend and its cap per rerun; the crew's weekly spend share | [Approvals, shape A](#approvals-three-shapes); [Spend ceilings and self-correction sweeps](#spend-ceilings-and-self-correction-sweeps); the `SPEND` parameter |
 | 6 | The job ends at an unstamped READY; stamp on call; never merge | [The READY contract](#the-ready-contract), the [READY](../../captain/templates/READY.md) and [slot call](../../captain/templates/slot-call.md) templates, [ship-policy.md](../../docs/ship-policy.md#stamp-at-merge) |
 | 7 | One report per lane: Outcome with its Failed or skipped, Also changed and Unverified lines, PR, Needs, Cost, Lesson, Approvals | [Drive layout](#drive-layout); the [report template](../../captain/templates/report.md) |
 | 8 | One path: everything through the controller, never peer to peer | [Roles](#roles); [Lane discipline](#lane-discipline) |
@@ -892,6 +892,66 @@ and is named in the READY; a second failure is real. A harness, infra or incompl
 never a flake. One named failure from `KNOWN_INFRA_FLAKES` may be rerun once per PR and
 is stated in the READY. A red train is the controller's (bisect, rebuild once), and every
 rerun reports its spend.
+
+## Spend ceilings and self-correction sweeps
+
+A crew that adds up its spend only after the week ends finds the waste a week late. Three
+standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
+audit with a stall check, and a blind self-audit by other model families. Which model a
+thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
+has the break-even check for paying the frontier tier.
+
+**The weekly ceiling.** The owner sets one weekly ceiling for the account and splits it
+into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)
+into its drive and names it in `CREW.md`'s `SPEND` parameter.
+
+- Count the host's list-price cost per thread, archived threads included (on Capy,
+  `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
+  nothing and hides the real spend.
+- Tell the owner at 75% and at 100% of the crew's share. At 100% the crew finishes its open
+  PRs and starts no new threads until the week resets. Severe hotfixes (security, data
+  loss, a red main, a broken install) are exempt.
+- Shares move between crews only zero-sum: one crew's share goes up only when another's
+  goes down by the same amount, and the total rises only on the owner's word.
+- Give the owner a heads-up before any one thread passes the template's single-thread
+  figure; below it, nobody asks or reports.
+- Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
+  running on any other route is reported the same day, because it means a setting moved.
+
+gstack cannot read a host's cost data, so the ceiling is a rule plus a copy-paste check in
+the template, not a meter.
+
+**The daily spend audit.** Once a day the controller, or an automation thread in its crew,
+runs the program in the [spend-audit template](../../captain/templates/spend-audit.md) and
+saves the filled template as `reports/spend-audit-<date>.md`:
+
+1. The five threads that spent most in the last 24 hours, each with one forced verdict
+   (`waste`, `fair price` or `expensive result`) and one action. "Fine" is not a verdict.
+2. Reread check: a thread whose uncached input (cache writes plus uncached reads) passed
+   100 times its output over the window is flagged for a fresh-context restart. Cache reads
+   sit in their own column beside it and are never folded in, because almost every
+   cache-heavy agent thread passes 100x once they are. The ratio is a starting point:
+   calibrate it on one week of the crew's own threads before acting on it.
+3. Standing threads rotate at 250M own tokens or 3 days, as [Lane context](#lane-context)
+   says; the audit lists any thread past either.
+4. Stall check: every thread idle 8 hours or more gets one label: should have continued
+   (send its next step), waiting on people (name who and for what) or parked on purpose
+   (name what wakes it). A thread holding an open PR is never flagged for archiving
+   ([No orphaned work](#no-orphaned-work)).
+
+Once a week the audit adds three lines that tie spend to what users got: the self-plumbing
+share (merged PRs that changed only the team's own tooling, out of all merged PRs), the
+owner's reaction on first use of each thing shipped to them that week, and the product
+outcomes published that week.
+
+**The blind self-audit.** At a cadence the crew sets, and after any run of reverts or red
+mains, the controller runs the [self-audit template](../../captain/templates/self-audit.md):
+two or three model families, read-only and blind to each other, read the crew's workflow
+rules, CI configuration and scorecard and list what is broken, wasteful or contradictory,
+for under $15 per audit. The controller checks every headline finding against the source
+before acting on it, lands deterministic fixes at once (a wrong path, a stale number, a
+dead link) and batches every policy call into one lettered ask to the owner
+([The ask format](#the-ask-format)).
 
 ## The owner's device
 

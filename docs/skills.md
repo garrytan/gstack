@@ -1007,7 +1007,8 @@ arms, decoys, stop rules, cap) and `--check` refuses to continue while a field i
 blank (`PREREG_INCOMPLETE`), including the `## Decisions` and `## Scoring`
 sections the [result checks](TESTING_INTERNALS.md#result-checks) require and,
 for plans frozen on or after 2026-11-21, the `## Pilot`, `## Cost` and (above
-$500 paid) `## Interim look` sections the
+$500 paid) `## Interim look` and `## Stage 0` (`EVAL_STAGE0_UNPROVEN`,
+enforced for plans frozen on or after 2026-12-08) sections the
 [eval-loop checks](TESTING_INTERNALS.md#eval-loop-checks) require.
 `prereg --init --quick` writes a quick look instead: at most $100, three lines,
 and no published number (`EVAL_QUICK_LOOK_NO_NUMBER`).

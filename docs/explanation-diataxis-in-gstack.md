@@ -54,7 +54,7 @@ A coverage map written in Diataxis terms gives you a deterministic answer to "di
 
 ## Trade-offs
 
-**Diataxis adds vocabulary that readers must learn.** A user who's never heard of "reference vs explanation" might find the labels strange at first. The mitigation is that Diataxis labels are self-explanatory once you've seen them once, and the labels never appear in the docs themselves — they appear in the coverage map and PR body, where reviewers see them, not end users.
+**Diataxis adds vocabulary that readers must learn.** A user who's never heard of "reference vs explanation" might find the labels strange at first. The mitigation is that Diataxis labels are self-explanatory once you've seen them once: they appear in the coverage map, PR body, and as a one-word tag column in [`docs/README.md`](./README.md) beside plain-English descriptions, rather than forcing readers to navigate folders by taxonomy.
 
 **Four files instead of one.** A small skill might have one `docs/SKILL.md` file that mixes all four modes. Diataxis splits that into four. The mitigation: AI generation makes the four-file structure cheap, the cross-linking between quadrants is mechanical (every reference doc links to its how-to, every how-to links to its reference, etc.), and the gains in audit-ability are substantial — `/document-release` can score coverage automatically.
 
@@ -70,8 +70,30 @@ A coverage map written in Diataxis terms gives you a deterministic answer to "di
 
 **No documentation framework at all, just gut-check.** The status quo for most projects. Fails silently — users walk away rather than file issues, so the feedback loop is broken. Diataxis gives a structured signal even before users complain.
 
+## Should gstack host a dedicated Diataxis docs site?
+
+**Not yet — keep the indexed Markdown in GitHub for now, and revisit only if GitHub navigation becomes a measured bottleneck for new users.**
+
+The core navigation problem in `docs/` was flat discoverability, not rendering. At commit `3b9730d`, `docs/` held 77 top-level Markdown pages beside a partial 28-row `docs/README.md` (plus 62 pages across `docs/designs/`, `docs/evals/`, and `docs/spikes/`), mixing user guides, crew operations, and contributor internals in one directory with no completeness check. Moving files into Diataxis or maintainer subfolders would break an extensive web of inbound references and printed CLI anchors. Measured by `git grep -l -F 'docs/<file>'` at commit `3b9730d`, `docs/troubleshooting.md` appears in 174 files (including 114 files matching `docs/troubleshooting.md#` across 600 `##`–`####` headings), `docs/ship-policy.md` in 158 files, `docs/TESTING_INTERNALS.md` in 80 files, `docs/state-root.md` in 80 files, `docs/review-policy.md` in 79 files, and `docs/pregate.md` in 73 files, on top of external links outside the repository. Indexing every page in place via [`docs/README.md`](./README.md) — enforced on every PR by `test/docs-index.test.ts` — fixes discoverability without breaking a single path.
+
+A hosted static docs site (such as Starlight, VitePress, MkDocs, or Docusaurus) would genuinely improve three things: full-text search across every page for visitors who are not signed into GitHub, a persistent sidebar grouped by reader and Diataxis quadrant, and cleaner mobile reading plus prev/next links for long references like `docs/troubleshooting.md` and `docs/skills.md`.
+
+Right now, the ongoing cost outweighs those gains:
+
+- **Two audiences read these files differently.** Human readers arrive on GitHub to inspect and install gstack, while coding agents read raw `.md` files straight from the local checkout (`~/.claude/skills/gstack/docs/`). Static site generators encourage frontmatter, MDX components, and framework-specific directives that degrade plain-Markdown readability for agents and GitHub viewers alike.
+- **Duplicate canonical URLs.** Every CLI error line, skill template, and PR points at repo-relative paths (`docs/troubleshooting.md#...`). Standing up a hosted site either forces two URL schemes to stay in sync or lets the hosted site drift from the paths tools actually print.
+- **New public build and hosting surface.** A docs site adds a framework dependency tree, build workflow, deploy credentials, custom domain maintenance, and one more CI surface that can break or block docs PRs.
+- **Wrapper before content.** Today `docs/` has one dedicated tutorial (`tutorial-document-generate.md`) alongside dozens of reference and how-to pages. A site wrapper does not write missing tutorials; it makes that imbalance more prominent while adding maintenance overhead.
+
+**What would flip this decision.** Build a minimal static site — specifically one that renders raw `docs/*.md` verbatim with zero MDX lock-in, derives navigation from `docs/README.md` or a thin manifest, and keeps every existing repo path intact — once any of these holds:
+
+1. New users repeatedly report trouble finding or searching docs even after `docs/README.md` is linked from the front-door `README.md`.
+2. User-facing tutorials and multi-step guides grow enough that sequential prev/next navigation and versioned docs (`stable` vs `main`) meaningfully improve onboarding.
+3. gstack launches a broader public web presence where docs, install instructions, and release notes belong under one domain.
+
 ## Related
 
+- **Reader-grouped docs index (all pages by Diataxis type):** [`docs/README.md`](./README.md)
 - **Reference for the skill that implements this:** [`document-generate/SKILL.md`](../document-generate/SKILL.md)
 - **Reference for the audit that uses this taxonomy:** [`document-release/SKILL.md`](../document-release/SKILL.md)
 - **Tutorial for using `/document-generate`:** [`tutorial-document-generate.md`](./tutorial-document-generate.md)
