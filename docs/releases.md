@@ -110,6 +110,8 @@ tag before it.
 
 ## Release notes
 
+Looking for a short weekly digest instead of every release line? See [docs/weekly/](weekly/) for plain-English user-visible highlights each week.
+
 A release's notes list every change in the CHANGELOG versions it ships. A
 change is a top-level bullet of a version's entry, or a paragraph that is not a
 bullet. Its line is the bullet's bold lead when that lead is a whole sentence,
