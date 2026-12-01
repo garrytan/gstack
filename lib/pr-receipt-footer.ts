@@ -68,6 +68,10 @@ const FOOTER_LINE_RE = new RegExp(
   `^\\[Shipped with gstack\\]\\(https://[^\\s)]+\\) \\(\`[0-9a-f]{7,12}\`(?:: ${CLAIMS_ORDERED})?\\) <!-- gstack:pr-receipt-footer -->$`,
 );
 const MANAGED_FOOTER_RE = /^\[Shipped with gstack\]\(https:\/\/[^\s)]+\)[^\r\n]*<!-- gstack:pr-receipt-footer -->$/;
+const BODY_SHAPE_FOOTER_RE = new RegExp(
+  `^\\[Shipped with gstack\\]\\(${PR_RECEIPT_EXPLAINER_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\) \\(\`[0-9a-f]{7,12}\`(?:: [a-z][a-z0-9 -]{0,31}(?:, [a-z][a-z0-9 -]{0,31}){0,4})?\\) <!-- gstack:pr-receipt-footer -->$`,
+);
+const TEST_LANE_NAME = /(?:^|[-_/:.\s])(tests?|specs?|unit|integration|e2e|jest|vitest|pytest|rspec|mocha|playwright|suite|smoke)(?:$|[-_/:.\s])/i;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const CONTROL_CHARS = /[\x00-\x1f\x7f\u2028\u2029]/;
 const TRACKER_CODE = /\b[A-Z]{2,6}-[1-9]\d*\b/;
@@ -153,8 +157,9 @@ function hasGreenCiObject(ci: Record<string, unknown>, receipt: ShipReceipt): bo
 
 function hasGreenCiCarried(receipt: ShipReceipt): boolean {
   if (!Array.isArray(receipt.ci_carried) || receipt.ci_carried.length === 0) return false;
+  if (receipt.ci_carried.some(entry => isPlainObject(entry) && entry.exception !== undefined)) return false;
   return receipt.ci_carried.some(entry => {
-    if (!entry || entry.exception) return false;
+    if (!entry || typeof entry.lane !== 'string' || !TEST_LANE_NAME.test(entry.lane)) return false;
     if (typeof entry.run !== 'number' || !Number.isInteger(entry.run) || entry.run <= 0) return false;
     if (typeof entry.tree !== 'string' || !HEX_SHA.test(entry.tree)) return false;
     if (receipt.head_tree) return sameShaPrefix(entry.tree, receipt.head_tree);
@@ -164,6 +169,8 @@ function hasGreenCiCarried(receipt: ShipReceipt): boolean {
 
 function hasGreenCiAtHead(receipt: ShipReceipt): boolean {
   if (receipt.base_red) return false;
+  if (Array.isArray(receipt.flaky_exception) && receipt.flaky_exception.length > 0) return false;
+  if (Array.isArray(receipt.ci_carried) && receipt.ci_carried.some(e => isPlainObject(e) && e.exception !== undefined)) return false;
   if (receipt.ci && hasFailureCounts(receipt.ci)) return false;
   if (receipt.gate && hasFailureCounts(receipt.gate)) return false;
   if (isPlainObject(receipt.ci) && hasGreenCiObject(receipt.ci, receipt)) return true;
@@ -233,15 +240,22 @@ export function footerLeaks(receipt: ShipReceipt, footer: string): string[] {
   return leaks;
 }
 
-/** Whether `line` is a canonical single-line gstack PR receipt footer. */
+/** Whether `line` is a canonical column-0 single-line gstack PR receipt footer. */
 export function isReceiptFooterLine(line: string): boolean {
-  return !CONTROL_CHARS.test(line) && FOOTER_LINE_RE.test(line.trim());
+  if (/^[ \t]/.test(line) || CONTROL_CHARS.test(line)) return false;
+  return FOOTER_LINE_RE.test(line.trimEnd());
 }
 
-/** Whether `line` is a marker-anchored single-line gstack PR footer (forward-compatible across claim additions). */
+/** Strict column-0 placement predicate for PR body shape checks: canonical explainer URL and bounded SHA/claims grammar. */
+export function isValidBodyFooterLine(line: string): boolean {
+  if (/^[ \t]/.test(line) || CONTROL_CHARS.test(line) || line.length > 220) return false;
+  return BODY_SHAPE_FOOTER_RE.test(line.trimEnd());
+}
+
+/** Whether `line` is a marker-anchored column-0 gstack PR footer (used for cleanup/removal, never matches indented code blocks). */
 export function isManagedReceiptFooterLine(line: string): boolean {
-  if (CONTROL_CHARS.test(line)) return false;
-  const trimmed = line.trim();
+  if (/^[ \t]/.test(line) || CONTROL_CHARS.test(line)) return false;
+  const trimmed = line.trimEnd();
   return isReceiptFooterLine(trimmed) || MANAGED_FOOTER_RE.test(trimmed);
 }
 

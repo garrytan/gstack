@@ -9,7 +9,7 @@
  * policy, a heading whose first line below is KEEP_UNFOLDED_MARKER.
  */
 import { AGENT_NOTES_MARKER } from './agent-notes';
-import { isManagedReceiptFooterLine } from './pr-receipt-footer';
+import { isValidBodyFooterLine } from './pr-receipt-footer';
 import { maskProse } from './prose-lint';
 
 export const VISIBLE_LINES = 3;
@@ -230,8 +230,14 @@ export function checkBodyShape(body: string, terms: readonly string[] = [], keep
   if (lines.some((l, i) => (notesAt < 0 || i < notesAt) && l.opensFence && /^ {0,3}`{3,}gstack-ship-receipt\s*$/.test(l.text))) add('receipt-placement', 'gstack-ship-receipt', 'the /ship receipt belongs in the closing Agent notes section; let gstack-ship-receipt write place it');
   if (notesAt >= 0) {
     const close = lines.findIndex((l, i) => i > notesAt && !l.fenced && l.text.trim() === '</details>' && l.depth === 1);
+    const notesHasReceipt = close > notesAt && lines.slice(notesAt, close).some(l => l.opensFence && /^ {0,3}`{3,}gstack-ship-receipt\s*$/.test(l.text));
+    let footerExempted = false;
     const after = close < 0 ? '' : lines.slice(close + 1)
-      .filter((_, idx) => !isManagedReceiptFooterLine(raw[close + 1 + idx]?.text ?? ''))
+      .filter((_, idx) => {
+        if (!notesHasReceipt || footerExempted) return true;
+        if (isValidBodyFooterLine(raw[close + 1 + idx]?.text ?? '')) { footerExempted = true; return false; }
+        return true;
+      })
       .map(l => l.text).join('\n')
       .replace(/<a href="https:\/\/capy\.ai\/[\s\S]*?<\/a>/g, '').trim();
     if (after) add('receipt-placement', after.split('\n')[0]!.slice(0, 80), 'the Agent notes section ends the body; move this text above it');

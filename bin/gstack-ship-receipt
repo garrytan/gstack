@@ -594,24 +594,68 @@ function cmdResult(rest: string[], json: boolean): number {
     }
     source = `PR #${pr}${repo ? ` (${repo})` : ''}`;
   } else { process.stderr.write(`gstack-ship-receipt result: --pr <n> or --body <file> is required\n${HELP}\n`); return EXIT.usage; }
+  const readLivePr = () => {
+    if (!pr) return null;
+    const repo = flag(rest, '--repo');
+    const r = gh(['pr', 'view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid']);
+    if (!r.ok) return { ok: false as const, err: `gh pr view failed: ${r.err.trim()}` };
+    try {
+      const v = JSON.parse(r.out);
+      const liveHead = typeof v.headRefOid === 'string' ? v.headRefOid : '';
+      return { ok: true as const, body: String(v.body ?? ''), head: liveHead };
+    } catch { return { ok: false as const, err: 'gh returned no JSON body' }; }
+  };
+  const stripLiveFooter = (label: string) => {
+    let targetBody = body;
+    if (pr) {
+      const live = readLivePr();
+      if (!live?.ok) { process.stderr.write(`RECEIPT_FOOTER: failed to ${label} (${live?.err ?? 'unreadable PR'})\n`); return; }
+      if (!live.head.toLowerCase().startsWith(head.toLowerCase())) { process.stderr.write(`RECEIPT_FOOTER: skipped ${label} (PR head moved to ${live.head.slice(0, 12)})\n`); return; }
+      targetBody = live.body;
+    }
+    if (!hasReceiptFooter(targetBody)) return;
+    const err = postBody(rest, pr, removeReceiptFooter(targetBody), { stderrHandoff: json });
+    if (err) process.stderr.write(`RECEIPT_FOOTER: failed to ${label} (${err})\n`);
+  };
   const bound = bindReceipt(body, pr, [head], { conditional: true });
   if (!bound.ok) {
-    if (hasReceiptFooter(body)) {
-      const err = postBody(rest, pr, removeReceiptFooter(body), { stderrHandoff: json });
-      if (err) process.stderr.write(`RECEIPT_FOOTER: failed to remove stale footer (${err})\n`);
-    }
+    if (hasReceiptFooter(body)) stripLiveFooter('remove stale footer');
     return refused(bound.code, bound.message);
   }
   const red = bound.receipt.base_red;
   if (red) {
-    if (hasReceiptFooter(body)) {
-      const err = postBody(rest, pr, removeReceiptFooter(body), { stderrHandoff: json });
-      if (err) process.stderr.write(`RECEIPT_FOOTER: failed to remove footer on paused receipt (${err})\n`);
-    }
+    if (hasReceiptFooter(body)) stripLiveFooter('remove footer on paused receipt');
     process.stderr.write(`SHIP_PAUSED: base-red cases=${red.cases.length} base=${red.base.slice(0, 12)} lane=${red.lane} expires=${red.expires_at}; gstack-base-red wait --pause <file>, then /gstack-ship --resume <record>\n`);
     return writeRunRecord({ receipt: bound.receipt, head, pr, source, repoRoot, out: flag(rest, '--out'), json, line: bound.line, incomplete, status: 'incomplete' });
   }
-  const footerSync = syncReceiptFooter(body, bound.receipt, { expectedHead: head, enabled: isReceiptFooterEnabled() });
+  let footerSync = syncReceiptFooter(body, bound.receipt, { expectedHead: head, enabled: isReceiptFooterEnabled() });
+  if (footerSync.changed && pr) {
+    const live = readLivePr();
+    if (!live?.ok) {
+      if (footerSync.action !== 'appended') return incomplete(`${live?.err ?? 'gh pr view failed'}; stale PR footer was not ${footerSync.action}`);
+      process.stderr.write(`RECEIPT_FOOTER: failed to recheck PR body (${live?.err ?? 'gh pr view failed'})\n`);
+      footerSync = { ...footerSync, changed: false, footer: null, action: 'omitted' };
+    } else if (!live.head.toLowerCase().startsWith(head.toLowerCase())) {
+      return refused('QUEUE_RECEIPT_STALE', `PR #${pr}'s head moved from ${head.slice(0, 12)} to ${live.head.slice(0, 12)} before footer update`);
+    } else if (live.body !== body) {
+      const liveBound = bindReceipt(live.body, pr, [head], { conditional: true });
+      if (!liveBound.ok) {
+        if (hasReceiptFooter(live.body)) {
+          const err = postBody(rest, pr, removeReceiptFooter(live.body), { stderrHandoff: json });
+          if (err) return incomplete(`${err}; stale PR footer was not removed`);
+        }
+        return refused(liveBound.code, liveBound.message);
+      }
+      if (liveBound.receipt.base_red) {
+        if (hasReceiptFooter(live.body)) {
+          const err = postBody(rest, pr, removeReceiptFooter(live.body), { stderrHandoff: json });
+          if (err) return incomplete(`${err}; paused PR footer was not removed`);
+        }
+        return incomplete('PR receipt changed to paused (base_red) before footer update');
+      }
+      footerSync = syncReceiptFooter(live.body, liveBound.receipt, { expectedHead: head, enabled: isReceiptFooterEnabled() });
+    }
+  }
   if (!footerSync.footer && footerSync.reason && footerSync.reason !== 'disabled') {
     process.stderr.write(`RECEIPT_FOOTER: ${footerSync.action} (${footerSync.reason}: ${footerSync.detail})\n`);
   }
@@ -619,6 +663,7 @@ function cmdResult(rest: string[], json: boolean): number {
   if (footerSync.changed) {
     const err = postBody(rest, pr, footerSync.body, { stderrHandoff: json });
     if (err) {
+      if (footerSync.action !== 'appended') return incomplete(`${err}; stale PR footer was not ${footerSync.action}`);
       process.stderr.write(`RECEIPT_FOOTER: failed to update PR body (${err})\n`);
       footerAction = 'failed';
     }

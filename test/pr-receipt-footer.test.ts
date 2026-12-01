@@ -211,6 +211,33 @@ describe('Shape 2: one-reviewer receipt and absent/unproven claims dropped', () 
     expect(receiptClaims(failingCi)).toEqual(['reviewed']);
     expect(receiptClaims(failingGateWithCarried)).toEqual(['reviewed']);
     expect(receiptClaims(exemptedCarried)).toEqual(['reviewed']);
+
+    // Mixed green lane + sibling lane with exception must NOT claim tests run.
+    const mixedExemptCarried: ShipReceipt = {
+      ...gateOnly,
+      head_tree: TREE_A,
+      ci_carried: [
+        { lane: 'free-tests', run: 12345, attempt: 1, tree: TREE_A },
+        exemptedCarried.ci_carried![0]!,
+      ],
+    };
+    expect(receiptClaims(mixedExemptCarried)).toEqual(['reviewed']);
+
+    // Lint-only carried CI lane must NOT claim tests run.
+    const lintOnlyCarried: ShipReceipt = {
+      ...gateOnly,
+      head_tree: TREE_A,
+      ci_carried: [{ lane: 'pnpm_lint', run: 12346, attempt: 1, tree: TREE_A }],
+    };
+    expect(receiptClaims(lintOnlyCarried)).toEqual(['reviewed']);
+
+    // Flaky exception on receipt must NOT claim tests run.
+    const withFlakyException: ShipReceipt = {
+      ...FULL_MULTI_MODEL,
+      outside_voice: undefined,
+      flaky_exception: [{ lane: 'free-tests', runs: ['12345'], cases: ['a'], grant: 'g1', by: 'owner' }],
+    };
+    expect(receiptClaims(withFlakyException)).toEqual(['reviewed']);
   });
 
   test('drops reviewed when review_loop is absent or has 0 passes, and emits bare SHA when no claims apply', () => {
@@ -635,6 +662,70 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
     expect(failParsed.status).toBe('complete');
     expect(failParsed.footer_action).toBe('failed');
     expect(failRes.err).toContain('RECEIPT_FOOTER: failed to update PR body');
+
+    // Failed gh pr edit when REMOVING a stale footer on a blocked/stopped receipt must NOT report complete.
+    const staleWithStop = placeReceiptFooter(
+      placeRunEntry(initialBody, { head, run: 'run-stop-live', mark: 'stop', tree: repo.git('rev-parse', 'HEAD^{tree}'), at: '2026-12-01T00:00:00Z' }),
+      `[Shipped with gstack](${PR_RECEIPT_EXPLAINER_URL}) (\`${head.slice(0, 7)}\`: reviewed) ${PR_RECEIPT_FOOTER_MARKER}`,
+    );
+    fs.writeFileSync(path.join(failShimDir, 'pr.json'), JSON.stringify({ headRefOid: head, body: staleWithStop }));
+    const failRemoveRes = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '7', '--json', '--out', path.join(repo.root, 'run-remove-fail')], {
+      PATH: `${failShimDir}:${process.env.PATH ?? ''}`,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_HOME: state,
+      GSTACK_CAPY: '0',
+    });
+    expect(failRemoveRes.status).toBe(EXIT.fail);
+    expect(JSON.parse(failRemoveRes.out).status).toBe('incomplete');
+
+    // Concurrent PR description edit between read #1 and write is preserved.
+    const raceShimDir = path.join(repo.root, 'gh-race');
+    fs.mkdirSync(raceShimDir, { recursive: true });
+    const raceEdited = path.join(repo.root, 'race-edited.md');
+    const raceCount = path.join(raceShimDir, 'count');
+    const reviewerBody = initialBody.replace(OPENING, OPENING + '\n\nReviewer added a note.');
+    fs.writeFileSync(path.join(raceShimDir, 'view1.json'), JSON.stringify({ headRefOid: head, body: initialBody }));
+    fs.writeFileSync(path.join(raceShimDir, 'view2.json'), JSON.stringify({ headRefOid: head, body: reviewerBody }));
+    const raceGh = [
+      '#!/bin/sh',
+      'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then',
+      `  if [ ! -f "${raceCount}" ]; then echo 1 > "${raceCount}"; cat "${path.join(raceShimDir, 'view1.json')}"; else cat "${path.join(raceShimDir, 'view2.json')}"; fi`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then',
+      '  while [ $# -gt 0 ]; do',
+      '    if [ "$1" = "--body-file" ]; then cp "$2" "' + raceEdited + '"; exit 0; fi',
+      '    shift',
+      '  done',
+      '  exit 1',
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(raceShimDir, 'gh'), raceGh, { mode: 0o755 });
+    const raceRes = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '7', '--out', path.join(repo.root, 'run-race')], {
+      PATH: `${raceShimDir}:${process.env.PATH ?? ''}`,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_HOME: state,
+      GSTACK_CAPY: '0',
+    });
+    expect(raceRes.status).toBe(EXIT.ok);
+    const afterRace = fs.readFileSync(raceEdited, 'utf8');
+    expect(afterRace).toContain('Reviewer added a note.');
+    expect(hasReceiptFooter(afterRace)).toBe(true);
+
+    // Concurrent PR head move between read #1 and write refuses with QUEUE_RECEIPT_STALE and writes nothing.
+    fs.unlinkSync(raceCount);
+    fs.unlinkSync(raceEdited);
+    fs.writeFileSync(path.join(raceShimDir, 'view2.json'), JSON.stringify({ headRefOid: HEAD_B, body: initialBody }));
+    const movedRes = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '7', '--out', path.join(repo.root, 'run-moved')], {
+      PATH: `${raceShimDir}:${process.env.PATH ?? ''}`,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_HOME: state,
+      GSTACK_CAPY: '0',
+    });
+    expect(movedRes.status).toBe(EXIT.refused);
+    expect(fs.existsSync(raceEdited)).toBe(false);
   });
 
   test('stop --body removes an existing footer and subsequent result does not re-add it', () => {
@@ -726,16 +817,24 @@ describe('PR body shape, folding, merging, and plain-title compatibility', () =>
     const withFuture = placeReceiptFooter(withRec, futureFooter);
     expect(checkBodyShape(foldSections(withFuture, policy!.unfolded_headings), policy!.terms, keepFor(policy))).toEqual([]);
 
-    // Forged trailing text carrying only the marker is still refused by checkBodyShape.
+    // Forged trailing text (arbitrary prose, external URL, no receipt, or duplicate footer) is refused by checkBodyShape.
     const forged = `${withRec.replace(badge, '').trimEnd()}\n\nArbitrary trailing prose ${PR_RECEIPT_FOOTER_MARKER}\n`;
     expect(checkBodyShape(foldSections(forged), policy!.terms, keepFor(policy)).some(f => f.kind === 'receipt-placement')).toBe(true);
+    const externalUrlNoReceipt = `${OPENING}\n\n${withAgentNotes('', 'Just notes.').trim()}\n\n[Shipped with gstack](https://example.org) (all checks passed) ${PR_RECEIPT_FOOTER_MARKER}\n`;
+    expect(checkBodyShape(foldSections(externalUrlNoReceipt), policy!.terms, keepFor(policy)).some(f => f.kind === 'receipt-placement')).toBe(true);
+    const externalUrlWithReceipt = `${withRec.replace(badge, '').trimEnd()}\n\n[Shipped with gstack](https://example.org) (\`1be3d56\`: reviewed) ${PR_RECEIPT_FOOTER_MARKER}\n`;
+    expect(checkBodyShape(foldSections(externalUrlWithReceipt), policy!.terms, keepFor(policy)).some(f => f.kind === 'receipt-placement')).toBe(true);
+    const duplicateFooters = `${withRec.replace(badge, '').trimEnd()}\n\n${res.footer}\n${res.footer}\n`;
+    expect(checkBodyShape(foldSections(duplicateFooters), policy!.terms, keepFor(policy)).some(f => f.kind === 'receipt-placement')).toBe(true);
 
-    // Removal restores a clean body without disturbing fenced footer examples.
-    const withExample = `${OPENING}\n\n## Example\n\n\`\`\`markdown\n${res.footer}\n\`\`\`\n`;
+    // Removal restores a clean body without disturbing fenced OR 4-space-indented Markdown code examples.
+    const indentedExample = `    ${res.footer}`;
+    const withExample = `${OPENING}\n\n## Example\n\n\`\`\`markdown\n${res.footer}\n\`\`\`\n\nIndented example:\n\n${indentedExample}\n`;
     const exampleWithReal = placeReceiptFooter(placeReceipt(withExample, FULL_MULTI_MODEL), res.footer);
     const stripped = removeReceiptFooter(exampleWithReal);
     expect(hasReceiptFooter(stripped)).toBe(false);
     expect(stripped).toContain(`\`\`\`markdown\n${res.footer}\n\`\`\``);
+    expect(stripped).toContain(indentedExample);
   });
 
   test('gstack-post mergeBodySections drops stale footer on new receipt post and preserves footer on partial edits', () => {
@@ -758,6 +857,16 @@ describe('PR body shape, folding, merging, and plain-title compatibility', () =>
     expect(hasReceiptFooter(fullMerged.body)).toBe(false);
     expect(fullMerged.body).toContain('<!-- capy-badge:start -->');
     expect(checkBodyShape(foldSections(fullMerged.body))).toEqual([]);
+
+    // Bare replacement receipt section drops the stale footer cleanly.
+    const bareReceiptBlock = `\`\`\`gstack-ship-receipt\n${JSON.stringify({ ...FULL_MULTI_MODEL, head: HEAD_B })}\n\`\`\`\n`;
+    const bareMerged = mergeBodySections(unfoldSections(current), bareReceiptBlock);
+    expect(hasReceiptFooter(bareMerged.body)).toBe(false);
+
+    // Replacement Agent notes without a receipt drops the stale footer cleanly.
+    const receiptlessNotes = withAgentNotes(`${OPENING}\n\n## What changed\n\n- Cleared notes.\n`, 'Notes only.');
+    const clearedMerged = mergeBodySections(unfoldSections(current), unfoldSections(receiptlessNotes));
+    expect(hasReceiptFooter(clearedMerged.body)).toBe(false);
 
     // Partial edit touching only a heading keeps the footer after Agent notes and before the Capy badge.
     const partial = mergeBodySections(unfoldSections(current), '## What changed\n\n- Clarified wording.\n');
