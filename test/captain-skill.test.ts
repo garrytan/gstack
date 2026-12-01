@@ -66,7 +66,8 @@ describe('/captain skill', () => {
     const flatDoc = doc.replace(/\s+/g, ' ');
     for (const s of ['never a billed or charged figure', 'starts no new threads until the week resets', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
     const ceiling = read('captain/templates/spend-ceiling.md');
-    expect(ceiling).toContain('tools.captain.status');
+    expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
+    expect(ceiling).toContain('BASELINE_TAKEN');
     expect(ceiling).toContain('STOP_NEW_THREADS');
     expect(ceiling, 'the ceiling figure itself starts blank').toMatch(/^\| `ACCOUNT_CEILING` \| `<[^>]+>` \|$/m);
     const audit = read('captain/templates/spend-audit.md');

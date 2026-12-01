@@ -905,8 +905,8 @@ has the break-even check for paying the frontier tier.
 into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)
 into its drive and names it in `CREW.md`'s `SPEND` parameter.
 
-- Count the host's list-price cost (on Capy, `cost.dollars` and `total_list_usd`), never a
-  billed or charged figure: a bring-your-own-key or subscription route bills little or
+- Count the host's list-price cost per thread, archived threads included (on Capy,
+  `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
   nothing and hides the real spend.
 - Tell the owner at 75% and at 100% of the crew's share. At 100% the crew finishes its open
   PRs and starts no new threads until the week resets. Severe hotfixes (security, data

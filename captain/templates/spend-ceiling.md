@@ -15,7 +15,7 @@ number and starts blank.
 | `CREW_SHARE` | `<this crew's share of it, in list-price dollars>` |
 | `WARN_AT` | `<75%>` and `<100%>` of `CREW_SHARE` |
 | `THREAD_HEADS_UP` | `<$5,000>` all-in for one thread |
-| `COST_FIELD` | `<the host's list-price cost; on Capy, total_list_usd and cost.dollars>` |
+| `COST_FIELD` | `<the host's list-price cost per thread; on Capy, cost.dollars>` |
 | `SEAT_METERED` | `<models or routes the team expects to bill per seat, not per token>` |
 
 ## Rules
@@ -38,32 +38,63 @@ number and starts blank.
 ## The check
 
 On Capy, run this inside one `execute` program from the controller or any thread in its
-crew, naming the controller. It reads the crew's rolled-up spend and changes nothing. Record
-`total_list_usd` at each `WEEK_RESET` as `WEEK_START_LIST_USD`.
+crew, naming the controller. It changes no thread and writes only `WEEK_SNAPSHOT`, through
+the shell so it runs on every lane. It counts each crew thread's own list-price total,
+archived threads included, because a crew rollup can drop threads once they are archived.
+The first run after `WEEK_RESET` records every thread's total and reports
+`BASELINE_TAKEN`, so schedule it at the reset (a late baseline counts threads archived
+before it in full, which overstates the week); later runs add up what each thread spent
+since then, and a thread with no baseline line is new this week.
 
 ```js
 const CONTROLLER = "<controller thread code>";
-const WARN_AT = [75, 100];       // WARN_AT, in percent
-const WEEK_START_LIST_USD = 0;   // total_list_usd recorded at the last WEEK_RESET
+const WEEK_RESET = "<ISO time the current week started>";
+const WEEK_SNAPSHOT = "<absolute path in the controller's drive>";
 const CREW_SHARE = 0;            // this crew's weekly share, list-price dollars
+const WARN_AT = [75, 100];       // WARN_AT, in percent
 const SEAT_METERED = [];         // e.g. ["<provider>/<model>"]
-const s = await tools.captain.status({ captain: CONTROLLER });
-const spent = s.spend.total_list_usd - WEEK_START_LIST_USD;
-const level = !CREW_SHARE ? "NO_SHARE_SET" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "STOP_NEW_THREADS" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK";
+const usd = s => Number(String(s).replace(/[$,]/g, ""));
+const q = s => "'" + s.replaceAll("'", "'\\''") + "'";
+const sh = async command => {
+  const r = await tools.capy.bash({ command, description: "Spend ceiling snapshot" });
+  if (r.exit_code !== 0) throw new Error("snapshot command failed: " + r.output.slice(-300));
+  return r.output.trim();
+};
+const list = async extra => {
+  const out = []; let cursor;
+  do {
+    const page = await tools.thread.list({ captain: CONTROLLER, limit: 100, cursor, ...extra });
+    out.push(...page.items); cursor = page.cursor;
+  } while (cursor);
+  return out;
+};
+const controller = await tools.thread.get({ thread_id: CONTROLLER });
+const byCode = ts => new Map([...ts, controller].map(t => [t.code, t]));
+const raw = await sh("if test -f " + q(WEEK_SNAPSHOT) + "; then base64 -w0 " + q(WEEK_SNAPSHOT) + "; else echo MISSING; fi");
+const snap = raw === "MISSING" ? null : JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), ch => ch.charCodeAt(0))));
+if (!snap || snap.week_reset !== WEEK_RESET) {
+  const totals = Object.fromEntries([...byCode(await list({}))].map(([code, t]) => [code, usd(t.cost.dollars)]));
+  const body = btoa(JSON.stringify({ week_reset: WEEK_RESET, taken_at: new Date(await now()).toISOString(), totals }));
+  await sh("mkdir -p \"$(dirname " + q(WEEK_SNAPSHOT) + ")\" && printf %s " + q(body) + " | base64 -d > " + q(WEEK_SNAPSHOT));
+  return { level: "BASELINE_TAKEN", threads: Object.keys(totals).length };
+}
+const week = byCode(await list({ updated_since: WEEK_RESET, include_archived: true }));
+const spent = [...week].reduce((sum, [code, t]) => sum + usd(t.cost.dollars) - (snap.totals[code] ?? 0), 0);
 return {
-  as_of: s.as_of,
+  baseline_at: snap.taken_at,
   spent_list_usd: Math.round(spent * 100) / 100,
   share_pct: CREW_SHARE ? Math.floor(1000 * spent / CREW_SHARE) / 10 : null,
-  level,
-  tripwire: s.spend.by_model
-    .filter(m => SEAT_METERED.includes(m.model_id) && m.route === "paid" && m.charged_usd > 0)
-    .map(m => `${m.model_id} billed ${m.charged_usd}`),
+  level: !CREW_SHARE ? "NO_SHARE_SET" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "STOP_NEW_THREADS" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK",
+  tripwire: [...week].flatMap(([code, t]) => (t.cost.routes ?? [])
+    .filter(r => SEAT_METERED.includes(r.model) && r.route !== "subscription" && usd(r.charged_dollars) > 0)
+    .map(r => `${code} ${r.model} ${r.route} billed ${r.charged_dollars}`)),
 };
 ```
 
-The tripwire compares against the last check's line in the log below: a billed figure that
-grew since then is reported. Another host needs its own way to read list-price spend; the
-rules stay the same.
+The tripwire lists every thread active this week that billed a `SEAT_METERED` model on any
+route but the seat plan; compare it with the last check's line in the log below and report
+anything new. Another host needs its own way to read list-price spend per thread; the rules
+stay the same.
 
 ## Log
 

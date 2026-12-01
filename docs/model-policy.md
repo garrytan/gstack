@@ -203,8 +203,9 @@ cost of one extra solve = (frontier cost per task - smart cost per task)
                           / (frontier solve rate - smart solve rate)
 ```
 
-Pay for the frontier tier when that figure is at or below what one more solved task is
-worth to you. A worked example with made-up numbers and a $25 bar: the smart model costs
+The formula needs a positive solve-rate gain: when the frontier tier solves the same share of
+tasks or fewer, stay on the smart tier. Otherwise pay for the frontier tier when that figure is
+at or below what one more solved task is worth to you. A worked example with made-up numbers and a $25 bar: the smart model costs
 $2.00 a task and solves 60%; the frontier model costs $5.00 a task and solves 68%. The
 extra $3.00 a task buys 0.08 extra solves, so each extra solve costs $3.00 / 0.08 = $37.50.
 That is above the $25 bar, so these tasks stay on the smart tier, and the frontier tier is
