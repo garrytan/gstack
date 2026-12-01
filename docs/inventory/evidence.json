@@ -616,7 +616,7 @@
     },
     {
       "row": "ship: QA probes (Step 9.2.1)",
-      "why": "a step inside /ship with no separate size; folded into the ship row (GEVA-2 registry row R56-4)"
+      "why": "a step inside /gstack-ship with no separate size; folded into the ship row (GEVA-2 registry row R56-4)"
     },
     {
       "row": "gstack as a whole (installed, any skill)",
