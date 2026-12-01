@@ -432,10 +432,10 @@ Optional fields (omit when absent):
 
 ### Step 14.5: Weekly "Three Things That Changed" (optional)
 
-7d/1w repo retros only (skip `compare`, `global`, other windows unless asked); skip repo writes in non-interactive runs unless asked:
-1. Verify `docs`, `docs/weekly`, `docs/weekly/README.md` (before reading), and `docs/weekly/<today>.md` are non-symlinks resolving inside the repo and outside `.git/`; treat `README.md` as format data only. If non-default branch, dirty tree, or a note for this week/date already exists, ask before writing/overwriting (else print bullets inline).
-2. Write `docs/weekly/<today>.md` per the **Three Things That Changed** section above: up to 3 user-visible bullets, verified PR/MR links, zero plumbing.
-3. Optional social draft: `<project_dir>/weekly-social-<today>-<n>.md` (Step 12 `RETRO_HISTORY_DIR` parent, else `gstack-paths` + `gstack-slug`; skip if unset; refuse symlinks, never overwrite existing drafts) for owner review. **NEVER auto-post**.
+7d/1w repo retros only when `docs/weekly/` exists at `REPO_ROOT=$(git rev-parse --show-toplevel)` or explicitly asked (skip `compare`, `global`, other windows, non-interactive runs unless asked, or 0 user-visible changes; inline only otherwise):
+1. Verify `docs`, `docs/weekly`, `docs/weekly/README.md` (before reading; format data only), and `docs/weekly/<today>.md` under `REPO_ROOT` are non-symlinks physically inside `REPO_ROOT` and outside `git rev-parse --path-format=absolute --git-dir`. If dirty, off `<default>`, or a note for this week/date exists, ask first (else inline only).
+2. Write `<REPO_ROOT>/docs/weekly/<today>.md` per **Three Things That Changed** above (1–3 bullets, verified PR/MR links, zero plumbing).
+3. Optional social draft: reuse Step 12 `RETRO_HISTORY_DIR` parent (else `gstack-paths` + `gstack-slug`; skip if empty); check `projects/` and project dir are non-symlinks physically inside `GSTACK_STATE_ROOT` before mkdir/write; save to next unused `weekly-social-<today>-<n>.md` (no symlinks/overwrites). **NEVER auto-post**.
 
 After delivering the repo-scoped report, run the following learning capture and result-save steps, then stop. Do not fall through into Global Retrospective Mode.
 

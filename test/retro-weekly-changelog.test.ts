@@ -33,8 +33,8 @@ function validateWeeklyNote(file: string, content: string, baseDir?: string): st
     if (/^[-*]\s+/.test(line)) errors.push(`${file}: unexpected unnumbered bullet: ${line.slice(0, 40)}`);
   }
 
-  if (numbered.length !== 3) {
-    errors.push(`${file}: expected exactly 3 numbered highlights, got ${numbered.length}`);
+  if (numbered.length < 1 || numbered.length > 3) {
+    errors.push(`${file}: expected 1 to 3 numbered highlights, got ${numbered.length}`);
   }
   numbered.forEach((line, i) => {
     if (!new RegExp(`^${i + 1}\\.\\s+\\*\\*`).test(line)) {
@@ -71,13 +71,16 @@ describe('retro weekly "Three things that changed" human changelog', () => {
 
     const step = skill.slice(step145, learnings);
     expect(step).toContain('docs/weekly/');
+    expect(step).toMatch(/when `docs\/weekly\/` exists.*explicitly asked/i);
+    expect(step).toContain('git rev-parse --show-toplevel');
+    expect(step).toContain('--path-format=absolute --git-dir');
     expect(step).toContain('docs/weekly/README.md');
     expect(step).toContain('weekly-social-');
     expect(step).not.toContain('report-format.md');
     expect(step).toMatch(/non-interactive/i);
-    expect(step).toContain('.git/');
+    expect(step).toMatch(/0 user-visible changes/i);
     expect(step).toMatch(/non-symlink|symlink/i);
-    expect(step).toMatch(/already exists|overwrit/i);
+    expect(step).toMatch(/exists|overwrit/i);
     expect(step).toMatch(/format data/i);
     expect(step).toContain('gstack-paths');
     expect(step).toContain('gstack-slug');
@@ -87,17 +90,14 @@ describe('retro weekly "Three things that changed" human changelog', () => {
     const sectionIdx = report.indexOf('### Three Things That Changed');
     expect(sectionIdx).toBeGreaterThan(-1);
     const section = report.slice(sectionIdx);
-    expect(section).toContain('docs/weekly/<YYYY-MM-DD>.md');
-    expect(section).toContain('docs/weekly/README.md');
-    expect(section).toContain('git rev-parse --git-dir');
-    expect(section).toContain('set -C');
-    expect(section).toContain('WEEKLY_SOCIAL_SKIP');
-    expect(section).toContain('gstack-paths --get GSTACK_STATE_ROOT');
-    expect(section).toContain('gstack-slug --get SLUG');
+    expect(section).toContain('1 to 3 highest-impact user-visible changes');
+    expect(section).toMatch(/0 user-visible changes/i);
+    expect(section).toContain('Step 14.5');
+    expect(section).not.toContain('```bash');
     expect(section).toMatch(/never auto-post/i);
   });
 
-  test('dated docs/weekly/ notes pass the 3-bullet format and relative-link contract, and docs/releases.md links to docs/weekly/', () => {
+  test('dated docs/weekly/ notes pass the 1–3 highlight format and relative-link contract, and docs/releases.md links to docs/weekly/', () => {
     expect(fs.existsSync(path.join(WEEKLY_DIR, 'README.md'))).toBe(true);
     const entries = fs.readdirSync(WEEKLY_DIR).filter((f) => f !== 'README.md').sort();
     expect(entries).toContain('2026-11-30.md');
@@ -111,7 +111,7 @@ describe('retro weekly "Three things that changed" human changelog', () => {
     expect(releases).toContain('weekly/README.md');
   });
 
-  test('weekly-note validator rejects 4th bullets, duplicate numbering, missing PR links, internal codes, and broken relative links', () => {
+  test('weekly-note validator accepts 1–3 highlights and rejects 0 or 4 highlights, duplicate numbering, missing PR links, internal codes, and broken relative links', () => {
     const valid = [
       '# Week of 2026-11-30: Three things that changed',
       '',
@@ -123,8 +123,21 @@ describe('retro weekly "Three things that changed" human changelog', () => {
     ].join('\n');
     expect(validateWeeklyNote('2026-11-30.md', valid, WEEKLY_DIR)).toEqual([]);
 
+    const oneBullet = [
+      '# Week of 2026-12-07: Three things that changed',
+      '',
+      '1. **One** ([PR #1](https://github.com/garrytan/gstack/pull/1)) — text.',
+    ].join('\n');
+    expect(validateWeeklyNote('2026-12-07.md', oneBullet)).toEqual([]);
+
+    const twoBullets = oneBullet + '\n2. **Two** ([PR #2](https://github.com/garrytan/gstack/pull/2)) — text.';
+    expect(validateWeeklyNote('2026-12-07.md', twoBullets)).toEqual([]);
+
+    const zeroBullets = '# Week of 2026-12-07: Three things that changed\n\nQuiet week.';
+    expect(validateWeeklyNote('2026-12-07.md', zeroBullets).some((e) => e.includes('expected 1 to 3'))).toBe(true);
+
     const fourBullets = valid + '\n4. **Four** ([PR #4](https://github.com/garrytan/gstack/pull/4)) — extra.';
-    expect(validateWeeklyNote('2026-11-30.md', fourBullets).some((e) => e.includes('expected exactly 3'))).toBe(true);
+    expect(validateWeeklyNote('2026-11-30.md', fourBullets).some((e) => e.includes('expected 1 to 3'))).toBe(true);
 
     const dupNumbers = valid.replace('2. **Two**', '1. **Two**');
     expect(validateWeeklyNote('2026-11-30.md', dupNumbers).some((e) => e.includes('highlight 2 must start with'))).toBe(true);
