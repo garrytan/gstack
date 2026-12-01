@@ -7,11 +7,11 @@
 // bun-only images if/when we add them.
 
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { execSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { execSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expectMentions } from './helpers/prompt-structure';
+import { join, resolve } from "node:path";
+import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 let dir: string;
 beforeEach(() => {
@@ -348,4 +348,178 @@ test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves 
   execSync(runnable, { cwd: dir, shell: "/bin/bash", env: { ...process.env, NEW_VERSION: "1.0.2.0" }, stdio: "pipe", timeout: 30_000 });
   expect(readFileSync(join(dir, "CHANGELOG.md"), "utf8")).toBe(`# Changelog\n\n${released}`);
 });
+
+// --- Queue-status blocks run without jq (Git for Windows default install) ---
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const REVIEW_QUEUE_HEADING = "## Step 3.4: Workspace-aware queue status";
+const SHIP_QUEUE_HEADING = "**Queue-aware pick:**";
+
+function extractQueueFence(relPath: string, heading: string): string {
+  const doc = readFileSync(join(REPO_ROOT, relPath), "utf8");
+  const at = doc.indexOf(heading);
+  expect(at, `${relPath} missing heading ${heading}`).toBeGreaterThanOrEqual(0);
+  const match = doc.slice(at).match(/```bash\n([\s\S]*?)\n[ \t]*```/);
+  expect(match, `${relPath} missing bash fence after ${heading}`).not.toBeNull();
+  return match![1];
+}
+
+function buildNoJqBinDir(root: string): string {
+  const binDir = join(root, "no-jq-bin");
+  mkdirSync(binDir, { recursive: true });
+  symlinkSync(process.execPath, join(binDir, "bun"));
+  for (const cmd of ["sh", "bash", "git", "tr"]) {
+    const resolved = Bun.which(cmd);
+    if (!resolved) throw new Error(`required test binary not found on PATH: ${cmd}`);
+    symlinkSync(resolved, join(binDir, cmd));
+  }
+  return binDir;
+}
+
+function seedQueueRepo(repoDir: string, headVersion: string | null): void {
+  mkdirSync(repoDir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", timeout: 30_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test User");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "VERSION"), "1.0.0.0\n");
+  git("add", "VERSION");
+  git("commit", "-q", "-m", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (headVersion === null) {
+    rmSync(join(repoDir, "VERSION"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "drop version");
+  } else {
+    writeFileSync(join(repoDir, "VERSION"), `${headVersion}\n`);
+    git("add", "VERSION");
+    git("commit", "-q", "-m", "bump");
+  }
+}
+
+function runQueueFenceWithoutJq(
+  block: string,
+  queueOutput: string | null,
+  headVersion: string | null = "1.2.3.4",
+): { status: number | null; stdout: string; stderr: string; args: string[] } {
+  const work = mkdtempSync(join(tmpdir(), "ship-no-jq-"));
+  try {
+    const binDir = buildNoJqBinDir(work);
+    const homeDir = join(work, "home");
+    const repoDir = join(work, "repo");
+    const argsFile = join(work, "next-version-args.json");
+    const stubPath = join(work, "next-version-stub.ts");
+    mkdirSync(homeDir, { recursive: true });
+    seedQueueRepo(repoDir, headVersion);
+    writeFileSync(
+      stubPath,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'writeFileSync(process.env.ARGS_FILE!, JSON.stringify(process.argv.slice(2)));',
+        'if (process.env.FAKE_QUEUE_FAIL === "1") process.exit(1);',
+        'process.stdout.write((process.env.FAKE_QUEUE_JSON ?? "") + "\\n");',
+      ].join("\n") + "\n",
+    );
+    const script = block
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, stubPath);
+    const env: Record<string, string> = {
+      PATH: binDir,
+      HOME: homeDir,
+      ARGS_FILE: argsFile,
+      ...(queueOutput === null ? { FAKE_QUEUE_FAIL: "1" } : { FAKE_QUEUE_JSON: queueOutput }),
+    };
+    const jqProbe = spawnSync(join(binDir, "bash"), ["-c", "command -v jq"], {
+      cwd: repoDir,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(jqProbe.status).not.toBe(0);
+    const res = spawnSync(join(binDir, "bash"), ["-c", script], {
+      cwd: repoDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const args = existsSync(argsFile) ? (JSON.parse(readFileSync(argsFile, "utf8")) as string[]) : [];
+    return {
+      status: res.status,
+      stdout: res.stdout.trimEnd(),
+      stderr: res.stderr,
+      args,
+    };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const QUEUE_CASES: Array<[string, string | null, string]> = [
+  [
+    "an online queue reply",
+    '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}',
+    '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}',
+  ],
+  ["the offline fallback when gstack-next-version fails", null, '{"offline":true}'],
+  ["malformed non-JSON output", "not json", "not json"],
+];
+
+for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
+  test(`/review Step 3.4 runs cleanly without jq for ${label}`, () => {
+    const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
+    const res = runQueueFenceWithoutJq(block, queueOutput, "1.2.3.4");
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(`BRANCH_VERSION=1.2.3.4\n${expectedJson}`);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0"]);
+  });
+
+  test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
+    const block = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING)}`;
+    const res = runQueueFenceWithoutJq(block, queueOutput);
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(expectedJson);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0"]);
+  });
+}
+
+test("/review Step 3.4 prints empty BRANCH_VERSION cleanly without jq when HEAD has no VERSION", () => {
+  const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
+  const reply = '{"version":null,"no_version":true}';
+  const res = runQueueFenceWithoutJq(block, reply, null);
+  expect(res.status).toBe(0);
+  expect(res.stderr).toBe("");
+  expect(res.stdout).toBe(`BRANCH_VERSION=\n${reply}`);
+});
+
+test("/review Step 3.4 documents the JSON fields and skip rule", () => {
+  const rules = between(
+    readFileSync(join(REPO_ROOT, "review/SKILL.md"), "utf8"),
+    REVIEW_QUEUE_HEADING,
+    "Compare versions numerically",
+  ).replace(/\s+/g, " ");
+  expectTokens(rules, ["NEXT_SLOT", "`version`", "CLAIMED_COUNT", "`claimed`"], "review Step 3.4");
+  expectMentions(rules, [["skip", "BRANCH_VERSION", "object", "offline", "dotted-number"]], "review Step 3.4 skip rule");
+});
+
+test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {
+  const ship = readFileSync(join(REPO_ROOT, "ship/SKILL.md"), "utf8");
+  const qualify = between(ship, "**Qualify first:**", "**Incomplete**").replace(/\s+/g, " ");
+  expectTokens(qualify, ["CANDIDATE_VERSION", "`version`"], "ship Qualify first");
+});
+
+test("no /review or /gstack-ship queue block calls jq across generated docs and host goldens", () => {
+  expectAbsent(extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/SKILL.md Step 3.4");
+  expectAbsent(extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/SKILL.md Step 12");
+  for (const host of ["claude", "agy", "codex", "factory"]) {
+    const golden = `test/fixtures/golden/${host}-ship-SKILL.md`;
+    expectAbsent(extractQueueFence(golden, SHIP_QUEUE_HEADING), [/\bjq\b/], golden);
+  }
+});
+
 

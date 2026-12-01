@@ -1,0 +1,4 @@
+{
+  "bytes": -33,
+  "why": "Print gstack-next-version JSON directly in Step 12 instead of piping through jq"
+}
