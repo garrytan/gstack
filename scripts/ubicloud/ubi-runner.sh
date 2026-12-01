@@ -70,6 +70,10 @@
 # counts other owners' expired VMs in its log (cloud deletes stay owner-scoped,
 # GST-573). Every `up` runs it first (UBI_REAP=0 skips it), so a lane killed by
 # a sleeping machine has its leftovers destroyed by its own next `up`.
+# `sweep` is the one command that destroys other owners' VMs, and only on
+# purpose: it lists every owner's VMs whose -t<hours> TTL ended more than ten
+# minutes ago, destroys them only with --apply, spares keep-file entries with
+# a future until, and destroys nothing on a bad keep-file or a failed VM list.
 #
 # Leftover line: `run` and `verify` end with
 #   UBICLOUD: left=<0|1|unknown> owner=<owner> vm=<name> others=<n>
@@ -254,22 +258,26 @@ leftover() {
 }
 
 # api OUT ARGS...: send one Ubicloud CLI command, write the body to OUT, and
-# print the HTTP status (000 when no response arrived).
+# print the HTTP status (000 when no response arrived). With need_body=1 set
+# for the call, a transfer curl could not finish (a timeout or a dropped
+# connection after the status line) also prints 000, because OUT may hold only
+# part of the answer; cli sets it, so a cut VM list never reads as complete.
 api() {
-  local out=$1 code
+  local out=$1 code rc=0
   shift
   code=$(python3 -c 'import json,sys; print(json.dumps({"argv": sys.argv[1:]}))' "$@" \
     | curl -sS -o "$out" -w '%{http_code}' --max-time "$API_TIMEOUT" -X POST \
         -H @<(printf 'Authorization: Bearer %s\n' "$UBICLOUD_API_KEY") \
         -H 'Accept: text/plain' -H 'Content-Type: application/json' \
-        -H 'X-Ubi-Version: 1.0.0' --data @- "$API/cli") || true
+        -H 'X-Ubi-Version: 1.0.0' --data @- "$API/cli") || rc=$?
+  [ "$rc" = 0 ] || [ -z "${need_body:-}" ] || code=000
   echo "${code:-000}"
 }
 
 cli() {
   local out code
   out=$(mktemp)
-  code=$(api "$out" "$@")
+  code=$(need_body=1 api "$out" "$@")
   if [ "$code" = 000 ]; then
     rm -f "$out"
     die "request failed: ubi $*"
@@ -867,6 +875,101 @@ cmd_reap() {
   [ "$n" -gt 0 ] || log "reap: no expired VMs"
   [ "$others" -eq 0 ] || log "reap: left $others expired VMs of other owners; only their owners reap them"
   [ "$failed" -eq 0 ] || { log "reap: $failed of $n expired VMs could not be destroyed"; return 1; }
+}
+
+# sweep [--apply] [--keep-file PATH]: the cross-owner cleaner for VMs whose own
+# TTL has run out, meant for a scheduled job. It lists every
+# ubirun-<owner>-<epoch>-<suffix>-t<hours> VM, whatever its owner, whose TTL
+# ended more than REAP_GRACE seconds ago, one "UBI_SWEEP: candidate" line each,
+# and destroys nothing. With --apply (UBI_REAP=0 keeps it a dry run) it destroys
+# each through down, printing "destroyed" or "failed", and exits 1 when any
+# destroy failed; a rerun finds only what is still listed. Every run ends with
+# UBI_SWEEP_SUMMARY: candidates=<n> destroyed=<n> failed=<n> kept=<n>. A VM with
+# no TTL, an untagged ubirun-<epoch>-* name and a name outside the prefix are
+# never candidates. A keep-file line "<vm name or prefix> until=<YYYY-MM-DD>
+# reason=<text>" (blank and # lines skipped) keeps a matching VM through the end
+# of that UTC day; a past or missing until keeps nothing. It fails closed: a
+# keep-file it cannot read or with a malformed line (UBI_SWEEP_KEEP_INVALID), or
+# a VM list that fails or comes back cut (UBI_SWEEP_LIST_FAILED), stops it before
+# any destroy.
+cmd_sweep() {
+  local apply=0 keep_file="" keep_set=0 line n=0 i target has_until until reason today now rows loc name owner expires created
+  local kept_by stale candidates=0 destroyed=0 failed=0 kept=0 targets=() untils=() skip_re='^[[:blank:]]*(#.*)?$'
+  local keep_text y mo d dim retry="sweep --apply" name_re="^${PREFIX}-[a-z][a-z0-9]{0,30}-[0-9]{10}-[a-z0-9]+-t[1-9][0-9]{0,2}\$"
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --apply) apply=1; shift ;;
+      --keep-file)
+        [ $# -ge 2 ] || die "sweep: --keep-file needs a path"
+        [ "$keep_set" = 0 ] || die "sweep: --keep-file given twice; put every entry in one file; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+        keep_file=$2 keep_set=1 retry="sweep --apply --keep-file $(printf %q "$2")"; shift 2 ;;
+      *) die "sweep: unknown option $1 (use --apply, --keep-file PATH)" ;;
+    esac
+  done
+  if [ "$keep_set" = 1 ]; then
+    [ -f "$keep_file" ] && [ -r "$keep_file" ] && keep_text=$(cat -- "$keep_file") \
+      || die "sweep: keep-file '$keep_file' is missing or unreadable; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$(( n + 1 ))
+      line=${line%$'\r'}
+      [[ "$line" != *$'\r'* ]] \
+        || die "sweep: $keep_file line $n has a carriage return inside it; save it with newline line endings; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      [[ ! "$line" =~ $skip_re ]] || continue
+      [[ "$line" =~ ^[[:blank:]]*([a-z0-9][a-z0-9-]*)([[:blank:]]+until=([^[:blank:]]*))?([[:blank:]]+reason=(.*))?[[:blank:]]*$ ]] \
+        || die "sweep: $keep_file line $n is not '<vm name or prefix> until=<YYYY-MM-DD> reason=<text>'; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      target=${BASH_REMATCH[1]} has_until=${BASH_REMATCH[2]-} until=${BASH_REMATCH[3]-} reason=${BASH_REMATCH[5]-}
+      [[ ! "$reason" =~ (^|[[:blank:]])until= ]] \
+        || die "sweep: $keep_file line $n puts until= after reason=, where it reads as part of the reason; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      [ -z "$has_until" ] || [[ "$until" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] \
+        || die "sweep: $keep_file line $n: until=$until is not a date YYYY-MM-DD; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      if [ -n "$has_until" ]; then
+        y=$(( 10#${until:0:4} )) mo=$(( 10#${until:5:2} )) d=$(( 10#${until:8:2} )) dim=31
+        case $mo in
+          4|6|9|11) dim=30 ;;
+          2) dim=28; if (( (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 )); then dim=29; fi ;;
+        esac
+        [ "$d" -le "$dim" ] || die "sweep: $keep_file line $n: until=$until is not a calendar date; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
+      fi
+      targets+=("$target")
+      untils+=("${until:--}")
+    done <<<"$keep_text"
+  fi
+  if [ "$apply" = 1 ] && [ "$REAP" = 0 ]; then
+    log "sweep: UBI_REAP=0, so --apply runs as a dry run"
+    apply=0
+  fi
+  today=$(date -u +%Y-%m-%d)
+  rows=$(vm_rows) || die "sweep: could not list the project's VMs, or the list came back cut; nothing destroyed (UBI_SWEEP_LIST_FAILED)"
+  now=$(date +%s)
+  while read -r loc name owner expires created; do
+    [ -n "$name" ] && [ "$expires" != - ] && [ "$owner" != - ] && [ "$owner" != . ] && [[ "$name" =~ $name_re ]] || continue
+    [ "$now" -ge $(( expires + REAP_GRACE )) ] || continue
+    kept_by="" stale=""
+    for (( i = 0; i < ${#targets[@]}; i++ )); do
+      [[ "$name" == "${targets[i]}"* ]] || continue
+      if [ "${untils[i]}" != - ] && [[ ! "${untils[i]}" < "$today" ]]; then kept_by=${untils[i]}; break; fi
+      stale=${targets[i]}
+    done
+    if [ -n "$kept_by" ]; then
+      kept=$(( kept + 1 ))
+      echo "UBI_SWEEP: kept $loc/$name owner=$owner until=$kept_by"
+      continue
+    fi
+    [ -z "$stale" ] || log "sweep: keep entry '$stale' matches $name, but its until is missing or past, so it does not keep it"
+    candidates=$(( candidates + 1 ))
+    if [ "$apply" = 0 ]; then
+      echo "UBI_SWEEP: candidate $loc/$name owner=$owner ttl_ended_min=$(( (now - expires) / 60 ))"
+    elif ( cmd_down "$name" -l "$loc" ) </dev/null; then
+      destroyed=$(( destroyed + 1 ))
+      echo "UBI_SWEEP: destroyed $loc/$name owner=$owner"
+    else
+      failed=$(( failed + 1 ))
+      echo "UBI_SWEEP: failed $loc/$name owner=$owner"
+    fi
+  done <<<"$rows"
+  [ "$apply" = 1 ] || log "sweep: dry run, nothing destroyed (add --apply to destroy the candidates)"
+  echo "UBI_SWEEP_SUMMARY: candidates=$candidates destroyed=$destroyed failed=$failed kept=$kept"
+  [ "$failed" -eq 0 ] || { log "sweep: $failed of $candidates expired VMs could not be destroyed; rerun $retry"; return 1; }
 }
 
 cmd_gc() {
@@ -1595,7 +1698,11 @@ cmd_down() {
   local CREATED=none CREATE_AT=0 CREATE_PID="" IP="" LOCATION="" KEY=""
   if [ -f "$dir/env" ]; then
     load "$name"
-    loc=$LOCATION
+    if [ -n "$loc" ] && [ -n "$LOCATION" ] && [ "$loc" != "$LOCATION" ]; then
+      log "down: $name is recorded in $LOCATION, not $loc; nothing destroyed and its local state kept"
+      return 1
+    fi
+    loc=${LOCATION:-$loc}
     [ ! -f "$dir/sink" ] || [ -z "$IP" ] || sink_flush "$name"
     if [ -S "$dir/ctl" ] && [ -n "$IP" ]; then
       # shellcheck disable=SC2046
@@ -2235,6 +2342,13 @@ usage: ubi-runner.sh <command> [args]
   gc HOURS               destroy this owner's VMs older than HOURS (never other owners')
   reap                   destroy this owner's VMs whose -t<hours> TTL has ended and its
                          TTL-less ubirun-* VMs older than UBI_LEGACY_HOURS (never other owners')
+  sweep [--apply] [--keep-file PATH]
+                         list the ubirun-* VMs of every owner whose -t<hours> TTL ended over
+                         ten minutes ago (UBI_SWEEP: lines); --apply destroys them through down
+                         (UBI_REAP=0 keeps it a dry run) and exits 1 if any destroy fails.
+                         Ends with UBI_SWEEP_SUMMARY. A keep-file line, <vm name or prefix>
+                         until=<YYYY-MM-DD> reason=<text>, spares matching VMs through that UTC
+                         day; a bad keep-file or a failed VM list destroys nothing
   cli ARGS...            raw Ubicloud CLI passthrough (e.g. cli vm list)
 
 signals: INT and TERM tear the VM down. HUP, once a remote phase is live, detaches
@@ -2291,6 +2405,7 @@ case $cmd in
   records) cmd_records ;;
   gc) cmd_gc "$@" ;;
   reap) cmd_reap ;;
+  sweep) cmd_sweep "$@" ;;
   cli) cli "$@" ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;

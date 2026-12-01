@@ -1102,6 +1102,29 @@ never forwards `UBICLOUD_*`. All of this is pinned offline in
 `test/ubicloud-runner*.test.ts` against a fake API and a fake `ssh`, including
 a fixture whose fake API creates, so `run` and `verify` execute end to end.
 
+`sweep [--apply] [--keep-file PATH]` is the one command that destroys other
+owners' VMs, for a host's hourly scheduled job; gstack ships no scheduler. It
+takes every `ubirun-<owner>-<epoch>-<suffix>-t<hours>` name, whatever the owner,
+whose TTL ended more than the reaper's ten-minute grace ago, and prints one
+`UBI_SWEEP: candidate <location>/<name> owner=<o> ttl_ended_min=<m>` line each.
+Without `--apply`, or with `UBI_REAP=0`, it destroys nothing. With `--apply` it
+destroys each candidate through `down` in a subshell (`UBI_SWEEP: destroyed` or
+`failed`), so one failure never stops the rest, then prints
+`UBI_SWEEP_SUMMARY: candidates=<n> destroyed=<n> failed=<n> kept=<n>` and exits 1
+when any destroy failed; a rerun finds only what is still listed. A VM with no
+TTL, an untagged `ubirun-<epoch>-*` name and a name outside the prefix are never
+candidates. A keep-file line `<vm name or prefix> [until=<YYYY-MM-DD>]
+[reason=<text>]` (blank and `#` lines skipped) spares matching VMs through the
+end of that UTC day (`UBI_SWEEP: kept`); a past or missing `until` spares
+nothing and is logged. It fails closed before any API call on a keep-file that
+is missing, unreadable or has a line of any other shape, `until=` after
+`reason=` included (`UBI_SWEEP_KEEP_INVALID`), and before any destroy on a VM
+list that fails, has an unreadable line or was cut off mid-transfer
+(`UBI_SWEEP_LIST_FAILED`): `cli` reads a transfer curl did not finish as no
+answer, even after a 200 status line. An owner whose VM was swept settles its
+stale record as gone: `down` exits 0, `attach` says the VM no longer exists,
+and a rerun of the same command starts a fresh VM.
+
 `run` and `verify` start their setup, command and tier phases detached on the
 VM (output, leader pid and exit status in `~/.ubirun-<phase>.*`) and key each
 run locally before any VM exists (content tree, command, setup content, env,
@@ -2167,6 +2190,10 @@ checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
 | `## Held-out exposure` has a `grader:` line: how a grader that runs git in the agent's repo treats that repo as hostile, or `none` when no grader runs git there (a plan frozen before 2026-11-23 keeps its rules) | `PREREG_INCOMPLETE` |
 | With `per-arm: yes`, `judge --check` needs an `arm` on every label row, rows naming only arms in `## Arms` and covering every one, and the bar met on each arm's labels (`JUDGE_ARM:` lines) | `EVAL_JUDGE_UNCHECKED` |
 | A quick look (`kind: quick look`; `question:`, `decision:`, `stop:`, `cap:` of $100 or less) publishes no number | `results --check`: `EVAL_QUICK_LOOK_NO_NUMBER` |
+| A quick look names its exits before it starts: `proceed:`, `revise:` and `kill:`, what each verdict does; a `verdict:` line, once written, is `PROCEED`, `REVISE` or `KILL` | `PREREG_INCOMPLETE` |
+| A quick look that iterates on a skill (`loop: yes`) has `tasks-from:`, a Stage-0 result file whose `baseline_pct` is below 75, run inside the quick look's own cap | `PREREG_INCOMPLETE` |
+| `## Stage 0` when `paid:` is above $500: `spent:` at most $25, `activation:` at least 50% (tasks that used the part under test without being told to), `baseline:` below 75% (the arm without the change), `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that `prereg --check` reads and matches against the section | `EVAL_STAGE0_UNPROVEN` |
+| `labels-by: panel <provider/model>, ...` (a code judge only, with the same anchors as a single labeller): every label and anchor row carries `"votes": {"<model>": "<label>"}` from every panel model; each provider family (the `<provider>` of the id) carries one vote, split evenly among its models; the judge's own family is left out, and at least two families must remain; a row's label is the one with a strict majority of the family weight, else "can't tell"; can't-tell rows leave the kappa pairs, at most 20% of rows (and, with `per-arm: yes`, of each arm's rows) may be can't tell, and the usable rows still meet the label count; panel models face the model-generation check as readers | `EVAL_JUDGE_UNCHECKED`; the results say "judge checked against a model panel (<models>), one vote per provider family, not against people" (`EVAL_REPORT_THIRD_MODEL_UNNAMED`) |
 
 Why: of $28,836 spent on our last 30 evals, 23.7% settled nothing, and most of
 that leaked through arms and judges that broke rather than through too many
@@ -2181,13 +2208,23 @@ enough to matter takes one planned look. One look at half the units under
 O'Brien-Fleming bounds stops for effect at |z| 2.80 or more and passes at the end
 at |z| 1.98 or more.
 
+Stage 0 exists because a counted run cannot move when agents never reach for
+the skill under test or the arm without it already passes nearly every task,
+and a $25 smoke check shows both before the counted run pays for them. A quick look's three exits are written first so its result
+ends in an action instead of a second look. A panel gives each provider family
+one vote so two models from one lab cannot outvote a third lab, and the
+can't-tell cap keeps a judge from passing on easy rows alone.
+
 How we'll know it worked: cost per decision (paid plus meter spend divided by the
 ship-or-kill calls settled) is recounted over evals preregistered under these
 checks on Monday 2026-12-07, against $1,922 per decision and 23.7% settling
 nothing. That count reads each plan's `ledger:` file.
 
 A `frozen: YYYY-MM-DD` line before 2026-11-21 keeps the rules it was frozen
-under: the PREREG line shows `loop_checks=exempt`. Frozen plans also keep the
+under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
+2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
+`stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
+line gets the full checks. Frozen plans also keep the
 models they named; new plans name `gpt-6.2-sol`.
 
 ## Frontier models under test

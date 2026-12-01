@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { checkPrereg } from '../lib/eval-plan';
-import { anchorSetDigest, checkDecisions, checkJudgeLabels, checkScoring, cohensKappa, JUDGE_LABELS_RAISED_SINCE, MODEL_LABELLER_DEFAULT, modelFamily, thirdModelLine } from '../lib/eval-plan-checks';
+import { anchorSetDigest, CANT_TELL, checkDecisions, checkJudgeLabels, checkScoring, cohensKappa, JUDGE_LABELS_RAISED_SINCE, MODEL_LABELLER_DEFAULT, modelFamily, panelFamily, panelLabel, panelWeights, renderJudgeLabels, thirdModelLine } from '../lib/eval-plan-checks';
 import { checkResults } from '../lib/eval-plan-report';
 
 const BIN = path.resolve(import.meta.dir, '..', 'bin', 'gstack-eval-plan');
@@ -368,3 +368,98 @@ describe('R126: a code judge may be checked against blind labels a third-family 
   });
 });
 
+describe('a blind model panel as labeller: one vote per provider family', () => {
+  const arms = ['claude-opus-5-5', 'claude-opus-5-5#plain'];
+  const NEON = 'google/gemini-4-neon', CARBON = 'google/gemini-4-carbon', ASTRA = 'openai/gpt-6.2-astra', OPUS = 'anthropic/claude-opus-5-5';
+  const FROZEN = anchorSetDigest(Array.from({ length: 12 }, (_, i) => ({ id: `anchor-${i}`, expected: 'bug' })));
+  const PANEL = `labels-by: panel ${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}\nlabel-kind: code\nblind: yes\nanchors: 12 frozen in anchors.jsonl\nanchor-pass: 11\nanchors-digest: ${FROZEN}\n`;
+  const late = (extra: string) => prereg({ frozen: '2026-11-25', scoring: SCORING('gpt-6-astra', 'labels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items\n' + extra) });
+  const flip = (l: unknown) => (l === 'pass' ? 'fail' : l === 'fail' ? 'pass' : 'feature');
+  /** Label rows with every panel model agreeing with the old "human" label, except Opus on the first split rows; the judge-family Astra always dissents. */
+  const voted = (text: string, split = 0) => text.trim().split('\n').map((l, i) => { const { human, ...row } = JSON.parse(l); return JSON.stringify({ ...row, votes: { [NEON]: human, [CARBON]: human, [OPUS]: i < split ? flip(human) : human, [ASTRA]: flip(human) } }); }).join('\n') + '\n';
+  const anchors = (right: number) => Array.from({ length: 12 }, (_, i) => JSON.stringify({ id: `anchor-${i}`, expected: 'bug', votes: { [NEON]: 'bug', [CARBON]: 'bug', [OPUS]: i < right ? 'bug' : 'feature', [ASTRA]: 'feature' } })).join('\n') + '\n';
+
+  test('weights: a family carries 1.0 split among its models, and the judge family is left out under either usual pairing', () => {
+    expect(panelWeights([NEON, CARBON, ASTRA, OPUS], 'gpt-6.2-astra')).toEqual(new Map([[NEON, 0.5], [CARBON, 0.5], [OPUS, 1]]));
+    expect(panelWeights([NEON, CARBON, ASTRA, OPUS], 'claude-opus-5-5')).toEqual(new Map([[NEON, 0.5], [CARBON, 0.5], [ASTRA, 1]]));
+    expect(checkScoring(late(PANEL).split('## Scoring\n')[1]!.split('\n## ')[0]!.split('\n'), arms).errors).toEqual([]);
+    expect(checkScoring(SCORING('claude-opus-5-5', 'labels: 100\nagreement: 0.6\n' + PANEL).split('\n'), ['gpt-6.2-sol']).errors).toEqual([]);
+  });
+
+  test('a label needs a strict majority of family weight; a tie is can\'t tell', () => {
+    const w = panelWeights([NEON, CARBON, OPUS], 'gpt-6.2-astra');
+    expect(panelLabel({ [NEON]: 'pass', [CARBON]: 'fail', [OPUS]: 'pass' }, w)).toBe('pass');
+    expect(panelLabel({ [NEON]: 'pass', [CARBON]: 'pass', [OPUS]: 'fail' }, w)).toBe(CANT_TELL);
+    expect(panelLabel({ [NEON]: 'pass', [CARBON]: 'fail', [OPUS]: 'fail' }, w)).toBe('fail');
+  });
+
+  test('a panel needs two families besides the judge\'s, and model ids', () => {
+    expect(checkPrereg(late(PANEL.replace(`${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}`, `${NEON}, gpt-6.2-sol`))).scoring.errors).toEqual(['labels-by: a panel names each model as <provider>/<model>, comma-separated: panel <provider/model>, <provider/model>, ...']);
+    expect(checkPrereg(late(PANEL.replace(`${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}`, `${NEON}, ${CARBON}, ${ASTRA}`))).scoring.errors).toEqual(["labels-by: the panel needs models from at least 2 provider families once the judge's family (openai) is left out; it has 1"]);
+    expect(checkPrereg(late(PANEL.replace('label-kind: code\n', ''))).scoring.errors[0]).toMatch(/^label-kind: code/);
+  });
+
+  test('judge --check derives each row\'s label from the votes, drops can\'t-tell rows and caps them at 20%', () => {
+    const s = checkPrereg(late(PANEL)).scoring;
+    const ok = checkJudgeLabels(s, voted(labels(100, 10)), arms, anchors(12));
+    expect(ok).toMatchObject({ ok: true, n: 100, panel: { families: 2, models: [NEON, CARBON, OPUS], excluded: [ASTRA], rows: 100, cant_tell: 0 } });
+    expect(ok.kappa!.toFixed(2)).toBe('0.80');
+    expect(renderJudgeLabels(ok)).toMatch(/^JUDGE_PANEL: families=2 models=google\/gemini-4-neon,google\/gemini-4-carbon,anthropic\/claude-opus-5-5 excluded=openai\/gpt-6.2-astra cant_tell=0\/100 share=0% max=20%\n/);
+    expect(renderJudgeLabels(ok)).toContain('JUDGE_RESULTS_LINE: judge checked against a model panel (google/gemini-4-neon, google/gemini-4-carbon, anthropic/claude-opus-5-5), one vote per provider family, not against people\n');
+    expect(checkJudgeLabels(s, voted(labels(110, 10), 10), arms, anchors(12))).toMatchObject({ ok: true, n: 100, panel: { rows: 110, cant_tell: 10 } });
+    expect(checkJudgeLabels(s, voted(labels(130, 10), 30), arms, anchors(12)).problems).toEqual(["the panel can't tell 30 of 130 rows, above 20%; a judge checked only on the rows the panel agrees on hides its hard cases", "arm claude-opus-5-5: the panel can't tell 30 of its 65 rows, above 20%"]);
+    expect(checkJudgeLabels(s, voted(labels(100, 10), 10), arms, anchors(12)).problems).toEqual(['90 labelled outputs, needs 100']);
+  });
+
+  test('with per-arm, each arm is held to the can\'t-tell cap, and can\'t-tell rows are still validated', () => {
+    const s = checkPrereg(late(PANEL)).scoring;
+    expect(checkJudgeLabels(s, voted(labels(120, 10), 14), arms, anchors(12)).problems).toEqual(["arm claude-opus-5-5: the panel can't tell 14 of its 60 rows, above 20%"]);
+    const dup = voted(labels(110, 10), 10).replace('"id":"item-0"', '"id":"item-50"');
+    expect(checkJudgeLabels(s, dup, arms, anchors(12)).problems).toContain('id item-50 is labelled twice');
+  });
+
+  test('a family is the <provider> of a model id, so one provider\'s models share a vote and the judge\'s provider is left out', () => {
+    expect(panelFamily('deepseek/r1')).toBe(panelFamily('deepseek/deepseek-v4-pro'));
+    expect(panelWeights(['deepseek/deepseek-v4-pro', 'deepseek/r1', NEON], 'gpt-6.2-astra')).toEqual(new Map([['deepseek/deepseek-v4-pro', 0.5], ['deepseek/r1', 0.5], [NEON, 1]]));
+    expect([...panelWeights(['openai/chatgpt-4o-latest', NEON, OPUS], 'openai/gpt-6.2-astra').keys()]).toEqual([NEON, OPUS]);
+    expect([...panelWeights(['openrouter/claude-sonnet-5-5', NEON, ASTRA], 'anthropic/claude-opus-5-5').keys()]).toEqual([NEON, ASTRA]);
+    expect([...panelWeights(['moonshotai/kimi-k3.1-pro', NEON, OPUS], 'kimi-k3.1-pro').keys()]).toEqual([NEON, OPUS]);
+    expect([...panelWeights(['acme/widget-1', NEON, OPUS], 'widget-1').keys()]).toEqual([NEON, OPUS]);
+  });
+
+  test('a panel tie never scores an anchor right, and judge --check fails on the plan\'s own scoring errors', () => {
+    const s = checkPrereg(late(PANEL)).scoring;
+    const tied = Array.from({ length: 12 }, (_, i) => JSON.stringify({ id: `anchor-${i}`, expected: CANT_TELL, votes: { [NEON]: 'bug', [CARBON]: 'bug', [OPUS]: 'feature', [ASTRA]: 'bug' } })).join('\n') + '\n';
+    expect(checkJudgeLabels(s, voted(labels(100, 10)), arms, tied).anchors).toMatchObject({ right: 0 });
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-panel-judge-')); dirs.push(d);
+    fs.writeFileSync(path.join(d, 'prereg.md'), late(PANEL.replace('blind: yes', 'blind: no')));
+    fs.writeFileSync(path.join(d, 'labels.jsonl'), voted(labels(100, 10)));
+    fs.writeFileSync(path.join(d, 'anchors.jsonl'), anchors(12));
+    const r = spawnSync(BIN, ['judge', '--check', 'prereg.md', '--labels', 'labels.jsonl', '--anchors', 'anchors.jsonl'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('(EVAL_JUDGE_UNCHECKED)');
+    expect(r.stderr).toContain('blind');
+  });
+
+  test('judge --check refuses a panel left with one family, and panel models face the generation check', () => {
+    const one = checkPrereg(late(PANEL.replace(`${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}`, `${NEON}, ${CARBON}, ${ASTRA}`))).scoring;
+    expect(checkJudgeLabels(one, voted(labels(100, 10)), arms, anchors(12)).problems).toContain("labels-by: the panel needs models from at least 2 provider families once the judge's family (openai) is left out; it has 1");
+    expect(checkPrereg(late(PANEL.replace(OPUS, 'anthropic/claude-opus-4-7'))).models.refused).toEqual([{ model: 'anthropic/claude-opus-4-7', role: 'reader', replacement: 'claude-opus-5-5' }]);
+  });
+
+  test('every row carries a vote from every weighted model; anchors are scored on the panel\'s label', () => {
+    const s = checkPrereg(late(PANEL)).scoring;
+    const missing = voted(labels(100, 10)).replace(`"${OPUS}":`, '"someone/else":');
+    expect(checkJudgeLabels(s, missing, arms, anchors(12)).problems).toContain('labels line 1: no vote from anthropic/claude-opus-5-5');
+    expect(checkJudgeLabels(s, labels(100, 10), arms, anchors(12)).problems[0]).toBe('labels line 1: a panel row carries "votes": {"<model>": "<label>"}, one per panel model');
+    expect(checkJudgeLabels(s, voted(labels(100, 10)), arms, anchors(2)).problems).toEqual([`panel ${NEON}, ${CARBON}, ${ASTRA}, ${OPUS} answered 2 of 12 anchors right, below the pass line 11; its labels do not count`]);
+  });
+
+  test('results --check wants the panel line in the results file', () => {
+    const rows = table('| arm | passed |', '| claude-opus-5-5 | 7/9 |', '| claude-opus-5-5#plain | 5/9 |');
+    const line = thirdModelLine(checkPrereg(late(PANEL)).scoring.labeller!.model, 'gpt-6-astra');
+    expect(line).not.toContain(ASTRA);
+    expect(checkResults(late(PANEL), rows, voted(labels(100, 10)), anchors(12)).issues.map(i => i.code)).toEqual(['EVAL_REPORT_THIRD_MODEL_UNNAMED']);
+    expect(checkResults(late(PANEL), rows + '\n' + line + '\n', voted(labels(100, 10)), anchors(12))).toMatchObject({ ok: true, issues: [] });
+  });
+});

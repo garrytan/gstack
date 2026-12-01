@@ -128,3 +128,14 @@ Small, practical, realistic. Each must be something that takes <5 minutes to ado
 
 ### Week-over-Week Trends
 (if applicable, from Step 10)
+
+### Three Things That Changed (Weekly Human Changelog)
+(Optional in `7d`/`1w` repo-scoped retros only unless explicitly asked; skip in `compare`, `global`, and other windows)
+
+Pick **1 to 3 highest-impact user-visible changes** from this week (from Step 2's features and merged PRs/MRs; if fewer than 3 shipped, list only what actually shipped — never pad; if 0 user-visible changes shipped, note that inline and skip Step 14.5's file writes). Skip internal refactors, CI churn, test-only plumbing, and issue tracker codes. Write in plain English for someone using the project:
+
+- Heading: `# Week of <YYYY-MM-DD>: Three things that changed`
+- One-line window note covering the retro date range
+- Numbered bullets (`1.`, `2.`, `3.`) — each with a bold user-visible lead, 1–3 plain sentences explaining what users can now do or what stopped breaking, and verified PR/MR link(s) from `git log` / `gh pr list` / `glab` (or verified commit hashes in local-only repos; never fabricate URLs)
+
+Perform repository and local social-draft file writes only in Step 14.5 below (never duplicate them here). **NEVER auto-post** to X or any other social platform, and never call any posting CLI or API.

@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fakeVm, gitSrc, killSession, until, vmDirs } from './helpers/ubi-runner-fake-vm';
 
 const ROOT = resolve(import.meta.dir, '..');
 const DIR = join(ROOT, 'scripts/ubicloud');
@@ -181,7 +182,11 @@ describe('ubi-runner teardown is confirmed and never sweeps other runners by def
   /**
    * Fake Ubicloud API: `vm list` returns `listed`; `vm <loc>/<name> show` is 200
    * while the name is listed and 404 after a successful destroy; `destroy`
-   * returns `destroy`. Every call body is appended to calls.log.
+   * returns `destroy`. Every call body is appended to calls.log. Flag files
+   * beside listed change one answer: listed.destroy-fails (one name per line)
+   * answers those names' destroy with 500, listed.list-status answers the list
+   * with that HTTP status, and listed.list-cut makes curl exit 28 after a 200,
+   * as a list cut off mid-transfer does.
    */
   function fakeApi(mode: { destroy: number; listed: string; owner?: string }) {
     const root = mkdtempSync(join(tmpdir(), 'ubi-down-'));
@@ -195,16 +200,17 @@ body=$(cat); echo "$body" >> ${JSON.stringify(log)}
 listed=${JSON.stringify(join(root, 'listed'))}
 name=$(printf '%s' "$body" | sed -n 's/.*"vm", *"[^/"]*\\/\\([^"]*\\)".*/\\1/p')
 case "$body" in
-  *destroy*) : > "$out"; if [ ${mode.destroy} = 200 ]; then grep -v " $name$" "$listed" > "$listed.tmp"; mv "$listed.tmp" "$listed"; fi; printf '%s' ${mode.destroy} ;;
-  *'"list"'*) cat "$listed" > "$out"; printf 200 ;;
+  *destroy*) : > "$out"; code=${mode.destroy}; if grep -qx "$name" "$listed.destroy-fails" 2>/dev/null; then code=500; fi; if [ $code = 200 ]; then grep -v " $name$" "$listed" > "$listed.tmp"; mv "$listed.tmp" "$listed"; fi; printf '%s' $code ;;
+  *'"list"'*) cat "$listed" > "$out"; if [ -f "$listed.list-status" ]; then cat "$listed.list-status"; else printf 200; fi; [ ! -f "$listed.list-cut" ] || exit 28 ;;
   *'"show"'*) if grep -q " $name$" "$listed"; then printf 'state: running\nsize: standard-16\nip4: 192.0.2.1\n' > "$out"; printf 200; else : > "$out"; printf 404; fi ;;
   *) : > "$out"; printf 200 ;;
 esac
 `);
     chmodSync(join(bin, 'curl'), 0o755);
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: state, UBI_POLL_SECONDS: '1', UBI_VM_RECORD: record, UBI_OWNER: mode.owner ?? 'thrd1' };
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: state, UBI_POLL_SECONDS: '1', UBI_VM_RECORD: record, UBI_OWNER: mode.owner ?? 'thrd1', UBI_REAP: '1' };
     const run = (...args: string[]) => Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), ...args], { env, timeout: 90_000 });
-    return { root, run, record, calls: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
+    const runWith = (extra: Record<string, string>, ...args: string[]) => Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), ...args], { env: { ...env, ...extra }, timeout: 90_000 });
+    return { root, run, runWith, record, listed: join(root, 'listed'), calls: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
   }
 
   test('down fails when the destroy request fails', () => {
@@ -213,6 +219,21 @@ esac
       const r = f.run('down', 'vm-a');
       expect(r.exitCode).not.toBe(0);
       expect(r.stderr.toString()).toContain('FAILED to destroy eu-central-h1/vm-a');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
+  // Value: protects=down -l naming another location than the VM's local record refuses before any API call and keeps the record and its key, so a typo never erases a live VM's state; fails_when=the explicit location wins over the record, or the record is removed on a 404 from the wrong location; why_new=down -l now reaches a record whose location can differ; seam=none; no_claim=real Ubicloud (fake curl)
+  test('down -l with a location other than the recorded one refuses and keeps the local state; the matching location destroys', () => {
+    const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 vm-a\n' });
+    try {
+      const wrong = f.run('down', 'vm-a', '-l', 'us-east-a2');
+      expect(wrong.exitCode).toBe(1);
+      expect(wrong.stderr.toString()).toContain('down: vm-a is recorded in eu-central-h1, not us-east-a2; nothing destroyed and its local state kept');
+      expect(existsSync(join(f.root, 'state', 'vm-a', 'env'))).toBe(true);
+      expect(f.calls()).toBe('');
+      const right = f.run('down', 'vm-a', '-l', 'eu-central-h1');
+      expect(right.exitCode, right.stderr.toString()).toBe(0);
+      expect(right.stderr.toString()).toContain('destroyed eu-central-h1/vm-a');
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
@@ -370,6 +391,179 @@ esac
       } finally { rmSync(f.root, { recursive: true, force: true }); }
     }
   });
+
+  const destroyedNames = (calls: string) => calls.split('\n').filter(l => l.includes('destroy')).map(l => l.match(/ubirun-[a-z0-9-]+|team-db-[a-z0-9-]+/)?.[0]).sort();
+  const sweepLines = (out: string) => out.split('\n').filter(l => l.startsWith('UBI_SWEEP'));
+  const futureDay = () => new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+
+  // Value: protects=sweep is the only cross-owner delete, so it lists by default, destroys only with --apply, honours UBI_REAP=0, and takes only owner-tagged ubirun names whose own TTL ended past the ten-minute grace; fails_when=sweep destroys without --apply, under UBI_REAP=0, or touches a TTL-less, untagged, in-grace, unexpired or non-ubirun VM; why_new=sweep is new; seam=none; no_claim=real Ubicloud list and destroy (fake curl)
+  test('sweep lists every owner\'s expired ubirun VMs and destroys nothing without --apply or under UBI_REAP=0; --apply destroys exactly those, and a rerun finds nothing', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const listed = ['ubirun-other-1000000000-bbbb-t1', 'ubirun-thrd1-1000000000-hhhh-t1', `ubirun-peer-${now - 3600 - 300}-gggg-t1`, 'ubirun-peer-9999999999-dddd-t1',
+      'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1', 'ubirun-blue-1000000000-t1', 'ubirun-blue-1000000000-aaaa-t000'].map(n => `eu-central-h1 ${n}\n`).join('');
+    const f = fakeApi({ destroy: 200, listed, owner: 'sweeper' });
+    try {
+      const dry = f.run('sweep');
+      expect(dry.exitCode, dry.stderr.toString()).toBe(0);
+      const lines = sweepLines(dry.stdout.toString());
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toMatch(/^UBI_SWEEP: candidate eu-central-h1\/ubirun-other-1000000000-bbbb-t1 owner=other ttl_ended_min=\d+$/);
+      expect(lines[1]).toMatch(/^UBI_SWEEP: candidate eu-central-h1\/ubirun-thrd1-1000000000-hhhh-t1 owner=thrd1 ttl_ended_min=\d+$/);
+      expect(lines[2]).toBe('UBI_SWEEP_SUMMARY: candidates=2 destroyed=0 failed=0 kept=0');
+      expect(dry.stderr.toString()).toContain('sweep: dry run, nothing destroyed (add --apply to destroy the candidates)');
+      const held = f.runWith({ UBI_REAP: '0' }, 'sweep', '--apply');
+      expect(held.exitCode).toBe(0);
+      expect(held.stderr.toString()).toContain('sweep: UBI_REAP=0, so --apply runs as a dry run');
+      expect(held.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=2 destroyed=0 failed=0 kept=0');
+      expect(f.calls()).not.toContain('destroy');
+      const apply = f.run('sweep', '--apply');
+      expect(apply.exitCode, apply.stderr.toString()).toBe(0);
+      expect(sweepLines(apply.stdout.toString())).toEqual([
+        'UBI_SWEEP: destroyed eu-central-h1/ubirun-other-1000000000-bbbb-t1 owner=other',
+        'UBI_SWEEP: destroyed eu-central-h1/ubirun-thrd1-1000000000-hhhh-t1 owner=thrd1',
+        'UBI_SWEEP_SUMMARY: candidates=2 destroyed=2 failed=0 kept=0',
+      ]);
+      expect(destroyedNames(f.calls())).toEqual(['ubirun-other-1000000000-bbbb-t1', 'ubirun-thrd1-1000000000-hhhh-t1']);
+      for (const n of ['gggg-t1', 'dddd-t1', 'ubirun-other-1000000000-aaaa', 'ubirun-1000000000-cccc-t1', 'team-db-1000000000-ffff-t1', 'ubirun-blue-1000000000-t1', 'ubirun-blue-1000000000-aaaa-t000']) expect(readFileSync(f.listed, 'utf8')).toContain(n);
+      const again = f.run('sweep', '--apply');
+      expect(again.exitCode).toBe(0);
+      expect(again.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=0 destroyed=0 failed=0 kept=0');
+      expect(destroyedNames(f.calls())).toHaveLength(2);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  // Value: protects=a keep-file entry with a future until spares the VM it names (exact or prefix), and a past or missing until spares nothing; fails_when=prefix matching, the until comparison or the missing-until rule breaks; why_new=sweep is new; seam=none; no_claim=real Ubicloud list and destroy (fake curl)
+  test('sweep --apply spares keep-file entries with a future until, by exact name or prefix; a past or missing until spares nothing', () => {
+    const future = futureDay();
+    const listed = ['ubirun-evala-1000000000-aaaa-t1', 'ubirun-evalb-1000000000-bbbb-t1', 'ubirun-evalb-1000000001-cccc-t1', 'ubirun-evalc-1000000000-dddd-t1', 'ubirun-evald-1000000000-eeee-t1']
+      .map(n => `eu-central-h1 ${n}\n`).join('');
+    const f = fakeApi({ destroy: 200, listed, owner: 'sweeper' });
+    try {
+      const keep = join(f.root, 'keep.txt');
+      writeFileSync(keep, `# VMs to keep past their TTL\nubirun-evala-1000000000-aaaa-t1 until=${future} reason=counted run\n\n  ubirun-evalb- until=${future} reason=shards of one eval\nubirun-evalc- until=2020-01-01 reason=finished long ago\nubirun-evald- reason=no date given\r\n`);
+      const r = f.run('sweep', '--apply', '--keep-file', keep);
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      const out = r.stdout.toString();
+      for (const n of ['evala-1000000000-aaaa-t1 owner=evala', 'evalb-1000000000-bbbb-t1 owner=evalb', 'evalb-1000000001-cccc-t1 owner=evalb']) expect(out).toContain(`UBI_SWEEP: kept eu-central-h1/ubirun-${n} until=${future}\n`);
+      expect(out).toContain('UBI_SWEEP_SUMMARY: candidates=2 destroyed=2 failed=0 kept=3');
+      expect(destroyedNames(f.calls())).toEqual(['ubirun-evalc-1000000000-dddd-t1', 'ubirun-evald-1000000000-eeee-t1']);
+      expect(r.stderr.toString()).toContain("sweep: keep entry 'ubirun-evalc-' matches ubirun-evalc-1000000000-dddd-t1, but its until is missing or past, so it does not keep it");
+      expect(r.stderr.toString()).toContain("sweep: keep entry 'ubirun-evald-' matches ubirun-evald-1000000000-eeee-t1, but its until is missing or past");
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  // Value: protects=sweep fails closed: a keep-file it cannot read or with any malformed line stops it before the VM list, so a typo never turns a kept VM into a deleted one; fails_when=a bad line is skipped, an unreadable file reads as empty, or the check runs after a destroy; why_new=sweep is new; seam=none; no_claim=real Ubicloud list and destroy (fake curl)
+  test('sweep refuses an unreadable or malformed keep-file before any API call (UBI_SWEEP_KEEP_INVALID)', () => {
+    const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 ubirun-other-1000000000-bbbb-t1\n', owner: 'sweeper' });
+    try {
+      const bad = ['ubirun-x until=2026-12-05T18:00Z reason=time of day', 'owner=gbx1 | until=2099-01-01 | reason=other format', 'ubirun-x reason=later until=2099-01-01',
+        'ubirun-x until=2099-13-01 reason=no such month', 'ubirun-x until=2099-02-29 reason=no such day', '# kept\rubirun-x until=2099-01-01 reason=carriage returns only', 'ubirun-x until=2099-04-31 reason=no such day', 'UBIRUN-X until=2099-01-01', 'ubirun-x until=2099-01-01 because'];
+      for (const [i, line] of bad.entries()) {
+        const keep = join(f.root, `keep-${i}.txt`);
+        writeFileSync(keep, `ubirun-ok until=2099-01-01 reason=fine\n${line}\n`);
+        const r = f.run('sweep', '--apply', '--keep-file', keep);
+        expect(r.exitCode, line).toBe(1);
+        expect(r.stderr.toString(), line).toContain('nothing destroyed (UBI_SWEEP_KEEP_INVALID)');
+        expect(r.stderr.toString(), line).toContain(`line 2`);
+      }
+      for (const path of [join(f.root, 'missing.txt'), f.root]) {
+        const r = f.run('sweep', '--apply', '--keep-file', path);
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr.toString()).toContain(`sweep: keep-file '${path}' is missing or unreadable; nothing destroyed (UBI_SWEEP_KEEP_INVALID)`);
+      }
+      const twice = f.run('sweep', '--apply', '--keep-file', join(f.root, 'keep-0.txt'), '--keep-file', join(f.root, 'keep-1.txt'));
+      expect(twice.exitCode).toBe(1);
+      expect(twice.stderr.toString()).toContain('sweep: --keep-file given twice; put every entry in one file; nothing destroyed (UBI_SWEEP_KEEP_INVALID)');
+      expect(f.calls()).toBe('');
+      const noPath = f.run('sweep', '--keep-file');
+      expect(noPath.exitCode).toBe(1);
+      expect(noPath.stderr.toString()).toContain('sweep: --keep-file needs a path');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
+  // Value: protects=sweep destroys nothing when the VM list fails, comes back cut mid-transfer, or has an unreadable line; fails_when=a failed or partial list is read as the project's VMs; why_new=sweep is new, and api() read a cut 200 as complete; seam=none; no_claim=the real API's failure shapes beyond these three
+  test('sweep destroys nothing when the VM list fails, is cut off mid-transfer, or has an unreadable line (UBI_SWEEP_LIST_FAILED)', () => {
+    for (const flaw of ['status', 'cut', 'garbled'] as const) {
+      const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 ubirun-other-1000000000-bbbb-t1\n' + (flaw === 'garbled' ? 'eu-central-h1 ubirun-other-1000000000-cccc-t1 extra\n' : ''), owner: 'sweeper' });
+      try {
+        if (flaw === 'status') writeFileSync(f.listed + '.list-status', '500');
+        if (flaw === 'cut') writeFileSync(f.listed + '.list-cut', '');
+        const r = f.run('sweep', '--apply');
+        expect(r.exitCode, flaw).toBe(1);
+        expect(r.stderr.toString(), flaw).toContain("sweep: could not list the project's VMs, or the list came back cut; nothing destroyed (UBI_SWEEP_LIST_FAILED)");
+        expect(r.stdout.toString(), flaw).not.toContain('UBI_SWEEP');
+        expect(f.calls(), flaw).not.toContain('destroy');
+      } finally { rmSync(f.root, { recursive: true, force: true }); }
+    }
+  });
+
+  // Value: protects=a sweep whose destroys partly fail reports it (failed=<n>, exit 1) and a rerun destroys only what is still listed; fails_when=one failed destroy aborts the rest, is counted as destroyed, exits 0, or a rerun redoes finished work; why_new=sweep is new; seam=none; no_claim=real Ubicloud destroy failures (fake curl)
+  test('sweep --apply with one failed destroy still destroys the rest, prints failed=1 and exits 1; a rerun destroys only the leftover', () => {
+    const names = ['ubirun-evala-1000000000-aaaa-t1', 'ubirun-evalb-1000000000-bbbb-t1', 'ubirun-evalc-1000000000-cccc-t1'];
+    const f = fakeApi({ destroy: 200, listed: names.map(n => `eu-central-h1 ${n}\n`).join(''), owner: 'sweeper' });
+    try {
+      writeFileSync(f.listed + '.destroy-fails', names[1] + '\n');
+      const keep = join(f.root, 'keep.txt');
+      writeFileSync(keep, '# nothing kept\n');
+      const first = f.run('sweep', '--apply', '--keep-file', keep);
+      expect(first.exitCode).toBe(1);
+      expect(sweepLines(first.stdout.toString())).toEqual([
+        `UBI_SWEEP: destroyed eu-central-h1/${names[0]} owner=evala`, `UBI_SWEEP: failed eu-central-h1/${names[1]} owner=evalb`,
+        `UBI_SWEEP: destroyed eu-central-h1/${names[2]} owner=evalc`, 'UBI_SWEEP_SUMMARY: candidates=3 destroyed=2 failed=1 kept=0',
+      ]);
+      expect(first.stderr.toString()).toContain(`sweep: 1 of 3 expired VMs could not be destroyed; rerun sweep --apply --keep-file ${keep}\n`);
+      rmSync(f.listed + '.destroy-fails');
+      const rerun = f.run('sweep', '--apply');
+      expect(rerun.exitCode, rerun.stderr.toString()).toBe(0);
+      expect(sweepLines(rerun.stdout.toString())).toEqual([`UBI_SWEEP: destroyed eu-central-h1/${names[1]} owner=evalb`, 'UBI_SWEEP_SUMMARY: candidates=1 destroyed=1 failed=0 kept=0']);
+      expect(readFileSync(f.listed, 'utf8')).toBe('');
+      expect(f.run('sweep', '--apply').stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=0 destroyed=0 failed=0 kept=0');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  // Value: protects=an owner whose VM another caller swept finds it gone and clears its stale record: down exits 0, attach names the VM as gone instead of an API error, and a rerun of the same command starts fresh and finishes; fails_when=the stale record reads as unknown (UBI_ATTACH_UNKNOWN), is left behind, or blocks the rerun; why_new=sweep is the first path that destroys another owner's VM; seam=none; no_claim=real Ubicloud and ssh (fake API and fake VM)
+  test('after another caller sweeps an owner\'s expired VMs, the owner\'s down, attach and rerun settle each stale record as gone', async () => {
+    const f = fakeVm();
+    try {
+      const repo = gitSrc(f);
+      const names = ['aaaa', 'bbbb', 'cccc'].map(s => `ubirun-thrd1-1000000000-${s}-t1`);
+      const own = { UBI_REAP: '0' };
+      const kept = f.run(['run', '--keep', '-n', names[0]!, '--src', repo, '--', 'echo run0'], own);
+      expect(kept.exitCode, kept.stderr.toString()).toBe(0);
+      // A runner killed mid-command leaves its run record and VM, as a sleeping machine does.
+      for (const [i, n] of names.slice(1).entries()) {
+        writeFileSync(join(f.root, `make-slow${i}.sh`), 'echo begin; sleep 30\n');
+        const a = f.spawn(['run', '-n', n, '--src', repo, '--', `make slow${i}`], own);
+        await until(() => existsSync(join(f.state, n, 'command.out')) && readFileSync(join(f.state, n, 'command.out'), 'utf8').includes('begin'), 30_000);
+        process.kill(a.pid, 'SIGKILL');
+        await a.exited;
+        await killSession(f, 'command');
+        expect(existsSync(join(f.state, n, 'run'))).toBe(true);
+      }
+      expect(vmDirs(f).sort()).toEqual(names);
+      for (const n of names) expect(readFileSync(f.record, 'utf8')).toContain(n);
+      const sweep = f.run(['sweep', '--apply'], { UBI_REAP: '1', UBI_OWNER: 'sweeper', UBI_RUNNER_STATE: join(f.root, 'sweeper-state'), UBI_VM_RECORD: join(f.root, 'sweeper.tsv') });
+      expect(sweep.exitCode, sweep.stderr.toString()).toBe(0);
+      expect(sweep.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=3 destroyed=3 failed=0 kept=0');
+      expect(f.listed()).toBe('');
+      const down = f.run(['down', names[0]!]);
+      expect(down.exitCode, down.stderr.toString()).toBe(0);
+      expect(down.stderr.toString()).toContain(`gone: eu-central-h1/${names[0]} (never existed or already destroyed)`);
+      const attach = f.run(['attach', names[1]!], own);
+      expect(attach.exitCode).toBe(1);
+      expect(attach.stderr.toString()).toContain(`attach: ${names[1]} no longer exists; rerun the original command to start fresh`);
+      expect(attach.stderr.toString()).not.toContain('UBI_ATTACH_UNKNOWN');
+      writeFileSync(join(f.root, 'make-slow1.sh'), 'echo rerun-done\n');
+      const rerun = f.run(['run', '-n', names[2]!, '--src', repo, '--', 'make slow1'], own);
+      expect(rerun.exitCode, rerun.stderr.toString()).toBe(0);
+      expect(rerun.stderr.toString()).toContain(`run record for ${names[2]}: the VM is gone; starting a new one`);
+      expect(rerun.stdout.toString()).toContain('rerun-done');
+      expect(rerun.stderr.toString()).toContain(`UBICLOUD: left=0 owner=thrd1 vm=${names[2]}`);
+      expect(vmDirs(f)).toEqual([]);
+      expect(existsSync(f.record) ? readFileSync(f.record, 'utf8') : '').toBe('');
+      expect(f.listed()).toBe('');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }, 120_000);
 
   test('up and run refuse without UBI_OWNER before any API call; list, usage, reap and down still work without it', () => {
     const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 vm-a\n', owner: '' });

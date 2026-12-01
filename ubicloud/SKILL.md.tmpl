@@ -76,11 +76,26 @@ ago, and those with no TTL once they are `UBI_LEGACY_HOURS` old (default 4).
 Another owner's VM, expired or not, an untagged one and names outside the
 `ubirun-` prefix are never reaped.
 
+A VM whose owner never runs again needs a cleaner that works across owners:
+`$U sweep` lists every owner's `ubirun-<owner>-*-t<hours>` VM whose TTL ended
+more than ten minutes ago (`UBI_SWEEP:` lines) and destroys nothing;
+`$U sweep --apply --keep-file <path>` destroys them, ends with
+`UBI_SWEEP_SUMMARY: candidates= destroyed= failed= kept=`, exits non-zero if any
+destroy failed, and is safe to rerun. A keep-file line
+`<vm name or prefix> until=<YYYY-MM-DD> reason=<text>` spares matching VMs
+through that UTC day; a past or missing `until` spares nothing. An unreadable
+or malformed keep-file, or a failed VM list, destroys nothing. VMs with no TTL
+and names outside `ubirun-` are never swept. gstack ships no scheduler: run
+the same `sweep --apply --keep-file <path>` from your host's scheduled job once an
+hour. A run that outlives its `-t<hours>` TTL is swept with its VM.
+
 Quota: with `UBI_QUOTA_VCPUS=<project ceiling>` exported (or after one refusal,
 whose maximum the runner remembers), `up` adds the size's vCPUs to the project's
 running VMs and refuses before the create request when that exceeds the
 ceiling; `UBI_QUOTA_WAIT=<seconds>` waits for room instead. Prefer waiting or a
-smaller size over a second lane of VMs.
+smaller size over a second lane of VMs. For eval and fan-out lanes, set
+`UBI_QUOTA_VCPUS` to the project's quota minus the vCPUs your team keeps free
+for merge and release checks, so a fan-out never takes that headroom.
 
 ---
 

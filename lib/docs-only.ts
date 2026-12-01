@@ -43,9 +43,10 @@ const builtIn = (p: string) => ALLOW.some(r => r.test(p));
  * that is in neither list.
  */
 export const DOCS_READER_TESTS: readonly { tree: RegExp; tests: readonly string[] }[] = [
-  { tree: /^docs\//, tests: ['test/docs-config-keys.test.ts'] },
+  { tree: /^docs\//, tests: ['test/docs-config-keys.test.ts', 'test/docs-index.test.ts'] },
   { tree: /^(?:docs\/|README\.md$)/, tests: ['test/no-stale-gstack-brain-refs.test.ts'] },
   { tree: /./, tests: ['test/bun-entry-isolation.test.ts', 'test/model-generation-guard.test.ts', 'test/gitattributes-eol.test.ts', 'test/ci-paid-coordination.test.ts', 'test/review-packets-removed.test.ts', 'test/state-root-ratchet.test.ts', 'test/codex-web-search-flag.test.ts', 'test/mkdir-lock-guard.test.ts'] },
+  { tree: /^docs\/weekly\//, tests: ['test/retro-weekly-changelog.test.ts'] },
 ];
 /** Repo-wide listers that never read an allowlisted doc, with the reason. */
 export const DOCS_READER_EXEMPT: Readonly<Record<string, string>> = {
@@ -255,7 +256,8 @@ export function classifyEntries(entries: readonly DiffEntry[], root: string, ref
   if (!entries.length) refusals.push({ path: '-', reason: 'no changed paths' });
   const docsOnly = refusals.length === 0;
   const repoTests = entries.some(e => !builtIn(e.path) || (e.from !== undefined && !builtIn(e.from))) ? repo.tests : [];
-  const tests = docsOnly ? [...new Set([...DOCS_READER_TESTS.filter(t => files.some(f => t.tree.test(f))).flatMap(t => t.tests), ...repoTests])] : [];
+  const touched = entries.flatMap(e => (e.from ? [e.from, e.path] : [e.path]));
+  const tests = docsOnly ? [...new Set([...DOCS_READER_TESTS.filter(t => touched.some(f => t.tree.test(f))).flatMap(t => t.tests), ...repoTests])] : [];
   return { docsOnly, files, refusals, tests };
 }
 

@@ -191,6 +191,28 @@ that family the host lists, while the resolver maps each family to the id in
 its table (today they agree: `opus` is `anthropic/claude-opus-5-5`). Anything
 it can't use means the session keeps its own model and says so.
 
+### When to pay for the frontier tier
+
+Coordinators and builders run the `smart` tier, as the table at the top recommends; the
+`frontier` tier's default job is independent plan review. A model that costs 2x or more per
+solved task earns a building job only when one extra solved task is worth at least what it
+costs to buy:
+
+```text
+cost of one extra solve = (frontier cost per task - smart cost per task)
+                          / (frontier solve rate - smart solve rate)
+```
+
+The formula needs a positive solve-rate gain: when the frontier tier solves the same share of
+tasks or fewer, stay on the smart tier. Otherwise pay for the frontier tier when that figure is
+at or below what one more solved task is worth to you. A worked example with made-up numbers and a $25 bar: the smart model costs
+$2.00 a task and solves 60%; the frontier model costs $5.00 a task and solves 68%. The
+extra $3.00 a task buys 0.08 extra solves, so each extra solve costs $3.00 / 0.08 = $37.50.
+That is above the $25 bar, so these tasks stay on the smart tier, and the frontier tier is
+kept for tasks where one more solve is worth $37.50 or more, such as a release blocker or a
+task the smart tier has already failed. Measure both rates on your own task set, count
+retries in the cost per task, and price at list rates, never a billed figure.
+
 ## Reasoning effort
 
 Codex calls carry a `model_reasoning_effort`. It follows the same shape as the
