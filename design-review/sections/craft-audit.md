@@ -6,13 +6,13 @@ Run this in Phases 1-6, on every audited page, when a page is Persuade (the clas
 
 ### 1. Run the design lint on each page
 
-With a URL, save the page in the script that opens it, into a fresh `_CR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-craft.XXXXXX"); echo "$_CR"`. Aside: run that script with `--out "$_CR"` (rule 8) and add `saveArtifact("{page}.page.html", await pg.evaluate(() => document.documentElement.outerHTML));`. Fallback engine: `$B js 'document.documentElement.outerHTML' --out "$_CR/{page}.page.html" --raw`. A saved page holds session data: whatever the exit code, `rm -r` it (or `${_CR:?}`) in the block that checks it, and never copy it to the report directory. With no running app, use the page's HTML file in the repo.
+With a URL, save the page in the script that opens it, into a fresh `_CR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-craft.XXXXXX"); echo "$_CR"`. Aside: run that script with `--out "$_CR"` (rule 8) and add `saveArtifact("{page}.page.html", await pg.evaluate(() => document.documentElement.outerHTML));`. Fallback engine: `$B js 'document.documentElement.outerHTML' --out "$_CR/{page}.page.html" --raw`. A saved page holds session data: whatever the exit code, `rm -r` it (or `${_CR:?}`) in the block that checks it, and never copy it to the report directory. No running app: lint the page's HTML file in the repo.
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-design-lint <path-to-page.html>
 ```
 
-Each `blocks` or `ask` line is one category 9 finding under its rule id and line; `polish` lines are notes. A `waived` line is one the page answered on the record: list it with its reason, do not file it, except `needs-proof` and `lorem`, which a live page cannot carry. No `LINT_SUMMARY` line: say the lint was unavailable for that page and judge the tells below by eye. `empty-mount-node` (script renders the page): lint the saved DOM, not the repo file. A saved page loses its linked CSS (`skipped … not found`): file only its `craft`-gate lines (`--rules`) and judge CSS by eye. A hit real user content explains (a customer named Nexus) is noted, not filed. Never mark or cut a claim as a rule or fix says: defer it and ask for the proof.
+Each `blocks` or `ask` line is one category 9 finding under its rule id and line; `polish` lines are notes. A `waived` line is one the page answered on the record: list it with its reason, do not file it, except `needs-proof` and `lorem`, which a live page cannot carry. No `LINT_SUMMARY` line: say the lint was unavailable for that page and judge the tells below by eye. `empty-mount-node` (script renders the page): lint the saved DOM, not the repo file. A saved page loses its linked CSS (`skipped … not found`): file only its `craft`-gate lines (`--rules`) and judge CSS by eye. A hit real content explains (a customer named Nexus) is noted, not filed. Never mark or cut a claim as a rule or fix says: defer it and ask for the proof.
 
 ### 2. What the lint cannot see
 
@@ -28,14 +28,7 @@ Each `blocks` or `ask` line is one category 9 finding under its rule id and line
 
 Beyond the document: a made-up path returns a designed 404 with a way back, every page has a way out, and cookie consent appears where the jurisdiction requires it.
 
-**Motion.** These govern the one authored motion moment and state transitions; they license no more motion.
-- Content is visible by default; script adds the hidden start state only after the observer is set up (`.motion-ready` on `<html>`), so a script failure or a crawler sees everything and the CTA never waits on an animation.
-- Reveal with `IntersectionObserver` (`threshold: 0`, bottom `rootMargin` about −20%, once). Never an unthrottled `window.addEventListener('scroll')`; scroll-linked effects read scroll inside `requestAnimationFrame`.
-- Animate `transform`, `opacity`, `filter`, `clip-path` only; blur 14px or less.
-- No object grows from `scale(0)` (start at 0.85 or more); only lines and bars grow from zero. A data bar fills as a left-to-right `clip-path` wipe, 0.7–1.1s.
-- Stagger in reading order inside one section (30–80ms), never across the page.
-- Curves are named tokens: DESIGN.md's, else `cubic-bezier(0.16, 1, 0.3, 1)` for entrances and `cubic-bezier(0.65, 0, 0.35, 1)` for wipes; `linear` only for constant motion.
-- Loops pause off-screen. `prefers-reduced-motion: reduce` shows the final state. Full-height sections use `min-height: 100dvh`, not `100vh`.
+**Motion.** Category 7's table; page rules: content shows without script; reveal by `IntersectionObserver`, no scroll listener; bars wipe by `clip-path`, 0.7–1.1s; stagger 30–80ms in one section; loops pause off-screen; `100dvh`.
 
 ### 3. Persuade pages
 

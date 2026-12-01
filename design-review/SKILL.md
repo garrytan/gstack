@@ -171,23 +171,21 @@ bun --no-env-file --config=/dev/null run $HOME/.claude/skills/gstack/bin/gstack-
 
 **`--build`:** skip the clean-tree check; run **Check the Aside browser**, then its STOP in Phases 1-6, not the audit.
 
+**`motion`** ("/design-review motion"): skip the clean-tree and browser checks; run its STOP in Phases 1-6, not the audit.
+
 **Check for clean working tree:**
 
 ```bash
 git status --porcelain
 ```
 
-If the output is non-empty (working tree is dirty), **STOP** and use AskUserQuestion:
+If the tree is dirty, **STOP** and use AskUserQuestion: "Your working tree has uncommitted changes. /design-review needs a clean tree so each design fix gets its own atomic commit."
 
-"Your working tree has uncommitted changes. /design-review needs a clean tree so each design fix gets its own atomic commit."
-
-- A) Commit my changes — commit all current changes with a descriptive message, then start design review
-- B) Stash my changes — stash, run design review, pop the stash after
+- A) Commit my changes with a descriptive message, then start design review
+- B) Stash my changes, run design review, pop the stash after
 - C) Abort — I'll clean up manually
 
-RECOMMENDATION: Choose A because uncommitted work should be preserved as a commit before design review adds its own fix commits.
-
-After the user chooses, execute their choice (commit or stash), then continue with setup.
+RECOMMENDATION: Choose A because uncommitted work should be preserved as a commit before design review adds its own fix commits. Carry out the choice, then continue setup.
 
 **Check the Aside browser:**
 
@@ -442,14 +440,8 @@ smarter on their codebase over time.
 
 ## Modes
 
-### Full (default)
-Systematic review of all pages reachable from homepage. Visit 5-8 pages. Full checklist evaluation, responsive screenshots, interaction flow testing. Produces complete design audit report with letter grades.
-
-### Quick (`--quick`)
-Homepage + 2 key pages only. First Impression + Design System Extraction + abbreviated checklist. Fastest path to a design score.
-
-### Deep (`--deep`)
-Comprehensive review: 10-15 pages, every interaction flow, exhaustive checklist. For pre-launch audits or major redesigns.
+### Full (default), Quick (`--quick`), Deep (`--deep`)
+Full: the pages reachable from the homepage (visit 5-8), the whole checklist, responsive screenshots and flow tests, a graded report. Quick: homepage + 2 key pages, First Impression, Design System Extraction and an abbreviated checklist. Deep: 10-15 pages, every flow, the exhaustive checklist (pre-launch audits, redesigns).
 
 ### Diff-aware (automatic when on a feature branch with no URL)
 When on a feature branch, scope to pages affected by the branch changes:
@@ -459,7 +451,7 @@ When on a feature branch, scope to pages affected by the branch changes:
 4. Audit only affected pages, compare design quality before/after
 
 ### Regression (`--regression` or previous `design-baseline.json` found)
-Run full audit, then load previous `design-baseline.json`. Compare: per-category grade deltas, new findings, resolved findings. Output regression table in report.
+Run a full audit, then compare with the previous `design-baseline.json` (see Regression Output).
 
 ---
 
@@ -481,9 +473,9 @@ console.log("GSTACK_STEP_OK");
 
 2. Read the `SAVED=` file. Check the `URL=` line against Auth Detection (Phase 3) before you critique a login wall by mistake.
 3. Write the **First Impression** using this structured critique format:
-   - "The site communicates **[what]**." (what it says at a glance — competence? playfulness? confusion?)
-   - "I notice **[observation]**." (what stands out, positive or negative — be specific)
-   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (hierarchy check — are these the 3 things the designer intended? If not, the visual hierarchy is lying.)
+   - "The site communicates **[what]**." (at a glance: competence? playfulness? confusion?)
+   - "I notice **[observation]**." (what stands out, good or bad, specifically)
+   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (if the designer did not intend these 3, the hierarchy is lying)
    - "If I had to describe this in one word: **[word]**." (gut verdict)
 
 **Narration mode:** write it in first person as a user scanning the page for the first time, naming each element, its position and its visual weight; an element you cannot name is a platitude, not a scan.
@@ -511,11 +503,7 @@ console.log("GSTACK_STEP_OK");
 '
 ```
 
-Structure findings as an **Inferred Design System**:
-- **Fonts:** list with usage counts. Flag if >3 distinct font families.
-- **Colors:** palette extracted. Flag if >12 unique non-gray colors. Note warm/cool/mixed.
-- **Heading Scale:** h1-h6 sizes. Flag skipped levels, non-systematic size jumps.
-- **Spacing Patterns:** sample padding/margin values. Flag non-scale values.
+Structure findings as an **Inferred Design System**: **fonts** with usage counts (flag >3 families), **colors** (flag >12 non-gray; note warm/cool/mixed), **heading scale** h1-h6 (flag skipped levels, unsystematic jumps), **spacing** samples (flag off-scale values).
 
 After extraction, offer: *"Want me to save this as your DESIGN.md? I can lock in these observations as your project's design system baseline."*
 
@@ -674,7 +662,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Success: confirmation animation or color, auto-dismiss
 - Touch targets >= 44px on all interactive elements
 - `cursor: pointer` on all clickable elements
-- Mindless choice audit: every decision point (button, link, dropdown, modal choice) is a mindless click (obvious what happens). If a click requires thought about whether it's the right choice, flag as HIGH.
+- Mindless choice audit: every decision point (button, link, dropdown, modal choice) is an obvious click; one that needs thought about whether it is right is HIGH.
 - Browser surfaces themed from the palette: `::selection`, caret, scrollbars, focus ring, underline offset, tabular numerals. Left at defaults, the page reads as assembled, not designed
 
 **6. Responsive Design** (6 items)
@@ -685,14 +673,9 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Forms usable on mobile (correct input types, no autoFocus on mobile)
 - No `user-scalable=no` or `maximum-scale=1` in viewport meta
 
-**7. Motion & Animation** (7 items)
-- Easing: ease-out to enter and exit, ease-in-out to move; flag plain ease-in
-- Duration: 50-700ms range (nothing slower unless page transition)
-- Purpose: every animation communicates something (state change, attention, spatial relationship)
+**7. Motion & Animation** (grade against the motion table in `sections/motion-review.md`)
 - `prefers-reduced-motion` respected (check: `await pg.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)`)
-- No `transition: all` — properties listed explicitly
-- Only `transform` and `opacity` animated (not layout properties like width, height, top, left)
-- One authored motion moment per page: not the same entrance on every section, not a hover effect on everything. Ease-out from an already-visible default; content never hides behind animation timing
+- One authored motion moment per page: not the same entrance on every section, not a hover effect on everything. Content never hides behind animation timing
 
 **8. Content & Microcopy** (8 items)
 - Button labels specific ("Save API Key" not "Continue" or "Submit")
@@ -704,7 +687,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Happy talk: welcome paragraphs and self-praise ("Welcome to..."). Flag them, and report "This page has X words. Y (Z%) are happy talk."
 - Instructions longer than one sentence mean the design failed: flag the instructions AND the interaction they compensate for.
 
-**9. AI Slop Detection** (11 blacklist patterns, 30 detector rules, 16 judgment tells; polish-level ones on the last line)
+**9. AI Slop Detection** (11 blacklist patterns, 30 detector rules, 23 judgment tells; polish-level ones on the last line)
 
 The test: would a human designer at a respected studio ever ship this? A `[rule-id]` is the detector's name for the same pattern; a scan hit and a judgment hit on one element are one finding.
 
@@ -738,7 +721,7 @@ Judgment tells (no detector rule; you are the detector):
 - Dark because it is a dev tool, light because it is health. Light or dark comes from the use scene: who, where, under what light.
 - Only the happy path is designed. Empty, loading, error, and long-content states are part of the component.
 
-Polish-level tells, note but do not grade: [monotonous-spacing], [bounce-easing], [pulsing-dot], [blinking-cursor], [numbered-section-labels], [em-dash-overuse], [extreme-negative-tracking], [gpt-thin-border-wide-shadow], [repeating-stripes-gradient], [codex-grid-background], [image-hover-transform], monospace as costume, unthemed browser surfaces.
+Polish-level tells, note but do not grade: [monotonous-spacing], [bounce-easing], [pulsing-dot], [blinking-cursor], ease-in on ui motion, entrance from scale(0), popover scaling from its center, keyframes on a rapidly fired element, hover motion without a hover gate, motion on a high-frequency action, slow control motion, [numbered-section-labels], [em-dash-overuse], [extreme-negative-tracking], [gpt-thin-border-wide-shadow], [repeating-stripes-gradient], [codex-grid-background], [image-hover-transform], monospace as costume, unthemed browser surfaces.
 
 **10. Performance as Design** (6 items)
 - LCP < 2.0s (web apps), < 1.5s (informational sites)
@@ -776,11 +759,7 @@ console.log("GSTACK_STEP_OK");
 
 Chain more steps inside the same script for a longer flow (re-snapshot before clicking by ref again). Forms may be filled but not submitted on a non-local target without the one-time consent in BROWSER SETUP.
 
-Evaluate:
-- **Response feel:** Does clicking feel responsive? Any delays or missing loading states?
-- **Transition quality:** Are transitions intentional or generic/absent?
-- **Feedback clarity:** Did the action clearly succeed or fail? Is the feedback immediate?
-- **Form polish:** Focus states visible? Validation timing correct? Errors near the source?
+Evaluate response feel (delays, missing loading states), transition quality (intentional, or generic or absent), feedback clarity (did the action visibly succeed or fail, at once) and form polish (focus states, validation timing, errors at the source).
 
 **Narration mode:** narrate the flow in first person ("I click 'Sign Up'... still spinning after 3 seconds..."), naming each element, its position and its visual weight.
 
@@ -802,12 +781,7 @@ Below 30 = critical UX debt, 30-60 = needs work, above 60 = healthy. File the bi
 
 ## Phase 5: Cross-Page Consistency
 
-Compare screenshots and observations across pages for:
-- Navigation bar consistent across all pages?
-- Footer consistent?
-- Component reuse vs one-off designs (same button styled differently on different pages?)
-- Tone consistency (one page playful while another is corporate?)
-- Spacing rhythm carries across pages?
+Compare pages for a consistent nav bar and footer, reused components (never one button styled per page), one tone (not playful here, corporate there) and a spacing rhythm that carries across.
 
 ---
 
@@ -849,19 +823,7 @@ The report goes where Phase 10 says. Write `$REPORT_DIR/design-baseline.json` fo
 
 **Grade computation:** Each category starts at A. Each High-impact finding drops one letter grade. Each Medium-impact finding drops half a letter grade. Polish findings are noted but do not affect grade. Minimum is F.
 
-**Category weights for Design Score:**
-| Category | Weight |
-|----------|--------|
-| Visual Hierarchy | 15% |
-| Typography | 15% |
-| Spacing & Layout | 15% |
-| Color & Contrast | 10% |
-| Interaction States | 10% |
-| Responsive | 10% |
-| Content Quality | 10% |
-| AI Slop | 5% |
-| Motion | 5% |
-| Performance Feel | 5% |
+**Design Score weights:** Visual Hierarchy, Typography, Spacing & Layout 15% each; Color & Contrast, Interaction States, Responsive, Content Quality 10% each; AI Slop, Motion, Performance Feel 5% each.
 
 AI Slop is 5% of Design Score but also graded independently as a headline metric.
 
@@ -973,7 +935,7 @@ Phrase findings as "I notice..." (observation), "I wonder..." (question), "What 
 
 **Calibration: the three looks.** AI-built interfaces land in one of three looks no matter what the product is: (1) cream ground, high-contrast serif display, terracotta or signal-red accent; (2) near-black, one neon accent, glowing edges; (3) broadsheet hairlines, italic display serif, tiny tracked mono labels. Each is fine when the brief asks for it. If the brief left the look open and you landed in one anyway, you stopped looking. The test: could someone guess your look from the category alone? From "the category, but avoiding the obvious"? Either way, start over. "It's about books, so cream and a serif" fails this test. Book cloth and jackets come in every saturated color there is.
 
-**AI Slop blacklist:** the 11 legacy patterns, the 30 detector rules, and the 16 judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.
+**AI Slop blacklist:** the 11 legacy patterns, the 30 detector rules, and the 23 judgment tells are Methodology category 9. Grade against that list; do not re-derive it here.
 
 Source: [OpenAI "Designing Delightful Frontends with GPT-5.4"](https://developers.openai.com/blog/designing-delightful-frontends-with-gpt-5-4) (Mar 2026) + gstack design methodology.
 
@@ -985,11 +947,15 @@ sections. Read a section in full before doing its step; do not work from memory.
 | When | Read this section |
 |------|-------------------|
 | a --build run | `sections/build-loop.md` |
+| a `motion` run, or grading category 7 | `sections/motion-review.md` |
 | a craft, Persuade or redesign audit | `sections/craft-audit.md` |
 | the outside-voice pass that precedes Phase 7 triage (Codex availability, consent, both voices and synthesis) | `sections/outside-voices.md` |
 | writing a Phase 8e.5 regression test with no known test command (detect the framework, or offer to bootstrap one) | `sections/test-bootstrap.md` |
 
 > **STOP.** Before a --build run, Read `~/.claude/skills/gstack/design-review/sections/build-loop.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+
+> **STOP.** Before a `motion` run, or grading category 7, Read `~/.claude/skills/gstack/design-review/sections/motion-review.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 > **STOP.** Before a craft, Persuade or redesign audit, Read `~/.claude/skills/gstack/design-review/sections/craft-audit.md` and execute it
@@ -1001,21 +967,7 @@ Record baseline design score and AI slop score at end of Phase 6.
 
 ## Output Structure
 
-```
-$GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/
-├── design-audit-{domain}.md  # Structured report
-├── screenshots/
-│   ├── first-impression.jpg  # Phase 1
-│   ├── {page}-annotated.png  # Per-page annotated
-│   ├── {page}-mobile.jpg  # Responsive
-│   ├── {page}-tablet.jpg
-│   ├── {page}-desktop.jpg
-│   ├── finding-001-before.png  # Before fix
-│   ├── finding-001-target.png  # Target mockup (if generated)
-│   ├── finding-001-after.png  # After fix
-│   └── ...
-└── design-baseline.json  # For regression mode
-```
+Everything goes under `$GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/`: the report `design-audit-{domain}.md`, `design-baseline.json` for regression mode, and `screenshots/` (`first-impression.jpg`, `{page}-annotated.png`, `{page}-{mobile,tablet,desktop}.jpg`, `finding-NNN-{before,target,after}.png`).
 
 ---
 
@@ -1026,13 +978,7 @@ $GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-{YYYYMMDD}/
 
 ## Phase 7: Triage
 
-Sort all discovered findings by impact, then decide which to fix:
-
-- **High Impact:** Fix first. These affect the first impression and hurt user trust.
-- **Medium Impact:** Fix next. These reduce polish and are felt subconsciously.
-- **Polish:** Fix if time allows. These separate good from great.
-
-Mark findings that cannot be fixed from source code (e.g., third-party widget issues, content problems requiring copy from the team) as "deferred" regardless of impact.
+Sort findings by impact and fix in that order: **High** (hurts the first impression and trust), **Medium** (felt as lost polish), **Polish** (if time allows). A finding source code cannot fix (a third-party widget, copy the team must write) is "deferred" at any impact.
 
 Detector findings carry their `[rule-id]`; a deferred one ends with its `handoff=` command when `IMPECCABLE_SKILL: present` (Phase 0 lists them), and nothing when the detector did not run.
 
@@ -1044,14 +990,7 @@ For each fixable finding, in impact order:
 
 ### 8a. Locate source
 
-```bash
-# Search for CSS classes, component names, style files
-# Glob for file patterns matching the affected page
-```
-
-- Find the source file(s) responsible for the design issue
-- ONLY modify files directly related to the finding
-- Prefer CSS/styling changes over structural component changes
+Grep and glob for the CSS classes, components and style files behind the finding. Modify ONLY files directly related to it; prefer CSS over structural changes.
 
 ### 8a.5. Target Mockup (if DESIGN_READY)
 
@@ -1077,17 +1016,13 @@ printf '%s\n' "$_OUT"; echo "EXIT: $_RC"; [ "$_RC" != 0 ] || rm "$BRIEF_FILE"
 
 Record the printed `outputPath` for this finding (images are never overwritten, so it may be bumped); later steps use that path. Exit 2: no mockup was saved; skip it for this finding.
 
-Show the user: "Here's the current state (screenshot) and here's what it should look like (mockup). Now I'll fix the source to match."
+Show the user the current screenshot beside the target mockup, then fix the source to match.
 
 This step is optional — skip for trivial CSS fixes (wrong hex color, missing padding value). Use it for findings where the intended design isn't obvious from the description alone.
 
 ### 8b. Fix
 
-- Read the source code, understand the context
-- Make the **minimal fix** — smallest change that resolves the design issue
-- If a target mockup was generated in 8a.5, use it as the visual reference for the fix
-- CSS-only changes are preferred (safer, more reversible)
-- Do NOT refactor surrounding code, add features, or "improve" unrelated things
+Read the source for context, then make the **minimal fix** (CSS-only when possible: safer, more reversible), matching the 8a.5 target mockup when there is one. Do NOT refactor, add features or "improve" unrelated things.
 
 ### 8c. Commit
 
@@ -1096,37 +1031,26 @@ git add <only-changed-files>
 git commit -m "style(design): FINDING-NNN — short description"
 ```
 
-- One commit per fix. Never bundle multiple fixes.
-- Message format: `style(design): FINDING-NNN — short description`
+One commit per fix; never bundle fixes.
 
 ### 8d. Re-test
 
-Re-run the Phase 3 read script on the affected page, one script per finding, saving `saveArtifact("finding-NNN-after.png", await pg.screenshot({ type: "png", fullPage: true }))` in place of the annotated screenshot. Read its `SAVED=` file next to the before shot. `CONSOLE_ERRORS=` must be `[]` (or no worse than the baseline) — a new error is a regression.
-
-Take **before/after screenshot pair** for every fix.
+Re-run the Phase 3 read script on the affected page, one script per finding, saving `saveArtifact("finding-NNN-after.png", await pg.screenshot({ type: "png", fullPage: true }))` in place of the annotated screenshot. Read its `SAVED=` file next to the before shot. `CONSOLE_ERRORS=` must be `[]` (or no worse than the baseline) — a new error is a regression. Every fix gets a **before/after screenshot pair**.
 
 ### 8e. Classify
 
-- **verified**: re-test confirms the fix works, no new errors introduced
-- **best-effort**: fix applied but couldn't fully verify (e.g., needs specific browser state)
-- **reverted**: regression detected → `git revert HEAD` → mark finding as "deferred"
+**verified** (re-test confirms the fix, no new errors), **best-effort** (applied, not fully verifiable, e.g. needs a specific browser state) or **reverted** (regression: `git revert HEAD`, mark it "deferred").
 
 ### 8e.5. Regression Test (design-review variant)
 
-Design fixes are typically CSS-only. Only generate regression tests for fixes involving
-JavaScript behavior changes — broken dropdowns, animation failures, conditional rendering,
-interactive state issues.
-
-For CSS-only fixes: skip entirely. CSS regressions are caught by re-running /design-review.
+Skip CSS-only fixes (re-running /design-review catches those). Write a regression test only for a JavaScript behavior fix: a broken dropdown, an animation failure, conditional rendering, interactive state.
 
 If the fix involved JS behavior and no test command is known yet (none in CLAUDE.md or TESTING.md, none found earlier this run):
 
 > **STOP.** Before writing a Phase 8e.5 regression test with no known test command (detect the framework, or offer to bootstrap one), Read `~/.claude/skills/gstack/design-review/sections/test-bootstrap.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
-Then follow the same procedure as /qa Phase 8e.5 (study existing
-test patterns, write a regression test encoding the exact bug condition, run it, commit if
-passes or defer if fails). Commit format: `test(design): regression test for FINDING-NNN`.
+Then follow /qa Phase 8e.5: study the existing test patterns, encode the exact bug condition, run it, commit on a pass (`test(design): regression test for FINDING-NNN`) or defer on a failure.
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
 
@@ -1150,8 +1074,6 @@ DESIGN-FIX RISK:
 
 ## Phase 9: Final Design Audit
 
-After all fixes are applied:
-
 1. Re-run the design audit on all affected pages
 2. If target mockups were generated during the fix loop AND `DESIGN_READY`: run `$D verify --mockup "<outputPath printed for finding NNN>" --screenshot "$REPORT_DIR/screenshots/finding-NNN-after.png"` to compare the fix result against the target. Include pass/fail in the report.
 3. Compute final design score and AI slop score
@@ -1162,42 +1084,25 @@ After all fixes are applied:
 
 ## Phase 10: Report
 
-Write the report to `$REPORT_DIR` (already set up in the setup phase):
-
-**Primary:** `$REPORT_DIR/design-audit-{domain}.md`
-
-**Also write a summary to the project index:**
+Write the report to `$REPORT_DIR/design-audit-{domain}.md`, and a summary to the project index:
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
 ```
 Write a one-line summary to `<PROJECT_DIR>/{user}-{branch}-design-audit-{datetime}.md` (`PROJECT_DIR` printed above) with a pointer to the full report in `$REPORT_DIR`.
 
-**Per-finding additions** (beyond standard design audit report):
-- Fix Status: verified / best-effort / reverted / deferred
-- Commit SHA (if fixed)
-- Files Changed (if fixed)
-- Before/After screenshots (if fixed)
+**Per finding:** fix status (verified / best-effort / reverted / deferred) and, when fixed, commit SHA, files changed and before/after screenshots.
 
-**Summary section:**
-- Total findings
-- Fixes applied (verified: X, best-effort: Y, reverted: Z)
-- Deferred findings
-- Design score delta: baseline → final
-- AI slop score delta: baseline → final
-- Detector: N → M (counted findings; "not installed" or "off" when it did not run)
+**Summary:** total findings; fixes applied (verified: X, best-effort: Y, reverted: Z); deferred findings; design score and AI slop score, baseline → final; Detector: N → M (counted findings; "not installed" or "off" when it did not run).
 
-**PR Summary:** Include a one-line summary suitable for PR descriptions:
+**PR Summary**, one line for PR descriptions:
 > "Design review found N issues, fixed M. Design score X → Y, AI slop score X → Y."
 
 ---
 
 ## Phase 11: TODOS.md Update
 
-If the repo has a `TODOS.md`:
-
-1. **New deferred design findings** → add as TODOs with impact level, category, and description
-2. **Fixed findings that were in TODOS.md** → annotate with "Fixed by /design-review on {branch}, {date}"
+If the repo has a `TODOS.md`, add each new deferred finding as a TODO (impact, category, description), and annotate fixed ones already listed "Fixed by /design-review on {branch}, {date}".
 
 ---
 
@@ -1233,5 +1138,5 @@ already knows. A good test: would this insight save time in a future session? If
 The audit rule "Never read source code" governs the Phases 1-6 audit only; the Phase 8 fix loop reads and edits source.
 
 11. **Clean tree, one commit per fix, revert on regression, CSS-first, self-regulate** (Setup and Phase 8).
-12. **Only modify tests when generating regression tests in Phase 8e.5.** Never modify CI configuration. Never modify existing tests — only create new test files.
-13. **DESIGN.md export.** You MAY write a DESIGN.md file if the user accepts the offer from Phase 2. Write it in the open DESIGN.md format (front matter tokens plus the canonical sections, the Phase 6 template in /design-consultation); an existing file keeps its persisted format choice, and this skill never offers a conversion.
+12. **Tests only in Phase 8e.5, as new files.** Never modify existing tests or CI configuration.
+13. **DESIGN.md export.** Write DESIGN.md only if the user accepts the Phase 2 offer, in the open DESIGN.md format (front matter tokens plus the canonical sections, the Phase 6 template in /design-consultation); an existing file keeps its persisted format, and this skill never offers a conversion.

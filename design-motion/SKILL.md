@@ -2,8 +2,9 @@
 name: design-motion
 preamble-tier: 2
 version: 1.0.0
-description: "Design motion: animate an approved design into a seamless MP4 and GIF loop. Use for: animate this design, make a showcase loop. (gstack)"
+description: "Design motion: animate UI in code, or loop an approved design as MP4/GIF. Use for: animate this component, animate this design. (gstack)"
 triggers:
+  - animate this component
   - animate this design
   - make a showcase loop
   - turn the design into a video
@@ -125,6 +126,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | rebuilding the frame in Step 2 — the per-source rebuild, background, layout and the page's capture contract | `sections/fidelity.md` |
 | building the motion in Step 4 — the choreography kinds, one story per visual, the loop cycle, easing and the defaults | `sections/motion.md` |
 | the source is a Figma link and Step 0 printed FIGMA_TOKEN: set — the REST reference render and the layer export table | `sections/figma.md` |
+| product mode | `sections/product-motion.md` |
 
 ---
 
@@ -132,12 +134,12 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 - **Showcase or website decides the motion budget.** A showcase is an artifact: the motion is the content, so every visual gets its story. On a website gstack's rule holds: **one authored motion moment per page.** Animate the one section whose visual most needs explaining; ask before animating a second.
 - **Content never hides behind animation timing.** On a website the section renders complete with no script, under reduced motion, and before the intro fires. The intro is an enhancement that starts on an IntersectionObserver, never an opacity-0 block waiting for scroll.
-- **Only what the design has moves.** No added loading lines, glows, gradients or gradient text, no new copy (showcase accents excepted). Helpers a story needs (a cursor, a duplicate row) match the design and are absent from the still.
-- **No bounce.** Curves never pass 1 (the catalog's bounce-easing tell). Never `scale(0)` an object; only lines and bars grow from zero.
-- **Pulses, marquees and blinking carets are showcase-only accents** on elements that are live indicators, inputs or logo rows in the design. A shipped website keeps none of them running (catalog: pulsing-dot, marquee, blinking-cursor).
-- **Animate `transform`, `opacity`, `filter` and `clip-path` only** (plus a mask angle or `stroke-dashoffset` for sweeps). Blur stays at 14 px or less. Website transitions stay in gstack's 50 to 700 ms range; showcase timing is slower on purpose.
+- **No bounce, no `scale(0)`.** Curves never pass 1 (catalog: bounce-easing); only lines and bars grow from zero.
+- **Website and product motion follow the motion table** (product-motion section); sweeps may also move a mask angle or `stroke-dashoffset`. Showcase timing is slower on purpose.
 
 ## Step 0: Setup and source detection
+
+Product mode (Step 1) skips this step.
 
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
@@ -178,7 +180,10 @@ Replace `<name>` with a kebab-case name for the design. Later blocks write that 
 
 ## Step 1: Intake and the motion plan
 
-Decide the **context** first: inside a site's codebase, or when the request names a page, it is a **website**; a design with no site is a **showcase**. Unclear: ask once.
+Decide the **context** first: a component in a codebase (a menu, popover, toggle, dialog) is **product**; a site page, or a request naming one, is a **website**; a design with no site is a **showcase**. Unclear: ask once. Product mode leaves the rest of this skill:
+
+> **STOP.** Before product mode, Read `~/.claude/skills/gstack/design-motion/sections/product-motion.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
 
 Gather in one AskUserQuestion, only what the source does not settle: the context, which visuals should act out a story, the deliverables (showcase default: all three exports; website: the animated section in the site's code, exports only when asked), and whether a camera move is wanted (default none). Anything left: assume it and say so in one line.
 
