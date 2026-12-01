@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dayOneItems } from '../lib/autoplan-gate-items';
+import { ownerIndex, redactOwnerWords } from '../lib/autoplan-owner-words';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { SHADOW_PROMPT_VERSION } from '../lib/autoplan-shadow';
 import { parseReply, type GateList } from '../lib/gate-list';
@@ -181,5 +182,52 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(parsed.pending).toEqual([]);
     const chosen = Object.fromEntries(parsed.choices.map(c => [c.id, c.chosen]));
     expect(chosen).toEqual({ uc1: 'a', uc2: 'b' });
+  });
+
+  test('dayOneItems quote path preserves owner-words redaction and keeps concrete harms recommending leave-out', () => {
+    const vagueReason = 'policy not yet confirmed';
+    const quoteItems = dayOneItems({
+      firstVersion: true,
+      app: false,
+      lean: true,
+      words: {
+        status: 'ok',
+        quotes: [
+          { n: 1, who: 'The owner', text: 'include internal tickets', line: { kind: 'choice', size: 'one day', leave_out: vagueReason } },
+          { n: 2, who: 'The owner', text: 'sync external notes', line: { kind: 'choice', size: 'two days', leave_out: 'notes need a second helper permission' } },
+        ],
+      },
+      dayOne: { status: 'none', rows: [] },
+      cuts: [],
+      verified: new Set(),
+      ruled: new Set(),
+    }).filter(i => i.item_class === 'owner_choice');
+    expect(quoteItems).toHaveLength(2);
+    expect(quoteItems[0]!.recommended).toBe('a');
+    expect(quoteItems[0]!.recommended_basis).toMatch(/reason to leave it out: policy not yet confirmed/i);
+    expect(quoteItems[1]!.recommended).toBe('b');
+
+    const owner = ownerIndex([], { reasons: [vagueReason] });
+    const redacted = redactOwnerWords(quoteItems[0]!.recommended_basis!, owner);
+    expect(redacted.redacted).toBeGreaterThan(0);
+    expect(redacted.text).not.toContain(vagueReason);
+
+    for (const concreteHarm of [
+      'sends patient PII to an unvetted vendor, pending compliance review',
+      'chat needs to be safe for kids and moderation is not built',
+      'irreversible deletion with no undo, just to be safe until backups exist',
+    ]) {
+      const [item] = dayOneItems({
+        firstVersion: false,
+        app: false,
+        lean: true,
+        words: { status: 'none', quotes: [] },
+        dayOne: { status: 'none', rows: [] },
+        cuts: [`Asked for: feature x; leave out: ${concreteHarm}`],
+        verified: new Set(),
+        ruled: new Set(),
+      });
+      expect(item!.recommended, concreteHarm).toBe('b');
+    }
   });
 });

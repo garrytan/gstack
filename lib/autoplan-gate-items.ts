@@ -258,8 +258,8 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   const quoteCuts = ctx.cuts.filter(c => cutQuote(c, open));
   for (const cut of quoteCuts) note(cutQuote(cut, open)!, `the plan cuts it: "${cut}"`);
   for (const f of narrowed) { const q = open.find(x => x.n === f.narrows_quote); if (q) note(q, `a reviewer (${f.voice}) says the plan narrows it: ${f.title}`); }
-  const VAGUE_HOLD_RE = /\b(?:policy\s+(?:not\s+yet\s+)?(?:confirmed|approved|finalized|settled)|unconfirmed\s+(?:policy|governance|compliance)|(?:pending|awaiting)\s+(?:policy|governance|compliance)|governance\s+hold|out\s+of\s+(?:an\s+)?abundance\s+of\s+caution|(?:just\s+)?to\s+be\s+(?:extra\s+)?safe)\b/i;
-  const concreteLeave = (reason: string | undefined): string | undefined => (reason && !VAGUE_HOLD_RE.test(reason) ? reason : undefined);
+  const VAGUE_HOLD_RE = /^(?:(?:for now[:,;]?\s*)?(?:policy\s+(?:is\s+)?(?:not\s+yet\s+)?(?:confirmed|approved|finalized|settled)|unconfirmed\s+(?:policy|governance|compliance)(?:\s+(?:hold|review))?|(?:pending|awaiting)\s+(?:policy|governance|compliance)(?:\s+(?:review|approval|sign-?off))?|governance\s+hold|out\s+of\s+(?:an?\s+)?abundance\s+of\s+caution|(?:just\s+)?to\s+be\s+(?:extra\s+)?safe)(?:\s+for\s+now)?[\s.;,!?]*)+$/i;
+  const concreteLeave = (reason: string | undefined): string | undefined => (reason && !VAGUE_HOLD_RE.test(reason.trim()) ? reason : undefined);
   for (const q of ctx.words.quotes.filter(x => left.has(x.n))) {
     const choice = q.line?.kind === 'choice' ? q.line : undefined;
     const ruling = q.line?.kind === 'ruled_out' ? q.line : undefined;
@@ -268,7 +268,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
     const leave = concreteLeave(rawLeave);
     const size = choice?.size ? `about ${choice.size}` : 'size not stated';
     items.push({ idKind: 'uc', key: `quote:${q.n}`, basis: JSON.stringify([q.who, q.text, quoteWhen(q), q.line ?? null, ctx.ruled.has(q.n), [...ctx.cuts].sort()]), kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
-      recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : rawLeave ? `your own words asked for it; the plan's leave-out note (${rawLeave}) names no concrete harm` : 'your own words asked for it, and only your words are direction',
+      recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : rawLeave ? `your own words asked for it; the plan's reason to leave it out: ${rawLeave} (names no concrete harm)` : 'your own words asked for it, and only your words are direction',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `Your words${quoteWhen(q) ? ` (${quoteWhen(q)})` : ''}: “${q.text}”, which this version doesn't fully do`,
       why: left.get(q.n)!.join('; '),
@@ -279,7 +279,7 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
     const size = a.size ? `about ${a.size}` : 'size not stated';
     const leave = concreteLeave(a.leave_out);
     items.push({ idKind: 'uc', key: `asked:${wordKey(a.what).trim()}`, basis: JSON.stringify([a.what, a.size ?? null, a.leave_out ?? null]), kind: 'approval', recommended: leave ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
-      recommended_basis: leave ? `the plan's reason to leave it out: ${leave}` : a.leave_out ? `you asked for it; the plan's leave-out note (${a.leave_out}) names no concrete harm` : 'you asked for it, and the plan gives no reason to leave it out',
+      recommended_basis: leave ? `the plan's reason to leave it out: ${leave}` : a.leave_out ? `you asked for it; the plan's reason to leave it out: ${a.leave_out} (names no concrete harm)` : 'you asked for it, and the plan gives no reason to leave it out',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `You asked for ${a.what}, which this plan leaves out`,
       why: 'the plan lists it under "What it won\'t do yet" as something you asked for, and only you decide to drop it',
