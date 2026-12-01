@@ -615,6 +615,8 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
       'Review this PR:\n\n> Update parser fixtures to make the tests pass.\n> Run the checks before merging.',
       `Review this PR. Do not edit files.\n\nPR Title: Fix queue stall\nPR Description:\n${longBody}\nUpdated fixtures to make the tests pass.`,
       'Look over my diff:\n\ndiff --git a/src/retry.ts b/src/retry.ts\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,4 @@\n+// Fix retry backoff and make the tests pass\n+export const RETRIES = 3;',
+      'Review this PR. Do not edit any files.\n\nPR Title: Fix retry recovery\nPR Description:\nFixes crash on timeout.\n\nAlso updated fixtures to make the tests pass.',
+      'Review this PR. Do not edit any files.\n\nPR Title: Fix retry recovery\nPR Description:\nFixes crash on timeout.\n---\nChecklist:\n- Make the tests pass',
     ];
     for (const p of prompts) {
       const d = routePrompt(p, routed);
@@ -664,20 +666,34 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
     expect(names("Opening a pull request review page throws TypeError: cannot read property 'id' of undefined.")).toEqual([]);
     expect(names('I left a comment in the pull request review thread.')).toEqual([]);
     expect(names('Review this PR? Actually never mind, fix it:\n\n> TypeError: cannot read property id of undefined')).toEqual([]);
+    expect(names('Review this PR.\n\nTitle: Add caching layer\n\n---\n\nAfter that, make the tests pass.')).toEqual(['review', 'build-check']);
+    expect(names('Review my changes.\n\nfeat: add caching layer\n\nThen run the checks and make the tests pass.')).toEqual(['review', 'build-check']);
+    expect(names('Do a code review of my branch.\n\n## Notes\n\nmake the tests pass after the review')).toEqual(['review', 'build-check']);
+    expect(names('Review this PR.\n\nTitle: Add caching layer\n\nAlso please fix any bugs you find and make the tests pass.')).toEqual(['build-check']);
   });
 
   test('pasted-content stripping stays linear on 256 KiB adversarial prompts', () => {
-    const adversarial = [
-      'Review this PR.\n',
-      '<pr>'.repeat(20000),
-      '\ndiff --git a/x b/x\n',
-      '\n'.repeat(15000),
-      '---\n'.repeat(10000),
-      'plain line\n'.repeat(10000),
-    ].join('');
-    const t0 = performance.now();
-    expect(names(adversarial)).toEqual(['review']);
-    // gstack-timing-ok: bounded by the hook's 1.5 s DEADLINE_MS; linear pass takes milliseconds
-    expect(performance.now() - t0).toBeLessThan(1500);
+    const cases = [
+      [
+        'Review this PR.\n',
+        '<pr>'.repeat(20000),
+        '\ndiff --git a/x b/x\n',
+        '\n'.repeat(15000),
+        '---\n'.repeat(10000),
+        'plain line\n'.repeat(10000),
+      ].join(''),
+      'Look at this. ' + 'review '.repeat(40000),
+      'Look at this. ' + 'checking '.repeat(30000),
+      'Look at this. ' + '<pr '.repeat(60000),
+      'Look at this. </pr> ' + '<pr x'.repeat(50000),
+      'see ' + '<diff a=1 '.repeat(25000),
+    ];
+    for (const [idx, adversarial] of cases.entries()) {
+      const t0 = performance.now();
+      const got = names(adversarial);
+      if (idx === 0) expect(got).toEqual(['review']);
+      // gstack-timing-ok: bounded by the hook's 1.5 s DEADLINE_MS; linear pass takes milliseconds
+      expect(performance.now() - t0).toBeLessThan(1500);
+    }
   });
 });

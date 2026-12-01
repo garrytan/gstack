@@ -321,24 +321,26 @@ export function splitCode(prompt: string, keep?: RegExp): { prose: string; code:
 }
 
 const PASTED_TAG_NAME = 'pr[-_](?:title|body|description|diff|summary)|pull[-_]request|commit[-_]message|commits?|blockquote|quoted?|diff|patch|pr';
-const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^>]*)?>`, 'gi');
+const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
 const BLOCKQUOTE_LINE = /^ {0,3}>/;
 const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
 const DIFF_START = /^(?:diff --git |Index: \S|@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/;
 const DIFF_BODY = /^(?:diff --git |index [0-9a-f]+\.\.[0-9a-f]+|old mode |new mode |deleted file |new file |similarity index |rename (?:from|to) |Binary files |--- |\+\+\+ |@@ -\d|[+\- \\])/;
 const GIT_COMMIT_START = /^commit [0-9a-f]{7,40}\b/;
 const GIT_ONELINE = /^[0-9a-f]{7,40}\s+\S/;
-const CONVENTIONAL_COMMIT = /^(?:fix|feat|chore|refactor|perf|test|docs|ci|build|style|revert|bugfix|hotfix)(?:\([^)\n]+\))?!?:\s+\S/i;
+const CONVENTIONAL_COMMIT = /^(?:fix|feat|chore|refactor|perf|test|docs|ci|build|style|revert|bugfix|hotfix)(?:\([^)\n]{1,80}\))?!?:\s+\S/i;
 const EXPLICIT_PR_LABEL = /^(?:(?:pr|pull\s+request)\s*(?:#\d+\s*[:\u2014\u2013-]|\b(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info)\b\s*:)|commit\s+(?:title|subject|message|diff)\s*:)/i;
 const EXPLICIT_PR_HEADING = /^(?:(?:pr|pull\s+request)(?:\s+#\d+|\s+(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info))?|commit\s+(?:title|subject|message)|diff)\s*:?$/i;
 const REVIEW_PASTE_LABEL = /^(?:title|subject|description|body|summary|changes|diff|patch|author|branch|base(?:\s+branch)?|head(?:\s+branch)?|repo(?:sitory)?|files?(?:\s+changed)?|changed\s+files|commits?|pr|pull\s+request|test\s+plan|testing|motivation|background|context)\s*:/i;
+const REVIEW_PASTE_HEADING = /^(?:title|subject|description|body|summary|changes|what\s+changed|diff|patch|test\s+plan|testing|motivation|background|context|files?\s+changed|changed\s+files|commits?)\s*:?$/i;
 const THIRD_PERSON_PR = /^(?:this\s+(?:pr|pull\s+request|change|patch|commit|branch|diff)\b|(?:fixes|closes|resolves)\s+#\d+)/i;
 const USER_DIRECTIVE_START = /^(?:please|also|then|and|can\s+you|could\s+you|would\s+you|will\s+you|let'?s|make\s+sure|make\s+the\s+tests|run\s+the\s+checks|focus|check|don'?t|do\s+not|note\s*:|after|once|next|finally|instead)\b/i;
-const REVIEW_CONTEXT = /\b(?:code\s+review|pre-landing\s+review|(?:review(?:ing)?|look(?:ing)?\s+over|check(?:ing)?|audit(?:ing)?|inspect(?:ing)?)\b[^.!?\n]*\b(?:pr|pull[- ]requests?|diff|patch|changes?|commits?|branch|code))\b/i;
+const FOLLOW_UP_DIRECTIVE = /^(?:(?:please|can\s+you|could\s+you|would\s+you|let'?s)\b|(?:then|after\s+(?:that|the\s+review|reviewing)|once\s+(?:done|you)|next|finally),?\s+(?:please\s+)?(?:fix|make|run|check|review|test)\b|also\s+(?:please|fix|make|run|check|review|test)\b|(?:make\s+the\s+tests\s+pass|run\s+the\s+checks)\b)/i;
+const REVIEW_CONTEXT = /\b(?:code\s+review|pre-landing\s+review|(?:review(?:ing)?|look(?:ing)?\s+over|check(?:ing)?|audit(?:ing)?|inspect(?:ing)?)\b[^.!?\n]{0,80}\b(?:pr|pull[- ]requests?|diff|patch|changes?|commits?|branch|code))\b/i;
 const IMPERATIVE_REVIEW_LINE = /^(?:(?:(?:your\s+)?task|instructions?|request)\s*:\s*)?(?:(?:please|now|can\s+you|could\s+you|would\s+you|let'?s)\s+)?(?:(?:do|run|perform|give(?:\s+me)?)\s+(?:a\s+)?)?(?:code\s+review|pre-landing\s+review|review\s+(?:this|the|my)\s+(?:pr|pull[- ]request|changes?|diff)|review\s+pr\b|look\s+over\s+(?:this|the|my)\s+diff|check\s+(?:this|the|my)\s+diff)\b/i;
 const DESCRIPTIVE_FIX = /\b(?:(?:this|the)\s+(?:pr|pull[- ]request|change|patch|commit|diff)|it|that|which)\s+fixes\b|\bbug\s+fix(?:es)?\b/gi;
 const stripMdPrefix = (line: string) =>
-  line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)/, '$1').trim();
+  line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^(?:\*\*|__)([^\n]{1,200}?)(?:\*\*|__)/, '$1').trim();
 
 /** Strip matched same-line pasted tags in one linear pass and report any tag that opens a multi-line pasted block. */
 function stripLineTags(line: string, lineIdx: number, lastClose: Map<string, number>): { line: string; opened: string } {
@@ -404,7 +406,7 @@ function stripPastedContent(prompt: string): string {
     out.push(line);
     if (!line.trim()) { prevBlank = true; return; }
     if (!firstKept) firstKept = line;
-    if (!inReview && REVIEW_CONTEXT.test(prevKept ? `${prevKept} ${line}` : line)) inReview = true;
+    if (!inReview && REVIEW_CONTEXT.test(prevKept ? `${prevKept.slice(-120)} ${line}` : line)) inReview = true;
     prevKept = line;
     prevBlank = false;
     prevColon = line.trimEnd().endsWith(':');
@@ -430,9 +432,16 @@ function stripPastedContent(prompt: string): string {
     if (pastedFence) { if (closesFence(fm, pastedFence)) pastedFence = ''; continue; }
     if (pastedMode) {
       if (opensFence(fm)) { pastedFence = fm![1]; continue; }
-      if (HR_LINE.test(line) && pastedMode !== 'label') { pastedMode = ''; prevBlank = true; prevColon = false; continue; }
+      if (HR_LINE.test(line)) {
+        const afterHr = nextNonBlank[i] >= 0 ? lines[nextNonBlank[i]].trim() : '';
+        if (pastedMode !== 'label' || FOLLOW_UP_DIRECTIVE.test(afterHr) || IMPERATIVE_REVIEW_LINE.test(afterHr)) {
+          pastedMode = ''; prevBlank = true; prevColon = false; continue;
+        }
+        prevBlank = true; continue;
+      }
       if (!line.trim()) { prevBlank = true; continue; }
-      if (prevBlank && !inReview && IMPERATIVE_REVIEW_LINE.test(line.trim())) pastedMode = '';
+      const trimmed = line.trim();
+      if (prevBlank && (FOLLOW_UP_DIRECTIVE.test(trimmed) || (!inReview && IMPERATIVE_REVIEW_LINE.test(trimmed)))) pastedMode = '';
       else { prevBlank = false; continue; }
     }
     if (opensFence(fm)) { userFence = fm![1]; out.push(line); prevBlank = false; prevColon = false; continue; }
@@ -464,7 +473,9 @@ function stripPastedContent(prompt: string): string {
     }
     const plain = stripMdPrefix(line);
     const isHeading = /^ {0,3}#{1,6}\s+\S/.test(line);
+    const isH1 = /^ {0,3}#\s+\S/.test(line);
     const isExplicitPr = EXPLICIT_PR_LABEL.test(plain) || (isHeading && EXPLICIT_PR_HEADING.test(plain));
+    const isReviewHeading = isHeading && (isH1 || REVIEW_PASTE_HEADING.test(plain) || CONVENTIONAL_COMMIT.test(plain));
     if (HR_LINE.test(line)) {
       if (firstKept && (inReview || prevColon)) { pastedMode = 'rule'; prevBlank = true; continue; }
       const firstPlain = stripMdPrefix(firstKept);
@@ -474,7 +485,7 @@ function stripPastedContent(prompt: string): string {
       keepLine(line); continue;
     }
     if (isExplicitPr) { pastedMode = firstKept ? 'label' : 'leading'; prevBlank = false; continue; }
-    if (firstKept && inReview && (REVIEW_PASTE_LABEL.test(plain) || isHeading
+    if (firstKept && inReview && (REVIEW_PASTE_LABEL.test(plain) || isReviewHeading
       || ((prevBlank || prevColon) && (CONVENTIONAL_COMMIT.test(plain) || THIRD_PERSON_PR.test(plain) || GIT_ONELINE.test(plain) || isPastedTitle(i))))) {
       pastedMode = 'label'; prevBlank = false; continue;
     }
@@ -568,13 +579,12 @@ const READ_ONLY_SKILLS = new Set([
 ]);
 const isReadOnlySkill = (c: RouteCandidate) => c.gstack && READ_ONLY_SKILLS.has(baseName(c.skill));
 
-export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCandidate[] {
-  const { request, prose } = requestParts(prompt);
-  const scored = promptWindow(prose);
+function scoreRequest(parts: { request: string; prose: string }, skills: InstalledSkill[]): RouteCandidate[] {
+  const scored = promptWindow(parts.prose);
   const seq = tokens(scored);
   const promptSeq = ` ${seq.join(' ')} `;
   const promptSet = new Set(contentTokens(scored));
-  const reported = bugReport(request);
+  const reported = bugReport(parts.request);
   const out: RouteCandidate[] = [];
   for (const skill of skills) {
     let best: RouteCandidate | null = null;
@@ -603,6 +613,10 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
     || Number(isReadOnlySkill(b)) - Number(isReadOnlySkill(a))
     || b.matched - a.matched
     || a.skill.localeCompare(b.skill));
+}
+
+export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCandidate[] {
+  return scoreRequest(requestParts(prompt), skills);
 }
 
 /**
@@ -796,19 +810,19 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
   if (host === 'codex' && trimmed.startsWith('$')) return { route: null, reason: 'skill-mention', candidates: [] };
   if (promptKind(trimmed) !== 'typed') return { route: null, reason: 'agent-message', candidates: [] };
   const routed = skills.filter(isRouted).map(s => isGstackSkill(s) ? s : { ...s, triggers: s.triggers.filter(t => !claimsBugReports(t)) });
-  const { request, prose } = requestParts(prompt);
-  const candidates = scorePrompt(prompt, routed);
-  const window = promptWindow(prose);
+  const parts = requestParts(prompt);
+  const candidates = scoreRequest(parts, routed);
+  const window = promptWindow(parts.prose);
   const userAsksFix = words(window.replace(DESCRIPTIVE_FIX, ' ')).some(w => FIX_WORD.test(w));
   const asks = () => !userAsksFix
     && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
-  const defect = reportSigns(request).defect || (userAsksFix && reportSigns(prompt).defect);
+  const defect = reportSigns(parts.request).defect || (userAsksFix && reportSigns(prompt).defect);
   const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
   const seq = tokens(window);
   const mentionOnly = (trigger: string) => (nounPhrase(trigger) || reordered(seq, contentTokens(trigger))) && !asksForWork(window, trigger);
   const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
   const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
-  const asked = mentioned.length ? scorePrompt(prompt, routed.map(rescored)) : candidates;
+  const asked = mentioned.length ? scoreRequest(parts, routed.map(rescored)) : candidates;
   const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && asked.findIndex(o => o.skill === c.skill) === i)
     .slice(0, MAX_ROUTES);
   if (routes.length) return { route: routes[0], routes, candidates };
