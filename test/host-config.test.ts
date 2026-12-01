@@ -701,6 +701,7 @@ describe('host contract: one tier vocabulary everywhere', () => {
   const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
   const registrySrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-install-registry.sh'), 'utf8');
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const hostsDoc = fs.readFileSync(path.join(ROOT, 'docs', 'hosts.md'), 'utf8');
   const hostDoc = fs.readFileSync(path.join(ROOT, 'docs', 'ADDING_A_HOST.md'), 'utf8');
   const byTier = (tier: string) => ALL_HOST_CONFIGS.filter(c => c.tier === tier).map(c => c.name);
 
@@ -749,13 +750,13 @@ describe('host contract: one tier vocabulary everywhere', () => {
     expect(help).toContain('--host auto');
   });
 
-  test('README host matrix has one row per host with its tier and install command', () => {
-    const start = readme.indexOf('| Agent | Tier |');
-    expect(start, 'README has the host matrix').toBeGreaterThan(-1);
-    const rows = readme.slice(start).split('\n').slice(2).filter(l => l.startsWith('|'));
+  test('docs/hosts.md host matrix has one row per host with its tier and install command', () => {
+    const start = hostsDoc.indexOf('| Agent | Tier |');
+    expect(start, 'docs/hosts.md has the host matrix').toBeGreaterThan(-1);
+    const rows = hostsDoc.slice(start).split('\n').slice(2).filter(l => l.startsWith('|'));
     for (const c of ALL_HOST_CONFIGS) {
       const row = rows.find(r => r.includes(`\`--host ${c.name}\``));
-      expect(row, `README matrix row for ${c.name}`).toBeTruthy();
+      expect(row, `docs/hosts.md matrix row for ${c.name}`).toBeTruthy();
       expect(row!.split('|')[2].trim().toLowerCase()).toBe(c.tier);
       const safety = c.capabilities.safetyHooks === 'enforced' ? 'enforced' : 'advisory';
       expect(row!.toLowerCase()).toContain(safety);
@@ -773,6 +774,7 @@ describe('host contract: one tier vocabulary everywhere', () => {
   test('ADDING_A_HOST.md no longer claims zero setup code changes', () => {
     expect(hostDoc).not.toMatch(/zero code changes to setup/i);
     expect(readme).not.toMatch(/one TypeScript config file, zero code changes/i);
+    expect(hostsDoc).not.toMatch(/one TypeScript config file, zero code changes/i);
   });
 });
 
