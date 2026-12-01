@@ -470,7 +470,7 @@ describe.skipIf(!BASH)('SessionStart hook, security boundaries, and D1 user-root
       expect(status.stdout).toContain('status=not-installed');
     }
 
-    // Shell metacharacters in CLAUDE_CONFIG_DIR are single-quoted (never interpolated in double quotes).
+    // Shell metacharacters (including embedded single quotes under macOS Bash 3.2 compat32) are safely POSIX single-quoted.
     if (process.platform !== 'win32') {
       const metaBase = path.join(home, 'cfg"; echo INJECTED; #');
       const metaGstack = path.join(metaBase, 'skills', 'gstack');
@@ -479,6 +479,28 @@ describe.skipIf(!BASH)('SessionStart hook, security boundaries, and D1 user-root
       const metaHook = runSessionStart([], cleanEnv({ HOME: toPosixPath(home), CLAUDE_CONFIG_DIR: toPosixPath(metaBase) }), proj);
       expect(metaHook.status, metaHook.stderr).toBe(0);
       expect(metaHook.stdout).toContain(`cd '${toPosixPath(metaGstack)}' && ./setup`);
+
+      const sqBase = path.join(home, "O'Brien'; echo BREAKOUT; #");
+      const sqGstack = path.join(sqBase, 'skills', 'gstack');
+      fs.mkdirSync(sqGstack, { recursive: true });
+      fs.writeFileSync(path.join(sqGstack, 'setup'), '#!/usr/bin/env bash\nexit 0\n');
+      const expectedQuoted = `'${toPosixPath(sqGstack).replace(/'/g, "'\\''")}'`;
+      for (const compat of [undefined, '32', '42']) {
+        const sqHook = runSessionStart(
+          [],
+          cleanEnv({ HOME: toPosixPath(home), CLAUDE_CONFIG_DIR: toPosixPath(sqBase), BASH_COMPAT: compat }),
+          proj,
+        );
+        expect(sqHook.status, sqHook.stderr).toBe(0);
+        expect(sqHook.stdout).toContain(`cd ${expectedQuoted} && ./setup`);
+        const evalCheck = spawnSync(BASH!, ['-c', `printf '%s' ${expectedQuoted}`], {
+          cwd: proj,
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        expect(evalCheck.status, evalCheck.stderr).toBe(0);
+        expect(evalCheck.stdout).toBe(toPosixPath(sqGstack));
+      }
     }
 
     // Embedded newline in CLAUDE_CONFIG_DIR cannot forge a standalone status=ready line or shell command.

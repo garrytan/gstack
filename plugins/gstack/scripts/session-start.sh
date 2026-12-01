@@ -35,7 +35,21 @@ sanitize_line() {
 
 shell_quote() {
   local _s="$1"
-  printf "'%s'" "${_s//\'/\'\\\'\'}"
+  local _out=""
+  local _sq="'"
+  while :; do
+    case "$_s" in
+      *"$_sq"*)
+        _out="${_out}${_s%%"$_sq"*}'\\''"
+        _s="${_s#*"$_sq"}"
+        ;;
+      *)
+        _out="${_out}${_s}"
+        break
+        ;;
+    esac
+  done
+  printf "'%s'" "$_out"
 }
 
 USER_HOME="${HOME:-}"
