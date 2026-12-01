@@ -7,6 +7,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ruledCarries } from '../lib/review-targeted-delta';
+import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
+import { ruledChangeSince } from '../lib/ship-receipt-depth';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(120_000);
@@ -91,5 +93,45 @@ describe('gstack-review-plan schedules targeted when all changed paths are ruled
     expect(next(p.stdout)).toStartWith('NEXT: targeted (');
     expect(p.stdout).not.toContain('SKIP: targeted-only read');
     expect(ruledCarries(repo.work, passHead, head, 'main')).toBe(false);
+  });
+
+  test('planner and receipt ruledChangeSince agree when an ordinary file is ruled and an excluded doc is unruled', () => {
+    const repo = makeFixtureRepo({ policy: { ...BASE_POLICY, review_exclude_paths: ['docs/evals/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION } });
+    repos.push(repo);
+    const write = (files: Record<string, string>, msg: string) => {
+      for (const [p, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(repo.work, p)), { recursive: true });
+        fs.writeFileSync(path.join(repo.work, p), text);
+      }
+      repo.git('add', '-A');
+      repo.git('commit', '-q', '-m', msg);
+      return repo.git('rev-parse', 'HEAD');
+    };
+    const log = fs.readFileSync(path.join(repo.work, 'CHANGELOG.md'), 'utf8');
+    repo.git('checkout', '-q', '-b', 'feat');
+    const passHead = write({
+      'src/billing.ts': MONEY_CODE,
+      'src/util.ts': UTIL,
+      'docs/evals/notes.md': '# Evals\n\nInitial.\n',
+      'CHANGELOG.md': log.replace('## [1.2.3.0]', '## [Unreleased]\n\n- charge() caps spend\n\n## [1.2.3.0]'),
+    }, 'feat');
+    const ran = patchAt(repo, passHead);
+    const head = write({
+      'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'),
+      'docs/evals/notes.md': '# Evals\n\nUpdated excluded note.\n',
+    }, 'ruled runtime edit plus unruled excluded doc');
+    expect(rule(repo, 'src/util.ts', head).status).toBe(0);
+    const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(p.status, p.stderr).toBe(0);
+    expect(next(p.stdout)).toStartWith('NEXT: done (');
+    expect(p.stdout).toContain('SKIP: targeted-only read');
+    const excluded = new Set(['docs/evals/notes.md']);
+    const savedEnv = { ...process.env };
+    try {
+      Object.assign(process.env, repo.env, ENV);
+      delete process.env.GSTACK_APPROVALS_DIR;
+      expect(ruledCarries(repo.work, 'main', passHead, ran, excluded)).toBe(true);
+      expect(ruledChangeSince(repo.work, passHead, head, 'main', [], excluded)?.map(n => n.finding)).toEqual(['edit:src/util.ts']);
+    } finally { process.env = savedEnv; }
   });
 });

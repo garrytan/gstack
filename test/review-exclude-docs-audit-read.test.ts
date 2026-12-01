@@ -43,7 +43,7 @@ function auditedAfterReview(lines = ['A token is read from the store and retried
     '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre,
     '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }), ...extra]);
   const record = (over: Record<string, unknown>) => { const f = path.join(repo.root, 'docs-read.json'); fs.writeFileSync(f, JSON.stringify({ head, paths: [DOC], reviewer: 'claude-opus-5-5', verdict: 'clean', ...over })); return f; };
-  return { repo, head, body, writeReceipt, record };
+  return { repo, head, body, reviewed, writeReceipt, record };
 }
 const packetOf = (err: string) => /reads (\S+\.md)/.exec(err)?.[1];
 const shaOf = (err: string) => /"packet_sha256":"([0-9a-f]{64})"/.exec(err)?.[1];
@@ -197,5 +197,34 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     expect({ status: ok.status, err: ok.status === EXIT.ok ? '' : ok.err }).toEqual({ status: EXIT.ok, err: '' });
     expect(ok.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
     expect(ok.err).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
+  }, 240_000);
+
+  test('combined Step 14.5 docs audit requiring a scoped docsRead and a later ruled edit emits packet and binds docsRead at real HEAD', () => {
+    const s = auditedAfterReview();
+    const env = { GSTACK_APPROVALS_MIRROR: '0' };
+    commit(s.repo, { 'docs/guides/ruled-after.md': '# Ruled\n\nAdded after docs audit.\n' }, 'ruled edit after docs audit');
+    const head = s.repo.git('rev-parse', 'HEAD');
+    expect(runBin(s.repo, 'gstack-approvals', ['rule', '--finding', 'edit:docs/guides/ruled-after.md', '--head', head, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env).status).toBe(0);
+    const rulings = runBin(s.repo, 'gstack-approvals', ['rulings'], env).out.trim();
+    fs.writeFileSync(s.body, `## Summary\n\nChange.\n\n${rulings}\n`);
+    const post = path.join(s.repo.root, 'ship-docs-1-post.json');
+    const pre = path.join(s.repo.root, 'docs-audit.json');
+    const writeAtHead = (extra: string[] = []) => runBin(s.repo, 'gstack-ship-receipt', [
+      'write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', s.body,
+      '--review-exclude', s.reviewed, '--docs-post', post, '--docs-pre', pre,
+      '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }),
+      ...extra,
+    ], env);
+    const ask = writeAtHead();
+    expect(ask.status).toBe(EXIT.fail);
+    expect(ask.err).toContain('RECEIPT_DOCS_AUDIT_READ');
+    const sha = shaOf(ask.err);
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    const readRec = path.join(s.repo.root, 'docs-read-at-head.json');
+    fs.writeFileSync(readRec, JSON.stringify({ head, paths: [DOC], reviewer: 'claude-opus-5-5', verdict: 'clean', packet_sha256: sha }));
+    const bound = writeAtHead(['--docs-audit-read', readRec]);
+    expect(bound.status, bound.err).toBe(EXIT.ok);
+    expect(bound.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
+    expect(bound.err).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
   }, 240_000);
 });

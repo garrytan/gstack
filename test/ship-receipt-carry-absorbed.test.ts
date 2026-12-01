@@ -79,6 +79,18 @@ describe('receipt carry across a base merge that landed one of the branch\'s hun
     expect(absorbedByBase(f.work, { reviewedBase: before, reviewed: after, currentBase: after, current: after }, 'link')).toBe(false);
   });
 
+  test('an identically added binary asset or symlink (absent at reviewedBase) still carries via exact key match', () => {
+    const f = shipFixture({ [LIST]: list(ALL) }, { [CODE]: code(6) });
+    ships.push(f);
+    const reviewedBase = f.git('rev-parse', 'HEAD').stdout.trim();
+    fs.writeFileSync(path.join(f.work, 'icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
+    fs.symlinkSync('target-a', path.join(f.work, 'added-link'));
+    f.commit('add binary and symlink');
+    const after = f.git('rev-parse', 'HEAD').stdout.trim();
+    expect(absorbedByBase(f.work, { reviewedBase, reviewed: after, currentBase: after, current: after }, 'icon.png')).toBe(true);
+    expect(absorbedByBase(f.work, { reviewedBase, reviewed: after, currentBase: after, current: after }, 'added-link')).toBe(true);
+  });
+
   // Value: protects=the fail-closed controls; fails_when=a resolution that drops or edits a branch hunk main never landed, or that
   //   restores an entry main deleted, carries; seam=absorbedByBase and gstack-ship-receipt carry
   test('a resolution that also drops a hunk main never landed, edits a line, or keeps an entry main removed still refuses', () => {

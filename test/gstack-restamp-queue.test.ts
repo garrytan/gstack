@@ -698,6 +698,7 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
       "if (process.argv.includes('--check')) { if (fs.readFileSync('generated/behavior-changes.md', 'utf8') !== out) { console.error('row order mismatch'); process.exit(1); } process.exit(0); }",
       "fs.mkdirSync('generated', { recursive: true });",
       "fs.writeFileSync('generated/behavior-changes.md', out);",
+      "fs.appendFileSync('generated/runs.log', top + '\\n');",
     ].join('\n') + '\n';
     const repo = fixture({
       policy: {
@@ -705,7 +706,7 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
         bump: 'patch',
         queue_mode: 'stamp-at-merge',
         release_tool: 'node gen-behavior.js',
-        release_outputs: ['generated/behavior-changes.md'],
+        release_outputs: ['generated/behavior-changes.md', 'generated/runs.log'],
         stamp_paths: ['src/behavior-changes.ts', 'generated/behavior-changes.md'],
         changelog_fragments: { dir: 'changelog.d' },
         min_gstack_version: '1.91.336.0',
@@ -737,16 +738,11 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
     const check = spawnSync('node', ['gen-behavior.js', '--check'], { cwd: repo.work, encoding: 'utf8', timeout: 30_000 });
     expect(check.status, check.stderr + '\nactual:\n' + readFile(repo, 'generated/behavior-changes.md')).toBe(0);
     expect(readFile(repo, 'generated/behavior-changes.md')).toMatch(/## \[1\.2\.4\.0\][\s\S]*- v1\.2\.4\.0: zeta new change\n- v1\.2\.3\.1: alpha change\n- v1\.2\.2\.0: older change\n/);
+    // Non-idempotent append log must show release_tool ran exactly once for 1.2.4.0 (never twice).
+    expect(readFile(repo, 'generated/runs.log').split('\n').filter(l => l.includes('1.2.4.0'))).toHaveLength(1);
   });
 
-  test('release_tool refresh refuses if the tool modifies CHANGELOG.md or recreates a folded fragment after changelog stage', () => {
-    const rogueScript = [
-      "const fs = require('node:fs');",
-      "const cl = fs.readFileSync('CHANGELOG.md', 'utf8');",
-      "if (cl.includes('## [1.2.4.0]')) fs.writeFileSync('CHANGELOG.md', cl + '\\n- rogue line\\n');",
-      "fs.mkdirSync('generated', { recursive: true });",
-      "fs.writeFileSync('generated/behavior-changes.md', '# out\\n');",
-    ].join('\n') + '\n';
+  test('release_tool after changelog refuses recreating folded fragments and re-validates CHANGELOG edits', () => {
     const repo = fixture({
       policy: {
         ...BASE_POLICY,
@@ -758,7 +754,7 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
         min_gstack_version: '1.91.336.0',
       },
     });
-    fs.writeFileSync(path.join(repo.work, 'rogue.js'), rogueScript);
+    fs.writeFileSync(path.join(repo.work, 'rogue.js'), "const fs = require('node:fs'); fs.writeFileSync('changelog.d/feat.md', '- put back\\n');\n");
     fs.mkdirSync(path.join(repo.work, 'changelog.d'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, 'changelog.d/README.md'), '# fragments\n');
     repo.git('add', '-A');
@@ -770,6 +766,15 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
     repo.git('push', '-q', 'origin', 'main');
     const r = restamp(repo, ['--release', '--base', 'main', '--json']);
     expect(r.status).toBe(EXIT.refused);
-    expect(JSON.parse(r.out)).toMatchObject({ code: 'RESTAMP_OUTPUT_OUTSIDE_ALLOWED', message: expect.stringContaining('CHANGELOG.md') });
+    expect(JSON.parse(r.out)).toMatchObject({ code: 'RESTAMP_OUTPUT_OUTSIDE_ALLOWED', message: expect.stringContaining('changelog.d/feat.md') });
+
+    // A release_tool that duplicates a heading in CHANGELOG.md is caught by re-running checkChangelog.
+    fs.writeFileSync(path.join(repo.work, 'rogue.js'), "const fs = require('node:fs'); const cl = fs.readFileSync('CHANGELOG.md', 'utf8'); fs.writeFileSync('CHANGELOG.md', cl.replace('## [1.2.4.0]', '## [1.2.4.0] - 2026-10-03\\n\\n- dup\\n\\n## [1.2.4.0]'));\n");
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'corrupting changelog tool');
+    repo.git('push', '-q', 'origin', 'main');
+    const dup = restamp(repo, ['--release', '--base', 'main', '--json']);
+    expect(dup.status).toBe(EXIT.refused);
+    expect(JSON.parse(dup.out)).toMatchObject({ code: 'CHANGELOG_DUPLICATE_HEADING' });
   });
 });

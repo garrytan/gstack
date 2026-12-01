@@ -536,6 +536,22 @@ describe('public ship receipt strips home-directory paths from pregate requires_
     const rec = extractReceipt(w.stdout).receipt;
     expect(publicReceiptLeaks(rec)).toEqual([]);
     expect(rec?.requires_remote?.[0]).toContain('receipt=remote-gate.log sha256=abcdef012345');
+
+    // Legacy home paths containing spaces (Windows and macOS) must redact the whole path through sha256=, never leaking user or directory names.
+    for (const raw of [
+      `remote-gate tree=${pg.tree.slice(0, 12)} tests=3 receipt=C:\\Users\\Jane Doe\\private-client\\run.log sha256=abcdef012345`,
+      `remote-gate tree=${pg.tree.slice(0, 12)} tests=3 receipt=/Users/Jane Doe/private-client/run.log sha256=abcdef012345`,
+    ]) {
+      pg.requires_remote = [{ ...pg.requires_remote[0], receipt: raw }];
+      fs.writeFileSync(pregatePath, JSON.stringify(pg));
+      const w2 = write(f, body, ['--pregate', pregatePath]);
+      expect(w2.status, w2.stderr).toBe(EXIT.ok);
+      const r2 = extractReceipt(w2.stdout).receipt;
+      expect(publicReceiptLeaks(r2)).toEqual([]);
+      expect(r2?.requires_remote?.[0]).toContain('receipt=run.log sha256=abcdef012345');
+      expect(r2?.requires_remote?.[0]).not.toContain('Jane');
+      expect(r2?.requires_remote?.[0]).not.toContain('private-client');
+    }
   });
 });
 

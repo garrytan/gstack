@@ -253,7 +253,7 @@ function main(): number {
     const pairs = status ? Array.from({ length: status.length >> 1 }, (_, i) => [status[2 * i]!, status[2 * i + 1]!] as const) : undefined;
     const changed = pairs?.map(([, p]) => p);
     const spaced = changed?.filter(p => /\s/.test(p)) ?? [];
-    const rulable = changed?.filter(p => !spaced.includes(p) && !routed?.ruled.has(p) && !stamps.has(p));
+    const rulable = changed?.filter(p => !spaced.includes(p) && !routed?.ruled.has(p) && !stamps.has(p) && !active?.excluded.has(p));
     const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
     const rule = (finding: string) => `gstack-approvals rule --finding ${finding} --head ${head} --reason '<why it ships as a note>' --by '<the owner>' --words '<their exact words>' --owner-ref <thread code>:<message id>`;
     plan.next.reason += `; if the owner rules instead that the edit ships as a disclosed note, record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): ${rulable?.length ? rulable.map(p => rule(quote(`edit:${p}`))).join(' && ') : rule("'edit:<path>'")}, then rerun finish, which routes each ruled path at the ruled bytes as RULED_EDIT${spaced.length ? `; ${spaced.map(quote).join(', ')} cannot be ruled (a finding holds no whitespace), so a change there keeps the fix and runs /gstack-ship again` : ''}`;

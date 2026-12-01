@@ -299,7 +299,7 @@ const treatment = (x: ActiveExclusion, p: string) => (x.excluded.has(p) ? 'exclu
  * snapshot included, refuses with `why`.
  */
 /** Verify that resetting only verified edit:<path> ruled paths to a prior commit on HEAD's first-parent history rebuilds the reviewed review_exclude selection. */
-function ruledExcludeBinds(root: string, base: string, head: string, review: { exclude: Exclusion; tagged: ReadonlySet<string> | null }, given: string, docsPost?: string, docsPre?: string): { ok: true; line: string } | { ok: false } {
+function ruledExcludeBinds(root: string, base: string, head: string, review: { exclude: Exclusion; tagged: ReadonlySet<string> | null }, given: string, docsPost?: string, docsPre?: string, docsRead?: string): { ok: true; line: string; read?: DocsAuditRead } | { ok: false; why?: string; packet?: { text: string; sha256: string; paths: string[] } } {
   const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
   if (!edits.length) return { ok: false };
   const editPaths = [...new Set(edits.map(n => n.finding.slice('edit:'.length)).filter(Boolean))].sort();
@@ -319,6 +319,7 @@ function ruledExcludeBinds(root: string, base: string, head: string, review: { e
   const treeEntry = (rev: string, p: string) => run(['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', p]).out.split('\0').find(l => l.endsWith(`\t${p}`)) ?? '';
   const headEntries = new Map(ruledPaths.map(p => [p, treeEntry(head, p)]));
   const seen = new Set<string>([ruledPaths.map(p => headEntries.get(p)).join('\0')]);
+  let pending: { ok: false; why?: string; packet?: { text: string; sha256: string; paths: string[] } } | null = null;
   try {
     for (const rev of revs) {
       const revEntries = ruledPaths.map(p => [p, treeEntry(rev, p)] as const);
@@ -336,22 +337,23 @@ function ruledExcludeBinds(root: string, base: string, head: string, review: { e
       const now = review.exclude.state === 'active' ? review.exclude.record.digest : 'none';
       if (matched) return { ok: true, line: `REVIEW_EXCLUDE_RULED_EDIT: reviewed=${short(given)} head=${short(now)} files=${changedRuled.join(',')} (the selection changed only by verified ruled edits; the receipt records HEAD's)` };
       if (docsPost !== undefined && before.state === 'active') {
-        const sub = writeExcludeBinds(root, base, c.out, { exclude: before, tagged: review.tagged }, given, docsPost, docsPre, undefined, false);
-        if (sub.ok && !sub.read) return { ok: true, line: `${sub.line ? `${sub.line}; ` : ''}REVIEW_EXCLUDE_RULED_EDIT: reviewed=${short(given)} head=${short(now)} files=${changedRuled.join(',')} (the selection changed only by Step 14.5 docs audit and verified ruled edits; the receipt records HEAD's)` };
+        const sub = writeExcludeBinds(root, base, c.out, { exclude: before, tagged: review.tagged }, given, docsPost, docsPre, docsRead, false, head);
+        if (sub.ok) return { ok: true, ...(sub.read ? { read: sub.read } : {}), line: `${sub.line ? `${sub.line}; ` : ''}REVIEW_EXCLUDE_RULED_EDIT: reviewed=${short(given)} head=${short(now)} files=${changedRuled.join(',')} (the selection changed only by Step 14.5 docs audit and verified ruled edits; the receipt records HEAD's)` };
+        if (sub.packet) pending ??= sub;
       }
     }
   } finally { fs.rmSync(index, { force: true }); }
-  return { ok: false };
+  return pending ?? { ok: false };
 }
 
-export function writeExcludeBinds(root: string, base: string, head: string, review: { exclude: Exclusion; tagged: ReadonlySet<string> | null }, flagged: string | undefined, docsPost: string | undefined, docsPre?: string, docsRead?: string, allowRuled = true): { ok: true; line?: string; read?: DocsAuditRead } | { ok: false; why?: string; packet?: { text: string; sha256: string; paths: string[] } } {
+export function writeExcludeBinds(root: string, base: string, head: string, review: { exclude: Exclusion; tagged: ReadonlySet<string> | null }, flagged: string | undefined, docsPost: string | undefined, docsPre?: string, docsRead?: string, allowRuled = true, readHead = head): { ok: true; line?: string; read?: DocsAuditRead } | { ok: false; why?: string; packet?: { text: string; sha256: string; paths: string[] } } {
   const x = review.exclude;
   const given = flagged ?? 'none';
   const now = x.state === 'active' ? x.record.digest : 'none';
   if (now === given) return { ok: true };
   if (flagged !== undefined && carryExcludeBinds(x, { review_exclude: reviewedRecord(root, base, x, given) })) return { ok: true, line: `REVIEW_EXCLUDE_POLICY_MOVED: reviewed=${short(given)} head=${short(now)} (the base policy changed since the review and gives the PR's files the same selection; the receipt records HEAD's)` };
   if (docsPost === undefined || x.state !== 'active') return allowRuled && flagged !== undefined && x.state !== 'refused' ? ruledExcludeBinds(root, base, head, review, given) : { ok: false };
-  const tryRuled = () => (allowRuled && flagged !== undefined ? ruledExcludeBinds(root, base, head, review, given, docsPost, docsPre) : { ok: false as const });
+  const tryRuled = () => (allowRuled && flagged !== undefined ? ruledExcludeBinds(root, base, head, review, given, docsPost, docsPre, docsRead) : { ok: false as const });
   const no = (why: string) => ({ ok: false as const, why: `--docs-post ${docsPost}: ${why}` });
   const list = (v: unknown): v is string[] => Array.isArray(v) && v.every(p => typeof p === 'string');
   const snapshot = (file: string): { head: string; audit_id?: unknown; run_id?: unknown; earlier?: unknown; staged: string[]; unstaged: string[]; untracked: string[]; hashes: Record<string, unknown> } | string => {
@@ -388,8 +390,8 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
   };
   const named = new Set([...post.staged, ...post.unstaged, ...post.untracked]);
   for (const p of changed) {
-    if (!named.has(p)) { const ruled = tryRuled(); return ruled.ok ? ruled : no(`${p} changed after the snapshot's HEAD ${short(at)}, and the snapshot does not name it as an uncommitted audit file`); }
-    if (!holds(head, p, post.hashes[p] ?? null)) { const ruled = tryRuled(); return ruled.ok ? ruled : no(`${p} at HEAD is not the content the snapshot recorded (an edit after the audit)`); }
+    if (!named.has(p)) { const ruled = tryRuled(); return ruled.ok || ruled.packet ? ruled : no(`${p} changed after the snapshot's HEAD ${short(at)}, and the snapshot does not name it as an uncommitted audit file`); }
+    if (!holds(head, p, post.hashes[p] ?? null)) { const ruled = tryRuled(); return ruled.ok || ruled.packet ? ruled : no(`${p} at HEAD is not the content the snapshot recorded (an edit after the audit)`); }
   }
   const auditFiles = pre ? changed.filter(p => !(p in pre.hashes) || pre.hashes[p] !== post.hashes[p]) : changed;
   const bindAudits = (carried: CarriedAudit[]): { ok: true; line: string; read?: DocsAuditRead } | { ok: false; why: string; retry?: true; matched?: true; packet?: { text: string; sha256: string; paths: string[] } } => {
@@ -454,7 +456,7 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
     const packet = docsAuditPacket(root, head, paths.map(p => ({ path: p, before: befores.get(p) ?? null })));
     if (!packet.ok) return late(packet.why);
     if (docsRead === undefined) return { ok: false, why: `${paths.join(',')} ${paths.length === 1 ? 'is a doc' : 'are docs'} the reviewers read, edited by the docs audit after the review`, matched: true, packet: { text: packet.text, sha256: packet.sha256, paths } };
-    const record = readDocsAuditRead(docsRead, head, paths, packet.sha256);
+    const record = readDocsAuditRead(docsRead, readHead, paths, packet.sha256);
     if (!record.ok) return late(record.why);
     return { ok: true, line: `${line}; read=${paths.join(',')} by ${record.read.reviewer}`, read: record.read };
   };
@@ -466,7 +468,7 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
     if (!r.retry) break;
   }
   const ruled = tryRuled();
-  return ruled.ok ? ruled : first!;
+  return ruled.ok || ruled.packet ? ruled : first!;
 }
 /** The queue's refusal when carryExcludeBinds does not bind the receipt at `head`; null when it does. */
 export function excludeMismatch(x: Exclusion, r: ShipReceipt, head: string, base: string): string | null {
@@ -674,11 +676,12 @@ export const plainDocsSince = (root: string, from: string, head: string, base: s
  * never carries the record past it. A targeted record carries across such a change only when nothing in it carries a targeted
  * class (parseReviewTargeted, HARN-1 #638). `carried` paths (baseMovedSince) need no ruling: a base merge alone moved them.
  */
-export function ruledChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = []): RuledNote[] | null {
+export function ruledChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): RuledNote[] | null {
   const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
-  const change = edits.length ? productChangeSince(root, base, from, head, carried) : null;
+  const skip = excluded?.size ? [...new Set([...carried, ...excluded])] : carried;
+  const change = edits.length ? productChangeSince(root, base, from, head, skip) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
-  if (!c || c.errors.length || !c.paths.length || docsChangeSince(root, from, head, base, carried)?.verdict === 'claim') return null;
+  if (!c || c.errors.length || !c.paths.length || docsChangeSince(root, from, head, base, skip)?.verdict === 'claim') return null;
   const { ruled } = ruledEdits(root, c.paths, head, edits);
   return ruled.size === c.paths.length ? [...ruled.values()] : null;
 }

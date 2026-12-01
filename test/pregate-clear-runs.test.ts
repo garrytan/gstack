@@ -547,6 +547,10 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     expect(tooMany).toMatchObject({ refused: 'usage', message: expect.stringContaining('accepts one --run-url') });
     const tooManyComma = clearDecision({ ...file, requires_remote: [backend] }, 'test_backend/ubicloud', { runUrl: `${u1},${u2}` }, repo.work);
     expect(tooManyComma).toMatchObject({ refused: 'usage', message: expect.stringContaining('accepts one --run-url') });
+    for (const qUrl of [`${u1}?labels=macos,arm64`, `${u1}?labels=macos,123`]) {
+      const qRes = clearDecision({ ...file, requires_remote: [backend] }, 'test_backend/ubicloud', { runUrl: qUrl }, repo.work);
+      expect(qRes).toEqual({ receipt: `attested:${qUrl}`, attested: true });
+    }
 
     // CLI path: repeated --run-url and comma-joined --run-url must both reach clearByRuns with 2 refs (not "got 1").
     if (process.platform === 'win32') return;

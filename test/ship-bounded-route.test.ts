@@ -253,6 +253,53 @@ describe('base-merge isolation in boundedPaths and --reviewed-base ahead of the 
     expect([bad.status, lineOf(bad.stdout, 'ROUTE_BOUNDED_REFUSED')]).toEqual([3, expect.stringContaining('.gstack/pregate.json changes run_profiles')]);
   });
 
+  test('three-way conflict on .gstack/pregate.json refuses bounded routing instead of falling back to unmerged reviewed baseline', () => {
+    const profile1 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan'], artifact: 'tested-tree' };
+    const profile2 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan', 'required-check'], artifact: 'tested-tree' };
+    const f = fx({ '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }) });
+    f.write({ '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'], 'src/branch.ts': ['test/branch.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }) });
+    f.commit('branch adds initial mapping');
+    const reviewed = wtree(f);
+    const reviewedBase = mergeBase(f);
+    const post = snapshot(f);
+    // Base modifies the same JSON region (both dependencies and run_profiles), causing a real three-way merge conflict.
+    f.advanceBase({ '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'], 'src/base.ts': ['test/base.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile2 } }) });
+    f.git('fetch', '-q', 'origin');
+    f.git('merge', '-q', '--no-edit', 'origin/main');
+    // Conflict resolution retains reviewed run_profiles (dropping required-check!) and adds a new dependency.
+    f.write({ '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'], 'src/branch.ts': ['test/branch.test.ts'], 'src/late.ts': ['test/late.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }) });
+    f.commit('resolve conflict dropping base check');
+    const r = finish(f, reviewed, post, ['--reviewed-base', reviewedBase]);
+    expect([r.status, lineOf(r.stdout, 'ROUTE_BOUNDED_REFUSED')]).toEqual([3, expect.stringContaining('.gstack/pregate.json could not build a clean base-merged baseline')]);
+  });
+
+  test('contextPacket uses merged baseline so a >200-line base bookkeeping update plus a 1-line PR row stays under the packet cap', () => {
+    const baseTsv = Array.from({ length: 220 }, (_, i) => `f${i}\t10`).join('\n') + '\n';
+    const movedTsv = Array.from({ length: 220 }, (_, i) => `f${i}\t${i === 0 ? 10 : 20}`).join('\n') + '\n';
+    const f = fx({
+      '.gstack/ship-policy.json': JSON.stringify({ bookkeeping: ['scripts/*-baseline.tsv'], min_gstack_version: BOOKKEEPING_KEY_VERSION }) + '\n',
+      'scripts/size-baseline.tsv': baseTsv,
+    });
+    const reviewed = wtree(f);
+    const reviewedBase = mergeBase(f);
+    const post = snapshot(f);
+    f.advanceBase({ 'scripts/size-baseline.tsv': movedTsv });
+    mergeMain(f);
+    f.write({ 'scripts/size-baseline.tsv': movedTsv.replace('f0\t10', 'f0\t12') });
+    f.commit('post-review: update one baseline row');
+    const r = finish(f, reviewed, post, ['--reviewed-base', reviewedBase]);
+    expect(lineOf(r.stdout, 'ROUTE'), r.stdout).toMatch(/ behavior=0 .* bounded=1$/);
+    expect(r.stdout).not.toContain('ROUTE_BOUNDED_REFUSED:');
+    expect(r.stdout).toContain('bounded edits since review in scripts/size-baseline.tsv (bookkeeping): one scoped reader');
+    const pktPath = /reads (\S+scoped-review-[0-9a-f]+\.md)/.exec(r.stdout)?.[1];
+    expect(pktPath).toBeTruthy();
+    const pkt = fs.readFileSync(pktPath!, 'utf8');
+    const changedSection = pkt.split('Reviewed hunks')[0] ?? '';
+    expect(changedSection).toContain('-f0\t10');
+    expect(changedSection).toContain('+f0\t12');
+    expect(changedSection).not.toContain('+f100\t20');
+  });
+
   // Value: protects=passing origin/main's tip at review time as --reviewed-base (ahead of the reviewed commit's merge base)
   //   normalizes to the reviewed commit's actual merge base instead of diffing base commits backwards into behavior=N;
   //   fails_when=route diffs tip..reviewed and routes base-only files including .gstack/pregate.json into behavior; seam=lib/ship-release.ts route

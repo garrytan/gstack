@@ -311,7 +311,11 @@ export type ClearDecision = { receipt: string; attested: boolean; substitution?:
  * base declares remote_gate_runs. `flaky` (`--flaky-exception`) takes runs with failures the same way under an owner's
  * grant (lib/pregate/flaky-exception.ts).
  */
-const expandRunRefs = (refs: readonly string[]): string[] => refs.flatMap(r => r.includes(',') ? r.split(',').map(s => s.trim()) : [r.trim()]);
+const expandRunRefs = (refs: readonly string[]): string[] => refs.flatMap(r => {
+  const t = r.trim();
+  const parts = t.split(/,(?=\s*(?:https?:\/\/|\d+(?:\s*,|\s*$)))/i).map(s => s.trim());
+  return parts.length > 1 && (parts[0]!.search(/[?#]/) < 0 || /^https?:\/\//i.test(parts[1]!)) ? parts : [t];
+});
 
 /** Public-safe receipt reference for pregate.json: repo-relative inside repoRoot, basename outside (never a home directory path). */
 function receiptRef(receiptPath: string, repoRoot: string): string {

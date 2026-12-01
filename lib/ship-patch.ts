@@ -58,8 +58,8 @@ export function touchedPaths(repoRoot: string, from: string, to: string): Set<st
   return out === null ? null : new Set(out.split('\0').filter(Boolean));
 }
 
-function pathDiff(repoRoot: string, from: string, to: string, rel: string, context: number): string | null {
-  return git(repoRoot, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', `-U${context}`, from, to, '--', rel]);
+function pathDiff(repoRoot: string, from: string, to: string, rel: string, context: number, env?: NodeJS.ProcessEnv): string | null {
+  return git(repoRoot, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', `-U${context}`, from, to, '--', rel], undefined, env);
 }
 
 function patchId(repoRoot: string, diff: string): string | null {
@@ -287,14 +287,18 @@ export function contextPacket(repoRoot: string, s: PatchSides, paths: readonly s
     : `# Scoped review: edits that landed after the review bound\n\n${sides}\n`];
   if (late.length) parts.push(`Bounded edits since review in ${late.map(p => `${p} (${bounded[p]})`).join(', ')}: each landed after the review bound, and its kind was proven from the diff; this one read replaces another review round (docs/review-policy.md#bounded-post-review-edits). Read every line under "Changed since review" as gate code. Audit prose is policy text agents follow: flag any change to what a gate, cap, reviewer, approval or exception does. A lanes edit maps files to tests: flag a glob that marks files covered by tests that do not exercise them. A bookkeeping row is an exemption or a limit: flag a row that moves an exemption onto code it should not cover, or raises a limit without a reason in the diff. Read them through the targeted brief at the end for money, gate, auth and secret wording. Report clean, or findings at the blocking floor.\n`);
   if (tests.length) parts.push(`Test code changed since review in ${tests.join(', ')}: read whether each test still checks what it did (no weakened or bypassed assertion, early return, new exemption, skip or mock). Report clean, or findings at the blocking floor.\n`);
-  for (const rel of [...paths, ...tests, ...late]) {
-    current = rel;
-    const r = hunkTexts(pathDiff(repoRoot, s.reviewedBase, s.reviewed, rel, 3) ?? '');
-    const c = hunkTexts(pathDiff(repoRoot, s.currentBase, s.current, rel, 3) ?? '');
-    const b = hunkTexts(pathDiff(repoRoot, s.reviewedBase, s.currentBase, rel, 3) ?? '').join('');
-    parts.push(`## ${rel}\n`, ...(rel in bounded ? [fence('Changed since review', pathDiff(repoRoot, s.reviewed, s.current, rel, 3) ?? '')] : []), fence('Reviewed hunks', r.filter(h => !c.includes(h)).join(''), own), fence('Current hunks', c.filter(h => !r.includes(h)).join(''), own),
-      fence("The base's change", b, b.split('\n').length > BASE_SECTION_CEILING ? undefined : () => false));
-  }
+  const base = late.length ? boundedBaseline(repoRoot, s.reviewed, s, late) : { ref: s.reviewed, failed: new Set<string>(), done: () => {} };
+  try {
+    for (const rel of [...paths, ...tests, ...late]) {
+      current = rel;
+      const r = hunkTexts(pathDiff(repoRoot, s.reviewedBase, s.reviewed, rel, 3) ?? '');
+      const c = hunkTexts(pathDiff(repoRoot, s.currentBase, s.current, rel, 3) ?? '');
+      const b = hunkTexts(pathDiff(repoRoot, s.reviewedBase, s.currentBase, rel, 3) ?? '').join('');
+      const changed = rel in bounded ? (base.failed.has(rel) ? pathDiff(repoRoot, s.reviewed, s.current, rel, 3) : pathDiff(repoRoot, base.ref, s.current, rel, 3, base.env)) ?? '' : '';
+      parts.push(`## ${rel}\n`, ...(rel in bounded ? [fence('Changed since review', changed)] : []), fence('Reviewed hunks', r.filter(h => !c.includes(h)).join(''), own), fence('Current hunks', c.filter(h => !r.includes(h)).join(''), own),
+        fence("The base's change", b, b.split('\n').length > BASE_SECTION_CEILING ? undefined : () => false));
+    }
+  } finally { base.done(); }
   if (late.length) parts.push(`## Targeted brief (${TARGETED_CLASSES.join(', ')})\n\n${packetBrief()}\n`);
   const text = parts.join('\n');
   return { text, over: [...over], sha256: createHash('sha256').update(text).digest('hex') };
@@ -394,34 +398,42 @@ export const auditProse = (p: string) => (/^docs\/[^/]+\.md$/.test(p) || /^(AGEN
  * kind needs both base sides, at most BOUNDED_LINES changed lines, readable text and no gate-scan tag. A candidate of a kind
  * that fails a proof is refused with the reason and the fix; any other path is not a candidate.
  */
-/** Build a scratch tree merging base changes onto i.reviewed for candidates when the base moved, leaving .git untouched. */
-function boundedBaseline(repoRoot: string, i: BoundedInput, candidates: readonly string[]): { ref: string; env?: NodeJS.ProcessEnv; done: () => void } {
-  const plain = { ref: i.reviewed, done: () => {} };
-  if (!candidates.length || !i.sides || i.sides.reviewedBase === i.sides.currentBase) return plain;
+/** Build a scratch tree merging base changes onto reviewed for candidates when the base moved, leaving .git untouched. */
+function boundedBaseline(repoRoot: string, reviewed: string, sides: PatchSides | undefined, candidates: readonly string[]): { ref: string; env?: NodeJS.ProcessEnv; failed: Set<string>; done: () => void } {
+  const okPlain = { ref: reviewed, failed: new Set<string>(), done: () => {} };
+  if (!candidates.length || !sides || sides.reviewedBase === sides.currentBase) return okPlain;
+  const allFailed = () => ({ ref: reviewed, failed: new Set(candidates), done: () => {} });
   const objects = git(repoRoot, ['rev-parse', '--git-path', 'objects'])?.trim();
-  if (!objects) return plain;
-  const updates = candidates.map(p => [p, mergedBaseline(repoRoot, i.sides!, p)] as const).filter(([, m]) => m !== null);
-  if (!updates.length) return plain;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-patch-bounded-'));
+  const revSha = git(repoRoot, ['rev-parse', '--verify', '--quiet', reviewed])?.trim();
+  if (!objects || !revSha) return allFailed();
+  const failed = new Set<string>();
+  const updates: Array<readonly [string, { absent: true } | { mode: string; bytes: Buffer }]> = [];
+  for (const p of candidates) {
+    const m = mergedBaseline(repoRoot, sides, p);
+    if (m === null) failed.add(p); else updates.push([p, m]);
+  }
+  if (!updates.length) return { ref: reviewed, failed, done: () => {} };
+  let dir: string;
+  try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-patch-bounded-')); } catch { return allFailed(); }
   const objDir = path.join(dir, 'objects');
   fs.mkdirSync(objDir);
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OBJECT_DIRECTORY: objDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.resolve(repoRoot, objects), GIT_INDEX_FILE: path.join(dir, 'index') };
   const done = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
-    if (git(repoRoot, ['read-tree', i.reviewed], undefined, env) === null) { done(); return plain; }
+    if (git(repoRoot, ['read-tree', revSha], undefined, env) === null) { done(); return allFailed(); }
     const lines: string[] = [];
     for (const [p, m] of updates) {
-      if ('absent' in m!) { lines.push(`0 ${'0'.repeat(40)}\t${p}\0`); continue; }
-      const hashed = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, env, input: m!.bytes, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+      if ('absent' in m) { lines.push(`0 ${'0'.repeat(revSha.length)}\t${p}\0`); continue; }
+      const hashed = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, env, input: m.bytes, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
       const sha = hashed.status === 0 ? hashed.stdout.trim() : '';
-      if (!/^[0-9a-f]{40,64}$/.test(sha)) { done(); return plain; }
-      lines.push(`${m!.mode} blob ${sha}\t${p}\0`);
+      if (!/^[0-9a-f]{40,64}$/.test(sha)) { done(); return allFailed(); }
+      lines.push(`${m.mode} blob ${sha}\t${p}\0`);
     }
-    if (git(repoRoot, ['update-index', '-z', '--index-info'], lines.join(''), env) === null) { done(); return plain; }
+    if (git(repoRoot, ['update-index', '-z', '--index-info'], lines.join(''), env) === null) { done(); return allFailed(); }
     const tree = git(repoRoot, ['write-tree'], undefined, env)?.trim();
-    if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) { done(); return plain; }
-    return { ref: tree, env, done };
-  } catch { done(); return plain; }
+    if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) { done(); return allFailed(); }
+    return { ref: tree, env, failed, done };
+  } catch { done(); return allFailed(); }
 }
 
 export function boundedPaths(repoRoot: string, i: BoundedInput): { kinds: Record<string, BoundedKind>; refused: BoundedRefusal[] } {
@@ -430,7 +442,7 @@ export function boundedPaths(repoRoot: string, i: BoundedInput): { kinds: Record
   const full = 'take Steps 5–11.5';
   const kindOf = (p: string): BoundedKind | null => auditProse(p) ? 'audit prose' : p === PREGATE_CONFIG_PATH ? 'lanes' : matchesAny([...i.bookkeeping], p) ? 'bookkeeping' : null;
   const candidates = i.candidates.filter(p => kindOf(p));
-  const base = boundedBaseline(repoRoot, i, candidates);
+  const base = boundedBaseline(repoRoot, i.reviewed, i.sides, candidates);
   try {
     const tagged = candidates.length ? gateTaggedPaths(repoRoot, base.ref, i.now, candidates, base.env) : new Set<string>();
     const blob = (tree: string, p: string) => git(repoRoot, ['rev-parse', '--verify', '--quiet', `${tree}:${p}`], undefined, base.env)?.trim() ?? null;
@@ -438,6 +450,7 @@ export function boundedPaths(repoRoot: string, i: BoundedInput): { kinds: Record
       const kind = kindOf(p)!;
       const refuse = (reason: string, fix: string) => refused.push({ path: p, reason, fix });
       if (!i.sides) { refuse('needs --reviewed-base', 'rerun finish with --reviewed-base <the merge base saved with the reviewed tree>'); continue; }
+      if (base.failed.has(p)) { refuse('could not build a clean base-merged baseline (merge conflict or non-text entry)', full); continue; }
       const stat = git(repoRoot, ['--literal-pathspecs', 'diff', '--numstat', '--no-renames', base.ref, i.now, '--', p], undefined, base.env)?.trim().split(/\s+/) ?? [];
       const lines = Number(stat[0]) + Number(stat[1]);
       if (!Number.isFinite(lines)) { refuse('is binary or unreadable', full); continue; }
@@ -531,12 +544,12 @@ function mergedBaseline(repoRoot: string, s: PatchSides, rel: string): { absent:
 }
 
 export function absorbedByBase(repoRoot: string, s: PatchSides, rel: string): boolean {
-  const cv = treeFile(repoRoot, s.current, rel);
-  if (!cv) return false;
+  const [rb, rv, cb, cv] = [s.reviewedBase, s.reviewed, s.currentBase, s.current].map(ref => treeFile(repoRoot, ref, rel));
+  if (!rb || !rv || !cb || !cv) return false;
+  const replay = (b: string, r: string, c: string) => (r === b ? c : c === b || c === r ? r : null);
+  if (!rb.sha || !rv.sha || !cb.sha || !cv.sha) return replay(rb.key, rv.key, cb.key) === cv.key;
   const merged = mergedBaseline(repoRoot, s, rel);
-  if (!merged) return false;
-  if ('absent' in merged) return !cv.sha;
-  if (!cv.sha || merged.mode !== cv.mode) return false;
+  if (!merged || 'absent' in merged || merged.mode !== cv.mode) return false;
   const cur = readBlob(repoRoot, cv.sha);
   return cur.status === 0 && !cur.stdout.includes(0) && merged.bytes.equals(Buffer.from(cur.stdout));
 }

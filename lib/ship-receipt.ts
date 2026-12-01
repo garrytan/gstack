@@ -33,7 +33,10 @@ export const sameRun = (a: unknown, b: unknown) => typeof a === 'string' && type
 /** A home directory at the start of a path or after a separator: `/home/<u>/`, `/Users/<u>/`, `/root/` or `C:\\Users\\`. */
 const HOME_PATH = /(?<![\w.~-])(?:\/(?:home|Users)\/[^\s/\\"']+\/|\/root\/|[A-Za-z]:[\\/]Users[\\/])/i;
 /** Replace any home-directory path in a pregate `receipt=<path>` token with its basename so public receipts never leak host paths. */
-export const sanitizePregateReceipt = (receipt: string) => receipt.replace(/(^|\s)receipt=(\S+)/g, (m, pre, val) => HOME_PATH.test(val) ? `${pre}receipt=${runId(val)}` : m);
+export const sanitizePregateReceipt = (receipt: string) => receipt.replace(
+  /(^|\s)receipt=(.+?)(?=\s+(?:sha256|tree|tests|runs|profiles|heads|verified|accepted-for|stamp-only|gate_skipped)=|$)/gi,
+  (m, pre, val) => (HOME_PATH.test(val) || /^\/(?:home|Users)\//i.test(val.trim()) ? `${pre}receipt=${runId(val.trim()).replace(/\s+/g, '_')}` : m),
+);
 /**
  * The receipt fields whose value or key holds a home path or a Capy thread or message id (INTERNAL_ID), by field path and never by
  * value (a leaking key shows as `<key n>`). write and carry refuse a receipt that names any on a repository gh does not report private (GST-1955).
