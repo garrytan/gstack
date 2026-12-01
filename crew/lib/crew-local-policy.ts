@@ -3,10 +3,10 @@
  * arguments for local `claude -p` and `codex exec` lanes.
  *
  * Enforces F1 safety bounds:
- *   - `claude -p` gets a per-worktree path-scoped tool allowlist, explicit
- *     `--disallowedTools` blocking merge bypasses and host escapes, `dontAsk`
- *     permission mode, disabled MCP/hooks, and `--max-budget-usd`. Never
- *     unrestricted host shell, never `bypassPermissions`.
+ *   - `claude -p` gets a per-worktree path-scoped tool allowlist, isolated
+ *     `--setting-sources ""` and explicit `--tools`, explicit `--disallowedTools`
+ *     blocking merge bypasses, host file writes/reads via git flags and escapes,
+ *     `dontAsk` permission mode, disabled MCP/hooks, and `--max-budget-usd`.
  *   - `codex exec` always runs with `--sandbox workspace-write`, `-C <worktree>`,
  *     network access off, `approval_policy="never"`, and `--json`.
  */
@@ -41,6 +41,9 @@ export const DEFAULT_WORKTREE_BASH_ALLOWLIST: readonly string[] = Object.freeze(
   'Bash(go test:*)',
 ]);
 
+/** Built-in Claude tools permitted in a local worktree (explicitly excludes WebFetch/WebSearch/Agent). */
+export const CLAUDE_ALLOWED_BUILTIN_TOOLS = 'Read,Edit,Write,Glob,Grep,Bash';
+
 /** Explicitly denied tools and commands that can never be granted to a local lane. */
 export const CLAUDE_DISALLOWED_TOOLS: readonly string[] = Object.freeze([
   'mcp__*',
@@ -53,6 +56,10 @@ export const CLAUDE_DISALLOWED_TOOLS: readonly string[] = Object.freeze([
   'Bash(git push --force:*)',
   'Bash(git push -f:*)',
   'Bash(git reset --hard:*)',
+  'Bash(git -c *)',
+  'Bash(git --config*)',
+  'Bash(git --git-dir*)',
+  'Bash(git --work-tree*)',
   'Bash(git branch -f:*)',
   'Bash(git branch --force:*)',
   'Bash(git branch -D:*)',
@@ -60,6 +67,13 @@ export const CLAUDE_DISALLOWED_TOOLS: readonly string[] = Object.freeze([
   'Bash(git branch -m:*)',
   'Bash(git branch -M:*)',
   'Bash(git diff --no-index:*)',
+  'Bash(git diff *--no-index*)',
+  'Bash(git diff *--output*)',
+  'Bash(git diff *-o *)',
+  'Bash(git show *--output*)',
+  'Bash(git log *--output*)',
+  'Bash(git commit *-F*)',
+  'Bash(git commit *--file*)',
   'Bash(sudo:*)',
   'Bash(rm -rf /:*)',
   'Bash(rm -rf ~:*)',
@@ -68,24 +82,34 @@ export const CLAUDE_DISALLOWED_TOOLS: readonly string[] = Object.freeze([
 ]);
 
 const SAFE_BASH_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*(?: [A-Za-z0-9._:@=+-]+)*$/;
-const BARE_FORBIDDEN_ROOTS = new Set([
-  'git', 'gh', 'gh pr', 'rm', 'bun', 'npm', 'pnpm', 'yarn', 'cargo', 'go',
+const FORBIDDEN_COMMAND_ROOTS = new Set([
   'sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'fish', 'cmd', 'powershell', 'pwsh',
   'sudo', 'su', 'doas', 'ssh', 'scp', 'rsync', 'nc', 'netcat', 'curl', 'wget',
   'eval', 'exec', 'env', 'xargs', 'find', 'python', 'python3', 'node', 'ruby', 'perl',
-  'chmod', 'chown', 'kill', 'pkill', 'killall', 'dd', 'mkfs', 'mount', 'umount',
+  'chmod', 'chown', 'kill', 'pkill', 'killall', 'dd', 'mkfs', 'mount', 'umount', 'rm', 'gh',
 ]);
-const FORBIDDEN_BASH_PREFIXES: readonly RegExp[] = [
-  /^(?:ba|z|da|k|c|fi)?sh(?:\b|:)/i,
-  /^(?:cmd|powershell|pwsh)(?:\.exe)?(?:\b|:)/i,
-  /^(?:sudo|su|doas|ssh|scp|rsync|nc|netcat|curl|wget|eval|exec|env|xargs|find|python|python3|node|ruby|perl|chmod|chown|kill|pkill|killall)(?:\b|:)/i,
-  /^bun\s+(?:-e|-p|--eval|--print)\b/i,
-  /^git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:merge|push|reset|clean|rebase|cherry-pick|filter-branch|update-ref|config)\b/i,
-  /^git\s+(?:-[A-Za-z]\s+\S+\s+)*branch\b(?!\s+(?:--show-current|--list)\b)/i,
-  /^git\s+(?:-[A-Za-z]\s+\S+\s+)*diff\s+.*--no-index\b/i,
-  /^gh\s+pr\s+merge\b/i,
-  /^rm\s+(?:.*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive|--force)|.*-r\b.*-f\b|.*-f\b.*-r\b)/i,
-];
+
+// Commands with dangerous global flags or subcommands require a strict positive allowlist (no leading global flags).
+const POSITIVE_SUBCOMMAND_ALLOWLIST: Record<string, readonly RegExp[]> = {
+  git: [
+    /^git status(?: |$)/,
+    /^git log(?: |$)/,
+    /^git show(?: |$)/,
+    /^git diff(?: |$)/,
+    /^git add(?: |$)/,
+    /^git commit(?: |$)/,
+    /^git rev-parse(?: |$)/,
+    /^git branch (?:--show-current|--list)(?: |$)/,
+  ],
+  bun: [/^bun (?:test|run)(?: |$)/],
+  npm: [/^npm (?:test|run)(?: |$)/],
+  pnpm: [/^pnpm (?:test|run)(?: |$)/],
+  yarn: [/^yarn (?:test|run)(?: |$)/],
+  cargo: [/^cargo (?:test|check|clippy|build)(?: |$)/],
+  go: [/^go (?:test|vet|build)(?: |$)/],
+};
+
+const FORBIDDEN_GIT_ARG_RE = /(?:^| )(?:-c|--config(?:=|$)|--git-dir(?:=|$)|--work-tree(?:=|$)|--no-index|--output(?:=|$)|-o|-F|--file(?:=|$))(?:$| )/;
 
 const SCOPED_FILE_TOOL_RE = /^(?:Read|Edit|Write|Glob|Grep)\(\/\/[^,()\x00-\x1f]+\/\*\*\)$/;
 const SCOPED_BASH_TOOL_RE = /^Bash\(([^,()\x00-\x1f]+):\*\)$/;
@@ -144,17 +168,26 @@ export function validateBashAllowPattern(raw: string): string {
       `--allow-bash entry ${JSON.stringify(raw)} contains forbidden path, delimiter, or shell syntax`,
     );
   }
-  if (BARE_FORBIDDEN_ROOTS.has(prefix.toLowerCase())) {
+  const root = prefix.split(' ')[0]!.toLowerCase().replace(/\.exe$/, '');
+  if (FORBIDDEN_COMMAND_ROOTS.has(root)) {
     throw new CrewValidationError(
       'UNSAFE_ALLOW_BASH',
-      `--allow-bash entry ${JSON.stringify(raw)} is refused by F1 safety bounds (bare command root)`,
+      `--allow-bash entry ${JSON.stringify(raw)} is refused by F1 safety bounds (unrestricted shell, system tool, network, or merge bypass)`,
     );
   }
-  for (const forbidden of FORBIDDEN_BASH_PREFIXES) {
-    if (forbidden.test(prefix)) {
+  const allowedSubcmds = POSITIVE_SUBCOMMAND_ALLOWLIST[root];
+  if (allowedSubcmds) {
+    const lc = prefix.toLowerCase();
+    if (!allowedSubcmds.some((re) => re.test(lc))) {
       throw new CrewValidationError(
         'UNSAFE_ALLOW_BASH',
-        `--allow-bash entry ${JSON.stringify(raw)} is refused by F1 safety bounds (unrestricted shell, network, or merge bypass)`,
+        `--allow-bash entry ${JSON.stringify(raw)} is refused by F1 safety bounds (${root} only permits safe test/status subcommands with no leading flags)`,
+      );
+    }
+    if (root === 'git' && FORBIDDEN_GIT_ARG_RE.test(prefix)) {
+      throw new CrewValidationError(
+        'UNSAFE_ALLOW_BASH',
+        `--allow-bash entry ${JSON.stringify(raw)} contains a forbidden git flag`,
       );
     }
   }
@@ -225,15 +258,18 @@ export function resolveCodexCommand(env: NodeJS.ProcessEnv = process.env): Claud
   return command ? { command, argsPrefix: [] } : null;
 }
 
-export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'laneId' | 'worktree' | 'branch' | 'planned'>): string {
+export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harness' | 'laneId' | 'worktree' | 'branch' | 'planned'>): string {
   const scope = opts.planned.length > 0 ? opts.planned.join(', ') : '(worktree files only)';
+  const commitLine = opts.harness === 'codex'
+    ? '- Never run git merge, gh pr merge, or force-push. Leave verified edits in this worktree (Codex workspace-write keeps linked .git metadata read-only; if git commit is blocked by the sandbox, leave clean verified files for the operator to commit).'
+    : '- Never run git merge, gh pr merge, or force-push. Leave verified commits on this branch.';
   return [
     `Local worker lane: ${opts.laneId}`,
     `Worktree: ${path.resolve(opts.worktree)} (branch: ${opts.branch})`,
     `Planned files: ${scope}`,
     'Boundaries:',
     '- Edit files inside this worktree only; stay within your planned files when listed.',
-    '- Never run git merge, gh pr merge, or force-push. Leave verified commits on this branch.',
+    commitLine,
     '- The controller handles merging exclusively through gstack-ship-queue.',
   ].join('\n');
 }
@@ -270,6 +306,14 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
     const permModes = flagValues(args, '--permission-mode');
     if (permModes.length === 0 || permModes.some((m) => m !== 'dontAsk')) {
       throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: claude lane must use --permission-mode dontAsk');
+    }
+    const settingSources = flagValues(args, '--setting-sources');
+    if (settingSources.length === 0 || settingSources.some((s) => s !== '')) {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: claude lane must isolate settings with --setting-sources ""');
+    }
+    const toolsSpecs = flagValues(args, '--tools');
+    if (toolsSpecs.length === 0 || toolsSpecs.some((t) => t !== CLAUDE_ALLOWED_BUILTIN_TOOLS)) {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: claude lane must restrict built-in tools with --tools');
     }
     const allowSpecs = flagValues(args, '--allowedTools');
     if (allowSpecs.length === 0) {
@@ -320,6 +364,8 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
       '--output-format', 'stream-json',
       '--verbose',
       '--permission-mode', 'dontAsk',
+      '--setting-sources', '',
+      '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
       '--allowedTools', policy.allowedTools.join(','),
       '--disallowedTools', policy.disallowedTools.join(','),
       '--strict-mcp-config',

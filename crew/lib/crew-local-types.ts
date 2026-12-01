@@ -1,6 +1,6 @@
 /**
- * crew-local-types — durable state schema, safety caps and input validation
- * for Phase 1 local git-worktree lanes (`crew/bin/gstack-crew`).
+ * crew-local-types — durable state schema, safety caps, CLI flag parser and
+ * input validation for Phase 1 local git-worktree lanes (`crew/bin/gstack-crew`).
  *
  * Phase 1 runs strictly on the local machine using `claude -p` or `codex exec`
  * inside isolated git worktrees; cloud task runners are rejected explicitly.
@@ -41,6 +41,7 @@ export type StopReason =
 
 export interface LaneRecord {
   id: string;
+  run_id: string;
   harness: LocalHarness;
   model: string | null;
   branch: string;
@@ -65,6 +66,7 @@ export interface LaneRecord {
   attempt_prior_spent_usd: number;
   attempt_log_offset: number;
   log_file: string;
+  stderr_log_file: string;
   pr: number | null;
   head_sha: string | null;
   created_at: string;
@@ -125,6 +127,7 @@ export interface LaneStartOptions {
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
   crewBinPath?: string;
+  signal?: AbortSignal;
 }
 
 export interface LaneResumeOptions {
@@ -139,6 +142,7 @@ export interface LaneResumeOptions {
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
   crewBinPath?: string;
+  signal?: AbortSignal;
 }
 
 export interface LaneRunResult {
@@ -160,6 +164,18 @@ export class CrewValidationError extends Error {
     this.name = 'CrewValidationError';
     this.code = code;
   }
+}
+
+export function generateRunId(): string {
+  return crypto.randomBytes(6).toString('hex');
+}
+
+export function hasLane(lanes: Record<string, LaneRecord> | null | undefined, id: string): boolean {
+  return Boolean(lanes) && Object.prototype.hasOwnProperty.call(lanes, id);
+}
+
+export function getLane(lanes: Record<string, LaneRecord> | null | undefined, id: string): LaneRecord | undefined {
+  return hasLane(lanes, id) ? lanes![id] : undefined;
 }
 
 export function validateLaneId(id: string): string {
@@ -223,6 +239,20 @@ export function validateBranchName(branch: string): string {
   return trimmed;
 }
 
+export function validateBaseRefSyntax(base: string): string {
+  const trimmed = base.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('-') ||
+    trimmed.includes('..') ||
+    trimmed.includes('@{') ||
+    /[\s*?\\[\x00-\x1f]/.test(trimmed)
+  ) {
+    throw new CrewValidationError('INVALID_BASE', `invalid git base ref ${JSON.stringify(base)}`);
+  }
+  return trimmed;
+}
+
 export function validateModelId(model: string | null | undefined): string | null {
   if (model === undefined || model === null || model === '') return null;
   const trimmed = model.trim();
@@ -270,8 +300,14 @@ export function worktreesRootPath(stateDir: string): string {
   return path.join(stateDir, 'worktrees');
 }
 
-export function laneLogPath(stateDir: string, laneId: string): string {
-  return path.join(stateDir, 'logs', `${laneId}.jsonl`);
+export function laneLogPath(stateDir: string, laneId: string, runId?: string): string {
+  const suffix = runId ? `-${runId}` : '';
+  return path.join(stateDir, 'logs', `${laneId}${suffix}.jsonl`);
+}
+
+export function laneStderrLogPath(stateDir: string, laneId: string, runId?: string): string {
+  const suffix = runId ? `-${runId}` : '';
+  return path.join(stateDir, 'logs', `${laneId}${suffix}.stderr.log`);
 }
 
 export function isActiveStatus(status: LaneStatus): boolean {

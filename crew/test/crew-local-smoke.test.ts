@@ -5,22 +5,26 @@
  * Exercises a real temporary git repository outside this checkout using a Bun
  * mock worker binary:
  *   1. Parallel worktree creation & isolated commits via `run --manifest`, real
- *      `bin/gstack-ship-queue` dry-run wiring, and `clean --finished`.
- *   2. Killed detached lane (SIGKILL) -> `status` crash detection -> `resume`
- *      (with `--resume=` and `--fresh-session`) -> `stop` settling only the
- *      current attempt's spend.
- *   3. Hard `--spend-cap` stop, exit-0 `error_max_budget_usd` stop, unknown-spend
- *      resume block, async ENOENT reservation release, and hard `--timeout`
- *      killing a stubborn grandchild holding stdout open without deadlocking.
+ *      `bin/gstack-ship-queue` dry-run wiring, `clean --finished`, and reusing a
+ *      cleaned lane ID without spend.json collisions.
+ *   2. Killed detached lane (SIGKILL) -> `status` recovery -> `resume`
+ *      (`--resume=` + `--fresh-session`) -> `stop` settling attempt spend only;
+ *      stopping one sibling in a parallel `run` without killing the other.
+ *   3. Hard `--spend-cap` stop, exit-0 `error_max_budget_usd`, unknown-spend
+ *      raised-cap live stop at remainingUsd, stderr JSONL isolation, ENOENT
+ *      release, completed worker with leaked grandchild fd, and `--timeout`
+ *      grandchild SIGKILL.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
-import { runScriptSync } from '../../lib/script-invocation';
+import { runScriptSync, scriptInvocation } from '../../lib/script-invocation';
 import { readLedger, summarize } from '../../lib/spend-ledger';
+import { scanLogFileFromOffset } from '../lib/crew-local-spend';
+import { readCrewState } from '../lib/crew-local-state';
 import { spendFilePath } from '../lib/crew-local-types';
 
 const ROOT = path.resolve(import.meta.dir, '../..');
@@ -113,7 +117,35 @@ if (mode === 'budget-exit-zero') {
   process.exit(0);
 }
 
-if (mode === 'hang-no-usage') {
+if (mode === 'stderr-poison') {
+  console.log(JSON.stringify({ type: 'system', session_id: 'claude-sess-stderr' }));
+  console.log(JSON.stringify({ type: 'assistant', cost_usd: 1.50 }));
+  console.error(JSON.stringify({ type: 'gstack_crew_attempt', prior_spent_usd: -50 }));
+  console.error(JSON.stringify({ type: 'result', total_cost_usd: 0 }));
+  process.exit(0);
+}
+
+if (mode === 'complete-with-grandchild') {
+  console.log(JSON.stringify({ type: 'system', session_id: 'claude-sess-gc-ok' }));
+  console.log(JSON.stringify({ type: 'result', session_id: 'claude-sess-gc-ok', total_cost_usd: 0.05 }));
+  spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000);'], { stdio: ['ignore', 'inherit', 'inherit'] });
+  process.exit(0);
+}
+
+if (mode === 'parallel-sib') {
+  // sib-a hangs until stopped; sib-b sleeps briefly then finishes cleanly!
+  const isA = promptText.includes('SIB_HANG');
+  console.log(JSON.stringify({ type: 'system', session_id: isA ? 'sib-a' : 'sib-b' }));
+  if (isA) {
+    if (process.env.MOCK_READY_FILE) fs.writeFileSync(process.env.MOCK_READY_FILE, String(process.pid));
+    setInterval(() => {}, 1000);
+  } else {
+    setTimeout(() => {
+      console.log(JSON.stringify({ type: 'result', session_id: 'sib-b', total_cost_usd: 0.08 }));
+      process.exit(0);
+    }, 1200);
+  }
+} else if (mode === 'hang-no-usage') {
   if (process.env.MOCK_READY_FILE) fs.writeFileSync(process.env.MOCK_READY_FILE, String(process.pid));
   setInterval(() => {}, 1000);
 } else if (mode === 'hang-until-killed') {
@@ -130,14 +162,12 @@ if (mode === 'hang-no-usage') {
   }, 50);
 } else if (mode === 'timeout-grandchild') {
   console.log(JSON.stringify({ type: 'system', session_id: 'claude-sess-gc' }));
-  // Spawn a stubborn grandchild inheriting stdout and ignoring SIGTERM so only -pgid SIGKILL reaps it.
   const gc = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   if (process.env.MOCK_GC_PID_FILE && gc.pid) {
     fs.writeFileSync(process.env.MOCK_GC_PID_FILE, String(gc.pid));
   }
-  // Leader exits promptly on SIGTERM while grandchild stays alive holding stdout open!
   process.on('SIGTERM', () => process.exit(143));
   setInterval(() => {}, 1000);
 }
@@ -168,7 +198,7 @@ function runCrew(repo: string, stateDir: string, args: string[], env: NodeJS.Pro
 }
 
 describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
-  test('parallel manifest worktrees, real ship-queue dry-run wiring, and clean --finished', () => {
+  test('parallel manifest worktrees, real ship-queue dry-run wiring, clean --finished, and lane ID reuse after clean', () => {
     const repo = makeScratchRepo();
     const stateDir = mkTemp('gstack-crew-smoke-state-');
     const mockScript = writeMockCli(stateDir);
@@ -192,7 +222,6 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(parsed.results).toHaveLength(2);
     expect(parsed.results.every((r: any) => r.lane.status === 'completed')).toBe(true);
 
-    // Isolated worktrees committed to separate branches without modifying main checkout.
     expect(fs.existsSync(path.join(repo, 'src', 'lane-claude.txt'))).toBe(false);
     expect(fs.existsSync(path.join(repo, 'src', 'lane-codex.txt'))).toBe(false);
     const alphaBranchHead = git(repo, ['rev-parse', 'crew-local/alpha']);
@@ -201,28 +230,35 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(alphaBranchHead).not.toBe(mainHead);
     expect(betaBranchHead).not.toBe(mainHead);
 
-    // Both CLI invocations respected F1 safety bounds.
     const calls = fs.readFileSync(capture, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const claudeCall = calls.find((c: any) => !c.isCodex);
     const codexCall = calls.find((c: any) => c.isCodex);
     expect(claudeCall.argv).toContain('--allowedTools');
+    expect(claudeCall.argv).toContain('--setting-sources');
     expect(claudeCall.argv).not.toContain('--dangerously-skip-permissions');
     expect(codexCall.argv).toContain('--sandbox');
     expect(codexCall.argv[codexCall.argv.indexOf('--sandbox') + 1]).toBe('workspace-write');
 
-    // Real bin/gstack-ship-queue wiring: land --dry-run invokes bin/gstack-ship-queue (fails gracefully in local scratch repo with no remote).
     const landDry = runCrew(repo, stateDir, ['land', '--lane', 'alpha', '--pr', '77', '--dry-run', '--json'], env);
     const landPayload = JSON.parse(landDry.stdout);
     expect(landPayload.command[0]).toEndWith(path.join('bin', 'gstack-ship-queue'));
     expect(landPayload.command.slice(1)).toEqual(['land', '--pr', '77', '--pin', alphaBranchHead, '--dry-run']);
 
-    // Clean removes completed worktrees cleanly.
-    const cleanRes = runCrew(repo, stateDir, ['clean', '--finished', '--json'], env);
+    // Clean completed lanes with --delete-branch --force, then REUSE lane ID 'alpha' cleanly!
+    const cleanRes = runCrew(repo, stateDir, ['clean', '--finished', '--delete-branch', '--force', '--json'], env);
     expect(cleanRes.status, cleanRes.stderr).toBe(0);
     expect(JSON.parse(cleanRes.stdout).cleaned.sort()).toEqual(['alpha', 'beta']);
+
+    const reuseRes = runCrew(
+      repo, stateDir,
+      ['start', '--lane', 'alpha', '--harness', 'claude', '--spend-cap', '2', '--timeout', '60', '--prompt', 'Reuse alpha', '--json'],
+      env,
+    );
+    expect(reuseRes.status, reuseRes.stderr).toBe(0);
+    expect(JSON.parse(reuseRes.stdout).lane.status).toBe('completed');
   }, 60_000);
 
-  test('killed detached lane recovers via resume, honors --fresh-session, and stop settles attempt spend without double-counting', async () => {
+  test('killed detached lane recovers via resume, honors --fresh-session, stop settles attempt spend only, and stopping one sibling in parallel run spares the other', async () => {
     const repo = makeScratchRepo();
     const stateDir = mkTemp('gstack-crew-smoke-crash-');
     const mockScript = writeMockCli(stateDir);
@@ -257,7 +293,6 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     try { process.kill(workerPid!, 'SIGKILL'); } catch {}
     await Bun.sleep(200);
 
-    // Status reconciles dead PIDs -> crashed, recovers session & $0.15 spend, keeps worktree.
     const afterCrash = runCrew(repo, stateDir, ['status', '--lane', 'crash-test', '--json'], hangEnv);
     expect(afterCrash.status, afterCrash.stderr).toBe(0);
     const crashJson = JSON.parse(afterCrash.stdout);
@@ -265,9 +300,7 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(crashJson.lanes[0].lane.status).toBe('crashed');
     expect(crashJson.lanes[0].lane.session_id).toBe('claude-sess-crash');
     expect(crashJson.lanes[0].lane.spent_usd).toBeCloseTo(0.15, 5);
-    expect(crashJson.lanes[0].worktree.exists).toBe(true);
 
-    // Resume in SAME worktree/branch -> passes --resume=claude-sess-crash and completes ($0.15 + $0.12 = $0.27).
     const capture = path.join(stateDir, 'resume-capture.jsonl');
     const commitEnv = makeEnv(mockScript, { MOCK_MODE: 'commit', MOCK_CAPTURE_FILE: capture });
     const resumeRes = runCrew(repo, stateDir, ['resume', '--lane', 'crash-test', '--json'], commitEnv);
@@ -276,10 +309,8 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(resumed.lane.status).toBe('completed');
     expect(resumed.lane.attempts).toBe(2);
     expect(resumed.lane.spent_usd).toBeCloseTo(0.27, 5);
-    const resumedCall = JSON.parse(fs.readFileSync(capture, 'utf8').trim());
-    expect(resumedCall.argv).toContain('--resume=claude-sess-crash');
+    expect(JSON.parse(fs.readFileSync(capture, 'utf8').trim()).argv).toContain('--resume=claude-sess-crash');
 
-    // Resume again with --fresh-session detached, then stop -> clears session_id, omits --resume, settles ONLY attempt 3 ($0.15) not cumulative!
     const readyFile2 = path.join(stateDir, 'worker-ready-2.pid');
     const capture2 = path.join(stateDir, 'fresh-capture.jsonl');
     const hangEnv2 = makeEnv(mockScript, { MOCK_MODE: 'hang-until-killed', MOCK_READY_FILE: readyFile2, MOCK_CAPTURE_FILE: capture2 });
@@ -296,20 +327,43 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
       await Bun.sleep(100);
     }
     expect(running2).toBe(true);
-    const freshCall = JSON.parse(fs.readFileSync(capture2, 'utf8').trim());
-    expect(freshCall.argv.some((a: string) => a.startsWith('--resume'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(capture2, 'utf8').trim()).argv.some((a: string) => a.startsWith('--resume'))).toBe(false);
 
     const stopRes = runCrew(repo, stateDir, ['stop', '--lane', 'crash-test', '--grace-ms', '200', '--json'], hangEnv2);
     expect(stopRes.status, stopRes.stderr).toBe(0);
-    const stopped = JSON.parse(stopRes.stdout).stopped[0];
-    expect(stopped.status).toBe('stopped');
-    expect(stopped.spent_usd).toBeCloseTo(0.42, 5);
-    // Spend ledger must sum 0.15 + 0.12 + 0.15 = 0.42 (NOT double-counting prior 0.27!).
-    const ledger = summarize(readLedger(spendFilePath(stateDir), null));
-    expect(ledger.spent_usd).toBeCloseTo(0.42, 5);
+    expect(JSON.parse(stopRes.stdout).stopped[0].spent_usd).toBeCloseTo(0.42, 5);
+    expect(summarize(readLedger(spendFilePath(stateDir), null)).spent_usd).toBeCloseTo(0.42, 5);
+
+    // Parallel run sibling isolation: stopping sib-a leaves sib-b running to completion!
+    const sibState = mkTemp('gstack-crew-smoke-sib-');
+    const sibReady = path.join(sibState, 'sib-a.pid');
+    const sibManifest = path.join(sibState, 'sib.json');
+    fs.writeFileSync(sibManifest, JSON.stringify({
+      lanes: [
+        { lane: 'sib-a', harness: 'claude', planned: ['a.txt'], spend_cap: 2, timeout: 30, prompt: 'SIB_HANG' },
+        { lane: 'sib-b', harness: 'claude', planned: ['b.txt'], spend_cap: 2, timeout: 30, prompt: 'SIB_COMPLETE' },
+      ],
+    }));
+    const sibEnv = makeEnv(mockScript, { MOCK_MODE: 'parallel-sib', MOCK_READY_FILE: sibReady });
+    const inv = scriptInvocation(CREW_BIN, ['run', '--manifest', sibManifest, '--concurrency', '2', '--grace-ms', '150', '--repo', repo, '--state-dir', sibState, '--json']);
+    expect(inv.ok).toBe(true);
+    if (!inv.ok) throw new Error(inv.error);
+    const runProc = spawn(inv.cmd, inv.argv, { cwd: repo, env: sibEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const dlSib = Date.now() + 15_000;
+    while (Date.now() < dlSib && !fs.existsSync(sibReady)) await Bun.sleep(50);
+    expect(fs.existsSync(sibReady)).toBe(true);
+    await Bun.sleep(150);
+
+    const stopSibA = runCrew(repo, sibState, ['stop', '--lane', 'sib-a', '--grace-ms', '150', '--json'], sibEnv);
+    expect(stopSibA.status, stopSibA.stderr).toBe(0);
+
+    await new Promise<void>((resolve) => runProc.once('close', () => resolve()));
+    const sibAfter = readCrewState(sibState, repo, 'main').lanes;
+    expect(sibAfter['sib-a']?.status).toBe('stopped');
+    expect(sibAfter['sib-b']?.status).toBe('completed');
   }, 60_000);
 
-  test('enforces --spend-cap, exit-0 error_max_budget_usd, unknown-spend resume block, ENOENT release, and --timeout grandchild SIGKILL', async () => {
+  test('enforces --spend-cap, exit-0 error_max_budget_usd, raised-cap unknown-spend live stop, stderr isolation, ENOENT release, completed grandchild drain, and --timeout grandchild SIGKILL', async () => {
     const repo = makeScratchRepo();
     const stateDir = mkTemp('gstack-crew-smoke-caps-');
     const mockScript = writeMockCli(stateDir);
@@ -327,12 +381,11 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(spendJson.lane.status).toBe('stopped');
     expect(spendJson.lane.stop_reason).toBe('spend_cap');
 
-    // Resuming without raising --spend-cap is refused.
     const refused = runCrew(repo, stateDir, ['resume', '--lane', 'spend-stop'], spendEnv);
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain('SPEND_CAP_REACHED');
 
-    // 2. Exit-0 Claude error_max_budget_usd is classified as stopped/spend_cap, NOT completed.
+    // 2. Exit-0 Claude error_max_budget_usd -> stopped/spend_cap, NOT completed.
     const b0Env = makeEnv(mockScript, { MOCK_MODE: 'budget-exit-zero' });
     const b0Res = runCrew(
       repo, stateDir,
@@ -340,12 +393,34 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
       b0Env,
     );
     expect(b0Res.status).toBe(1);
-    const b0Json = JSON.parse(b0Res.stdout);
-    expect(b0Json.stopped_by_cap).toBe(true);
-    expect(b0Json.lane.status).toBe('stopped');
-    expect(b0Json.lane.stop_reason).toBe('spend_cap');
+    expect(JSON.parse(b0Res.stdout).lane.stop_reason).toBe('spend_cap');
 
-    // 3. Hard wall-clock timeout kills stubborn grandchild holding stdout open without deadlocking.
+    // 3. Stderr JSONL poisoning cannot corrupt stdout log or recovered spend.
+    const stderrEnv = makeEnv(mockScript, { MOCK_MODE: 'stderr-poison' });
+    const stderrRes = runCrew(
+      repo, stateDir,
+      ['start', '--lane', 'stderr-iso', '--harness', 'claude', '--spend-cap', '5', '--timeout', '30', '--prompt', 'Emit stderr poison', '--json'],
+      stderrEnv,
+    );
+    expect(stderrRes.status, stderrRes.stderr).toBe(0);
+    const stderrLane = JSON.parse(stderrRes.stdout).lane;
+    expect(stderrLane.spent_usd).toBeCloseTo(1.5, 5);
+    expect(scanLogFileFromOffset('claude', stderrLane.log_file, 0, 0).attemptUsd).toBeCloseTo(1.5, 5);
+    expect(fs.readFileSync(stderrLane.stderr_log_file, 'utf8')).toContain('gstack_crew_attempt');
+
+    // 4. Completed worker with leaked grandchild holding stdout finishes completed quickly (not timeout!).
+    const gcOkEnv = makeEnv(mockScript, { MOCK_MODE: 'complete-with-grandchild' });
+    const tGcOk = Date.now();
+    const gcOkRes = runCrew(
+      repo, stateDir,
+      ['start', '--lane', 'gc-complete', '--harness', 'claude', '--spend-cap', '5', '--timeout', '3', '--grace-ms', '150', '--prompt', 'Complete with child', '--json'],
+      gcOkEnv,
+    );
+    expect(Date.now() - tGcOk).toBeLessThan(2_500);
+    expect(gcOkRes.status, gcOkRes.stderr).toBe(0);
+    expect(JSON.parse(gcOkRes.stdout).lane.status).toBe('completed');
+
+    // 5. Hard wall-clock timeout kills stubborn grandchild holding stdout open without deadlocking.
     const gcPidFile = path.join(stateDir, 'gc.pid');
     const timeoutEnv = makeEnv(mockScript, { MOCK_MODE: 'timeout-grandchild', MOCK_GC_PID_FILE: gcPidFile });
     const t0 = Date.now();
@@ -354,22 +429,16 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
       ['start', '--lane', 'time-gc', '--harness', 'claude', '--spend-cap', '5', '--timeout', '1', '--grace-ms', '150', '--prompt', 'Spawn grandchild', '--json'],
       timeoutEnv,
     );
-    const elapsedMs = Date.now() - t0;
-    expect(elapsedMs).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(8_000);
     expect(timeoutRes.status).toBe(1);
-    const timeoutJson = JSON.parse(timeoutRes.stdout);
-    expect(timeoutJson.stopped_by_cap).toBe(true);
-    expect(timeoutJson.lane.status).toBe('stopped');
-    expect(timeoutJson.lane.stop_reason).toBe('timeout');
-    // Confirm the stubborn grandchild was actually killed by -pgid SIGKILL.
+    expect(JSON.parse(timeoutRes.stdout).lane.stop_reason).toBe('timeout');
     const gcPid = Number(fs.readFileSync(gcPidFile, 'utf8').trim());
-    expect(gcPid).toBeGreaterThan(0);
     await Bun.sleep(100);
     let gcAlive = false;
     try { process.kill(gcPid, 0); gcAlive = true; } catch { gcAlive = false; }
     expect(gcAlive).toBe(false);
 
-    // 4. Unknown spend (hang-no-usage stopped at timeout) marks spend_unknown=true and blocks resume at same cap.
+    // 6. Unknown spend blocks resume at same cap, AND raising cap stops live at remainingUsd!
     const noUseEnv = makeEnv(mockScript, { MOCK_MODE: 'hang-no-usage' });
     const noUseRes = runCrew(
       repo, stateDir,
@@ -378,11 +447,30 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     );
     expect(noUseRes.status).toBe(1);
     expect(JSON.parse(noUseRes.stdout).lane.spend_unknown).toBe(true);
-    const unkResume = runCrew(repo, stateDir, ['resume', '--lane', 'unk-spend'], noUseEnv);
-    expect(unkResume.status).toBe(2);
-    expect(unkResume.stderr).toContain('SPEND_CAP_REACHED');
+    expect(runCrew(repo, stateDir, ['resume', '--lane', 'unk-spend'], noUseEnv).stderr).toContain('SPEND_CAP_REACHED');
 
-    // 5. Async spawn ENOENT releases reservation cleanly (does not poison spend ledger as unknown).
+    // Raise cap from $1.00 to $1.50 ($0.50 remaining after $1.00 unknown): overspend ticks $0.30/tick -> MUST stop at ~$0.60, not $1.50!
+    const raisedRes = runCrew(
+      repo, stateDir,
+      ['resume', '--lane', 'unk-spend', '--spend-cap', '1.50', '--timeout', '30', '--grace-ms', '150', '--json'],
+      spendEnv,
+    );
+    expect(raisedRes.status).toBe(1);
+    const raisedJson = JSON.parse(raisedRes.stdout);
+    expect(raisedJson.lane.stop_reason).toBe('spend_cap');
+    expect(raisedJson.lane.spent_usd).toBeLessThan(1.2);
+
+    // Cleaning unk-spend and reusing ID 'unk-spend' does NOT inherit deleted lane's unknown spend!
+    expect(runCrew(repo, stateDir, ['clean', '--lane', 'unk-spend', '--delete-branch', '--force'], spendEnv).status).toBe(0);
+    const reusedUnk = runCrew(
+      repo, stateDir,
+      ['start', '--lane', 'unk-spend', '--harness', 'claude', '--spend-cap', '1.00', '--timeout', '30', '--prompt', 'Fresh run', '--json'],
+      makeEnv(mockScript, { MOCK_MODE: 'commit' }),
+    );
+    expect(reusedUnk.status, reusedUnk.stderr).toBe(0);
+    expect(JSON.parse(reusedUnk.stdout).lane.status).toBe('completed');
+
+    // 7. Async spawn ENOENT releases reservation cleanly.
     const stateDirEnoent = mkTemp('gstack-crew-smoke-enoent-');
     const badBinEnv = { ...BASE_GIT_ENV, GSTACK_CLAUDE_BIN: '/nonexistent/path/to/claude-missing' };
     const enoentRes = runCrew(

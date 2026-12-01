@@ -1,7 +1,7 @@
 /**
  * crew-local-supervise — process-group supervision, live spend-cap & timeout
- * enforcement, spend-ledger reserve/settle/release, and graceful teardown for
- * one local `claude -p` or `codex exec` worker.
+ * enforcement, spend-ledger reserve/settle/release, separate stdout/stderr
+ * logs, and graceful teardown for one local `claude -p` or `codex exec` worker.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { release, reserve, settle } from '../../lib/spend-ledger';
 import { spawnSync } from '../../lib/spawn-sync';
 import { buildLaunchSpec, type LaunchSpec } from './crew-local-policy';
-import { laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
+import { laneLedgerLabel, laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
 import {
   attemptKey,
   inspectWorktreeGit,
@@ -19,6 +19,8 @@ import {
 } from './crew-local-state';
 import {
   CrewValidationError,
+  getLane,
+  laneStderrLogPath,
   spendFilePath,
   type LaneRecord,
   type LaneRunResult,
@@ -80,23 +82,26 @@ interface ActiveRun {
 function attachStreamSupervision(
   child: ChildProcess,
   logStream: fs.WriteStream,
+  stderrStream: fs.WriteStream,
   run: ActiveRun,
   spendCapUsd: number,
+  remainingUsd: number,
   triggerStop: (reason: StopReason, detail: string) => void,
 ): void {
   let stdoutBuf = '';
   const handleLine = (line: string) => {
+    logStream.write(line + '\n');
     if (!line.trim()) return;
     run.tracker.ingestLine(line);
-    if (!run.stopReason && run.tracker.totalUsd() >= spendCapUsd) {
+    if (!run.stopReason && run.tracker.attemptUsd() >= remainingUsd) {
+      const worstCaseNow = round6((spendCapUsd - remainingUsd) + run.tracker.attemptUsd());
       triggerStop(
         'spend_cap',
-        `lane reached --spend-cap $${spendCapUsd.toFixed(4)} (spent $${run.tracker.totalUsd().toFixed(4)})`,
+        `lane reached --spend-cap $${spendCapUsd.toFixed(4)} (attempt $${run.tracker.attemptUsd().toFixed(4)} >= remaining $${remainingUsd.toFixed(4)}, worst-case $${worstCaseNow.toFixed(4)})`,
       );
     }
   };
   child.stdout?.on('data', (chunk: Buffer) => {
-    logStream.write(chunk);
     stdoutBuf += chunk.toString('utf8');
     let nl = stdoutBuf.indexOf('\n');
     while (nl !== -1) {
@@ -106,11 +111,11 @@ function attachStreamSupervision(
     }
   });
   child.stdout?.on('end', () => {
-    if (stdoutBuf.trim()) handleLine(stdoutBuf);
+    if (stdoutBuf.length > 0) handleLine(stdoutBuf);
     stdoutBuf = '';
   });
   child.stderr?.on('data', (chunk: Buffer) => {
-    logStream.write(chunk);
+    stderrStream.write(chunk);
   });
 }
 
@@ -122,17 +127,18 @@ function claimLaneForAttempt(
 ): { lane: LaneRecord; attempt: number; remainingUsd: number; priorSpentUsd: number; logOffset: number } {
   const now = new Date().toISOString();
   const claimed = mutateCrewState(stateDir, repoRoot, base, (s) => {
-    const rec = s.lanes[laneId];
+    const rec = getLane(s.lanes, laneId);
     if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(laneId)}`);
     if (rec.status === 'running') {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already running (pid ${rec.pid ?? 'unknown'})`);
     }
-    if (
-      rec.status === 'starting' &&
-      rec.supervisor_pid !== null &&
-      rec.supervisor_pid !== process.pid &&
-      isProcessAlive(rec.supervisor_pid)
-    ) {
+    if (rec.status !== 'starting') {
+      throw new CrewValidationError(
+        'LANE_NOT_STARTING',
+        `lane ${laneId} is in state '${rec.status}' and cannot be started directly; use 'resume'`,
+      );
+    }
+    if (rec.supervisor_pid !== null && rec.supervisor_pid !== process.pid && isProcessAlive(rec.supervisor_pid)) {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already starting (supervisor ${rec.supervisor_pid})`);
     }
     const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
@@ -163,12 +169,12 @@ function claimLaneForAttempt(
   });
 
   try {
-    reserve(spendFilePath(stateDir), attemptKey(laneId, claimed.attempt), claimed.remainingUsd, {
-      label: laneId,
+    reserve(spendFilePath(stateDir), attemptKey(laneId, claimed.attempt, claimed.lane.run_id), claimed.remainingUsd, {
+      label: laneLedgerLabel(laneId, claimed.lane.run_id),
     });
   } catch (err) {
     mutateCrewState(stateDir, repoRoot, base, (s) => {
-      const rec = s.lanes[laneId];
+      const rec = getLane(s.lanes, laneId);
       if (!rec) return;
       rec.status = 'failed';
       rec.stop_reason = 'failed';
@@ -223,7 +229,7 @@ function finalizeLaneRun(opts: {
   spawnErr: Error | null;
 }): LaneRunResult {
   const spendFile = spendFilePath(opts.stateDir);
-  const key = attemptKey(opts.lane.id, opts.attempt);
+  const key = attemptKey(opts.lane.id, opts.attempt, opts.lane.run_id);
   const attemptUsd = opts.run.tracker.attemptUsd();
 
   if (opts.spawnErr && !opts.run.tracker.hasUsage) {
@@ -240,7 +246,8 @@ function finalizeLaneRun(opts: {
   const finalTotalUsd = opts.run.tracker.totalUsd();
 
   const updated = mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
-    const rec = s.lanes[opts.lane.id]!;
+    const rec = getLane(s.lanes, opts.lane.id);
+    if (!rec) return { ...opts.lane, status: outcome.status, stop_reason: outcome.stopReason, stop_detail: outcome.stopDetail };
     const externallyStopped =
       opts.run.stopReason === null && rec.status === 'stopped' && rec.stop_reason === 'stopped';
     rec.status = externallyStopped ? 'stopped' : outcome.status;
@@ -292,9 +299,9 @@ function buildSpecOrFail(
       env,
     });
   } catch (err) {
-    try { release(spendFilePath(stateDir), attemptKey(lane.id, attempt)); } catch { /* ignore */ }
+    try { release(spendFilePath(stateDir), attemptKey(lane.id, attempt, lane.run_id)); } catch { /* ignore */ }
     mutateCrewState(stateDir, repoRoot, base, (s) => {
-      const rec = s.lanes[lane.id];
+      const rec = getLane(s.lanes, lane.id);
       if (!rec) return;
       rec.status = 'failed';
       rec.stop_reason = 'failed';
@@ -310,6 +317,7 @@ function buildSpecOrFail(
 function awaitChildCompletion(
   child: ChildProcess,
   run: ActiveRun,
+  graceMs: number,
 ): Promise<{ exitCode: number | null; spawnErr: Error | null }> {
   return new Promise((resolve) => {
     let settled = false;
@@ -328,7 +336,12 @@ function awaitChildCompletion(
     });
     child.once('exit', (code) => {
       exitCode = code;
-      const cleanupPipes = () => {
+      // Always bound stdio drain after leader exit and reap any surviving process-group
+      // grandchildren so leaked file descriptors never hang until --timeout or deadlock.
+      if (!run.stopPromise && isProcessGroupAlive(null, run.pgid)) {
+        run.stopPromise = terminateProcessGroup(null, run.pgid, Math.min(graceMs, PIPE_DRAIN_MS));
+      }
+      const armDrain = () => {
         drainTimer = setTimeout(() => {
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -336,8 +349,8 @@ function awaitChildCompletion(
         }, PIPE_DRAIN_MS);
         drainTimer.unref?.();
       };
-      if (run.stopPromise) void run.stopPromise.finally(cleanupPipes);
-      else if (run.stopReason) cleanupPipes();
+      if (run.stopPromise) void run.stopPromise.finally(armDrain);
+      else armDrain();
     });
     child.once('close', (code) => {
       if (exitCode === null) exitCode = code;
@@ -346,11 +359,19 @@ function awaitChildCompletion(
   });
 }
 
+function closeStream(stream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    if (stream.destroyed || stream.writableEnded) { resolve(); return; }
+    stream.once('error', () => resolve());
+    stream.end(() => resolve());
+  });
+}
+
 /**
  * Execute one prepared lane in the current process: atomically claim & reserve
- * remaining spend, register signal handlers before spawn, stream stdout/stderr
- * to its durable JSONL log, enforce --spend-cap and --timeout across the entire
- * process group, and settle state.json + spend.json cleanly on exit.
+ * remaining spend, register signal/abort handlers before spawn, separate stdout
+ * JSONL from stderr logs, enforce --spend-cap (against remainingUsd) and
+ * --timeout across the entire process group, and settle state.json + spend.json.
  */
 export async function executePreparedLane(opts: {
   repoRoot: string;
@@ -359,6 +380,7 @@ export async function executePreparedLane(opts: {
   laneId: string;
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
+  signal?: AbortSignal;
 }): Promise<LaneRunResult> {
   const { lane, attempt, remainingUsd, priorSpentUsd } = claimLaneForAttempt(
     opts.stateDir, opts.repoRoot, opts.base, opts.laneId,
@@ -366,7 +388,11 @@ export async function executePreparedLane(opts: {
   const spec = buildSpecOrFail(opts.stateDir, opts.repoRoot, opts.base, lane, attempt, remainingUsd, opts.env);
 
   fs.mkdirSync(path.dirname(lane.log_file), { recursive: true, mode: 0o700 });
+  const stderrPath = lane.stderr_log_file || laneStderrLogPath(opts.stateDir, lane.id, lane.run_id);
   const logStream = fs.createWriteStream(lane.log_file, { flags: 'a', mode: 0o600 });
+  const stderrStream = fs.createWriteStream(stderrPath, { flags: 'a', mode: 0o600 });
+  logStream.on('error', () => { /* ignore transient log errors */ });
+  stderrStream.on('error', () => { /* ignore transient stderr log errors */ });
   logStream.write(JSON.stringify({
     type: 'gstack_crew_attempt',
     attempt,
@@ -375,7 +401,7 @@ export async function executePreparedLane(opts: {
   }) + '\n');
 
   const run: ActiveRun = {
-    tracker: new SpendTracker(lane.harness, lane.model, priorSpentUsd),
+    tracker: new SpendTracker(lane.harness, lane.model, priorSpentUsd, { allowAttemptMarkers: false }),
     stopReason: null,
     stopDetail: null,
     stopPromise: null,
@@ -391,10 +417,12 @@ export async function executePreparedLane(opts: {
     if (run.child?.pid) run.stopPromise = terminateProcessGroup(run.child.pid, run.pgid, graceMs);
   };
 
-  // Register signal handlers BEFORE spawn so a SIGTERM during startup cannot strand the child.
   const onSig = (sig: NodeJS.Signals) => triggerStop('stopped', `supervisor received ${sig}`);
+  const onAbort = () => triggerStop('stopped', 'aborted by controller');
   process.on('SIGTERM', onSig);
   process.on('SIGINT', onSig);
+  if (opts.signal?.aborted) onAbort();
+  else opts.signal?.addEventListener('abort', onAbort, { once: true });
 
   const timeoutHandle = setTimeout(() => {
     triggerStop('timeout', `lane exceeded --timeout ${lane.timeout_seconds}s`);
@@ -414,26 +442,32 @@ export async function executePreparedLane(opts: {
     run.pgid = process.platform !== 'win32' && child.pid ? child.pid : null;
     if (run.stopReason && child.pid) run.stopPromise = terminateProcessGroup(child.pid, run.pgid, graceMs);
 
-    mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
-      const rec = s.lanes[lane.id]!;
-      rec.status = 'running';
-      rec.pid = child.pid ?? null;
-      rec.pgid = run.pgid;
-      rec.supervisor_pid = process.pid;
-      rec.starting_owner_pid = null;
-      rec.updated_at = new Date().toISOString();
-    });
-
-    attachStreamSupervision(child, logStream, run, lane.spend_cap_usd, triggerStop);
-    child.stdin?.on('error', () => { /* child closed stdin early */ });
-    child.stdin?.end(spec.stdinPrompt);
-    ({ exitCode, spawnErr } = await awaitChildCompletion(child, run));
+    try {
+      mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+        const rec = getLane(s.lanes, lane.id);
+        if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `lane ${lane.id} disappeared during startup`);
+        rec.status = 'running';
+        rec.pid = child.pid ?? null;
+        rec.pgid = run.pgid;
+        rec.supervisor_pid = process.pid;
+        rec.starting_owner_pid = null;
+        rec.updated_at = new Date().toISOString();
+      });
+      attachStreamSupervision(child, logStream, stderrStream, run, lane.spend_cap_usd, remainingUsd, triggerStop);
+      child.stdin?.on('error', () => { /* child closed stdin early */ });
+      child.stdin?.end(spec.stdinPrompt);
+      ({ exitCode, spawnErr } = await awaitChildCompletion(child, run, graceMs));
+    } catch (postSpawnErr) {
+      spawnErr = postSpawnErr instanceof Error ? postSpawnErr : new Error(String(postSpawnErr));
+      if (child.pid) await terminateProcessGroup(child.pid, run.pgid, graceMs);
+    }
   } finally {
     clearTimeout(timeoutHandle);
     process.off('SIGTERM', onSig);
     process.off('SIGINT', onSig);
+    opts.signal?.removeEventListener('abort', onAbort);
     if (run.stopPromise) await run.stopPromise;
-    await new Promise<void>((resolve) => logStream.end(resolve));
+    await Promise.all([closeStream(logStream), closeStream(stderrStream)]);
   }
 
   return finalizeLaneRun({

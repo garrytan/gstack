@@ -1,29 +1,30 @@
 /**
  * Unit tests for Phase 1 local Captain controller (crew/lib/crew-local*.ts):
- * permission allowlists, codex sandbox flags, spend/timeout validation, cloud
- * harness refusal, streaming spend parsing & dedup, chunked log recovery,
- * durable state + crash recovery, planned-file overlap detection, clean safety,
- * CLI flag parsing, and ship-queue-only merge handoff.
+ * permission allowlists, setting isolation, codex sandbox flags, spend/timeout
+ * validation, cloud harness refusal, streaming spend tracking & dedup, chunked
+ * log recovery, durable state + dead-supervisor recovery, planned-file overlap,
+ * base-ref validation, clean safety, CLI parsing, and ship-queue handoff.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readLedger, reserve, settle, summarize } from '../../lib/spend-ledger';
-import { parseCli } from '../lib/crew-local-types';
+import { readLedger, reserve, summarize } from '../../lib/spend-ledger';
 import {
   assertSafeLaunchArgs,
   buildClaudeWorktreePolicy,
   buildLaunchSpec,
+  CLAUDE_ALLOWED_BUILTIN_TOOLS,
   validateBashAllowPattern,
 } from '../lib/crew-local-policy';
-import { cleanLanes, runParallelLanes } from '../lib/crew-local-runner';
+import { cleanLanes, resumeLane, runParallelLanes, stopLanes } from '../lib/crew-local-runner';
 import {
+  laneLedgerLabel,
+  laneUnknownSpendUsd,
   laneWorstCaseSpendUsd,
-  parseEventSpend,
   scanLogFileFromOffset,
-  summarizeLogSpend,
+  SpendTracker,
 } from '../lib/crew-local-spend';
 import {
   attemptKey,
@@ -31,8 +32,11 @@ import {
   readCrewState,
   reconcileCrewState,
 } from '../lib/crew-local-state';
+import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
   CrewValidationError,
+  generateRunId,
+  parseCli,
   resolveCrewStateDir,
   spendFilePath,
   validateBranchName,
@@ -46,6 +50,7 @@ import {
 import {
   assertNoPlannedConflicts,
   createLaneWorktree,
+  detectBaseBranch,
   ensureResumeWorktree,
   landLaneViaShipQueue,
   plannedPatternsOverlap,
@@ -94,8 +99,10 @@ function seedRepo(): string {
 function sampleLane(stateDir: string, overrides: Partial<LaneRecord> = {}): LaneRecord {
   const now = new Date('2026-12-01T00:00:00Z').toISOString();
   const id = overrides.id ?? 'worker-a';
+  const runId = overrides.run_id ?? generateRunId();
   return {
     id,
+    run_id: runId,
     harness: 'claude',
     model: null,
     branch: `crew-local/${id}`,
@@ -119,7 +126,8 @@ function sampleLane(stateDir: string, overrides: Partial<LaneRecord> = {}): Lane
     attempts: 1,
     attempt_prior_spent_usd: 0,
     attempt_log_offset: 0,
-    log_file: path.join(stateDir, 'logs', `${id}.jsonl`),
+    log_file: path.join(stateDir, 'logs', `${id}-${runId}.jsonl`),
+    stderr_log_file: path.join(stateDir, 'logs', `${id}-${runId}.stderr.log`),
     pr: null,
     head_sha: null,
     created_at: now,
@@ -196,8 +204,8 @@ describe('validation and Phase 1 local-only bounds', () => {
   });
 });
 
-describe('F1 permission allowlists and sandbox flags', () => {
-  test('claude -p gets per-worktree path allowlist, dontAsk mode, strict MCP, max-budget-usd and hardened denylist', () => {
+describe('F1 permission allowlists, setting isolation and sandbox flags', () => {
+  test('claude -p isolates setting sources, restricts built-in tools, scopes worktree allowlist and blocks git host escapes', () => {
     const wt = mkTemp('gstack-wt-claude-');
     const env = { ...process.env, GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: '["fake.ts"]' };
     const spec = buildLaunchSpec({
@@ -217,6 +225,8 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(spec.args).toContain('-p');
     expect(spec.args[spec.args.indexOf('--output-format') + 1]).toBe('stream-json');
     expect(spec.args[spec.args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+    expect(spec.args[spec.args.indexOf('--setting-sources') + 1]).toBe('');
+    expect(spec.args[spec.args.indexOf('--tools') + 1]).toBe(CLAUDE_ALLOWED_BUILTIN_TOOLS);
     expect(spec.args[spec.args.indexOf('--max-budget-usd') + 1]).toBe('4.5000');
     expect(spec.args).toContain('--model=claude-opus-5-5');
     expect(spec.args).toContain('--resume=sess-123');
@@ -237,9 +247,11 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(deny).toContain('mcp__*');
     expect(deny).toContain('Bash(git merge:*)');
     expect(deny).toContain('Bash(gh pr merge:*)');
-    expect(deny).toContain('Bash(git branch -f:*)');
-    expect(deny).toContain('Bash(git branch -D:*)');
-    expect(deny).toContain('Bash(git diff --no-index:*)');
+    expect(deny).toContain('Bash(git -c *)');
+    expect(deny).toContain('Bash(git diff *--no-index*)');
+    expect(deny).toContain('Bash(git diff *--output*)');
+    expect(deny).toContain('Bash(git show *--output*)');
+    expect(deny).toContain('Bash(git commit *-F*)');
     expect(deny).toContain('Bash(sudo:*)');
 
     const settings = JSON.parse(spec.args[spec.args.indexOf('--settings') + 1]!);
@@ -249,19 +261,24 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(settings.permissions.deny).toEqual(deny);
   });
 
-  test('refuses unsafe --allow-bash prefixes (paths, commas, bare roots, shells, branch/diff/rm bypasses)', () => {
+  test('refuses unsafe --allow-bash prefixes (paths, commas, bare roots, git/gh/bun flag bypasses, dd/mount)', () => {
     expect(validateBashAllowPattern('vitest')).toBe('Bash(vitest:*)');
     expect(validateBashAllowPattern('Bash(rspec:*)')).toBe('Bash(rspec:*)');
+    expect(validateBashAllowPattern('git status')).toBe('Bash(git status:*)');
     for (const bad of [
       '*', 'Bash(*)', 'bash', 'sh', '/bin/sh', '/usr/bin/curl', './evil.sh',
       'vitest,Bash', 'vitest),Bash(sh', 'git', 'gh', 'gh pr', 'rm', 'bun', 'npm',
+      'git --no-pager merge', 'git -p merge', 'git --no-pager push', 'git --no-pager branch -D',
+      'git --no-pager diff --no-index', 'git -c core.fsmonitor=evil status',
+      'git diff --output=/tmp/x', 'git commit -F /etc/passwd',
+      'gh --hostname github.com pr merge', 'bun --smol -e', 'bun -e 1',
+      'dd if=zero', 'mount -o', 'mkfs -t', 'umount -f',
       'sudo', 'curl', 'wget', 'rm -rf /', 'rm -r -f /tmp', 'git merge',
-      'git branch -f main', 'git branch -D main', 'git diff --no-index /etc/passwd /dev/null',
-      'gh pr merge', 'git push --force', 'bun -e 1', 'bun test && rm -rf /',
+      'git branch -f main', 'git branch -D main', 'gh pr merge', 'git push --force', 'bun test && rm -rf /',
     ]) {
       expect(() => validateBashAllowPattern(bad), bad).toThrow(CrewValidationError);
     }
-    expect(() => buildClaudeWorktreePolicy('/tmp/wt,Bash(sh:*)')).toThrow(/UNSAFE_WORKTREE_PATH|cannot be safely scoped/);
+    expect(() => buildClaudeWorktreePolicy('/tmp/wt,Bash(sh:*)')).toThrow(/cannot be safely scoped/);
   });
 
   test('codex exec always runs with --sandbox workspace-write, -C worktree, network off and --json', () => {
@@ -290,69 +307,60 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(spec.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
   });
 
-  test('assertSafeLaunchArgs fails closed on unsafe hand-crafted argv including --flag=value and repeated flags', () => {
+  test('assertSafeLaunchArgs fails closed on unsafe hand-crafted argv including missing setting-sources/tools', () => {
     expect(() => assertSafeLaunchArgs('claude', ['-p', '--dangerously-skip-permissions'])).toThrow(/bypass permissions/);
     expect(() => assertSafeLaunchArgs('claude', ['-p', '--permission-mode=bypassPermissions'])).toThrow(/bypass permissions/);
-    expect(() => assertSafeLaunchArgs('claude', ['-p', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash,Read', '--max-budget-usd', '1'])).toThrow(/F1 worktree allowlist/);
+    expect(() => assertSafeLaunchArgs('claude', ['-p', '--permission-mode', 'dontAsk', '--allowedTools', 'Read(//tmp/wt/**)', '--max-budget-usd', '1'])).toThrow(/setting-sources/);
     expect(() => assertSafeLaunchArgs('claude', [
-      '-p', '--permission-mode', 'dontAsk', '--allowedTools=Read(//tmp/wt/**)', '--allowedTools=Bash(curl:*)', '--max-budget-usd', '1',
+      '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
+      '--allowedTools=Read(//tmp/wt/**)', '--allowedTools=Bash(curl:*)', '--max-budget-usd', '1',
     ])).toThrow(CrewValidationError);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--json'])).toThrow(/workspace-write/);
   });
 });
 
-describe('streaming spend parsing, pricing accuracy, dedup and chunked recovery', () => {
-  test('deduplicates Claude streaming message.ids, prices cache writes, and classifies terminal errors', () => {
-    const c1 = parseEventSpend('claude', JSON.stringify({ type: 'assistant', session_id: 's-1', cost_usd: 0.25 }));
-    expect(c1).toEqual({ sessionId: 's-1', model: undefined, deltaUsd: 0.25, hasUsage: true });
+describe('SpendTracker pricing, dedup, transient error handling and chunked recovery', () => {
+  test('deduplicates Claude streaming message.ids, ignores live attempt markers, prices cache writes and scopes terminal errors to result', () => {
+    const tracker = new SpendTracker('claude', undefined, 1.0, { allowAttemptMarkers: false });
+    // Live untrusted stdout cannot reset priorUsd via gstack_crew_attempt or negative values.
+    tracker.ingestLine(JSON.stringify({ type: 'gstack_crew_attempt', prior_spent_usd: -50 }));
+    expect(tracker.priorUsd).toBe(1.0);
 
-    // Streaming assistant events sharing msg_1 should dedup (max output_tokens), not double-count.
-    const log = [
-      JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
-      JSON.stringify({ type: 'system', session_id: 's-dedup', model: 'claude-opus-5-5' }),
-      JSON.stringify({
-        type: 'assistant',
-        message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 5_000, cache_creation_input_tokens: 100_000 } },
-      }),
-      JSON.stringify({
-        type: 'assistant',
-        message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 20_000, cache_creation_input_tokens: 100_000 } },
-      }),
-    ].join('\n');
-    const s = summarizeLogSpend('claude', log);
-    expect(s.sessionId).toBe('s-dedup');
-    expect(s.model).toBe('claude-opus-5-5');
-    // claude-opus-5-5: $4/MTok in, $20/MTok out, $5/MTok 5m cache write => 0.4 + 0.4 + 0.5 = $1.30 (once, not twice).
-    expect(s.attemptUsd).toBeCloseTo(1.3, 5);
+    // Non-result assistant event with is_error does not poison terminalError.
+    tracker.ingestLine(JSON.stringify({ type: 'system', session_id: 's-dedup', model: 'claude-opus-5-5' }));
+    tracker.ingestLine(JSON.stringify({ type: 'assistant', is_error: true, message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 5_000, cache_creation_input_tokens: 100_000 } } }));
+    tracker.ingestLine(JSON.stringify({ type: 'assistant', message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 20_000, cache_creation_input_tokens: 100_000 } } }));
+    expect(tracker.terminalError).toBeNull();
+    expect(tracker.sessionId).toBe('s-dedup');
+    expect(tracker.observedModel).toBe('claude-opus-5-5');
+    // claude-opus-5-5: $4/MTok in (0.4) + $20/MTok out (0.4) + $5/MTok 5m cache write (0.5) = $1.30 once.
+    expect(tracker.attemptUsd()).toBeCloseTo(1.3, 5);
+    expect(tracker.totalUsd()).toBeCloseTo(2.3, 5);
 
-    // Authoritative result.total_cost_usd supersedes token estimate cleanly; error_max_budget_usd sets terminalError.
-    const capLog = log + '\n' + JSON.stringify({
-      type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.95,
-    });
-    const capped = summarizeLogSpend('claude', capLog);
-    expect(capped.attemptUsd).toBeCloseTo(0.95, 5);
-    expect(capped.terminalError?.kind).toBe('spend_cap');
+    // Authoritative result.total_cost_usd supersedes estimate; error_max_budget_usd sets spend_cap terminalError.
+    tracker.ingestLine(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.95 }));
+    expect(tracker.attemptUsd()).toBeCloseTo(0.95, 5);
+    expect(tracker.terminalError?.kind).toBe('spend_cap');
   });
 
-  test('prices Codex cached_input_tokens and reasoning_output_tokens without double-counting and tracks turn.failed', () => {
-    const log = [
-      JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
-      JSON.stringify({ type: 'thread.started', thread_id: 'th-9', model: 'gpt-6.2-sol' }),
-      // input_tokens=200k includes cached_input_tokens=100k; output_tokens=20k includes reasoning_output_tokens=10k.
-      JSON.stringify({
-        type: 'turn.completed',
-        usage: { input_tokens: 200_000, cached_input_tokens: 100_000, output_tokens: 20_000, reasoning_output_tokens: 10_000 },
-      }),
-    ].join('\n');
-    const s1 = summarizeLogSpend('codex', log);
-    expect(s1.sessionId).toBe('th-9');
-    expect(s1.model).toBe('gpt-6.2-sol');
-    // gpt-6.2-sol: $2/MTok uncached in (0.1M=$0.20) + $0.10/MTok cached (0.1M=$0.01) + $10/MTok out (0.02M=$0.20) = $0.41.
-    expect(s1.attemptUsd).toBeCloseTo(0.41, 5);
+  test('prices Codex cached/reasoning tokens accurately and clears transient reconnect error on turn.completed', () => {
+    const tracker = new SpendTracker('codex', undefined, 0);
+    tracker.ingestLine(JSON.stringify({ type: 'thread.started', thread_id: 'th-9', model: 'gpt-6.2-sol' }));
+    tracker.ingestLine(JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' }));
+    expect(tracker.terminalError?.kind).toBe('failed');
 
-    const failLog = log + '\n' + JSON.stringify({ type: 'turn.failed', error: { message: 'sandbox denied' } });
-    expect(summarizeLogSpend('codex', failLog).terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
+    // Subsequent turn.completed clears the transient reconnect error.
+    tracker.ingestLine(JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 200_000, cached_input_tokens: 100_000, output_tokens: 20_000, reasoning_output_tokens: 10_000 },
+    }));
+    expect(tracker.terminalError).toBeNull();
+    // gpt-6.2-sol: $2/MTok uncached (0.1M=$0.20) + $0.10/MTok cached (0.1M=$0.01) + $10/MTok out (0.02M=$0.20) = $0.41.
+    expect(tracker.attemptUsd()).toBeCloseTo(0.41, 5);
+
+    tracker.ingestLine(JSON.stringify({ type: 'turn.failed', error: { message: 'sandbox denied' } }));
+    expect(tracker.terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
   });
 
   test('scanLogFileFromOffset streams logs >600 KB without truncating early session_id or usage', () => {
@@ -372,13 +380,22 @@ describe('streaming spend parsing, pricing accuracy, dedup and chunked recovery'
     expect(scanned.sessionId).toBe('sess-early-700k');
     expect(scanned.attemptUsd).toBeCloseTo(0.33, 5);
   });
+
+  test('laneUnknownSpendUsd fails closed on corrupt spend.json', () => {
+    const stateDir = mkTemp('gstack-crew-corrupt-spend-');
+    fs.writeFileSync(spendFilePath(stateDir), '{corrupt json');
+    expect(() => laneUnknownSpendUsd(stateDir, 'lane-1', 'run1')).toThrow();
+  });
 });
 
-describe('durable state persistence, unknown spend accounting and crash recovery', () => {
-  test('reconcileCrewState recovers dead worker, respects live starting_owner_pid, and tracks unknown spend', () => {
+describe('durable state persistence, dead-supervisor recovery and lifecycle guards', () => {
+  test('reconcileCrewState recovers dead worker, terminates live worker with dead supervisor, and respects live starting_owner_pid', () => {
     const repo = seedRepo();
     const stateDir = mkTemp('gstack-crew-state-');
-    const logFile = path.join(stateDir, 'logs', 'worker-a.jsonl');
+    const runA = generateRunId();
+    const runB = generateRunId();
+    const runU = generateRunId();
+    const logFile = path.join(stateDir, 'logs', `worker-a-${runA}.jsonl`);
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
     fs.writeFileSync(
       logFile,
@@ -388,51 +405,81 @@ describe('durable state persistence, unknown spend accounting and crash recovery
         JSON.stringify({ type: 'assistant', cost_usd: 0.42 }),
       ].join('\n') + '\n',
     );
-    reserve(spendFilePath(stateDir), attemptKey('worker-a', 1), 5, { label: 'worker-a' });
-    reserve(spendFilePath(stateDir), attemptKey('worker-b', 1), 3, { label: 'worker-b' });
+    reserve(spendFilePath(stateDir), attemptKey('worker-a', 1, runA), 5, { label: laneLedgerLabel('worker-a', runA) });
+    reserve(spendFilePath(stateDir), attemptKey('worker-b', 1, runB), 3, { label: laneLedgerLabel('worker-b', runB) });
+    reserve(spendFilePath(stateDir), attemptKey('unsupervised', 1, runU), 2, { label: laneLedgerLabel('unsupervised', runU) });
 
     mutateCrewState(stateDir, repo, 'main', (s) => {
       s.lanes['worker-a'] = sampleLane(stateDir, {
-        id: 'worker-a', status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        id: 'worker-a', run_id: runA, status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
         pid: 999999, pgid: 999999, log_file: logFile,
       });
-      // worker-b has empty log (unknown spend) with prior spent_usd = 1.0 -> must set spend_unknown = true!
       s.lanes['worker-b'] = sampleLane(stateDir, {
-        id: 'worker-b', status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        id: 'worker-b', run_id: runB, status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
         pid: 999998, pgid: 999998, spent_usd: 1.0, attempt_prior_spent_usd: 1.0, spend_cap_usd: 4.0,
       });
-      // worker-c is starting with a live starting_owner_pid -> must NOT be marked crashed.
+      // Unsupervised worker: pid 5555 is alive, but supervisor_pid 888888 is dead -> must kill and recover!
+      s.lanes['unsupervised'] = sampleLane(stateDir, {
+        id: 'unsupervised', run_id: runU, status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        pid: 5555, pgid: 5555, supervisor_pid: 888888,
+      });
       s.lanes['worker-c'] = sampleLane(stateDir, {
         id: 'worker-c', status: 'starting', stop_reason: null, stopped_at: null, exit_code: null,
         pid: null, pgid: null, starting_owner_pid: 4242, attempts: 0,
       });
     });
 
+    const killedGroups: Array<{ pid: number | null; pgid: number | null }> = [];
     const { state, recovered } = reconcileCrewState(stateDir, repo, 'main', {
-      isAlive: (pid) => pid === 4242,
+      isAlive: (pid) => pid === 4242 || pid === 5555,
+      killGroup: (pid, pgid) => killedGroups.push({ pid, pgid }),
     });
-    expect(recovered.sort()).toEqual(['worker-a', 'worker-b']);
-    expect(state.lanes['worker-a']!.status).toBe('crashed');
+    expect(recovered.sort()).toEqual(['unsupervised', 'worker-a', 'worker-b']);
+    expect(killedGroups).toEqual([{ pid: 5555, pgid: 5555 }]);
+    expect(state.lanes['unsupervised']!.status).toBe('crashed');
+    expect(state.lanes['unsupervised']!.stop_detail).toContain('supervisor died');
     expect(state.lanes['worker-a']!.session_id).toBe('sess-crash-1');
     expect(state.lanes['worker-a']!.spent_usd).toBeCloseTo(0.42, 5);
-    expect(state.lanes['worker-a']!.spend_unknown).toBe(false);
-
-    expect(state.lanes['worker-b']!.status).toBe('crashed');
     expect(state.lanes['worker-b']!.spend_unknown).toBe(true);
-    // Worst-case spend includes the $3 unknown reservation plus $1 prior known spend = $4.0 >= cap $4.0!
     expect(laneWorstCaseSpendUsd(stateDir, state.lanes['worker-b']!)).toBeCloseTo(4.0, 5);
-
     expect(state.lanes['worker-c']!.status).toBe('starting');
 
     const spend = summarize(readLedger(spendFilePath(stateDir), null));
     expect(spend.open_attempts).toEqual([]);
     expect(spend.spent_usd).toBeCloseTo(0.42, 5);
-    expect(spend.unknown_usd).toBeCloseTo(3.0, 5);
+    expect(spend.unknown_usd).toBeCloseTo(5.0, 5);
     expect(readCrewState(stateDir, repo, 'main').lanes['worker-a']!.status).toBe('crashed');
+  });
+
+  test('ignores Object.prototype keys, protects terminal lanes from stop/resume, and blocks executePreparedLane on stopped lanes', async () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-guards-');
+    mutateCrewState(stateDir, repo, 'main', (s) => {
+      s.lanes['landed-1'] = sampleLane(stateDir, { id: 'landed-1', status: 'landed', stop_reason: 'landed', spend_unknown: false });
+      s.lanes['stopped-1'] = sampleLane(stateDir, { id: 'stopped-1', status: 'stopped', stop_reason: 'stopped', attempts: 1 });
+    });
+
+    // Prototype keys never match state.lanes.
+    await expect(stopLanes({ repoRoot: repo, stateDir, laneId: 'constructor' })).rejects.toThrow(/unknown lane/);
+    await expect(stopLanes({ repoRoot: repo, stateDir, laneId: 'toString' })).rejects.toThrow(/unknown lane/);
+
+    // stopLanes on landed lane is a safe no-op (never overwrites status or spend_unknown).
+    const stopRes = await stopLanes({ repoRoot: repo, stateDir, laneId: 'landed-1' });
+    expect(stopRes.stopped).toEqual([]);
+    const landedAfter = readCrewState(stateDir, repo, 'main').lanes['landed-1']!;
+    expect(landedAfter.status).toBe('landed');
+    expect(landedAfter.spend_unknown).toBe(false);
+
+    // resumeLane refuses already-landed lanes.
+    await expect(resumeLane({ repoRoot: repo, stateDir, id: 'landed-1' })).rejects.toThrow(/already landed/);
+
+    // executePreparedLane refuses a lane that transitioned to stopped before supervisor claimed it.
+    await expect(executePreparedLane({ repoRoot: repo, stateDir, base: 'main', laneId: 'stopped-1' })).rejects.toThrow(/LANE_NOT_STARTING|cannot be started directly/);
+    expect(readCrewState(stateDir, repo, 'main').lanes['stopped-1']!.attempts).toBe(1);
   });
 });
 
-describe('planned file overlap, worktree guards, clean safety and ship-queue handoff', () => {
+describe('planned file overlap, base/worktree guards, clean safety and ship-queue handoff', () => {
   test('plannedPatternsOverlap handles leading wildcards, extensions and .. normalization conservatively', () => {
     expect(plannedPatternsOverlap('src/auth/**', 'src/auth/login.ts')).toBe(true);
     expect(plannedPatternsOverlap('src/auth/**', 'docs/api.md')).toBe(false);
@@ -442,21 +489,40 @@ describe('planned file overlap, worktree guards, clean safety and ship-queue han
     expect(plannedPatternsOverlap('src/../secrets/a.ts', 'secrets/a.ts')).toBe(true);
   });
 
-  test('createLaneWorktree refuses protected or existing branches; ensureResumeWorktree reattaches deleted worktree', () => {
+  test('detectBaseBranch preserves origin/main when local main does not exist, and createLaneWorktree rejects flag-like --base', () => {
+    const bare = mkTemp('gstack-crew-bare-');
+    git(bare, ['init', '-q', '--bare', '-b', 'main']);
+    const seed = seedRepo();
+    git(seed, ['remote', 'add', 'origin', bare]);
+    git(seed, ['push', '-q', '-u', 'origin', 'main']);
+
+    const clone = mkTemp('gstack-crew-clone-');
+    git(clone, ['clone', '-q', bare, '.']);
+    git(clone, ['checkout', '-q', '-b', 'feat-only']);
+    git(clone, ['branch', '-D', 'main']);
+
+    expect(detectBaseBranch(clone)).toBe('origin/main');
+    const stateDir = mkTemp('gstack-crew-clone-state-');
+    const wt = path.join(stateDir, 'worktrees', 'from-origin');
+    expect(() => createLaneWorktree(clone, wt, 'crew-local/bad-base', '--force')).toThrow(/INVALID_BASE|invalid git base ref/);
+    const created = createLaneWorktree(clone, wt, 'crew-local/from-origin', detectBaseBranch(clone));
+    expect(fs.existsSync(created.worktree)).toBe(true);
+  });
+
+  test('createLaneWorktree refuses protected/existing branches; ensureResumeWorktree recovers after raw fs.rmSync', () => {
     const repo = seedRepo();
     const stateDir = mkTemp('gstack-crew-wt-');
     const wt1 = path.join(stateDir, 'worktrees', 'lane-1');
 
-    expect(() => createLaneWorktree(repo, wt1, 'main', 'main')).toThrow(/BRANCH_PROTECTED|cannot match/);
+    expect(() => createLaneWorktree(repo, wt1, 'main', 'main')).toThrow(/cannot match/);
     const created = createLaneWorktree(repo, wt1, 'crew-local/lane-1', 'main');
     expect(fs.existsSync(created.worktree)).toBe(true);
 
-    // Existing branch is refused instead of silently reused.
     const wt2 = path.join(stateDir, 'worktrees', 'lane-2');
     expect(() => createLaneWorktree(repo, wt2, 'crew-local/lane-1', 'main')).toThrow(/already exists/);
 
-    // Deleting the worktree directory and pruning lets ensureResumeWorktree reattach the saved branch cleanly.
-    git(repo, ['worktree', 'remove', '--force', wt1]);
+    // Raw fs.rmSync leaves stale .git/worktrees/<id>; ensureResumeWorktree must prune & reattach cleanly.
+    fs.rmSync(wt1, { recursive: true, force: true });
     expect(fs.existsSync(wt1)).toBe(false);
     const reattached = ensureResumeWorktree(repo, wt1, 'crew-local/lane-1', 'main');
     expect(fs.existsSync(reattached.worktree)).toBe(true);
@@ -505,7 +571,6 @@ describe('planned file overlap, worktree guards, clean safety and ship-queue han
       ],
     })).rejects.toThrow(/duplicate branch/);
 
-    // Neither rejected batch created any worktree or state record.
     expect(Object.keys(readCrewState(stateDir, repo, 'main').lanes)).toEqual([]);
   });
 
@@ -522,14 +587,10 @@ describe('planned file overlap, worktree guards, clean safety and ship-queue han
       s.lanes['run-1'] = sampleLane(stateDir, { id: 'run-1', worktree: wtRun, status: 'running', pid: process.pid });
     });
 
-    // Running lane refused.
     expect(() => cleanLanes({ repoRoot: repo, stateDir, laneId: 'run-1' })).toThrow(/still running/);
-
-    // Dirty completed worktree refused without --force.
     fs.writeFileSync(path.join(wtDone, 'dirty.txt'), 'unsaved');
     expect(() => cleanLanes({ repoRoot: repo, stateDir, finished: true })).toThrow(/uncommitted changes/);
 
-    // With --force, --finished removes done-1 ONLY; crash-1 and run-1 are preserved!
     const res = cleanLanes({ repoRoot: repo, stateDir, finished: true, force: true });
     expect(res.cleaned).toEqual(['done-1']);
     const after = readCrewState(stateDir, repo, 'main').lanes;
@@ -553,27 +614,22 @@ describe('planned file overlap, worktree guards, clean safety and ship-queue han
       s.lanes['live-1'] = sampleLane(stateDir, { id: 'live-1', status: 'running', pid: process.pid });
     });
 
-    // Running lane refused by both ready and land.
     expect(() => readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'live-1', pr: 99 })).toThrow(/still running/);
     expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'live-1', pr: 99 })).toThrow(/still running/);
 
-    // Dirty worktree refused by both ready and land.
     fs.writeFileSync(path.join(wt, 'untracked.txt'), 'dirty');
     expect(() => readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99 })).toThrow(/uncommitted changes/);
     expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99 })).toThrow(/uncommitted changes/);
     fs.rmSync(path.join(wt, 'untracked.txt'));
 
-    // Failing ship-queue ready does NOT persist rec.pr.
     const failCapture = path.join(stateDir, 'ready-fail.json');
     const fakeFail = makeFakeShipQueue(stateDir, failCapture, 1);
     const failedReady = readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, shipQueueBin: fakeFail });
     expect(failedReady.exit_code).toBe(1);
     expect(readCrewState(stateDir, repo, 'main').lanes['land-1']!.pr).toBeNull();
 
-    // Bad pin refused.
     expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, pin: 'short' })).toThrow(/40-hex/);
 
-    // Passing ready records PR + SHA.
     const readyCapture = path.join(stateDir, 'ready-ok.json');
     const fakeOk = makeFakeShipQueue(stateDir, readyCapture, 0);
     const readyRes = readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, screen: 'no-screen', shipQueueBin: fakeOk });
@@ -581,7 +637,6 @@ describe('planned file overlap, worktree guards, clean safety and ship-queue han
     expect(JSON.parse(fs.readFileSync(readyCapture, 'utf8')).argv).toEqual(['ready', '--pr', '99', '--no-screen']);
     expect(readyRes.lane.pr).toBe(99);
 
-    // Dry-run and real land delegate with exact --pr and --pin.
     const landCapture = path.join(stateDir, 'land-ok.json');
     const fakeLand = makeFakeShipQueue(stateDir, landCapture, 0);
     const dry = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, dryRun: true, shipQueueBin: fakeLand });

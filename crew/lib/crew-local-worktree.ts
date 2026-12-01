@@ -1,21 +1,24 @@
 /**
  * crew-local-worktree — git worktree lifecycle, lane file-overlap checks via
- * `crew/lib/lane-check.ts` and merge/ready handoff exclusively via
+ * `crew/lib/lane-ownership.ts` and merge/ready handoff exclusively via
  * `bin/gstack-ship-queue`.
  *
- * Uses `lib/spawn-sync.ts` for git commands and `lib/script-invocation.ts`
- * for invoking gstack's own scripts (never direct git merge / gh pr merge).
+ * Uses `lib/spawn-sync.ts` for git commands, `lib/git-worktree-lock.ts` for
+ * cross-tool worktree mutual exclusion, and `lib/script-invocation.ts` for
+ * invoking gstack's own scripts (never direct git merge / gh pr merge).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withWorktreeLock } from '../../lib/git-worktree-lock';
 import { runScriptSync } from '../../lib/script-invocation';
 import { spawnSync } from '../../lib/spawn-sync';
-import { withFileLock } from '../../lib/spend-ledger';
 import { laneCheck, renderLaneCheck } from './lane-ownership';
 import { inspectWorktreeGit, mutateCrewState, reconcileCrewState } from './crew-local-state';
 import {
   CrewValidationError,
+  getLane,
   isActiveStatus,
+  validateBaseRefSyntax,
   validateBranchName,
   type LaneRecord,
 } from './crew-local-types';
@@ -46,19 +49,39 @@ export function resolveRepoRoot(cwd = process.cwd()): string {
   return path.resolve(top.stdout);
 }
 
-/** Detect default base branch (origin/HEAD target, else local main/master, else current HEAD branch). */
+export function branchExists(repoRoot: string, branch: string): boolean {
+  return gitIn(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).ok;
+}
+
+/** Validate a user-provided or detected base ref syntax and verify it resolves to a commit. */
+export function validateBaseRef(repoRoot: string, base: string): string {
+  const safe = validateBaseRefSyntax(base);
+  const check = gitIn(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${safe}^{commit}`]);
+  if (!check.ok) {
+    throw new CrewValidationError(
+      'INVALID_BASE',
+      `base ref ${JSON.stringify(base)} does not resolve to a valid commit in ${repoRoot}`,
+    );
+  }
+  return safe;
+}
+
+/** Detect default base branch, keeping origin/<branch> when no local branch exists. */
 export function detectBaseBranch(repoRoot: string): string {
   const sym = gitIn(repoRoot, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
-  if (sym.ok && sym.stdout) return sym.stdout.replace(/^origin\//, '');
+  if (sym.ok && sym.stdout) {
+    const stripped = sym.stdout.replace(/^origin\//, '');
+    if (branchExists(repoRoot, stripped)) return stripped;
+    if (gitIn(repoRoot, ['rev-parse', '--verify', '--quiet', `${sym.stdout}^{commit}`]).ok) return sym.stdout;
+  }
   for (const candidate of ['main', 'master']) {
-    if (gitIn(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${candidate}`]).ok) return candidate;
+    if (branchExists(repoRoot, candidate)) return candidate;
+  }
+  for (const remoteCandidate of ['origin/main', 'origin/master']) {
+    if (gitIn(repoRoot, ['rev-parse', '--verify', '--quiet', `${remoteCandidate}^{commit}`]).ok) return remoteCandidate;
   }
   const head = gitIn(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   return head.ok && head.stdout ? head.stdout : 'main';
-}
-
-export function branchExists(repoRoot: string, branch: string): boolean {
-  return gitIn(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).ok;
 }
 
 export function isProtectedBranch(branch: string, base: string): boolean {
@@ -103,8 +126,6 @@ export function plannedPatternsOverlap(a: string, b: string): boolean {
   const ca = concretePrefix(pa);
   const cb = concretePrefix(pb);
   if (!ca || !cb) {
-    // At least one pattern starts with a wildcard (e.g. **/*.ts or *.ts).
-    // Only disjoint if both require concrete, distinct file extensions.
     const ea = trailingConcreteExt(pa);
     const eb = trailingConcreteExt(pb);
     if (ea && eb && ea !== eb) return false;
@@ -116,7 +137,7 @@ export function plannedPatternsOverlap(a: string, b: string): boolean {
 /**
  * Verify a new lane's planned file patterns do not collide with any active or
  * unlanded lane — both by planned-pattern overlap and by live branch diffs via
- * `crew/lib/lane-check.ts` (failing closed on unresolved refs).
+ * `crew/lib/lane-ownership.ts` (failing closed on unresolved refs).
  */
 export function assertNoPlannedConflicts(
   repoRoot: string,
@@ -163,14 +184,6 @@ export function assertNoPlannedConflicts(
   }
 }
 
-function withWorktreeLock<T>(repoRoot: string, fn: () => T): T {
-  const common = gitIn(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const lockBase = common.ok && common.stdout
-    ? path.join(path.resolve(common.stdout), 'gstack-crew-worktree.locktarget')
-    : path.join(repoRoot, '.git', 'gstack-crew-worktree.locktarget');
-  return withFileLock(lockBase, fn);
-}
-
 /** Create an isolated git worktree on a brand-new branch off `base` (refusing existing or protected branches). */
 export function createLaneWorktree(
   repoRoot: string,
@@ -179,10 +192,11 @@ export function createLaneWorktree(
   base: string,
 ): { worktree: string; branch: string; head_sha: string } {
   const safeBranch = validateBranchName(branch);
-  if (isProtectedBranch(safeBranch, base)) {
+  const safeBase = validateBaseRef(repoRoot, base);
+  if (isProtectedBranch(safeBranch, safeBase)) {
     throw new CrewValidationError(
       'BRANCH_PROTECTED',
-      `lane branch ${JSON.stringify(safeBranch)} cannot match base/protected branch ${JSON.stringify(base)}`,
+      `lane branch ${JSON.stringify(safeBranch)} cannot match base/protected branch ${JSON.stringify(safeBase)}`,
     );
   }
   const resolved = path.resolve(worktreePath);
@@ -198,11 +212,11 @@ export function createLaneWorktree(
         `branch ${JSON.stringify(safeBranch)} already exists; pick a new --branch or clean the previous lane`,
       );
     }
-    const r = gitIn(repoRoot, ['worktree', 'add', '-b', safeBranch, resolved, base], 60_000);
+    const r = gitIn(repoRoot, ['worktree', 'add', '-b', safeBranch, resolved, safeBase], 60_000);
     if (!r.ok) {
       throw new CrewValidationError(
         'WORKTREE_CREATE_FAILED',
-        `git worktree add failed for ${safeBranch} off ${base}: ${r.stderr || r.stdout}`,
+        `git worktree add failed for ${safeBranch} off ${safeBase}: ${r.stderr || r.stdout}`,
       );
     }
     const info = inspectWorktreeGit(resolved);
@@ -210,7 +224,7 @@ export function createLaneWorktree(
   });
 }
 
-/** Ensure a lane's worktree still exists for resume; re-attach the saved branch if missing. */
+/** Ensure a lane's worktree still exists for resume; prune stale registrations and re-attach the saved branch if missing. */
 export function ensureResumeWorktree(
   repoRoot: string,
   worktreePath: string,
@@ -222,16 +236,20 @@ export function ensureResumeWorktree(
     const info = inspectWorktreeGit(resolved);
     return { worktree: resolved, head_sha: info.head_sha };
   }
+  const safeBranch = validateBranchName(branch);
+  const safeBase = validateBaseRef(repoRoot, base);
   return withWorktreeLock(repoRoot, () => {
     fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
-    const args = branchExists(repoRoot, branch)
-      ? ['worktree', 'add', resolved, branch]
-      : ['worktree', 'add', '-b', branch, resolved, base];
+    // Clear stale .git/worktrees/<id> registrations if the directory was removed on disk.
+    gitIn(repoRoot, ['worktree', 'prune'], 30_000);
+    const args = branchExists(repoRoot, safeBranch)
+      ? ['worktree', 'add', resolved, safeBranch]
+      : ['worktree', 'add', '-b', safeBranch, resolved, safeBase];
     const r = gitIn(repoRoot, args, 60_000);
     if (!r.ok) {
       throw new CrewValidationError(
         'WORKTREE_RESUME_FAILED',
-        `could not re-attach worktree ${resolved} for branch ${branch}: ${r.stderr || r.stdout}`,
+        `could not re-attach worktree ${resolved} for branch ${safeBranch}: ${r.stderr || r.stdout}`,
       );
     }
     const info = inspectWorktreeGit(resolved);
@@ -302,7 +320,7 @@ export function readyLaneViaShipQueue(opts: {
 }): ShipQueueHandoffResult {
   const base = opts.base ?? detectBaseBranch(opts.repoRoot);
   const { state } = reconcileCrewState(opts.stateDir, opts.repoRoot, base);
-  const lane = state.lanes[opts.laneId];
+  const lane = getLane(state.lanes, opts.laneId);
   if (!lane) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
   if (isActiveStatus(lane.status)) {
     throw new CrewValidationError('LANE_RUNNING', `lane ${lane.id} is still running; stop it before marking ready`);
@@ -328,7 +346,7 @@ export function readyLaneViaShipQueue(opts: {
   let updated = lane;
   if (exitCode === 0) {
     updated = mutateCrewState(opts.stateDir, opts.repoRoot, base, (s) => {
-      const rec = s.lanes[lane.id]!;
+      const rec = getLane(s.lanes, lane.id)!;
       rec.pr = opts.pr;
       rec.head_sha = info.head_sha ?? rec.head_sha;
       rec.updated_at = new Date().toISOString();
@@ -361,7 +379,7 @@ export function landLaneViaShipQueue(opts: {
 }): ShipQueueHandoffResult {
   const base = opts.base ?? detectBaseBranch(opts.repoRoot);
   const { state } = reconcileCrewState(opts.stateDir, opts.repoRoot, base);
-  const lane = state.lanes[opts.laneId];
+  const lane = getLane(state.lanes, opts.laneId);
   if (!lane) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
   if (isActiveStatus(lane.status)) {
     throw new CrewValidationError('LANE_RUNNING', `lane ${lane.id} is still running; stop it before landing`);
@@ -398,7 +416,7 @@ export function landLaneViaShipQueue(opts: {
   if (!opts.dryRun && exitCode === 0) {
     const now = new Date().toISOString();
     updated = mutateCrewState(opts.stateDir, opts.repoRoot, base, (s) => {
-      const rec = s.lanes[lane.id]!;
+      const rec = getLane(s.lanes, lane.id)!;
       rec.pr = pr;
       rec.head_sha = pin;
       rec.status = 'landed';

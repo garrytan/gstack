@@ -10,7 +10,10 @@
  *     authoritative result.total_cost_usd supersedes token estimates.
  *   - Codex usage treats input_tokens as inclusive of cached_input_tokens and
  *     output_tokens as inclusive of reasoning_output_tokens (never double-counted).
- *   - Observed ev.model is retained across events.
+ *   - Transient Codex reconnect errors are cleared by subsequent turn.completed;
+ *     Claude terminal errors are scoped strictly to type === 'result'.
+ *   - Live ingestion disables gstack_crew_attempt markers so untrusted stdout
+ *     cannot reset prior spend; log recovery clamps prior_spent_usd >= 0.
  */
 import * as fs from 'node:fs';
 import { anthropicUsageCostUsd, estimateCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
@@ -28,13 +31,9 @@ export interface TerminalStreamError {
   detail: string;
 }
 
-export interface ParsedEventSpend {
-  sessionId?: string;
-  model?: string;
-  cumulativeUsd?: number;
-  deltaUsd?: number;
-  hasUsage: boolean;
-  terminalError?: TerminalStreamError;
+export interface SpendTrackerOptions {
+  /** Only true when scanning controller-written log files; false on live child stdout. */
+  allowAttemptMarkers?: boolean;
 }
 
 function asObj(value: unknown): Record<string, unknown> | null {
@@ -60,7 +59,6 @@ function effectiveModelFor(model: string | undefined, harness: LocalHarness): st
 function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
   const rawInput = numField(usage, ['input_tokens']) ?? 0;
   const cached = numField(usage, ['cached_input_tokens', 'cache_read_input_tokens']) ?? 0;
-  // OpenAI/Codex input_tokens includes cached_input_tokens, and output_tokens includes reasoning_output_tokens.
   const uncachedInput = Math.max(0, rawInput - cached);
   const output = numField(usage, ['output_tokens']) ?? 0;
   if (rawInput === 0 && output === 0 && cached === 0) return undefined;
@@ -81,8 +79,14 @@ function priceClaudeUsage(usage: Record<string, unknown>, model: string | undefi
   return usd === undefined ? undefined : round6(usd);
 }
 
-function extractTerminalError(harness: LocalHarness, obj: Record<string, unknown>): TerminalStreamError | undefined {
+function updateTerminalError(
+  harness: LocalHarness,
+  obj: Record<string, unknown>,
+  current: TerminalStreamError | null,
+): TerminalStreamError | null {
+  const type = typeof obj.type === 'string' ? obj.type : '';
   if (harness === 'claude') {
+    if (type !== 'result') return current;
     const subtype = typeof obj.subtype === 'string' ? obj.subtype : '';
     const detail = typeof obj.result === 'string' && obj.result.trim()
       ? obj.result.trim().slice(0, 240)
@@ -95,9 +99,9 @@ function extractTerminalError(harness: LocalHarness, obj: Record<string, unknown
     if (obj.is_error === true || subtype.startsWith('error')) {
       return { kind: 'failed', detail };
     }
-    return undefined;
+    return null;
   }
-  const type = typeof obj.type === 'string' ? obj.type : '';
+  if (type === 'turn.completed') return null;
   if (type === 'turn.failed' || type === 'error') {
     const errObj = asObj(obj.error);
     const msg = typeof errObj?.message === 'string'
@@ -109,7 +113,7 @@ function extractTerminalError(harness: LocalHarness, obj: Record<string, unknown
           : `codex reported ${type}`;
     return { kind: 'failed', detail: msg.slice(0, 240) };
   }
-  return undefined;
+  return current;
 }
 
 /** Stateful streaming spend and error tracker for one lane attempt (or multi-attempt log). */
@@ -120,6 +124,7 @@ export class SpendTracker {
   hasUsage = false;
   terminalError: TerminalStreamError | null = null;
 
+  private readonly allowAttemptMarkers: boolean;
   private authoritativeTotalUsd: number | null = null;
   private directDeltaUsd = 0;
   private claudeByMsgId = new Map<string, { model?: string; usage: AnthropicUsage }>();
@@ -130,13 +135,16 @@ export class SpendTracker {
     private readonly harness: LocalHarness,
     defaultModel?: string | null,
     priorUsd = 0,
+    opts: SpendTrackerOptions = {},
   ) {
     this.observedModel = defaultModel ?? undefined;
-    this.priorUsd = round6(priorUsd);
+    this.priorUsd = round6(Math.max(0, Number.isFinite(priorUsd) ? priorUsd : 0));
+    this.allowAttemptMarkers = opts.allowAttemptMarkers ?? false;
   }
 
   resetAttempt(priorUsd: number): void {
-    this.priorUsd = round6(priorUsd);
+    const clamped = Number.isFinite(priorUsd) && priorUsd >= 0 ? priorUsd : this.priorUsd;
+    this.priorUsd = round6(Math.max(this.priorUsd, clamped));
     this.hasUsage = false;
     this.terminalError = null;
     this.authoritativeTotalUsd = null;
@@ -155,7 +163,8 @@ export class SpendTracker {
     if (!obj) return;
 
     if (obj.type === 'gstack_crew_attempt') {
-      const prior = typeof obj.prior_spent_usd === 'number' && Number.isFinite(obj.prior_spent_usd)
+      if (!this.allowAttemptMarkers) return;
+      const prior = typeof obj.prior_spent_usd === 'number' && Number.isFinite(obj.prior_spent_usd) && obj.prior_spent_usd >= 0
         ? obj.prior_spent_usd
         : this.priorUsd;
       this.resetAttempt(prior);
@@ -173,8 +182,7 @@ export class SpendTracker {
         : undefined;
     if (evModel) this.observedModel = evModel;
 
-    const termErr = extractTerminalError(this.harness, obj);
-    if (termErr) this.terminalError = termErr;
+    this.terminalError = updateTerminalError(this.harness, obj, this.terminalError);
 
     const totalCost = numField(obj, ['total_cost_usd']);
     if (totalCost !== undefined) {
@@ -234,59 +242,21 @@ export class SpendTracker {
   }
 
   attemptUsd(): number {
-    if (this.authoritativeTotalUsd !== null) return this.authoritativeTotalUsd;
-    if (this.harness === 'codex') return round6(Math.max(this.codexCumulativeUsd, this.directDeltaUsd));
+    if (this.authoritativeTotalUsd !== null) return Math.max(0, this.authoritativeTotalUsd);
+    if (this.harness === 'codex') return round6(Math.max(0, this.codexCumulativeUsd, this.directDeltaUsd));
     let byIdSum = 0;
     for (const { model, usage } of this.claudeByMsgId.values()) {
       byIdSum += priceClaudeUsage(usage as Record<string, unknown>, model ?? this.observedModel) ?? 0;
     }
-    return round6(byIdSum + this.claudeAnonymousUsd + this.directDeltaUsd);
+    return round6(Math.max(0, byIdSum + this.claudeAnonymousUsd + this.directDeltaUsd));
   }
 
   totalUsd(): number {
-    return round6(this.priorUsd + this.attemptUsd());
+    return round6(Math.max(this.priorUsd, this.priorUsd + this.attemptUsd()));
   }
 }
 
-/** Single-line helper for unit tests and inspection. */
-export function parseEventSpend(
-  harness: LocalHarness,
-  line: string,
-  defaultModel?: string | null,
-): ParsedEventSpend {
-  const tracker = new SpendTracker(harness, defaultModel, 0);
-  tracker.ingestLine(line);
-  const usd = tracker.attemptUsd();
-  const isDelta = line.includes('"cost_usd"') && !line.includes('"total_cost_usd"');
-  return {
-    sessionId: tracker.sessionId ?? undefined,
-    model: tracker.observedModel,
-    ...(tracker.hasUsage ? (isDelta ? { deltaUsd: usd } : { cumulativeUsd: usd }) : {}),
-    hasUsage: tracker.hasUsage,
-    ...(tracker.terminalError ? { terminalError: tracker.terminalError } : {}),
-  };
-}
-
-/** Fold an in-memory JSONL string into total and latest-attempt spend. */
-export function summarizeLogSpend(
-  harness: LocalHarness,
-  text: string,
-  defaultModel?: string | null,
-  priorUsd = 0,
-): { totalUsd: number; attemptUsd: number; hasUsage: boolean; sessionId: string | null; model: string | undefined; terminalError: TerminalStreamError | null } {
-  const tracker = new SpendTracker(harness, defaultModel, priorUsd);
-  for (const line of text.split('\n')) tracker.ingestLine(line);
-  return {
-    totalUsd: tracker.totalUsd(),
-    attemptUsd: tracker.attemptUsd(),
-    hasUsage: tracker.hasUsage,
-    sessionId: tracker.sessionId,
-    model: tracker.observedModel,
-    terminalError: tracker.terminalError,
-  };
-}
-
-/** Stream-scan a log file from a byte offset without buffering the whole file in RAM. */
+/** Stream-scan a structured stdout JSONL log file from a byte offset without buffering the whole file in RAM. */
 export function scanLogFileFromOffset(
   harness: LocalHarness,
   logFile: string,
@@ -294,7 +264,7 @@ export function scanLogFileFromOffset(
   priorUsd = 0,
   defaultModel?: string | null,
 ): { totalUsd: number; attemptUsd: number; hasUsage: boolean; sessionId: string | null; model: string | undefined; terminalError: TerminalStreamError | null } {
-  const tracker = new SpendTracker(harness, defaultModel, priorUsd);
+  const tracker = new SpendTracker(harness, defaultModel, priorUsd, { allowAttemptMarkers: true });
   if (!fs.existsSync(logFile)) {
     return { totalUsd: tracker.totalUsd(), attemptUsd: 0, hasUsage: false, sessionId: null, model: tracker.observedModel, terminalError: null };
   }
@@ -328,25 +298,27 @@ export function scanLogFileFromOffset(
   };
 }
 
-/** Sum unknown-settled reservations for one lane in spend.json so unknown spend counts against --spend-cap. */
-export function laneUnknownSpendUsd(stateDir: string, laneId: string): number {
-  const file = spendFilePath(stateDir);
-  if (!fs.existsSync(file)) return 0;
-  try {
-    const ledger = readLedger(file, null);
-    let sum = 0;
-    for (const row of ledger.settled) {
-      if (row.usd === 'unknown' && (row.label === laneId || row.attempt.startsWith(`${laneId}#`))) {
-        sum += row.reserved_usd;
-      }
-    }
-    return round6(sum);
-  } catch {
-    return 0;
-  }
+export function laneLedgerLabel(laneId: string, runId?: string | null): string {
+  return runId ? `${laneId}:${runId}` : laneId;
 }
 
-/** Worst-case lane spend: known spent_usd plus any unknown-settled reservations. */
-export function laneWorstCaseSpendUsd(stateDir: string, lane: Pick<LaneRecord, 'id' | 'spent_usd'>): number {
-  return round6(lane.spent_usd + laneUnknownSpendUsd(stateDir, lane.id));
+/** Sum unknown-settled reservations for one lane run in spend.json; fails closed on corrupt ledger. */
+export function laneUnknownSpendUsd(stateDir: string, laneId: string, runId?: string | null): number {
+  const file = spendFilePath(stateDir);
+  if (!fs.existsSync(file)) return 0;
+  const ledger = readLedger(file, null);
+  const expectedLabel = laneLedgerLabel(laneId, runId);
+  const prefix = `${expectedLabel}#`;
+  let sum = 0;
+  for (const row of ledger.settled) {
+    if (row.usd === 'unknown' && (row.label === expectedLabel || row.attempt.startsWith(prefix))) {
+      sum += row.reserved_usd;
+    }
+  }
+  return round6(sum);
+}
+
+/** Worst-case lane spend: known spent_usd plus any unknown-settled reservations for this run_id. */
+export function laneWorstCaseSpendUsd(stateDir: string, lane: Pick<LaneRecord, 'id' | 'run_id' | 'spent_usd'>): number {
+  return round6(lane.spent_usd + laneUnknownSpendUsd(stateDir, lane.id, lane.run_id));
 }

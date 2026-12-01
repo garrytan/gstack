@@ -3,7 +3,6 @@
  * start, resume, status, stop, clean, and parallel manifest `run`.
  */
 import { spawn } from 'node:child_process';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { scriptInvocation } from '../../lib/script-invocation';
 import { settle } from '../../lib/spend-ledger';
@@ -25,8 +24,12 @@ import {
   DEFAULT_SPEND_CAP_USD,
   DEFAULT_TIMEOUT_SECONDS,
   MAX_CONCURRENCY,
+  generateRunId,
+  getLane,
+  hasLane,
   isActiveStatus,
   laneLogPath,
+  laneStderrLogPath,
   spendFilePath,
   validateBranchName,
   validateCaps,
@@ -50,6 +53,7 @@ import {
   isProtectedBranch,
   plannedPatternsOverlap,
   removeLaneWorktree,
+  validateBaseRef,
 } from './crew-local-worktree';
 
 export function defaultCrewBinPath(): string {
@@ -62,15 +66,18 @@ function spawnDetachedSupervisor(opts: {
   stateDir: string;
   laneId: string;
   base: string;
+  graceMs?: number;
   env?: NodeJS.ProcessEnv;
 }): number | null {
-  const inv = scriptInvocation(opts.crewBinPath, [
+  const args = [
     '_supervise',
     '--lane', opts.laneId,
     '--repo', opts.repoRoot,
     '--state-dir', opts.stateDir,
     '--base', opts.base,
-  ]);
+    ...(opts.graceMs !== undefined ? ['--grace-ms', String(opts.graceMs)] : []),
+  ];
+  const inv = scriptInvocation(opts.crewBinPath, args);
   if (!inv.ok) {
     throw new CrewValidationError('SUPERVISOR_SPAWN_FAILED', `cannot invoke ${opts.crewBinPath}: ${inv.error}`);
   }
@@ -82,6 +89,69 @@ function spawnDetachedSupervisor(opts: {
   });
   child.unref();
   return child.pid ?? null;
+}
+
+function rollbackNewLane(repoRoot: string, stateDir: string, base: string, id: string, worktreePath: string, branch: string): void {
+  try {
+    removeLaneWorktree(repoRoot, worktreePath, branch, { deleteBranch: true, force: true });
+  } catch { /* best effort */ }
+  try {
+    mutateCrewState(stateDir, repoRoot, base, (s) => { delete s.lanes[id]; });
+  } catch { /* best effort */ }
+}
+
+function buildInitialLaneRecord(p: {
+  stateDir: string;
+  id: string;
+  harness: LaneStartOptions['harness'];
+  model: string | null;
+  branch: string;
+  base: string;
+  worktreePath: string;
+  planned: string[];
+  prompt: string;
+  allowBash: string[];
+  spendCapUsd: number;
+  timeoutSeconds: number;
+}): LaneRecord {
+  const runId = generateRunId();
+  const now = new Date().toISOString();
+  return {
+    id: p.id,
+    run_id: runId,
+    harness: p.harness,
+    model: p.model,
+    branch: p.branch,
+    base: p.base,
+    worktree: path.resolve(p.worktreePath),
+    planned: p.planned,
+    prompt: p.prompt,
+    allow_bash: p.allowBash,
+    spend_cap_usd: p.spendCapUsd,
+    spent_usd: 0,
+    spend_unknown: false,
+    timeout_seconds: p.timeoutSeconds,
+    status: 'starting',
+    stop_reason: null,
+    stop_detail: null,
+    pid: null,
+    pgid: null,
+    supervisor_pid: null,
+    starting_owner_pid: process.pid,
+    session_id: null,
+    attempts: 0,
+    attempt_prior_spent_usd: 0,
+    attempt_log_offset: 0,
+    log_file: laneLogPath(p.stateDir, p.id, runId),
+    stderr_log_file: laneStderrLogPath(p.stateDir, p.id, runId),
+    pr: null,
+    head_sha: null,
+    created_at: now,
+    started_at: null,
+    updated_at: now,
+    stopped_at: null,
+    exit_code: null,
+  };
 }
 
 /** Create an isolated worktree + durable lane record and launch the local worker. */
@@ -101,7 +171,7 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
 
   const repoRoot = path.resolve(opts.repoRoot);
   const stateDir = path.resolve(opts.stateDir);
-  const base = opts.base?.trim() || detectBaseBranch(repoRoot);
+  const base = validateBaseRef(repoRoot, opts.base?.trim() || detectBaseBranch(repoRoot));
   const branch = validateBranchName(opts.branch?.trim() || `crew-local/${id}`);
   if (isProtectedBranch(branch, base)) {
     throw new CrewValidationError(
@@ -111,7 +181,6 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
   }
   const worktreePath = path.join(worktreesRootPath(stateDir), id);
 
-  // Pre-validate launch spec (binary presence, worktree path safety, allowlist) before mutating state/git.
   buildLaunchSpec({
     harness,
     laneId: id,
@@ -127,45 +196,13 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
 
   reconcileCrewState(stateDir, repoRoot, base);
 
-  const now = new Date().toISOString();
-  const initialRecord: LaneRecord = {
-    id,
-    harness,
-    model,
-    branch,
-    base,
-    worktree: path.resolve(worktreePath),
-    planned,
-    prompt,
-    allow_bash: allowBash,
-    spend_cap_usd: caps.spendCapUsd,
-    spent_usd: 0,
-    spend_unknown: false,
-    timeout_seconds: caps.timeoutSeconds,
-    status: 'starting',
-    stop_reason: null,
-    stop_detail: null,
-    pid: null,
-    pgid: null,
-    supervisor_pid: null,
-    starting_owner_pid: process.pid,
-    session_id: null,
-    attempts: 0,
-    attempt_prior_spent_usd: 0,
-    attempt_log_offset: 0,
-    log_file: laneLogPath(stateDir, id),
-    pr: null,
-    head_sha: null,
-    created_at: now,
-    started_at: null,
-    updated_at: now,
-    stopped_at: null,
-    exit_code: null,
-  };
+  const initialRecord = buildInitialLaneRecord({
+    stateDir, id, harness, model, branch, base, worktreePath, planned, prompt, allowBash,
+    spendCapUsd: caps.spendCapUsd, timeoutSeconds: caps.timeoutSeconds,
+  });
 
-  // Atomically check lane uniqueness, branch uniqueness, and planned-file conflicts, then reserve the lane slot.
   mutateCrewState(stateDir, repoRoot, base, (s) => {
-    if (s.lanes[id]) {
+    if (hasLane(s.lanes, id)) {
       throw new CrewValidationError(
         'LANE_EXISTS',
         `lane ${JSON.stringify(id)} already exists (status: ${s.lanes[id]!.status}); use 'resume' or 'clean'`,
@@ -185,49 +222,63 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
   try {
     const wt = createLaneWorktree(repoRoot, worktreePath, branch, base);
     mutateCrewState(stateDir, repoRoot, base, (s) => {
-      const rec = s.lanes[id];
+      const rec = getLane(s.lanes, id);
       if (!rec) return;
       rec.worktree = wt.worktree;
       rec.head_sha = wt.head_sha || null;
       rec.updated_at = new Date().toISOString();
     });
   } catch (err) {
-    mutateCrewState(stateDir, repoRoot, base, (s) => {
-      delete s.lanes[id];
-    });
+    mutateCrewState(stateDir, repoRoot, base, (s) => { delete s.lanes[id]; });
     throw err;
   }
 
   if (opts.detach) {
-    const supPid = spawnDetachedSupervisor({
-      crewBinPath: opts.crewBinPath ?? defaultCrewBinPath(),
-      repoRoot,
-      stateDir,
-      laneId: id,
-      base,
-      env: opts.env,
-    });
+    let supPid: number | null;
+    try {
+      supPid = spawnDetachedSupervisor({
+        crewBinPath: opts.crewBinPath ?? defaultCrewBinPath(),
+        repoRoot,
+        stateDir,
+        laneId: id,
+        base,
+        graceMs: opts.graceMs,
+        env: opts.env,
+      });
+    } catch (err) {
+      rollbackNewLane(repoRoot, stateDir, base, id, worktreePath, branch);
+      throw err;
+    }
     const lane = mutateCrewState(stateDir, repoRoot, base, (s) => {
-      const rec = s.lanes[id]!;
-      rec.supervisor_pid = supPid;
-      rec.starting_owner_pid = null;
-      rec.updated_at = new Date().toISOString();
+      const rec = getLane(s.lanes, id)!;
+      if (rec.status === 'starting') {
+        rec.supervisor_pid = supPid;
+        rec.starting_owner_pid = null;
+        rec.updated_at = new Date().toISOString();
+      }
       return { ...rec };
     });
     return { lane, exit_code: null, stopped_by_cap: false, detached: true };
   }
 
-  return executePreparedLane({
-    repoRoot,
-    stateDir,
-    base,
-    laneId: id,
-    env: opts.env,
-    graceMs: opts.graceMs,
-  });
+  try {
+    return await executePreparedLane({
+      repoRoot,
+      stateDir,
+      base,
+      laneId: id,
+      env: opts.env,
+      graceMs: opts.graceMs,
+      signal: opts.signal,
+    });
+  } catch (err) {
+    const cur = getLane(readCrewState(stateDir, repoRoot, base).lanes, id);
+    if (cur && cur.attempts === 0) rollbackNewLane(repoRoot, stateDir, base, id, worktreePath, branch);
+    throw err;
+  }
 }
 
-/** Resume a crashed, stopped, failed or completed lane in its preserved worktree. */
+/** Resume a crashed, stopped, failed or completed (non-landed) lane in its preserved worktree. */
 export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult> {
   const id = validateLaneId(opts.id);
   const repoRoot = path.resolve(opts.repoRoot);
@@ -237,10 +288,13 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
 
   let prevSnapshot: LaneRecord | null = null;
   const prepared = mutateCrewState(stateDir, repoRoot, base, (s) => {
-    const rec = s.lanes[id];
+    const rec = getLane(s.lanes, id);
     if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(id)}`);
     if (isActiveStatus(rec.status)) {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${id} is already running (pid ${rec.pid ?? 'unknown'})`);
+    }
+    if (rec.status === 'landed') {
+      throw new CrewValidationError('LANE_LANDED', `lane ${id} is already landed and cannot be resumed; start a new lane instead`);
     }
     const caps = validateCaps(
       opts.spendCapUsd ?? rec.spend_cap_usd,
@@ -269,38 +323,48 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
     return { ...rec };
   });
 
+  const restorePrev = () => {
+    if (!prevSnapshot) return;
+    mutateCrewState(stateDir, repoRoot, prepared.base, (s) => { s.lanes[id] = prevSnapshot!; });
+  };
+
   try {
     const wt = ensureResumeWorktree(repoRoot, prepared.worktree, prepared.branch, prepared.base);
     mutateCrewState(stateDir, repoRoot, prepared.base, (s) => {
-      const rec = s.lanes[id];
+      const rec = getLane(s.lanes, id);
       if (!rec) return;
       rec.worktree = wt.worktree;
       rec.head_sha = wt.head_sha ?? rec.head_sha;
       rec.updated_at = new Date().toISOString();
     });
   } catch (err) {
-    if (prevSnapshot) {
-      mutateCrewState(stateDir, repoRoot, prepared.base, (s) => {
-        s.lanes[id] = prevSnapshot!;
-      });
-    }
+    restorePrev();
     throw err;
   }
 
   if (opts.detach) {
-    const supPid = spawnDetachedSupervisor({
-      crewBinPath: opts.crewBinPath ?? defaultCrewBinPath(),
-      repoRoot,
-      stateDir,
-      laneId: id,
-      base: prepared.base,
-      env: opts.env,
-    });
+    let supPid: number | null;
+    try {
+      supPid = spawnDetachedSupervisor({
+        crewBinPath: opts.crewBinPath ?? defaultCrewBinPath(),
+        repoRoot,
+        stateDir,
+        laneId: id,
+        base: prepared.base,
+        graceMs: opts.graceMs,
+        env: opts.env,
+      });
+    } catch (err) {
+      restorePrev();
+      throw err;
+    }
     const lane = mutateCrewState(stateDir, repoRoot, prepared.base, (s) => {
-      const rec = s.lanes[id]!;
-      rec.supervisor_pid = supPid;
-      rec.starting_owner_pid = null;
-      rec.updated_at = new Date().toISOString();
+      const rec = getLane(s.lanes, id)!;
+      if (rec.status === 'starting') {
+        rec.supervisor_pid = supPid;
+        rec.starting_owner_pid = null;
+        rec.updated_at = new Date().toISOString();
+      }
       return { ...rec };
     });
     return { lane, exit_code: null, stopped_by_cap: false, detached: true };
@@ -313,10 +377,17 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
     laneId: id,
     env: opts.env,
     graceMs: opts.graceMs,
+    signal: opts.signal,
   });
 }
 
-/** Stop one active lane or all active lanes cleanly, settling only the current attempt's spend. */
+/**
+ * Stop one active lane or all active lanes cleanly:
+ *   - Non-active lanes (completed/landed/crashed/failed/stopped) are never mutated.
+ *   - Never signals a shared supervisor PID (such as a multi-lane `gstack-crew run`
+ *     controller or `process.pid`) so stopping one sibling leaves other lanes intact.
+ *   - Settles only the current attempt's spend from `attempt_log_offset`.
+ */
 export async function stopLanes(opts: {
   repoRoot: string;
   stateDir: string;
@@ -332,22 +403,30 @@ export async function stopLanes(opts: {
   if (!opts.laneId && !opts.all) {
     throw new CrewValidationError('TARGET_REQUIRED', 'pass --lane <id> or --all to stop');
   }
-  const targets = opts.laneId
-    ? (state.lanes[opts.laneId] ? [state.lanes[opts.laneId]!] : [])
-    : Object.values(state.lanes).filter((l) => isActiveStatus(l.status));
-
-  if (opts.laneId && targets.length === 0) {
-    throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
+  const activeLanes = Object.values(state.lanes).filter((l) => isActiveStatus(l.status));
+  let targets: LaneRecord[];
+  if (opts.laneId) {
+    const found = getLane(state.lanes, opts.laneId);
+    if (!found) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
+    targets = isActiveStatus(found.status) ? [found] : [];
+  } else {
+    targets = activeLanes;
   }
 
+  const targetIds = new Set(targets.map((l) => l.id));
   const stopped: LaneRecord[] = [];
   for (const lane of targets) {
-    // Kill supervisor first so it cannot spawn a fresh child after we read pid.
-    if (lane.supervisor_pid && isProcessAlive(lane.supervisor_pid)) {
+    // Only kill supervisor_pid if it is dedicated (not process.pid and not shared by an untargeted active sibling).
+    const sharedSupervisor =
+      lane.supervisor_pid === process.pid ||
+      (lane.supervisor_pid !== null && activeLanes.some(
+        (other) => !targetIds.has(other.id) && other.supervisor_pid === lane.supervisor_pid,
+      ));
+
+    if (!sharedSupervisor && lane.supervisor_pid && isProcessAlive(lane.supervisor_pid)) {
       await terminateProcessGroup(lane.supervisor_pid, null, opts.graceMs);
     }
-    // Re-read state.json to pick up any worker pid/pgid written right before supervisor exited.
-    const latest = readCrewState(stateDir, repoRoot, base).lanes[lane.id] ?? lane;
+    const latest = getLane(readCrewState(stateDir, repoRoot, base).lanes, lane.id) ?? lane;
     await terminateProcessGroup(latest.pid, latest.pgid, opts.graceMs);
 
     const offset = typeof latest.attempt_log_offset === 'number' ? latest.attempt_log_offset : 0;
@@ -356,7 +435,8 @@ export async function stopLanes(opts: {
 
     const now = new Date().toISOString();
     const updated = mutateCrewState(stateDir, repoRoot, base, (s) => {
-      const rec = s.lanes[lane.id]!;
+      const rec = getLane(s.lanes, lane.id);
+      if (!rec) return null;
       rec.spent_usd = Math.round(Math.max(rec.spent_usd, logSummary.totalUsd) * 1e6) / 1e6;
       if (!logSummary.hasUsage) rec.spend_unknown = true;
       rec.session_id = logSummary.sessionId ?? rec.session_id;
@@ -372,26 +452,27 @@ export async function stopLanes(opts: {
       return { ...rec };
     });
 
-    if (updated.attempts > 0) {
-      try {
-        settle(
-          spendFilePath(stateDir),
-          attemptKey(updated.id, updated.attempts),
-          logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
-        );
-      } catch {
-        // Already settled.
+    if (updated) {
+      if (updated.attempts > 0) {
+        try {
+          settle(
+            spendFilePath(stateDir),
+            attemptKey(updated.id, updated.attempts, updated.run_id),
+            logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
+          );
+        } catch { /* already settled */ }
       }
+      stopped.push(updated);
     }
-    stopped.push(updated);
   }
   return { stopped };
 }
 
 /**
- * Remove completed/landed worktrees and state entries.
+ * Remove completed/landed worktrees and state entries atomically per lane.
  * `--finished` cleans ONLY `completed` and `landed` lanes (preserving crashed/stopped/failed
- * lanes for recovery), and dirty worktrees are refused unless `force: true`.
+ * lanes for recovery), refuses dirty worktrees unless `force: true`, and re-checks active
+ * status under the state lock to prevent races with concurrent `resume`.
  */
 export function cleanLanes(opts: {
   repoRoot: string;
@@ -409,15 +490,15 @@ export function cleanLanes(opts: {
   if (!opts.laneId && !opts.finished) {
     throw new CrewValidationError('TARGET_REQUIRED', 'pass --lane <id> or --finished to clean');
   }
-  const targets = opts.laneId
-    ? (state.lanes[opts.laneId] ? [state.lanes[opts.laneId]!] : [])
+  const initialTargets = opts.laneId
+    ? (getLane(state.lanes, opts.laneId) ? [getLane(state.lanes, opts.laneId)!] : [])
     : Object.values(state.lanes).filter((l) => l.status === 'completed' || l.status === 'landed');
 
-  if (opts.laneId && targets.length === 0) {
+  if (opts.laneId && initialTargets.length === 0) {
     throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
   }
 
-  for (const lane of targets) {
+  for (const lane of initialTargets) {
     if (isActiveStatus(lane.status)) {
       throw new CrewValidationError('LANE_RUNNING', `lane ${lane.id} is still running; stop it before cleaning`);
     }
@@ -431,16 +512,28 @@ export function cleanLanes(opts: {
   }
 
   const cleaned: string[] = [];
-  for (const lane of targets) {
-    removeLaneWorktree(repoRoot, lane.worktree, lane.branch, {
-      deleteBranch: opts.deleteBranch ?? false,
-      force: opts.force ?? false,
+  for (const lane of initialTargets) {
+    mutateCrewState(stateDir, repoRoot, base, (s) => {
+      const rec = getLane(s.lanes, lane.id);
+      if (!rec) return;
+      if (isActiveStatus(rec.status)) {
+        throw new CrewValidationError('LANE_RUNNING', `lane ${rec.id} is still running; stop it before cleaning`);
+      }
+      const info = inspectWorktreeGit(rec.worktree);
+      if (info.dirty && !opts.force) {
+        throw new CrewValidationError(
+          'WORKTREE_DIRTY',
+          `lane ${rec.id} worktree has uncommitted changes at ${rec.worktree}; commit, stash, or pass --force to discard`,
+        );
+      }
+      removeLaneWorktree(repoRoot, rec.worktree, rec.branch, {
+        deleteBranch: opts.deleteBranch ?? false,
+        force: opts.force ?? false,
+      });
+      delete s.lanes[rec.id];
+      cleaned.push(rec.id);
     });
-    cleaned.push(lane.id);
   }
-  mutateCrewState(stateDir, repoRoot, base, (s) => {
-    for (const id of cleaned) delete s.lanes[id];
-  });
   return { cleaned };
 }
 
@@ -459,7 +552,7 @@ function prevalidateManifest(
   for (const entry of entries) {
     const id = validateLaneId(entry.lane);
     if (seenIds.has(id)) throw new CrewValidationError('DUPLICATE_LANE_ID', `manifest contains duplicate lane ${JSON.stringify(id)}`);
-    if (state.lanes[id]) throw new CrewValidationError('LANE_EXISTS', `lane ${JSON.stringify(id)} already exists (status: ${state.lanes[id]!.status})`);
+    if (hasLane(state.lanes, id)) throw new CrewValidationError('LANE_EXISTS', `lane ${JSON.stringify(id)} already exists (status: ${state.lanes[id]!.status})`);
     seenIds.add(id);
 
     const harness = validateHarness(entry.harness);
@@ -511,7 +604,7 @@ function prevalidateManifest(
   }
 }
 
-/** Run a batch of manifest lanes in parallel up to `concurrency`, failing fast with cleanup on launch errors. */
+/** Run a batch of manifest lanes in parallel up to `concurrency`, immediately aborting siblings on launch errors. */
 export async function runParallelLanes(opts: {
   repoRoot: string;
   stateDir: string;
@@ -531,21 +624,19 @@ export async function runParallelLanes(opts: {
 
   const repoRoot = path.resolve(opts.repoRoot);
   const stateDir = path.resolve(opts.stateDir);
-  const base = opts.base?.trim() || detectBaseBranch(repoRoot);
+  const base = validateBaseRef(repoRoot, opts.base?.trim() || detectBaseBranch(repoRoot));
   prevalidateManifest(repoRoot, stateDir, base, opts.entries, opts.env);
 
+  const ac = new AbortController();
   const results: Array<LaneRunResult | undefined> = new Array(opts.entries.length);
-  const launchedIds: string[] = [];
-  let aborted = false;
   let firstError: unknown = null;
   let nextIdx = 0;
 
   const worker = async () => {
-    while (!aborted) {
+    while (!ac.signal.aborted) {
       const idx = nextIdx++;
       if (idx >= opts.entries.length) return;
       const entry = opts.entries[idx]!;
-      launchedIds.push(entry.lane);
       try {
         results[idx] = await startLane({
           repoRoot,
@@ -562,11 +653,13 @@ export async function runParallelLanes(opts: {
           allowBash: entry.allow_bash,
           env: opts.env,
           graceMs: opts.graceMs,
+          signal: ac.signal,
         });
       } catch (err) {
-        if (!aborted) {
-          aborted = true;
+        if (!ac.signal.aborted) {
           firstError = err;
+          // Immediately cancel in-flight sibling workers instead of waiting for them to finish.
+          ac.abort();
         }
         return;
       }
@@ -577,20 +670,7 @@ export async function runParallelLanes(opts: {
     Array.from({ length: Math.min(concurrency, opts.entries.length) }, () => worker()),
   );
 
-  if (aborted) {
-    for (const id of launchedIds) {
-      try {
-        const cur = readCrewState(stateDir, repoRoot, base).lanes[id];
-        if (cur && isActiveStatus(cur.status)) {
-          await stopLanes({ repoRoot, stateDir, laneId: id, graceMs: opts.graceMs });
-        }
-      } catch {
-        // Best-effort teardown on abort.
-      }
-    }
-    throw firstError;
-  }
-
+  if (firstError !== null) throw firstError;
   return results.filter((r): r is LaneRunResult => r !== undefined);
 }
 
