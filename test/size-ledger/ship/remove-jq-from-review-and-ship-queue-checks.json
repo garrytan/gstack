@@ -1,4 +1,4 @@
 {
-  "bytes": -33,
-  "why": "Print gstack-next-version JSON directly in Step 12 instead of piping through jq"
+  "bytes": -31,
+  "why": "Remove jq dependency and use --ship-summary in Step 12 queue-aware pick"
 }

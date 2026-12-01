@@ -498,7 +498,7 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toBe(expectedJson);
-    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0", "--summary"]);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--summary"]);
   });
 
   test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
@@ -507,11 +507,11 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toBe(expectedJson);
-    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0"]);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0", "--ship-summary"]);
   });
 }
 
-test("/review Step 3.4 runs end-to-end with real gstack-next-version without jq and leaks no sibling or warning fields", () => {
+test("/review Step 3.4 and /gstack-ship Step 12.3 run end-to-end with real gstack-next-version without jq and redact sensitive fields", () => {
   const work = mkdtempSync(join(tmpdir(), "review-summary-e2e-"));
   try {
     const binDir = buildNoJqBinDir(work);
@@ -591,6 +591,36 @@ esac
     expect(res.stdout).not.toContain("secret-sibling-dir-4410");
     expect(res.stdout).not.toContain("secret-sibling-branch-4410");
     expect(res.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
+
+    const shipBlock = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING)}`;
+    const shipScript = shipBlock
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
+    const shipRes = spawnSync(join(binDir, "bash"), ["-c", shipScript], {
+      cwd: repoDir,
+      env: { PATH: binDir, HOME: homeDir },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(shipRes.status, shipRes.stderr).toBe(0);
+    expect(shipRes.stderr).toBe("");
+    const shipParsed = JSON.parse(shipRes.stdout);
+    expect(shipParsed).toEqual({
+      version: "1.0.3.0",
+      offline: false,
+      fallback: null,
+      complete: true,
+      unknown_claims: [],
+      claimed: [{ pr: 50, version: "1.0.1.0" }],
+      active_siblings: [{ version: "1.0.2.0" }],
+      warnings: ["PR #51: VERSION is malformed"],
+    });
+    expect(shipRes.stdout).not.toContain("secret-sibling-dir-4410");
+    expect(shipRes.stdout).not.toContain("secret-sibling-branch-4410");
+    expect(shipRes.stdout).not.toContain("feat-good");
+    expect(shipRes.stdout).not.toContain("feat-bad");
+    expect(shipRes.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

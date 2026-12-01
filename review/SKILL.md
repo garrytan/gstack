@@ -306,12 +306,9 @@ Keep the review-record terms separate:
 Check the claimed VERSION's queue slot. This landing-order advice never blocks review.
 
 ```bash
-BASE_BRANCH="<base>"
-BASE_VERSION=$(git show origin/$BASE_BRANCH:VERSION 2>/dev/null | tr -d '\r\n[:space:]' || echo "")
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
-  --base "$BASE_BRANCH" \
+  --base "<base>" \
   --bump patch \
-  --current-version "$BASE_VERSION" \
   --summary 2>/dev/null || echo '{"offline":true}'
 ```
 
