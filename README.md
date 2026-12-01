@@ -12,9 +12,13 @@ It works like a small engineering team inside Claude Code and other coding agent
 - **The guard caught 98.1% of destructive commands.** Replaying 254,322 commands agents ran, the guard in v1.102.1.0 caught 930 of 948 destructive ones and asked on or blocked 0.39% of harmless ones. Caveats: an exploratory replay, 98% of the destructive calls came from Terminal-Bench 2 container work, and in headless runs its asks become warnings; only its blocks still stop the agent. ([post](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-21-geva-560-destructive-guard-before-after/README.md))
 - **3.0x the PRs, issues fixed in a median 2.4 days.** In the 14 days from the October 15 fix waves, when a controller started running crews of agent threads on gstack, this repo merged 197 PRs, against 65 in the 14 days before; the 52 issues closed by a PR in that window were fixed in a median 2.4 days. Caveats: agents wrote PRs in both windows, so this measures a workflow change, not agents against no agents, and the median PR shrank from 1,292 changed lines to 422, so it is 3x the PRs, not 3x the code. ([the factory story](capy/README.md))
 
-**We delete what loses.** `/investigate` was removed after a controlled eval found no measurable gain, and `/cso` was removed after a plain "audit this repo for security problems" request named more real security advisories in three tries. We publish every eval plan and result, losses included, in [gstack-evals](https://github.com/garrytan/gstack-evals).
+**We delete what loses.** `/investigate` was removed after a controlled eval found no measurable gain, and `/cso` was removed after a plain "audit this repo for security problems" request named more real security advisories in three tries. See the [cut list](docs/cut-skills.md) for the numbers and alternatives, or browse every eval plan and result in [gstack-evals](https://github.com/garrytan/gstack-evals).
 
 ## How it works
+
+![Captured /qa, /review, and /gstack-ship demo run on a billing app.](docs/images/hero-loop.gif)
+
+*64-second run where `/qa` fixes a browser bug, `/review` flags a payout race with a second model, and `/gstack-ship` opens a PR with its check record ([re-record](docs/hero/README.md)).*
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan reviews the plan, your agent builds, /review flags blocking bugs, /qa reproduces and fixes bugs, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
@@ -39,11 +43,13 @@ You:    /gstack-ship
 
 ## Install — about 30 seconds
 
-Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+ (setup refuses Bun older than 1.3.3), plus [Node.js](https://nodejs.org/) on Windows. Run:
+Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+ (setup refuses Bun older than 1.3.3 and can auto-install pinned, checksum-verified Bun if missing), plus [Node.js](https://nodejs.org/) on Windows. Run:
 
 ```bash
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
 ```
+
+Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack` (directory submission pending).
 
 Then add the browsing rule to your project's `CLAUDE.md`:
 
@@ -52,7 +58,7 @@ Then add the browsing rule to your project's `CLAUDE.md`:
 Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
 ```
 
-New installs follow the `stable` release channel. Team mode, update channels, macOS, Linux and Windows notes, and the hooks setup registers are in [docs/install.md](docs/install.md). Codex, Cursor, OpenCode and other agents: [docs/hosts.md](docs/hosts.md). To remove gstack: [docs/uninstall.md](docs/uninstall.md).
+New installs follow `stable`. Team mode, channels, platform notes and hooks live in [docs/install.md](docs/install.md). Codex CLI now has full support; other agents live in [docs/hosts.md](docs/hosts.md). Uninstall steps live in [docs/uninstall.md](docs/uninstall.md).
 
 ## Start with four skills
 
@@ -65,6 +71,15 @@ New installs follow the `stable` release channel. Team mode, update channels, ma
 
 Stop there. You'll know if this is for you.
 
+Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`gstack-config set pr_receipt_footer true`) for a commit-bound check line; opted-in public PRs feed the [weekly public count](docs/pr-receipt.md#public-count).
+
+<details>
+<summary>Real PR check record</summary>
+
+![Shipped check record from PR 4923 with commit SHA, tests, and second-model review.](docs/images/pr-receipt.png)
+
+</details>
+
 ## The rest of the sprint
 
 | Skill | What it does |
@@ -76,15 +91,22 @@ Stop there. You'll know if this is for you.
 | `/build-check` | Runs the repo's typecheck, lint, build and the tests your change needs; fixes and reruns until green, or says why it could not verify. |
 | `/careful` | Warns before destructive commands; on by default in Claude Code. `/guard` adds an edit lock. |
 | `/land-and-deploy` | Merges the PR, waits for CI and the deploy, and checks production health. |
-| `/retro` | Weekly retro: what shipped, streaks and test health. |
+| `/retro` | Weekly retro covering what shipped, streaks, test health and the [weekly digest](docs/weekly/). |
 
 The plan reviews have not shown a measured gain yet, and the tests so far left them little room to show one ([what we learned](https://github.com/garrytan/gstack-evals#what-we-learned)). Use them for the thinking they force.
 
 Design, browser, iOS, memory, Capy factory and maintainer skills are listed by tier in [docs/skills.md](docs/skills.md#skills-by-tier), with a deep dive for each.
 
-## gstack on Capy
+## Running parallel crews
 
-The factory numbers above come from running gstack on [Capy](https://capy.ai), where [`/captain`](crew/docs/captain.md) directs crews of agent threads and lands verified pull requests through merge trains. These tools load only on Capy. Setup from zero: [crew/docs/recommended-harness.md](crew/docs/recommended-harness.md).
+The factory numbers above come from [Capy](https://capy.ai), where [`/captain`](crew/docs/captain.md) runs agent crews and lands verified PRs in merge trains ([setup](crew/docs/recommended-harness.md)). Without Capy, run local Claude Code or Codex CLI worktrees via `crew/bin/gstack-crew` ([Captain without Capy (local worktrees)](docs/captain-without-capy.md)).
+
+<details>
+<summary>Real 18-PR release</summary>
+
+![v1.105.3.0 release notes showing 18 verified PRs landed together.](docs/images/merge-train.png)
+
+</details>
 
 ## Troubleshooting
 
@@ -96,7 +118,7 @@ Telemetry is off unless you opt in. The update check and outside reviews (which 
 
 ## Docs
 
-[Skills](docs/skills.md) · [Install](docs/install.md) · [Other agents](docs/hosts.md) · [Releases](docs/releases.md) · [Support tiers](docs/support-tiers.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [All docs](docs/README.md)
+[Skills](docs/skills.md) · [Cut list](docs/cut-skills.md) · [Install](docs/install.md) · [Other agents](docs/hosts.md) · [PR receipt](docs/pr-receipt.md) · [Weekly digest](docs/weekly/) · [Releases](docs/releases.md) · [Support tiers](docs/support-tiers.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [All docs](docs/README.md)
 
 ---
 

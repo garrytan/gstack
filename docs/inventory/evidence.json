@@ -46,7 +46,8 @@
       "status": "untested",
       "grandfathered": true,
       "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: captain: untested (never measured)"
+      "seed": "GEVA-2, 2026-11-02: captain: untested (never measured)",
+      "note": "PR #4965 added local worktree orchestration (crew/bin/gstack-crew and a 15-line host section in /captain); tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
     },
     "careful": {
       "status": "safety",
@@ -364,7 +365,8 @@
       "status": "untested",
       "grandfathered": true,
       "plan": "GEVA-2 registry row R56-12 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: retro: untested (never measured)"
+      "seed": "GEVA-2, 2026-11-02: retro: untested (never measured)",
+      "note": "PR #4954 added the weekly digest Step 14.5 and docs/weekly/; tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
     },
     "review": {
       "status": "helps",
@@ -446,7 +448,8 @@
       "status": "untested",
       "grandfathered": true,
       "plan": "GEVA-2 registry row R56-4 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: ship: untested (never measured)"
+      "seed": "GEVA-2, 2026-11-02: ship: untested (never measured)",
+      "note": "PR #4956 added the opt-in PR receipt footer (pr_receipt_footer) and PR #4967 added the weekly public receipt counter; both tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
     },
     "skillify": {
       "status": "untested",
@@ -625,6 +628,26 @@
     {
       "row": "untold routing package (route hook, contracts and the description rewrite)",
       "why": "two Claude Code hooks and four description lines, not one text part with a key. L1 (GEVA-2, gstack-evals#247, merged 28be250; Opus 5.5, claude_code preset, 80 SWE-rebench tasks, no-gstack arm, pins 82db89ab → 699a41cb): helps, untold /investigate opens 17/80 vs 0/80, B1 +21.3 [+12.5, +30.0], R48 KEEP; it needs routing or contracts on, and hook vs contracts aren't split; the description rewrite alone had no effect (off-u 0/80). The investigate row carries it as a caveat"
+    },
+    {
+      "row": "pr-receipt-footer (opt-in PR receipt footer, #4956)",
+      "why": "CLI and PR-body helper inside /gstack-ship, not a standalone skill key; untested (reason: lets public PRs show a head-bound verification summary; owner: gstack maintainers; measure by 2027-01-15 by tracking opt-in adoption and receipt verification accuracy via bin/gstack-receipt-count; folded into the ship row)"
+    },
+    {
+      "row": "receipt-count (public PR receipt counter and badge workflow, #4967)",
+      "why": "CLI and weekly GitHub Actions workflow, not an agent-loaded prompt; untested (reason: publishes a reproducible count of verified public gstack PRs without telemetry; owner: gstack maintainers; measure by 2027-01-15 by auditing weekly GitHub Search vs --verify-self direct census accuracy across 6 Monday runs)"
+    },
+    {
+      "row": "gstack-crew (local worktree worker controller, #4965)",
+      "why": "local CLI under crew/bin/gstack-crew plus a 15-line host section inside /captain, not a separate skill key; untested (reason: lets Claude Code and Codex CLI users run bounded parallel workers without Capy; owner: gstack maintainers; measure by 2027-01-15 on multi-lane completion, per-lane limit stops, and crash-recovery checks against manual worktrees; folded into the captain row)"
+    },
+    {
+      "row": "claude-installer-plugin (Claude Code marketplace installer plugin, #4960)",
+      "why": "Claude Code plugin manifest, SessionStart hook and /gstack:gstack-setup command under plugins/gstack/, not a top-level skill template; untested (reason: lowers Claude Code install friction while pinning state to the normal state root; owner: gstack maintainers; measure by 2027-01-15 by comparing plugin install completion rate and time-to-first-skill against git-clone ./setup after directory listing)"
+    },
+    {
+      "row": "retro: weekly digest (Step 14.5 and docs/weekly/, #4954)",
+      "why": "a step inside /retro with no separate skill key; untested (reason: gives users a plain-English summary of up to three weekly user-visible changes; owner: gstack maintainers; measure by 2027-01-15 across 6 weekly editions for publication cadence and factual accuracy; folded into the retro row)"
     }
   ]
 }

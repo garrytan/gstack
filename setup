@@ -113,7 +113,8 @@ Examples:
   ./setup --team                   # team mode for a shared repo
   ./setup --no-prefix              # use short slash-command names
 
-Docs: https://github.com/garrytan/gstack#other-ai-agents
+Docs: https://github.com/garrytan/gstack/blob/main/docs/hosts.md
+      docs/install.md (install details, team mode, hooks)
       docs/ADDING_A_HOST.md (install ownership rules, host tiers)
 EOF
 }
