@@ -59,8 +59,11 @@ export interface LaneRecord {
   pid: number | null;
   pgid: number | null;
   supervisor_pid: number | null;
+  starting_owner_pid: number | null;
   session_id: string | null;
   attempts: number;
+  attempt_prior_spent_usd: number;
+  attempt_log_offset: number;
   log_file: string;
   pr: number | null;
   head_sha: string | null;
@@ -147,6 +150,8 @@ export interface LaneRunResult {
 
 const LANE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const CLOUD_HARNESS_RE = /(?:^|[-_])(?:cloud|web|remote)(?:$|[-_])|^(?:capy|background|hosted)$/i;
+const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
+const SAFE_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export class CrewValidationError extends Error {
   readonly code: string;
@@ -218,6 +223,24 @@ export function validateBranchName(branch: string): string {
   return trimmed;
 }
 
+export function validateModelId(model: string | null | undefined): string | null {
+  if (model === undefined || model === null || model === '') return null;
+  const trimmed = model.trim();
+  if (!SAFE_MODEL_RE.test(trimmed)) {
+    throw new CrewValidationError('INVALID_MODEL', `invalid model identifier ${JSON.stringify(model)}`);
+  }
+  return trimmed;
+}
+
+export function validateSessionId(sessionId: string | null | undefined): string | null {
+  if (sessionId === undefined || sessionId === null || sessionId === '') return null;
+  const trimmed = sessionId.trim();
+  if (!SAFE_SESSION_RE.test(trimmed)) {
+    throw new CrewValidationError('INVALID_SESSION_ID', `invalid session identifier ${JSON.stringify(sessionId)}`);
+  }
+  return trimmed;
+}
+
 export function repoStateSlug(repoRoot: string): string {
   const resolved = path.resolve(repoRoot);
   const base = path.basename(resolved).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || 'repo';
@@ -253,4 +276,76 @@ export function laneLogPath(stateDir: string, laneId: string): string {
 
 export function isActiveStatus(status: LaneStatus): boolean {
   return status === 'starting' || status === 'running';
+}
+
+export interface ParsedCliArgs {
+  command: string;
+  flags: Record<string, string>;
+  multi: Record<string, string[]>;
+  bools: Set<string>;
+}
+
+const CLI_BOOL_FLAGS = new Set([
+  '--detach', '--all', '--finished', '--delete-branch', '--force',
+  '--fresh-session', '--screen', '--no-screen', '--dry-run', '--json', '--help', '-h',
+]);
+const CLI_MULTI_FLAGS = new Set(['--planned', '--allow-bash']);
+const CLI_COMMON_FLAGS = ['--repo', '--state-dir', '--json', '--help', '-h'] as const;
+const CLI_ALLOWED_BY_CMD: Record<string, Set<string>> = {
+  start: new Set([
+    ...CLI_COMMON_FLAGS, '--lane', '--harness', '--prompt', '--prompt-file',
+    '--planned', '--branch', '--base', '--model', '--spend-cap', '--timeout',
+    '--allow-bash', '--detach', '--grace-ms',
+  ]),
+  run: new Set([...CLI_COMMON_FLAGS, '--manifest', '--concurrency', '--base', '--grace-ms']),
+  status: new Set([...CLI_COMMON_FLAGS, '--lane']),
+  resume: new Set([
+    ...CLI_COMMON_FLAGS, '--lane', '--prompt', '--prompt-file',
+    '--spend-cap', '--timeout', '--fresh-session', '--detach', '--grace-ms',
+  ]),
+  stop: new Set([...CLI_COMMON_FLAGS, '--lane', '--all', '--grace-ms']),
+  ready: new Set([...CLI_COMMON_FLAGS, '--lane', '--pr', '--screen', '--no-screen']),
+  land: new Set([...CLI_COMMON_FLAGS, '--lane', '--pr', '--pin', '--dry-run']),
+  clean: new Set([...CLI_COMMON_FLAGS, '--lane', '--finished', '--delete-branch', '--force']),
+  _supervise: new Set([...CLI_COMMON_FLAGS, '--lane', '--base', '--grace-ms']),
+};
+
+/** Strict CLI parser supporting --flag=value and rejecting unrecognized flags per subcommand. */
+export function parseCli(argv: string[]): ParsedCliArgs {
+  const command = argv[0] ?? 'help';
+  const flags: Record<string, string> = {};
+  const multi: Record<string, string[]> = {};
+  const bools = new Set<string>();
+  const allowed = CLI_ALLOWED_BY_CMD[command];
+
+  for (let i = 1; i < argv.length; i++) {
+    const raw = argv[i]!;
+    let arg = raw;
+    let inlineVal: string | undefined;
+    const eq = raw.startsWith('--') ? raw.indexOf('=') : -1;
+    if (eq !== -1) {
+      arg = raw.slice(0, eq);
+      inlineVal = raw.slice(eq + 1);
+    }
+    if (allowed && !allowed.has(arg)) {
+      throw new CrewValidationError('USAGE', `unknown option ${JSON.stringify(arg)} for '${command}'`);
+    }
+    if (CLI_BOOL_FLAGS.has(arg)) {
+      if (inlineVal !== undefined) {
+        throw new CrewValidationError('USAGE', `boolean flag ${arg} does not take a value`);
+      }
+      bools.add(arg);
+      continue;
+    }
+    if (!arg.startsWith('-')) {
+      throw new CrewValidationError('USAGE', `unexpected positional argument ${JSON.stringify(arg)}`);
+    }
+    const val = inlineVal !== undefined ? inlineVal : argv[++i];
+    if (val === undefined) {
+      throw new CrewValidationError('USAGE', `option ${arg} requires a value`);
+    }
+    if (CLI_MULTI_FLAGS.has(arg)) (multi[arg] ??= []).push(val);
+    else flags[arg] = val;
+  }
+  return { command, flags, multi, bools };
 }

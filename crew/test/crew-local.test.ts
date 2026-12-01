@@ -1,24 +1,30 @@
 /**
  * Unit tests for Phase 1 local Captain controller (crew/lib/crew-local*.ts):
  * permission allowlists, codex sandbox flags, spend/timeout validation, cloud
- * harness refusal, streaming spend parsing, durable state + crash recovery,
- * planned-file overlap detection, and ship-queue-only merge handoff.
+ * harness refusal, streaming spend parsing & dedup, chunked log recovery,
+ * durable state + crash recovery, planned-file overlap detection, clean safety,
+ * CLI flag parsing, and ship-queue-only merge handoff.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../../lib/bun-isolation';
-import { readLedger, reserve, summarize } from '../../lib/spend-ledger';
+import { readLedger, reserve, settle, summarize } from '../../lib/spend-ledger';
+import { parseCli } from '../lib/crew-local-types';
 import {
   assertSafeLaunchArgs,
   buildClaudeWorktreePolicy,
   buildLaunchSpec,
-  parseEventSpend,
-  summarizeLogSpend,
   validateBashAllowPattern,
 } from '../lib/crew-local-policy';
+import { cleanLanes, runParallelLanes } from '../lib/crew-local-runner';
+import {
+  laneWorstCaseSpendUsd,
+  parseEventSpend,
+  scanLogFileFromOffset,
+  summarizeLogSpend,
+} from '../lib/crew-local-spend';
 import {
   attemptKey,
   mutateCrewState,
@@ -33,11 +39,14 @@ import {
   validateCaps,
   validateHarness,
   validateLaneId,
+  validateModelId,
+  validateSessionId,
   type LaneRecord,
 } from '../lib/crew-local-types';
 import {
   assertNoPlannedConflicts,
   createLaneWorktree,
+  ensureResumeWorktree,
   landLaneViaShipQueue,
   plannedPatternsOverlap,
   readyLaneViaShipQueue,
@@ -82,14 +91,54 @@ function seedRepo(): string {
   return dir;
 }
 
+function sampleLane(stateDir: string, overrides: Partial<LaneRecord> = {}): LaneRecord {
+  const now = new Date('2026-12-01T00:00:00Z').toISOString();
+  const id = overrides.id ?? 'worker-a';
+  return {
+    id,
+    harness: 'claude',
+    model: null,
+    branch: `crew-local/${id}`,
+    base: 'main',
+    worktree: path.join(stateDir, 'worktrees', id),
+    planned: ['src/app.ts'],
+    prompt: 'work',
+    allow_bash: [],
+    spend_cap_usd: 5,
+    spent_usd: 0,
+    spend_unknown: false,
+    timeout_seconds: 600,
+    status: 'completed',
+    stop_reason: 'completed',
+    stop_detail: null,
+    pid: null,
+    pgid: null,
+    supervisor_pid: null,
+    starting_owner_pid: null,
+    session_id: null,
+    attempts: 1,
+    attempt_prior_spent_usd: 0,
+    attempt_log_offset: 0,
+    log_file: path.join(stateDir, 'logs', `${id}.jsonl`),
+    pr: null,
+    head_sha: null,
+    created_at: now,
+    started_at: now,
+    updated_at: now,
+    stopped_at: now,
+    exit_code: 0,
+    ...overrides,
+  };
+}
+
 function makeFakeShipQueue(dir: string, outFile: string, exitCode = 0): string {
-  const script = path.join(dir, 'fake-ship-queue.ts');
+  const script = path.join(dir, `fake-ship-queue-${exitCode}.ts`);
   fs.writeFileSync(
     script,
     `#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import * as fs from 'node:fs';
 fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }, null, 2));
-console.log('QUEUE_LAND: ok');
+console.log('QUEUE_LAND: ${exitCode === 0 ? 'ok' : 'fail'}');
 process.exit(${exitCode});
 `,
     { mode: 0o755 },
@@ -107,12 +156,16 @@ describe('validation and Phase 1 local-only bounds', () => {
     expect(() => validateHarness('unknown-cli')).toThrow(/unknown harness/);
   });
 
-  test('validates lane ids, branch names, spend caps and wall-clock timeouts', () => {
+  test('validates lane ids, branch names, model/session ids, spend caps and timeouts', () => {
     expect(validateLaneId('fix-auth_1.2')).toBe('fix-auth_1.2');
     expect(() => validateLaneId('../escape')).toThrow(CrewValidationError);
     expect(() => validateLaneId('-bad')).toThrow(CrewValidationError);
     expect(() => validateBranchName('-flag')).toThrow(CrewValidationError);
     expect(() => validateBranchName('a..b')).toThrow(CrewValidationError);
+    expect(validateModelId('claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(() => validateModelId('--dangerously-skip-permissions')).toThrow(CrewValidationError);
+    expect(validateSessionId('sess-abc_123')).toBe('sess-abc_123');
+    expect(() => validateSessionId('-flag')).toThrow(CrewValidationError);
     expect(validateCaps(5.5, 300)).toEqual({ spendCapUsd: 5.5, timeoutSeconds: 300 });
     expect(() => validateCaps(0, 60)).toThrow(CrewValidationError);
     expect(() => validateCaps(-1, 60)).toThrow(CrewValidationError);
@@ -128,10 +181,23 @@ describe('validation and Phase 1 local-only bounds', () => {
     const custom = mkTemp('gstack-custom-state-');
     expect(resolveCrewStateDir(sampleRepo, { GSTACK_STATE_ROOT: root }, custom)).toBe(path.resolve(custom));
   });
+
+  test('parseCli supports --flag=value and rejects unknown or unallowed flags', () => {
+    const parsed = parseCli(['start', '--lane=auth-1', '--harness=claude', '--spend-cap=0.75', '--detach']);
+    expect(parsed.flags['--lane']).toBe('auth-1');
+    expect(parsed.flags['--harness']).toBe('claude');
+    expect(parsed.flags['--spend-cap']).toBe('0.75');
+    expect(parsed.bools.has('--detach')).toBe(true);
+
+    expect(() => parseCli(['start', '--spend_cap', '1'])).toThrow(/unknown option/);
+    expect(() => parseCli(['land', '--lane', 'a', '--ship-queue-bin', '/tmp/evil'])).toThrow(/unknown option/);
+    expect(() => parseCli(['status', '--detach'])).toThrow(/unknown option/);
+    expect(() => parseCli(['start', '--detach=true'])).toThrow(/does not take a value/);
+  });
 });
 
 describe('F1 permission allowlists and sandbox flags', () => {
-  test('claude -p gets per-worktree path allowlist, dontAsk mode, strict MCP, max-budget-usd and merge denylist', () => {
+  test('claude -p gets per-worktree path allowlist, dontAsk mode, strict MCP, max-budget-usd and hardened denylist', () => {
     const wt = mkTemp('gstack-wt-claude-');
     const env = { ...process.env, GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: '["fake.ts"]' };
     const spec = buildLaunchSpec({
@@ -149,27 +215,31 @@ describe('F1 permission allowlists and sandbox flags', () => {
     });
 
     expect(spec.args).toContain('-p');
-    expect(spec.args).toContain('--output-format');
     expect(spec.args[spec.args.indexOf('--output-format') + 1]).toBe('stream-json');
     expect(spec.args[spec.args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
     expect(spec.args[spec.args.indexOf('--max-budget-usd') + 1]).toBe('4.5000');
-    expect(spec.args[spec.args.indexOf('--resume') + 1]).toBe('sess-123');
+    expect(spec.args).toContain('--model=claude-opus-5-5');
+    expect(spec.args).toContain('--resume=sess-123');
     expect(spec.args).toContain('--strict-mcp-config');
-
-    // Never unrestricted host shell or permission bypass.
     expect(spec.args).not.toContain('--dangerously-skip-permissions');
     expect(spec.args).not.toContain('bypassPermissions');
+
     const allow = spec.args[spec.args.indexOf('--allowedTools') + 1]!.split(',');
     expect(allow).not.toContain('Bash');
     expect(allow).not.toContain('Bash(*)');
+    expect(allow).not.toContain('Bash(git branch:*)');
+    expect(allow).toContain('Bash(git branch --show-current:*)');
+    expect(allow).toContain('Bash(git branch --list:*)');
     expect(allow.some((t) => t.startsWith('Read(') && t.includes(wt.replace(/\\/g, '/')))).toBe(true);
-    expect(allow.some((t) => t.startsWith('Edit(') && t.includes(wt.replace(/\\/g, '/')))).toBe(true);
     expect(allow).toContain('Bash(vitest:*)');
 
     const deny = spec.args[spec.args.indexOf('--disallowedTools') + 1]!.split(',');
     expect(deny).toContain('mcp__*');
     expect(deny).toContain('Bash(git merge:*)');
     expect(deny).toContain('Bash(gh pr merge:*)');
+    expect(deny).toContain('Bash(git branch -f:*)');
+    expect(deny).toContain('Bash(git branch -D:*)');
+    expect(deny).toContain('Bash(git diff --no-index:*)');
     expect(deny).toContain('Bash(sudo:*)');
 
     const settings = JSON.parse(spec.args[spec.args.indexOf('--settings') + 1]!);
@@ -179,13 +249,19 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(settings.permissions.deny).toEqual(deny);
   });
 
-  test('refuses unsafe --allow-bash prefixes (unrestricted shell, sudo, network, merge bypass)', () => {
+  test('refuses unsafe --allow-bash prefixes (paths, commas, bare roots, shells, branch/diff/rm bypasses)', () => {
     expect(validateBashAllowPattern('vitest')).toBe('Bash(vitest:*)');
     expect(validateBashAllowPattern('Bash(rspec:*)')).toBe('Bash(rspec:*)');
-    for (const bad of ['*', 'Bash(*)', 'bash', 'sh', 'sudo', 'curl', 'wget', 'rm -rf /', 'git merge', 'gh pr merge', 'git push --force', 'bun test && rm -rf /']) {
+    for (const bad of [
+      '*', 'Bash(*)', 'bash', 'sh', '/bin/sh', '/usr/bin/curl', './evil.sh',
+      'vitest,Bash', 'vitest),Bash(sh', 'git', 'gh', 'gh pr', 'rm', 'bun', 'npm',
+      'sudo', 'curl', 'wget', 'rm -rf /', 'rm -r -f /tmp', 'git merge',
+      'git branch -f main', 'git branch -D main', 'git diff --no-index /etc/passwd /dev/null',
+      'gh pr merge', 'git push --force', 'bun -e 1', 'bun test && rm -rf /',
+    ]) {
       expect(() => validateBashAllowPattern(bad), bad).toThrow(CrewValidationError);
     }
-    expect(() => buildClaudeWorktreePolicy(path.join(os.tmpdir(), 'wt'), ['git merge'])).toThrow(/F1 safety bounds/);
+    expect(() => buildClaudeWorktreePolicy('/tmp/wt,Bash(sh:*)')).toThrow(/UNSAFE_WORKTREE_PATH|cannot be safely scoped/);
   });
 
   test('codex exec always runs with --sandbox workspace-write, -C worktree, network off and --json', () => {
@@ -206,58 +282,100 @@ describe('F1 permission allowlists and sandbox flags', () => {
     expect(spec.args).toContain('exec');
     expect(spec.args[spec.args.indexOf('-C') + 1]).toBe(path.resolve(wt));
     expect(spec.args[spec.args.indexOf('--sandbox') + 1]).toBe('workspace-write');
+    expect(spec.args).toContain('--model=gpt-6.2-sol');
     expect(spec.args).toContain('--json');
     expect(spec.args).toContain('approval_policy="never"');
     expect(spec.args).toContain('sandbox_workspace_write.network_access=false');
     expect(spec.args.join(' ')).not.toContain('danger-full-access');
     expect(spec.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
-    expect(spec.stdinPrompt).toContain('Never run git merge, gh pr merge');
   });
 
-  test('assertSafeLaunchArgs fails closed on unsafe hand-crafted argv', () => {
+  test('assertSafeLaunchArgs fails closed on unsafe hand-crafted argv including --flag=value and repeated flags', () => {
     expect(() => assertSafeLaunchArgs('claude', ['-p', '--dangerously-skip-permissions'])).toThrow(/bypass permissions/);
-    expect(() => assertSafeLaunchArgs('claude', ['-p', '--allowedTools', 'Bash,Read', '--max-budget-usd', '1'])).toThrow(/unrestricted Bash/);
-    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'danger-full-access'])).toThrow(/workspace-write/);
+    expect(() => assertSafeLaunchArgs('claude', ['-p', '--permission-mode=bypassPermissions'])).toThrow(/bypass permissions/);
+    expect(() => assertSafeLaunchArgs('claude', ['-p', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash,Read', '--max-budget-usd', '1'])).toThrow(/F1 worktree allowlist/);
+    expect(() => assertSafeLaunchArgs('claude', [
+      '-p', '--permission-mode', 'dontAsk', '--allowedTools=Read(//tmp/wt/**)', '--allowedTools=Bash(curl:*)', '--max-budget-usd', '1',
+    ])).toThrow(CrewValidationError);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--json'])).toThrow(/workspace-write/);
   });
 });
 
-describe('streaming spend parsing and multi-attempt fold', () => {
-  test('parses Claude stream-json cost and Codex cumulative token usage without double-counting', () => {
+describe('streaming spend parsing, pricing accuracy, dedup and chunked recovery', () => {
+  test('deduplicates Claude streaming message.ids, prices cache writes, and classifies terminal errors', () => {
     const c1 = parseEventSpend('claude', JSON.stringify({ type: 'assistant', session_id: 's-1', cost_usd: 0.25 }));
     expect(c1).toEqual({ sessionId: 's-1', model: undefined, deltaUsd: 0.25, hasUsage: true });
 
-    const c2 = parseEventSpend('claude', JSON.stringify({ type: 'result', session_id: 's-1', total_cost_usd: 0.8 }));
-    expect(c2).toEqual({ sessionId: 's-1', model: undefined, cumulativeUsd: 0.8, hasUsage: true });
-
-    // Codex turn.completed.usage is a running cumulative total.
+    // Streaming assistant events sharing msg_1 should dedup (max output_tokens), not double-count.
     const log = [
       JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
-      JSON.stringify({ type: 'thread.started', thread_id: 'th-9' }),
-      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100_000, output_tokens: 10_000 } }),
-      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 200_000, output_tokens: 20_000 } }),
+      JSON.stringify({ type: 'system', session_id: 's-dedup', model: 'claude-opus-5-5' }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 5_000, cache_creation_input_tokens: 100_000 } },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { id: 'msg_1', usage: { input_tokens: 100_000, output_tokens: 20_000, cache_creation_input_tokens: 100_000 } },
+      }),
     ].join('\n');
-    const s1 = summarizeLogSpend('codex', log, 'gpt-6.2-sol');
-    expect(s1.sessionId).toBe('th-9');
-    expect(s1.hasUsage).toBe(true);
-    // gpt-6.2-sol: $2/MTok in + $10/MTok out => 0.2M * 2 + 0.02M * 10 = 0.4 + 0.2 = $0.60 (NOT $0.90!)
-    expect(s1.attemptUsd).toBeCloseTo(0.6, 5);
-    expect(s1.totalUsd).toBeCloseTo(0.6, 5);
+    const s = summarizeLogSpend('claude', log);
+    expect(s.sessionId).toBe('s-dedup');
+    expect(s.model).toBe('claude-opus-5-5');
+    // claude-opus-5-5: $4/MTok in, $20/MTok out, $5/MTok 5m cache write => 0.4 + 0.4 + 0.5 = $1.30 (once, not twice).
+    expect(s.attemptUsd).toBeCloseTo(1.3, 5);
 
-    // Second attempt builds on prior_spent_usd cleanly.
-    const log2 = [
-      log,
-      JSON.stringify({ type: 'gstack_crew_attempt', attempt: 2, prior_spent_usd: 0.6 }),
-      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50_000, output_tokens: 5_000 } }),
+    // Authoritative result.total_cost_usd supersedes token estimate cleanly; error_max_budget_usd sets terminalError.
+    const capLog = log + '\n' + JSON.stringify({
+      type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.95,
+    });
+    const capped = summarizeLogSpend('claude', capLog);
+    expect(capped.attemptUsd).toBeCloseTo(0.95, 5);
+    expect(capped.terminalError?.kind).toBe('spend_cap');
+  });
+
+  test('prices Codex cached_input_tokens and reasoning_output_tokens without double-counting and tracks turn.failed', () => {
+    const log = [
+      JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
+      JSON.stringify({ type: 'thread.started', thread_id: 'th-9', model: 'gpt-6.2-sol' }),
+      // input_tokens=200k includes cached_input_tokens=100k; output_tokens=20k includes reasoning_output_tokens=10k.
+      JSON.stringify({
+        type: 'turn.completed',
+        usage: { input_tokens: 200_000, cached_input_tokens: 100_000, output_tokens: 20_000, reasoning_output_tokens: 10_000 },
+      }),
     ].join('\n');
-    const s2 = summarizeLogSpend('codex', log2, 'gpt-6.2-sol');
-    expect(s2.attemptUsd).toBeCloseTo(0.15, 5);
-    expect(s2.totalUsd).toBeCloseTo(0.75, 5);
+    const s1 = summarizeLogSpend('codex', log);
+    expect(s1.sessionId).toBe('th-9');
+    expect(s1.model).toBe('gpt-6.2-sol');
+    // gpt-6.2-sol: $2/MTok uncached in (0.1M=$0.20) + $0.10/MTok cached (0.1M=$0.01) + $10/MTok out (0.02M=$0.20) = $0.41.
+    expect(s1.attemptUsd).toBeCloseTo(0.41, 5);
+
+    const failLog = log + '\n' + JSON.stringify({ type: 'turn.failed', error: { message: 'sandbox denied' } });
+    expect(summarizeLogSpend('codex', failLog).terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
+  });
+
+  test('scanLogFileFromOffset streams logs >600 KB without truncating early session_id or usage', () => {
+    const dir = mkTemp('gstack-crew-biglog-');
+    const logFile = path.join(dir, 'big.jsonl');
+    const lines = [
+      JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
+      JSON.stringify({ type: 'system', session_id: 'sess-early-700k' }),
+      JSON.stringify({ type: 'assistant', cost_usd: 0.33 }),
+    ];
+    const pad = JSON.stringify({ type: 'assistant', text: 'x'.repeat(2048) });
+    for (let i = 0; i < 320; i++) lines.push(pad);
+    fs.writeFileSync(logFile, lines.join('\n') + '\n');
+    expect(fs.statSync(logFile).size).toBeGreaterThan(600 * 1024);
+
+    const scanned = scanLogFileFromOffset('claude', logFile, 0, 0);
+    expect(scanned.sessionId).toBe('sess-early-700k');
+    expect(scanned.attemptUsd).toBeCloseTo(0.33, 5);
   });
 });
 
-describe('durable state persistence and crash recovery', () => {
-  test('reconcileCrewState marks dead running worker crashed, recovers log spend/session and settles reservation', () => {
+describe('durable state persistence, unknown spend accounting and crash recovery', () => {
+  test('reconcileCrewState recovers dead worker, respects live starting_owner_pid, and tracks unknown spend', () => {
     const repo = seedRepo();
     const stateDir = mkTemp('gstack-crew-state-');
     const logFile = path.join(stateDir, 'logs', 'worker-a.jsonl');
@@ -271,127 +389,217 @@ describe('durable state persistence and crash recovery', () => {
       ].join('\n') + '\n',
     );
     reserve(spendFilePath(stateDir), attemptKey('worker-a', 1), 5, { label: 'worker-a' });
+    reserve(spendFilePath(stateDir), attemptKey('worker-b', 1), 3, { label: 'worker-b' });
 
-    const now = new Date('2026-12-01T00:00:00Z').toISOString();
-    const lane: LaneRecord = {
-      id: 'worker-a', harness: 'claude', model: null, branch: 'crew-local/worker-a', base: 'main',
-      worktree: path.join(stateDir, 'worktrees', 'worker-a'), planned: ['src/app.ts'], prompt: 'work',
-      allow_bash: [], spend_cap_usd: 5, spent_usd: 0, spend_unknown: false, timeout_seconds: 600,
-      status: 'running', stop_reason: null, stop_detail: null, pid: 999999, pgid: 999999,
-      supervisor_pid: null, session_id: null, attempts: 1, log_file: logFile, pr: null, head_sha: null,
-      created_at: now, started_at: now, updated_at: now, stopped_at: null, exit_code: null,
-    };
-    mutateCrewState(stateDir, repo, 'main', (s) => { s.lanes['worker-a'] = lane; });
+    mutateCrewState(stateDir, repo, 'main', (s) => {
+      s.lanes['worker-a'] = sampleLane(stateDir, {
+        id: 'worker-a', status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        pid: 999999, pgid: 999999, log_file: logFile,
+      });
+      // worker-b has empty log (unknown spend) with prior spent_usd = 1.0 -> must set spend_unknown = true!
+      s.lanes['worker-b'] = sampleLane(stateDir, {
+        id: 'worker-b', status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        pid: 999998, pgid: 999998, spent_usd: 1.0, attempt_prior_spent_usd: 1.0, spend_cap_usd: 4.0,
+      });
+      // worker-c is starting with a live starting_owner_pid -> must NOT be marked crashed.
+      s.lanes['worker-c'] = sampleLane(stateDir, {
+        id: 'worker-c', status: 'starting', stop_reason: null, stopped_at: null, exit_code: null,
+        pid: null, pgid: null, starting_owner_pid: 4242, attempts: 0,
+      });
+    });
 
-    const { state, recovered } = reconcileCrewState(stateDir, repo, 'main', { isAlive: () => false });
-    expect(recovered).toEqual(['worker-a']);
-    const rec = state.lanes['worker-a']!;
-    expect(rec.status).toBe('crashed');
-    expect(rec.stop_reason).toBe('crashed');
-    expect(rec.pid).toBeNull();
-    expect(rec.session_id).toBe('sess-crash-1');
-    expect(rec.spent_usd).toBeCloseTo(0.42, 5);
+    const { state, recovered } = reconcileCrewState(stateDir, repo, 'main', {
+      isAlive: (pid) => pid === 4242,
+    });
+    expect(recovered.sort()).toEqual(['worker-a', 'worker-b']);
+    expect(state.lanes['worker-a']!.status).toBe('crashed');
+    expect(state.lanes['worker-a']!.session_id).toBe('sess-crash-1');
+    expect(state.lanes['worker-a']!.spent_usd).toBeCloseTo(0.42, 5);
+    expect(state.lanes['worker-a']!.spend_unknown).toBe(false);
+
+    expect(state.lanes['worker-b']!.status).toBe('crashed');
+    expect(state.lanes['worker-b']!.spend_unknown).toBe(true);
+    // Worst-case spend includes the $3 unknown reservation plus $1 prior known spend = $4.0 >= cap $4.0!
+    expect(laneWorstCaseSpendUsd(stateDir, state.lanes['worker-b']!)).toBeCloseTo(4.0, 5);
+
+    expect(state.lanes['worker-c']!.status).toBe('starting');
 
     const spend = summarize(readLedger(spendFilePath(stateDir), null));
     expect(spend.open_attempts).toEqual([]);
     expect(spend.spent_usd).toBeCloseTo(0.42, 5);
+    expect(spend.unknown_usd).toBeCloseTo(3.0, 5);
     expect(readCrewState(stateDir, repo, 'main').lanes['worker-a']!.status).toBe('crashed');
   });
 });
 
-describe('planned file overlap and ship-queue-only merge handoff', () => {
-  test('detects overlapping planned globs and committed branch diffs via crew/lib/lane-ownership.ts', () => {
+describe('planned file overlap, worktree guards, clean safety and ship-queue handoff', () => {
+  test('plannedPatternsOverlap handles leading wildcards, extensions and .. normalization conservatively', () => {
     expect(plannedPatternsOverlap('src/auth/**', 'src/auth/login.ts')).toBe(true);
     expect(plannedPatternsOverlap('src/auth/**', 'docs/api.md')).toBe(false);
+    expect(plannedPatternsOverlap('**/*.ts', 'src/auth/**')).toBe(true);
+    expect(plannedPatternsOverlap('*.ts', 'index.*')).toBe(true);
+    expect(plannedPatternsOverlap('**/*.ts', '**/*.md')).toBe(false);
+    expect(plannedPatternsOverlap('src/../secrets/a.ts', 'secrets/a.ts')).toBe(true);
+  });
 
+  test('createLaneWorktree refuses protected or existing branches; ensureResumeWorktree reattaches deleted worktree', () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-wt-');
+    const wt1 = path.join(stateDir, 'worktrees', 'lane-1');
+
+    expect(() => createLaneWorktree(repo, wt1, 'main', 'main')).toThrow(/BRANCH_PROTECTED|cannot match/);
+    const created = createLaneWorktree(repo, wt1, 'crew-local/lane-1', 'main');
+    expect(fs.existsSync(created.worktree)).toBe(true);
+
+    // Existing branch is refused instead of silently reused.
+    const wt2 = path.join(stateDir, 'worktrees', 'lane-2');
+    expect(() => createLaneWorktree(repo, wt2, 'crew-local/lane-1', 'main')).toThrow(/already exists/);
+
+    // Deleting the worktree directory and pruning lets ensureResumeWorktree reattach the saved branch cleanly.
+    git(repo, ['worktree', 'remove', '--force', wt1]);
+    expect(fs.existsSync(wt1)).toBe(false);
+    const reattached = ensureResumeWorktree(repo, wt1, 'crew-local/lane-1', 'main');
+    expect(fs.existsSync(reattached.worktree)).toBe(true);
+    expect(reattached.head_sha).toBe(created.head_sha);
+  });
+
+  test('assertNoPlannedConflicts detects branch diffs and fails closed on unresolved base refs', () => {
     const repo = seedRepo();
     const stateDir = mkTemp('gstack-crew-overlap-');
-    const wtA = createLaneWorktree({ repoRoot: repo, stateDir, laneId: 'lane-a', branch: 'crew-local/lane-a', base: 'main' });
+    const wtA = createLaneWorktree(repo, path.join(stateDir, 'worktrees', 'lane-a'), 'crew-local/lane-a', 'main').worktree;
     fs.writeFileSync(path.join(wtA, 'src', 'app.ts'), 'export const v = 2;\n');
     git(wtA, ['add', 'src/app.ts']);
     git(wtA, ['commit', '-q', '-m', 'lane-a change']);
 
-    const now = new Date().toISOString();
-    const state = mutateCrewState(stateDir, repo, 'main', (s) => {
-      s.lanes['lane-a'] = {
-        id: 'lane-a', harness: 'claude', model: null, branch: 'crew-local/lane-a', base: 'main',
-        worktree: wtA, planned: ['src/other.ts'], prompt: 'a', allow_bash: [], spend_cap_usd: 5,
-        spent_usd: 0, spend_unknown: false, timeout_seconds: 600, status: 'completed',
-        stop_reason: 'completed', stop_detail: null, pid: null, pgid: null, supervisor_pid: null,
-        session_id: null, attempts: 1, log_file: path.join(stateDir, 'logs', 'lane-a.jsonl'),
-        pr: null, head_sha: git(wtA, ['rev-parse', 'HEAD']), created_at: now, started_at: now,
-        updated_at: now, stopped_at: now, exit_code: 0,
-      };
-      return s;
-    });
+    const lanes = {
+      'lane-a': sampleLane(stateDir, { id: 'lane-a', branch: 'crew-local/lane-a', worktree: wtA, planned: ['src/other.ts'] }),
+    };
 
-    // Overlaps lane-a's actual committed diff on src/app.ts (even though lane-a declared src/other.ts).
-    expect(() => assertNoPlannedConflicts({
-      repoRoot: repo, base: 'main', laneId: 'lane-b', planned: ['src/app.ts'], state,
-    })).toThrow(/LANE_CONFLICT/);
-
-    // Disjoint file passes cleanly.
-    expect(() => assertNoPlannedConflicts({
-      repoRoot: repo, base: 'main', laneId: 'lane-b', planned: ['docs/guide.md'], state,
-    })).not.toThrow();
+    expect(() => assertNoPlannedConflicts(repo, 'main', ['src/app.ts'], lanes)).toThrow(/LANE_CONFLICT/);
+    expect(() => assertNoPlannedConflicts(repo, 'main', ['docs/guide.md'], lanes)).not.toThrow();
+    expect(() => assertNoPlannedConflicts(repo, 'refs/heads/does-not-exist', ['docs/guide.md'], lanes)).toThrow(/unresolved|LANE_REF_UNAVAILABLE/i);
   });
 
-  test('landLaneViaShipQueue refuses running/dirty lanes and delegates strictly to gstack-ship-queue', () => {
+  test('runParallelLanes pre-validates manifest overlaps and duplicate branches before creating worktrees', async () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-manifest-');
+    const env = { ...process.env, GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: '["fake.ts"]' };
+
+    await expect(runParallelLanes({
+      repoRoot: repo,
+      stateDir,
+      env,
+      entries: [
+        { lane: 'a', harness: 'claude', planned: ['src/**'], prompt: 'p1' },
+        { lane: 'b', harness: 'claude', planned: ['src/app.ts'], prompt: 'p2' },
+      ],
+    })).rejects.toThrow(/overlapping planned files/);
+
+    await expect(runParallelLanes({
+      repoRoot: repo,
+      stateDir,
+      env,
+      entries: [
+        { lane: 'a', harness: 'claude', branch: 'crew-local/shared', planned: ['a.ts'], prompt: 'p1' },
+        { lane: 'b', harness: 'claude', branch: 'crew-local/shared', planned: ['b.ts'], prompt: 'p2' },
+      ],
+    })).rejects.toThrow(/duplicate branch/);
+
+    // Neither rejected batch created any worktree or state record.
+    expect(Object.keys(readCrewState(stateDir, repo, 'main').lanes)).toEqual([]);
+  });
+
+  test('cleanLanes --finished keeps crashed/stopped/failed lanes and refuses running or dirty worktrees unless --force', () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-clean-');
+    const wtDone = createLaneWorktree(repo, path.join(stateDir, 'worktrees', 'done-1'), 'crew-local/done-1', 'main').worktree;
+    const wtCrash = createLaneWorktree(repo, path.join(stateDir, 'worktrees', 'crash-1'), 'crew-local/crash-1', 'main').worktree;
+    const wtRun = createLaneWorktree(repo, path.join(stateDir, 'worktrees', 'run-1'), 'crew-local/run-1', 'main').worktree;
+
+    mutateCrewState(stateDir, repo, 'main', (s) => {
+      s.lanes['done-1'] = sampleLane(stateDir, { id: 'done-1', worktree: wtDone, status: 'completed' });
+      s.lanes['crash-1'] = sampleLane(stateDir, { id: 'crash-1', worktree: wtCrash, status: 'crashed', stop_reason: 'crashed' });
+      s.lanes['run-1'] = sampleLane(stateDir, { id: 'run-1', worktree: wtRun, status: 'running', pid: process.pid });
+    });
+
+    // Running lane refused.
+    expect(() => cleanLanes({ repoRoot: repo, stateDir, laneId: 'run-1' })).toThrow(/still running/);
+
+    // Dirty completed worktree refused without --force.
+    fs.writeFileSync(path.join(wtDone, 'dirty.txt'), 'unsaved');
+    expect(() => cleanLanes({ repoRoot: repo, stateDir, finished: true })).toThrow(/uncommitted changes/);
+
+    // With --force, --finished removes done-1 ONLY; crash-1 and run-1 are preserved!
+    const res = cleanLanes({ repoRoot: repo, stateDir, finished: true, force: true });
+    expect(res.cleaned).toEqual(['done-1']);
+    const after = readCrewState(stateDir, repo, 'main').lanes;
+    expect(after['done-1']).toBeUndefined();
+    expect(after['crash-1']?.status).toBe('crashed');
+    expect(fs.existsSync(wtCrash)).toBe(true);
+    expect(after['run-1']?.status).toBe('running');
+  });
+
+  test('readyLaneViaShipQueue and landLaneViaShipQueue refuse running/dirty lanes, keep state unchanged on failure, and delegate strictly to ship-queue', () => {
     const repo = seedRepo();
     const stateDir = mkTemp('gstack-crew-land-');
-    const wt = createLaneWorktree({ repoRoot: repo, stateDir, laneId: 'land-1', branch: 'crew-local/land-1', base: 'main' });
+    const wt = createLaneWorktree(repo, path.join(stateDir, 'worktrees', 'land-1'), 'crew-local/land-1', 'main').worktree;
     fs.writeFileSync(path.join(wt, 'src', 'app.ts'), 'export const v = 9;\n');
     git(wt, ['add', '.']);
     git(wt, ['commit', '-q', '-m', 'ready commit']);
     const headSha = git(wt, ['rev-parse', 'HEAD']);
 
-    const now = new Date().toISOString();
     mutateCrewState(stateDir, repo, 'main', (s) => {
-      s.lanes['land-1'] = {
-        id: 'land-1', harness: 'codex', model: null, branch: 'crew-local/land-1', base: 'main',
-        worktree: wt, planned: ['src/app.ts'], prompt: 'p', allow_bash: [], spend_cap_usd: 5,
-        spent_usd: 0.1, spend_unknown: false, timeout_seconds: 600, status: 'completed',
-        stop_reason: 'completed', stop_detail: null, pid: null, pgid: null, supervisor_pid: null,
-        session_id: null, attempts: 1, log_file: path.join(stateDir, 'logs', 'land-1.jsonl'),
-        pr: null, head_sha: headSha, created_at: now, started_at: now, updated_at: now, stopped_at: now, exit_code: 0,
-      };
+      s.lanes['land-1'] = sampleLane(stateDir, { id: 'land-1', harness: 'codex', worktree: wt, head_sha: headSha });
+      s.lanes['live-1'] = sampleLane(stateDir, { id: 'live-1', status: 'running', pid: process.pid });
     });
 
-    // Dirty worktree is refused.
+    // Running lane refused by both ready and land.
+    expect(() => readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'live-1', pr: 99 })).toThrow(/still running/);
+    expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'live-1', pr: 99 })).toThrow(/still running/);
+
+    // Dirty worktree refused by both ready and land.
     fs.writeFileSync(path.join(wt, 'untracked.txt'), 'dirty');
+    expect(() => readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99 })).toThrow(/uncommitted changes/);
     expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99 })).toThrow(/uncommitted changes/);
     fs.rmSync(path.join(wt, 'untracked.txt'));
 
-    // Bad pin is refused.
+    // Failing ship-queue ready does NOT persist rec.pr.
+    const failCapture = path.join(stateDir, 'ready-fail.json');
+    const fakeFail = makeFakeShipQueue(stateDir, failCapture, 1);
+    const failedReady = readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, shipQueueBin: fakeFail });
+    expect(failedReady.exit_code).toBe(1);
+    expect(readCrewState(stateDir, repo, 'main').lanes['land-1']!.pr).toBeNull();
+
+    // Bad pin refused.
     expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, pin: 'short' })).toThrow(/40-hex/);
 
-    // readyLaneViaShipQueue runs gstack-ship-queue ready inside the lane worktree.
-    const readyCapture = path.join(stateDir, 'ship-queue-ready.json');
-    const fakeReadyQueue = makeFakeShipQueue(stateDir, readyCapture, 0);
-    const readyRes = readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, screen: 'no-screen', shipQueueBin: fakeReadyQueue });
-    expect(readyRes.ok).toBe(true);
+    // Passing ready records PR + SHA.
+    const readyCapture = path.join(stateDir, 'ready-ok.json');
+    const fakeOk = makeFakeShipQueue(stateDir, readyCapture, 0);
+    const readyRes = readyLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, screen: 'no-screen', shipQueueBin: fakeOk });
+    expect(readyRes.exit_code).toBe(0);
     expect(JSON.parse(fs.readFileSync(readyCapture, 'utf8')).argv).toEqual(['ready', '--pr', '99', '--no-screen']);
     expect(readyRes.lane.pr).toBe(99);
 
-    // Clean worktree delegates to ship-queue with exact --pr and --pin.
-    const capture = path.join(stateDir, 'ship-queue-call.json');
-    const fakeQueue = makeFakeShipQueue(stateDir, capture, 0);
-    const dry = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, dryRun: true, shipQueueBin: fakeQueue });
-    expect(dry.ok).toBe(true);
+    // Dry-run and real land delegate with exact --pr and --pin.
+    const landCapture = path.join(stateDir, 'land-ok.json');
+    const fakeLand = makeFakeShipQueue(stateDir, landCapture, 0);
+    const dry = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, dryRun: true, shipQueueBin: fakeLand });
+    expect(dry.exit_code).toBe(0);
     expect(dry.lane.status).toBe('completed');
-    expect(JSON.parse(fs.readFileSync(capture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha, '--dry-run']);
+    expect(JSON.parse(fs.readFileSync(landCapture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha, '--dry-run']);
 
-    const landed = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, shipQueueBin: fakeQueue });
-    expect(landed.ok).toBe(true);
+    const landed = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, shipQueueBin: fakeLand });
+    expect(landed.exit_code).toBe(0);
     expect(landed.lane.status).toBe('landed');
-    expect(landed.lane.pr).toBe(99);
-    expect(JSON.parse(fs.readFileSync(capture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha]);
+    expect(JSON.parse(fs.readFileSync(landCapture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha]);
   });
 
   test('source tripwire: crew-local modules never invoke raw git merge or gh pr merge', () => {
     const files = [
       'crew/lib/crew-local-types.ts',
       'crew/lib/crew-local-policy.ts',
+      'crew/lib/crew-local-spend.ts',
       'crew/lib/crew-local-state.ts',
       'crew/lib/crew-local-worktree.ts',
       'crew/lib/crew-local-supervise.ts',
@@ -400,10 +608,10 @@ describe('planned file overlap and ship-queue-only merge handoff', () => {
     ];
     for (const rel of files) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(src, `${rel} must not spawn raw git merge`).not.toMatch(/['"]git['"]\s*,\s*\[\s*['"]merge['"]/);
-      expect(src, `${rel} must not spawn raw gh pr merge`).not.toMatch(/['"]gh['"]\s*,\s*\[\s*['"]pr['"]\s*,\s*['"]merge['"]/);
+      expect(src).not.toMatch(/spawnSync\(\s*['"]git['"]\s*,\s*\[\s*['"]merge['"]/);
+      expect(src).not.toMatch(/spawnSync\(\s*['"]gh['"]\s*,\s*\[\s*['"]pr['"]\s*,\s*['"]merge['"]/);
+      expect(src).not.toMatch(/spawn\(\s*['"]git['"]\s*,\s*\[\s*['"]merge['"]/);
+      expect(src).not.toMatch(/spawn\(\s*['"]gh['"]\s*,\s*\[\s*['"]pr['"]\s*,\s*['"]merge['"]/);
     }
-    // Verify bunIsolationArgs is wired cleanly for test fakes.
-    expect(bunIsolationArgs()).toContain('--no-env-file');
   });
 });

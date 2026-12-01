@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { atomicWriteSync } from '../../lib/fs-atomic';
 import { spawnSync } from '../../lib/spawn-sync';
 import { readLedger, settle, summarize, withFileLock, type SpendSummary } from '../../lib/spend-ledger';
-import { summarizeLogSpend } from './crew-local-policy';
+import { scanLogFileFromOffset } from './crew-local-spend';
 import {
   CREW_STATE_SCHEMA_VERSION,
   isActiveStatus,
@@ -30,6 +30,20 @@ export function isProcessAlive(pid: number | null | undefined): boolean {
   } catch (e: any) {
     return e?.code === 'EPERM';
   }
+}
+
+/** Check whether a worker leader OR any member of its POSIX process group is still alive. */
+export function isProcessGroupAlive(pid: number | null | undefined, pgid: number | null | undefined): boolean {
+  if (isProcessAlive(pid)) return true;
+  if (process.platform !== 'win32' && typeof pgid === 'number' && Number.isInteger(pgid) && pgid > 0) {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch (e: any) {
+      return e?.code === 'EPERM';
+    }
+  }
+  return false;
 }
 
 export function emptyCrewState(repoRoot: string, base: string, now = new Date()): CrewStateFile {
@@ -72,33 +86,15 @@ export function mutateCrewState<T>(
   });
 }
 
-function readLogTail(logFile: string, maxBytes = 512 * 1024): string {
-  try {
-    if (!fs.existsSync(logFile)) return '';
-    const stat = fs.statSync(logFile);
-    if (stat.size <= maxBytes) return fs.readFileSync(logFile, 'utf8');
-    const fd = fs.openSync(logFile, 'r');
-    try {
-      const buf = Buffer.alloc(maxBytes);
-      fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
-      return buf.toString('utf8');
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return '';
-  }
-}
-
 export function attemptKey(laneId: string, attempt: number): string {
   return `${laneId}#${attempt}`;
 }
 
 /**
  * Reconcile active lanes against live OS processes. Any lane recorded as
- * `starting` or `running` whose worker (and detached supervisor, if any) is no
- * longer running transitions to `crashed`, preserving worktree, branch, log
- * spend and session id so `resume` can pick up cleanly.
+ * `starting` or `running` whose worker, supervisor and starting owner are no
+ * longer running transitions to `crashed`, preserving worktree, branch, full
+ * log spend and session id so `resume` can pick up cleanly.
  */
 export function reconcileCrewState(
   stateDir: string,
@@ -122,15 +118,17 @@ export function reconcileCrewState(
       if (!isActiveStatus(lane.status)) continue;
       const workerLive = lane.pid !== null && checkAlive(lane.pid);
       const supervisorLive = lane.supervisor_pid !== null && checkAlive(lane.supervisor_pid);
-      if (workerLive || supervisorLive) continue;
+      const starterLive = lane.status === 'starting' && lane.starting_owner_pid !== null && checkAlive(lane.starting_owner_pid);
+      if (workerLive || supervisorLive || starterLive) continue;
 
-      const logSummary = summarizeLogSpend(lane.harness, readLogTail(lane.log_file), lane.model);
+      const offset = typeof lane.attempt_log_offset === 'number' ? lane.attempt_log_offset : 0;
+      const prior = typeof lane.attempt_prior_spent_usd === 'number' ? lane.attempt_prior_spent_usd : lane.spent_usd;
+      const logSummary = scanLogFileFromOffset(lane.harness, lane.log_file, offset, prior, lane.model);
       if (logSummary.sessionId && !lane.session_id) lane.session_id = logSummary.sessionId;
-      const recoveredUsd = Math.max(lane.spent_usd, logSummary.totalUsd);
-      lane.spent_usd = Math.round(recoveredUsd * 1e6) / 1e6;
-      if (!logSummary.hasUsage && lane.spent_usd === 0) lane.spend_unknown = true;
+      lane.spent_usd = Math.round(Math.max(lane.spent_usd, logSummary.totalUsd) * 1e6) / 1e6;
+      if (!logSummary.hasUsage) lane.spend_unknown = true;
 
-      const deadPid = lane.pid ?? lane.supervisor_pid;
+      const deadPid = lane.pid ?? lane.supervisor_pid ?? lane.starting_owner_pid;
       lane.status = 'crashed';
       lane.stop_reason = 'crashed';
       lane.stop_detail = deadPid
@@ -139,6 +137,7 @@ export function reconcileCrewState(
       lane.pid = null;
       lane.pgid = null;
       lane.supervisor_pid = null;
+      lane.starting_owner_pid = null;
       lane.stopped_at = iso;
       lane.updated_at = iso;
       recovered.push(lane.id);

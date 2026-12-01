@@ -42,7 +42,7 @@ Unattended local workers operate on your own machine, so `gstack-crew` enforces 
 crew/bin/gstack-crew start \
   --lane auth-retry \
   --harness claude \
-  --planned "src/auth/**,test/auth.test.ts" \
+  --planned "src/auth/**" --planned "test/auth.test.ts" \
   --spend-cap 5 \
   --timeout 900 \
   --prompt "Add exponential backoff to token refresh and cover it with unit tests."
@@ -103,7 +103,7 @@ crew/bin/gstack-crew status
 crew/bin/gstack-crew status --json
 ```
 
-If a worker was killed (`status=crashed`) or hit its cap (`status=stopped reason=spend_cap` or `reason=timeout`), resume it in the same worktree and branch:
+If a worker was killed (`status=crashed`) or hit a cap (`status=stopped`, `stop_reason=spend_cap` or `stop_reason=timeout`), resume it in the same worktree and branch:
 
 ```bash
 # Recover a crashed worker with its remaining budget
@@ -138,10 +138,10 @@ crew/bin/gstack-crew clean --finished
 | `run` | Validate pairwise file ownership across a JSON manifest and run workers in parallel up to `--concurrency`. |
 | `status` | Reconcile process liveness, recover crashed workers, and show worktree SHA, dirty state, spend vs cap, and stop reason. |
 | `resume` | Restart a `crashed`, `stopped`, or `failed` worker in its existing worktree and branch (reattaching the worktree from the branch if needed). |
-| `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle spend, and preserve its worktree (pass `--remove-worktree` to delete it). |
-| `ready` | Run `gstack-ship-queue ready` from a finished worker's worktree and record the PR number and HEAD SHA. |
+| `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle the current attempt's spend, and preserve its worktree and branch. |
+| `ready` | Verify the worker is stopped and clean, run `gstack-ship-queue ready` from its worktree, and record the PR number and HEAD SHA on success. |
 | `land` | Verify the worker is stopped and clean, then run `gstack-ship-queue land --pr <n> --pin <sha>`. |
-| `clean` | Remove worktrees for finished workers (`--lane <id>` or `--finished`); refuses while a worker is live. |
+| `clean` | Remove worktrees for `--lane <id>` or `--finished` (`completed` and `landed` only, preserving `crashed`/`stopped`/`failed` lanes); refuses live workers and dirty worktrees unless `--force` is passed (optional `--delete-branch`). |
 
 Common flags supported on every command: `--repo <path>`, `--state-dir <dir>`, and `--json`.
 

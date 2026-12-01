@@ -1,160 +1,215 @@
 /**
- * crew-local-supervise — process-group supervision, streaming spend-cap and
- * wall-clock timeout enforcement for one local worker lane.
+ * crew-local-supervise — process-group supervision, live spend-cap & timeout
+ * enforcement, spend-ledger reserve/settle/release, and graceful teardown for
+ * one local `claude -p` or `codex exec` worker.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { release, reserve, settle, SpendCapExceeded } from '../../lib/spend-ledger';
-import { buildLaunchSpec, parseEventSpend } from './crew-local-policy';
+import { release, reserve, settle } from '../../lib/spend-ledger';
+import { spawnSync } from '../../lib/spawn-sync';
+import { buildLaunchSpec, type LaunchSpec } from './crew-local-policy';
+import { laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
 import {
   attemptKey,
   inspectWorktreeGit,
   isProcessAlive,
+  isProcessGroupAlive,
   mutateCrewState,
-  readCrewState,
 } from './crew-local-state';
 import {
   CrewValidationError,
   spendFilePath,
   type LaneRecord,
   type LaneRunResult,
+  type LaneStatus,
   type StopReason,
 } from './crew-local-types';
 
-export const DEFAULT_GRACE_MS = 2_000;
-const FLUSH_INTERVAL_MS = 250;
+const DEFAULT_GRACE_MS = 2_000;
+const PIPE_DRAIN_MS = 250;
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
-interface ActiveRunState {
-  priorSpentUsd: number;
-  cumulativeMax: number;
-  deltaSum: number;
-  hasCumulative: boolean;
-  hasUsage: boolean;
-  sessionId: string | null;
-  stopReason: StopReason | null;
-  stopDetail: string | null;
-  stopping: boolean;
-  lastFlushAt: number;
-}
-
-function sendSignal(pid: number, pgid: number | null, signal: NodeJS.Signals): void {
-  if (process.platform !== 'win32' && pgid && pgid > 0) {
-    try {
-      process.kill(-pgid, signal);
-      return;
-    } catch (e: any) {
-      if (e?.code === 'ESRCH') return;
+function sendSignal(pid: number | null, pgid: number | null, signal: NodeJS.Signals): void {
+  if (process.platform === 'win32') {
+    if (pid && pid > 0) {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 10_000, windowsHide: true });
     }
+    return;
   }
-  try {
-    process.kill(pid, signal);
-  } catch {
-    // Process already exited.
+  if (pgid && pgid > 0) {
+    try { process.kill(-pgid, signal); } catch { /* group already gone */ }
+  }
+  if (pid && pid > 0 && pid !== pgid) {
+    try { process.kill(pid, signal); } catch { /* leader already gone */ }
   }
 }
 
-/** Terminate a lane's process group cleanly: SIGTERM, grace wait, then SIGKILL. */
+/** Terminate a worker process group cleanly (SIGTERM -> grace -> SIGKILL, or taskkill /T /F on Windows). */
 export async function terminateProcessGroup(
   pid: number | null,
   pgid: number | null,
   graceMs = DEFAULT_GRACE_MS,
-): Promise<void> {
-  if (!pid || !isProcessAlive(pid)) return;
+): Promise<boolean> {
+  if (!isProcessGroupAlive(pid, pgid)) return false;
   sendSignal(pid, pgid, 'SIGTERM');
+  if (process.platform === 'win32') return true;
   const deadline = Date.now() + Math.max(50, graceMs);
-  while (Date.now() < deadline && isProcessAlive(pid)) {
+  while (Date.now() < deadline && isProcessGroupAlive(pid, pgid)) {
     await Bun.sleep(40);
   }
-  if (isProcessAlive(pid)) sendSignal(pid, pgid, 'SIGKILL');
+  if (isProcessGroupAlive(pid, pgid)) {
+    sendSignal(pid, pgid, 'SIGKILL');
+    const killDeadline = Date.now() + 500;
+    while (Date.now() < killDeadline && isProcessGroupAlive(pid, pgid)) {
+      await Bun.sleep(25);
+    }
+  }
+  return true;
 }
 
-function appendLogLine(logFile: string, line: string): void {
-  fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(logFile, line.endsWith('\n') ? line : `${line}\n`, { mode: 0o600 });
+interface ActiveRun {
+  tracker: SpendTracker;
+  stopReason: StopReason | null;
+  stopDetail: string | null;
+  stopPromise: Promise<boolean> | null;
+  child: ChildProcess | null;
+  pgid: number | null;
 }
 
-function currentAttemptUsd(run: ActiveRunState): number {
-  const raw = run.hasCumulative ? Math.max(run.cumulativeMax, run.deltaSum) : run.deltaSum;
-  return Math.round(raw * 1e6) / 1e6;
+function attachStreamSupervision(
+  child: ChildProcess,
+  logStream: fs.WriteStream,
+  run: ActiveRun,
+  spendCapUsd: number,
+  triggerStop: (reason: StopReason, detail: string) => void,
+): void {
+  let stdoutBuf = '';
+  const handleLine = (line: string) => {
+    if (!line.trim()) return;
+    run.tracker.ingestLine(line);
+    if (!run.stopReason && run.tracker.totalUsd() >= spendCapUsd) {
+      triggerStop(
+        'spend_cap',
+        `lane reached --spend-cap $${spendCapUsd.toFixed(4)} (spent $${run.tracker.totalUsd().toFixed(4)})`,
+      );
+    }
+  };
+  child.stdout?.on('data', (chunk: Buffer) => {
+    logStream.write(chunk);
+    stdoutBuf += chunk.toString('utf8');
+    let nl = stdoutBuf.indexOf('\n');
+    while (nl !== -1) {
+      handleLine(stdoutBuf.slice(0, nl));
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      nl = stdoutBuf.indexOf('\n');
+    }
+  });
+  child.stdout?.on('end', () => {
+    if (stdoutBuf.trim()) handleLine(stdoutBuf);
+    stdoutBuf = '';
+  });
+  child.stderr?.on('data', (chunk: Buffer) => {
+    logStream.write(chunk);
+  });
 }
 
-function currentTotalUsd(run: ActiveRunState): number {
-  return Math.round((run.priorSpentUsd + currentAttemptUsd(run)) * 1e6) / 1e6;
-}
-
-function flushRunProgress(
+function claimLaneForAttempt(
   stateDir: string,
   repoRoot: string,
   base: string,
   laneId: string,
-  run: ActiveRunState,
-): void {
-  const now = Date.now();
-  if (now - run.lastFlushAt < FLUSH_INTERVAL_MS) return;
-  run.lastFlushAt = now;
-  const total = currentTotalUsd(run);
-  mutateCrewState(stateDir, repoRoot, base, (s) => {
+): { lane: LaneRecord; attempt: number; remainingUsd: number; priorSpentUsd: number; logOffset: number } {
+  const now = new Date().toISOString();
+  const claimed = mutateCrewState(stateDir, repoRoot, base, (s) => {
     const rec = s.lanes[laneId];
-    if (!rec) return;
-    rec.spent_usd = total;
-    if (run.sessionId) rec.session_id = run.sessionId;
-    rec.updated_at = new Date().toISOString();
+    if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(laneId)}`);
+    if (rec.status === 'running') {
+      throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already running (pid ${rec.pid ?? 'unknown'})`);
+    }
+    if (
+      rec.status === 'starting' &&
+      rec.supervisor_pid !== null &&
+      rec.supervisor_pid !== process.pid &&
+      isProcessAlive(rec.supervisor_pid)
+    ) {
+      throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already starting (supervisor ${rec.supervisor_pid})`);
+    }
+    const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
+    const remainingUsd = round6(rec.spend_cap_usd - worstCase);
+    if (remainingUsd <= 0) {
+      throw new CrewValidationError(
+        'SPEND_CAP_REACHED',
+        `lane ${laneId} has already reached --spend-cap $${rec.spend_cap_usd.toFixed(4)} (worst-case spent $${worstCase.toFixed(4)}); raise --spend-cap to resume`,
+      );
+    }
+    const logOffset = fs.existsSync(rec.log_file) ? fs.statSync(rec.log_file).size : 0;
+    const priorSpentUsd = round6(rec.spent_usd);
+    rec.attempts += 1;
+    rec.attempt_prior_spent_usd = priorSpentUsd;
+    rec.attempt_log_offset = logOffset;
+    rec.status = 'starting';
+    rec.stop_reason = null;
+    rec.stop_detail = null;
+    rec.stopped_at = null;
+    rec.exit_code = null;
+    rec.pid = null;
+    rec.pgid = null;
+    rec.supervisor_pid = process.pid;
+    rec.starting_owner_pid = null;
+    rec.started_at = rec.started_at ?? now;
+    rec.updated_at = now;
+    return { lane: { ...rec }, attempt: rec.attempts, remainingUsd, priorSpentUsd, logOffset };
   });
+
+  try {
+    reserve(spendFilePath(stateDir), attemptKey(laneId, claimed.attempt), claimed.remainingUsd, {
+      label: laneId,
+    });
+  } catch (err) {
+    mutateCrewState(stateDir, repoRoot, base, (s) => {
+      const rec = s.lanes[laneId];
+      if (!rec) return;
+      rec.status = 'failed';
+      rec.stop_reason = 'failed';
+      rec.stop_detail = `spend reservation failed: ${err instanceof Error ? err.message : String(err)}`;
+      rec.supervisor_pid = null;
+      rec.stopped_at = new Date().toISOString();
+      rec.updated_at = rec.stopped_at;
+    });
+    throw err;
+  }
+
+  return claimed;
 }
 
-function attachStreamSupervision(opts: {
-  child: ChildProcess;
-  lane: LaneRecord;
-  stateDir: string;
-  repoRoot: string;
-  base: string;
-  run: ActiveRunState;
-  triggerStop: (reason: StopReason, detail: string) => void;
-}): () => void {
-  const { child, lane, stateDir, repoRoot, base, run, triggerStop } = opts;
-  const handleLine = (line: string) => {
-    appendLogLine(lane.log_file, line);
-    const ev = parseEventSpend(lane.harness, line, lane.model);
-    if (ev.sessionId) run.sessionId = ev.sessionId;
-    if (ev.hasUsage) {
-      run.hasUsage = true;
-      if (ev.cumulativeUsd !== undefined) {
-        run.hasCumulative = true;
-        run.cumulativeMax = Math.max(run.cumulativeMax, ev.cumulativeUsd);
-      } else if (ev.deltaUsd !== undefined) {
-        run.deltaSum += ev.deltaUsd;
-      }
-      const total = currentTotalUsd(run);
-      flushRunProgress(stateDir, repoRoot, base, lane.id, run);
-      if (total >= lane.spend_cap_usd) {
-        triggerStop(
-          'spend_cap',
-          `spend $${total.toFixed(4)} reached per-lane cap $${lane.spend_cap_usd.toFixed(2)}`,
-        );
-      }
-    } else if (ev.sessionId) {
-      flushRunProgress(stateDir, repoRoot, base, lane.id, run);
-    }
-  };
-
-  let stdoutBuf = '';
-  child.stdout?.setEncoding('utf8');
-  child.stdout?.on('data', (chunk: string) => {
-    stdoutBuf += chunk;
-    const parts = stdoutBuf.split('\n');
-    stdoutBuf = parts.pop() ?? '';
-    for (const part of parts) if (part.length > 0) handleLine(part);
-  });
-
-  child.stderr?.setEncoding('utf8');
-  child.stderr?.on('data', (chunk: string) => {
-    appendLogLine(lane.log_file, JSON.stringify({ type: 'stderr', text: chunk }));
-  });
-
-  return () => {
-    if (stdoutBuf.trim().length > 0) handleLine(stdoutBuf);
-  };
+function resolveFinalOutcome(
+  run: ActiveRun,
+  exitCode: number | null,
+  spawnErr: Error | null,
+): { status: LaneStatus; stopReason: StopReason; stopDetail: string | null } {
+  if (run.stopReason) {
+    const status: LaneStatus =
+      run.stopReason === 'spend_cap' || run.stopReason === 'timeout' || run.stopReason === 'stopped'
+        ? 'stopped'
+        : 'failed';
+    return { status, stopReason: run.stopReason, stopDetail: run.stopDetail };
+  }
+  if (spawnErr) {
+    return { status: 'failed', stopReason: 'failed', stopDetail: `failed to spawn worker: ${spawnErr.message}` };
+  }
+  if (run.tracker.terminalError) {
+    const isCap = run.tracker.terminalError.kind === 'spend_cap';
+    return {
+      status: isCap ? 'stopped' : 'failed',
+      stopReason: isCap ? 'spend_cap' : 'failed',
+      stopDetail: run.tracker.terminalError.detail,
+    };
+  }
+  if (exitCode === 0) {
+    return { status: 'completed', stopReason: 'completed', stopDetail: null };
+  }
+  return { status: 'failed', stopReason: 'failed', stopDetail: `worker exited with code ${exitCode ?? 'signal'}` };
 }
 
 function finalizeLaneRun(opts: {
@@ -163,207 +218,229 @@ function finalizeLaneRun(opts: {
   base: string;
   lane: LaneRecord;
   attempt: number;
-  run: ActiveRunState;
+  run: ActiveRun;
   exitCode: number | null;
-  spawnErr?: Error;
+  spawnErr: Error | null;
 }): LaneRunResult {
-  const { stateDir, repoRoot, base, lane, attempt, run, exitCode, spawnErr } = opts;
-  const attemptUsd = currentAttemptUsd(run);
-  const totalUsd = currentTotalUsd(run);
-  const wt = inspectWorktreeGit(lane.worktree);
-  const stoppedAt = new Date().toISOString();
+  const spendFile = spendFilePath(opts.stateDir);
+  const key = attemptKey(opts.lane.id, opts.attempt);
+  const attemptUsd = opts.run.tracker.attemptUsd();
 
-  let status: LaneRecord['status'];
-  let stopReason: StopReason;
-  let stopDetail: string | null;
-  if (run.stopReason) {
-    status = 'stopped';
-    stopReason = run.stopReason;
-    stopDetail = run.stopDetail;
-  } else if (spawnErr) {
-    status = 'failed';
-    stopReason = 'failed';
-    stopDetail = spawnErr.message;
-  } else if (exitCode === 0) {
-    status = 'completed';
-    stopReason = 'completed';
-    stopDetail = null;
+  if (opts.spawnErr && !opts.run.tracker.hasUsage) {
+    try { release(spendFile, key); } catch { /* reservation already closed */ }
   } else {
-    status = 'failed';
-    stopReason = 'failed';
-    stopDetail = `worker exited with ${exitCode === null ? 'signal' : `code ${exitCode}`}`;
+    try {
+      settle(spendFile, key, opts.run.tracker.hasUsage ? attemptUsd : 'unknown');
+    } catch { /* reservation already settled */ }
   }
 
-  try {
-    settle(spendFilePath(stateDir), attemptKey(lane.id, attempt), run.hasUsage ? attemptUsd : 'unknown');
-  } catch {
-    // Already settled by concurrent stop/reconcile.
-  }
+  const outcome = resolveFinalOutcome(opts.run, opts.exitCode, opts.spawnErr);
+  const worktreeInfo = inspectWorktreeGit(opts.lane.worktree);
+  const finishedAt = new Date().toISOString();
+  const finalTotalUsd = opts.run.tracker.totalUsd();
 
-  const finalLane = mutateCrewState(stateDir, repoRoot, base, (s) => {
-    const rec = s.lanes[lane.id]!;
-    rec.status = status;
-    rec.stop_reason = stopReason;
-    rec.stop_detail = stopDetail;
-    rec.spent_usd = totalUsd;
-    if (!run.hasUsage && totalUsd === 0) rec.spend_unknown = true;
-    if (run.sessionId) rec.session_id = run.sessionId;
+  const updated = mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+    const rec = s.lanes[opts.lane.id]!;
+    const externallyStopped =
+      opts.run.stopReason === null && rec.status === 'stopped' && rec.stop_reason === 'stopped';
+    rec.status = externallyStopped ? 'stopped' : outcome.status;
+    rec.stop_reason = externallyStopped ? 'stopped' : outcome.stopReason;
+    rec.stop_detail = externallyStopped ? (rec.stop_detail ?? 'stopped by user') : outcome.stopDetail;
+    rec.spent_usd = round6(Math.max(rec.spent_usd, finalTotalUsd));
+    if (!opts.run.tracker.hasUsage && !opts.spawnErr) rec.spend_unknown = true;
+    rec.session_id = opts.run.tracker.sessionId ?? rec.session_id;
+    rec.head_sha = worktreeInfo.head_sha ?? rec.head_sha;
     rec.pid = null;
     rec.pgid = null;
     rec.supervisor_pid = null;
-    rec.exit_code = exitCode;
-    rec.head_sha = wt.head_sha;
-    rec.stopped_at = stoppedAt;
-    rec.updated_at = stoppedAt;
-    return rec;
+    rec.starting_owner_pid = null;
+    rec.exit_code = opts.exitCode;
+    rec.stopped_at = finishedAt;
+    rec.updated_at = finishedAt;
+    return { ...rec };
   });
 
   return {
-    lane: finalLane,
-    exit_code: exitCode,
-    stopped_by_cap: stopReason === 'spend_cap' || stopReason === 'timeout',
+    lane: updated,
+    exit_code: opts.exitCode,
+    stopped_by_cap: updated.stop_reason === 'spend_cap' || updated.stop_reason === 'timeout',
     detached: false,
   };
 }
 
-function prepareAttemptReservation(
-  existing: LaneRecord,
-  opts: { stateDir: string; freshSession?: boolean; env?: NodeJS.ProcessEnv },
-) {
-  const remainingUsd = Math.round((existing.spend_cap_usd - existing.spent_usd) * 1e6) / 1e6;
-  if (remainingUsd <= 0) {
-    throw new CrewValidationError(
-      'SPEND_CAP_REACHED',
-      `lane ${existing.id} already spent $${existing.spent_usd.toFixed(4)} of its $${existing.spend_cap_usd.toFixed(2)} cap; raise --spend-cap to resume`,
-    );
-  }
-  const launch = buildLaunchSpec({
-    harness: existing.harness, laneId: existing.id, worktree: existing.worktree,
-    branch: existing.branch, planned: existing.planned, prompt: existing.prompt,
-    spendCapUsd: remainingUsd, model: existing.model, allowBash: existing.allow_bash,
-    resumeSessionId: opts.freshSession ? null : existing.session_id, env: opts.env,
-  });
-  const attempt = existing.attempts + 1;
-  const aKey = attemptKey(existing.id, attempt);
-  const spendFile = spendFilePath(opts.stateDir);
+function buildSpecOrFail(
+  stateDir: string,
+  repoRoot: string,
+  base: string,
+  lane: LaneRecord,
+  attempt: number,
+  remainingUsd: number,
+  env?: NodeJS.ProcessEnv,
+): LaunchSpec {
   try {
-    reserve(spendFile, aKey, remainingUsd, { label: existing.id });
+    return buildLaunchSpec({
+      harness: lane.harness,
+      laneId: lane.id,
+      worktree: lane.worktree,
+      branch: lane.branch,
+      planned: lane.planned,
+      prompt: lane.prompt,
+      spendCapUsd: remainingUsd,
+      model: lane.model,
+      allowBash: lane.allow_bash,
+      resumeSessionId: lane.session_id,
+      env,
+    });
   } catch (err) {
-    if (err instanceof SpendCapExceeded) throw new CrewValidationError('SPEND_CAP_REACHED', err.message);
+    try { release(spendFilePath(stateDir), attemptKey(lane.id, attempt)); } catch { /* ignore */ }
+    mutateCrewState(stateDir, repoRoot, base, (s) => {
+      const rec = s.lanes[lane.id];
+      if (!rec) return;
+      rec.status = 'failed';
+      rec.stop_reason = 'failed';
+      rec.stop_detail = err instanceof Error ? err.message : String(err);
+      rec.supervisor_pid = null;
+      rec.stopped_at = new Date().toISOString();
+      rec.updated_at = rec.stopped_at;
+    });
     throw err;
   }
-  appendLogLine(
-    existing.log_file,
-    JSON.stringify({ type: 'gstack_crew_attempt', attempt, prior_spent_usd: existing.spent_usd, at: new Date().toISOString() }),
-  );
-  return { launch, attempt, aKey, spendFile };
 }
 
-/** Execute one prepared lane under hard spend-cap and wall-clock supervision. */
+function awaitChildCompletion(
+  child: ChildProcess,
+  run: ActiveRun,
+): Promise<{ exitCode: number | null; spawnErr: Error | null }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let exitCode: number | null = null;
+    let spawnErr: Error | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (drainTimer) clearTimeout(drainTimer);
+      resolve({ exitCode, spawnErr });
+    };
+    child.once('error', (err) => {
+      spawnErr = err;
+      done();
+    });
+    child.once('exit', (code) => {
+      exitCode = code;
+      const cleanupPipes = () => {
+        drainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          done();
+        }, PIPE_DRAIN_MS);
+        drainTimer.unref?.();
+      };
+      if (run.stopPromise) void run.stopPromise.finally(cleanupPipes);
+      else if (run.stopReason) cleanupPipes();
+    });
+    child.once('close', (code) => {
+      if (exitCode === null) exitCode = code;
+      done();
+    });
+  });
+}
+
+/**
+ * Execute one prepared lane in the current process: atomically claim & reserve
+ * remaining spend, register signal handlers before spawn, stream stdout/stderr
+ * to its durable JSONL log, enforce --spend-cap and --timeout across the entire
+ * process group, and settle state.json + spend.json cleanly on exit.
+ */
 export async function executePreparedLane(opts: {
   repoRoot: string;
   stateDir: string;
+  base: string;
   laneId: string;
-  freshSession?: boolean;
-  supervisorPid?: number | null;
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
 }): Promise<LaneRunResult> {
-  const state0 = readCrewState(opts.stateDir, opts.repoRoot);
-  const existing = state0.lanes[opts.laneId];
-  if (!existing) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(opts.laneId)}`);
+  const { lane, attempt, remainingUsd, priorSpentUsd } = claimLaneForAttempt(
+    opts.stateDir, opts.repoRoot, opts.base, opts.laneId,
+  );
+  const spec = buildSpecOrFail(opts.stateDir, opts.repoRoot, opts.base, lane, attempt, remainingUsd, opts.env);
 
-  const { launch, attempt, aKey, spendFile } = prepareAttemptReservation(existing, opts);
+  fs.mkdirSync(path.dirname(lane.log_file), { recursive: true, mode: 0o700 });
+  const logStream = fs.createWriteStream(lane.log_file, { flags: 'a', mode: 0o600 });
+  logStream.write(JSON.stringify({
+    type: 'gstack_crew_attempt',
+    attempt,
+    prior_spent_usd: priorSpentUsd,
+    at: new Date().toISOString(),
+  }) + '\n');
 
-  let child: ChildProcess;
-  try {
-    child = spawn(launch.command, launch.args, {
-      cwd: launch.cwd,
-      env: opts.env ?? process.env,
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-  } catch (err: any) {
-    release(spendFile, aKey);
-    throw new CrewValidationError('SPAWN_FAILED', `failed to spawn ${launch.command}: ${err?.message ?? err}`);
-  }
-
-  const pid = child.pid ?? null;
-  const pgid = process.platform !== 'win32' && pid ? pid : null;
-  const startedAt = new Date().toISOString();
-  mutateCrewState(opts.stateDir, opts.repoRoot, state0.base, (s) => {
-    const rec = s.lanes[existing.id]!;
-    rec.status = 'running';
-    rec.stop_reason = null;
-    rec.stop_detail = null;
-    rec.pid = pid;
-    rec.pgid = pgid;
-    rec.supervisor_pid = opts.supervisorPid ?? null;
-    rec.attempts = attempt;
-    rec.started_at = startedAt;
-    rec.stopped_at = null;
-    rec.exit_code = null;
-    rec.updated_at = startedAt;
-  });
-
-  const run: ActiveRunState = {
-    priorSpentUsd: existing.spent_usd,
-    cumulativeMax: 0,
-    deltaSum: 0,
-    hasCumulative: false,
-    hasUsage: false,
-    sessionId: opts.freshSession ? null : existing.session_id,
+  const run: ActiveRun = {
+    tracker: new SpendTracker(lane.harness, lane.model, priorSpentUsd),
     stopReason: null,
     stopDetail: null,
-    stopping: false,
-    lastFlushAt: 0,
+    stopPromise: null,
+    child: null,
+    pgid: null,
   };
+  const graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;
 
   const triggerStop = (reason: StopReason, detail: string) => {
-    if (run.stopping) return;
-    run.stopping = true;
+    if (run.stopReason) return;
     run.stopReason = reason;
     run.stopDetail = detail;
-    void terminateProcessGroup(pid, pgid, opts.graceMs ?? DEFAULT_GRACE_MS);
+    if (run.child?.pid) run.stopPromise = terminateProcessGroup(run.child.pid, run.pgid, graceMs);
   };
 
-  const flushTail = attachStreamSupervision({
-    child,
-    lane: existing,
-    stateDir: opts.stateDir,
-    repoRoot: opts.repoRoot,
-    base: state0.base,
-    run,
-    triggerStop,
-  });
+  // Register signal handlers BEFORE spawn so a SIGTERM during startup cannot strand the child.
+  const onSig = (sig: NodeJS.Signals) => triggerStop('stopped', `supervisor received ${sig}`);
+  process.on('SIGTERM', onSig);
+  process.on('SIGINT', onSig);
 
-  if (child.stdin) {
-    child.stdin.on('error', () => { /* child may close stdin early */ });
-    child.stdin.end(launch.stdinPrompt);
+  const timeoutHandle = setTimeout(() => {
+    triggerStop('timeout', `lane exceeded --timeout ${lane.timeout_seconds}s`);
+  }, lane.timeout_seconds * 1_000);
+  timeoutHandle.unref?.();
+
+  let exitCode: number | null = null;
+  let spawnErr: Error | null = null;
+  try {
+    const child = spawn(spec.command, spec.args, {
+      cwd: spec.cwd,
+      env: opts.env ?? process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    run.child = child;
+    run.pgid = process.platform !== 'win32' && child.pid ? child.pid : null;
+    if (run.stopReason && child.pid) run.stopPromise = terminateProcessGroup(child.pid, run.pgid, graceMs);
+
+    mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+      const rec = s.lanes[lane.id]!;
+      rec.status = 'running';
+      rec.pid = child.pid ?? null;
+      rec.pgid = run.pgid;
+      rec.supervisor_pid = process.pid;
+      rec.starting_owner_pid = null;
+      rec.updated_at = new Date().toISOString();
+    });
+
+    attachStreamSupervision(child, logStream, run, lane.spend_cap_usd, triggerStop);
+    child.stdin?.on('error', () => { /* child closed stdin early */ });
+    child.stdin?.end(spec.stdinPrompt);
+    ({ exitCode, spawnErr } = await awaitChildCompletion(child, run));
+  } finally {
+    clearTimeout(timeoutHandle);
+    process.off('SIGTERM', onSig);
+    process.off('SIGINT', onSig);
+    if (run.stopPromise) await run.stopPromise;
+    await new Promise<void>((resolve) => logStream.end(resolve));
   }
-
-  const wallTimer = setTimeout(() => {
-    triggerStop('timeout', `wall-clock limit of ${existing.timeout_seconds}s reached`);
-  }, existing.timeout_seconds * 1000);
-  const onParentSignal = (sig: NodeJS.Signals) => triggerStop('stopped', `stopped on controller signal ${sig}`);
-  process.once('SIGINT', onParentSignal);
-  process.once('SIGTERM', onParentSignal);
-
-  const { exitCode, spawnErr } = await new Promise<{ exitCode: number | null; spawnErr?: Error }>((resolve) => {
-    child.once('error', (err) => resolve({ exitCode: null, spawnErr: err }));
-    child.once('close', (code) => resolve({ exitCode: code }));
-  });
-
-  clearTimeout(wallTimer);
-  process.removeListener('SIGINT', onParentSignal);
-  process.removeListener('SIGTERM', onParentSignal);
-  flushTail();
 
   return finalizeLaneRun({
     stateDir: opts.stateDir,
     repoRoot: opts.repoRoot,
-    base: state0.base,
-    lane: existing,
+    base: opts.base,
+    lane,
     attempt,
     run,
     exitCode,
