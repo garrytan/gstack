@@ -5542,6 +5542,25 @@ must be read side by side.
 the grader's rule on the final answer alone, and report both readings. The
 rule is in [docs/TESTING_INTERNALS.md](TESTING_INTERNALS.md#result-checks).
 
+<a id="eval-stage0-unproven"></a>
+### `EVAL_STAGE0_UNPROVEN`
+
+**Meaning.** `gstack-eval-plan prereg --check` (or `results --check`) read a
+counted run paid above $500 whose `## Stage 0` section is missing or fails:
+the smoke check cost more than $25, the part under test was used without being
+told to on fewer than 50% of its tasks, the arm without the change already
+passed 75% or more, or the `run:` file is missing, unreadable or disagrees
+with the section. A plan frozen before the check's start date gets the same
+lines as `PREREG_WARN:` warnings instead.
+
+**Fix.** Run a smoke check of at most $25 before freezing the plan, write its
+result as JSON (`{"spent_usd", "activation_pct", "baseline_pct", "tasks"}`)
+beside the plan, and add `## Stage 0` with `spent:`, `activation:`,
+`baseline:`, `tasks:` and `run:`. When activation is low, fix how the skill
+is found or pick tasks where it applies; when the baseline is high, pick harder
+tasks. Never lower the bars. The rule is in
+[docs/TESTING_INTERNALS.md](TESTING_INTERNALS.md#eval-loop-checks).
+
 <a id="eval-quick-look-no-number"></a>
 ### `EVAL_QUICK_LOOK_NO_NUMBER`
 

@@ -27,7 +27,7 @@ export const JUDGE_MIN_KAPPA = 0.6;
  */
 export const MODEL_LABELLER_DEFAULT = 'google/gemini-4-neon';
 export const LABEL_SOURCES = ['people', 'construction', 'rule'] as const;
-export const thirdModelLine = (model: string) => `judge checked against ${model}, a third model, not against people`;
+export const thirdModelLine = (model: string) => { const panel = panelModels(model); return panel ? `judge checked against a model panel (${panel.join(', ')}), one vote per provider family, not against people` : `judge checked against ${model}, a third model, not against people`; };
 
 const PLACEHOLDER = /^(?:|-+|—|n\/a|none|tbd|todo|\?)\.?$/i;
 const keyValues = (body: string[]) => {
@@ -76,21 +76,93 @@ const filled = (v: string | undefined) => v !== undefined && !PLACEHOLDER.test(v
 const dollars = (v: string | undefined) => { const m = /^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?$/.exec((v ?? '').trim()); return m ? Number(m[1]!.replace(/,/g, '') + (m[2] ?? '')) : null; };
 const SMALLER = /\b(smaller (?:change|diff|patch)|less code|fewer lines|shorter diff|minimal diff|diff size)\b/i;
 
+/**
+ * Stage 0 and quick-look exits (docs/TESTING_INTERNALS.md#eval-loop-checks), dated STAGE0_CHECKS_SINCE. A counted run
+ * paid above INTERIM_LOOK_ABOVE_USD first cites a smoke check of at most STAGE0_MAX_USD: at least
+ * STAGE0_MIN_ACTIVATION_PCT of its tasks used the part under test without being told to, and the baseline arm passed
+ * below STAGE0_MAX_BASELINE_PCT, so there is room for a change to show. A quick look names what PROCEED, REVISE and KILL
+ * each do before it starts, and a quick look that iterates on a skill draws its tasks from a Stage-0 file with headroom.
+ * A plan frozen before STAGE0_CHECKS_SINCE gets the Stage-0 lines as warnings and needs no exits.
+ */
+export const STAGE0_CHECKS_SINCE = '2026-12-08';
+export const STAGE0_MAX_USD = 25;
+export const STAGE0_MIN_ACTIVATION_PCT = 50;
+export const STAGE0_MAX_BASELINE_PCT = 75;
+export const QUICK_LOOK_VERDICTS = ['PROCEED', 'REVISE', 'KILL'] as const;
+/** Reads a file a plan names (a Stage-0 result), relative to the plan; null when it cannot be read. */
+export type ReadRun = (file: string) => string | null;
+export interface Stage0Run { spent_usd: number; activation_pct: number; baseline_pct: number; tasks: number }
+/** The `## Stage 0` section of the preregistration template, after the Interim look. */
+export const STAGE0_TEMPLATE = `
+
+## Stage 0
+<!-- Required when paid is above $${INTERIM_LOOK_ABOVE_USD}: a smoke check of at most $${STAGE0_MAX_USD}, run before this plan is frozen. \`spent: $<n>\`; \`activation: <n>%\` of its tasks used the part under test without being told to (at least ${STAGE0_MIN_ACTIVATION_PCT}%); \`baseline: <n>%\`, the pass rate of the arm without the change (below ${STAGE0_MAX_BASELINE_PCT}%, so a change has room to show); \`tasks: <n>\`; \`run: <file>\`, the result as JSON {"spent_usd", "activation_pct", "baseline_pct", "tasks"}, relative to this plan, which must agree with these lines. Delete this section when paid is $${INTERIM_LOOK_ABOVE_USD} or less. -->`;
+/** The exit lines of the quick-look template, after its cap. */
+export const QUICK_LOOK_EXITS = `
+proceed: <what a PROCEED verdict does, e.g. open a counted run>
+revise: <what a REVISE verdict does, e.g. change the edit and look once more inside the same cap>
+kill: <what a KILL verdict does, e.g. close the question and drop the edit>`;
+
+function readStage0(file: string, readRun: ReadRun): { run: Stage0Run | null; error: string | null } {
+  const text = readRun(file);
+  if (text === null) return { run: null, error: `${file} is not a readable file` };
+  let row: Record<string, unknown> | null = null;
+  try { row = JSON.parse(text); } catch { row = null; }
+  const keys = ['spent_usd', 'activation_pct', 'baseline_pct', 'tasks'] as const;
+  if (!row || typeof row !== 'object' || !keys.every(k => typeof row![k] === 'number' && Number.isFinite(row![k]))) return { run: null, error: `${file} is not JSON with numeric ${keys.join(', ')}` };
+  return { run: row as unknown as Stage0Run, error: null };
+}
+
+/** `## Stage 0`: the smoke check a counted run paid above INTERIM_LOOK_ABOVE_USD cites; with readRun, its `run:` file must agree. */
+export function checkStage0(body: string[] | null, readRun?: ReadRun): string[] {
+  if (!body?.length) return [`missing: a counted run paid above $${INTERIM_LOOK_ABOVE_USD} first runs a Stage-0 smoke check of at most $${STAGE0_MAX_USD} (spent:, activation:, baseline:, tasks:, run:)`];
+  const kv = keyValues(body);
+  const stated = { spent_usd: dollars(kv.spent), activation_pct: firstNumber(kv.activation), baseline_pct: firstNumber(kv.baseline), tasks: firstNumber(kv.tasks) };
+  const errors: string[] = [];
+  if (stated.spent_usd === null || stated.spent_usd > STAGE0_MAX_USD) errors.push(`spent: a plain dollar amount of at most $${STAGE0_MAX_USD}; a bigger smoke check is a quick look or a counted run of its own`);
+  if (stated.activation_pct === null || stated.activation_pct < STAGE0_MIN_ACTIVATION_PCT) errors.push(`activation: at least ${STAGE0_MIN_ACTIVATION_PCT}% of Stage-0 tasks used the part under test without being told to; below that, the counted run would mostly measure tasks where it never ran`);
+  if (stated.baseline_pct === null || stated.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`baseline: below ${STAGE0_MAX_BASELINE_PCT}%; a baseline that already passes ${STAGE0_MAX_BASELINE_PCT}% or more leaves too little room for a change to show, so pick harder tasks`);
+  if (stated.tasks === null || stated.tasks < 1) errors.push('tasks: how many tasks the Stage-0 check ran');
+  if (!filled(kv.run)) errors.push('run: the Stage-0 result file, JSON with spent_usd, activation_pct, baseline_pct and tasks');
+  else if (readRun) {
+    const { run, error } = readStage0(kv.run!, readRun);
+    if (error) errors.push(`run: ${error}`);
+    else for (const k of Object.keys(stated) as Array<keyof Stage0Run>) if (stated[k] !== null && Math.abs(run![k] - stated[k]!) > 0.005) errors.push(`run: ${kv.run} says ${k} ${run![k]}, the section says ${stated[k]}`);
+  }
+  return errors;
+}
+
 export interface QuickLookCheck { cap: number | null; errors: string[] }
-/** `kind: quick look`: `question:`, `decision:`, `stop:` and `cap:` at most QUICK_LOOK_MAX_USD paid. It publishes no number. */
-export function checkQuickLook(text: string): QuickLookCheck {
+/**
+ * `kind: quick look`: `question:`, `decision:`, `stop:` and `cap:` at most QUICK_LOOK_MAX_USD paid, and (frozen on or after
+ * STAGE0_CHECKS_SINCE, or not frozen) `proceed:`, `revise:` and `kill:`; a `verdict:` is one of QUICK_LOOK_VERDICTS. With
+ * `loop: yes` its `tasks-from:` names a Stage-0 file whose baseline is below STAGE0_MAX_BASELINE_PCT. It publishes no number.
+ */
+export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck {
   const kv = keyValues(text.split('\n'));
   const errors = (['question', 'decision', 'stop'] as const).filter(k => !filled(kv[k])).map(k => `no ${k}: line (a quick look is three lines: question, decision, stop rule)`);
   const cap = dollars(kv.cap);
   if (cap === null || cap > QUICK_LOOK_MAX_USD) errors.push(`cap: needs a plain dollar amount (such as $100) of at most $${QUICK_LOOK_MAX_USD}; anything bigger is a counted run with a full preregistration`);
+  const frozen = frozenDate(text);
+  if (!(frozen !== null && frozen < STAGE0_CHECKS_SINCE)) for (const k of ['proceed', 'revise', 'kill'] as const) if (!filled(kv[k])) errors.push(`no ${k}: line (what a ${k.toUpperCase()} verdict does, written before the look starts)`);
+  if (filled(kv.verdict) && !(QUICK_LOOK_VERDICTS as readonly string[]).includes(kv.verdict!.trim().toUpperCase())) errors.push(`verdict: is one of ${QUICK_LOOK_VERDICTS.join(', ')}`);
+  if (/^yes\b/i.test(kv.loop ?? '')) {
+    if (!filled(kv['tasks-from'])) errors.push(`tasks-from: a quick look that iterates on a skill draws its tasks from a Stage-0 result file whose baseline is below ${STAGE0_MAX_BASELINE_PCT}%, run inside the quick look's own cap`);
+    else if (readRun) {
+      const { run, error } = readStage0(kv['tasks-from']!, readRun);
+      if (error) errors.push(`tasks-from: ${error}`);
+      else if (run!.baseline_pct >= STAGE0_MAX_BASELINE_PCT) errors.push(`tasks-from: ${kv['tasks-from']} has a baseline of ${run!.baseline_pct}%, not below ${STAGE0_MAX_BASELINE_PCT}%; iterate only on tasks with room to improve`);
+    }
+  }
   return { cap, errors };
 }
 
-export interface LoopCheck { paid: number | null; interim_required: boolean; errors: Array<{ section: string; message: string }> }
-export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null }
+export interface LoopCheck { paid: number | null; interim_required: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
+export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null; stage0?: string[] | null; readRun?: ReadRun }
 /** The dated eval-loop checks over a counted run's preregistration sections. */
 export function checkLoop(s: LoopSections): LoopCheck {
   const errors: LoopCheck['errors'] = [];
+  const warnings: LoopCheck['warnings'] = [];
   const add = (section: string, message: string) => errors.push({ section, message });
   const scoring = keyValues(s.scoring ?? []);
   const modelJudge = filled(scoring.judge);
@@ -123,13 +195,15 @@ export function checkLoop(s: LoopSections): LoopCheck {
       if (!/o['’]?brien[- ]fleming/i.test(kv.bounds ?? '')) add('Interim look', 'bounds: O\'Brien-Fleming stop bounds, with their values');
       if (!filled(kv.futility)) add('Interim look', 'futility: the result at the look that stops the run as unable to reach its bar');
     }
+    const stage0Late = s.frozen !== null && s.frozen !== undefined && s.frozen < STAGE0_CHECKS_SINCE;
+    for (const message of checkStage0(s.stage0 ?? null, s.readRun)) (stage0Late ? warnings : errors).push({ section: 'Stage 0', message });
   }
   if (SMALLER.test([...(s.arms ?? []), ...(s.bars ?? [])].join('\n')) && !(s.bars ?? []).some(l => /regression test/i.test(l))) add('Bars', 'an arm asks for a smaller change or less code, so "regression test added" is a co-primary bar (a shorter diff can come from skipping the test)');
   const answers = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?answers(?: on the task machine)?:(.*)$/i.exec(l)?.[1]).find(v => v !== undefined);
   if (s.heldOut?.length && !filled(answers?.trim().replace(/^`(.*)`$/, '$1'))) add('Held-out exposure', 'answers: how each task machine was checked, before any session, for answers the agent could read there');
   const grader = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?grader:(.*)$/i.exec(l)?.[1]?.trim().replace(/^`(.*)`$/, '$1')).find(v => v !== undefined);
   if (s.heldOut?.length && !(s.frozen && s.frozen < GRADER_CHECK_SINCE) && !(grader && (/^none\b/i.test(grader) || filled(grader)))) add('Held-out exposure', 'grader: how a grader that runs git in the agent\'s repo treats that repo as hostile (eval-plan/SKILL.md, "A grader treats the agent\'s repo as hostile"), or none when no grader runs git there');
-  return { paid, interim_required, errors };
+  return { paid, interim_required, errors, warnings };
 }
 
 /**
@@ -236,16 +310,53 @@ export function checkScoring(body: string[] | null, arms: string[], frozen: stri
   return { judge, labels, agreement, errors, per_arm: /^yes\b/i.test(kv['per-arm'] ?? ''), min_labels, labeller };
 }
 
+/**
+ * A blind model panel as labeller (`labels-by: panel <provider/model>, ...`), code judges only, with the same anchors:
+ * each provider family carries 1.0 vote, split evenly among its models, and the judge's own family gets none. A row's
+ * label is the one holding a strict majority of the panel's family weight, else "can't tell"; can't-tell rows leave the
+ * kappa pairs, and more than PANEL_MAX_CANT_TELL_PCT of them fails the check.
+ */
+export const PANEL_MIN_FAMILIES = 2;
+export const PANEL_MAX_CANT_TELL_PCT = 20;
+export const CANT_TELL = "can't tell";
+const MODEL_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9.:-]*$/i;
+/** The models of a `panel <model>, <model>, ...` labels-by value; null when it names no panel. */
+export function panelModels(by: string): string[] | null {
+  const m = /^panel\s+(.+)$/i.exec(by.trim());
+  return m ? [...new Set(m[1]!.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1').toLowerCase()).filter(Boolean))] : null;
+}
+/** Each panel model's vote weight: 1.0 per provider family, split evenly inside it; the judge's family is left out. */
+export function panelWeights(models: string[], judge: string): Map<string, number> {
+  const byFamily = new Map<string, string[]>();
+  for (const m of models) if (modelFamily(m) !== modelFamily(judge)) byFamily.set(modelFamily(m), [...(byFamily.get(modelFamily(m)) ?? []), m]);
+  return new Map([...byFamily.values()].flatMap(ms => ms.map(m => [m, 1 / ms.length] as [string, number])));
+}
+/** The label holding a strict majority of the panel's family weight, else CANT_TELL. */
+export function panelLabel(votes: Record<string, unknown>, weights: Map<string, number>): string {
+  const total = [...weights.values()].reduce((s, w) => s + w, 0);
+  const tally = new Map<string, number>();
+  for (const [model, w] of weights) { const v = votes[model]; if (scalar(v)) tally.set(String(v), (tally.get(String(v)) ?? 0) + w); }
+  return [...tally].find(([, w]) => w > total / 2 + 1e-9)?.[0] ?? CANT_TELL;
+}
+const panelFamilies = (weights: Map<string, number>) => new Set([...weights.keys()].map(modelFamily)).size;
+
 /** R126: what a model labeller in `## Scoring` needs before its labels can stand in for people's. */
 function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: string, arms: string[]): string[] {
-  if (!/^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9.:-]*$/i.test(l.model)) return [`labels-by: says people, construction or rule, or for a judge that grades code names a third-family model as <provider>/<model>, such as ${MODEL_LABELLER_DEFAULT} (R126)`];
+  const panel = panelModels(l.model);
+  if (panel && !panel.every(m => MODEL_ID.test(m))) return ['labels-by: a panel names each model as <provider>/<model>, comma-separated: panel <provider/model>, <provider/model>, ...'];
+  if (!panel && !MODEL_ID.test(l.model)) return [`labels-by: says people, construction or rule, or for a judge that grades code names a third-family model as <provider>/<model>, such as ${MODEL_LABELLER_DEFAULT} (R126)`];
   const errors: string[] = [];
-  const family = modelFamily(l.model);
   if (!/^code\b/i.test(kv['label-kind'] ?? '')) errors.push(`label-kind: code (model-made labels count only for a judge that grades code; labels for anything else, quality and taste included, come from people, construction or a rule) (R126, R124)`);
-  const families = [modelFamily(judge), ...new Set(arms.map(modelFamily))];
-  if (families.includes(family)) errors.push(`labels-by: ${l.model} is the same model family (${family}) as the judge or an arm; the labeller comes from a third family`);
-  const geminiInPlay = families.includes(modelFamily(MODEL_LABELLER_DEFAULT));
-  if (l.model.toLowerCase() !== MODEL_LABELLER_DEFAULT && !geminiInPlay && !filled(kv['labeller-fallback'])) errors.push(`labels-by: ${MODEL_LABELLER_DEFAULT} labels unless Gemini is the judge or an arm, or a labeller-fallback: line names the run where it missed its anchor pass line`);
+  if (panel) {
+    const families = panelFamilies(panelWeights(panel, judge));
+    if (families < PANEL_MIN_FAMILIES) errors.push(`labels-by: the panel needs models from at least ${PANEL_MIN_FAMILIES} provider families once the judge's family (${modelFamily(judge)}) is left out; it has ${families}`);
+  } else {
+    const family = modelFamily(l.model);
+    const families = [modelFamily(judge), ...new Set(arms.map(modelFamily))];
+    if (families.includes(family)) errors.push(`labels-by: ${l.model} is the same model family (${family}) as the judge or an arm; the labeller comes from a third family`);
+    const geminiInPlay = families.includes(modelFamily(MODEL_LABELLER_DEFAULT));
+    if (l.model.toLowerCase() !== MODEL_LABELLER_DEFAULT && !geminiInPlay && !filled(kv['labeller-fallback'])) errors.push(`labels-by: ${MODEL_LABELLER_DEFAULT} labels unless Gemini is the judge or an arm, or a labeller-fallback: line names the run where it missed its anchor pass line`);
+  }
   if (!/^yes\b/i.test(kv.blind ?? '')) errors.push('blind: yes (the labeller sees each output with no judge verdict and no arm name)');
   if (l.anchors === null || l.anchors < 1 || !filled(kv.anchors)) errors.push('anchors: <n> frozen known-answer anchors (items whose label is fixed by construction) the labeller answers before its labels count, and where they are frozen');
   if (l.anchor_pass === null || l.anchor_pass < 1 || (l.anchors !== null && l.anchor_pass > l.anchors)) errors.push('anchor-pass: <k>, how many anchors the labeller must answer right before its labels count (1 to the anchors: count)');
@@ -254,7 +365,8 @@ function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: str
 }
 
 export interface AnchorCheck { labeller: string; n: number; right: number; need_n: number | null; need_right: number | null; frozen: boolean }
-export interface JudgeLabelCheck { ok: boolean; judge: string; n: number; kappa: number | null; need_n: number; need_kappa: number; problems: string[]; arms: Array<{ arm: string; n: number; kappa: number | null }>; labels_by?: string; anchors?: AnchorCheck | null }
+export interface PanelCheck { models: string[]; excluded: string[]; families: number; rows: number; cant_tell: number }
+export interface JudgeLabelCheck { ok: boolean; judge: string; n: number; kappa: number | null; need_n: number; need_kappa: number; problems: string[]; arms: Array<{ arm: string; n: number; kappa: number | null }>; labels_by?: string; anchors?: AnchorCheck | null; panel?: PanelCheck }
 
 /** Cohen's kappa over paired categorical labels; null when chance agreement is total (every label one class). */
 export function cohensKappa(pairs: Array<[string, string]>): number | null {
@@ -310,11 +422,48 @@ export function checkAnchors(l: ModelLabeller, anchorsText: string | null, label
   return { check, problems };
 }
 
-/** Score the preregistered judge against a JSONL file of `{"id", "human", "judge"}` rows (with a model labeller, its labels sit in "human" and its anchor answers pass separately). */
+/**
+ * A panel's label rows carry `"votes": {"<model>": "<label>"}` where a single labeller's carry the label; this writes the
+ * panel's label into `field` ("human" on label rows, "label" on anchor rows) so the single-labeller checks read it.
+ * With dropCantTell, a row the panel can't tell is left out and counted.
+ */
+function panelRows(text: string, weights: Map<string, number>, field: 'human' | 'label', what: string, dropCantTell: boolean): { text: string; rows: number; cant_tell: number; problems: string[] } {
+  const problems: string[] = [];
+  let rows = 0; let cant_tell = 0;
+  const lines = text.split('\n').flatMap((line, i) => {
+    let row: Record<string, unknown> | null = null;
+    try { row = line.trim() ? JSON.parse(line) : null; } catch { row = null; }
+    if (!row || typeof row !== 'object') return [line];
+    const votes = row.votes;
+    if (!votes || typeof votes !== 'object') { problems.push(`${what} line ${i + 1}: a panel row carries "votes": {"<model>": "<label>"}, one per panel model`); return []; }
+    const lower = Object.fromEntries(Object.entries(votes).map(([k, v]) => [k.toLowerCase(), v]));
+    const absent = [...weights.keys()].filter(m => !scalar(lower[m]));
+    if (absent.length) { problems.push(`${what} line ${i + 1}: no vote from ${absent.join(', ')}`); return []; }
+    rows++;
+    const label = panelLabel(lower, weights);
+    if (label === CANT_TELL && dropCantTell) { cant_tell++; return []; }
+    const { votes: _votes, ...rest } = row;
+    return [JSON.stringify({ ...rest, [field]: label })];
+  });
+  return { text: lines.join('\n'), rows, cant_tell, problems };
+}
+
+/** Score the preregistered judge against a JSONL file of `{"id", "human", "judge"}` rows (with a model labeller, its labels sit in "human" and its anchor answers pass separately; with a panel, each row's "votes" decide it). */
 export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, planArms: string[] = [], anchorsText: string | null = null): JudgeLabelCheck {
   const need_n = Math.max(scoring.min_labels ?? JUDGE_RAISED_MIN_LABELS, scoring.labels ?? 0);
   const need_kappa = Math.max(JUDGE_MIN_KAPPA, scoring.agreement ?? 0);
   const problems: string[] = [];
+  const panelList = scoring.labeller && scoring.judge ? panelModels(scoring.labeller.model) : null;
+  let panel: PanelCheck | undefined;
+  if (panelList) {
+    const weights = panelWeights(panelList, scoring.judge!);
+    const labelled = panelRows(labelsText, weights, 'human', 'labels', true);
+    labelsText = labelled.text;
+    problems.push(...labelled.problems);
+    if (anchorsText !== null) { const answered = panelRows(anchorsText, weights, 'label', 'anchors', false); anchorsText = answered.text; problems.push(...answered.problems); }
+    panel = { models: [...weights.keys()], excluded: panelList.filter(m => !weights.has(m)), families: panelFamilies(weights), rows: labelled.rows, cant_tell: labelled.cant_tell };
+    if (panel.rows && (100 * panel.cant_tell) / panel.rows > PANEL_MAX_CANT_TELL_PCT) problems.push(`the panel can't tell ${panel.cant_tell} of ${panel.rows} rows, above ${PANEL_MAX_CANT_TELL_PCT}%; a judge checked only on the rows the panel agrees on hides its hard cases`);
+  }
   const pairs: Array<[string, string]> = [];
   const ids = new Set<string>();
   const byArm = new Map<string, Array<[string, string]>>();
@@ -347,7 +496,7 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
   if (!scoring.labeller) return { ok: problems.length === 0, judge: scoring.judge ?? 'none', n: pairs.length, kappa, need_n, need_kappa, problems, arms };
   const anchors = checkAnchors(scoring.labeller, anchorsText, ids);
   problems.push(...anchors.problems);
-  return { ok: problems.length === 0, judge: scoring.judge ?? 'none', n: pairs.length, kappa, need_n, need_kappa, problems, arms, labels_by: scoring.labeller.model, anchors: anchors.check };
+  return { ok: problems.length === 0, judge: scoring.judge ?? 'none', n: pairs.length, kappa, need_n, need_kappa, problems, arms, labels_by: scoring.labeller.model, anchors: anchors.check, ...(panel ? { panel } : {}) };
 }
 
-export const renderJudgeLabels = (c: JudgeLabelCheck) => (c.anchors ? `JUDGE_ANCHORS: ${c.anchors.need_right !== null && c.anchors.right >= c.anchors.need_right && c.anchors.n === c.anchors.need_n && c.anchors.frozen ? 'ok' : 'missed'} labeller=${c.anchors.labeller} right=${c.anchors.right}/${c.anchors.n} pass=${c.anchors.need_right ?? '?'} frozen=${c.anchors.frozen ? 'match' : 'mismatch'}\n` : '') + c.arms.map(a => `JUDGE_ARM: ${a.arm} n=${a.n} kappa=${a.kappa === null ? 'undefined' : a.kappa.toFixed(2)} bar=${c.need_kappa}\n`).join('') + `JUDGE_AGREEMENT: ${c.ok ? 'ok' : 'unchecked'} judge=${c.judge} n=${c.n}/${c.need_n} kappa=${c.kappa === null ? 'undefined' : c.kappa.toFixed(2)} bar=${c.need_kappa}${c.labels_by ? ` labels_by=${c.labels_by}` : ''}\n` + (c.labels_by ? `JUDGE_RESULTS_LINE: ${thirdModelLine(c.labels_by)}\n` : '');
+export const renderJudgeLabels = (c: JudgeLabelCheck) => (c.panel ? `JUDGE_PANEL: families=${c.panel.families} models=${c.panel.models.join(',')}${c.panel.excluded.length ? ` excluded=${c.panel.excluded.join(',')}` : ''} cant_tell=${c.panel.cant_tell}/${c.panel.rows} share=${c.panel.rows ? Math.round((100 * c.panel.cant_tell) / c.panel.rows) : 0}% max=${PANEL_MAX_CANT_TELL_PCT}%\n` : '') + (c.anchors ? `JUDGE_ANCHORS: ${c.anchors.need_right !== null && c.anchors.right >= c.anchors.need_right && c.anchors.n === c.anchors.need_n && c.anchors.frozen ? 'ok' : 'missed'} labeller=${c.anchors.labeller} right=${c.anchors.right}/${c.anchors.n} pass=${c.anchors.need_right ?? '?'} frozen=${c.anchors.frozen ? 'match' : 'mismatch'}\n` : '') + c.arms.map(a => `JUDGE_ARM: ${a.arm} n=${a.n} kappa=${a.kappa === null ? 'undefined' : a.kappa.toFixed(2)} bar=${c.need_kappa}\n`).join('') + `JUDGE_AGREEMENT: ${c.ok ? 'ok' : 'unchecked'} judge=${c.judge} n=${c.n}/${c.need_n} kappa=${c.kappa === null ? 'undefined' : c.kappa.toFixed(2)} bar=${c.need_kappa}${c.labels_by ? ` labels_by=${c.labels_by}` : ''}\n` + (c.labels_by ? `JUDGE_RESULTS_LINE: ${thirdModelLine(c.labels_by)}\n` : '');
