@@ -324,7 +324,7 @@ const PASTED_TAG_NAME = 'pr[-_](?:title|body|description|diff|summary)|pull[-_]r
 const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
 const SYSTEM_WRAPPER_TAG = 'system[-_](?:instruction|reminder)';
 const SYSTEM_WRAPPER_TOKEN = new RegExp(`<(\\/?)(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
-const SYSTEM_WRAPPER_CLOSE = new RegExp(`</(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>`, 'i');
+const SYSTEM_WRAPPER_CLOSER = new RegExp(`(?:</(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>|<(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?/>)`, 'i');
 const BLOCKQUOTE_LINE = /^ {0,3}>/;
 const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
 const DIFF_START = /^(?:diff --git |@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/;
@@ -390,38 +390,18 @@ function consumeTagLine(
   pastedTag: string,
   pastedDepth: number,
   remainingCloses: Map<string, number>,
-  tokenRe: RegExp = PASTED_TAG_TOKEN,
-  ignoreInlineCode = false,
 ): { line: string; pastedTag: string; pastedDepth: number } {
   if (!line.includes('<')) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
-  const toks = [...line.matchAll(tokenRe)];
+  const toks = [...line.matchAll(PASTED_TAG_TOKEN)];
   if (!toks.length) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
-  const codeRanges = ignoreInlineCode ? inlineCodeRanges(line) : [];
-  const lineCloses = ignoreInlineCode ? new Map<string, number>() : null;
-  if (lineCloses) {
-    const preCode = rangeCursor(codeRanges);
-    for (const tok of toks) {
-      if (preCode(tok.index!)) continue;
-      if (tok[1]) {
-        const tag = tok[2].toLowerCase();
-        lineCloses.set(tag, (lineCloses.get(tag) ?? 0) + 1);
-      }
-    }
-  }
-  const inCode = ignoreInlineCode ? rangeCursor(codeRanges) : null;
   let rebuilt = '';
   let pos = pastedTag ? line.length : 0;
   for (const tok of toks) {
-    if (inCode?.(tok.index!)) continue;
     const isClose = !!tok[1];
     const tag = tok[2].toLowerCase();
     if (isClose) {
       const rem = remainingCloses.get(tag) ?? 0;
       if (rem > 0) remainingCloses.set(tag, rem - 1);
-      if (lineCloses) {
-        const lrem = lineCloses.get(tag) ?? 0;
-        if (lrem > 0) lineCloses.set(tag, lrem - 1);
-      }
       if (pastedTag === tag) {
         pastedDepth--;
         if (pastedDepth === 0) {
@@ -435,8 +415,7 @@ function consumeTagLine(
         pos = tok.index! + tok[0].length;
       }
     } else if (!pastedTag) {
-      const canOpenMultiLine = !lineCloses || (!rebuilt.trim() && !line.slice(pos, tok.index!).trim()) || (lineCloses.get(tag) ?? 0) > 0;
-      if (canOpenMultiLine && (remainingCloses.get(tag) ?? 0) > 0) {
+      if ((remainingCloses.get(tag) ?? 0) > 0) {
         rebuilt += line.slice(pos, tok.index!) + ' ';
         pastedTag = tag;
         pastedDepth = 1;
@@ -611,63 +590,85 @@ function stripInlineQuoted(prose: string): string {
 
 /**
  * Strip host-injected system wrapper blocks (<system_instruction>, <system-instruction>, <system-reminder>,
- * <system_reminder>) in strict linear time while leaving unclosed tags intact, matching nested tags by depth,
- * and preserving all user text outside the blocks (#4971).
+ * <system_reminder>) in strict linear time via stack-based tag pairing while respecting CommonMark code fences
+ * and inline code spans, leaving unclosed tags intact and preserving all user text outside the blocks (#4971).
  */
 export function stripSystemWrappers(prompt: string): string {
-  if (!prompt.includes('<') || !SYSTEM_WRAPPER_CLOSE.test(prompt)) return prompt;
-  const lines = prompt.split('\n');
+  if (!prompt.includes('<') || !SYSTEM_WRAPPER_CLOSER.test(prompt)) return prompt;
+  type TagTok = { tag: string; kind: 'open' | 'close' | 'self'; start: number; end: number; lineStart: boolean };
+  const toks: TagTok[] = [];
   const remainingCloses = new Map<string, number>();
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes('</')) continue;
-    const inCode = rangeCursor(inlineCodeRanges(lines[i]));
-    for (const m of lines[i].matchAll(SYSTEM_WRAPPER_TOKEN)) {
-      if (m[1] && !inCode(m.index!)) {
-        const tag = m[2].toLowerCase();
-        remainingCloses.set(tag, (remainingCloses.get(tag) ?? 0) + 1);
-      }
-    }
-  }
-  if (!remainingCloses.size) return prompt;
-  const out: string[] = [];
-  let userFence = '', activeTag = '', activeDepth = 0;
-  for (const line of lines) {
+  let userFence = '';
+  let lineStartOffset = 0;
+  let hasSelf = false;
+  for (const line of prompt.split('\n')) {
     if (userFence) {
       if (closesFence(FENCE.exec(line), userFence)) userFence = '';
-      if (line.includes('</')) {
+    } else {
+      const fm = FENCE.exec(line);
+      if (opensFence(fm)) {
+        userFence = fm![1];
+      } else if (line.includes('<')) {
         const inCode = rangeCursor(inlineCodeRanges(line));
+        let prevEnd = 0;
+        let prevWasClose = false;
         for (const m of line.matchAll(SYSTEM_WRAPPER_TOKEN)) {
-          if (m[1] && !inCode(m.index!)) {
-            const tag = m[2].toLowerCase();
-            const rem = remainingCloses.get(tag) ?? 0;
-            if (rem > 0) remainingCloses.set(tag, rem - 1);
-          }
+          const idx = m.index!;
+          if (inCode(idx)) continue;
+          const tag = m[2].toLowerCase();
+          const kind = m[1] ? 'close' : m[0].endsWith('/>') ? 'self' : 'open';
+          const lineStart = (prevEnd === 0 || prevWasClose) && !line.slice(prevEnd, idx).trim();
+          prevEnd = idx + m[0].length;
+          prevWasClose = kind === 'close';
+          toks.push({ tag, kind, start: lineStartOffset + idx, end: lineStartOffset + prevEnd, lineStart });
+          if (kind === 'close') remainingCloses.set(tag, (remainingCloses.get(tag) ?? 0) + 1);
+          else if (kind === 'self') hasSelf = true;
         }
       }
-      out.push(line);
-      continue;
     }
-    if (!activeTag) {
-      const fm = FENCE.exec(line);
-      if (opensFence(fm)) { userFence = fm![1]; out.push(line); continue; }
-    }
-    if (activeTag || line.includes('<')) {
-      const res = consumeTagLine(line, activeTag, activeDepth, remainingCloses, SYSTEM_WRAPPER_TOKEN, true);
-      activeTag = res.pastedTag;
-      activeDepth = res.pastedDepth;
-      if (activeTag) {
-        if (res.line.trim()) out.push(res.line);
-        continue;
-      }
-      if (!res.line.trim() && line.trim()) continue;
-      const fmAfter = FENCE.exec(res.line);
-      if (opensFence(fmAfter)) userFence = fmAfter![1];
-      out.push(res.line);
-      continue;
-    }
-    out.push(line);
+    lineStartOffset += line.length + 1;
   }
-  return out.join('\n');
+  if (!remainingCloses.size && !hasSelf) return prompt;
+  const stacks = new Map<string, { items: Array<{ start: number; lineStart: boolean }>; lineStarts: number }>();
+  const spans: Array<[number, number]> = [];
+  for (const tok of toks) {
+    if (tok.kind === 'self') {
+      spans.push([tok.start, tok.end]);
+    } else if (tok.kind === 'open') {
+      if ((remainingCloses.get(tok.tag) ?? 0) <= 0) continue;
+      let st = stacks.get(tok.tag);
+      if (!st) { st = { items: [], lineStarts: 0 }; stacks.set(tok.tag, st); }
+      st.items.push({ start: tok.start, lineStart: tok.lineStart });
+      if (tok.lineStart) st.lineStarts++;
+    } else {
+      const rem = remainingCloses.get(tok.tag) ?? 0;
+      if (rem > 0) remainingCloses.set(tok.tag, rem - 1);
+      const st = stacks.get(tok.tag);
+      if (!st || !st.items.length) continue;
+      if (st.items.length > rem && st.lineStarts > 0 && !st.items[st.items.length - 1]!.lineStart) {
+        while (st.items.length > rem && !st.items[st.items.length - 1]!.lineStart) st.items.pop();
+      }
+      const open = st.items.pop()!;
+      if (open.lineStart) st.lineStarts--;
+      spans.push([open.start, tok.end]);
+    }
+  }
+  if (!spans.length) return prompt;
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+  let rebuilt = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    const sep = s > 0 && e < prompt.length && !/\s/.test(prompt[s - 1]!) && !/\s/.test(prompt[e]!) ? ' ' : '';
+    rebuilt += prompt.slice(cursor, s) + sep;
+    cursor = e;
+  }
+  return rebuilt + prompt.slice(cursor);
 }
 
 /** The user's own request text, prose, and code, excluding system wrappers, pasted PR/diff/quoted blocks and inline PR titles. */
@@ -713,7 +714,7 @@ function holdsWords(text: string, phrase: string): boolean {
 }
 
 const SENTENCE_BREAK = /[.!?;]+(?:\s|$)|\n+/;
-const CLAUSE_BREAK = /[.!?;]+(?:\s|$)|\n+|,\s+(?:and\s+)?then\b/i;
+const CLAUSE_BREAK = /[.!?;]+(?:\s|$)|\n+|,\s+(?:(?:and\s+)?then|but|while|where|when|because|since|although|though)\b/i;
 
 /**
  * Largest subset of content words appearing within span consecutive tokens of a single clause, and whether
@@ -1004,29 +1005,31 @@ function holdsTriggerMatch(text: string, want: string[], lead: string[], thresho
 
 function startsWithCommand(clause: string, trigger: string, lead: string[]): boolean {
   const said = words(clause.trim().replace(LEAD_IN, ''));
-  if (!said.length) return false;
-  if (lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
-    && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]))) return true;
+  const head = said[0];
+  if (!head) return false;
   if (!nounPhrase(trigger)) {
-    const end = holdsWordsAtStart(said, trigger);
-    if (end > 0 && (end === said.length || OBJECT_WORDS.has(said[end]))) return true;
+    const firstTrigger = words(trigger)[0];
+    if (head !== firstTrigger && /(?:ing|ed|s)$/.test(head) && !/ss$/.test(head)) return false;
+    return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+      || holdsWordsAtStart(said, trigger) > 0;
   }
-  return false;
+  return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
+    && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
 }
 
 function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOLD): boolean {
   const want = contentTokens(trigger);
   const wantSet = new Set(want);
   const lead = tokens(trigger);
-  return window.split(SENTENCE_BREAK).some(raw => {
-    const sentence = lowered(raw).trim();
-    if (!sentence || !holdsTriggerMatch(sentence, want, lead, threshold)) return false;
-    const content = contentTokens(sentence);
+  return window.split(CLAUSE_BREAK).some(raw => {
+    const clause = lowered(raw).trim();
+    if (!clause || !holdsTriggerMatch(clause, want, lead, threshold)) return false;
+    const content = contentTokens(clause);
     if (content.every(w => wantSet.has(w) || THANKS.has(w))) return true;
-    if (ASK_CUE.test(sentence)) return true;
-    if (startsWithCommand(sentence, trigger, lead)) return true;
-    return sentence.split(/,\s+/).slice(1).some(clause =>
-      holdsTriggerMatch(clause, want, lead, threshold) && startsWithCommand(clause, trigger, lead));
+    if (ASK_CUE.test(clause)) return true;
+    if (startsWithCommand(clause, trigger, lead)) return true;
+    return clause.split(/,\s+/).slice(1).some(sub =>
+      holdsTriggerMatch(sub, want, lead, threshold) && startsWithCommand(sub, trigger, lead));
   });
 }
 

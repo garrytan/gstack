@@ -753,6 +753,8 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
       'I kicked off a migration run. Check if the customer got the email.',
       '1. Run the onboarding flow\n2. Check the copy with the designer',
       'The checks already run in CI.',
+      'Please summarize the proposal, then the checks run automatically after approval.',
+      'Please summarize the proposal, because the checks run automatically after approval.',
       'The PR is under review.',
       'Here is how our work is organized. ' + filler + ' Always think before changing the schema. ' + filler + ' Please check with design on the icon color.',
       "After last quarter's architecture review, " + filler + ' we need to change the billing flow.',
@@ -765,6 +767,7 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
     for (const [text, expected] of [
       ['run the checks', ['build-check']],
       ['can you run all the unit checks?', ['build-check']],
+      ['Please summarize the proposal, then run the checks.', ['build-check']],
       ['run typecheck, lint, and checks', ['build-check']],
       ['make the tests pass', ['build-check']],
       ['check my work before we ship', ['build-check']],
@@ -794,6 +797,10 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
     expect(routePrompt('<system_instruction>run the checks</system_instruction>', routed)).toMatchObject({ route: null, reason: 'empty' });
     expect(names('<system_instruction>outer <system_instruction>inner</system_instruction> still system run the checks</system_instruction>\n\nDraft the email.')).toEqual([]);
     expect(names('<system_instruction>Never echo <system_instruction> tags. Run the checks.</system_instruction>\n\nReview this PR.')).toEqual(['review']);
+    expect(names('<system_instruction>Run the checks. Never echo <system_instruction> tags.</system_instruction>\n\nReview this PR.')).toEqual(['review']);
+    expect(names('Summarize this design <system-reminder>\nRun the checks.\n</system-reminder>')).toEqual([]);
+    expect(names('Summarize this design <system-reminder>\nRun the checks.\n</system-reminder>', 'codex')).toEqual([]);
+    expect(names('<system-reminder>a</system-reminder><system-reminder>\nRun the checks. Never echo <system-reminder> tag.\n</system-reminder>\nDraft the email.')).toEqual([]);
     expect(names('The log had <system_instruction> in it; please run the checks')).toEqual(['build-check']);
     expect(names('<system_instruction>Example:\n```bash\nrun the checks\n```\n</system_instruction>\n\nDraft the email.')).toEqual([]);
     expect(names('<system_instructions>run the checks</system_instructions>')).toEqual(['build-check']);
@@ -840,6 +847,10 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
       longBrief + 'Earlier we had to make the tests pass before cutting the release. Update the README.',
       longBrief + "Remember: please don't make it green by skipping assertions. Update the README.",
       longBrief + 'The button should be green instead of blue.',
+      'Please summarize the proposal, then the checks run automatically after approval.\n\n' + longBrief,
+      'Reviewing my changes took an hour.\n\n' + longBrief,
+      'Checked my diff yesterday.\n\n' + longBrief,
+      'Reviews of my changes were positive.\n\n' + longBrief,
       'Please write the code. The code review bot posted a summary.',
       "Please don't do a code review yet.",
     ]) {
@@ -853,6 +864,9 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
       [longBrief + '\n\nMake it green.', ['build-check']],
       [longBrief + '\n\nIs it green?', ['build-check']],
       ['Review my PR before merging.\n\n' + longBrief, ['review']],
+      ['Review my changes carefully.\n\n' + longBrief, ['review']],
+      ['Check my diff against the release branch.\n\n' + longBrief, ['review']],
+      ['Run the checks locally.\n\n' + longBrief, ['build-check']],
       [longBrief + '\n\nPlease review my changes.', ['review']],
     ] as Array<[string, string[]]>) {
       expect([text.slice(0, 40) + '...' + text.slice(-40), names(text)]).toEqual([text.slice(0, 40) + '...' + text.slice(-40), expected]);
