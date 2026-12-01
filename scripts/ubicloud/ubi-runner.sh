@@ -912,6 +912,8 @@ cmd_sweep() {
     while IFS= read -r line || [ -n "$line" ]; do
       n=$(( n + 1 ))
       line=${line%$'\r'}
+      [[ "$line" != *$'\r'* ]] \
+        || die "sweep: $keep_file line $n has a carriage return inside it; save it with newline line endings; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
       [[ ! "$line" =~ $skip_re ]] || continue
       [[ "$line" =~ ^[[:blank:]]*([a-z0-9][a-z0-9-]*)([[:blank:]]+until=([^[:blank:]]*))?([[:blank:]]+reason=(.*))?[[:blank:]]*$ ]] \
         || die "sweep: $keep_file line $n is not '<vm name or prefix> until=<YYYY-MM-DD> reason=<text>'; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
@@ -1696,7 +1698,11 @@ cmd_down() {
   local CREATED=none CREATE_AT=0 CREATE_PID="" IP="" LOCATION="" KEY=""
   if [ -f "$dir/env" ]; then
     load "$name"
-    loc=${loc:-$LOCATION}
+    if [ -n "$loc" ] && [ -n "$LOCATION" ] && [ "$loc" != "$LOCATION" ]; then
+      log "down: $name is recorded in $LOCATION, not $loc; nothing destroyed and its local state kept"
+      return 1
+    fi
+    loc=${LOCATION:-$loc}
     [ ! -f "$dir/sink" ] || [ -z "$IP" ] || sink_flush "$name"
     if [ -S "$dir/ctl" ] && [ -n "$IP" ]; then
       # shellcheck disable=SC2046

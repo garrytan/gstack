@@ -222,6 +222,21 @@ esac
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
+  // Value: protects=down -l naming another location than the VM's local record refuses before any API call and keeps the record and its key, so a typo never erases a live VM's state; fails_when=the explicit location wins over the record, or the record is removed on a 404 from the wrong location; why_new=down -l now reaches a record whose location can differ; seam=none; no_claim=real Ubicloud (fake curl)
+  test('down -l with a location other than the recorded one refuses and keeps the local state; the matching location destroys', () => {
+    const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 vm-a\n' });
+    try {
+      const wrong = f.run('down', 'vm-a', '-l', 'us-east-a2');
+      expect(wrong.exitCode).toBe(1);
+      expect(wrong.stderr.toString()).toContain('down: vm-a is recorded in eu-central-h1, not us-east-a2; nothing destroyed and its local state kept');
+      expect(existsSync(join(f.root, 'state', 'vm-a', 'env'))).toBe(true);
+      expect(f.calls()).toBe('');
+      const right = f.run('down', 'vm-a', '-l', 'eu-central-h1');
+      expect(right.exitCode, right.stderr.toString()).toBe(0);
+      expect(right.stderr.toString()).toContain('destroyed eu-central-h1/vm-a');
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
   test('down succeeds only once the VM is no longer listed, and forgets its scratch record', () => {
     const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 vm-a\neu-central-h1 other-vm\n' });
     try {
@@ -442,7 +457,7 @@ esac
     const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 ubirun-other-1000000000-bbbb-t1\n', owner: 'sweeper' });
     try {
       const bad = ['ubirun-x until=2026-12-05T18:00Z reason=time of day', 'owner=gbx1 | until=2099-01-01 | reason=other format', 'ubirun-x reason=later until=2099-01-01',
-        'ubirun-x until=2099-13-01 reason=no such month', 'ubirun-x until=2099-02-29 reason=no such day', 'ubirun-x until=2099-04-31 reason=no such day', 'UBIRUN-X until=2099-01-01', 'ubirun-x until=2099-01-01 because'];
+        'ubirun-x until=2099-13-01 reason=no such month', 'ubirun-x until=2099-02-29 reason=no such day', '# kept\rubirun-x until=2099-01-01 reason=carriage returns only', 'ubirun-x until=2099-04-31 reason=no such day', 'UBIRUN-X until=2099-01-01', 'ubirun-x until=2099-01-01 because'];
       for (const [i, line] of bad.entries()) {
         const keep = join(f.root, `keep-${i}.txt`);
         writeFileSync(keep, `ubirun-ok until=2099-01-01 reason=fine\n${line}\n`);
