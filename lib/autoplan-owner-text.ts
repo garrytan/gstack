@@ -111,11 +111,22 @@ export function droppedAsk(cut: string): DroppedAsk | undefined {
   if (!m) return undefined;
   const out: DroppedAsk = { cut, what: '' };
   const what: string[] = [];
+  let inLeaveOut = false;
   for (const part of m[1]!.split(';').map(p => p.trim()).filter(Boolean)) {
     const opt = /^(size|(?:recommend )?leave out)\s*:\s*(.+)$/i.exec(part);
-    if (!opt) what.push(part);
-    else if (/^size$/i.test(opt[1]!)) out.size = opt[2]!.trim();
-    else out.leave_out = opt[2]!.trim();
+    if (opt) {
+      if (/^size$/i.test(opt[1]!)) {
+        out.size = opt[2]!.trim();
+        inLeaveOut = false;
+      } else {
+        out.leave_out = out.leave_out ? `${out.leave_out}; ${opt[2]!.trim()}` : opt[2]!.trim();
+        inLeaveOut = true;
+      }
+    } else if (inLeaveOut) {
+      out.leave_out = `${out.leave_out}; ${part}`;
+    } else {
+      what.push(part);
+    }
   }
   out.what = what.join('; ');
   return out.what ? out : undefined;

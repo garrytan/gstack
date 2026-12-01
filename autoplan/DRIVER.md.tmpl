@@ -39,18 +39,11 @@ line yourself; gstack never writes the plan. **First versions** (a `### Day one`
 
 ### On Capy
 
-- Always drive `gstack-autoplan`; never hand-adapt `autoplan/SKILL.md`. A plan you reviewed by
-  hand is not an autoplan run: do not present it as one.
-- Every prompt ends with a `GSTACK TRAILER` block: the reviewer runs the `--for review-voice`
-  install on its own machine (no ./setup, no skills; seconds when warm) and starts its reply
-  with the `gstack:` line. Never tell a reviewer that no install is needed; relay each
-  reviewer's line with its result, and treat a missing line as `gstack: fail not-installed`.
-- Set `GSTACK_AUTOPLAN_CHECKPOINT_DIR` to the private project-user Drive folder (or opt every run in
-  with `gstack-config set autoplan_checkpoint drive`) so a run survives machine replacement: a
-  generation is published at rest, after each bound voice and after each phase transition; restore
-  with `resume --out <new dir> --from <dir>/<run>`, which never redispatches a bound voice.
-- Plans carry `## ELI5` (5-10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`;
-  relay the printed `RELAY: gstack-owner-brief render --captain` output to your Captain (or the person), then `gstack-approvals import --autoplan <dir>` after `answer` (`--stack <b1,b2,...>` for a stack; `capy/skill/gstack/captain.md`).
+- Always drive `gstack-autoplan`; never hand-adapt `autoplan/SKILL.md`. A plan you reviewed by hand is not an autoplan run: do not present it as one.
+- Every prompt ends with a `GSTACK TRAILER` block: the reviewer runs the `--for review-voice` install on its own machine (no ./setup, no skills; seconds when warm) and starts its reply with the `gstack:` line. Never tell a reviewer that no install is needed; relay each reviewer's line with its result, and treat a missing line as `gstack: fail not-installed`.
+- Set `GSTACK_AUTOPLAN_CHECKPOINT_DIR` to the private project-user Drive folder (or opt every run in with `gstack-config set autoplan_checkpoint drive`) so a run survives machine replacement: a generation is published at rest, after each bound voice and after each phase transition; restore with `resume --out <new dir> --from <dir>/<run>`, which never redispatches a bound voice.
+- Plans carry `## ELI5` (5-10 plain sentences), `## Before → after`, `## Why it matters`, `## What caused this work`, `## Big decisions`; relay the printed `RELAY: gstack-owner-brief render --captain` output to your Captain (or the person), then `gstack-approvals import --autoplan <dir>` after `answer` (`--stack <b1,b2,...>` for a stack; `capy/skill/gstack/captain.md`).
+- **Restrictions and recommended defaults:** Never invent scope, data, or compliance restrictions without a concrete named harm (such as public exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS, data loss or destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not public exposure and never blocks or gates work; still enforce explicit user opt-outs/disable flags, product-code end-user data protection, public commits/posts, unauthorized external sends, credential leaks, destructive actions, and personal-account risks. Any gate option that narrows requested scope or drops data sources must state what it costs in results or coverage and never be the default recommended pick (or placed in a `leave out:` line) unless a concrete named harm is stated right beside that pick (so a bulk `rec`/`do it` approval never adopts silent cuts or invented governance holds).
 
 ### Commands
 

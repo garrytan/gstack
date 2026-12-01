@@ -50,7 +50,7 @@ abbreviate or skip a section, including strategy/spec/infra plans.
 Evaluate:
 * System/component boundaries, dependencies and coupling.
 * Data flow, bottlenecks, scaling and single points of failure.
-* Security: auth, data access and API boundaries.
+* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending the user's own/internal records to configured AI model endpoints for analysis as public exposure (still flag product code exposing private data publicly, leaking secrets, or sending end-user data to unauthorized third parties).
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.

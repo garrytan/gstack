@@ -95,13 +95,13 @@ Only these subsections replace the shared ones; the rest of this section is shar
 
 ### Self-check before emitting
 
-Before emitting a tool or prose decision brief, verify:
-- [ ] Inspect the whole question and EVERY option's commitments. Could a user accept one remedy and reject another while both choices remain viable? If yes, separate them before emitting.
-- [ ] Resolve unresolved adoption/disposition prerequisites before implementation-policy choices. Hold other approved values fixed and other choices pending across ALL options.
-- [ ] Keep routine mechanics and code/tests/docs establishing the same chosen behavior together; do not demand extra approvals for them. Score completeness within that one decision.
-- [ ] Format above: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), coverage Completeness or kind-note, ≥2 ✅/≥1 ❌ per option at ≥40 chars (or hard-stop escape), human/CC effort when needed, and Net.
-- [ ] Follow Tool resolution: tool call unless Conductor or documented prose fallback; prose includes the mandatory triad + explicit reply selectors, then STOP. Spawned sessions follow their auto-choice rule.
-- [ ] Write non-ASCII directly, not \u-escaped. For 5+ options, split/batch into ≤4 without dropping; check dependencies and stop the chain immediately on Hold.
+Before emitting a decision brief, verify:
+- [ ] Inspect EVERY option's commitments; separate choices a user could accept/reject independently.
+- [ ] Resolve adoption/disposition prerequisites before policy choices; hold other approved values fixed and other choices pending across ALL options.
+- [ ] Keep routine mechanics and code/tests/docs for the chosen behavior together; score completeness within that one decision.
+- [ ] Format: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), Completeness or kind-note, ≥2 ✅/≥1 ❌ ≥40 chars (or hard-stop escape), human/CC effort, Net.
+- [ ] No invented scope/data/compliance restrictions without concrete named harm (public exposure, unauthorized external send, secret leak, destructive action, spend, account risk); any narrowing option states result/coverage cost and is never (recommended) without named harm.
+- [ ] Tool resolution: call tool unless Conductor or failure fallback (triad + reply selectors, then STOP; spawned auto-chooses). UTF-8 directly (no \u-escape); 5+ options split/batch ≤4 without dropping; stop on Hold.
 
 ## Question Tuning (skip entirely if `QUESTION_TUNING: false`)
 
@@ -248,8 +248,8 @@ Review only. Do not change code or implement.
 * Prefer the smallest clear diff; broken foundations may need a rewrite under directive #9.
 * Data models follow their queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
 * New codepaths need logs, metrics or traces and threat modeling.
-* Plan partial deploys, rollbacks and feature flags.
-* Add and maintain ASCII comments for complex state, pipelines, requests, mixins and test setup.
+* Concrete harm only: never invent restrictions without concrete named harm (e.g. public exposure, unauthorized external send, secret leak, authz/injection/DoS, data loss/destructive action, spend, or account risk; vague caution/unconfirmed policy is not harm). Authorized analysis sending the user's own/internal records to configured AI model endpoints is not public exposure (still flag explicit opt-outs, public commits/posts, secret leaks, destructive actions, or product code routing end-user data to unauthorized third parties). Narrowing options state coverage cost and never default `(recommended)` without named harm.
+* Plan partial deploys, rollbacks, feature flags, and ASCII comments for complex state/pipelines.
 
 ## Priority hierarchy
 Complete every required stage, decision gate and output. Shorten only optional
@@ -427,29 +427,18 @@ FIXME/TODOs in touched files. From TODOS.md, record related prior deferrals and
 work this plan touches, blocks, unlocks or depends on.
 
 ### Retrospective Check
-Record earlier review refactors/reverts and overlap with this plan. Scrutinize prior problem areas; flag recurring problems as architectural concerns.
+Flag recurring problems in prior overlapping refactors/reverts as architectural concerns.
 
 ### Frontend/UI Scope Detection
-Note DESIGN_SCOPE for Section 11 if the plan changes UI screens/components, user interactions, frontend frameworks, user-visible states, mobile/responsive behavior or design systems.
+Set DESIGN_SCOPE for Section 11 if UI screens, interactions, states, or design systems change.
 
 ### Taste Calibration (EXPANSION and SELECTIVE EXPANSION modes)
-Choose 2-3 good files/patterns as references and 1-2 poor ones to avoid. Report before Step 0.
+Cite 2-3 reference patterns and 1-2 anti-patterns before Step 0.
 
 ### Landscape Check
 
-Read ETHOS.md at the preamble's Search Before Building path. Before challenging scope, research through Aside (readiness above), one read-only request per query:
-- "[product category] landscape {current year}"
-- "[key feature] alternatives"
-- "why [incumbent/conventional approach] [succeeds/fails]"
-
-Prompt file text (create, write and send it with the Web research runs in Aside blocks above): `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`
-
-If the Aside check did not print `READY`, run the same queries with the WebSearch tool when the host provides it; with neither, skip this check and note: "Search unavailable — proceeding with in-distribution knowledge only."
-
-Run the three-layer synthesis:
-- **[Layer 1]** What's the tried-and-true approach in this space?
-- **[Layer 2]** What are the search results saying?
-- **[Layer 3]** First-principles reasoning — where might the conventional wisdom be wrong?
+Read ETHOS.md at Search Before Building. Before challenging scope, run read-only Aside queries (or WebSearch if Aside is not `READY`; with neither, note: "Search unavailable — proceeding with in-distribution knowledge only."): `[product category] landscape {current year}`, `[key feature] alternatives`, `why [incumbent/conventional approach] [succeeds/fails]` (Aside prompt: `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`).
+Synthesize: **[Layer 1]** tried-and-true approach; **[Layer 2]** search findings; **[Layer 3]** first-principles gaps in conventional wisdom.
 
 Use this in 0A and 0C. Surface any eureka as differentiation at Expansion opt-in; log it per the preamble.
 

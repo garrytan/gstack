@@ -258,24 +258,34 @@ export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): N
   const quoteCuts = ctx.cuts.filter(c => cutQuote(c, open));
   for (const cut of quoteCuts) note(cutQuote(cut, open)!, `the plan cuts it: "${cut}"`);
   for (const f of narrowed) { const q = open.find(x => x.n === f.narrows_quote); if (q) note(q, `a reviewer (${f.voice}) says the plan narrows it: ${f.title}`); }
+  const VAGUE_CLAUSE_RE = /^(?:(?:just\s+)?(?:for\s+now|until\s+(?:later|confirmed|approved|settled|reviewed|sign-?off))|(?:policy|governance|compliance|legal)(?:\s+review)?\s+(?:is\s+)?(?:not(?:\s+yet)?\s+(?:confirmed|approved|finalized|settled)|pending|awaiting|unclear|unconfirmed|tbd|on\s+hold|hold)|(?:unconfirmed|unclear|tbd|pending|awaiting|waiting\s+on|until)\s+(?:policy|governance|compliance|legal)(?:\s+(?:hold|review|approval|sign-?off|signs?\s+off))?|(?:policy|governance|compliance|legal)(?:\s+(?:hold|tbd))?|out\s+of\s+(?:an?\s+)?abundance\s+of\s+caution|(?:just\s+)?to\s+be\s+(?:extra\s+)?safe)$/i;
+  const isVagueHold = (reason: string): boolean => {
+    const trimmed = reason.trim();
+    if (!trimmed || trimmed.length > 240) return false;
+    const clauses = trimmed.split(/[.;,!?:]+/).map(c => c.trim().replace(/^(?:for\s+now\s+|just\s+)/i, '').replace(/\s+(?:for\s+now|yet)$/i, '').trim()).filter(Boolean);
+    return clauses.length > 0 && clauses.every(c => VAGUE_CLAUSE_RE.test(c));
+  };
+  const concreteLeave = (reason: string | undefined): string | undefined => (reason && !isVagueHold(reason) ? reason : undefined);
   for (const q of ctx.words.quotes.filter(x => left.has(x.n))) {
     const choice = q.line?.kind === 'choice' ? q.line : undefined;
     const ruling = q.line?.kind === 'ruled_out' ? q.line : undefined;
     const blocking = narrowed.find(f => f.narrows_quote === q.n && (f.severity === 'Critical' || f.severity === 'High'));
-    const leave = blocking ? undefined : choice?.leave_out;
+    const rawLeave = blocking ? undefined : choice?.leave_out;
+    const leave = concreteLeave(rawLeave);
     const size = choice?.size ? `about ${choice.size}` : 'size not stated';
     items.push({ idKind: 'uc', key: `quote:${q.n}`, basis: JSON.stringify([q.who, q.text, quoteWhen(q), q.line ?? null, ctx.ruled.has(q.n), [...ctx.cuts].sort()]), kind: 'approval', recommended: leave || ruling ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
-      recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : 'your own words asked for it, and only your words are direction',
+      recommended_basis: ruling ? `your ruling as the plan quotes it; it isn't in your recorded replies, so this asks you${blocking ? ` beside the ${blocking.severity} finding` : ''}` : blocking ? `your own words asked for it, and a ${blocking.severity} finding says the plan falls short of them` : leave ? `the plan's reason to leave it out: ${leave}` : rawLeave ? `your own words asked for it; the plan's reason to leave it out: ${rawLeave} (names no concrete harm)` : 'your own words asked for it, and only your words are direction',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `Your words${quoteWhen(q) ? ` (${quoteWhen(q)})` : ''}: “${q.text}”, which this version doesn't fully do`,
       why: left.get(q.n)!.join('; '),
-      options: [{ key: 'a', text: `build it in this version (${size})`, changes_plan: true }, { key: 'b', text: ruling ? `leave it out, as your ruling says: “${ruling.ruling}”` : `leave it out for now${leave ? `: ${leave}` : ''}`, changes_plan: false }] });
+      options: [{ key: 'a', text: `build it in this version (${size})`, changes_plan: true }, { key: 'b', text: ruling ? `leave it out, as your ruling says: “${ruling.ruling}”` : `leave it out for now${rawLeave ? `: ${rawLeave}` : ''}`, changes_plan: false }] });
   }
   const asked = ctx.cuts.filter(c => !quoteCuts.includes(c)).map(droppedAsk).filter((a): a is DroppedAsk => !!a);
   for (const a of asked) {
     const size = a.size ? `about ${a.size}` : 'size not stated';
-    items.push({ idKind: 'uc', key: `asked:${wordKey(a.what).trim()}`, basis: JSON.stringify([a.what, a.size ?? null, a.leave_out ?? null]), kind: 'approval', recommended: a.leave_out ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
-      recommended_basis: a.leave_out ? `the plan's reason to leave it out: ${a.leave_out}` : 'you asked for it, and the plan gives no reason to leave it out',
+    const leave = concreteLeave(a.leave_out);
+    items.push({ idKind: 'uc', key: `asked:${wordKey(a.what).trim()}`, basis: JSON.stringify([a.what, a.size ?? null, a.leave_out ?? null]), kind: 'approval', recommended: leave ? 'b' : 'a', item_class: 'owner_choice', changes: 'scope',
+      recommended_basis: leave ? `the plan's reason to leave it out: ${leave}` : a.leave_out ? `you asked for it; the plan's reason to leave it out: ${a.leave_out} (names no concrete harm)` : 'you asked for it, and the plan gives no reason to leave it out',
       cost: `a adds ${size} to this version and ${reopen}`,
       title: `You asked for ${a.what}, which this plan leaves out`,
       why: 'the plan lists it under "What it won\'t do yet" as something you asked for, and only you decide to drop it',

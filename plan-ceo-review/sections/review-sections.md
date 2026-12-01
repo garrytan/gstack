@@ -40,6 +40,7 @@ Use 0D's decision procedure and the preamble's AskUserQuestion format:
   issue: rescue behavior, verification and failure visibility. Exclude unrelated
   work; ask about independent findings and new TODOs separately.
 * Connect the recommendation to one engineering preference in a sentence.
+* **No hidden restrictive defaults:** If an option narrows requested scope, drops data sources, or adds an unrequested restriction, state its cost in results/coverage on that option and never mark it `(recommended)` unless a concrete named harm is stated right beside that pick.
 * Use `D<N>` and A/B/C labels. Cite the stable ledger ID separately to retain
   reopened decision history.
 * An "obvious fix" still needs approval when it is not covered by an exact accepted choice.
@@ -169,16 +170,11 @@ Rules for this section:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 3: Security & Threat Model
-Security is not a sub-bullet of architecture. It gets its own section.
+Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds; authorized analysis of own/internal records on already-configured AI model endpoints is not public exposure (still flag opt-outs or product code sending end-user data to unauthorized third parties).
 Evaluate:
-* Attack surface expansion. What new attack vectors does this plan introduce? New endpoints, new params, new file paths, new background jobs?
-* Input validation. For every new user input: is it validated, sanitized, and rejected loudly on failure? What happens with: nil, empty string, string when integer expected, string exceeding max length, unicode edge cases, HTML/script injection attempts?
-* Authorization. For every new data access: is it scoped to the right user/role? Is there a direct object reference vulnerability? Can user A access user B's data by manipulating IDs?
-* Secrets and credentials. New secrets? In env vars, not hardcoded? Rotatable?
-* Dependency risk. New gems/npm packages? Security track record?
-* Data classification. PII, payment data, credentials? Handling consistent with existing patterns?
-* Injection vectors. SQL, command, template, LLM prompt injection — check all.
-* Audit logging. For sensitive operations: is there an audit trail?
+* Attack surface (endpoints, params, files, jobs) and input validation (nil, empty, wrong type, oversized, unicode, HTML/script).
+* Authorization (user/role scoping, IDOR) and secrets/credentials (env vars only, rotatable).
+* Dependencies, data classification (PII, payment, credentials), injection (SQL, command, template, LLM prompt), and audit logging.
 
 For each finding: threat, likelihood (High/Med/Low), impact (High/Med/Low), and whether the plan mitigates it.
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
