@@ -2192,8 +2192,8 @@ checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
 | A quick look (`kind: quick look`; `question:`, `decision:`, `stop:`, `cap:` of $100 or less) publishes no number | `results --check`: `EVAL_QUICK_LOOK_NO_NUMBER` |
 | A quick look names its exits before it starts: `proceed:`, `revise:` and `kill:`, what each verdict does; a `verdict:` line, once written, is `PROCEED`, `REVISE` or `KILL` | `PREREG_INCOMPLETE` |
 | A quick look that iterates on a skill (`loop: yes`) has `tasks-from:`, a Stage-0 result file whose `baseline_pct` is below 75, run inside the quick look's own cap | `PREREG_INCOMPLETE` |
-| `## Stage 0` when `paid:` is above $500: `spent:` at most $25, `activation:` at least 50% (tasks that used the part under test without being told to), `baseline:` below 75% (the arm without the change), `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that `prereg --check` reads and matches against the section | `EVAL_STAGE0_UNPROVEN` |
-| `labels-by: panel <provider/model>, ...` (a code judge only, with the same anchors as a single labeller): every label and anchor row carries `"votes": {"<model>": "<label>"}` from every panel model; each provider family (the `<provider>` of the id) carries one vote, split evenly among its models; the judge's own family is left out, and at least two families must remain; a row's label is the one with a strict majority of the family weight, else "can't tell"; can't-tell rows leave the kappa pairs, at most 20% of rows (and, with `per-arm: yes`, of each arm's rows) may be can't tell, and the usable rows still meet the label count; panel models face the model-generation check as readers | `EVAL_JUDGE_UNCHECKED`; the results say "judge checked against a model panel (<models>), one vote per provider family, not against people" (`EVAL_REPORT_THIRD_MODEL_UNNAMED`) |
+| `## Stage 0` when `paid:` is $500 or more: `spent:` below $25, `activation:` at least 50% (tasks that used the part under test without being told to), `baseline:` below 75% (the arm without the change), `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that `prereg --check` reads and matches against the section | `EVAL_STAGE0_UNPROVEN` |
+| `labels-by: panel <provider/model>, ...` (a code judge only, with the same anchors as a single labeller): every label and anchor row carries `"votes": {"<model>": "<label>"}` from every panel model; each provider family carries 1.0 vote, split evenly among its models (for example, two Google models split 1.0 at 0.5 each), with common provider aliases normalized (such as `mistral/` and `mistralai/`, and `particle-1` mapped to `deepseek`), opaque router-prefixed ids without a recognizable lab (such as `openrouter/auto`) refused, and duplicate routed aliases of the same model (such as `openrouter/gemini-4-neon` beside `google/gemini-4-neon`) refused so they cannot distort weights; only the judge's own family is left out (not the arms under test, unlike a single third-family labeller), and at least three distinct provider families (at least 3.0 total family weight) must remain — seat a fourth independent provider family (such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or `meta/muse-spark-1.3`) at weight 1.0 whenever excluding the judge's family leaves fewer than three families; a row's label is the one with a strict majority of the family weight, else "can't tell"; can't-tell rows leave the kappa pairs, at most 15% of rows (and, with `per-arm: yes`, of each arm's rows) may be can't tell (`JUDGE_PANEL:` prints the dropped fraction), and the usable rows still meet the label count; plans frozen before 2026-12-01 keep the earlier 2-family minimum and 20% cap; panel models face the model-generation check as readers | `EVAL_JUDGE_UNCHECKED`; the results say "judge checked against a model panel (<models>), one vote per provider family, not against people" (`EVAL_REPORT_THIRD_MODEL_UNNAMED`) |
 
 Why: of $28,836 spent on our last 30 evals, 23.7% settled nothing, and most of
 that leaked through arms and judges that broke rather than through too many
@@ -2210,10 +2210,13 @@ at |z| 1.98 or more.
 
 Stage 0 exists because a counted run cannot move when agents never reach for
 the skill under test or the arm without it already passes nearly every task,
-and a $25 smoke check shows both before the counted run pays for them. A quick look's three exits are written first so its result
-ends in an action instead of a second look. A panel gives each provider family
-one vote so two models from one lab cannot outvote a third lab, and the
-can't-tell cap keeps a judge from passing on easy rows alone.
+and a sub-$25 smoke check shows both before a $500+ counted run pays for them.
+A quick look's three exits are written first so its result ends in an action
+instead of a second look. A panel gives each provider family one vote and
+requires at least three families after excluding the judge (seating a fourth
+independent family when needed) so two models from one lab cannot outvote
+another lab and a two-family panel cannot collapse into 1.0-vs-1.0 ties; the
+15% can't-tell cap keeps a judge from passing on easy rows alone.
 
 How we'll know it worked: cost per decision (paid plus meter spend divided by the
 ship-or-kill calls settled) is recounted over evals preregistered under these
@@ -2222,7 +2225,8 @@ nothing. That count reads each plan's `ledger:` file.
 
 A `frozen: YYYY-MM-DD` line before 2026-11-21 keeps the rules it was frozen
 under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
-2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
+2026-12-01 keeps the prior 2-family panel minimum and 20% can't-tell cap. A
+`frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
 line gets the full checks. Frozen plans also keep the
 models they named; new plans name `gpt-6.2-sol`.

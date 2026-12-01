@@ -66,15 +66,15 @@ describe('## Scoring per arm and effort (R78, G14)', () => {
     const scoring = { judge: 'gpt-6.2-astra', labels: 40, agreement: 0.6, errors: [], per_arm: true, min_labels: 40 };
     const row = (i: number, arm: string | null, flip: boolean) => JSON.stringify({ id: `i${i}`, ...(arm ? { arm } : {}), human: i % 2 ? 'pass' : 'fail', judge: (i % 2 ? 'pass' : 'fail') === 'pass' !== flip ? 'pass' : 'fail' });
     const rows = (arm: (i: number) => string | null, flip: (i: number) => boolean) => Array.from({ length: 40 }, (_, i) => row(i, arm(i), flip(i))).join('\n');
-    const good = checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : 'b'), i => i === 0));
+    const good = checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : 'b'), i => i === 0)); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 half of 40 label rows per arm, not the panel cap
     expect(good).toMatchObject({ ok: true });
     expect(good.arms.map(a => a.arm)).toEqual(['a', 'b']);
-    expect(checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : null), () => false)).problems).toEqual(['per-arm: yes needs an "arm" on every label row; 20 have none']);
+    expect(checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : null), () => false)).problems).toEqual(['per-arm: yes needs an "arm" on every label row; 20 have none']); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 half of 40 label rows per arm, not the panel cap
     const pooledOk = checkJudgeLabels(scoring, rows(i => (i < 10 ? 'a' : 'b'), i => i < 4));
     expect(pooledOk.kappa).toBeGreaterThanOrEqual(0.6);
     expect(pooledOk.problems.map(p => p.split(':')[0])).toEqual(['arm a']);
     expect(checkJudgeLabels(scoring, rows(() => 'a', () => false), ['a', 'b']).problems).toEqual(['per-arm: yes needs labels from every arm in ## Arms; no rows for b']);
-    expect(checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : 'typo'), () => false), ['a', 'b']).problems).toEqual(['per-arm: yes needs labels from every arm in ## Arms; no rows for b', 'label rows name arms that are not in ## Arms: typo']);
+    expect(checkJudgeLabels(scoring, rows(i => (i < 20 ? 'a' : 'typo'), () => false), ['a', 'b']).problems).toEqual(['per-arm: yes needs labels from every arm in ## Arms; no rows for b', 'label rows name arms that are not in ## Arms: typo']); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 half of 40 label rows per arm, not the panel cap
     expect(checkJudgeLabels({ ...scoring, per_arm: false }, rows(i => (i < 10 ? 'a' : 'b'), i => i < 4), ['a', 'b'])).toMatchObject({ ok: true });
   });
 });
@@ -124,9 +124,9 @@ describe('smaller is scored with tests (G11) and no answers on the machine (G13)
 
 describe('grandfathering by freeze date', () => {
   test(`a plan frozen before ${LOOP_CHECKS_SINCE} keeps its rules; one frozen on it does not`, () => {
-    const old = plan({ frozen: '2026-11-20', pilot: {}, cost: {}, heldOut: '' }).replace(/## Pilot\n\n/, '').replace(/## Cost\n\n/, '');
+    const old = plan({ frozen: '2026-11-20', pilot: {}, cost: {}, heldOut: '' }).replace(/## Pilot\n\n/, '').replace(/## Cost\n\n/, ''); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
     expect(checkPrereg(old)).toMatchObject({ ok: true, loop_grandfathered: true, grandfathered: false });
-    expect(checkPrereg(old.replace('frozen: 2026-11-20', `frozen: ${LOOP_CHECKS_SINCE}`))).toMatchObject({ ok: false, loop_grandfathered: false, missing: ['Pilot', 'Cost'] });
+    expect(checkPrereg(old.replace('frozen: 2026-11-20', `frozen: ${LOOP_CHECKS_SINCE}`))).toMatchObject({ ok: false, loop_grandfathered: false, missing: ['Pilot', 'Cost'] }); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
   });
 });
 
@@ -183,24 +183,25 @@ describe('quick-look exits and loops', () => {
   });
 });
 
-describe('## Stage 0 above $500 paid', () => {
+describe('## Stage 0 at $500 or more paid', () => {
   const SCORING100 = 'judge: gpt-6.2-astra\nlabels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items';
   const HOSTILE = 'answers: other git refs checked on each task machine\ngrader: none, the scorer runs no git';
   const STAGE0: Record<string, string> = { spent: '$18', activation: '70%', baseline: '40%', tasks: '12', run: 'stage0.json' };
   const RUN = { spent_usd: 18, activation_pct: 70, baseline_pct: 40, tasks: 12 };
-  const big = (o: { frozen?: string; paid?: string; stage0?: Record<string, string> | null } = {}) =>
-    plan({ frozen: o.frozen ?? STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: o.paid ?? '$1,200' }, interim: INTERIM }) + (o.stage0 === null ? '' : `\n## Stage 0\n${kv(o.stage0 ?? STAGE0)}\n`);
+  const big = (o: { frozen?: string; paid?: string; interim?: Record<string, string> | null; stage0?: Record<string, string> | null } = {}) =>
+    plan({ frozen: o.frozen ?? STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: o.paid ?? '$1,200' }, interim: o.interim === undefined ? INTERIM : o.interim }) + (o.stage0 === null ? '' : `\n## Stage 0\n${kv(o.stage0 ?? STAGE0)}\n`);
   const reader = (run: object | null) => (file: string) => (file === 'stage0.json' && run ? JSON.stringify(run) : null);
 
   test('a complete Stage 0 passes, and its run file must agree with it', () => {
-    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { interim_required: true, errors: [], warnings: [] } });
+    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { interim_required: true, stage0_required: true, errors: [], warnings: [] } });
     expect(checkPrereg(big(), reader(RUN)).ok).toBe(true);
     expect(checkPrereg(big(), reader({ ...RUN, activation_pct: 60 })).loop.errors).toEqual([{ section: 'Stage 0', message: 'run: stage0.json says activation_pct 60, the section says 70' }]);
     expect(checkPrereg(big(), reader(null)).loop.errors).toEqual([{ section: 'Stage 0', message: 'run: stage0.json is not a readable file' }]);
   });
 
-  test('missing, over $25, under 50% activation, a baseline at 75% or more, or no tasks or run line are refused', () => {
+  test('missing, $25 or more, under 50% activation, a baseline at 75% or more, or no tasks or run line are refused', () => {
     expect(messages(big({ stage0: null }))).toEqual(['Stage 0: missing:']);
+    expect(messages(big({ stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
     expect(messages(big({ stage0: { ...STAGE0, spent: '$30' } }))).toEqual(['Stage 0: spent:']);
     expect(messages(big({ stage0: { ...STAGE0, activation: '49%' } }))).toEqual(['Stage 0: activation:']);
     expect(messages(big({ stage0: { ...STAGE0, baseline: '75%' } }))).toEqual(['Stage 0: baseline:']);
@@ -211,14 +212,18 @@ describe('## Stage 0 above $500 paid', () => {
     expect(messages(big({ stage0: { ...STAGE0, tasks: '2.5' } }))).toEqual(['Stage 0: tasks:']);
     expect(checkPrereg(big(), reader({ ...RUN, baseline_pct: -5 })).loop.errors[0]!.message).toContain('a percentage outside 0 to 100');
     expect(messages(big({ stage0: { ...STAGE0, baseline: '40' } }))).toEqual(['Stage 0: baseline:']);
-    expect(checkPrereg(big({ stage0: { ...STAGE0, baseline: '74.999%' } }), reader({ ...RUN, baseline_pct: 75 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent at most $25, activation at least 50%, baseline below 75%)']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, baseline: '74.999%' } }), reader({ ...RUN, baseline_pct: 75 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 25 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
     expect(checkPrereg(big({ stage0: { ...STAGE0, activation: '66.7%' } }), reader({ ...RUN, activation_pct: 66.6667 })).ok).toBe(true);
     expect(checkPrereg(big().replace('\n## Stage 0', '\n## Stage 1\nnotes\n\n## Stage 0'), reader(RUN)).ok).toBe(true);
-    expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$25', activation: '50%', baseline: '74%' } })).ok).toBe(true);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$24.99', activation: '50%', baseline: '74%' } }), reader({ ...RUN, spent_usd: 24.99, activation_pct: 50, baseline_pct: 74 })).ok).toBe(true);
   });
 
-  test('it uses the interim look\'s comparison: required above $500, not at $500', () => {
-    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$500' } })).ok).toBe(true);
+  test('exact boundaries: Stage 0 is required at $500 and above (not $499), with spent strictly below $25', () => {
+    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$499' } }))).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: false, errors: [] } });
+    expect(messages(big({ paid: '$500', interim: null, stage0: null }))).toEqual(['Stage 0: missing:']);
+    expect(checkPrereg(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 24.99 }))).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: true, errors: [] } });
+    expect(messages(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
     expect(messages(big({ paid: '$501', stage0: null }))).toEqual(['Stage 0: missing:']);
   });
 
@@ -226,10 +231,13 @@ describe('## Stage 0 above $500 paid', () => {
     const r = checkPrereg(big({ frozen: '2026-12-01', stage0: null }));
     expect(r.ok).toBe(true);
     expect(r.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
+    const at500 = checkPrereg(big({ frozen: '2026-12-01', paid: '$500', interim: null, stage0: null }));
+    expect(at500).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: true } });
+    expect(at500.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
   });
 
   test('the template carries the section, and prereg --check reads the run file beside the plan', () => {
-    expect(preregTemplate()).toContain('\n## Stage 0\n<!-- Required when paid is above $500');
+    expect(preregTemplate()).toContain('\n## Stage 0\n<!-- Required when paid is $500 or more');
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage0-')); dirs.push(d);
     fs.mkdirSync(path.join(d, 'plans'));
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
@@ -238,6 +246,12 @@ describe('## Stage 0 above $500 paid', () => {
     const ok = run();
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toContain(' interim_look=required stage0=required ');
+    fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ paid: '$500', interim: null }));
+    const ok500 = run();
+    expect(ok500.status, ok500.stderr).toBe(0);
+    expect(ok500.stdout).toContain(' stage0=required ');
+    expect(ok500.stdout).not.toContain('interim_look=required');
+    fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
     fs.writeFileSync(path.join(d, 'plans', 'stage0.json'), JSON.stringify({ ...RUN, baseline_pct: 90 }));
     const bad = run();
     expect(bad.status).toBe(1);
@@ -248,7 +262,7 @@ describe('## Stage 0 above $500 paid', () => {
     const warn = run();
     expect(warn.status, warn.stderr).toBe(0);
     expect(warn.stdout).toContain(' stage0=warn ');
-    expect(warn.stdout).toContain(`PREREG_WARN: stage 0: missing: a counted run paid above $500`);
+    expect(warn.stdout).toContain(`PREREG_WARN: stage 0: missing: a counted run paid $500 or more`);
   });
 
   test('results --check verifies the Stage-0 run file too', () => {
