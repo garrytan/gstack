@@ -15,8 +15,16 @@ describe('QM edition (hosts/qm.ts)', () => {
   test('committed qm/ matches the generator (run: bun run scripts/gen-qm-edition.ts)', () => {
     expect(staleQmFiles()).toEqual([]);
     expect(JSON.parse(fs.readFileSync(path.join(ROOT, 'qm/edition.json'), 'utf-8')).edition).toBe('gstack-qm');
-    expect(fs.readFileSync(path.join(ROOT, 'qm/sandbox/skills/gstack-review/scripts/diff-base.sh'), 'utf-8'))
-      .toBe(fs.readFileSync(path.join(ROOT, 'hosts/qm/scripts/diff-base.sh'), 'utf-8'));
+  });
+
+  test('the review script ships once, as the tool binary, and nothing generated names its source file', () => {
+    expect([...edition.keys()].filter(f => /diff-base/.test(f))).toEqual(['qm/sandbox/tools/gstack/gstack-diff-base']);
+    for (const [file, content] of edition) expect({ file, names: content.includes('diff-base.sh') }).toEqual({ file, names: false });
+    const review = QM_EDITION.skills.find(s => s.id === 'gstack-review')!;
+    expect(review.firstStep.command).toBe('gstack-diff-base <base>');
+    for (const ran of ['gstack-diff-base main', 'git diff main...HEAD --stat', 'git merge-base origin/main HEAD']) {
+      expect(new RegExp(review.firstStep.marker).test(ran)).toBe(true);
+    }
   });
 
   test('every shipped file fits QM\'s inline read cap, and descriptions fit its skills index', () => {
@@ -114,6 +122,8 @@ describe('QM edition (hosts/qm.ts)', () => {
     const script = new Map([['SKILL.md', 'x\n'], ['scripts/a.sh', '#!/bin/sh\nnode -e 1\n']]);
     expect(qmCommandViolations(id, script).join('\n')).toMatch(/"node"/);
     expect(qmCommandViolations(id, md('```sh\nsh skills/gstack-review/scripts/diff-base.sh main\n```\n'))).toEqual([]);
+    expect(qmCommandViolations(id, md('```sh\ngstack-diff-base main\n```\n'))).toEqual([]);
+    expect(qmCommandViolations(id, md('```sh\ngstack-diff-tip main\n```\n')).join('\n')).toMatch(/gstack-diff-tip/);
   });
 
   test('commandWords reads pipelines, substitutions, functions and redirections', () => {

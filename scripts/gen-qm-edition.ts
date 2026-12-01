@@ -160,7 +160,7 @@ export function qmExecutableFiles(): string[] {
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']);
 const CLOSERS = new Set(['fi', 'done', 'esac', '}']);
 const NOT_QM = new Set(['bun', 'bunx', 'node', 'npm', 'npx', 'pnpm', 'yarn', 'python', 'python3', 'pip', 'jq', 'curl', 'gh', 'rg', 'claude', 'codex', 'make']);
-const ALLOWED = new Set([...QM_POSIX_COMMANDS, ...QM_IMAGE_COMMANDS]);
+const ALLOWED = new Set([...QM_POSIX_COMMANDS, ...QM_IMAGE_COMMANDS, ...QM_EDITION.tools.map(t => t.binary.name)]);
 
 /** The words of every simple command in a shell snippet: pipeline stages, list members and $( ) substitutions. */
 export function commandWords(snippet: string): { functions: string[]; commands: string[][] } {
@@ -197,7 +197,7 @@ export function qmCommandViolations(id: string, files: Map<string, string>): str
           problems.push(`${where}: sh runs "${script}", not a script shipped in ${prefix}`);
         }
       } else if (!ALLOWED.has(cmd!) && !functions.includes(cmd!)) {
-        problems.push(`${where}: "${cmd}" is neither POSIX, an image binary (${QM_IMAGE_COMMANDS.join(', ')}) nor a shipped script`);
+        problems.push(`${where}: "${cmd}" is neither POSIX, an image binary (${QM_IMAGE_COMMANDS.join(', ')}), a tool binary nor a shipped script`);
       }
     }
   };

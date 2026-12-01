@@ -7,8 +7,9 @@
  * `.agent-skills/<conversation>/<name>/`. Tool results over about 16,384
  * chars are cut, and QM's `read` tool has no offset, so every file here must
  * be readable whole. QM's sandbox has no bun, no gstack checkout and no
- * install hook, so every command a skill names is a POSIX utility, git, or a
- * POSIX sh script shipped inside the skill.
+ * install hook, so every command a skill names is a POSIX utility, git, a
+ * POSIX sh script shipped inside the skill, or a binary a tool of the
+ * edition installs on PATH.
  *
  * This is not a HostConfig in hosts/index.ts: it renders its skills by
  * section selection, without the shared preamble, instead of the whole
@@ -108,15 +109,6 @@ export const QM_EDITION = {
   tools: [] as QmTool[],
 };
 
-/**
- * QM rewrites the literal text `skills/<name>/` in SKILL.md to the absolute
- * folder its `skill` tool synced the files into (materialize.ts:22-33), and
- * the shell starts in the workspace root with scripts not executable, so a
- * skill runs its script as `sh skills/<id>/scripts/<file>`.
- */
-export const qmScriptCommand = (id: string, script: string, args = ''): string =>
-  ['sh', `skills/${id}/scripts/${script}`, args].filter(Boolean).join(' ');
-
 QM_EDITION.skills.push(
   {
     id: 'gstack-review',
@@ -127,17 +119,17 @@ QM_EDITION.skills.push(
       '',
       'This is a review: do not edit, commit or push anything unless the user asks you to fix something.',
       '',
-      '**Start here.** If the user\'s prompt explicitly names the base branch or a `git diff` command, skip the script below: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call), then read the diff one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):',
+      '**Start here.** If the user\'s prompt explicitly names the base branch or a `git diff` command, skip `gstack-diff-base`: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call). Then, for each file that stat lists, run `git diff <base>...HEAD -- <that one file>` as its own call: exactly one file path per command, never a directory or a list of paths, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):',
       '',
       '```sh',
-      qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'),
+      'gstack-diff-base <base>',
       '```',
       '',
       'It prints the base, the merge base, the commits since the base and the diff stat, then `NEXT: git diff <merge base>`; run that and read the whole diff and every untracked file before you comment (on `UNTRACKED_MORE:`, list the rest with the command it names). On `NOTHING_TO_REVIEW`, say so and stop. On `BASE: none`, ask the user for the base branch or review the uncommitted changes it shows.',
       '',
-      'When the diff is over ~300 lines (QM cuts tool output past ~16 KB), read it one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe the diff through `head` or strip its context lines.',
+      'When the diff is over ~300 lines (QM cuts tool output past ~16 KB), read it the same way: one `git diff <base>...HEAD -- <that one file>` call per changed file, never a directory or a list of paths, context lines included. Never pipe the diff through `head` or strip its context lines.',
       '',
-      'QM fills in the absolute path of the folder its `skill` tool synced (it prints that path too). If the script is missing, run this instead:',
+      'If `gstack-diff-base` is not installed, run this instead:',
       '',
       '```sh',
       'git merge-base origin/main HEAD',
@@ -176,8 +168,8 @@ QM_EDITION.skills.push(
         dropBlocks: ['greptile-triage.md', 'Optional extractions stay advisory', 'Fix-first, not read-only'],
       },
     ],
-    firstStep: { command: qmScriptCommand('gstack-review', 'diff-base.sh', '<base>'), marker: 'diff-base\\.sh|\\bgit\\s+(diff|merge-base)\\b' },
-    scripts: { 'diff-base.sh': 'diff-base.sh' },
+    firstStep: { command: 'gstack-diff-base <base>', marker: '\\bgstack-diff-base\\b|\\bgit\\s+(diff|merge-base)\\b' },
+    scripts: {},
   },
   {
     id: 'gstack-plan',

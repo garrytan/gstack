@@ -8,17 +8,17 @@ description: "ALWAYS read first for any branch, diff, or PR review — read-only
 
 This is a review: do not edit, commit or push anything unless the user asks you to fix something.
 
-**Start here.** If the user's prompt explicitly names the base branch or a `git diff` command, skip the script below: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call), then read the diff one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):
+**Start here.** If the user's prompt explicitly names the base branch or a `git diff` command, skip `gstack-diff-base`: run `git diff <base>...HEAD --stat` alone as your first command (never chain another `git diff` or a `| head` into that call). Then, for each file that stat lists, run `git diff <base>...HEAD -- <that one file>` as its own call: exactly one file path per command, never a directory or a list of paths, context lines included. Never pipe `git diff` through `head`, `tail` or `grep -v`: QM cuts tool output past ~16 KB. Otherwise, in the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` (pass the base branch if you know it):
 
 ```sh
-sh skills/gstack-review/scripts/diff-base.sh <base>
+gstack-diff-base <base>
 ```
 
 It prints the base, the merge base, the commits since the base and the diff stat, then `NEXT: git diff <merge base>`; run that and read the whole diff and every untracked file before you comment (on `UNTRACKED_MORE:`, list the rest with the command it names). On `NOTHING_TO_REVIEW`, say so and stop. On `BASE: none`, ask the user for the base branch or review the uncommitted changes it shows.
 
-When the diff is over ~300 lines (QM cuts tool output past ~16 KB), read it one file at a time with `git diff <base>...HEAD -- <file>`, context lines included. Never pipe the diff through `head` or strip its context lines.
+When the diff is over ~300 lines (QM cuts tool output past ~16 KB), read it the same way: one `git diff <base>...HEAD -- <that one file>` call per changed file, never a directory or a list of paths, context lines included. Never pipe the diff through `head` or strip its context lines.
 
-QM fills in the absolute path of the folder its `skill` tool synced (it prints that path too). If the script is missing, run this instead:
+If `gstack-diff-base` is not installed, run this instead:
 
 ```sh
 git merge-base origin/main HEAD
