@@ -22,8 +22,8 @@
     --green: #22C55E;
     --red: #EF4444;
     --blue: #3B82F6;
-    --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --font-mono: 'Fira Code', 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+    --font-ui: 'DM Sans', 'Satoshi', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
     --e: cubic-bezier(0.16, 1, 0.3, 1);
     --e2: cubic-bezier(0.33, 1, 0.68, 1);
     --io: cubic-bezier(0.65, 0, 0.35, 1);
@@ -992,19 +992,22 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
                   <div class="code-layer" id="codeFixLayer">
                     <div class="cl hl-del"><span class="ln">-</span>const existing = await store.getPayoutByKey(idempotencyKey);</div>
                     <div class="cl hl-del"><span class="ln">-</span>const balance = await store.getBalance(accountId);</div>
-                    <div class="cl hl-add"><span class="ln">+</span>const claim = await store.reserve(accountId, amountCents, key);</div>
+                    <div class="cl hl-add"><span class="ln">+</span>const claim = await store.reserve(accountId, amountCents, idempotencyKey);</div>
                     <div class="cl hl-add"><span class="ln">+</span>if (!claim.ok) {</div>
                     <div class="cl hl-add"><span class="ln">+</span>  if (claim.reason === 'in_flight') throw new Error('409 Conflict');</div>
                     <div class="cl hl-add"><span class="ln">+</span>  throw new Error('Insufficient balance');</div>
                     <div class="cl hl-add"><span class="ln">+</span>}</div>
+                    <div class="cl hl-add"><span class="ln">+</span>let payoutId: string;</div>
                     <div class="cl"><span class="ln"> </span>try {</div>
-                    <div class="cl hl-add"><span class="ln">+</span>  const payoutId = await gateway.transfer(accountId, amountCents, key);</div>
-                    <div class="cl hl-add"><span class="ln">+</span>  await store.finalize(key, payoutId);</div>
-                    <div class="cl hl-add"><span class="ln">+</span>  return { payoutId, remaining: claim.remainingBalanceCents };</div>
+                    <div class="cl hl-add"><span class="ln">+</span>  payoutId = await gateway.transfer(accountId, amountCents, idempotencyKey);</div>
                     <div class="cl hl-add"><span class="ln">+</span>} catch (err) {</div>
-                    <div class="cl hl-add"><span class="ln">+</span>  await store.release(accountId, amountCents, key);</div>
+                    <div class="cl hl-add"><span class="ln">+</span>  if (isDefiniteDecline(err)) {</div>
+                    <div class="cl hl-add"><span class="ln">+</span>    await store.release(accountId, amountCents, idempotencyKey);</div>
+                    <div class="cl hl-add"><span class="ln">+</span>  }</div>
                     <div class="cl hl-add"><span class="ln">+</span>  throw err;</div>
                     <div class="cl"><span class="ln"> </span>}</div>
+                    <div class="cl hl-add"><span class="ln">+</span>await store.finalize(idempotencyKey, payoutId);</div>
+                    <div class="cl hl-add"><span class="ln">+</span>return { payoutId, remaining: claim.remainingBalanceCents };</div>
                   </div>
                 </div>
               </div>
@@ -1021,10 +1024,10 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
                     <span class="pr-open-badge">Open</span>
                     <span class="pr-title">Fix promo discount NaN bug and serialize concurrent payouts</span>
                   </div>
-                  <div class="pr-branch">feat/instant-payouts → main · head d4df969491f0</div>
+                  <div class="pr-branch">feat/instant-payouts → main · head 90d30f0f3d45</div>
                 </div>
                 <div class="pr-checks-row">
-                  <span class="chk" id="chk1">✓ 4 tests pass</span>
+                  <span class="chk" id="chk1">✓ 5 tests pass</span>
                   <span class="chk" id="chk2">✓ 0 secrets</span>
                   <span class="chk" id="chk3">✓ Second-model review</span>
                   <span class="chk" id="chk4">✓ Browser QA verified</span>
@@ -1198,14 +1201,14 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
                 </div>
                 <div class="receipt-block">
                   <div class="receipt-head">
-                    <span>gstack-ship-receipt · bound to d4df969491f0</span>
+                    <span>gstack-ship-receipt · bound to 90d30f0f3d45</span>
                     <span style="color:#86EFAC">VERIFIED</span>
                   </div>
                   <div class="receipt-json" id="receiptJson">
                     <div class="rj-line">{</div>
-                    <div class="rj-line">  <span class="jk">"head"</span>: <span class="js">"d4df969491f0e7a03c3e218690c984c9eb3895f1"</span>,</div>
-                    <div class="rj-line">  <span class="jk">"head_tree"</span>: <span class="js">"716b698e43b00d63f7961b21eba0ff2d20c4c204"</span>,</div>
-                    <div class="rj-line">  <span class="jk">"gate"</span>: { <span class="jk">"tests"</span>: { <span class="jk">"pass"</span>: <span class="jn">4</span>, <span class="jk">"fail"</span>: <span class="jn">0</span>, <span class="jk">"skip"</span>: <span class="jn">0</span> } },</div>
+                    <div class="rj-line">  <span class="jk">"head"</span>: <span class="js">"90d30f0f3d453eed969b1377fde4ba5e94a2e432"</span>,</div>
+                    <div class="rj-line">  <span class="jk">"head_tree"</span>: <span class="js">"a478ce99b8d6755a18ea0ac8b1ac6e71e8b89612"</span>,</div>
+                    <div class="rj-line">  <span class="jk">"gate"</span>: { <span class="jk">"tests"</span>: { <span class="jk">"pass"</span>: <span class="jn">5</span>, <span class="jk">"fail"</span>: <span class="jn">0</span>, <span class="jk">"skip"</span>: <span class="jn">0</span> } },</div>
                     <div class="rj-line">  <span class="jk">"secrets"</span>: { <span class="jk">"high"</span>: <span class="jn">0</span>, <span class="jk">"medium"</span>: <span class="jn">0</span>, <span class="jk">"low"</span>: <span class="jn">0</span> },</div>
                     <div class="rj-line">  <span class="jk">"review_loop"</span>: { <span class="jk">"passes"</span>: <span class="jn">1</span>, <span class="jk">"blocking_found"</span>: <span class="jn">1</span>, <span class="jk">"fixed"</span>: <span class="jn">1</span> },</div>
                     <div class="rj-line">  <span class="jk">"outside_voice"</span>: {</div>
@@ -1311,21 +1314,21 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
     { t: 29.3, cls: 't-step', text: '▸ Added concurrency repro test/payouts.test.ts' },
     { t: 30.4, cls: 't-err',  text: 'FAIL test/payouts.test.ts — Expected: 1 · Received: 2' },
     { t: 33.2, cls: 't-warn', text: '▸ Patched requestPayout() to call atomic store.reserve() first' },
-    { t: 35.0, cls: 't-step', text: '▸ Passing idempotencyKey to gateway + release() on failure' },
-    { t: 37.0, cls: 't-ok',   text: 'PASS test/payouts.test.ts — 3 pass, 0 fail (1 paid, 1 rejected 409)' },
+    { t: 35.0, cls: 't-step', text: '▸ Finalize outside catch; release only on definite decline' },
+    { t: 37.0, cls: 't-ok',   text: 'PASS test/payouts.test.ts — 4 pass, 0 fail (1 paid, 1 rejected 409)' },
     { t: 39.2, cls: 't-ok',   text: 'Second-model re-check: 0 blocking issues remaining' },
   ];
 
   const ACT3_LINES = [
     { t: 43.3, cls: 't-cmd',  prompt: '❯', text: '/gstack-ship' },
     { t: 44.3, cls: 't-step', text: '$ bun test' },
-    { t: 45.2, cls: 't-ok',   text: '4 pass, 0 fail, 10 expect() calls across 2 files [36ms]' },
-    { t: 46.6, cls: 't-step', text: '$ git diff main | gstack-redact --check' },
+    { t: 45.2, cls: 't-ok',   text: '5 pass, 0 fail, 12 expect() calls across 2 files [37ms]' },
+    { t: 46.6, cls: 't-step', text: '$ git diff main | gstack-redact --repo-visibility public' },
     { t: 47.4, cls: 't-ok',   text: '(no findings) HIGH=0 MEDIUM=0 LOW=0 WARN=0' },
     { t: 48.6, cls: 't-step', text: '$ gstack-plain-title check --branch feat/instant-payouts' },
     { t: 49.4, cls: 't-ok',   text: 'PLAIN_TITLE: ok' },
     { t: 50.8, cls: 't-out',  text: 'Review: 1 blocking bug fixed · anthropic/claude-opus-5-5' },
-    { t: 52.0, cls: 't-out',  text: 'Head: d4df969491f0 · Tree: 716b698e43b0' },
+    { t: 52.0, cls: 't-out',  text: 'Head: 90d30f0f3d45 · Tree: a478ce99b8d6' },
     { t: 53.5, cls: 't-warn', text: '▸ Writing head-bound gstack-ship-receipt into PR body...' },
     { t: 55.6, cls: 't-ok',   text: 'PR opened with tests, before/after QA, and head-bound receipt' },
   ];
@@ -1552,9 +1555,9 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
         raceCallout.style.transform = '';
         reviewBar.className = isGreen ? 'evidence-bar ok' : 'evidence-bar';
         reviewBarText.textContent = isGreen
-          ? '3 concurrency tests pass · duplicate rejected (409), balance safe'
-          : 'Applying atomic store.reserve() + finalize() + failure release()...';
-        reviewBarTag.textContent = isGreen ? 'PASS · 3 TESTS' : 'VERIFYING';
+          ? '4 concurrency tests pass · duplicate rejected (409), balance safe'
+          : 'Applying atomic store.reserve() + safe decline release + finalize()...';
+        reviewBarTag.textContent = isGreen ? 'PASS · 4 TESTS' : 'VERIFYING';
       }
     } else {
       const doneAll = lt >= 55.6;
@@ -1562,7 +1565,7 @@ NRzhaMvRERZLkNFjJCOdMlca5xlV5GpyJgUZwWWL0REWSGjXVsZTZdMy8qPisl0qLB8ISLKWum8Fjk96
       termTitle.textContent = 'agent · /gstack-ship';
       termSub.textContent = 'step 3 of 3';
       stageTitle.textContent = 'Pull Request & Evidence Receipt';
-      stageSub.textContent = 'head d4df969491f0';
+      stageSub.textContent = 'head 90d30f0f3d45';
       statusChip.className = doneAll ? 'status-chip green' : 'status-chip amber';
       statusChip.textContent = doneAll ? 'PR SHIPPED' : 'VERIFYING PR';
       termDot.className = doneAll ? 'pane-dot green' : 'pane-dot';
