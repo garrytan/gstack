@@ -364,11 +364,26 @@ function extractQueueFence(relPath: string, heading: string): string {
   return match![1];
 }
 
+function resolveRealGit(): string {
+  const execPath = spawnSync("git", ["--exec-path"], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (execPath.status === 0) {
+    const candidate = join(execPath.stdout.trim(), "git");
+    if (existsSync(candidate)) return candidate;
+  }
+  const resolved = Bun.which("git");
+  if (!resolved) throw new Error("required test binary not found on PATH: git");
+  return resolved;
+}
+
 function buildNoJqBinDir(root: string): string {
   const binDir = join(root, "no-jq-bin");
   mkdirSync(binDir, { recursive: true });
   symlinkSync(process.execPath, join(binDir, "bun"));
-  for (const cmd of ["sh", "bash", "git", "tr"]) {
+  symlinkSync(resolveRealGit(), join(binDir, "git"));
+  for (const cmd of ["sh", "bash", "tr"]) {
     const resolved = Bun.which(cmd);
     if (!resolved) throw new Error(`required test binary not found on PATH: ${cmd}`);
     symlinkSync(resolved, join(binDir, cmd));
@@ -439,6 +454,14 @@ function runQueueFenceWithoutJq(
       timeout: 30_000,
     });
     expect(jqProbe.status).not.toBe(0);
+    const gitProbe = spawnSync(join(binDir, "bash"), ["-c", "git --version"], {
+      cwd: repoDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(gitProbe.status, `git failed under restricted PATH: ${gitProbe.stderr}`).toBe(0);
     const res = spawnSync(join(binDir, "bash"), ["-c", script], {
       cwd: repoDir,
       env,
