@@ -5486,8 +5486,10 @@ ids or expected answers that don't hash to the plan's `anchors-digest:`, an
 anchor count other than the frozen `anchors:` count, an anchor id that is also
 a label row, fewer right answers than `anchor-pass:` (its `JUDGE_ANCHORS:`
 line), or for a panel fewer than 3 provider families left after excluding the
-judge's family, the same model listed through multiple routes, a missing vote
-on any row, or more than 15% can't-tell rows (its `JUDGE_PANEL:` line). Until it passes, the judge's numbers do not
+judge's family (2 for plans frozen before 2026-12-01), a router-prefixed model
+without a recognizable provider family, the same model listed through multiple
+routes, a missing vote on any row, or more than 15% can't-tell rows (20% for
+plans frozen before 2026-12-01; its `JUDGE_PANEL:` line). Until it passes, the judge's numbers do not
 count.
 
 **Fix.** Label outputs by hand from development or calibration rows, never

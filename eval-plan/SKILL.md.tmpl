@@ -137,8 +137,9 @@ at least one, so `expected` is 1 or more and the summarizer is shown to find it.
    third-family model, or from a blind `labels-by: panel <model>, ...` spanning three or more provider
    families besides the judge's (each family carries 1.0 vote, split evenly across its models; seat a
    fourth independent provider family such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or
-   `meta/muse-spark-1.3` at weight 1.0 whenever excluding the judge or builder leaves fewer than three
-   families; list each model once, at most 15% can't-tell rows), with frozen known-answer anchors
+   `meta/muse-spark-1.3` at weight 1.0 whenever excluding the judge's family leaves fewer than three
+   families; list each model once with a recognizable lab, at most 15% can't-tell rows; plans frozen
+   before 2026-12-01 keep 2 families and 20%), with frozen known-answer anchors
    (R126, docs/TESTING_INTERNALS.md#result-checks).
 
 3. **The eval-loop checks** (docs/TESTING_INTERNALS.md#eval-loop-checks): the Pilot,

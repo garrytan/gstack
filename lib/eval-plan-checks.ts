@@ -54,8 +54,8 @@ export function modelFamily(model: string): string {
 }
 const MODEL_LABS: Record<string, string> = { claude: 'anthropic', gpt: 'openai', o: 'openai', codex: 'openai', chatgpt: 'openai', gemini: 'google', gemma: 'google', grok: 'xai', llama: 'meta', muse: 'meta', kimi: 'moonshotai', moonshot: 'moonshotai', glm: 'zai', chatglm: 'zai', deepseek: 'deepseek', qwen: 'qwen', mistral: 'mistral', mixtral: 'mistral', codestral: 'mistral', pixtral: 'mistral', ministral: 'mistral', devstral: 'mistral', magistral: 'mistral', command: 'cohere', aya: 'cohere', nova: 'amazon', titan: 'amazon', nemotron: 'nvidia', minimax: 'minimax', mimo: 'xiaomi', hunyuan: 'tencent', hy: 'tencent' };
 const KNOWN_LABS = new Set(Object.values(MODEL_LABS));
-const PROVIDER_ALIASES: Record<string, string> = { anthropicai: 'anthropic', googleai: 'google', googledeepmind: 'google', deepmind: 'google', metallama: 'meta', metaai: 'meta', facebook: 'meta', mistralai: 'mistral', moonshot: 'moonshotai', zhipu: 'zai', zhipuai: 'zai', bigmodel: 'zai', deepseekai: 'deepseek', cohereai: 'cohere', alibaba: 'qwen', alibabacloud: 'qwen', tongyi: 'qwen', qwenlm: 'qwen', perplexityai: 'perplexity', pplx: 'perplexity', stabilityai: 'stability', inflectionai: 'inflection', minimaxai: 'minimax', nvidiaai: 'nvidia' };
-const MODEL_ROUTERS = /^(openrouter|vertex(ai)?|bedrock|azure|together(ai)?|fireworks(ai)?|groq|deepinfra|replicate|cloudflare)$/;
+const PROVIDER_ALIASES: Record<string, string> = { anthropicai: 'anthropic', googleai: 'google', googledeepmind: 'google', deepmind: 'google', metallama: 'meta', metaai: 'meta', facebook: 'meta', mistralai: 'mistral', moonshot: 'moonshotai', zhipu: 'zai', zhipuai: 'zai', bigmodel: 'zai', deepseekai: 'deepseek', particleai: 'particle', cohereai: 'cohere', alibaba: 'qwen', alibabacloud: 'qwen', tongyi: 'qwen', qwenlm: 'qwen', perplexityai: 'perplexity', pplx: 'perplexity', stabilityai: 'stability', inflectionai: 'inflection', minimaxai: 'minimax', nvidiaai: 'nvidia' };
+const MODEL_ROUTERS = /^(openrouter|vertex(ai)?|bedrock|azure|together(ai)?|fireworks(ai)?|groq|deepinfra|replicate|cloudflare|sambanova|cerebras)$/;
 
 /**
  * The eval-loop checks (docs/TESTING_INTERNALS.md#eval-loop-checks), dated
@@ -287,7 +287,7 @@ export function checkDecisions(body: string[] | null): DecisionsCheck {
 }
 
 export interface ModelLabeller { model: string; anchors: number | null; anchor_pass: number | null; anchors_digest: string | null }
-export interface ScoringCheck { judge: string | null; labels: number | null; agreement: number | null; errors: string[]; per_arm?: boolean; min_labels?: number; labeller?: ModelLabeller | null }
+export interface ScoringCheck { judge: string | null; labels: number | null; agreement: number | null; errors: string[]; per_arm?: boolean; min_labels?: number; min_panel_families?: number; max_cant_tell_pct?: number; labeller?: ModelLabeller | null }
 /**
  * `## Scoring`: `judge: none` or the judge model; a model judge needs `labels:`
  * (at least judgeMinLabels(frozen): 100, or 40 for a plan frozen before 2026-11-22) and `agreement:` (a kappa bar of at least 0.6) and a family no
@@ -297,7 +297,9 @@ export interface ScoringCheck { judge: string | null; labels: number | null; agr
  */
 export function checkScoring(body: string[] | null, arms: string[], frozen: string | null = null): ScoringCheck {
   const min_labels = judgeMinLabels(frozen);
-  if (!body?.length) return { judge: null, labels: null, agreement: null, errors: [], min_labels };
+  const min_panel_families = panelMinFamilies(frozen);
+  const max_cant_tell_pct = panelMaxCantTellPct(frozen);
+  if (!body?.length) return { judge: null, labels: null, agreement: null, errors: [], min_labels, min_panel_families, max_cant_tell_pct };
   const kv = keyValues(body);
   const judge = kv.judge || null;
   const labels = firstNumber(kv.labels);
@@ -309,7 +311,7 @@ export function checkScoring(body: string[] | null, arms: string[], frozen: stri
     const by = (kv['labels-by'] ?? 'people').trim();
     if (!(LABEL_SOURCES as readonly string[]).includes(by.toLowerCase())) {
       labeller = { model: by, anchors: firstNumber(kv.anchors), anchor_pass: firstNumber(kv['anchor-pass']), anchors_digest: /^[0-9a-f]{64}$/i.test(kv['anchors-digest'] ?? '') ? kv['anchors-digest']!.toLowerCase() : null };
-      errors.push(...labellerErrors(labeller, kv, judge, arms));
+      errors.push(...labellerErrors(labeller, kv, judge, arms, min_panel_families));
     }
     if (labels === null || labels < min_labels) errors.push(`labels: needs at least ${min_labels} ${labeller ? '' : 'hand-'}labelled outputs the judge is checked against${min_labels > JUDGE_MIN_LABELS ? ` (${JUDGE_MIN_LABELS} only for a plan frozen before ${JUDGE_LABELS_RAISED_SINCE})` : ''}`);
     if (agreement === null || agreement < JUDGE_MIN_KAPPA || agreement > 1) errors.push(`agreement: needs a kappa bar from ${JUDGE_MIN_KAPPA} to 1`);
@@ -321,7 +323,7 @@ export function checkScoring(body: string[] | null, arms: string[], frozen: stri
     if (firstNumber(kv.interval) !== 95) errors.push('interval: 95% (the interval every comparison is reported with)');
     if (PLACEHOLDER.test(kv.mdd ?? '')) errors.push('mdd: the smallest difference this run can detect, stated before the run');
   }
-  return { judge, labels, agreement, errors, per_arm: /^yes\b/i.test(kv['per-arm'] ?? ''), min_labels, labeller };
+  return { judge, labels, agreement, errors, per_arm: /^yes\b/i.test(kv['per-arm'] ?? ''), min_labels, min_panel_families, max_cant_tell_pct, labeller };
 }
 
 /**
@@ -331,46 +333,60 @@ export function checkScoring(body: string[] | null, arms: string[], frozen: stri
  * kappa pairs, and more than PANEL_MAX_CANT_TELL_PCT of them fails the check.
  */
 export const PANEL_MIN_FAMILIES = 3;
+export const PANEL_MIN_FAMILIES_LEGACY = 2;
 export const PANEL_MAX_CANT_TELL_PCT = 15;
+export const PANEL_MAX_CANT_TELL_PCT_LEGACY = 20; // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 legacy cap for plans frozen before PANEL_RULES_RAISED_SINCE
+/** R138: plans frozen on or after this date (or without frozen:) require 3+ panel families and <= 15% can't tell; earlier plans keep 2 families and 20%. */
+export const PANEL_RULES_RAISED_SINCE = '2026-12-01';
+export const panelMinFamilies = (frozen: string | null) => (frozen !== null && frozen < PANEL_RULES_RAISED_SINCE ? PANEL_MIN_FAMILIES_LEGACY : PANEL_MIN_FAMILIES);
+export const panelMaxCantTellPct = (frozen: string | null) => (frozen !== null && frozen < PANEL_RULES_RAISED_SINCE ? PANEL_MAX_CANT_TELL_PCT_LEGACY : PANEL_MAX_CANT_TELL_PCT);
 export const CANT_TELL = "can't tell";
-const MODEL_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9.:-]*$/i;
+const MODEL_ID = /^[a-z0-9][a-z0-9.-]*\/(?:[a-z0-9][a-z0-9.-]*\/)?[a-z0-9][a-z0-9.:-]*$/i;
 /** The models of a `panel <model>, <model>, ...` labels-by value; null when it names no panel. */
 export function panelModels(by: string): string[] | null {
   const m = /^panel\s+(.+)$/i.exec(by.trim());
   return m ? [...new Set(m[1]!.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1').toLowerCase()).filter(Boolean))] : null;
 }
-/** A panel model's provider family: normalized lab or provider prefix (so aliases like mistral/ and mistralai/ share one vote). */
-export const panelFamily = (model: string) => {
+const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!.replace(/:[a-z0-9.-]+$/, '');
+const knownPanelLab = (model: string): string | null => {
+  if (bareModel(model) === 'particle-1') return 'deepseek';
   const lab = modelFamily(model);
-  if (KNOWN_LABS.has(lab)) return lab;
+  return KNOWN_LABS.has(lab) ? lab : null;
+};
+const opaqueRoutedModel = (model: string) => {
+  const parts = model.split('#')[0]!.toLowerCase().split('/');
+  return parts.length === 2 && MODEL_ROUTERS.test(parts[0]!.replace(/[^a-z0-9]/g, '')) && knownPanelLab(model) === null;
+};
+/** A panel model's provider family: normalized lab or provider prefix (so aliases like mistral/ and mistralai/, or particle-1 and deepseek, share one vote). */
+export const panelFamily = (model: string) => {
+  const lab = knownPanelLab(model);
+  if (lab) return lab;
   const parts = model.split('#')[0]!.toLowerCase().split('/');
   const norm = (s: string) => s.replace(/[^a-z0-9]/g, '');
   let rawProvider = parts.length >= 2 ? norm(parts[0]!) : '';
   if (MODEL_ROUTERS.test(rawProvider)) rawProvider = parts.length >= 3 ? norm(parts[1]!) : '';
   const provider = PROVIDER_ALIASES[rawProvider] ?? rawProvider;
-  return provider || lab;
+  return provider || modelFamily(model);
 };
-const bareModel = (model: string) => model.toLowerCase().split('#')[0]!.split('/').pop()!.replace(/:(?:free|beta|nitro|exacto|extended|online|floor)$/, '');
-const canonicalPanelModel = (model: string) => `${panelFamily(model)}/${bareModel(model)}`;
 const isJudgeExcluded = (model: string, judge: string) => panelFamily(model) === panelFamily(judge) || bareModel(model) === bareModel(judge);
 function panelDuplicates(models: string[]): string[] {
   const first = new Map<string, string>();
   const dups: string[] = [];
   for (const m of models) {
-    const canon = canonicalPanelModel(m);
+    const canon = bareModel(m);
     const prev = first.get(canon);
     if (prev) dups.push(`${m} duplicates ${prev}`);
     else first.set(canon, m);
   }
   return dups;
 }
-/** Each panel model's vote weight: 1.0 per provider family, split evenly across deduplicated models; the judge's family is left out. */
+/** Each panel model's vote weight: 1.0 per provider family, split evenly across deduplicated models; the judge's family and opaque router ids are left out. */
 export function panelWeights(models: string[], judge: string): Map<string, number> {
   const byFamily = new Map<string, string[]>();
   const seen = new Set<string>();
   for (const m of models) {
-    const canon = canonicalPanelModel(m);
-    if (isJudgeExcluded(m, judge) || seen.has(canon)) continue;
+    const canon = bareModel(m);
+    if (isJudgeExcluded(m, judge) || opaqueRoutedModel(m) || seen.has(canon)) continue;
     seen.add(canon);
     const fam = panelFamily(m);
     byFamily.set(fam, [...(byFamily.get(fam) ?? []), m]);
@@ -389,17 +405,19 @@ const panelFamilies = (weights: Map<string, number>) => new Set([...weights.keys
 export const labellerModels = (l: ModelLabeller | null | undefined) => (l ? panelModels(l.model) ?? [l.model] : []);
 
 /** R126: what a model labeller in `## Scoring` needs before its labels can stand in for people's. */
-function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: string, arms: string[]): string[] {
+function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: string, arms: string[], minFamilies = PANEL_MIN_FAMILIES): string[] {
   const panel = panelModels(l.model);
   if (panel && !panel.every(m => MODEL_ID.test(m))) return ['labels-by: a panel names each model as <provider>/<model>, comma-separated: panel <provider/model>, <provider/model>, ...'];
   if (!panel && !MODEL_ID.test(l.model)) return [`labels-by: says people, construction or rule, or for a judge that grades code names a third-family model as <provider>/<model>, such as ${MODEL_LABELLER_DEFAULT} (R126)`];
   const errors: string[] = [];
   if (!/^code\b/i.test(kv['label-kind'] ?? '')) errors.push(`label-kind: code (model-made labels count only for a judge that grades code; labels for anything else, quality and taste included, come from people, construction or a rule) (R126, R124)`);
   if (panel) {
+    const opaque = panel.filter(opaqueRoutedModel);
+    if (opaque.length) errors.push(`labels-by: ${opaque.join(', ')} uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)`);
     const dups = panelDuplicates(panel);
     if (dups.length) errors.push(`labels-by: panel lists the same model through multiple routes (${dups.join(', ')}); list each model once`);
     const families = panelFamilies(panelWeights(panel, judge));
-    if (families < PANEL_MIN_FAMILIES) errors.push(`labels-by: the panel needs models from at least ${PANEL_MIN_FAMILIES} provider families once the judge's family (${panelFamily(judge)}) is left out; it has ${families}`);
+    if (families < minFamilies) errors.push(`labels-by: the panel needs models from at least ${minFamilies} provider families once the judge's family (${panelFamily(judge)}) is left out; it has ${families}`);
   } else {
     const family = modelFamily(l.model);
     const families = [modelFamily(judge), ...new Set(arms.map(modelFamily))];
@@ -415,7 +433,7 @@ function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: str
 }
 
 export interface AnchorCheck { labeller: string; n: number; right: number; need_n: number | null; need_right: number | null; frozen: boolean }
-export interface PanelCheck { models: string[]; excluded: string[]; families: number; rows: number; cant_tell: number }
+export interface PanelCheck { models: string[]; excluded: string[]; families: number; rows: number; cant_tell: number; max_cant_tell_pct?: number }
 export interface JudgeLabelCheck { ok: boolean; judge: string; n: number; kappa: number | null; need_n: number; need_kappa: number; problems: string[]; arms: Array<{ arm: string; n: number; kappa: number | null }>; labels_by?: string; anchors?: AnchorCheck | null; panel?: PanelCheck }
 
 /** Cohen's kappa over paired categorical labels; null when chance agreement is total (every label one class). */
@@ -499,18 +517,22 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
   const need_kappa = Math.max(JUDGE_MIN_KAPPA, scoring.agreement ?? 0);
   const problems: string[] = [];
   const panelList = scoring.labeller && scoring.judge ? panelModels(scoring.labeller.model) : null;
+  const minPanelFamilies = scoring.min_panel_families ?? PANEL_MIN_FAMILIES;
+  const maxCantTellPct = scoring.max_cant_tell_pct ?? PANEL_MAX_CANT_TELL_PCT;
   let panel: PanelCheck | undefined;
   if (panelList) {
     const weights = panelWeights(panelList, scoring.judge!);
+    const opaque = panelList.filter(opaqueRoutedModel);
     const dups = panelDuplicates(panelList);
     if (!panelList.every(m => MODEL_ID.test(m))) problems.push('labels-by: a panel names each model as <provider>/<model>');
+    if (opaque.length) problems.push(`labels-by: ${opaque.join(', ')} uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)`);
     if (dups.length) problems.push(`labels-by: panel lists the same model through multiple routes (${dups.join(', ')}); list each model once`);
-    if (panelFamilies(weights) < PANEL_MIN_FAMILIES) problems.push(`labels-by: the panel needs models from at least ${PANEL_MIN_FAMILIES} provider families once the judge's family (${panelFamily(scoring.judge!)}) is left out; it has ${panelFamilies(weights)}`);
+    if (panelFamilies(weights) < minPanelFamilies) problems.push(`labels-by: the panel needs models from at least ${minPanelFamilies} provider families once the judge's family (${panelFamily(scoring.judge!)}) is left out; it has ${panelFamilies(weights)}`);
     const labelled = panelRows(labelsText, weights, 'human', 'labels');
     labelsText = labelled.text;
     problems.push(...labelled.problems);
     if (anchorsText !== null) { const answered = panelRows(anchorsText, weights, 'label', 'anchors'); anchorsText = answered.text; problems.push(...answered.problems); }
-    panel = { models: [...weights.keys()], excluded: panelList.filter(m => isJudgeExcluded(m, scoring.judge!)), families: panelFamilies(weights), rows: 0, cant_tell: 0 };
+    panel = { models: [...weights.keys()], excluded: panelList.filter(m => isJudgeExcluded(m, scoring.judge!)), families: panelFamilies(weights), rows: 0, cant_tell: 0, max_cant_tell_pct: maxCantTellPct };
   }
   const pairs: Array<[string, string]> = [];
   const ids = new Set<string>();
@@ -535,9 +557,9 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
     pairs.push([String(row.human), String(row.judge)]);
     if (arm) byArm.set(arm, [...(byArm.get(arm) ?? []), [String(row.human), String(row.judge)]]); else unarmed++;
   });
-  const overCantTell = (c: { rows: number; cant_tell: number }) => c.rows > 0 && 100 * c.cant_tell > PANEL_MAX_CANT_TELL_PCT * c.rows;
-  if (panel && overCantTell(panel)) problems.push(`the panel can't tell ${panel.cant_tell} of ${panel.rows} rows, above ${PANEL_MAX_CANT_TELL_PCT}%; a judge checked only on the rows the panel agrees on hides its hard cases`);
-  if (panel && scoring.per_arm) for (const [arm, c] of cantByArm) if (arm && overCantTell(c)) problems.push(`arm ${arm}: the panel can't tell ${c.cant_tell} of its ${c.rows} rows, above ${PANEL_MAX_CANT_TELL_PCT}%`);
+  const overCantTell = (c: { rows: number; cant_tell: number }) => c.rows > 0 && 100 * c.cant_tell > maxCantTellPct * c.rows;
+  if (panel && overCantTell(panel)) problems.push(`the panel can't tell ${panel.cant_tell} of ${panel.rows} rows, above ${maxCantTellPct}%; a judge checked only on the rows the panel agrees on hides its hard cases`);
+  if (panel && scoring.per_arm) for (const [arm, c] of cantByArm) if (arm && overCantTell(c)) problems.push(`arm ${arm}: the panel can't tell ${c.cant_tell} of its ${c.rows} rows, above ${maxCantTellPct}%`);
   const kappa = cohensKappa(pairs);
   if (pairs.length < need_n) problems.push(`${pairs.length} labelled outputs, needs ${need_n}`);
   if (pairs.length && kappa === null) problems.push('every label is one class, so agreement is undefined; label outputs of every kind the judge scores');
@@ -558,4 +580,10 @@ export function checkJudgeLabels(scoring: ScoringCheck, labelsText: string, plan
   return { ok: problems.length === 0, judge: scoring.judge ?? 'none', n: pairs.length, kappa, need_n, need_kappa, problems, arms, labels_by: scoring.labeller.model, anchors: anchors.check, ...(panel ? { panel } : {}) };
 }
 
-export const renderJudgeLabels = (c: JudgeLabelCheck) => (c.panel ? `JUDGE_PANEL: families=${c.panel.families} models=${c.panel.models.join(',')}${c.panel.excluded.length ? ` excluded=${c.panel.excluded.join(',')}` : ''} cant_tell=${c.panel.cant_tell}/${c.panel.rows} share=${c.panel.rows ? Math.round((100 * c.panel.cant_tell) / c.panel.rows) : 0}% max=${PANEL_MAX_CANT_TELL_PCT}%\n` : '') + (c.anchors ? `JUDGE_ANCHORS: ${c.anchors.need_right !== null && c.anchors.right >= c.anchors.need_right && c.anchors.n === c.anchors.need_n && c.anchors.frozen ? 'ok' : 'missed'} labeller=${c.anchors.labeller} right=${c.anchors.right}/${c.anchors.n} pass=${c.anchors.need_right ?? '?'} frozen=${c.anchors.frozen ? 'match' : 'mismatch'}\n` : '') + c.arms.map(a => `JUDGE_ARM: ${a.arm} n=${a.n} kappa=${a.kappa === null ? 'undefined' : a.kappa.toFixed(2)} bar=${c.need_kappa}\n`).join('') + `JUDGE_AGREEMENT: ${c.ok ? 'ok' : 'unchecked'} judge=${c.judge} n=${c.n}/${c.need_n} kappa=${c.kappa === null ? 'undefined' : c.kappa.toFixed(2)} bar=${c.need_kappa}${c.labels_by ? ` labels_by=${c.labels_by}` : ''}\n` + (c.labels_by ? `JUDGE_RESULTS_LINE: ${thirdModelLine(c.labels_by, c.judge)}\n` : '');
+const formatPanelShare = (cantTell: number, rows: number, maxPct: number) => {
+  if (!rows) return '0';
+  if ((100 * cantTell) % rows === 0) return String((100 * cantTell) / rows);
+  const pct = (100 * cantTell) / rows;
+  return 100 * cantTell > maxPct * rows && Number(pct.toFixed(1)) <= maxPct ? pct.toFixed(2) : pct.toFixed(1);
+};
+export const renderJudgeLabels = (c: JudgeLabelCheck) => (c.panel ? `JUDGE_PANEL: families=${c.panel.families} models=${c.panel.models.join(',')}${c.panel.excluded.length ? ` excluded=${c.panel.excluded.join(',')}` : ''} cant_tell=${c.panel.cant_tell}/${c.panel.rows} share=${formatPanelShare(c.panel.cant_tell, c.panel.rows, c.panel.max_cant_tell_pct ?? PANEL_MAX_CANT_TELL_PCT)}% max=${c.panel.max_cant_tell_pct ?? PANEL_MAX_CANT_TELL_PCT}%\n` : '') + (c.anchors ? `JUDGE_ANCHORS: ${c.anchors.need_right !== null && c.anchors.right >= c.anchors.need_right && c.anchors.n === c.anchors.need_n && c.anchors.frozen ? 'ok' : 'missed'} labeller=${c.anchors.labeller} right=${c.anchors.right}/${c.anchors.n} pass=${c.anchors.need_right ?? '?'} frozen=${c.anchors.frozen ? 'match' : 'mismatch'}\n` : '') + c.arms.map(a => `JUDGE_ARM: ${a.arm} n=${a.n} kappa=${a.kappa === null ? 'undefined' : a.kappa.toFixed(2)} bar=${c.need_kappa}\n`).join('') + `JUDGE_AGREEMENT: ${c.ok ? 'ok' : 'unchecked'} judge=${c.judge} n=${c.n}/${c.need_n} kappa=${c.kappa === null ? 'undefined' : c.kappa.toFixed(2)} bar=${c.need_kappa}${c.labels_by ? ` labels_by=${c.labels_by}` : ''}\n` + (c.labels_by ? `JUDGE_RESULTS_LINE: ${thirdModelLine(c.labels_by, c.judge)}\n` : '');

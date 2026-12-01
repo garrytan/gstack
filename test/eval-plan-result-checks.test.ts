@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { checkPrereg } from '../lib/eval-plan';
-import { anchorSetDigest, CANT_TELL, checkDecisions, checkJudgeLabels, checkScoring, cohensKappa, JUDGE_LABELS_RAISED_SINCE, MODEL_LABELLER_DEFAULT, modelFamily, panelFamily, panelLabel, panelWeights, renderJudgeLabels, thirdModelLine } from '../lib/eval-plan-checks';
+import { anchorSetDigest, CANT_TELL, checkDecisions, checkJudgeLabels, checkScoring, cohensKappa, JUDGE_LABELS_RAISED_SINCE, MODEL_LABELLER_DEFAULT, modelFamily, PANEL_MAX_CANT_TELL_PCT_LEGACY, PANEL_RULES_RAISED_SINCE, panelFamily, panelLabel, panelWeights, renderJudgeLabels, thirdModelLine } from '../lib/eval-plan-checks';
 import { checkResults } from '../lib/eval-plan-report';
 
 const BIN = path.resolve(import.meta.dir, '..', 'bin', 'gstack-eval-plan');
@@ -374,7 +374,7 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
   const FIVE = `${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}, ${GROK}`;
   const FROZEN = anchorSetDigest(Array.from({ length: 12 }, (_, i) => ({ id: `anchor-${i}`, expected: 'bug' })));
   const PANEL = `labels-by: panel ${FIVE}\nlabel-kind: code\nblind: yes\nanchors: 12 frozen in anchors.jsonl\nanchor-pass: 11\nanchors-digest: ${FROZEN}\n`;
-  const late = (extra: string) => prereg({ frozen: '2026-11-25', scoring: SCORING('gpt-6-astra', 'labels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items\n' + extra) }); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 sample size in mdd fixture, not the panel cap
+  const late = (extra: string, frozen: string | null = PANEL_RULES_RAISED_SINCE) => (frozen === null ? prereg({ scoring: SCORING('gpt-6-astra', 'labels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items\n' + extra) }).replace(/^frozen:.*\n/, '') : prereg({ frozen, scoring: SCORING('gpt-6-astra', 'labels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items\n' + extra) })); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 sample size in mdd fixture, not the panel cap
   const flip = (l: unknown) => (l === 'pass' ? 'fail' : l === 'fail' ? 'pass' : 'feature');
   /** Label rows with all weighted families agreeing with the old "human" label, except ties (1.5 vs 1.5) on rows selected by tie(i); the judge-family Astra always dissents. */
   const voted = (text: string, split: number | ((i: number) => boolean) = 0) => {
@@ -427,6 +427,24 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     expect(renderJudgeLabels(exact15)).toMatch(/^JUDGE_PANEL: .* cant_tell=18\/120 share=15% max=15%\n/);
     expect(checkJudgeLabels(s, voted(labels(120, 10), i => i < 10 || (i >= 60 && i < 69)), arms, anchors(12)).problems).toEqual(["the panel can't tell 19 of 120 rows, above 15%; a judge checked only on the rows the panel agrees on hides its hard cases", "arm claude-opus-5-5: the panel can't tell 10 of its 60 rows, above 15%"]);
     expect(checkJudgeLabels(s, voted(labels(100, 10), i => i < 5 || (i >= 50 && i < 55)), arms, anchors(12)).problems).toEqual(['90 labelled outputs, needs 100']);
+    const frac = checkJudgeLabels(s, voted(labels(26, 2), i => i < 2 || (i >= 13 && i < 15)), arms, anchors(12));
+    expect(renderJudgeLabels(frac)).toMatch(/^JUDGE_PANEL: .* cant_tell=4\/26 share=15\.4% max=15%\n/);
+  });
+
+  test('plans frozen before PANEL_RULES_RAISED_SINCE keep the legacy panel bounds', () => {
+    const twoPanel = PANEL.replace(FIVE, `${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}`);
+    const oldPlan = checkPrereg(late(twoPanel, '2026-11-25'));
+    expect(oldPlan.scoring.errors).toEqual([]);
+    const oldVoted = (text: string, split: (i: number) => boolean) => text.trim().split('\n').map((l, i) => {
+      const { human, ...row } = JSON.parse(l);
+      const t = split(i);
+      return JSON.stringify({ ...row, votes: { [NEON]: human, [CARBON]: human, [OPUS]: t ? flip(human) : human, [ASTRA]: flip(human) } });
+    }).join('\n') + '\n';
+    const oldAnchors = Array.from({ length: 12 }, (_, i) => JSON.stringify({ id: `anchor-${i}`, expected: 'bug', votes: { [NEON]: 'bug', [CARBON]: 'bug', [OPUS]: 'bug', [ASTRA]: 'feature' } })).join('\n') + '\n';
+    const oldOk = checkJudgeLabels(oldPlan.scoring, oldVoted(labels(125, 10), i => i < 12 || (i >= 63 && i < 75)), arms, oldAnchors);
+    expect(oldOk).toMatchObject({ ok: true, n: 101, panel: { families: 2, rows: 125, cant_tell: 24, max_cant_tell_pct: PANEL_MAX_CANT_TELL_PCT_LEGACY } });
+    expect(renderJudgeLabels(oldOk)).toMatch(new RegExp(`^JUDGE_PANEL: families=2 .* max=${PANEL_MAX_CANT_TELL_PCT_LEGACY}%\n`));
+    expect(checkPrereg(late(twoPanel, null)).scoring.errors).toEqual(["labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
   });
 
   test('with per-arm, each arm is held to the 15% can\'t-tell cap, and can\'t-tell rows are still validated', () => {
@@ -462,6 +480,19 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
     expect(checkPrereg(late(PANEL.replace(FIVE, `${NEON}, ${CARBON}, mistral/mistral-large, mistralai/codestral-2501`))).scoring.errors).toEqual(["labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
     const dupScoring = checkPrereg(late(PANEL.replace(FIVE, `${NEON}, openrouter/gemini-4-neon, ${CARBON}, ${OPUS}, ${GROK}`))).scoring;
     expect(checkJudgeLabels(dupScoring, voted(labels(100, 10)), arms, anchors(12)).problems).toContain('labels-by: panel lists the same model through multiple routes (openrouter/gemini-4-neon duplicates google/gemini-4-neon); list each model once');
+    expect(panelFamily('particle/particle-1')).toBe('deepseek');
+    expect(panelFamily('particle-ai/particle-1')).toBe('deepseek');
+    expect(panelFamily('openrouter/particle-1')).toBe('deepseek');
+    expect(panelFamily('openrouter/anthropic/claude-opus-5-5')).toBe('anthropic');
+    expect(panelWeights(['particle/particle-1', 'particle-ai/particle-1', NEON], 'gpt-6.2-astra')).toEqual(new Map([['particle/particle-1', 1], [NEON, 1]]));
+    expect(panelWeights(['particle-ai/particle-1', DEEPSEEK, NEON, OPUS], 'gpt-6.2-astra')).toEqual(new Map([['particle-ai/particle-1', 0.5], [DEEPSEEK, 0.5], [NEON, 1], [OPUS, 1]]));
+    expect([...panelWeights(['particle-ai/particle-1', NEON, OPUS, GROK], DEEPSEEK).keys()]).toEqual([NEON, OPUS, GROK]);
+    expect(panelWeights(['openrouter/auto', NEON, GROK], 'gpt-6.2-astra')).toEqual(new Map([[NEON, 1], [GROK, 1]]));
+    expect(panelWeights(['thinkingmachines/inkling-2-small', 'openrouter/thinkingmachines/inkling-2-small', NEON, OPUS], 'gpt-6.2-astra')).toEqual(new Map([['thinkingmachines/inkling-2-small', 1], [NEON, 1], [OPUS, 1]]));
+    expect(checkPrereg(late(PANEL.replace(FIVE, `particle/particle-1, particle-ai/particle-1, ${NEON}, ${OPUS}`))).scoring.errors).toEqual(['labels-by: panel lists the same model through multiple routes (particle-ai/particle-1 duplicates particle/particle-1); list each model once']);
+    expect(checkPrereg(late(PANEL.replace(FIVE, `openrouter/auto, ${NEON}, ${GROK}`))).scoring.errors).toEqual(['labels-by: openrouter/auto uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)', "labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
+    expect(checkPrereg(late(PANEL.replace(FIVE, `thinkingmachines/inkling-2-small, openrouter/thinkingmachines/inkling-2-small, ${NEON}, ${OPUS}`))).scoring.errors).toEqual(['labels-by: panel lists the same model through multiple routes (openrouter/thinkingmachines/inkling-2-small duplicates thinkingmachines/inkling-2-small); list each model once']);
+    expect(checkPrereg(late(PANEL.replace(FIVE, `thinkingmachines/inkling-2-small, openrouter/inkling-2-small, ${NEON}`))).scoring.errors).toEqual(['labels-by: openrouter/inkling-2-small uses a router prefix without a recognizable provider family; name the lab (<provider>/<model> or <router>/<provider>/<model>)', 'labels-by: panel lists the same model through multiple routes (openrouter/inkling-2-small duplicates thinkingmachines/inkling-2-small); list each model once', "labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2"]);
   });
 
   test('a panel tie never scores an anchor right, and judge --check fails on the plan\'s own scoring errors', () => {
