@@ -14,7 +14,8 @@
  * setup and gstack-config use when the switch is unset. Exit 0, or 2 on a usage error. Docs: docs/skill-routing-and-contracts.md.
  */
 import {
-  ROUTE_THRESHOLD, SWITCH_DEFAULT, hintLine, installedSkillsDir, readSkillSwitch, routePrompt, scanInstalledSkills,
+  BUG_DISCIPLINE_HINT, ROUTE_THRESHOLD, SWITCH_DEFAULT, hintLine, installedSkillsDir, readSkillSwitch, routePrompt,
+  scanInstalledSkills, shouldEmitBugDiscipline,
 } from '../lib/skill-route';
 
 const USAGE = 'Usage: gstack-skill-route --explain "<prompt>" [--json] [--threshold <n>]\n       gstack-skill-route --default <skill_routing|skill_contracts|destructive_guard|ceo_review_gate|autoplan_gate>';
@@ -41,7 +42,9 @@ const dir = installedSkillsDir();
 const { skills, problems } = scanInstalledSkills(dir);
 const decision = routePrompt(prompt, skills, threshold);
 const sw = readSkillSwitch('skill_routing');
-const hint = decision.route ? hintLine(decision.route, '', decision.routes[1]) : null;
+const hint = decision.route
+  ? hintLine(decision.route, '', decision.routes[1])
+  : (shouldEmitBugDiscipline(prompt, decision) ? BUG_DISCIPLINE_HINT : null);
 const routes = decision.route ? decision.routes.map(r => r.skill) : [];
 if (args.includes('--json')) {
   process.stdout.write(`${JSON.stringify({

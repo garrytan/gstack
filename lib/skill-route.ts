@@ -647,6 +647,50 @@ function codexHintLine(route: RouteCandidate, extra: string, also?: RouteCandida
   return head + ask + (extra.trim() ? ` ${extra.replace(/\s+/g, ' ').trim()}` : '');
 }
 
+const WORKFLOW_SLASH_NAMES = new Set([
+  'office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review',
+  'design-consultation', 'review', 'design-review', 'devex-review', 'qa', 'qa-only', 'ship', 'gstack-ship',
+  'land-and-deploy', 'document-release', 'build-check', 'codex', 'claude-code', 'retro', 'canary',
+]);
+
+const EXTRA_BUG_SIGNAL = new RegExp(
+  String.raw`\b(?:returns|returning|returned|gives|giving|gave|throws|throwing|threw|(?:responds|responded|responding) with)\s+(?:an?\s+)?(?:http\s+)?[45]\d\d\b`
+  + String.raw`|\b(?:sql injection|path traversal|command injection|xss|ssrf|csrf|race condition|deadlock|off-by-one`
+  + String.raw`|infinite loop|stack overflow|null pointer|segfault|segmentation fault|use-after-free|buffer overflow`
+  + String.raw`|out of bounds|index out of range|(?:does not|doesn't|won't|failed to) compile`
+  + String.raw`|(?:compile|compilation|build|syntax|runtime|type) error|null reference)\b|\bpanic:|\b(?:cs|ts)\d{4}\b`,
+);
+
+const CODE_BUG_SIGNAL = /\b(?:CS|TS)\d{4}\b|\bpanic:\s/;
+
+export const BUG_DISCIPLINE_HINT =
+  'gstack bug-fix discipline (UserPromptSubmit hook; off: gstack-config set skill_routing off): '
+  + '(1) Minimal diff: fix the root cause with the smallest change in the fewest files; skip new abstractions, classes, or drive-by refactors when a targeted edit solves it. '
+  + '(2) Protect existing tests: never edit, weaken, skip, or overwrite a passing test or verified snapshot; if one fails after your edit, treat it as a bug in your patch. '
+  + '(3) Verify: leave a focused regression test or runnable check reproducing the issue that passes with neighboring existing tests.';
+
+function hasExplicitWorkflowInvoke(prompt: string, host: HookHost = 'claude'): boolean {
+  const prose = promptWindow(splitCode(prompt).prose);
+  const re = host === 'codex'
+    ? /(?:^|[\s(])[/$]([a-z][a-z0-9-]*)(?=$|[\s.,;:!?)\]])/gi
+    : /(?:^|[\s(])\/([a-z][a-z0-9-]*)(?=$|[\s.,;:!?)\]])/gi;
+  for (const m of prose.matchAll(re)) {
+    const raw = m[1].toLowerCase();
+    if (WORKFLOW_SLASH_NAMES.has(raw) || WORKFLOW_SLASH_NAMES.has(raw.replace(/^gstack-/, ''))) return true;
+  }
+  return false;
+}
+
+export function shouldEmitBugDiscipline(prompt: string, decision: RouteDecision, host: HookHost = 'claude'): boolean {
+  if (decision.route) return false;
+  if (decision.reason !== 'below-threshold' && decision.reason !== 'mention') return false;
+  if (hasExplicitWorkflowInvoke(prompt, host)) return false;
+  if (bugReport(prompt)) return true;
+  if (featureTitled(promptWindow(splitCode(prompt, EXCEPTION_NAME).prose))) return false;
+  const { prose, code } = splitCode(prompt);
+  return EXTRA_BUG_SIGNAL.test(lowered(promptWindow(prose))) || CODE_BUG_SIGNAL.test(promptWindow(code));
+}
+
 /** First sentence under a skill body's first "Step 1", "Phase 1" or "How to work" heading, plain text, at most 200 chars; '' without one. */
 export function firstStep(skillMd: string): string {
   const m = /^#{2,3}\s+(?:Step\s*0*1\b|Phase\s*0*1\b|How to work\b).*$/im.exec(skillMd);

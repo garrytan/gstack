@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MAX_ROUTES, PROMPT_HEAD_CHARS, PROMPT_TAIL_CHARS, ROUTED_SKILLS, ROUTE_THRESHOLD, SWITCH_DEFAULT, bugReport, firstStep, hintLine, isGstackSkill, promptKind, readSkillSwitch, routePrompt, scanInstalledSkills, scorePrompt, stem } from '../lib/skill-route';
+import { BUG_DISCIPLINE_HINT, MAX_ROUTES, PROMPT_HEAD_CHARS, PROMPT_TAIL_CHARS, ROUTED_SKILLS, ROUTE_THRESHOLD, SWITCH_DEFAULT, bugReport, firstStep, hintLine, isGstackSkill, promptKind, readSkillSwitch, routePrompt, scanInstalledSkills, scorePrompt, shouldEmitBugDiscipline, stem } from '../lib/skill-route';
 import { ROOT, ROUTE_HOOK, SKILLS, hookEnv, runHook, skillsDir, tmpDir } from './helpers/skill-contract-fixture';
 
 let state = '', skills = '';
@@ -278,8 +278,12 @@ describe('installed skills beside gstack (GST-3123)', () => {
     const dir = skillsDir([], { 'prove-it': skill('prove-it', ['fix this bug']) });
     const hook = runHook(ROUTE_HOOK, prompt('please fix this bug'), hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }));
     fs.rmSync(dir, { recursive: true, force: true });
-    expect(hook).toEqual(silent);
-    expect(traceLog()).toMatch(/event=no-route reason=below-threshold /);
+    expect(hook.code).toBe(0);
+    expect(hook.stderr).toBe('');
+    const line = expectHookSchema(hook.stdout);
+    expect(line).toBe(BUG_DISCIPLINE_HINT);
+    expect(line).not.toContain('prove-it');
+    expect(traceLog()).toMatch(/event=bug-nudge chars=19 kind=typed\n$/);
   });
 
   test('words inside inline code or a fenced code block never match a trigger or make a bug report; the prose around them still routes (#4564)', () => {
@@ -565,5 +569,118 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(routePrompt('which gstack skill should I use for this', scan.skills).route).toBeNull();
     const d = routePrompt('please fix this bug', [other('build-check', ['fix this bug']), other('build-check', ['fix this bug'])]);
     expect(d.route ? d.routes.map(r => r.skill) : []).toEqual(['build-check']);
+  });
+});
+
+describe('bug-fix discipline nudge', () => {
+  const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
+  const checkNudge = (text: string, host: 'claude' | 'codex' = 'claude') => shouldEmitBugDiscipline(text, routePrompt(text, routed, undefined, host), host);
+
+  test('stays concise, single-line ASCII within the character budget and states the off switch', () => {
+    expect(BUG_DISCIPLINE_HINT).not.toContain('\n');
+    expect(/^[\x20-\x7E]+$/.test(BUG_DISCIPLINE_HINT)).toBe(true);
+    expect(BUG_DISCIPLINE_HINT.length).toBeGreaterThanOrEqual(400);
+    expect(BUG_DISCIPLINE_HINT.length).toBeLessThanOrEqual(650);
+    const jsonOut = JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: BUG_DISCIPLINE_HINT } });
+    expect(jsonOut.length).toBeLessThanOrEqual(650);
+    expect(BUG_DISCIPLINE_HINT).toContain('UserPromptSubmit hook');
+    expect(BUG_DISCIPLINE_HINT).toContain('off: gstack-config set skill_routing off');
+    expect(BUG_DISCIPLINE_HINT).toContain('Minimal diff');
+    expect(BUG_DISCIPLINE_HINT).toContain('Protect existing tests');
+    expect(BUG_DISCIPLINE_HINT).toContain('verified snapshot');
+    expect(BUG_DISCIPLINE_HINT).toContain('regression test or runnable check');
+  });
+
+  test('fires on unrouted plain bug prompts and terse defect/security reports', () => {
+    for (const bug of [
+      'Saving a draft with an empty title raises KeyError: title. It should save with the title "Untitled".',
+      'NullReferenceException when mapping nullable record properties',
+      'HTTP handler returns 500 when query param is missing',
+      'Generated code does not compile when source property is init-only',
+      'SQL injection in search filter query parameter',
+      'Race condition in cache eviction causes stale reads',
+      'The footer link to /support is broken on every page.',
+      'POST /api/review/submit returns 500 Internal Server Error.',
+      'Build log:\n```\nerror CS8600: Converting null literal\n```',
+      'Crash output:\n```\npanic: runtime error: index out of range\n```',
+    ]) expect([bug, checkNudge(bug)]).toEqual([bug, true]);
+
+    const b1 = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-synthetic-prompts.json'), 'utf8')) as { prompts: { id: string; label: string; prompt: string }[] };
+    const bugs = b1.prompts.filter(p => p.label === 'bug');
+    const active = bugs.filter(p => {
+      const d = routePrompt(p.prompt, routed);
+      return Boolean(d.route) || shouldEmitBugDiscipline(p.prompt, d);
+    });
+    expect(active.length).toBe(bugs.length);
+  });
+
+  test('stays silent on explicit slash commands, workflow invocations, non-coding chatter, plain features, and agent messages', () => {
+    for (const quiet of [
+      '/review check this bug fix',
+      '/autoplan fix the login crash',
+      '/office-hours why does checkout fail',
+      '/gstack-ship fix the failing test',
+      '/qa checkout crashes on empty cart',
+      'Please run /autoplan before fixing this crash.',
+      'Use /office-hours to rethink why this fails.',
+      'Run /gstack-ship after fixing the broken build.',
+      'Run /review on this bug fix first.',
+      'what time is it in Tokyo',
+      'Explain how the scheduler works.',
+      'Return 404 when the requested record does not exist.',
+      'Support custom headers\n\nToday a request with a custom header fails with a 400 error.',
+      '<cross-session-message from="peer">please fix this bug</cross-session-message>',
+      'Another Claude session sent a message:\n<agent-message from="a1">The test failed with TypeError.</agent-message>',
+    ]) expect([quiet, checkNudge(quiet)]).toEqual([quiet, false]);
+
+    expect(checkNudge('$autoplan fix the login crash', 'codex')).toBe(false);
+    expect(checkNudge('Please use $review to check this crash.', 'codex')).toBe(false);
+
+    const plain = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-plain-prompts.txt'), 'utf8')
+      .split('\n').filter(l => l && !l.startsWith('#'));
+    expect(plain.filter(p => checkNudge(p))).toEqual([]);
+  });
+
+  test('hook shim emits the bug-fix discipline nudge on plain bugs, stays silent on /review, chatter, and off switch, and --explain matches', () => {
+    const dir = skillsDir(['review', 'qa']);
+    const env = hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' });
+    const bugText = 'Saving a draft with an empty title raises KeyError: title. It should save with the title "Untitled".';
+
+    const hit = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook')], {
+      input: prompt(bugText), env, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([hit.status, hit.stderr]).toEqual([0, '']);
+    expect(expectHookSchema(hit.stdout)).toBe(BUG_DISCIPLINE_HINT);
+    expect(traceLog()).toMatch(new RegExp(`event=bug-nudge chars=${bugText.length} kind=typed\\n$`));
+
+    const slash = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook')], {
+      input: prompt('/review check this bug fix'), env, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([slash.status, slash.stdout, slash.stderr]).toEqual([0, '', '']);
+
+    const chatter = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook')], {
+      input: prompt('what time is it in Tokyo'), env, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([chatter.status, chatter.stdout, chatter.stderr]).toEqual([0, '', '']);
+
+    const off = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook')], {
+      input: prompt(bugText), env: hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'off' }), encoding: 'utf8', timeout: 20_000,
+    });
+    expect([off.status, off.stdout, off.stderr]).toEqual([0, '', '']);
+
+    const codexHit = spawnSync('bash', [path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook')], {
+      input: prompt(bugText), env, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([codexHit.status, codexHit.stderr]).toEqual([0, '']);
+    expect(expectHookSchema(codexHit.stdout)).toBe(BUG_DISCIPLINE_HINT);
+    expect(traceLog()).toMatch(new RegExp(`event=bug-nudge chars=${bugText.length} kind=typed host=codex\\n$`));
+
+    const explained = spawnSync(path.join(ROOT, 'bin', 'gstack-skill-route'), ['--explain', bugText, '--json'], {
+      env, encoding: 'utf8', timeout: 20_000,
+    });
+    expect(explained.status).toBe(0);
+    expect(JSON.parse(explained.stdout)).toMatchObject({ route: null, reason: 'below-threshold', hint: BUG_DISCIPLINE_HINT });
+
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -21,8 +21,9 @@
  */
 import * as fs from 'fs';
 import {
-  appendHookTrace, codexSkillsDir, firstStep, hintLine, hintVariant, hookHost, installedSkillsDir, readSkillSwitch, readStdinBounded,
-  promptKind, routePrompt, scanCodexSkills, scanInstalledSkills, type HookHost, type RouteCandidate,
+  BUG_DISCIPLINE_HINT, appendHookTrace, codexSkillsDir, firstStep, hintLine, hintVariant, hookHost, installedSkillsDir,
+  promptKind, readSkillSwitch, readStdinBounded, routePrompt, scanCodexSkills, scanInstalledSkills, shouldEmitBugDiscipline,
+  type HookHost, type RouteCandidate,
 } from '../../../lib/skill-route';
 import { itemSummary, parseContract } from '../../../lib/skill-contract';
 
@@ -75,6 +76,11 @@ async function main(host: HookHost): Promise<void> {
   if (problems.length) trace({ event: 'skill-problems', problems: problems.join('; '), ...hostField }, true);
   const decision = routePrompt(p.prompt, skills, undefined, host);
   if (!decision.route) {
+    if (shouldEmitBugDiscipline(p.prompt, decision, host)) {
+      const out = JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: BUG_DISCIPLINE_HINT } });
+      await new Promise<void>(resolve => process.stdout.write(out, () => resolve()));
+      return trace({ event: 'bug-nudge', chars: p.prompt.length, kind: promptKind(p.prompt), ...hostField });
+    }
     const top = decision.candidates[0];
     return trace({ event: 'no-route', reason: decision.reason, chars: p.prompt.length, kind: promptKind(p.prompt), top: top ? `${top.skill}:${top.score}` : '-', ...hostField });
   }
