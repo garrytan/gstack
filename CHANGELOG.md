@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.106.3.0] - 2026-12-01
+
+- Ban invented restrictions and hidden restrictive defaults across `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `review/specialists/security.md`, and `capy/skill/gstack/captain.md`: require a concrete named harm, clarify that authorized analysis of the user's own internal records on configured AI endpoints is not public exposure (while still flagging explicit opt-outs and unauthorized third-party end-user data sends), require narrowing options to state coverage cost and never default recommended without named harm (including in `dayOneItems` for vague policy-hold `leave out:` lines), and require verbatim bulk-approval relays. Bumps `/autoplan`'s `shadow-decider` prompt from v1 to v2 (`prompt_version: 2`) to separate new rows from prior v1 rows, and trims redundant prose in touched templates to stay within existing skill-size pins.
+
 ## [1.106.2.0] - 2026-12-01
 
 **Added a Claude Code installer plugin and marketplace catalog so you can add gstack with `/plugin` and install it from Anthropic's plugin directory.** The repository now includes `.claude-plugin/marketplace.json` pointing at a self-contained `plugins/gstack/` bundle with a `SessionStart` check (which warns with the exact one-step fix when `./setup` has not been run yet and stays silent once ready) and a `/gstack:gstack-setup` command. Both clear `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` before calling gstack so plugin sessions always share your normal state root (`~/.gstack` or `GSTACK_HOME`) instead of splitting settings into a separate plugin directory. `docs/claude-plugin.md` documents the install steps, the native-plugin feasibility spike (explaining why serving all skills directly from `CLAUDE_PLUGIN_ROOT` stays deferred), and the directory submission checklist.
