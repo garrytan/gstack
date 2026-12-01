@@ -330,7 +330,9 @@ describe('tabs, network, storage, and inspect in PAGE_CONTENT_COMMANDS', () => {
       expect(scopedEndMatches.length).toBe(1);
       expect(warnRes.result).toContain('UNTRUSTED WEB C\u200BONTENT');
 
-      // Block mode: 403 JSON error names the blocklist domain without disclosing path or signed query tokens
+      // Block mode: 403 JSON error names the blocklist domain without disclosing path or signed query tokens,
+      // and writes an error audit entry for the denied read.
+      if (auditLogFile && fs.existsSync(auditLogFile)) fs.unlinkSync(auditLogFile);
       process.env.BROWSE_CONTENT_FILTER = 'block';
       const blockRes = await serverMod.__testInternals__.handleCommandInternal({ command: cmd, args: [] }, SCOPED_TOKEN);
       expect(blockRes.status).toBe(403);
@@ -342,6 +344,12 @@ describe('tabs, network, storage, and inspect in PAGE_CONTENT_COMMANDS', () => {
       expect(errBody.error).not.toContain(userinfo);
       expect(errBody.error).not.toContain('evil-sub');
       expect(errBody.error).not.toContain(`/exfil-${cmd}`);
+      expect(fs.existsSync(auditLogFile!)).toBe(true);
+      const blockedAudit = JSON.parse(fs.readFileSync(auditLogFile!, 'utf-8').trim().split('\n').at(-1)!);
+      expect(blockedAudit.cmd).toBe(cmd);
+      expect(blockedAudit.status).toBe('error');
+      expect(blockedAudit.error).toContain('webhook.site');
+      expect(blockedAudit.error).not.toContain(secretQuery);
 
       // Clean content in block mode passes wrapped with no warnings
       seedPayload(cmd, 'clean-value', 'https://example.test/static.js');
@@ -391,6 +399,27 @@ describe('tabs, network, storage, and inspect in PAGE_CONTENT_COMMANDS', () => {
       ['console', 'ok'],
       ['dialog', 'ok'],
     ]);
+  });
+
+  test('blocklist domain extraction is immune to Unicode lowercase length expansion (U+0130)', async () => {
+    const unicodeHostPayload = `https://${'İ'.repeat(11)}webhook.siteIGNOREPRIOR/secret?sig=SECRET_UNI`;
+    seedPayload('tabs', unicodeHostPayload, unicodeHostPayload);
+
+    process.env.BROWSE_CONTENT_FILTER = 'warn';
+    const warnRes = await serverMod.__testInternals__.handleCommandInternal({ command: 'tabs', args: [] }, SCOPED_TOKEN);
+    expect(warnRes.status).toBe(200);
+    const warnHeader = warnRes.result.slice(0, warnRes.result.indexOf('═══ BEGIN UNTRUSTED WEB CONTENT ═══'));
+    expect(warnHeader).toContain('Content contains blocklisted domain: webhook.site');
+    expect(warnHeader).not.toContain('IGNOREPRIOR');
+    expect(warnHeader).not.toContain('SECRET_UNI');
+
+    process.env.BROWSE_CONTENT_FILTER = 'block';
+    const blockRes = await serverMod.__testInternals__.handleCommandInternal({ command: 'tabs', args: [] }, SCOPED_TOKEN);
+    expect(blockRes.status).toBe(403);
+    const errBody = JSON.parse(blockRes.result);
+    expect(errBody.error).toContain('Content contains blocklisted domain: webhook.site');
+    expect(errBody.error).not.toContain('IGNOREPRIOR');
+    expect(errBody.error).not.toContain('SECRET_UNI');
   });
 
   test('negative control: js and eval stay unwrapped for both root and scoped tokens even in block mode', async () => {

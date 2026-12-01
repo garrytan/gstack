@@ -1115,6 +1115,36 @@ async function handleCommandInternalImpl(
     });
   }
 
+  const recordOutcome = (status: 'ok' | 'error', extra: { result?: string; error?: string }) => {
+    const duration = Date.now() - startTime;
+    if (!opts?.skipActivity) {
+      emitActivity({
+        type: 'command_end',
+        command,
+        args,
+        url: browserManager.getCurrentUrl(),
+        duration,
+        status,
+        ...extra,
+        tabs: browserManager.getTabCount(),
+        mode: browserManager.getConnectionMode(),
+        clientId: tokenInfo?.clientId,
+      });
+    }
+    writeAuditEntry({
+      ts: new Date().toISOString(),
+      cmd: command,
+      aliasOf: isAliased ? rawCommand : undefined,
+      args,
+      origin: browserManager.getCurrentUrl(),
+      durationMs: duration,
+      status,
+      ...(extra.error !== undefined ? { error: extra.error } : {}),
+      hasCookies: browserManager.hasCookieImports(),
+      mode: browserManager.getConnectionMode(),
+    });
+  };
+
   try {
     let result: string;
 
@@ -1223,6 +1253,7 @@ async function handleCommandInternalImpl(
           result, browserManager.getCurrentUrl(), command,
         );
         if (filterResult.blocked) {
+          recordOutcome('error', { error: filterResult.message });
           return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }) };
         }
         // Datamark text command output only (not html, forms, or structured data)
@@ -1244,67 +1275,12 @@ async function handleCommandInternalImpl(
       }
     }
 
-    // Activity: emit command_end (skipped for chain subcommands)
-    const successDuration = Date.now() - startTime;
-    if (!opts?.skipActivity) {
-      emitActivity({
-        type: 'command_end',
-        command,
-        args,
-        url: browserManager.getCurrentUrl(),
-        duration: successDuration,
-        status: 'ok',
-        result: result,
-        tabs: browserManager.getTabCount(),
-        mode: browserManager.getConnectionMode(),
-        clientId: tokenInfo?.clientId,
-      });
-    }
-
-    writeAuditEntry({
-      ts: new Date().toISOString(),
-      cmd: command,
-      aliasOf: isAliased ? rawCommand : undefined,
-      args,
-      origin: browserManager.getCurrentUrl(),
-      durationMs: successDuration,
-      status: 'ok',
-      hasCookies: browserManager.hasCookieImports(),
-      mode: browserManager.getConnectionMode(),
-    });
+    recordOutcome('ok', { result });
 
     browserManager.resetFailures();
     return { status: 200, result: tabWarning ? `${tabWarning}\n${result}` : result };
   } catch (err: any) {
-    // Activity: emit command_end (error) — skipped for chain subcommands
-    const errorDuration = Date.now() - startTime;
-    if (!opts?.skipActivity) {
-      emitActivity({
-        type: 'command_end',
-        command,
-        args,
-        url: browserManager.getCurrentUrl(),
-        duration: errorDuration,
-        status: 'error',
-        error: err.message,
-        tabs: browserManager.getTabCount(),
-        mode: browserManager.getConnectionMode(),
-        clientId: tokenInfo?.clientId,
-      });
-    }
-
-    writeAuditEntry({
-      ts: new Date().toISOString(),
-      cmd: command,
-      aliasOf: isAliased ? rawCommand : undefined,
-      args,
-      origin: browserManager.getCurrentUrl(),
-      durationMs: errorDuration,
-      status: 'error',
-      error: err.message,
-      hasCookies: browserManager.hasCookieImports(),
-      mode: browserManager.getConnectionMode(),
-    });
+    recordOutcome('error', { error: err.message });
 
     browserManager.incrementFailures();
     let errorMsg = withRefusal(wrapError(err), startTime);

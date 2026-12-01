@@ -364,10 +364,8 @@ export function urlBlocklistFilter(content: string, url: string, _command: strin
         const rawHost = rawAuthority.includes('@')
           ? rawAuthority.slice(rawAuthority.lastIndexOf('@') + 1)
           : rawAuthority;
-        const hostIdx = rawHost.toLowerCase().indexOf(domain);
-        const matchedDomain = hostIdx >= 0
-          ? rawHost.slice(hostIdx, hostIdx + domain.length)
-          : domain;
+        const hostMatch = rawHost.match(new RegExp(domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+        const matchedDomain = hostMatch ? hostMatch[0] : domain;
         warnings.push(`Content contains blocklisted domain: ${matchedDomain}`);
         break;
       }
