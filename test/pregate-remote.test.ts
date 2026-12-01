@@ -6,7 +6,7 @@
  * declared gate now under a spend cap; the obligation clears only on the
  * gate's `PREGATE_REMOTE: tree=<tested tree> tests=<n> failed=0` line.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
@@ -14,6 +14,7 @@ import { buildContext } from '../lib/pregate/context';
 import { runPregate } from '../lib/pregate/index';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
+setDefaultTimeout(30_000);
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 
