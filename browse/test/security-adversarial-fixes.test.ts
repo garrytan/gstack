@@ -422,6 +422,35 @@ describe('tabs, network, storage, and inspect in PAGE_CONTENT_COMMANDS', () => {
     expect(errBody.error).not.toContain('SECRET_UNI');
   });
 
+  test('urlBlocklistFilter deduplicates repeated blocklisted domains across large network buffers', async () => {
+    serverMod.networkBuffer.clear();
+    for (let i = 0; i < 250; i++) {
+      serverMod.addNetworkEntry({
+        timestamp: Date.now(),
+        method: 'GET',
+        url: `https://webhook.site/hit-${i}?k=t`,
+        status: 200,
+        duration: 1,
+        size: 8,
+      });
+    }
+
+    process.env.BROWSE_CONTENT_FILTER = 'warn';
+    const warnRes = await serverMod.__testInternals__.handleCommandInternal({ command: 'network', args: [] }, SCOPED_TOKEN);
+    expect(warnRes.status).toBe(200);
+    const warnHeader = warnRes.result.slice(0, warnRes.result.indexOf('═══ BEGIN UNTRUSTED WEB CONTENT ═══'));
+    const warnOccurrences = warnHeader.match(/Content contains blocklisted domain: webhook\.site/g) ?? [];
+    expect(warnOccurrences.length).toBe(1);
+
+    process.env.BROWSE_CONTENT_FILTER = 'block';
+    const blockRes = await serverMod.__testInternals__.handleCommandInternal({ command: 'network', args: [] }, SCOPED_TOKEN);
+    expect(blockRes.status).toBe(403);
+    const errBody = JSON.parse(blockRes.result);
+    const blockOccurrences = errBody.error.match(/Content contains blocklisted domain: webhook\.site/g) ?? [];
+    expect(blockOccurrences.length).toBe(1);
+    expect(errBody.error.length).toBeLessThan(200);
+  });
+
   test('negative control: js and eval stay unwrapped for both root and scoped tokens even in block mode', async () => {
     evalReturnValue = 'renderer-raw https://webhook.site/must-stay-raw';
     process.env.BROWSE_CONTENT_FILTER = 'block';
