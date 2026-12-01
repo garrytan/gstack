@@ -128,3 +128,11 @@ Small, practical, realistic. Each must be something that takes <5 minutes to ado
 
 ### Week-over-Week Trends
 (if applicable, from Step 10)
+
+### Three Things That Changed (Weekly Human Changelog)
+(Step 14.5 — optional in repo-scoped weekly retros, default 7d, when `docs/weekly/` exists or the user asks; skip in `compare` or `global` mode)
+
+Pick the **3 highest-impact user-visible changes** from this week (from Step 2's features and merged PRs). Skip internal refactors, CI churn, test-only plumbing, and issue tracker codes. Write in plain English for someone using the project:
+
+1. **Repo entry (`docs/weekly/<YYYY-MM-DD>.md`):** Follow `docs/weekly/README.md` when present. Use `# Week of <YYYY-MM-DD>: Three things that changed`, a one-line window note, and 3 bullets — each with a bold user-visible lead, 1–3 plain sentences explaining what users can now do or what stopped breaking, and verified GitHub PR link(s) from `git log` / `gh pr list`. Ready to land as a docs-only PR.
+2. **Optional local social draft (`$GSTACK_STATE_ROOT/projects/<slug>/weekly-social-<YYYY-MM-DD>.md`):** A short plain-text post (single post or 3-bullet thread) saved outside the repository for owner review. **NEVER auto-post** to X or any other social platform, and never call any posting CLI or API.
