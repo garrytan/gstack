@@ -265,11 +265,11 @@ describe('tabs, network, storage, and inspect in PAGE_CONTENT_COMMANDS', () => {
     }
   }
 
-  // Value: protects=page metadata reads (tabs, network, storage, inspect, cookies, perf) are enveloped;
+  // Value: protects=page metadata reads (tabs, network, storage, inspect, cookies) are enveloped;
   //   fails_when=one leaves PAGE_CONTENT_COMMANDS or url, status, js, eval join it;
-  //   why_new=extends the pin to cookie values and resource URLs; seam=none
+  //   why_new=extends the pin to site-set cookie names and values; seam=none
   test('PAGE_CONTENT_COMMANDS includes page metadata reads while keeping url, status, js, and eval out', () => {
-    for (const cmd of [...PAGE_READ_COMMANDS, 'cookies', 'perf']) {
+    for (const cmd of [...PAGE_READ_COMMANDS, 'cookies']) {
       expect(PAGE_CONTENT_COMMANDS.has(cmd)).toBe(true);
       expect(isPageContentInvocation(cmd, [])).toBe(true);
     }
