@@ -1115,17 +1115,17 @@ async function handleCommandInternalImpl(
     });
   }
 
-  const recordOutcome = (status: 'ok' | 'error', extra: { result?: string; error?: string }) => {
-    const duration = Date.now() - startTime;
+  const recordError = (error: string | undefined) => {
+    const errorDuration = Date.now() - startTime;
     if (!opts?.skipActivity) {
       emitActivity({
         type: 'command_end',
         command,
         args,
         url: browserManager.getCurrentUrl(),
-        duration,
-        status,
-        ...extra,
+        duration: errorDuration,
+        status: 'error',
+        error,
         tabs: browserManager.getTabCount(),
         mode: browserManager.getConnectionMode(),
         clientId: tokenInfo?.clientId,
@@ -1137,9 +1137,9 @@ async function handleCommandInternalImpl(
       aliasOf: isAliased ? rawCommand : undefined,
       args,
       origin: browserManager.getCurrentUrl(),
-      durationMs: duration,
-      status,
-      ...(extra.error !== undefined ? { error: extra.error } : {}),
+      durationMs: errorDuration,
+      status: 'error',
+      error,
       hasCookies: browserManager.hasCookieImports(),
       mode: browserManager.getConnectionMode(),
     });
@@ -1253,7 +1253,7 @@ async function handleCommandInternalImpl(
           result, browserManager.getCurrentUrl(), command,
         );
         if (filterResult.blocked) {
-          recordOutcome('error', { error: filterResult.message });
+          recordError(filterResult.message);
           return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }) };
         }
         // Datamark text command output only (not html, forms, or structured data)
@@ -1275,12 +1275,39 @@ async function handleCommandInternalImpl(
       }
     }
 
-    recordOutcome('ok', { result });
+    // Activity: emit command_end (skipped for chain subcommands)
+    const successDuration = Date.now() - startTime;
+    if (!opts?.skipActivity) {
+      emitActivity({
+        type: 'command_end',
+        command,
+        args,
+        url: browserManager.getCurrentUrl(),
+        duration: successDuration,
+        status: 'ok',
+        result: result,
+        tabs: browserManager.getTabCount(),
+        mode: browserManager.getConnectionMode(),
+        clientId: tokenInfo?.clientId,
+      });
+    }
+
+    writeAuditEntry({
+      ts: new Date().toISOString(),
+      cmd: command,
+      aliasOf: isAliased ? rawCommand : undefined,
+      args,
+      origin: browserManager.getCurrentUrl(),
+      durationMs: successDuration,
+      status: 'ok',
+      hasCookies: browserManager.hasCookieImports(),
+      mode: browserManager.getConnectionMode(),
+    });
 
     browserManager.resetFailures();
     return { status: 200, result: tabWarning ? `${tabWarning}\n${result}` : result };
   } catch (err: any) {
-    recordOutcome('error', { error: err.message });
+    recordError(err.message);
 
     browserManager.incrementFailures();
     let errorMsg = withRefusal(wrapError(err), startTime);
