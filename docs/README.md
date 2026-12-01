@@ -15,6 +15,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
+| [Claude Code plugin](claude-plugin.md) | how-to | Install gstack from the Claude Code plugin marketplace, keep state pinned to your normal root, and see why native plugin packaging stays deferred. |
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
 | [Support tiers](support-tiers.md) | reference | Full support (macOS, Linux, Claude, OpenAI) vs minimal support (Windows, Gemini) and what each tier promises. |
 | [Skill deep dives](skills.md) | reference | Philosophy, workflows, and examples for every gstack skill, including review-bot triage. |
@@ -47,6 +48,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [gbrain-sync error lookup](gbrain-sync-errors.md) | reference | Lookup of every `gstack-brain-*` error message with cause and fix. |
 | [GBrain write surfaces](gbrain-write-surfaces.md) | reference | Which GBrain pages gstack reads and writes, and how to verify each surface. |
 | [Workflow memory with Memorable](memorable-workflow-memory.md) | how-to | Connect the optional third-party Memorable recall bridge, consent model, and removal steps. |
+| [Shipped with gstack PR receipt footer](pr-receipt.md) | reference | Opt-in, head-bound PR footer (`pr_receipt_footer`), what each check badge proves, and leak guards. |
 | [Uninstall](uninstall.md) | how-to | Remove gstack cleanly with the uninstall script or manual removal without losing unsaved git work. |
 
 Also at the repository root: [README](../README.md) · [Browser guide and `$B` reference](../BROWSER.md) · [Using GBrain with gstack (full guide)](../USING_GBRAIN_WITH_GSTACK.md) · [Builder ethos](../ETHOS.md) · [Changelog](../CHANGELOG.md).

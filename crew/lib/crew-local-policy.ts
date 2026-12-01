@@ -109,10 +109,28 @@ const POSITIVE_SUBCOMMAND_ALLOWLIST: Record<string, readonly RegExp[]> = {
   go: [/^go (?:test|vet|build)(?: |$)/],
 };
 
-const FORBIDDEN_GIT_ARG_RE = /(?:^| )(?:-c|--config(?:=|$)|--git-dir(?:=|$)|--work-tree(?:=|$)|--no-index|--output(?:=|$)|-o|-F|--file(?:=|$))(?:$| )/;
+const FORBIDDEN_GIT_LONG_FLAGS = [
+  '--config', '--git-dir', '--work-tree', '--no-index', '--output', '--file',
+] as const;
+const FORBIDDEN_GIT_SHORT_FLAGS = ['-c', '-o', '-F'] as const;
 
-const SCOPED_FILE_TOOL_RE = /^(?:Read|Edit|Write|Glob|Grep)\(\/\/[^,()\x00-\x1f]+\/\*\*\)$/;
-const SCOPED_BASH_TOOL_RE = /^Bash\(([^,()\x00-\x1f]+):\*\)$/;
+function hasForbiddenGitFlag(prefix: string): boolean {
+  const tokens = prefix.split(' ');
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    for (const lf of FORBIDDEN_GIT_LONG_FLAGS) {
+      if (tok === lf || tok.startsWith(`${lf}=`)) return true;
+    }
+    for (const sf of FORBIDDEN_GIT_SHORT_FLAGS) {
+      if (tok === sf || tok.startsWith(sf)) return true;
+    }
+  }
+  return false;
+}
+
+const UNSAFE_WORKTREE_CHARS_RE = /[\x00-\x1f\x7f,*?\[\]{}()]/;
+const SCOPED_FILE_TOOL_RE = /^(?:Read|Edit|Write|Glob|Grep)\(\/\/([^\x00-\x1f\x7f,*?\[\]{}()]+)\/\*\*\)$/;
+const SCOPED_BASH_TOOL_RE = /^Bash\(([^,()\x00-\x1f\x7f]+):\*\)$/;
 
 export interface ClaudePermissionPolicy {
   worktree: string;
@@ -184,7 +202,7 @@ export function validateBashAllowPattern(raw: string): string {
         `--allow-bash entry ${JSON.stringify(raw)} is refused by F1 safety bounds (${root} only permits safe test/status subcommands with no leading flags)`,
       );
     }
-    if (root === 'git' && FORBIDDEN_GIT_ARG_RE.test(prefix)) {
+    if (root === 'git' && hasForbiddenGitFlag(prefix)) {
       throw new CrewValidationError(
         'UNSAFE_ALLOW_BASH',
         `--allow-bash entry ${JSON.stringify(raw)} contains a forbidden git flag`,
@@ -200,10 +218,10 @@ export function buildClaudeWorktreePolicy(
   extraBash: readonly string[] = [],
 ): ClaudePermissionPolicy {
   const resolved = path.resolve(worktreePath);
-  if (/[,()\x00-\x1f]/.test(resolved)) {
+  if (UNSAFE_WORKTREE_CHARS_RE.test(resolved) || resolved.split(/[\\/]/).includes('..')) {
     throw new CrewValidationError(
       'UNSAFE_WORKTREE_PATH',
-      `worktree path ${JSON.stringify(resolved)} contains characters that cannot be safely scoped in --allowedTools`,
+      `worktree path ${JSON.stringify(resolved)} contains glob, traversal, or delimiter characters that cannot be safely scoped in --allowedTools`,
     );
   }
   const norm = forwardSlashes(resolved);
@@ -285,7 +303,11 @@ function flagValues(args: readonly string[], flag: string): string[] {
 }
 
 function validateAllowedToolEntry(entry: string): void {
-  if (SCOPED_FILE_TOOL_RE.test(entry)) return;
+  const fileMatch = SCOPED_FILE_TOOL_RE.exec(entry);
+  if (fileMatch) {
+    const scopePath = fileMatch[1]!;
+    if (!scopePath.split('/').includes('..')) return;
+  }
   if (DEFAULT_WORKTREE_BASH_ALLOWLIST.includes(entry)) return;
   const m = SCOPED_BASH_TOOL_RE.exec(entry);
   if (m) {
@@ -338,6 +360,13 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
   const sandboxes = [...flagValues(args, '--sandbox'), ...flagValues(args, '-s')];
   if (sandboxes.length === 0 || sandboxes.some((s) => s !== 'workspace-write')) {
     throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must pass --sandbox workspace-write');
+  }
+  const configs = flagValues(args, '-c');
+  if (!configs.includes('sandbox_workspace_write.network_access=false')) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must disable sandbox network access');
+  }
+  if (!configs.includes('mcp_servers={}')) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must clear inherited mcp_servers={}');
   }
 }
 
@@ -404,6 +433,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
     '--json',
     '-c', 'approval_policy="never"',
     '-c', 'sandbox_workspace_write.network_access=false',
+    '-c', 'mcp_servers={}',
     ...(model ? [`--model=${model}`] : []),
   ];
   assertSafeLaunchArgs('codex', args);

@@ -59,6 +59,11 @@ Options:
   --refresh-registered
                     Refresh every install registered for this checkout (what
                     /gstack-upgrade runs), then print one row per install.
+  -y, --yes         Auto-install pinned, checksum-verified Bun into
+                    ~/.local/share/gstack-bun/<version> (linked into
+                    ~/.local/bin) when Bun is missing or below the security
+                    floor. Same as GSTACK_INSTALL_BUN=1. Never edits shell
+                    profiles.
   -q, --quiet       Suppress progress output.
   -h, --help        Show this help and exit.
 
@@ -226,6 +231,7 @@ CLAUDE_MODEL_SET=0
 LOADOUT_SET=0
 REFRESH_REGISTERED=0
 HOST_FLAG_SET=0
+YES_INSTALL_BUN=0
 HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
@@ -234,7 +240,7 @@ _setup_unknown_option() {
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
-    --refresh-registered --status --no-browser --no-harness-auto --quiet --help; do
+    --refresh-registered --status --no-browser --no-harness-auto --yes --quiet --help; do
     d="$(awk -v a="${bad%%=*}" -v b="$flag" 'BEGIN {
       n = length(a); m = length(b)
       for (i = 0; i <= n; i++) d[i, 0] = i
@@ -294,6 +300,7 @@ while [ $# -gt 0 ]; do
     --refresh-registered) REFRESH_REGISTERED=1; shift ;;
     --no-browser) export GSTACK_SKIP_PLAYWRIGHT=1 GSTACK_SKIP_FONTS=1; shift ;;
     --no-harness-auto) HARNESS_AUTO=0; shift ;;
+    -y|--yes) YES_INSTALL_BUN=1; shift ;;
     -q|--quiet) QUIET=1; shift ;;
     *) _setup_unknown_option "$@"; exit 2 ;;
   esac
@@ -330,25 +337,631 @@ case "$HOST" in
     echo "Unknown --host value: $HOST — nothing was installed or changed. Expected one of: claude (default), codex, kiro, factory, opencode, cursor, copilot, agy (alias antigravity), gemini (alias gemini-cli), slate, openclaw, hermes, gbrain, or auto. Tiers: ./setup --help" >&2; exit 1 ;;
 esac
 
+IS_WINDOWS=0
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
+esac
+
+# ─── Symlink-or-copy helper ───────────────────────────────────
+# On macOS/Linux: create a symlink (existing behavior).
+# On Windows without Developer Mode (MSYS2/Git Bash): plain ln -snf silently
+# creates a frozen file copy that doesn't refresh after `git pull`. We use
+# explicit `cp -R` / `cp -f` so the user gets a real copy and the staleness
+# is reportable (re-run ./setup after pull). Auto-detects file vs dir.
+#
+# INVARIANT: every symlink in this script MUST route through this helper.
+# A raw ln call here will be caught by test/setup-windows-fallback.test.ts
+# (the static-invariant assertion D7).
+#
+# Windows copies are staged: the new copy is built beside the destination and
+# swapped in only when complete, so a failed or interrupted refresh keeps the
+# last working copy. Interruption recovery: a destination that is missing
+# while "$dst.gstack-old.*" exists (killed between the two renames) is
+# restored from it on the next run; stale "$dst.gstack-new.*" partial copies
+# are discarded.
+_link_or_copy() {
+  local src="$1"
+  local dst="$2"
+  local new old leftover
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    for leftover in "$dst".gstack-old.*; do
+      [ -e "$leftover" ] || continue
+      if [ ! -e "$dst" ]; then mv "$leftover" "$dst"; else rm -rf "$leftover"; fi
+    done
+    for leftover in "$dst".gstack-new.*; do
+      [ -e "$leftover" ] && rm -rf "$leftover"
+    done
+    # Unix `ln -snf` accepts a name-only or relative-path source even when the
+    # target doesn't resolve from CWD (e.g. the connect-chrome alias points at
+    # the sibling-relative "gstack/open-gstack-browser"). On Windows the
+    # equivalent semantics don't exist — we'd need a real source on disk to
+    # copy. Skip the alias quietly rather than aborting setup under `set -e`.
+    if [ ! -e "$src" ]; then
+      return 0
+    fi
+    new="$dst.gstack-new.$$"
+    old="$dst.gstack-old.$$"
+    if [ -d "$src" ]; then
+      cp -R "$src" "$new" || { rm -rf "$new"; return 1; }
+    else
+      cp -f "$src" "$new" || { rm -f "$new"; return 1; }
+    fi
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      mv "$dst" "$old" || { rm -rf "$new"; return 1; }
+    fi
+    if ! mv "$new" "$dst"; then
+      [ -e "$old" ] && mv "$old" "$dst"
+      rm -rf "$new"
+      return 1
+    fi
+    rm -rf "$old"
+  else
+    ln -snf "$src" "$dst"
+  fi
+}
+
 # Bun versions come from one sourced file (floor and tested; E1).
 . "$(dirname "$0")/bin/gstack-bun-version.sh" 2>/dev/null || { echo "$0: bin/gstack-bun-version.sh is missing; nothing was installed or changed. Fix: reinstall gstack (git clone https://github.com/garrytan/gstack)" >&2; exit 1; }
-if ! command -v bun >/dev/null 2>&1; then
-  echo "Error: bun is required but not installed." >&2
+
+_SETUP_BUN_LOCK=""
+_SETUP_BUN_TMP=""
+_setup_bun_cleanup() {
+  if [ -n "${_SETUP_BUN_TMP:-}" ]; then
+    rm -rf "$_SETUP_BUN_TMP" 2>/dev/null || true
+    _SETUP_BUN_TMP=""
+  fi
+  if [ -n "${_SETUP_BUN_LOCK:-}" ]; then
+    if [ "$(cat "$_SETUP_BUN_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$_SETUP_BUN_LOCK" 2>/dev/null || true
+    fi
+    _SETUP_BUN_LOCK=""
+  fi
+}
+
+_setup_bun_fail() {
+  _setup_bun_cleanup
+  trap - INT TERM EXIT 2>/dev/null || true
+  echo "$1: $2" >&2
+  echo "Fix: $3" >&2
+  echo "Recovery: $4" >&2
+  echo "See: docs/troubleshooting.md#$5" >&2
+  exit 1
+}
+
+_setup_bun_manual_hint() {
   echo "Install with checksum verification:" >&2
   echo "  BUN_VERSION=\"$GSTACK_BUN_TESTED\"" >&2
   echo '  tmpfile=$(mktemp)' >&2
   echo '  curl -fsSL "https://bun.sh/install" -o "$tmpfile"' >&2
   echo '  echo "Verify checksum before running: sha256sum $tmpfile   # or: shasum -a 256 $tmpfile"' >&2
   echo '  bash "$tmpfile" "bun-v$BUN_VERSION" && rm "$tmpfile"   # the script pins by argument, not by env' >&2
-  exit 1
+}
+
+_setup_bun_reason_header() {
+  if [ "$1" = "missing" ]; then
+    echo "Error: bun is required but not installed." >&2
+    _setup_bun_manual_hint
+  else
+    echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $2 at $3. Nothing was installed or changed." >&2
+    echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
+    echo "Fix: bun upgrade, then re-run ./setup (docs/troubleshooting.md#bun-too-old)" >&2
+  fi
+}
+
+_setup_bun_abs_path() {
+  local p="$1" tail="" dir="" base="" next="" phys="" drv=""
+  [ -n "$p" ] || return 1
+  case "$p" in
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
+        p="$(cygpath -u "$p" 2>/dev/null)" || return 1
+      elif [ "$IS_WINDOWS" -eq 1 ]; then
+        p="$(printf '%s' "$p" | tr '\\' '/')"
+        drv="$(printf '%s' "${p%%:*}" | tr '[:upper:]' '[:lower:]')"
+        p="/$drv${p#?:}"
+      else
+        return 1
+      fi ;;
+  esac
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  case "$p" in
+    /*) ;;
+    *) p="$PWD/$p" ;;
+  esac
+  dir="$p"
+  while [ ! -d "$dir" ]; do
+    base="$(basename "$dir")"
+    [ "$base" = ".." ] && return 1
+    if [ "$base" != "." ] && [ "$base" != "/" ]; then
+      tail="${tail:+/$tail}"
+      tail="$base$tail"
+    fi
+    next="$(dirname "$dir")"
+    if [ "$next" = "$dir" ] || [ "$next" = "." ]; then return 1; fi
+    dir="$next"
+  done
+  phys="$(cd -P "$dir" 2>/dev/null && pwd -P)" || return 1
+  if [ -n "$tail" ]; then
+    printf '%s/%s\n' "${phys%/}" "$tail"
+  else
+    printf '%s\n' "$phys"
+  fi
+}
+
+_setup_bun_link_owned() {
+  local dest="$1" tool_root="$2" is_win="$3"
+  local resolved="" raw_target="" tool_root_real="" f=""
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then return 0; fi
+  if [ -d "$dest" ]; then return 1; fi
+  if [ -L "$dest" ]; then
+    tool_root_real="$(_setup_bun_abs_path "$tool_root" 2>/dev/null || true)"
+    [ -n "$tool_root_real" ] || return 1
+    resolved="$(gstack_realpath "$dest" 2>/dev/null || true)"
+    if [ -z "$resolved" ]; then
+      raw_target="$(readlink "$dest" 2>/dev/null || true)"
+      [ -n "$raw_target" ] || return 1
+      case "$raw_target" in
+        /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+        *) raw_target="$(dirname "$dest")/$raw_target" ;;
+      esac
+      resolved="$(_setup_bun_abs_path "$raw_target" 2>/dev/null || true)"
+    fi
+    [ -n "$resolved" ] || return 1
+    [ ! -d "$resolved" ] || return 1
+    case "$resolved" in
+      "$tool_root_real"/*) return 0 ;;
+    esac
+    return 1
+  fi
+  if [ -f "$dest" ] && _gstack_bun_is_shim "$dest"; then return 1; fi
+  if [ "$is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    for f in "$tool_root"/*/bun.exe "$tool_root"/*/bunx.exe; do
+      [ -f "$f" ] || continue
+      if [ "$dest" -ef "$f" ] || cmp -s "$dest" "$f" 2>/dev/null; then
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+_setup_bun_auto_install() {
+  local reason="$1" old_ver="${2:-}" old_path="${3:-}"
+  local auto_choice="" raw_env="" want="" os="" arch="" target="" sha=""
+  local tool_root="" bin_dir="" tool_dir="" bun_is_win=0 bun_exe="bun" bunx_exe="bunx"
+  local reply="" need_download=1 existing_ver="" bun_tmp="" base_url="" url=""
+  local curl_rc=0 sha_line="" actual_sha="" got_ver="" unpack_src=""
+  local bun_lock="" reap_dir="" lock_wait=0 lock_rc=0 holder="" is_stale=0 kill_err=""
+  local resolved_bun="" same_bun=0 rp_res="" rp_tool="" rp_bin="" other_ver=""
+
+  if [ "$YES_INSTALL_BUN" -eq 1 ]; then
+    auto_choice="yes"
+  elif [ -n "${GSTACK_INSTALL_BUN:-}" ]; then
+    raw_env="$GSTACK_INSTALL_BUN"
+    raw_env="${raw_env#"${raw_env%%[![:space:]]*}"}"
+    raw_env="${raw_env%"${raw_env##*[![:space:]]}"}"
+    case "$raw_env" in
+      1|[Yy]|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]) auto_choice="yes" ;;
+      0|[Nn]|[Nn][Oo]|[Ff][Aa][Ll][Ss][Ee]) auto_choice="no" ;;
+      *) auto_choice="no" ;;
+    esac
+  fi
+
+  if [ -z "$auto_choice" ]; then
+    if [ "$QUIET" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ] || [ ! -t 2 ]; then
+      _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+      _setup_bun_fail SETUP_BUN_NONINTERACTIVE \
+        "cannot prompt to auto-install Bun ${GSTACK_BUN_INSTALL_VERSION:-$GSTACK_BUN_DEFAULT} in a non-interactive shell." \
+        "re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup (or install Bun $GSTACK_BUN_TESTED+ manually)." \
+        "nothing was downloaded or changed." \
+        "setup-bun-noninteractive"
+    fi
+  elif [ "$auto_choice" = "no" ]; then
+    _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+    _setup_bun_fail SETUP_BUN_DECLINED \
+      "automatic Bun ${GSTACK_BUN_INSTALL_VERSION:-$GSTACK_BUN_DEFAULT} install was disabled (GSTACK_INSTALL_BUN=${GSTACK_INSTALL_BUN:-0})." \
+      "install Bun $GSTACK_BUN_TESTED+ manually or re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-declined"
+  fi
+
+  if ! want="$(gstack_bun_install_version)"; then
+    _setup_bun_fail SETUP_BUN_VERSION_INVALID \
+      "GSTACK_BUN_INSTALL_VERSION=$want has no verified archive at or above $GSTACK_BUN_TESTED (verified: $GSTACK_BUN_VERIFIED)." \
+      "unset GSTACK_BUN_INSTALL_VERSION, or set it to one of: $GSTACK_BUN_VERIFIED." \
+      "nothing was downloaded or changed." \
+      "setup-bun-version-invalid"
+  fi
+
+  if [ -z "${HOME:-}" ] && { [ -z "${GSTACK_BUN_TOOL_ROOT:-}" ] || [ -z "${GSTACK_BUN_BIN_DIR:-}" ]; }; then
+    _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+      "HOME is unset, so setup cannot choose default Bun tool and link directories for Bun $want." \
+      "set HOME (or both GSTACK_BUN_TOOL_ROOT and GSTACK_BUN_BIN_DIR) and re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-extract-failed"
+  fi
+  tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
+  bin_dir="${GSTACK_BUN_BIN_DIR:-$HOME/.local/bin}"
+  tool_root="$(_setup_bun_abs_path "$tool_root")" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot resolve Bun tool directory '$tool_root' to an absolute path." \
+    "set GSTACK_BUN_TOOL_ROOT to a valid path (or unset it to use \$HOME/.local/share/gstack-bun) and re-run ./setup." \
+    "nothing was downloaded or changed." \
+    "setup-bun-extract-failed"
+  bin_dir="$(_setup_bun_abs_path "$bin_dir")" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot resolve Bun link directory '$bin_dir' to an absolute path." \
+    "set GSTACK_BUN_BIN_DIR to a valid path (or unset it to use \$HOME/.local/bin) and re-run ./setup." \
+    "nothing was downloaded or changed." \
+    "setup-bun-extract-failed"
+  tool_dir="$tool_root/$want"
+
+  if [ -z "$auto_choice" ]; then
+    if [ "$reason" = "missing" ]; then
+      echo "Bun is required but not installed." >&2
+    else
+      echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $old_ver at $old_path." >&2
+      echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
+    fi
+    echo "gstack can install SHA-256 verified Bun $want into $tool_dir and link it in $bin_dir (shell profiles are never edited)." >&2
+    printf 'Install verified Bun %s now? [y/N] ' "$want" >&2
+    if ! read -t "${GSTACK_BUN_PROMPT_TIMEOUT:-60}" -r reply; then
+      echo "" >&2
+      reply=""
+    fi
+    reply="${reply#"${reply%%[![:space:]]*}"}"
+    reply="${reply%"${reply##*[![:space:]]}"}"
+    case "$reply" in
+      [Yy]|[Yy][Ee][Ss]) ;;
+      *)
+        _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
+        _setup_bun_fail SETUP_BUN_DECLINED \
+          "automatic Bun $want install was declined or timed out." \
+          "install Bun $GSTACK_BUN_TESTED+ manually or re-run with ./setup --yes or GSTACK_INSTALL_BUN=1 ./setup." \
+          "nothing was downloaded or changed." \
+          "setup-bun-declined" ;;
+    esac
+  fi
+
+  os="$(uname -s 2>/dev/null || echo unknown)"
+  arch="$(uname -m 2>/dev/null || echo unknown)"
+  if ! target="$(gstack_bun_target)"; then
+    _setup_bun_fail SETUP_BUN_UNSUPPORTED_PLATFORM \
+      "no verified Bun $want archive for $os $arch." \
+      "install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-unsupported-platform"
+  fi
+  if ! sha="$(gstack_bun_archive_sha256 "$target" "$want")"; then
+    _setup_bun_fail SETUP_BUN_UNSUPPORTED_PLATFORM \
+      "no verified SHA-256 checksum for Bun $want target $target." \
+      "install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+      "nothing was downloaded or changed." \
+      "setup-bun-unsupported-platform"
+  fi
+  case "$target" in
+    windows-*) bun_is_win=1; bun_exe="bun.exe"; bunx_exe="bunx.exe" ;;
+  esac
+
+  if [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
+    existing_ver="$("$tool_dir/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+    if [ "$existing_ver" = "$want" ]; then
+      need_download=0
+    fi
+  fi
+
+  if [ "$need_download" -eq 1 ]; then
+    if ! command -v curl >/dev/null 2>&1; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'curl' is not installed on PATH." \
+        "install curl or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'sha256sum' or 'shasum' is not installed on PATH (cannot verify archive SHA-256)." \
+        "install coreutils (sha256sum) or perl shasum, or install Bun $GSTACK_BUN_TESTED+ manually, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+    if ! command -v unzip >/dev/null 2>&1 && { [ "$bun_is_win" -ne 1 ] || ! command -v powershell.exe >/dev/null 2>&1; }; then
+      _setup_bun_fail SETUP_BUN_MISSING_TOOL \
+        "required tool 'unzip' is not installed on PATH." \
+        "install unzip (for example: sudo apt-get install -y unzip or brew install unzip) or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+        "nothing was downloaded or changed." \
+        "setup-bun-missing-tool"
+    fi
+
+  fi
+
+  if [ "$need_download" -eq 1 ] || [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    if ! command -v gstack_lock_take >/dev/null 2>&1; then
+      . "$(dirname "$0")/bin/gstack-lock.sh" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "bin/gstack-lock.sh is missing." \
+        "reinstall gstack from a fresh clone, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+    fi
+
+    trap '_setup_bun_cleanup; exit 130' INT
+    trap '_setup_bun_cleanup; exit 143' TERM
+    trap '_setup_bun_cleanup' EXIT
+
+    bun_lock="$tool_root/.install.lock"
+    lock_wait=0
+    while :; do
+      mkdir -p "$tool_root" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "cannot create Bun tool directory $tool_root." \
+        "check write permissions on $(dirname "$tool_root") or set GSTACK_BUN_TOOL_ROOT to a writable directory, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+      lock_rc=0
+      gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      if [ "$lock_rc" -eq 2 ]; then
+        mkdir -p "$tool_root" 2>/dev/null || true
+        lock_rc=0
+        gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      fi
+      if [ "$lock_rc" -eq 0 ]; then
+        _SETUP_BUN_LOCK="$bun_lock"
+        break
+      fi
+      if [ "$lock_rc" -ne 1 ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "cannot create install lock in $tool_root (lock exit $lock_rc)." \
+          "check free disk space and write permissions on $tool_root, then re-run ./setup." \
+          "nothing was downloaded or linked." \
+          "setup-bun-extract-failed"
+      fi
+      holder="$(cat "$bun_lock/pid" 2>/dev/null || true)"
+      is_stale=0
+      case "$holder" in
+        ''|*[!0-9]*|0)
+          if [ -n "$(find "$bun_lock" -maxdepth 0 -mmin +5 2>/dev/null || true)" ]; then
+            is_stale=1
+          fi ;;
+        *)
+          if ! kill_err="$(LC_ALL=C kill -0 "$holder" 2>&1)"; then
+            case "$kill_err" in
+              *[Pp]erm*|*EPERM*) ;;
+              *) is_stale=1 ;;
+            esac
+          fi ;;
+      esac
+      if [ "$is_stale" -eq 1 ]; then
+        reap_dir="$bun_lock.reap.$$"
+        if mv "$bun_lock" "$reap_dir" 2>/dev/null; then
+          rm -rf "$reap_dir" 2>/dev/null || true
+          lock_rc=0
+          gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+          if [ "$lock_rc" -eq 0 ]; then
+            _SETUP_BUN_LOCK="$bun_lock"
+            break
+          fi
+        elif [ ! -w "$tool_root" ]; then
+          _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+            "cannot remove stale Bun install lock $bun_lock (pid ${holder:-unknown})." \
+            "check permissions on $tool_root and remove $bun_lock manually, then re-run ./setup." \
+            "nothing was downloaded or changed by this process." \
+            "setup-bun-extract-failed"
+        fi
+      fi
+      if [ "$lock_wait" -ge "${GSTACK_BUN_LOCK_TIMEOUT:-120}" ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "timed out waiting for another Bun install holding $bun_lock (pid ${holder:-unknown})." \
+          "wait for the other ./setup run to finish (or remove stale $bun_lock if no setup is running), then re-run ./setup." \
+          "nothing was downloaded or changed by this process." \
+          "setup-bun-extract-failed"
+      fi
+      sleep 1
+      lock_wait=$((lock_wait + 1))
+    done
+
+    if [ "$need_download" -eq 1 ] && [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
+      existing_ver="$("$tool_dir/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+      if [ "$existing_ver" = "$want" ]; then
+        need_download=0
+      fi
+    fi
+
+    if [ "$need_download" -eq 1 ]; then
+      bun_tmp="$(mktemp -d "$tool_root/.tmp.XXXXXX" 2>/dev/null)" || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "cannot create a temporary directory in $tool_root." \
+        "check free disk space and permissions on $tool_root, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
+      _SETUP_BUN_TMP="$bun_tmp"
+
+      base_url="${GSTACK_BUN_DOWNLOAD_BASE_URL:-https://github.com/oven-sh/bun/releases/download}"
+      url="${base_url%/}/bun-v$want/bun-$target.zip"
+      if [ "$QUIET" -eq 0 ]; then echo "Installing verified Bun $want ($target) into $tool_dir..."; fi
+      curl_rc=0
+      curl --connect-timeout 15 --max-time 300 --retry 2 -fsSL "$url" -o "$(_bun_path "$bun_tmp/bun.zip")" || curl_rc=$?
+      if [ "$curl_rc" -ne 0 ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_DOWNLOAD_FAILED \
+          "could not download $url (curl exit $curl_rc)." \
+          "check network access to github.com or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+          "temporary download directory removed; no Bun binary or link was installed." \
+          "setup-bun-download-failed"
+      fi
+
+      actual_sha=""
+      if command -v sha256sum >/dev/null 2>&1; then
+        sha_line="$(sha256sum "$bun_tmp/bun.zip" 2>/dev/null || true)"
+        actual_sha="${sha_line%%[[:space:]]*}"
+        actual_sha="${actual_sha#\\}"
+      elif command -v shasum >/dev/null 2>&1; then
+        sha_line="$(shasum -a 256 "$bun_tmp/bun.zip" 2>/dev/null || true)"
+        actual_sha="${sha_line%%[[:space:]]*}"
+      fi
+      if command -v tr >/dev/null 2>&1; then
+        actual_sha="$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')"
+      fi
+      if [ -z "$actual_sha" ] || [ "$actual_sha" != "$sha" ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_CHECKSUM_MISMATCH \
+          "bun-$target.zip SHA-256 mismatch for Bun $want (expected $sha, got ${actual_sha:-empty})." \
+          "re-run ./setup to retry the download; if the mismatch repeats, check SHASUMS256.txt for bun-v$want or install Bun manually." \
+          "unverified archive deleted; nothing was unpacked, installed, or linked." \
+          "setup-bun-checksum-mismatch"
+      fi
+
+      mkdir -p "$bun_tmp/unpack" "$bun_tmp/pub" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "could not create staging directories in $bun_tmp." \
+        "check free disk space and permissions on $tool_root, then re-run ./setup." \
+        "temporary files removed; no Bun binary or link was installed." \
+        "setup-bun-extract-failed"
+      if command -v unzip >/dev/null 2>&1; then
+        (cd "$bun_tmp/unpack" && unzip -qo ../bun.zip) || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "unzip failed on bun-$target.zip." \
+          "verify unzip works and check free disk space on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      else
+        GSTACK_BUN_ZIP="$(_bun_path "$bun_tmp/bun.zip")" GSTACK_BUN_UNPACK="$(_bun_path "$bun_tmp/unpack")" powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:GSTACK_BUN_ZIP -DestinationPath $env:GSTACK_BUN_UNPACK -Force' || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "PowerShell Expand-Archive failed on bun-$target.zip." \
+          "install unzip or check free disk space on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+
+      unpack_src="$bun_tmp/unpack/bun-$target/$bun_exe"
+      if [ ! -f "$unpack_src" ] || [ -L "$unpack_src" ]; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "bun-$target.zip did not contain regular file bun-$target/$bun_exe." \
+          "re-run ./setup or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+      if ! cp -f "$unpack_src" "$bun_tmp/pub/$bun_exe" || ! chmod 0755 "$bun_tmp/pub/$bun_exe"; then
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "could not stage $bun_exe in $bun_tmp/pub." \
+          "check free disk space and permissions on $tool_root, then re-run ./setup." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+      if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+        _link_or_copy "$bun_tmp/pub/$bun_exe" "$bun_tmp/pub/$bunx_exe" || true
+      else
+        _link_or_copy "$bun_exe" "$bun_tmp/pub/$bunx_exe" || true
+      fi
+
+      got_ver="$("$bun_tmp/pub/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
+      if [ "$got_ver" != "$want" ]; then
+        _setup_bun_cleanup; rmdir "$tool_root" 2>/dev/null || true
+        _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+          "unpacked Bun reported version '${got_ver:-unknown}', expected $want." \
+          "re-run ./setup or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh." \
+          "temporary files removed; no incomplete Bun install was linked into $bin_dir." \
+          "setup-bun-extract-failed"
+      fi
+
+      if [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ]; then
+        mv -f "$bun_tmp/pub/$bun_exe" "$tool_dir/$bun_exe" \
+          && { [ ! -e "$bun_tmp/pub/$bunx_exe" ] && [ ! -L "$bun_tmp/pub/$bunx_exe" ] || mv -f "$bun_tmp/pub/$bunx_exe" "$tool_dir/$bunx_exe"; }
+      else
+        rm -f "$tool_dir" && mv "$bun_tmp/pub" "$tool_dir"
+      fi || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "could not move verified Bun $want into $tool_dir." \
+        "check write permissions on $tool_root, then re-run ./setup." \
+        "temporary files removed; nothing was linked into $bin_dir." \
+        "setup-bun-extract-failed"
+      rm -rf "$bun_tmp" 2>/dev/null || true
+      _SETUP_BUN_TMP=""
+    fi
+  fi
+
+  mkdir -p "$bin_dir" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+    "cannot create link directory $bin_dir." \
+    "check write permissions on $(dirname "$bin_dir") or set GSTACK_BUN_BIN_DIR to a writable directory on PATH, then re-run ./setup." \
+    "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+    "setup-bun-extract-failed"
+
+  if ! _setup_bun_link_owned "$bin_dir/$bun_exe" "$tool_root" "$bun_is_win"; then
+    _setup_bun_fail SETUP_BUN_LINK_CONFLICT \
+      "$bin_dir/$bun_exe already exists and is not a gstack-bun link; left untouched." \
+      "upgrade or remove $bin_dir/$bun_exe, or prepend $tool_dir to PATH (export PATH=\"$tool_dir:\$PATH\"), then re-run ./setup." \
+      "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+      "setup-bun-link-conflict"
+  fi
+
+  if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+    _link_or_copy "$tool_dir/$bun_exe" "$bin_dir/$bun_exe"
+  else
+    _link_or_copy "$tool_dir/$bun_exe" "$bin_dir/.$bun_exe.gstack.$$" \
+      && mv -f "$bin_dir/.$bun_exe.gstack.$$" "$bin_dir/$bun_exe"
+  fi || {
+    rm -f "$bin_dir/.$bun_exe.gstack.$$"
+    _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+      "could not link $bin_dir/$bun_exe -> $tool_dir/$bun_exe." \
+      "check write permissions on $bin_dir, then re-run ./setup." \
+      "Bun $want was unpacked at $tool_dir; remove that folder to undo." \
+      "setup-bun-extract-failed"
+  }
+
+  if [ -e "$tool_dir/$bunx_exe" ] || [ -L "$tool_dir/$bunx_exe" ]; then
+    if _setup_bun_link_owned "$bin_dir/$bunx_exe" "$tool_root" "$bun_is_win"; then
+      if [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
+        _link_or_copy "$tool_dir/$bunx_exe" "$bin_dir/$bunx_exe" || true
+      else
+        _link_or_copy "$tool_dir/$bunx_exe" "$bin_dir/.$bunx_exe.gstack.$$" \
+          && mv -f "$bin_dir/.$bunx_exe.gstack.$$" "$bin_dir/$bunx_exe" || rm -f "$bin_dir/.$bunx_exe.gstack.$$"
+      fi
+    else
+      echo "warning: $bin_dir/$bunx_exe already exists and is not a gstack-bun link; left untouched." >&2
+    fi
+  fi
+
+  _setup_bun_cleanup
+  trap - INT TERM EXIT 2>/dev/null || true
+
+  hash -r 2>/dev/null || true
+  resolved_bun="$(command -v bun 2>/dev/null || true)"
+  if [ -z "$resolved_bun" ]; then
+    _setup_bun_fail SETUP_BUN_PATH_MISSING \
+      "installed Bun $want to $tool_dir and linked $bin_dir/$bun_exe, but $bin_dir is not on PATH." \
+      "add $bin_dir to PATH (setup never edits shell profiles), then re-run ./setup:
+  export PATH=\"$bin_dir:\$PATH\"" \
+      "Bun $want stays installed at $tool_dir (linked at $bin_dir/$bun_exe); re-run ./setup once PATH includes $bin_dir, or remove those paths to undo." \
+      "setup-bun-path-missing"
+  fi
+
+  same_bun=0
+  if [ "$resolved_bun" -ef "$tool_dir/$bun_exe" ] || [ "$resolved_bun" -ef "$bin_dir/$bun_exe" ]; then
+    same_bun=1
+  else
+    rp_res="$(gstack_realpath "$resolved_bun" 2>/dev/null || true)"
+    rp_tool="$(gstack_realpath "$tool_dir/$bun_exe" 2>/dev/null || true)"
+    rp_bin="$(gstack_realpath "$bin_dir/$bun_exe" 2>/dev/null || true)"
+    if [ -n "$rp_res" ] && { [ "$rp_res" = "$rp_tool" ] || [ "$rp_res" = "$rp_bin" ]; }; then
+      same_bun=1
+    fi
+  fi
+  if [ "$same_bun" -ne 1 ]; then
+    other_ver="$("$resolved_bun" --version </dev/null 2>/dev/null | head -1 || true)"
+    _setup_bun_fail SETUP_BUN_PATH_SHADOWED \
+      "installed Bun $want to $tool_dir and linked $bin_dir/$bun_exe, but PATH still resolves bun to $resolved_bun (version ${other_ver:-unknown})." \
+      "put $bin_dir ahead of $(dirname "$resolved_bun") on PATH (or upgrade/remove $resolved_bun), then re-run ./setup:
+  export PATH=\"$bin_dir:\$PATH\"" \
+      "Bun $want stays installed at $tool_dir (linked at $bin_dir/$bun_exe); remove those paths to undo." \
+      "setup-bun-path-shadowed"
+  fi
+
+  if [ "$QUIET" -eq 0 ]; then
+    echo "Installed verified Bun $want at $tool_dir/$bun_exe (linked at $bin_dir/$bun_exe)."
+  fi
+  return 0
+}
+
+if ! command -v bun >/dev/null 2>&1; then
+  _setup_bun_auto_install missing
 fi
 _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
 case "$(gstack_bun_status "$_BUN_FOUND")" in
   too-old)
-    echo "gstack needs Bun $GSTACK_BUN_FLOOR or newer ($GSTACK_BUN_TESTED recommended); found $_BUN_FOUND at $(command -v bun). Nothing was installed or changed." >&2
-    echo "Why: older Bun ignores --no-compile-autoload-dotenv, so gstack's compiled tools could read a project's .env." >&2
-    echo "Fix: bun upgrade, then re-run ./setup (docs/troubleshooting.md#bun-too-old)" >&2
-    exit 1 ;;
+    _setup_bun_auto_install too-old "$_BUN_FOUND" "$(command -v bun)"
+    _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
+    ;;
   untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED (CI pin); found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
   malformed) echo "warning: could not read the Bun version (bun --version printed '$(printf '%s' "$_BUN_FOUND" | head -c 60)'); continuing. gstack is tested on Bun $GSTACK_BUN_TESTED (docs/troubleshooting.md#bun-too-old)" >&2 ;;
 esac
@@ -731,73 +1344,11 @@ if { [ "$CODEX_REPO_LOCAL" -eq 1 ] || [ "$HOST" = codex ] || { [ "$HOST" = auto 
   exit 1
 fi
 
-IS_WINDOWS=0
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*|Windows_NT) IS_WINDOWS=1 ;;
-esac
-
-# Windows: binaries are compiled with .exe suffix
+# Windows: binaries are compiled with .exe suffix (IS_WINDOWS and _link_or_copy
+# are defined above the Bun gate so auto-install routes through _link_or_copy too).
 if [ "$IS_WINDOWS" -eq 1 ]; then
   BROWSE_BIN="$SOURCE_GSTACK_DIR/browse/dist/browse.exe"
 fi
-
-# ─── Symlink-or-copy helper ───────────────────────────────────
-# On macOS/Linux: create a symlink (existing behavior).
-# On Windows without Developer Mode (MSYS2/Git Bash): plain ln -snf silently
-# creates a frozen file copy that doesn't refresh after `git pull`. We use
-# explicit `cp -R` / `cp -f` so the user gets a real copy and the staleness
-# is reportable (re-run ./setup after pull). Auto-detects file vs dir.
-#
-# INVARIANT: every symlink in this script MUST route through this helper.
-# A raw ln call here will be caught by test/setup-windows-fallback.test.ts
-# (the static-invariant assertion D7).
-#
-# Windows copies are staged: the new copy is built beside the destination and
-# swapped in only when complete, so a failed or interrupted refresh keeps the
-# last working copy. Interruption recovery: a destination that is missing
-# while "$dst.gstack-old.*" exists (killed between the two renames) is
-# restored from it on the next run; stale "$dst.gstack-new.*" partial copies
-# are discarded.
-_link_or_copy() {
-  local src="$1"
-  local dst="$2"
-  local new old leftover
-  if [ "$IS_WINDOWS" -eq 1 ]; then
-    for leftover in "$dst".gstack-old.*; do
-      [ -e "$leftover" ] || continue
-      if [ ! -e "$dst" ]; then mv "$leftover" "$dst"; else rm -rf "$leftover"; fi
-    done
-    for leftover in "$dst".gstack-new.*; do
-      [ -e "$leftover" ] && rm -rf "$leftover"
-    done
-    # Unix `ln -snf` accepts a name-only or relative-path source even when the
-    # target doesn't resolve from CWD (e.g. the connect-chrome alias points at
-    # the sibling-relative "gstack/open-gstack-browser"). On Windows the
-    # equivalent semantics don't exist — we'd need a real source on disk to
-    # copy. Skip the alias quietly rather than aborting setup under `set -e`.
-    if [ ! -e "$src" ]; then
-      return 0
-    fi
-    new="$dst.gstack-new.$$"
-    old="$dst.gstack-old.$$"
-    if [ -d "$src" ]; then
-      cp -R "$src" "$new" || { rm -rf "$new"; return 1; }
-    else
-      cp -f "$src" "$new" || { rm -f "$new"; return 1; }
-    fi
-    if [ -e "$dst" ] || [ -L "$dst" ]; then
-      mv "$dst" "$old" || { rm -rf "$new"; return 1; }
-    fi
-    if ! mv "$new" "$dst"; then
-      [ -e "$old" ] && mv "$old" "$dst"
-      rm -rf "$new"
-      return 1
-    fi
-    rm -rf "$old"
-  else
-    ln -snf "$src" "$dst"
-  fi
-}
 
 # _link_runtime_dists SOURCE ROOT — the compiled design and make-pdf binaries
 # behind $GSTACK_DESIGN and $GSTACK_MAKE_PDF on every env-var host (#2891),

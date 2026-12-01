@@ -39,6 +39,11 @@ export type StopReason =
   | 'failed'
   | 'landed';
 
+export interface ProcessIdentity {
+  boot_id: string | null;
+  start_token: string | null;
+}
+
 export interface LaneRecord {
   id: string;
   run_id: string;
@@ -59,8 +64,11 @@ export interface LaneRecord {
   stop_detail: string | null;
   pid: number | null;
   pgid: number | null;
+  pid_identity: ProcessIdentity | null;
   supervisor_pid: number | null;
+  supervisor_identity: ProcessIdentity | null;
   starting_owner_pid: number | null;
+  starting_owner_identity: ProcessIdentity | null;
   session_id: string | null;
   attempts: number;
   attempt_prior_spent_usd: number;

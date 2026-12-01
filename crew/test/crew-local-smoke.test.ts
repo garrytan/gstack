@@ -128,8 +128,17 @@ if (mode === 'stderr-poison') {
 if (mode === 'complete-with-grandchild') {
   console.log(JSON.stringify({ type: 'system', session_id: 'claude-sess-gc-ok' }));
   console.log(JSON.stringify({ type: 'result', session_id: 'claude-sess-gc-ok', total_cost_usd: 0.05 }));
-  spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000);'], { stdio: ['ignore', 'inherit', 'inherit'] });
+  spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000);'], { stdio: ['ignore', 'inherit', 'inherit'] });
   process.exit(0);
+}
+
+if (mode === 'codex-overcap-turn') {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-overcap-1', model: 'gpt-6.2-sol' }));
+  setTimeout(() => {
+    // 1M uncached input ($2) + 100k output ($1) = $3.00 > $0.50 cap on turn.completed.
+    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1_000_000, output_tokens: 100_000 } }));
+    process.exit(0);
+  }, 150);
 }
 
 if (mode === 'parallel-sib') {
@@ -413,12 +422,37 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     const tGcOk = Date.now();
     const gcOkRes = runCrew(
       repo, stateDir,
-      ['start', '--lane', 'gc-complete', '--harness', 'claude', '--spend-cap', '5', '--timeout', '3', '--grace-ms', '150', '--prompt', 'Complete with child', '--json'],
+      ['start', '--lane', 'gc-complete', '--harness', 'claude', '--spend-cap', '5', '--timeout', '10', '--grace-ms', '150', '--prompt', 'Complete with child', '--json'],
       gcOkEnv,
     );
-    expect(Date.now() - tGcOk).toBeLessThan(2_500);
+    expect(Date.now() - tGcOk).toBeLessThan(7_000);
     expect(gcOkRes.status, gcOkRes.stderr).toBe(0);
     expect(JSON.parse(gcOkRes.stdout).lane.status).toBe('completed');
+
+    // 4b. Codex single-turn over-cap on turn.completed marks stopped/spend_cap and blocks resume.
+    const codexOverEnv = makeEnv(mockScript, { MOCK_MODE: 'codex-overcap-turn' });
+    const codexOverRes = runCrew(
+      repo, stateDir,
+      ['start', '--lane', 'codex-cap', '--harness', 'codex', '--spend-cap', '0.50', '--timeout', '30', '--prompt', 'Codex turn', '--json'],
+      codexOverEnv,
+    );
+    expect(codexOverRes.status).toBe(1);
+    const codexOverJson = JSON.parse(codexOverRes.stdout);
+    expect(codexOverJson.lane.status).toBe('stopped');
+    expect(codexOverJson.lane.stop_reason).toBe('spend_cap');
+    expect(runCrew(repo, stateDir, ['resume', '--lane', 'codex-cap'], codexOverEnv).stderr).toContain('SPEND_CAP_REACHED');
+
+    // 4c. Malformed manifest exits 2 with structured INVALID_MANIFEST error.
+    const badJsonPath = path.join(stateDir, 'bad.json');
+    fs.writeFileSync(badJsonPath, '{broken');
+    const badJsonRes = runCrew(repo, stateDir, ['run', '--manifest', badJsonPath], codexOverEnv);
+    expect(badJsonRes.status).toBe(2);
+    expect(badJsonRes.stderr).toContain('INVALID_MANIFEST');
+    const badShapePath = path.join(stateDir, 'bad-shape.json');
+    fs.writeFileSync(badShapePath, JSON.stringify({ lanes: [{ lane: 'x', harness: 'claude', prompt: 'hi', planned: 'not-array' }] }));
+    const badShapeRes = runCrew(repo, stateDir, ['run', '--manifest', badShapePath], codexOverEnv);
+    expect(badShapeRes.status).toBe(2);
+    expect(badShapeRes.stderr).toContain('INVALID_MANIFEST');
 
     // 5. Hard wall-clock timeout kills stubborn grandchild holding stdout open without deadlocking.
     const gcPidFile = path.join(stateDir, 'gc.pid');

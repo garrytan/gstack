@@ -399,8 +399,8 @@ export function landLaneViaShipQueue(opts: {
       `lane ${lane.id} worktree has uncommitted changes at ${lane.worktree}; commit or clean before landing`,
     );
   }
-  const pin = (opts.pin ?? info.head_sha ?? lane.head_sha ?? '').trim();
-  if (!/^[0-9a-f]{40,64}$/i.test(pin)) {
+  const pin = (opts.pin ?? info.head_sha ?? lane.head_sha ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40,64}$/.test(pin)) {
     throw new CrewValidationError(
       'INVALID_PIN',
       `lane ${lane.id} needs a full 40-hex commit SHA for --pin, got ${JSON.stringify(pin)}`,

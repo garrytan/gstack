@@ -109,7 +109,7 @@ describe('checkModelGenerations', () => {
   });
 
   test(`a plan frozen before ${MODEL_GENERATIONS_SINCE} keeps its models`, () => {
-    expect(checkModelGenerations({ arms: ['gpt-4o'], judge: 'gpt-4o', frozen: '2026-11-20' })).toMatchObject({ ok: true, exempt: true });
+    expect(checkModelGenerations({ arms: ['gpt-4o'], judge: 'gpt-4o', frozen: '2026-11-20' })).toMatchObject({ ok: true, exempt: true }); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
     expect(checkModelGenerations({ arms: ['gpt-4o'], frozen: MODEL_GENERATIONS_SINCE }).ok).toBe(false);
   });
 });

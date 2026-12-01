@@ -12,9 +12,10 @@ import { buildLaunchSpec, type LaunchSpec } from './crew-local-policy';
 import { laneLedgerLabel, laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
 import {
   attemptKey,
+  captureProcessIdentity,
   inspectWorktreeGit,
-  isProcessAlive,
   isProcessGroupAlive,
+  isTrackedProcessAlive,
   mutateCrewState,
 } from './crew-local-state';
 import {
@@ -138,7 +139,11 @@ function claimLaneForAttempt(
         `lane ${laneId} is in state '${rec.status}' and cannot be started directly; use 'resume'`,
       );
     }
-    if (rec.supervisor_pid !== null && rec.supervisor_pid !== process.pid && isProcessAlive(rec.supervisor_pid)) {
+    if (
+      rec.supervisor_pid !== null &&
+      rec.supervisor_pid !== process.pid &&
+      isTrackedProcessAlive(rec.supervisor_pid, rec.supervisor_identity)
+    ) {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already starting (supervisor ${rec.supervisor_pid})`);
     }
     const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
@@ -161,8 +166,11 @@ function claimLaneForAttempt(
     rec.exit_code = null;
     rec.pid = null;
     rec.pgid = null;
+    rec.pid_identity = null;
     rec.supervisor_pid = process.pid;
+    rec.supervisor_identity = captureProcessIdentity(process.pid);
     rec.starting_owner_pid = null;
+    rec.starting_owner_identity = null;
     rec.started_at = rec.started_at ?? now;
     rec.updated_at = now;
     return { lane: { ...rec }, attempt: rec.attempts, remainingUsd, priorSpentUsd, logOffset };
@@ -227,12 +235,14 @@ function finalizeLaneRun(opts: {
   run: ActiveRun;
   exitCode: number | null;
   spawnErr: Error | null;
+  neverSpawned?: boolean;
 }): LaneRunResult {
   const spendFile = spendFilePath(opts.stateDir);
   const key = attemptKey(opts.lane.id, opts.attempt, opts.lane.run_id);
   const attemptUsd = opts.run.tracker.attemptUsd();
+  const releaseUnused = Boolean((opts.spawnErr || opts.neverSpawned) && !opts.run.tracker.hasUsage);
 
-  if (opts.spawnErr && !opts.run.tracker.hasUsage) {
+  if (releaseUnused) {
     try { release(spendFile, key); } catch { /* reservation already closed */ }
   } else {
     try {
@@ -254,13 +264,16 @@ function finalizeLaneRun(opts: {
     rec.stop_reason = externallyStopped ? 'stopped' : outcome.stopReason;
     rec.stop_detail = externallyStopped ? (rec.stop_detail ?? 'stopped by user') : outcome.stopDetail;
     rec.spent_usd = round6(Math.max(rec.spent_usd, finalTotalUsd));
-    if (!opts.run.tracker.hasUsage && !opts.spawnErr) rec.spend_unknown = true;
+    if (!opts.run.tracker.hasUsage && !releaseUnused) rec.spend_unknown = true;
     rec.session_id = opts.run.tracker.sessionId ?? rec.session_id;
     rec.head_sha = worktreeInfo.head_sha ?? rec.head_sha;
     rec.pid = null;
     rec.pgid = null;
+    rec.pid_identity = null;
     rec.supervisor_pid = null;
+    rec.supervisor_identity = null;
     rec.starting_owner_pid = null;
+    rec.starting_owner_identity = null;
     rec.exit_code = opts.exitCode;
     rec.stopped_at = finishedAt;
     rec.updated_at = finishedAt;
@@ -373,6 +386,28 @@ function closeStream(stream: fs.WriteStream): Promise<void> {
  * JSONL from stderr logs, enforce --spend-cap (against remainingUsd) and
  * --timeout across the entire process group, and settle state.json + spend.json.
  */
+function abortBeforeClaim(stateDir: string, repoRoot: string, base: string, laneId: string): LaneRunResult {
+  const now = new Date().toISOString();
+  const updated = mutateCrewState(stateDir, repoRoot, base, (s) => {
+    const rec = getLane(s.lanes, laneId);
+    if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(laneId)}`);
+    rec.status = 'stopped';
+    rec.stop_reason = 'stopped';
+    rec.stop_detail = 'aborted by controller before launch';
+    rec.pid = null;
+    rec.pgid = null;
+    rec.pid_identity = null;
+    rec.supervisor_pid = null;
+    rec.supervisor_identity = null;
+    rec.starting_owner_pid = null;
+    rec.starting_owner_identity = null;
+    rec.stopped_at = now;
+    rec.updated_at = now;
+    return { ...rec };
+  });
+  return { lane: updated, exit_code: null, stopped_by_cap: false, detached: false };
+}
+
 export async function executePreparedLane(opts: {
   repoRoot: string;
   stateDir: string;
@@ -382,6 +417,9 @@ export async function executePreparedLane(opts: {
   graceMs?: number;
   signal?: AbortSignal;
 }): Promise<LaneRunResult> {
+  if (opts.signal?.aborted) {
+    return abortBeforeClaim(opts.stateDir, opts.repoRoot, opts.base, opts.laneId);
+  }
   const { lane, attempt, remainingUsd, priorSpentUsd } = claimLaneForAttempt(
     opts.stateDir, opts.repoRoot, opts.base, opts.laneId,
   );
@@ -401,7 +439,7 @@ export async function executePreparedLane(opts: {
   }) + '\n');
 
   const run: ActiveRun = {
-    tracker: new SpendTracker(lane.harness, lane.model, priorSpentUsd, { allowAttemptMarkers: false }),
+    tracker: new SpendTracker(lane.harness, lane.model, priorSpentUsd),
     stopReason: null,
     stopDetail: null,
     stopPromise: null,
@@ -431,35 +469,43 @@ export async function executePreparedLane(opts: {
 
   let exitCode: number | null = null;
   let spawnErr: Error | null = null;
+  let neverSpawned = false;
   try {
-    const child = spawn(spec.command, spec.args, {
-      cwd: spec.cwd,
-      env: opts.env ?? process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-    });
-    run.child = child;
-    run.pgid = process.platform !== 'win32' && child.pid ? child.pid : null;
-    if (run.stopReason && child.pid) run.stopPromise = terminateProcessGroup(child.pid, run.pgid, graceMs);
-
-    try {
-      mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
-        const rec = getLane(s.lanes, lane.id);
-        if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `lane ${lane.id} disappeared during startup`);
-        rec.status = 'running';
-        rec.pid = child.pid ?? null;
-        rec.pgid = run.pgid;
-        rec.supervisor_pid = process.pid;
-        rec.starting_owner_pid = null;
-        rec.updated_at = new Date().toISOString();
+    if (run.stopReason) {
+      neverSpawned = true;
+    } else {
+      const child = spawn(spec.command, spec.args, {
+        cwd: spec.cwd,
+        env: opts.env ?? process.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
-      attachStreamSupervision(child, logStream, stderrStream, run, lane.spend_cap_usd, remainingUsd, triggerStop);
-      child.stdin?.on('error', () => { /* child closed stdin early */ });
-      child.stdin?.end(spec.stdinPrompt);
-      ({ exitCode, spawnErr } = await awaitChildCompletion(child, run, graceMs));
-    } catch (postSpawnErr) {
-      spawnErr = postSpawnErr instanceof Error ? postSpawnErr : new Error(String(postSpawnErr));
-      if (child.pid) await terminateProcessGroup(child.pid, run.pgid, graceMs);
+      run.child = child;
+      run.pgid = process.platform !== 'win32' && child.pid ? child.pid : null;
+      if (run.stopReason && child.pid) run.stopPromise = terminateProcessGroup(child.pid, run.pgid, graceMs);
+
+      try {
+        mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+          const rec = getLane(s.lanes, lane.id);
+          if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `lane ${lane.id} disappeared during startup`);
+          rec.status = 'running';
+          rec.pid = child.pid ?? null;
+          rec.pgid = run.pgid;
+          rec.pid_identity = captureProcessIdentity(child.pid);
+          rec.supervisor_pid = process.pid;
+          rec.supervisor_identity = captureProcessIdentity(process.pid);
+          rec.starting_owner_pid = null;
+          rec.starting_owner_identity = null;
+          rec.updated_at = new Date().toISOString();
+        });
+        attachStreamSupervision(child, logStream, stderrStream, run, lane.spend_cap_usd, remainingUsd, triggerStop);
+        child.stdin?.on('error', () => { /* child closed stdin early */ });
+        child.stdin?.end(spec.stdinPrompt);
+        ({ exitCode, spawnErr } = await awaitChildCompletion(child, run, graceMs));
+      } catch (postSpawnErr) {
+        spawnErr = postSpawnErr instanceof Error ? postSpawnErr : new Error(String(postSpawnErr));
+        if (child.pid) await terminateProcessGroup(child.pid, run.pgid, graceMs);
+      }
     }
   } finally {
     clearTimeout(timeoutHandle);
@@ -479,5 +525,6 @@ export async function executePreparedLane(opts: {
     run,
     exitCode,
     spawnErr,
+    neverSpawned,
   });
 }

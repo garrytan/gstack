@@ -3,6 +3,7 @@
  * start, resume, status, stop, clean, and parallel manifest `run`.
  */
 import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { scriptInvocation } from '../../lib/script-invocation';
 import { settle } from '../../lib/spend-ledger';
@@ -11,8 +12,9 @@ import { laneWorstCaseSpendUsd, scanLogFileFromOffset } from './crew-local-spend
 import {
   attemptKey,
   buildStatusViews,
+  captureProcessIdentity,
   inspectWorktreeGit,
-  isProcessAlive,
+  isTrackedProcessAlive,
   mutateCrewState,
   readCrewState,
   reconcileCrewState,
@@ -136,8 +138,11 @@ function buildInitialLaneRecord(p: {
     stop_detail: null,
     pid: null,
     pgid: null,
+    pid_identity: null,
     supervisor_pid: null,
+    supervisor_identity: null,
     starting_owner_pid: process.pid,
+    starting_owner_identity: captureProcessIdentity(process.pid),
     session_id: null,
     attempts: 0,
     attempt_prior_spent_usd: 0,
@@ -253,7 +258,9 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
       const rec = getLane(s.lanes, id)!;
       if (rec.status === 'starting') {
         rec.supervisor_pid = supPid;
+        rec.supervisor_identity = captureProcessIdentity(supPid);
         rec.starting_owner_pid = null;
+        rec.starting_owner_identity = null;
         rec.updated_at = new Date().toISOString();
       }
       return { ...rec };
@@ -314,7 +321,9 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
     if (opts.freshSession) rec.session_id = null;
     rec.status = 'starting';
     rec.starting_owner_pid = process.pid;
+    rec.starting_owner_identity = captureProcessIdentity(process.pid);
     rec.supervisor_pid = null;
+    rec.supervisor_identity = null;
     rec.stop_reason = null;
     rec.stop_detail = null;
     rec.stopped_at = null;
@@ -362,7 +371,9 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
       const rec = getLane(s.lanes, id)!;
       if (rec.status === 'starting') {
         rec.supervisor_pid = supPid;
+        rec.supervisor_identity = captureProcessIdentity(supPid);
         rec.starting_owner_pid = null;
+        rec.starting_owner_identity = null;
         rec.updated_at = new Date().toISOString();
       }
       return { ...rec };
@@ -423,15 +434,27 @@ export async function stopLanes(opts: {
         (other) => !targetIds.has(other.id) && other.supervisor_pid === lane.supervisor_pid,
       ));
 
-    if (!sharedSupervisor && lane.supervisor_pid && isProcessAlive(lane.supervisor_pid)) {
+    if (!sharedSupervisor && isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity)) {
       await terminateProcessGroup(lane.supervisor_pid, null, opts.graceMs);
     }
     const latest = getLane(readCrewState(stateDir, repoRoot, base).lanes, lane.id) ?? lane;
-    await terminateProcessGroup(latest.pid, latest.pgid, opts.graceMs);
+    if (isTrackedProcessAlive(latest.pid, latest.pid_identity)) {
+      await terminateProcessGroup(latest.pid, latest.pgid, opts.graceMs);
+    }
 
     const offset = typeof latest.attempt_log_offset === 'number' ? latest.attempt_log_offset : 0;
     const prior = typeof latest.attempt_prior_spent_usd === 'number' ? latest.attempt_prior_spent_usd : latest.spent_usd;
     const logSummary = scanLogFileFromOffset(latest.harness, latest.log_file, offset, prior, latest.model);
+
+    // Settle spend.json BEFORE transitioning state.json to stopped so failures cannot orphan reservations.
+    const spendFile = spendFilePath(stateDir);
+    if (latest.attempts > 0 && fs.existsSync(spendFile)) {
+      settle(
+        spendFile,
+        attemptKey(latest.id, latest.attempts, latest.run_id),
+        logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
+      );
+    }
 
     const now = new Date().toISOString();
     const updated = mutateCrewState(stateDir, repoRoot, base, (s) => {
@@ -445,25 +468,17 @@ export async function stopLanes(opts: {
       rec.stop_detail = 'stopped by user';
       rec.pid = null;
       rec.pgid = null;
+      rec.pid_identity = null;
       rec.supervisor_pid = null;
+      rec.supervisor_identity = null;
       rec.starting_owner_pid = null;
+      rec.starting_owner_identity = null;
       rec.stopped_at = now;
       rec.updated_at = now;
       return { ...rec };
     });
 
-    if (updated) {
-      if (updated.attempts > 0) {
-        try {
-          settle(
-            spendFilePath(stateDir),
-            attemptKey(updated.id, updated.attempts, updated.run_id),
-            logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
-          );
-        } catch { /* already settled */ }
-      }
-      stopped.push(updated);
-    }
+    if (updated) stopped.push(updated);
   }
   return { stopped };
 }
@@ -537,6 +552,27 @@ export function cleanLanes(opts: {
   return { cleaned };
 }
 
+function assertManifestEntryShape(raw: unknown, idx: number): LaneManifestEntry {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}] must be a JSON object`);
+  }
+  const e = raw as Record<string, unknown>;
+  if (typeof e.lane !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].lane must be a string`);
+  if (typeof e.harness !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].harness must be a string`);
+  if (typeof e.prompt !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].prompt must be a string`);
+  if (e.branch !== undefined && typeof e.branch !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].branch must be a string`);
+  if (e.model !== undefined && typeof e.model !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].model must be a string`);
+  if (e.spend_cap !== undefined && typeof e.spend_cap !== 'number') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].spend_cap must be a number`);
+  if (e.timeout !== undefined && typeof e.timeout !== 'number') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].timeout must be a number`);
+  if (e.planned !== undefined && (!Array.isArray(e.planned) || !e.planned.every((x) => typeof x === 'string'))) {
+    throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].planned must be an array of strings`);
+  }
+  if (e.allow_bash !== undefined && (!Array.isArray(e.allow_bash) || !e.allow_bash.every((x) => typeof x === 'string'))) {
+    throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].allow_bash must be an array of strings`);
+  }
+  return raw as LaneManifestEntry;
+}
+
 function prevalidateManifest(
   repoRoot: string,
   stateDir: string,
@@ -549,7 +585,8 @@ function prevalidateManifest(
   const seenBranches = new Set<string>();
   const normalized: Array<{ id: string; branch: string; planned: string[] }> = [];
 
-  for (const entry of entries) {
+  for (let idx = 0; idx < entries.length; idx++) {
+    const entry = assertManifestEntryShape(entries[idx], idx);
     const id = validateLaneId(entry.lane);
     if (seenIds.has(id)) throw new CrewValidationError('DUPLICATE_LANE_ID', `manifest contains duplicate lane ${JSON.stringify(id)}`);
     if (hasLane(state.lanes, id)) throw new CrewValidationError('LANE_EXISTS', `lane ${JSON.stringify(id)} already exists (status: ${state.lanes[id]!.status})`);

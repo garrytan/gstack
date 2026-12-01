@@ -126,10 +126,9 @@ three-line plan (`prereg --init <path> --quick`) that publishes no number
 exits it names up front: `proceed:`, `revise:` and `kill:`, then `verdict: PROCEED`,
 `REVISE` or `KILL`. A quick look that iterates on a skill adds `loop: yes` and
 `tasks-from:`, a Stage-0 file whose baseline is below 75%. Anything that publishes
-a number or ships a cut is a counted run: Steps 1 to 5. A counted run paid above
-500 dollars first runs a Stage-0 smoke check of at most 25 dollars: the part under
-test used without being told to on at least 50% of tasks, and a baseline below 75%
-(`EVAL_STAGE0_UNPROVEN`).
+a number or ships a cut is a counted run: Steps 1 to 5. A counted run paid 500 dollars or more first runs a Stage-0 smoke check under 25
+dollars: the part under test used without being told to on at least 50% of tasks,
+and a baseline below 75% (`EVAL_STAGE0_UNPROVEN`).
 
 Usage: `/eval-plan [<prereg.md>] [--input <rows.jsonl>] [--arms <model,model>] [--cap <usd>] [--total <items>]`
 
@@ -220,11 +219,16 @@ at least one, so `expected` is 1 or more and the summarizer is shown to find it.
    is checked against at least 100 hand-labelled outputs (40 for a plan frozen before
    2026-11-22; never held-out rows) at a kappa of 0.6 or better, and the comparison is paired with a 95% interval and its
    smallest detectable difference stated now. Only a judge that grades code may use blind labels from a
-   third-family model, or from a blind `labels-by: panel <model>, ...` of two or more provider families
-   besides the judge's, each family one vote, with frozen known-answer anchors (R126, docs/TESTING_INTERNALS.md#result-checks).
+   third-family model, or from a blind `labels-by: panel <model>, ...` spanning three or more provider
+   families besides the judge's (each family carries 1.0 vote, split evenly across its models; seat a
+   fourth independent provider family such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or
+   `meta/muse-spark-1.3` at weight 1.0 whenever excluding the judge's family leaves fewer than three
+   families; list each model once with a recognizable lab, at most 15% can't-tell rows; plans frozen
+   before 2026-12-01 keep 2 families and 20%), with frozen known-answer anchors
+   (R126, docs/TESTING_INTERNALS.md#result-checks).
 
 3. **The eval-loop checks** (docs/TESTING_INTERNALS.md#eval-loop-checks): the Pilot,
-   Cost and (above 500 dollars paid) Interim look and Stage 0 sections; the judge's `per-arm:` and
+   Cost, Interim look (above 500 dollars paid) and Stage 0 (500 dollars or more paid) sections; the judge's `per-arm:` and
    `effort:`; a `regression test` bar beside any arm that asks for a smaller change
    or less code, because a shorter diff can come from skipping the test; and the
    `answers:` and `grader:` lines under Held-out exposure (`grader: none` when no grader
@@ -370,7 +374,7 @@ then:
 ```
 
 Give each label row its `"arm"`: with `per-arm: yes`, each `JUDGE_ARM:` line must meet the
-bar on its own. A `labels-by:` model's anchor answers go in with `--anchors <path>`; a panel's label and anchor rows carry `"votes"` per model (`JUDGE_PANEL:`). Start every judge or reader subagent with its model and reasoning effort
+bar on its own. A `labels-by:` model's anchor answers go in with `--anchors <path>`; a panel's label and anchor rows carry `"votes"` per model (`JUDGE_PANEL:`, which prints the dropped can't-tell fraction and fails above 15%). Start every judge or reader subagent with its model and reasoning effort
 set; left unset, it inherits its parent's, and a reader that inherited the highest effort
 cost about four times the default. `JUDGE_AGREEMENT: ok` continues. `EVAL_JUDGE_UNCHECKED` (exit 1) means too few labels,
 one class, or kappa below the bar: replace the judge or fix its prompt, then

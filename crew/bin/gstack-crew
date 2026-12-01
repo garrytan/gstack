@@ -104,8 +104,19 @@ function printOut(asJson: boolean, data: unknown, human: string): void {
 }
 
 function loadManifest(manifestPath: string): LaneManifestEntry[] {
-  const parsed = JSON.parse(fs.readFileSync(path.resolve(manifestPath), 'utf8'));
-  const rawList = Array.isArray(parsed) ? parsed : parsed?.lanes;
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(path.resolve(manifestPath), 'utf8');
+  } catch (err) {
+    throw new CrewValidationError('INVALID_MANIFEST', `cannot read manifest ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new CrewValidationError('INVALID_MANIFEST', `invalid JSON in manifest ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const rawList = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).lanes : null);
   if (!Array.isArray(rawList)) {
     throw new CrewValidationError('INVALID_MANIFEST', 'manifest must be a JSON array or {"lanes": [...]}');
   }

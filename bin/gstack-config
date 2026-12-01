@@ -299,6 +299,10 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   so Greptile reviews in parallel (a public repo
 #                           #   asks once). false keeps the old order.
 #                           #   Invalid values are REJECTED (value kept).
+# pr_receipt_footer: false  # true | false — opt in to appending a one-line
+#                           #   "Shipped with gstack" footer to PR bodies from
+#                           #   head-bound ship receipts (docs/pr-receipt.md).
+#                           #   Invalid values are REJECTED (value kept).
 # pr_wait_gating_bots: greptile,macroscope  # review bots gstack-pr-wait
 #                           #   --until ready waits for (comma-separated; a
 #                           #   bot owns logins starting with its name and
@@ -403,6 +407,7 @@ lookup_default() {
     review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
     ship_greptile_early) echo "true" ;; # true | false — /gstack-ship's early Greptile PR
+    pr_receipt_footer) echo "false" ;; # true | false — opt-in head-bound PR receipt footer (docs/pr-receipt.md)
     pr_wait_gating_bots) echo "greptile,macroscope" ;; # review bots gstack-pr-wait --until ready waits for
     pr_wait_advisory_bots) echo "coderabbit" ;; # review bots gstack-pr-wait reports but never waits for
     # Unknown key: exit non-zero instead of printing "". The fallback pattern
@@ -934,9 +939,9 @@ $_gstack_legacy_root"
           echo "Error: $KEY '$VALUE' is not a positive amount in USD (e.g. 25 or 2.50). Existing value left unchanged." >&2
           exit 1
         fi ;;
-      ship_greptile_early)
+      ship_greptile_early|pr_receipt_footer)
         if [ "$VALUE" != "true" ] && [ "$VALUE" != "false" ]; then
-          echo "Error: ship_greptile_early '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
+          echo "Error: $KEY '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
           exit 1
         fi ;;
       pr_wait_gating_bots|pr_wait_advisory_bots)
@@ -1166,7 +1171,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers agent_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record pr_receipt_footer; do
       gstack_config_select "$KEY"
       VALUE="$_gstack_cfg_value"
       SOURCE="default"
@@ -1192,7 +1197,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers agent_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record pr_receipt_footer; do
       printf '  %-24s %s\n' "$KEY:" "$(lookup_default "$KEY")"
     done
     ;;

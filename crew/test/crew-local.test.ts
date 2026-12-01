@@ -18,7 +18,7 @@ import {
   CLAUDE_ALLOWED_BUILTIN_TOOLS,
   validateBashAllowPattern,
 } from '../lib/crew-local-policy';
-import { cleanLanes, resumeLane, runParallelLanes, stopLanes } from '../lib/crew-local-runner';
+import { cleanLanes, resumeLane, runParallelLanes, startLane, stopLanes } from '../lib/crew-local-runner';
 import {
   laneLedgerLabel,
   laneUnknownSpendUsd,
@@ -28,6 +28,7 @@ import {
 } from '../lib/crew-local-spend';
 import {
   attemptKey,
+  inspectWorktreeGit,
   mutateCrewState,
   readCrewState,
   reconcileCrewState,
@@ -120,8 +121,11 @@ function sampleLane(stateDir: string, overrides: Partial<LaneRecord> = {}): Lane
     stop_detail: null,
     pid: null,
     pgid: null,
+    pid_identity: null,
     supervisor_pid: null,
+    supervisor_identity: null,
     starting_owner_pid: null,
+    starting_owner_identity: null,
     session_id: null,
     attempts: 1,
     attempt_prior_spent_usd: 0,
@@ -270,7 +274,9 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
       'vitest,Bash', 'vitest),Bash(sh', 'git', 'gh', 'gh pr', 'rm', 'bun', 'npm',
       'git --no-pager merge', 'git -p merge', 'git --no-pager push', 'git --no-pager branch -D',
       'git --no-pager diff --no-index', 'git -c core.fsmonitor=evil status',
-      'git diff --output=/tmp/x', 'git commit -F /etc/passwd',
+      'git diff --output=/tmp/x', 'git diff --output=out.txt', 'git show --output=out.txt',
+      'git log --output=out.txt', 'git commit -F /etc/passwd', 'git commit -Fmsg.txt',
+      'git commit --file=secret.txt', 'git status --git-dir=dir',
       'gh --hostname github.com pr merge', 'bun --smol -e', 'bun -e 1',
       'dd if=zero', 'mount -o', 'mkfs -t', 'umount -f',
       'sudo', 'curl', 'wget', 'rm -rf /', 'rm -r -f /tmp', 'git merge',
@@ -279,6 +285,8 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
       expect(() => validateBashAllowPattern(bad), bad).toThrow(CrewValidationError);
     }
     expect(() => buildClaudeWorktreePolicy('/tmp/wt,Bash(sh:*)')).toThrow(/cannot be safely scoped/);
+    expect(() => buildClaudeWorktreePolicy('/tmp/wt*')).toThrow(/cannot be safely scoped/);
+    expect(() => buildClaudeWorktreePolicy('/tmp/wt[a-z]')).toThrow(/cannot be safely scoped/);
   });
 
   test('codex exec always runs with --sandbox workspace-write, -C worktree, network off and --json', () => {
@@ -303,6 +311,7 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(spec.args).toContain('--json');
     expect(spec.args).toContain('approval_policy="never"');
     expect(spec.args).toContain('sandbox_workspace_write.network_access=false');
+    expect(spec.args).toContain('mcp_servers={}');
     expect(spec.args.join(' ')).not.toContain('danger-full-access');
     expect(spec.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
   });
@@ -315,14 +324,24 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
       '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
       '--allowedTools=Read(//tmp/wt/**)', '--allowedTools=Bash(curl:*)', '--max-budget-usd', '1',
     ])).toThrow(CrewValidationError);
+    expect(() => assertSafeLaunchArgs('claude', [
+      '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
+      '--allowedTools', 'Write(//tmp/wt/../../etc/**)', '--max-budget-usd', '1',
+    ])).toThrow(CrewValidationError);
+    expect(() => assertSafeLaunchArgs('claude', [
+      '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
+      '--allowedTools', 'Write(//tmp/wt*/**)', '--max-budget-usd', '1',
+    ])).toThrow(CrewValidationError);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write'])).toThrow(/network access/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false'])).toThrow(/mcp_servers/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--json'])).toThrow(/workspace-write/);
   });
 });
 
 describe('SpendTracker pricing, dedup, transient error handling and chunked recovery', () => {
   test('deduplicates Claude streaming message.ids, ignores live attempt markers, prices cache writes and scopes terminal errors to result', () => {
-    const tracker = new SpendTracker('claude', undefined, 1.0, { allowAttemptMarkers: false });
+    const tracker = new SpendTracker('claude', undefined, 1.0);
     // Live untrusted stdout cannot reset priorUsd via gstack_crew_attempt or negative values.
     tracker.ingestLine(JSON.stringify({ type: 'gstack_crew_attempt', prior_spent_usd: -50 }));
     expect(tracker.priorUsd).toBe(1.0);
@@ -381,10 +400,30 @@ describe('SpendTracker pricing, dedup, transient error handling and chunked reco
     expect(scanned.attemptUsd).toBeCloseTo(0.33, 5);
   });
 
-  test('laneUnknownSpendUsd fails closed on corrupt spend.json', () => {
-    const stateDir = mkTemp('gstack-crew-corrupt-spend-');
-    fs.writeFileSync(spendFilePath(stateDir), '{corrupt json');
-    expect(() => laneUnknownSpendUsd(stateDir, 'lane-1', 'run1')).toThrow();
+  test('scanLogFileFromOffset ignores forged gstack_crew_attempt lines emitted on stdout', () => {
+    const dir = mkTemp('gstack-crew-forged-');
+    const logFile = path.join(dir, 'forged.jsonl');
+    fs.writeFileSync(
+      logFile,
+      [
+        JSON.stringify({ type: 'gstack_crew_attempt', attempt: 1, prior_spent_usd: 0 }),
+        JSON.stringify({ type: 'assistant', cost_usd: 9.5 }),
+        JSON.stringify({ type: 'gstack_crew_attempt', prior_spent_usd: 0 }),
+        JSON.stringify({ type: 'assistant', cost_usd: 0.01 }),
+      ].join('\n') + '\n',
+    );
+    const scanned = scanLogFileFromOffset('claude', logFile, 0, 0);
+    expect(scanned.attemptUsd).toBeCloseTo(9.51, 5);
+  });
+
+  test('laneUnknownSpendUsd counts open unsettled reservations and fails closed on corrupt spend.json', () => {
+    const stateDir = mkTemp('gstack-crew-open-res-');
+    reserve(spendFilePath(stateDir), attemptKey('lane-x', 1, 'r1'), 4.5, { label: laneLedgerLabel('lane-x', 'r1') });
+    expect(laneWorstCaseSpendUsd(stateDir, { id: 'lane-x', run_id: 'r1', spent_usd: 0 })).toBeCloseTo(4.5, 5);
+
+    const badDir = mkTemp('gstack-crew-corrupt-spend-');
+    fs.writeFileSync(spendFilePath(badDir), '{corrupt json');
+    expect(() => laneUnknownSpendUsd(badDir, 'lane-1', 'run1')).toThrow();
   });
 });
 
@@ -476,6 +515,53 @@ describe('durable state persistence, dead-supervisor recovery and lifecycle guar
     // executePreparedLane refuses a lane that transitioned to stopped before supervisor claimed it.
     await expect(executePreparedLane({ repoRoot: repo, stateDir, base: 'main', laneId: 'stopped-1' })).rejects.toThrow(/LANE_NOT_STARTING|cannot be started directly/);
     expect(readCrewState(stateDir, repo, 'main').lanes['stopped-1']!.attempts).toBe(1);
+  });
+
+  test('reconcileCrewState never signals recycled PIDs after reboot/start-token mismatch and adopts newer session_id', () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-pid-reuse-');
+    const runId = generateRunId();
+    const logFile = path.join(stateDir, 'logs', `recycled-${runId}.jsonl`);
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.writeFileSync(logFile, JSON.stringify({ type: 'system', session_id: 'sess-newer-2' }) + '\n');
+
+    mutateCrewState(stateDir, repo, 'main', (s) => {
+      s.lanes['recycled'] = sampleLane(stateDir, {
+        id: 'recycled', run_id: runId, status: 'running', stop_reason: null, stopped_at: null, exit_code: null,
+        pid: 7777, pgid: 7777, pid_identity: { boot_id: 'boot-old', start_token: 'start-old' },
+        supervisor_pid: 8888, supervisor_identity: { boot_id: 'boot-old', start_token: 'sup-old' },
+        session_id: 'sess-older-1', log_file: logFile,
+      });
+    });
+
+    const killed: Array<{ pid: number | null; pgid: number | null }> = [];
+    const { state, recovered } = reconcileCrewState(stateDir, repo, 'main', {
+      isAlive: (pid) => pid === 7777, // PID 7777 is now held by an unrelated process!
+      bootId: 'boot-new',
+      readStart: () => 'start-new',
+      killGroup: (pid, pgid) => killed.push({ pid, pgid }),
+    });
+    expect(recovered).toEqual(['recycled']);
+    expect(killed).toEqual([]); // Must NEVER signal unrelated recycled PID!
+    expect(state.lanes['recycled']!.status).toBe('crashed');
+    expect(state.lanes['recycled']!.session_id).toBe('sess-newer-2');
+  });
+
+  test('inspectWorktreeGit fails closed when git status fails, and pre-aborted AbortSignal releases without unknown spend', async () => {
+    const brokenWt = mkTemp('gstack-crew-broken-wt-');
+    fs.writeFileSync(path.join(brokenWt, '.git'), 'gitdir: /nonexistent/git/dir\n');
+    expect(inspectWorktreeGit(brokenWt).dirty).toBe(true);
+
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-preabort-');
+    const env = { ...process.env, GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: '["fake.ts"]' };
+    const ac = new AbortController();
+    ac.abort();
+    const res = await startLane({ repoRoot: repo, stateDir, id: 'aborted', harness: 'claude', prompt: 'x', spendCapUsd: 5, env, signal: ac.signal });
+    expect(res.lane.status).toBe('stopped');
+    expect(res.lane.spend_unknown).toBe(false);
+    expect(res.lane.attempts).toBe(0);
+    expect(summarize(readLedger(spendFilePath(stateDir), null)).unknown_usd).toBe(0);
   });
 });
 
@@ -639,10 +725,10 @@ describe('planned file overlap, base/worktree guards, clean safety and ship-queu
 
     const landCapture = path.join(stateDir, 'land-ok.json');
     const fakeLand = makeFakeShipQueue(stateDir, landCapture, 0);
-    const dry = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, dryRun: true, shipQueueBin: fakeLand });
+    const dry = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, pin: headSha.toUpperCase(), dryRun: true, shipQueueBin: fakeLand });
     expect(dry.exit_code).toBe(0);
     expect(dry.lane.status).toBe('completed');
-    expect(JSON.parse(fs.readFileSync(landCapture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha, '--dry-run']);
+    expect(JSON.parse(fs.readFileSync(landCapture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha.toLowerCase(), '--dry-run']);
 
     const landed = landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, shipQueueBin: fakeLand });
     expect(landed.exit_code).toBe(0);

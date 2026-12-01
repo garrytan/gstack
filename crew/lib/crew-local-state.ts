@@ -1,17 +1,14 @@
 /**
  * crew-local-state — durable lane state persistence, spend-ledger integration,
- * git worktree inspection and crash recovery for killed/unsupervised workers.
- *
- * Writes atomically (lib/fs-atomic.ts, mode 0600) under a file lock
- * (lib/spend-ledger.ts withFileLock) with null-prototype lane maps so
- * Object.prototype keys can never collide with lane ids.
+ * boot-id/start-time PID identity verification, fail-closed git worktree
+ * inspection and crash recovery for killed/unsupervised workers.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../../lib/fs-atomic';
 import { spawnSync } from '../../lib/spawn-sync';
 import { readLedger, settle, summarize, withFileLock, type SpendSummary } from '../../lib/spend-ledger';
-import { laneLedgerLabel, scanLogFileFromOffset } from './crew-local-spend';
+import { scanLogFileFromOffset } from './crew-local-spend';
 import {
   CREW_STATE_SCHEMA_VERSION,
   getLane,
@@ -22,9 +19,55 @@ import {
   type LaneRecord,
   type LaneStatusView,
   type LaneWorktreeInspect,
+  type ProcessIdentity,
 } from './crew-local-types';
 
 const SYNC_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+let cachedBootId: string | null | undefined;
+
+/** Stable per-boot identifier (Linux boot_id, macOS kern.boottime) so post-reboot PID reuse is detected. */
+export function currentBootId(): string | null {
+  if (cachedBootId !== undefined) return cachedBootId;
+  try {
+    if (process.platform === 'linux' && fs.existsSync('/proc/sys/kernel/random/boot_id')) {
+      cachedBootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
+      return cachedBootId;
+    }
+    if (process.platform === 'darwin') {
+      const r = spawnSync('sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 5_000 });
+      cachedBootId = r.status === 0 ? (r.stdout ?? '').trim() || null : null;
+      return cachedBootId;
+    }
+  } catch { /* fall through */ }
+  cachedBootId = null;
+  return cachedBootId;
+}
+
+/** Read a process's immutable start-time token (never reads process args or env). */
+export function readProcessStartToken(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'linux') {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen === -1) return null;
+      const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+      // Field 22 (1-indexed) is starttime; after comm (field 2), index 19 is field 22.
+      return fields[19] || null;
+    }
+    if (process.platform === 'darwin') {
+      const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
+      return r.status === 0 ? (r.stdout ?? '').trim() || null : null;
+    }
+  } catch { /* process vanished or /proc unavailable */ }
+  return null;
+}
+
+/** Snapshot boot_id + start_token for a newly started PID so stale recycled PIDs are never signaled. */
+export function captureProcessIdentity(pid: number | null | undefined): ProcessIdentity | null {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
+  return { boot_id: currentBootId(), start_token: readProcessStartToken(pid) };
+}
 
 export function isProcessAlive(pid: number | null | undefined): boolean {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
@@ -34,6 +77,25 @@ export function isProcessAlive(pid: number | null | undefined): boolean {
   } catch (e: any) {
     return e?.code === 'EPERM';
   }
+}
+
+/** Verify a recorded PID is both alive AND still the same process (same boot and start time). */
+export function isTrackedProcessAlive(
+  pid: number | null | undefined,
+  identity: ProcessIdentity | null | undefined,
+  checkAlive: (pid: number) => boolean = isProcessAlive,
+  readStart: (pid: number) => string | null = readProcessStartToken,
+  bootId: string | null = currentBootId(),
+): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  if (!checkAlive(pid)) return false;
+  if (!identity) return true;
+  if (identity.boot_id && bootId && identity.boot_id !== bootId) return false;
+  if (identity.start_token) {
+    const liveToken = readStart(pid);
+    if (liveToken && liveToken !== identity.start_token) return false;
+  }
+  return true;
 }
 
 /** Check whether a worker leader OR any member of its POSIX process group is still alive. */
@@ -50,7 +112,7 @@ export function isProcessGroupAlive(pid: number | null | undefined, pgid: number
   return false;
 }
 
-/** Synchronously terminate a worker process group (used during crash/orphan reconciliation). */
+/** Synchronously terminate a verified worker process group (used during crash/orphan reconciliation). */
 export function killProcessGroupSync(pid: number | null | undefined, pgid: number | null | undefined, graceMs = 250): void {
   if (!isProcessGroupAlive(pid, pgid)) return;
   if (process.platform === 'win32') {
@@ -118,98 +180,107 @@ export function mutateCrewState<T>(
 }
 
 export function attemptKey(laneId: string, attempt: number, runId?: string | null): string {
-  return `${laneLedgerLabel(laneId, runId)}#${attempt}`;
+  return `${runId ? `${laneId}:${runId}` : laneId}#${attempt}`;
 }
 
 /**
- * Reconcile active lanes against live OS processes:
- *   - If a running lane's supervisor died while its detached worker stayed alive,
- *     terminate the unsupervised worker group immediately and mark it crashed.
- *   - If a worker/supervisor/starter is dead, also reap any surviving members of
- *     its process group (`-pgid`), recover spend and session id from its log,
- *     and settle the open spend reservation.
+ * Reconcile active lanes against live OS processes with PID-identity checks:
+ *   - Never signals a recycled PID whose boot_id or start_token does not match.
+ *   - If a running lane's supervisor died while its verified worker stayed alive,
+ *     terminates the unsupervised worker group and marks it crashed.
+ *   - Settles spend.json BEFORE transitioning state.json to crashed so open
+ *     reservations are never silently dropped on failure.
  */
 export function reconcileCrewState(
   stateDir: string,
   repoRoot: string,
   base = 'main',
-  opts: { isAlive?: (pid: number) => boolean; killGroup?: (pid: number | null, pgid: number | null) => void; now?: Date } = {},
+  opts: {
+    isAlive?: (pid: number) => boolean;
+    readStart?: (pid: number) => string | null;
+    bootId?: string | null;
+    killGroup?: (pid: number | null, pgid: number | null) => void;
+    now?: Date;
+  } = {},
 ): { state: CrewStateFile; recovered: string[] } {
   const checkAlive = opts.isAlive ?? ((pid: number) => isProcessAlive(pid));
+  const readStart = opts.readStart ?? readProcessStartToken;
+  const bootId = opts.bootId !== undefined ? opts.bootId : currentBootId();
   const killGroup = opts.killGroup ?? ((pid, pgid) => killProcessGroupSync(pid, pgid));
   const now = opts.now ?? new Date();
   const iso = now.toISOString();
   const recovered: string[] = [];
-  const toSettle: Array<{ attempt: string; usd: number | 'unknown' }> = [];
 
   const file = stateFilePath(stateDir);
   if (!fs.existsSync(file)) {
     return { state: emptyCrewState(repoRoot, base, now), recovered };
   }
 
+  const spendFile = spendFilePath(stateDir);
   const state = mutateCrewState(stateDir, repoRoot, base, (s) => {
     for (const lane of Object.values(s.lanes)) {
       if (!isActiveStatus(lane.status)) continue;
-      const workerLive = lane.pid !== null && checkAlive(lane.pid);
-      const supervisorLive = lane.supervisor_pid !== null && checkAlive(lane.supervisor_pid);
-      const starterLive = lane.status === 'starting' && lane.starting_owner_pid !== null && checkAlive(lane.starting_owner_pid);
+      const workerLive = isTrackedProcessAlive(lane.pid, lane.pid_identity, checkAlive, readStart, bootId);
+      const supervisorLive = isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity, checkAlive, readStart, bootId);
+      const starterLive = lane.status === 'starting' &&
+        isTrackedProcessAlive(lane.starting_owner_pid, lane.starting_owner_identity, checkAlive, readStart, bootId);
 
       const unsupervisedWorker = lane.status === 'running' && lane.supervisor_pid !== null && !supervisorLive;
       if (!unsupervisedWorker && (workerLive || supervisorLive || starterLive)) continue;
 
-      // Reap any unsupervised worker or surviving orphaned process-group children before marking crashed.
-      if (workerLive || isProcessGroupAlive(null, lane.pgid)) {
+      // Only signal if the worker is verified live OR (same boot, leader pid is dead, and orphaned group children remain).
+      const rebooted = Boolean(lane.pid_identity?.boot_id && bootId && lane.pid_identity.boot_id !== bootId);
+      const recycledLeader = Boolean(lane.pid !== null && checkAlive(lane.pid) && !workerLive);
+      if (workerLive) {
         killGroup(lane.pid, lane.pgid);
+      } else if (!rebooted && !recycledLeader && isProcessGroupAlive(null, lane.pgid)) {
+        killGroup(null, lane.pgid);
       }
 
       const offset = typeof lane.attempt_log_offset === 'number' ? lane.attempt_log_offset : 0;
       const prior = typeof lane.attempt_prior_spent_usd === 'number' ? lane.attempt_prior_spent_usd : lane.spent_usd;
       const logSummary = scanLogFileFromOffset(lane.harness, lane.log_file, offset, prior, lane.model);
-      if (logSummary.sessionId && !lane.session_id) lane.session_id = logSummary.sessionId;
+
+      // Settle spend.json BEFORE marking lane inactive so lock/IO errors fail closed instead of orphaning reservations.
+      if (lane.attempts > 0 && fs.existsSync(spendFile)) {
+        settle(
+          spendFile,
+          attemptKey(lane.id, lane.attempts, lane.run_id),
+          logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
+          { now },
+        );
+      }
+
+      if (logSummary.sessionId) lane.session_id = logSummary.sessionId;
       lane.spent_usd = Math.round(Math.max(lane.spent_usd, logSummary.totalUsd) * 1e6) / 1e6;
       if (!logSummary.hasUsage) lane.spend_unknown = true;
 
       const deadPid = lane.supervisor_pid ?? lane.pid ?? lane.starting_owner_pid;
       lane.status = 'crashed';
       lane.stop_reason = 'crashed';
-      lane.stop_detail = unsupervisedWorker
+      lane.stop_detail = unsupervisedWorker && workerLive
         ? `supervisor died (pid ${lane.supervisor_pid}); terminated unsupervised worker`
         : deadPid
           ? `worker process died unexpectedly (pid ${deadPid} is no longer running)`
           : 'worker exited before recording a live process id';
       lane.pid = null;
       lane.pgid = null;
+      lane.pid_identity = null;
       lane.supervisor_pid = null;
+      lane.supervisor_identity = null;
       lane.starting_owner_pid = null;
+      lane.starting_owner_identity = null;
       lane.stopped_at = iso;
       lane.updated_at = iso;
       recovered.push(lane.id);
-
-      if (lane.attempts > 0) {
-        toSettle.push({
-          attempt: attemptKey(lane.id, lane.attempts, lane.run_id),
-          usd: logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
-        });
-      }
     }
     return s;
   }, now);
 
-  const spendFile = spendFilePath(stateDir);
-  if (fs.existsSync(spendFile)) {
-    for (const item of toSettle) {
-      try {
-        settle(spendFile, item.attempt, item.usd, { now });
-      } catch {
-        // Already settled or no reservation open.
-      }
-    }
-  }
-
   return { state, recovered };
 }
 
-/** Read git branch, HEAD commit SHA and clean/dirty state of a lane's worktree. */
+/** Read git branch, HEAD commit SHA and clean/dirty state of a lane's worktree (fails closed on git status errors). */
 export function inspectWorktreeGit(worktree: string): LaneWorktreeInspect {
   if (!worktree || !fs.existsSync(worktree)) {
     return { exists: false, branch: null, head_sha: null, dirty: false };
@@ -221,7 +292,7 @@ export function inspectWorktreeGit(worktree: string): LaneWorktreeInspect {
     exists: true,
     branch: branch.status === 0 ? branch.stdout.trim() || null : null,
     head_sha: head.status === 0 ? head.stdout.trim() || null : null,
-    dirty: status.status === 0 ? status.stdout.trim().length > 0 : false,
+    dirty: status.status !== 0 || status.stdout.trim().length > 0,
   };
 }
 
@@ -244,7 +315,8 @@ export function buildStatusViews(
   const views: LaneStatusView[] = lanes.map((lane) => ({
     lane,
     worktree: inspectWorktreeGit(lane.worktree),
-    alive: (lane.pid !== null && checkAlive(lane.pid)) || (lane.supervisor_pid !== null && checkAlive(lane.supervisor_pid)),
+    alive: isTrackedProcessAlive(lane.pid, lane.pid_identity, checkAlive) ||
+      isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity, checkAlive),
   }));
   return { state, recovered, views, spend: readCrewSpendSummary(stateDir) };
 }

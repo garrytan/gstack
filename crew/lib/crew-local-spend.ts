@@ -31,10 +31,7 @@ export interface TerminalStreamError {
   detail: string;
 }
 
-export interface SpendTrackerOptions {
-  /** Only true when scanning controller-written log files; false on live child stdout. */
-  allowAttemptMarkers?: boolean;
-}
+// Controller attempt headers in logs are informational only and never reset spend accounting.
 
 function asObj(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -124,7 +121,6 @@ export class SpendTracker {
   hasUsage = false;
   terminalError: TerminalStreamError | null = null;
 
-  private readonly allowAttemptMarkers: boolean;
   private authoritativeTotalUsd: number | null = null;
   private directDeltaUsd = 0;
   private claudeByMsgId = new Map<string, { model?: string; usage: AnthropicUsage }>();
@@ -135,23 +131,9 @@ export class SpendTracker {
     private readonly harness: LocalHarness,
     defaultModel?: string | null,
     priorUsd = 0,
-    opts: SpendTrackerOptions = {},
   ) {
     this.observedModel = defaultModel ?? undefined;
     this.priorUsd = round6(Math.max(0, Number.isFinite(priorUsd) ? priorUsd : 0));
-    this.allowAttemptMarkers = opts.allowAttemptMarkers ?? false;
-  }
-
-  resetAttempt(priorUsd: number): void {
-    const clamped = Number.isFinite(priorUsd) && priorUsd >= 0 ? priorUsd : this.priorUsd;
-    this.priorUsd = round6(Math.max(this.priorUsd, clamped));
-    this.hasUsage = false;
-    this.terminalError = null;
-    this.authoritativeTotalUsd = null;
-    this.directDeltaUsd = 0;
-    this.claudeByMsgId.clear();
-    this.claudeAnonymousUsd = 0;
-    this.codexCumulativeUsd = 0;
   }
 
   ingestLine(line: string): void {
@@ -162,14 +144,8 @@ export class SpendTracker {
     const obj = asObj(raw);
     if (!obj) return;
 
-    if (obj.type === 'gstack_crew_attempt') {
-      if (!this.allowAttemptMarkers) return;
-      const prior = typeof obj.prior_spent_usd === 'number' && Number.isFinite(obj.prior_spent_usd) && obj.prior_spent_usd >= 0
-        ? obj.prior_spent_usd
-        : this.priorUsd;
-      this.resetAttempt(prior);
-      return;
-    }
+    // Never allow log lines (which include child stdout) to reset or modify priorUsd.
+    if (obj.type === 'gstack_crew_attempt') return;
 
     if (typeof obj.session_id === 'string' && obj.session_id) this.sessionId = obj.session_id;
     else if (typeof obj.thread_id === 'string' && obj.thread_id) this.sessionId = obj.thread_id;
@@ -264,7 +240,7 @@ export function scanLogFileFromOffset(
   priorUsd = 0,
   defaultModel?: string | null,
 ): { totalUsd: number; attemptUsd: number; hasUsage: boolean; sessionId: string | null; model: string | undefined; terminalError: TerminalStreamError | null } {
-  const tracker = new SpendTracker(harness, defaultModel, priorUsd, { allowAttemptMarkers: true });
+  const tracker = new SpendTracker(harness, defaultModel, priorUsd);
   if (!fs.existsSync(logFile)) {
     return { totalUsd: tracker.totalUsd(), attemptUsd: 0, hasUsage: false, sessionId: null, model: tracker.observedModel, terminalError: null };
   }
@@ -302,7 +278,10 @@ export function laneLedgerLabel(laneId: string, runId?: string | null): string {
   return runId ? `${laneId}:${runId}` : laneId;
 }
 
-/** Sum unknown-settled reservations for one lane run in spend.json; fails closed on corrupt ledger. */
+/**
+ * Sum both unknown-settled reservations AND any open unsettled reservations for
+ * one lane run in spend.json; fails closed on corrupt ledger.
+ */
 export function laneUnknownSpendUsd(stateDir: string, laneId: string, runId?: string | null): number {
   const file = spendFilePath(stateDir);
   if (!fs.existsSync(file)) return 0;
@@ -313,6 +292,11 @@ export function laneUnknownSpendUsd(stateDir: string, laneId: string, runId?: st
   for (const row of ledger.settled) {
     if (row.usd === 'unknown' && (row.label === expectedLabel || row.attempt.startsWith(prefix))) {
       sum += row.reserved_usd;
+    }
+  }
+  for (const row of ledger.reserved) {
+    if (row.label === expectedLabel || row.attempt.startsWith(prefix)) {
+      sum += row.estimate_usd;
     }
   }
   return round6(sum);
