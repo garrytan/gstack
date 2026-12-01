@@ -756,6 +756,9 @@ On confirmed delete:
 
 Never delete the active brain without a second explicit confirmation.
 
+Exit 3 from either command means Supabase rejected the PAT: collect a new one
+and retry. Any other nonzero exit: show stderr and stop.
+
 At end: `unset SUPABASE_ACCESS_TOKEN`. Revocation reminder.
 
 ---
