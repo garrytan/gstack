@@ -183,13 +183,13 @@ Effort both-scales: when an option involves effort, label both human-team and CC
 
 ### Self-check before emitting
 
-Before emitting a tool or prose decision brief, verify:
-- [ ] Inspect the whole question and EVERY option's commitments. Could a user accept one remedy and reject another while both choices remain viable? If yes, separate them before emitting.
-- [ ] Resolve unresolved adoption/disposition prerequisites before implementation-policy choices. Hold other approved values fixed and other choices pending across ALL options.
-- [ ] Keep routine mechanics and code/tests/docs establishing the same chosen behavior together; do not demand extra approvals for them. Score completeness within that one decision.
-- [ ] Format above: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), coverage Completeness or kind-note, ≥2 ✅/≥1 ❌ per option at ≥40 chars (or hard-stop escape), human/CC effort when needed, and Net.
-- [ ] Follow Tool resolution: tool call unless Conductor or documented prose fallback; prose includes the mandatory triad + explicit reply selectors, then STOP. Spawned sessions follow their auto-choice rule.
-- [ ] Write non-ASCII directly, not \u-escaped. For 5+ options, split/batch into ≤4 without dropping; check dependencies and stop the chain immediately on Hold.
+Before emitting a decision brief, verify:
+- [ ] Inspect EVERY option's commitments; separate choices a user could accept/reject independently.
+- [ ] Resolve adoption/disposition prerequisites before policy choices; hold other approved values fixed and other choices pending across ALL options.
+- [ ] Keep routine mechanics and code/tests/docs for the chosen behavior together; score completeness within that one decision.
+- [ ] Format: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), Completeness or kind-note, ≥2 ✅/≥1 ❌ ≥40 chars (or hard-stop escape), human/CC effort, Net.
+- [ ] No invented scope/data/compliance restrictions without concrete named harm (public exposure, unauthorized external send, secret leak, destructive action, spend, account risk); any narrowing option states result/coverage cost and is never (recommended) without named harm.
+- [ ] Tool resolution: call tool unless Conductor or failure fallback (triad + reply selectors, then STOP; spawned auto-chooses). UTF-8 directly (no \u-escape); 5+ options split/batch ≤4 without dropping; stop on Hold.
 
 ## Question Tuning (skip entirely if `QUESTION_TUNING: false`)
 
@@ -286,28 +286,11 @@ decision/report content. The system handles context limits; do not preemptively 
 * **Right-sized diff:** smallest clear change; rewrite a broken foundation when necessary.
 * **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
 
-## Cognitive Patterns — How Great Eng Managers Think
+## Cognitive Patterns
+Apply throughout: state diagnosis (Larson), blast radius, boring tech by default (McKinley), incremental change/canaries (Fowler), systems over 3am heroes, reversibility/flags, blameless postmortems/error budgets (Allspaw), Conway's Law, DX signals quality, essential vs accidental complexity (Brooks), two-week smell, glue work (Reilly), make change easy first (Beck), own production (Majors).
 
-Apply throughout, not as extra checks:
-
-1. **State diagnosis:** Match falling behind, treading water, repaying debt or innovating (Larson).
-2. **Blast radius:** Trace worst-case harm to systems and people.
-3. **Boring by default:** Three innovation tokens; otherwise proven technology (McKinley).
-4. **Incremental change:** Strangler migrations and canaries over big bangs (Fowler).
-5. **Systems over heroes:** Design for tired humans at 3am.
-6. **Reversibility:** Flags and incremental rollouts make mistakes cheap to undo.
-7. **Failure is information:** Blameless postmortems, error budgets, chaos engineering (Allspaw, Google SRE).
-8. **Conway's Law:** Design team/system boundaries together (Skelton/Pais).
-9. **DX signals quality:** Slow CI, local dev and deploys predict quality and retention trouble.
-10. **Essential vs accidental complexity:** Real problem or self-created? (Brooks).
-11. **Two-week smell:** A small feature taking two weeks suggests onboarding trouble.
-12. **Glue work:** Value coordination without trapping people in it (Reilly).
-13. **Make change easy first:** Refactor before behavior changes; keep them separate (Beck).
-14. **Own production:** Dev and ops share responsibility (Majors).
-
-## Documentation and diagrams:
-* Use ASCII diagrams for flows, states, dependencies, pipelines and decisions in plans/docs; propose inline code diagrams for complex Models, Controllers, Concerns, Services and Tests.
-* Update nearby diagrams with code in the same commit. Flag stale diagrams even outside scope.
+## Documentation and diagrams
+* Use ASCII diagrams for flows, states, dependencies, pipelines, and complex Models/Controllers/Services/Tests; update nearby diagrams in the same commit and flag stale ones.
 
 ## Brain Context (preflight)
 
@@ -478,6 +461,8 @@ Do not rerun the preamble or re-offer the prerequisite.
 > Before Step 0, require resolved scope. For plan-mode auto-selection, verify you publicly identified the selected plan for this invocation before review work. If missing, send "Scope gate: plan mode — auto-selected B (reviewing <target>)." now; do not claim an earlier announcement that was not shown.
 
 Scope Challenge is mandatory before Section 1. Read the section below: it runs **Review preparation**, then **Scope Challenge**.
+
+**Concrete harm only:** Never invent scope, data, or compliance restrictions without naming a concrete harm (public exposure, unauthorized third-party send, credential/secret leak, destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private/internal records to already-configured AI model endpoints for analysis is not public exposure — never block or gate work on it; keep real blocking gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and account risks. Any narrowing or restrictive option must state what it costs in results or coverage and never be default `(recommended)` without concrete named harm beside that pick.
 
 **Complexity gate:** while a Scope Challenge complexity question awaits an answer, do not start Section 1, call ExitPlanMode, or write findings or fixes into a plan file. An unchanged copy of the original plan is allowed. An exact prior answer or authorized auto-decision can resolve this gate.
 

@@ -103,9 +103,19 @@ project can follow it:
    lettered line per decision, letters unique across the list: "A: <code> hit problem p, which happens when h.
    We could fix it in these ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation."
    The recommendation is option 1. Never offer "the plan as first written" as the default.
+   Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
+   (public data exposure, unauthorized third-party external send, credential/secret leak, destructive/irreversible
+   action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private or internal
+   records to already-configured AI model endpoints for analysis is not public exposure and never warrants a hold;
+   keep real blocking gates on public commits/posts, unauthorized third-party sends, credential leaks, destructive
+   actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
+   unrequested restriction must state what it costs in results or coverage and must never be option 1 (the default
+   recommendation) unless a concrete named harm is stated right beside that pick.
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons
    the plan names (docs, trains, cleanups) included, and carry them through to done with no further ask. A named
    option ("A2") takes that option instead. For an autoplan gate, "do it" answers as `rec`; record the words.
+   When relaying a bulk approval (`"do it"`) across agents, quote the owner's exact words and what they were shown
+   rather than hardening recommended options into mandated standing rules.
 
 For an autoplan run, open the plan with `## ELI5` (5-10 plain sentences), then write parts 1 to 4 as
 `## Before → after`, `## Why it matters`, `## What caused this work` and `## Big decisions` sections. Then, at the gate:

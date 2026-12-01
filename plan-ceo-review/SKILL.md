@@ -95,13 +95,13 @@ Only these subsections replace the shared ones; the rest of this section is shar
 
 ### Self-check before emitting
 
-Before emitting a tool or prose decision brief, verify:
-- [ ] Inspect the whole question and EVERY option's commitments. Could a user accept one remedy and reject another while both choices remain viable? If yes, separate them before emitting.
-- [ ] Resolve unresolved adoption/disposition prerequisites before implementation-policy choices. Hold other approved values fixed and other choices pending across ALL options.
-- [ ] Keep routine mechanics and code/tests/docs establishing the same chosen behavior together; do not demand extra approvals for them. Score completeness within that one decision.
-- [ ] Format above: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), coverage Completeness or kind-note, ≥2 ✅/≥1 ❌ per option at ≥40 chars (or hard-stop escape), human/CC effort when needed, and Net.
-- [ ] Follow Tool resolution: tool call unless Conductor or documented prose fallback; prose includes the mandatory triad + explicit reply selectors, then STOP. Spawned sessions follow their auto-choice rule.
-- [ ] Write non-ASCII directly, not \u-escaped. For 5+ options, split/batch into ≤4 without dropping; check dependencies and stop the chain immediately on Hold.
+Before emitting a decision brief, verify:
+- [ ] Inspect EVERY option's commitments; separate choices a user could accept/reject independently.
+- [ ] Resolve adoption/disposition prerequisites before policy choices; hold other approved values fixed and other choices pending across ALL options.
+- [ ] Keep routine mechanics and code/tests/docs for the chosen behavior together; score completeness within that one decision.
+- [ ] Format: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), Completeness or kind-note, ≥2 ✅/≥1 ❌ ≥40 chars (or hard-stop escape), human/CC effort, Net.
+- [ ] No invented scope/data/compliance restrictions without concrete named harm (public exposure, unauthorized external send, secret leak, destructive action, spend, account risk); any narrowing option states result/coverage cost and is never (recommended) without named harm.
+- [ ] Tool resolution: call tool unless Conductor or failure fallback (triad + reply selectors, then STOP; spawned auto-chooses). UTF-8 directly (no \u-escape); 5+ options split/batch ≤4 without dropping; stop on Hold.
 
 ## Question Tuning (skip entirely if `QUESTION_TUNING: false`)
 
@@ -247,9 +247,9 @@ Review only. Do not change code or implement.
 * Favor more edge cases and thoughtfulness over speed; explicit over clever.
 * Prefer the smallest clear diff; broken foundations may need a rewrite under directive #9.
 * Data models follow their queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
-* New codepaths need logs, metrics or traces and threat modeling.
-* Plan partial deploys, rollbacks and feature flags.
-* Add and maintain ASCII comments for complex state, pipelines, requests, mixins and test setup.
+* New codepaths need logs, metrics or traces and concrete threat modeling.
+* Concrete harm only (no hidden restrictive defaults): never invent scope, data, or compliance restrictions without naming a concrete harm (public exposure, unauthorized third-party external send, credential/secret leak, destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private/internal records to already-configured AI model endpoints for analysis is not public exposure — never block or gate work on it; keep real gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and personal-account risks. Any narrowing or restrictive option must state what it costs in results/coverage and never be default `(recommended)` without concrete named harm right beside that pick.
+* Plan partial deploys, rollbacks, feature flags, and ASCII comments for complex state/pipelines.
 
 ## Priority hierarchy
 Complete every required stage, decision gate and output. Shorten only optional
@@ -388,18 +388,9 @@ DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 If a design doc is now found, read it and continue the review.
 If none was produced (user may have cancelled), proceed with standard review.
 
-**Mid-session detection (0A):** If the user cannot articulate a stable problem, says "I'm not sure"
-or is exploring rather than reviewing, offer `/office-hours`:
+**Mid-session detection (0A):** If the user is still exploring or unsure of the problem, offer `/office-hours` once (A) Run /office-hours now; B) Keep going — proceed without re-asking):
 
-> "It sounds like you're still figuring out what to build — that's totally fine, but
-> that's what /office-hours is designed for. Want to run /office-hours right now?
-> We'll pick up right where we left off."
-
-Options: A) Yes, run /office-hours now. B) No, keep going.
-If they keep going, proceed normally — no guilt, no re-asking.
-
-If they choose A:
-
+If A:
 Read the `/office-hours` skill file at `~/.claude/skills/gstack/office-hours/SKILL.md` using the Read tool.
 
 **If unreadable:** Skip with "Could not load /office-hours — skipping." and continue.
@@ -418,22 +409,18 @@ Follow its instructions from top to bottom, **skipping these sections when prese
 - Plan Status Footer
 
 Execute every other section at full depth. When the loaded skill's instructions are complete, continue with the next step below.
+Carry Step 0A progress forward, re-run design doc check, and resume.
 
-Note current Step 0A progress so you don't re-ask questions already answered.
-After completion, re-run the design doc check and resume the review.
-
-Map current system state, in-flight PRs/branches/stashes, relevant pain points and
-FIXME/TODOs in touched files. From TODOS.md, record related prior deferrals and
-work this plan touches, blocks, unlocks or depends on.
+Map system state, active PRs/branches/stashes, FIXME/TODOs in touched files, and related TODOS.md deferrals.
 
 ### Retrospective Check
-Record earlier review refactors/reverts and overlap with this plan. Scrutinize prior problem areas; flag recurring problems as architectural concerns.
+Note prior refactors/reverts overlapping this plan; flag recurring issues as architectural concerns.
 
 ### Frontend/UI Scope Detection
-Note DESIGN_SCOPE for Section 11 if the plan changes UI screens/components, user interactions, frontend frameworks, user-visible states, mobile/responsive behavior or design systems.
+Set DESIGN_SCOPE for Section 11 if the plan changes UI screens, components, interactions, visual states, or design systems.
 
 ### Taste Calibration (EXPANSION and SELECTIVE EXPANSION modes)
-Choose 2-3 good files/patterns as references and 1-2 poor ones to avoid. Report before Step 0.
+Cite 2-3 reference patterns to match and 1-2 anti-patterns to avoid before Step 0.
 
 ### Landscape Check
 
@@ -976,15 +963,8 @@ changes through 0D, update both inputs and repeat document approval. C stops.
 After A, run 0I before Review Sections.
 
 ### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)
-Resolve scope and feasibility blockers through 0D now. Keep other design choices
-pending unless the user requested implementation planning.
-```
-  HOUR 1 (foundations):     What does the implementer need to know?
-  HOUR 2-3 (core logic):   What ambiguities will they hit?
-  HOUR 4-5 (integration):  What will surprise them?
-  HOUR 6+ (polish/tests):  What will they wish they'd planned for?
-```
-Save the sequence, feasibility blockers and pending choices in the plan, with human-team and CC + gstack effort.
+Resolve scope/feasibility blockers through 0D; keep other design choices pending unless asked.
+Map HOUR 1 (foundations), HOUR 2-3 (core ambiguities), HOUR 4-5 (integration surprises), and HOUR 6+ (polish/tests) in the plan with human-team and CC + gstack effort.
 
 Carry the ledger and each answer's exact scope into the review sections.
 

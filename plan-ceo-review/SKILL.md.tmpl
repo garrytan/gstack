@@ -84,9 +84,9 @@ Review only. Do not change code or implement.
 * Favor more edge cases and thoughtfulness over speed; explicit over clever.
 * Prefer the smallest clear diff; broken foundations may need a rewrite under directive #9.
 * Data models follow their queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
-* New codepaths need logs, metrics or traces and threat modeling.
-* Plan partial deploys, rollbacks and feature flags.
-* Add and maintain ASCII comments for complex state, pipelines, requests, mixins and test setup.
+* New codepaths need logs, metrics or traces and concrete threat modeling.
+* Concrete harm only (no hidden restrictive defaults): never invent scope, data, or compliance restrictions without naming a concrete harm (public exposure, unauthorized third-party external send, credential/secret leak, destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private/internal records to already-configured AI model endpoints for analysis is not public exposure — never block or gate work on it; keep real gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and personal-account risks. Any narrowing or restrictive option must state what it costs in results/coverage and never be default `(recommended)` without concrete named harm right beside that pick.
+* Plan partial deploys, rollbacks, feature flags, and ASCII comments for complex state/pipelines.
 
 ## Priority hierarchy
 Complete every required stage, decision gate and output. Shorten only optional
@@ -122,35 +122,22 @@ Read any `/office-hours` design doc as the problem, constraints and approach sou
 
 {{BENEFITS_FROM}}
 
-**Mid-session detection (0A):** If the user cannot articulate a stable problem, says "I'm not sure"
-or is exploring rather than reviewing, offer `/office-hours`:
+**Mid-session detection (0A):** If the user is still exploring or unsure of the problem, offer `/office-hours` once (A) Run /office-hours now; B) Keep going — proceed without re-asking):
 
-> "It sounds like you're still figuring out what to build — that's totally fine, but
-> that's what /office-hours is designed for. Want to run /office-hours right now?
-> We'll pick up right where we left off."
-
-Options: A) Yes, run /office-hours now. B) No, keep going.
-If they keep going, proceed normally — no guilt, no re-asking.
-
-If they choose A:
-
+If A:
 {{INVOKE_SKILL:office-hours}}
+Carry Step 0A progress forward, re-run design doc check, and resume.
 
-Note current Step 0A progress so you don't re-ask questions already answered.
-After completion, re-run the design doc check and resume the review.
-
-Map current system state, in-flight PRs/branches/stashes, relevant pain points and
-FIXME/TODOs in touched files. From TODOS.md, record related prior deferrals and
-work this plan touches, blocks, unlocks or depends on.
+Map system state, active PRs/branches/stashes, FIXME/TODOs in touched files, and related TODOS.md deferrals.
 
 ### Retrospective Check
-Record earlier review refactors/reverts and overlap with this plan. Scrutinize prior problem areas; flag recurring problems as architectural concerns.
+Note prior refactors/reverts overlapping this plan; flag recurring issues as architectural concerns.
 
 ### Frontend/UI Scope Detection
-Note DESIGN_SCOPE for Section 11 if the plan changes UI screens/components, user interactions, frontend frameworks, user-visible states, mobile/responsive behavior or design systems.
+Set DESIGN_SCOPE for Section 11 if the plan changes UI screens, components, interactions, visual states, or design systems.
 
 ### Taste Calibration (EXPANSION and SELECTIVE EXPANSION modes)
-Choose 2-3 good files/patterns as references and 1-2 poor ones to avoid. Report before Step 0.
+Cite 2-3 reference patterns to match and 1-2 anti-patterns to avoid before Step 0.
 
 ### Landscape Check
 
@@ -555,15 +542,8 @@ changes through 0D, update both inputs and repeat document approval. C stops.
 After A, run 0I before Review Sections.
 
 ### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)
-Resolve scope and feasibility blockers through 0D now. Keep other design choices
-pending unless the user requested implementation planning.
-```
-  HOUR 1 (foundations):     What does the implementer need to know?
-  HOUR 2-3 (core logic):   What ambiguities will they hit?
-  HOUR 4-5 (integration):  What will surprise them?
-  HOUR 6+ (polish/tests):  What will they wish they'd planned for?
-```
-Save the sequence, feasibility blockers and pending choices in the plan, with human-team and CC + gstack effort.
+Resolve scope/feasibility blockers through 0D; keep other design choices pending unless asked.
+Map HOUR 1 (foundations), HOUR 2-3 (core ambiguities), HOUR 4-5 (integration surprises), and HOUR 6+ (polish/tests) in the plan with human-team and CC + gstack effort.
 
 Carry the ledger and each answer's exact scope into the review sections.
 

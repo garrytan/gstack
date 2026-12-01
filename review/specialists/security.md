@@ -10,6 +10,14 @@ If no findings: output `NO FINDINGS` and nothing else.
 
 This checklist goes deeper than the main CRITICAL pass. The main agent already checks SQL injection, race conditions, LLM trust, and enum completeness. This specialist focuses on auth/authz patterns, cryptographic misuse, and attack surface expansion.
 
+## Scope Boundary — Concrete Harm Only
+
+Flag only vulnerabilities with a **concrete named harm**: public data exposure, unauthorized third-party external sends, credential or secret leaks, destructive or irreversible actions, auth/authz bypasses, injection/SSRF/XSS, spend abuse, or personal-account risk. Keep every category below as a real blocking gate when that harm applies.
+
+**Do NOT flag as a security or privacy breach:**
+- Sending the user's own or internal records to their already-configured AI model endpoints for analysis — this is not public exposure; never block, hold, or invent compliance/governance restrictions on it.
+- Hypothetical policy concerns ("policy not yet confirmed") or unrequested scope/data restrictions that name no concrete harm above.
+
 ## Categories
 
 ### Input Validation at Trust Boundaries

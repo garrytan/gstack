@@ -314,6 +314,8 @@ premise is clearly wrong. Never auto-decide User Challenges: each is a Phase 4 `
 approval, never mid-run (the user has context models lack); flag agreed security/feasibility
 risks. The user's direction stands until they approve the change.
 
+**Concrete harm only:** Never invent scope, data, or compliance restrictions without naming a concrete harm (public exposure, unauthorized third-party send, credential/secret leak, destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm). Sending private/internal records to configured AI model endpoints for analysis is not public exposure — never block or gate work on it; keep real blocking gates on public commits/posts, unauthorized external sends, credential leaks, destructive actions, and personal-account risks.
+
 ---
 
 ## Sequential Execution — MANDATORY
@@ -377,10 +379,8 @@ diagrams, tables, registries and artifacts on disk or in the plan. LOG decisions
 record ALL accepted obligations below and run `amend-input` before continuing.
 Missing deliverables leave the review incomplete.
 
-No summary substitutes or one-line sections; under 3 sentences likely means
-compression. "No issues found" needs 1-2 sentences on what was examined and why.
-Explain inapplicability with evidence; skip only under Phase 0's list. Never abort
-or redirect to interactive review: the user chose /autoplan.
+No one-line sections or summary substitutes; "No issues found" needs 1-2 sentences on what
+was examined and why. Skip only under Phase 0's list; never abort to interactive review.
 
 **Accepted obligations:** One unfenced block per phase in `Review record`:
 ```markdown
@@ -451,12 +451,9 @@ Re-run: copy RESTORE_PATH's bytes to SOURCE_PLAN, then /autoplan.
 ```bash
 bun "<SNAPSHOT_TOOL>" scope "<ACTIVE_PLAN>"
 ```
-  UI scope is returned `uiRequired`: a rendered file path or a UI term next to a visual
-  noun (`uiEvidence`); bare UI words never add Design. Use returned `dxRequired` (initially `scope.dxRequired`); record its input hash and matched
-  terms. The threshold is 2+ term matches (occurrences, not distinct terms). Also enable DX when the
-  product is a developer tool (developers install, integrate or build on it) or an AI agent is
-  the primary user: add `--developer-tool` or `--agent-primary`. These flags only enable DX; no
-  context label negates a positive result. Skip DX only when both are false.
+  UI scope is `uiRequired` (rendered file path or UI term + visual noun; bare UI words never add Design).
+  DX scope is `dxRequired` (record hash + matched terms; threshold is 2+ term matches) or
+  `--developer-tool` or `--agent-primary` (developer tool or AI-agent primary user; no context label negates a positive result). Skip DX only when both are false.
 
 
 ### Step 3: Locate review skills; load each at phase entry
@@ -602,15 +599,13 @@ Check the plan and conversation for each applicable deliverable:
 
 | Phase | Required outputs |
 |---|---|
-| CEO | Named premise challenges (the premise table's `REALITY:` lines); findings or explicit examination/no-findings per applicable section; Error & Rescue and Failure Modes registries (or N/A with reason); NOT in scope; What already exists; dream state delta; Completion Summary; consensus table. |
-| Design, if UI | Scores for all 7 dimensions; identified and decided issues; litmus scorecard. |
-| DX, if developer-facing | Scores for all 8 dimensions; developer journey map; empathy narrative; TTHW assessment and target; DX Implementation Checklist; consensus table. |
-| Eng, always last | Scope challenge grounded in code with its `REALITY:` lines; architecture ASCII diagram; codepath-to-test diagram; test plan on disk at ~/.gstack/projects/$SLUG/; NOT in scope; What already exists; failure modes registry with critical gaps; Completion Summary; consensus table. |
+| CEO | Premise challenges (`REALITY:` lines), per-section findings/no-findings, Error & Rescue + Failure Modes registries, NOT in scope, What already exists, dream state delta, Completion Summary, consensus table. |
+| Design (if UI) | 7 dimension scores, decided issues, litmus scorecard. |
+| DX (if DX) | 8 dimension scores, journey map, empathy narrative, TTHW target, DX checklist, consensus table. |
+| Eng (last) | Code-grounded Scope challenge (`REALITY:` lines), architecture + test diagrams, test plan at ~/.gstack/projects/$SLUG/, NOT in scope, What already exists, failure modes registry, Completion Summary, consensus table. |
 
-Per phase, verify native and outside voice results or explicit unavailable/skipped
-status, cross-phase themes and one Decision Audit Trail row per auto-decision.
-Produce missing outputs before the gate; after at most 2 repair attempts, warn
-there with each incomplete item.
+Verify per-phase voice status, cross-phase themes, and one Decision Audit Trail row per
+auto-decision; repair missing outputs before the gate (max 2 attempts, then warn).
 
 Reality rows: each phase's `PLAN_REALITY: … verdict=complete` from
 `~/.claude/skills/gstack/bin/gstack-plan-reality check --phase <ceo|eng> <review-file|->`. A missing applicable row is `incomplete`
@@ -625,15 +620,7 @@ in an unattended run, never a warning; interactive runs follow the repair rule a
 
 **STOP here and present the one-page brief to the user.**
 
-Write `$_AP/gate.json` (shape: `gstack-gate --help`): one item per User Challenge
-(`uc<n>`, approval; `why` = you said / both recommend / why / blind spots / cost if
-wrong), per taste decision (`d<n>`, auto; `why` = principle and the alternative's
-impact) and `p1` (approval: a) approve as-is b) take the recommended changes c) interrogate
-d) revise e) reject), recommending `b` if a recommended option changes the plan, else `a`.
-Every `uc<n>`/`d<n>` option sets `changes_plan` (`true` if it changes the plan,
-else `false`). Run `~/.claude/skills/gstack/bin/gstack-gate render $_AP/gate.json`
-and append its `decisions` output to `$_AP/decisions.jsonl`. Write the full review
-to `$_AP/review-record.md` and its Plan Summary alone to `$_AP/summary.md`:
+Write `$_AP/gate.json` (`gstack-gate --help`): items for each User Challenge (`uc<n>`, approval), taste choice (`d<n>`, auto), and `p1` (a) as-is b) take recommended changes c) interrogate d) revise e) reject; recommend `b` if any recommendation edits the plan, else `a`). Set `changes_plan` on every `uc<n>`/`d<n>` option. Any option narrowing scope, dropping data sources, or adding unrequested restrictions must state its result/coverage cost and never default `(recommended)` without concrete named harm beside the pick (so bulk `rec`/`do it` never adopts silent cuts/holds). Run `~/.claude/skills/gstack/bin/gstack-gate render $_AP/gate.json`, append `decisions` to `$_AP/decisions.jsonl`, and write `$_AP/review-record.md` + `$_AP/summary.md`:
 
 ```
 ## /autoplan Review Complete
@@ -676,21 +663,12 @@ the plan as first written. First match: any `pending` id = approve nothing (bare
 Read `sections/unattended.md` and settle the gate by its gate rule instead.
 
 **Option handling:**
-- A: mark APPROVED, run `~/.claude/skills/gstack/bin/gstack-owner-brief close --out "$_AP" --plan <ACTIVE_PLAN>`, write review logs, suggest /gstack-ship
-- B: apply each chosen change, rerun as in D before re-presenting the gate; same 3-cycle cap as D.
-- B2: apply each accepted User Challenge (rejected ones keep the user's direction), re-run Eng, re-present the gate.
-- C: answer freeform, re-present the gate
-- D: make changes, re-run affected phases (scope→1, design→2, dx→2.5, test plan→3, arch→3), then Eng; max 3 cycles.
-- E: start over
+- A: mark APPROVED, run `~/.claude/skills/gstack/bin/gstack-owner-brief close --out "$_AP" --plan <ACTIVE_PLAN>`, write logs, suggest /gstack-ship
+- B: apply chosen changes, rerun as in D before re-presenting the gate; same 3-cycle cap as D.
+- B2: apply accepted User Challenges (rejected keep user's direction), re-run Eng, re-present gate.
+- C: answer freeform, re-present gate. D: edit, re-run affected phases (scope→1, design→2, dx→2.5, test plan→3, arch→3), then Eng; max 3 cycles. E: restart.
 
-**Starting an affected-phase rerun:** Keep the current Implementation plan and all
-prior accepted obligations intact. Move that phase's applied `autoplan-baseline-edits`
-record verbatim into fenced history in Review record, keeping its original source SHA.
-Create a fresh amendment checkpoint. New baseline edits use `create`'s
-`baselineEdits.record` and `sourceSha256`; the review projection hash is not baseline
-identity. Never replay old replacements
-or rewrite a historical source SHA. This is a new phase invocation; compaction
-resumes the existing one and its checkpoint.
+**Starting an affected-phase rerun:** Keep Implementation plan and prior accepted obligations intact. Move applied `autoplan-baseline-edits` verbatim into fenced history in Review record with original source SHA; create a fresh amendment checkpoint via `create`'s `baselineEdits.record` and `sourceSha256` (never projection hash, never replay old edits/rewrite SHA). Compaction resumes this invocation/checkpoint.
 
 ---
 
@@ -722,10 +700,9 @@ phase's status/counts, sharing one AUTOPLAN_RUN_ID and TIMESTAMP.
 ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"autoplan-voices","run_id":"AUTOPLAN_RUN_ID","timestamp":"'"$TIMESTAMP"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"PHASE","via":"autoplan","consensus_confirmed":N,"consensus_disagree":N,"commit":"'"$COMMIT"'"}'
 ```
 
-Always log skipped Design/DX: status/outside_status "skipped", source "none", zero
-consensus counts. SOURCE = "codex" only for completed external output;
-native results use "in-host". OUTSIDE_STATUS: completed, unavailable, disabled or
-skipped. Never carry success across phases/runs; preserve modelUsage.
+Log skipped Design/DX as status/outside_status "skipped", source "none", 0 consensus.
+SOURCE = "codex" only for completed external output (else "in-host");
+OUTSIDE_STATUS = completed|unavailable|disabled|skipped. Never carry status across runs; preserve modelUsage.
 
 Retain the historical review-log skill ID; add `"host":"claude","outside_provider":"codex","outside_status":"completed|unavailable|disabled|skipped","phase":"autoplan"`. Record differing attempt outcomes separately. `source:"codex"` requires completed CLI output; native uses `source:"in-host"` (historical `source:"claude"`: native Claude). Availability/native fallback is not outside completion. Preserve all reported modelUsage; unknown model identity stays unknown. Under `GSTACK_CODEX_NO_SANDBOX=1` add `"codex_sandbox":"danger-full-access"`.
 

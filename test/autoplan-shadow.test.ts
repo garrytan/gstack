@@ -58,7 +58,7 @@ const decider = () => fs.readFileSync(shadowPromptFile(), 'utf8');
 
 describe('the decider prompt is frozen and predicts; it imports no mandate', () => {
   test('its sha256 is pinned beside its version, and every row stores it', () => {
-    expect(SHADOW_PROMPT_VERSION).toBe(1);
+    expect(SHADOW_PROMPT_VERSION).toBe(2);
     expect(crypto.createHash('sha256').update(fs.readFileSync(shadowPromptFile())).digest('hex')).toBe(SHADOW_PROMPT_SHA256);
   });
   test('no take-the-recommendation or keep-the-direction rule; the recommendation is a labeled input', () => {

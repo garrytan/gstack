@@ -36,10 +36,9 @@ Use 0D's decision procedure and the preamble's AskUserQuestion format:
 * Describe the concrete problem with file/line references. Offer 2-3 options,
   including "do nothing" when reasonable.
 * Give each option one line covering effort, risk and maintenance.
-* The recommended option's description must offer a complete remedy for this
-  issue: rescue behavior, verification and failure visibility. Exclude unrelated
-  work; ask about independent findings and new TODOs separately.
+* The recommended option must completely remedy this issue (rescue, verification, failure visibility), excluding unrelated work; ask independent findings and TODOs separately.
 * Connect the recommendation to one engineering preference in a sentence.
+* **No hidden restrictive defaults:** If an option narrows requested scope, drops data sources, or adds an unrequested restriction, state its cost in results/coverage on that option and never mark it `(recommended)` unless a concrete named harm is stated right beside that pick.
 * Use `D<N>` and A/B/C labels. Cite the stable ledger ID separately to retain
   reopened decision history.
 * An "obvious fix" still needs approval when it is not covered by an exact accepted choice.
@@ -139,7 +138,7 @@ Evaluate and diagram:
 **SELECTIVE EXPANSION:** If any accepted cherry-picks from Step 0G affect the architecture, evaluate their architectural fit here. Flag any that create coupling concerns or don't integrate cleanly — this is a chance to revisit the decision with new information.
 
 Required ASCII diagram: full system architecture showing new components and their relationships to existing ones.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 2: Error & Rescue Map
 This is the section that catches silent failures.
@@ -166,22 +165,18 @@ Rules for this section:
 * Every rescued error must retry with backoff, degrade gracefully with a user-visible message, or re-raise with added context. "Swallow and continue" is almost never acceptable.
 * For each GAP (unrescued error that should be rescued): specify the rescue action and what the user should see.
 * For LLM/AI calls: handle malformed, empty, hallucinated-invalid JSON and refusals as distinct failure modes.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 3: Security & Threat Model
-Security is not a sub-bullet of architecture. It gets its own section.
-Evaluate:
-* Attack surface expansion. What new attack vectors does this plan introduce? New endpoints, new params, new file paths, new background jobs?
-* Input validation. For every new user input: is it validated, sanitized, and rejected loudly on failure? What happens with: nil, empty string, string when integer expected, string exceeding max length, unicode edge cases, HTML/script injection attempts?
-* Authorization. For every new data access: is it scoped to the right user/role? Is there a direct object reference vulnerability? Can user A access user B's data by manipulating IDs?
-* Secrets and credentials. New secrets? In env vars, not hardcoded? Rotatable?
-* Dependency risk. New gems/npm packages? Security track record?
-* Data classification. PII, payment data, credentials? Handling consistent with existing patterns?
-* Injection vectors. SQL, command, template, LLM prompt injection — check all.
-* Audit logging. For sensitive operations: is there an audit trail?
+Evaluate real concrete harms — never invent scope, data, or compliance restrictions on vague caution or "policy not yet confirmed", and never treat sending the user's own or internal records to already-configured AI model endpoints for analysis as public exposure or a privacy/security breach (never block or gate work on it). Keep real blocking gates on public commits/posts, unauthorized third-party external sends, credential/secret leaks, destructive/irreversible actions, and personal-account risks:
+* Attack surface: new endpoints, params, file paths, or background jobs.
+* Input validation: validate, sanitize, and reject loudly on nil, empty, wrong type, oversized, unicode, or HTML/script payloads.
+* Authorization: scope every data access to the right user/role; prevent IDOR across user IDs.
+* Secrets & credentials: env vars only, never hardcoded, rotatable.
+* Dependencies, data classification (PII/payment/credentials consistent with existing patterns), injection vectors (SQL, command, template, LLM prompt), and audit logging for sensitive actions.
 
-For each finding: threat, likelihood (High/Med/Low), impact (High/Med/Low), and whether the plan mitigates it.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+Per finding: concrete threat, likelihood (High/Med/Low), impact (High/Med/Low), and mitigation.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 4: Data Flow & Interaction Edge Cases
 Trace data and user interactions adversarially.
@@ -202,7 +197,7 @@ For each node: what happens on each shadow path? Is it tested?
 `INTERACTION | EDGE CASE | HANDLED? | HOW?`. Include Double-click/stale submit,
 navigate away/timeout/retry, zero/large/changing list, and failed/duplicate/backlogged jobs.
 Flag any unhandled edge case as a gap. For each gap, specify the fix.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 5: Code Quality Review
 Evaluate:
@@ -214,7 +209,7 @@ Evaluate:
 * Over-engineering: abstractions for problems that do not exist yet.
 * Under-engineering: happy-path fragility or missing defensive checks.
 * Cyclomatic complexity. Flag any new method that branches more than 5 times. Propose a refactor.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 6: Test Review
 Carry requested or approved coverage forward, including directly determined tests, without re-asking. For an unresolved test-method choice or additional verification scope/depth, name the distinct regression existing tests miss and resolve that choice through 0D before prescribing it. An approved runtime contract alone does not choose extra verification scope.
@@ -244,7 +239,7 @@ Flakiness risk: Flag any test depending on time, randomness, external services, 
 Load/stress test requirements: For any new codepath called frequently or processing significant data.
 
 For LLM/prompt changes: Check CLAUDE.md for the "Prompt/LLM changes" file patterns. If this plan touches ANY of those patterns, state which eval suites must be run, which cases should be added, and what baselines to compare against.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 7: Performance Review
 Evaluate:
@@ -255,7 +250,7 @@ Evaluate:
 * Background job sizing. For every new job: worst-case payload, runtime, retry behavior?
 * Slow paths. Top 3 slowest new codepaths and estimated p99 latency.
 * Connection pool pressure. New DB connections, Redis connections, HTTP connections?
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 8: Observability & Debuggability Review
 New systems break. This section ensures you can see why.
@@ -271,7 +266,7 @@ Evaluate:
 
 **EXPANSION and SELECTIVE EXPANSION addition:**
 * What observability would make this feature a joy to operate? (For SELECTIVE EXPANSION, include observability for any accepted cherry-picks.)
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 9: Deployment & Rollout Review
 Evaluate:
@@ -286,7 +281,7 @@ Evaluate:
 
 **EXPANSION and SELECTIVE EXPANSION addition:**
 * What deploy infrastructure would make shipping this feature routine? (For SELECTIVE EXPANSION, assess whether accepted cherry-picks change the deployment risk profile.)
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 10: Long-Term Trajectory Review
 Evaluate:
@@ -301,7 +296,7 @@ Evaluate:
 * What comes after this ships? Phase 2? Phase 3? Does the architecture support that trajectory?
 * Platform potential. Does this create capabilities other features can leverage?
 * (SELECTIVE EXPANSION only) Retrospective: Were the right cherry-picks accepted? Did any rejected expansions turn out to be load-bearing for the accepted ones?
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ### Section 11: Design & UX Review (skip if no UI scope detected)
 The CEO calling in the designer. Not a pixel-level audit — that's /plan-design-review and /design-review. This is ensuring the plan has design intentionality.
@@ -325,7 +320,7 @@ Required ASCII diagram: user flow showing screens/states and transitions.
 If this plan has significant UI scope, recommend: "Consider running /plan-design-review for a deep design review of this plan before implementation."
 
 **Post-Implementation Design Audit (if UI scope detected):** After implementation, run `/design-review` on the live site to catch visual issues that can only be evaluated with rendered output.
-**Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
+**Decision gate.** Complete Analyze → Resolve → Apply above.
 
 ## Closing sequence
 
