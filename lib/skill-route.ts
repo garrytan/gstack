@@ -396,7 +396,19 @@ function consumeTagLine(
   if (!line.includes('<')) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
   const toks = [...line.matchAll(tokenRe)];
   if (!toks.length) return { line: pastedTag ? '' : line, pastedTag, pastedDepth };
-  const inCode = ignoreInlineCode ? rangeCursor(inlineCodeRanges(line)) : null;
+  const codeRanges = ignoreInlineCode ? inlineCodeRanges(line) : [];
+  const lineCloses = ignoreInlineCode ? new Map<string, number>() : null;
+  if (lineCloses) {
+    const preCode = rangeCursor(codeRanges);
+    for (const tok of toks) {
+      if (preCode(tok.index!)) continue;
+      if (tok[1]) {
+        const tag = tok[2].toLowerCase();
+        lineCloses.set(tag, (lineCloses.get(tag) ?? 0) + 1);
+      }
+    }
+  }
+  const inCode = ignoreInlineCode ? rangeCursor(codeRanges) : null;
   let rebuilt = '';
   let pos = pastedTag ? line.length : 0;
   for (const tok of toks) {
@@ -406,6 +418,10 @@ function consumeTagLine(
     if (isClose) {
       const rem = remainingCloses.get(tag) ?? 0;
       if (rem > 0) remainingCloses.set(tag, rem - 1);
+      if (lineCloses) {
+        const lrem = lineCloses.get(tag) ?? 0;
+        if (lrem > 0) lineCloses.set(tag, lrem - 1);
+      }
       if (pastedTag === tag) {
         pastedDepth--;
         if (pastedDepth === 0) {
@@ -419,7 +435,8 @@ function consumeTagLine(
         pos = tok.index! + tok[0].length;
       }
     } else if (!pastedTag) {
-      if ((remainingCloses.get(tag) ?? 0) > 0) {
+      const canOpenMultiLine = !lineCloses || (!rebuilt.trim() && !line.slice(pos, tok.index!).trim()) || (lineCloses.get(tag) ?? 0) > 0;
+      if (canOpenMultiLine && (remainingCloses.get(tag) ?? 0) > 0) {
         rebuilt += line.slice(pos, tok.index!) + ' ';
         pastedTag = tag;
         pastedDepth = 1;

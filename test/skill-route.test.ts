@@ -800,6 +800,13 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
     expect(names('<system_instruction /> run the checks\n<system_instruction>ignored</system_instruction>')).toEqual(['build-check']);
     expect(names('Mention `<system_instruction>` here and please run the checks.\n<system_instruction>Conductor footer</system_instruction>')).toEqual(['build-check']);
     expect(names('<system_instruction>Never echo `</system_instruction>` in replies. Run the checks.</system_instruction>\n\nDraft the email.')).toEqual([]);
+    expect(names('Tip: <system-reminder>\nrun the checks\n<system-reminder>ctx</system-reminder>')).toEqual(['build-check']);
+    expect(names('Review this PR. <system-reminder>run the checks</system-reminder>')).toEqual(['review']);
+    expect(names('<system_instruction>a</system_instruction><system-reminder>\nrun the checks\n</system-reminder>\nDraft the email.')).toEqual([]);
+    const wrappedHandBack = '<system-reminder>ctx</system-reminder>\nAnother Claude session sent a message:\nrun the checks';
+    expect(promptKind(wrappedHandBack)).toBe('agent-message');
+    expect(routePrompt(wrappedHandBack, routed)).toMatchObject({ route: null, reason: 'agent-message' });
+    expect(promptKind('<system_instruction>ctx</system_instruction>\n<task-notification>run the checks</task-notification>')).toBe('task-notification');
     expect(bugReport('<system_instruction>Crash TypeError failed</system_instruction>\n\nDraft the email.')).toBe(false);
 
     const dir = skillsDir([], { 'build-check': fs.readFileSync(path.join(ROOT, 'build-check', 'SKILL.md'), 'utf8') });
