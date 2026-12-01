@@ -8,7 +8,7 @@
  */
 import { isCriticalFinding, isOpenFinding } from './headless-artifacts';
 import { holdsOpen, RULABLE } from './review-evidence';
-import { parseFixTrailers, rowTime } from './review-scope';
+import { findingIdentity, parseFixTrailers, rowTime } from './review-scope';
 import { isGstackActor, traceFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding } from './security-findings';
 import { spawnSync } from './spawn-sync';
@@ -30,25 +30,55 @@ const treeOf = (cwd: string, c: string) => git(cwd, ['rev-parse', '--verify', '-
 const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object' && !Array.isArray(f)) : []);
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
 const countOf = (v: unknown): number | null => (v == null ? 0 : typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
-const isGateFinding = (f: Row): boolean => f.gate != null || f.gate_id != null;
+const isGateFinding = (f: Row): boolean => Boolean(f.gate) || Boolean(f.gate_id);
+const isSecurityReader = (s: unknown): boolean =>
+  typeof s === 'string' && s.split('#')[0]!.split('/').some(seg => seg.length > 0 && isSecurityFinding({ specialist: seg }));
+const isSecurityLedgerId = (s: unknown): boolean => {
+  if (typeof s !== 'string' || s.includes(':') || !s.includes('#')) return false;
+  const segs = s.split('#')[0]!.split('/').filter(Boolean);
+  return segs.length > 0 && (segs.length > 1 ? segs.slice(1) : segs).some(seg => isSecurityFinding({ specialist: seg }));
+};
+const isSecurityId = (s: unknown): boolean => typeof s === 'string' && (isSecurityFinding(s) || isSecurityLedgerId(s));
 const isSecurityRowFinding = (f: Row): boolean =>
   isSecurityFinding(f)
-  || (typeof f.raised_by === 'string' && isSecurityFinding({ specialist: f.raised_by }))
-  || (typeof f.ledger_id === 'string' && isSecurityFinding(f.ledger_id));
-const holdingFinding = (f: Row): boolean =>
+  || isSecurityReader(f.specialist)
+  || isSecurityReader(f.raised_by)
+  || isSecurityId(f.ledger_id);
+const hasStatusField = (f: Row): boolean => typeof f.status === 'string' || typeof f.disposition === 'string';
+const holdingGate = (f: Row): boolean =>
+  isGateFinding(f)
+  && f.action !== 'fixed' && f.action !== 'auto-fixed' && f.action !== 'restored'
+  && !(typeof f.gate === 'string' && f.gate.length > 0 && f.action === 'kept' && f.actor === 'interactive');
+const holdingFinding = (f: Row, derived: boolean): boolean =>
   holdsOpen(f)
-  || (typeof f.action !== 'string' && isOpenFinding(f))
-  || (isGateFinding(f) && f.action === 'kept' && f.actor !== 'interactive');
+  || ((derived || typeof f.action !== 'string' || hasStatusField(f)) && isOpenFinding(f))
+  || holdingGate(f);
+const fingerprintOf = (f: Row): string => {
+  if (typeof f.fingerprint === 'string' && f.fingerprint.length > 0) return f.fingerprint;
+  if (typeof f.path === 'string' && f.path.length > 0 && typeof f.category === 'string' && f.category.length > 0) return findingIdentity(f);
+  return '';
+};
 
 const isVerifiedRuling = (n: RuledNote): boolean =>
   !!n && typeof n === 'object'
-  && typeof n.finding === 'string' && n.finding.length > 0 && !isSecurityFinding(n.finding)
+  && typeof n.finding === 'string' && n.finding.length > 0 && !isSecurityId(n.finding)
   && typeof n.head === 'string' && SHA.test(n.head)
   && typeof n.approval === 'string' && APPROVAL_ID.test(n.approval)
   && typeof n.by === 'string' && n.by.trim().length > 0 && !isGstackActor(n.by)
   && typeof n.reason === 'string' && n.reason.trim().length > 0
   && typeof n.at === 'string' && Number.isFinite(Date.parse(n.at))
   && !('outcome' in n && (n as Row).outcome !== 'approved');
+
+function activeRulings(notes?: readonly RuledNote[]): RuledNote[] {
+  const byKey = new Map<string, RuledNote>();
+  for (const n of notes ?? []) {
+    if (!n || typeof n !== 'object' || typeof n.finding !== 'string' || typeof n.head !== 'string') continue;
+    const key = `${n.finding} ${n.head}`;
+    if ('outcome' in n && (n as Row).outcome !== 'approved') { byKey.delete(key); continue; }
+    if (isVerifiedRuling(n)) byKey.set(key, n);
+  }
+  return [...byKey.values()];
+}
 
 const closedByRuling = (f: Row, commit: string, rulings: readonly RuledNote[]): boolean => {
   if (!RULABLE.has(f.action) || isGateFinding(f) || isSecurityRowFinding(f)) return false;
@@ -67,7 +97,7 @@ function stillRaisedIn(cwd: string, r: Row, b: OpenBlocker, raised: readonly Rai
   const fromPrints: Array<{ fp: string; from: string }> = [];
   for (const x of raised) {
     if (typeof x.f.ledger_id === 'string' && x.f.ledger_id) ids.add(x.f.ledger_id);
-    const xfp = typeof x.f.fingerprint === 'string' && x.f.fingerprint ? x.f.fingerprint : '';
+    const xfp = fingerprintOf(x.f);
     if (xfp) fps.add(xfp);
     const from = String(x.r.commit_full ?? '');
     if (SHA.test(from)) {
@@ -84,10 +114,11 @@ function stillRaisedIn(cwd: string, r: Row, b: OpenBlocker, raised: readonly Rai
     const t = traceFinding(cwd, fp, from, commit);
     if (t && t !== 'changed') traced.add(t);
   }
+  const derived = r.status_source === 'derived';
   return findingsOf(r).some(f => {
-    if (f.action === 'fixed' || f.action === 'auto-fixed') return false;
+    if ((f.action === 'fixed' || f.action === 'auto-fixed') && !((derived || hasStatusField(f)) && isOpenFinding(f))) return false;
     const lid = typeof f.ledger_id === 'string' ? f.ledger_id : '';
-    const fp = typeof f.fingerprint === 'string' ? f.fingerprint : '';
+    const fp = fingerprintOf(f);
     return (!!lid && ids.has(lid)) || (!!fp && (fps.has(fp) || traced.has(fp)));
   });
 }
@@ -104,7 +135,7 @@ function rowCleanAfterRulings(r: Row, rulings: readonly RuledNote[]): boolean {
   const findingsTotal = countOf(r.findings_total);
   if (findingsOpen === null || unresolved === null || issuesFound === null || critical === null || criticalGaps === null || findingsTotal === null) return false;
 
-  const openFindings = allFindings.filter(holdingFinding);
+  const openFindings = allFindings.filter(f => holdingFinding(f, r.status_source === 'derived'));
   const claimedOpen = typeof r.findings_open === 'number' ? findingsOpen : issuesFound;
   const rawClean = r.converged === true && r.review_binding?.state === 'verified'
     && r.status === 'clean'
@@ -163,13 +194,13 @@ const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
 export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[]; ruledNotes?: readonly RuledNote[] }): TrailerClearing[] {
   const log = git(cwd, ['log', '--no-merges', '--format=%H%x00%(trailers:key=Review-Finding,valueonly,separator=%x1f)%x1e', `${o.baseRef}..${o.head}`]);
   const trailers = (log ?? '').split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
-  const rulings = (o.ruledNotes ?? []).filter(isVerifiedRuling);
+  const rulings = activeRulings(o.ruledNotes);
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b);
     const alone = o.open.filter(c => (typeof c === 'string' ? c : c.fingerprint) === fp).length === 1;
     const t = trailers.find(x => x.finding === id || (alone && x.finding === fp));
-    if (!t || !raised.length || raised.some(x => x.f.gate !== undefined) || isSecurityFinding(t.finding)) return [];
+    if (!t || !raised.length || raised.some(x => isGateFinding(x.f)) || isSecurityFinding(t.finding)) return [];
     const review = cleanReviewOf(cwd, { rows: o.rows, after: Math.max(...raised.map(x => rowTime(x.r))), fix: t.commit, head: o.head, whole: false, blocker: b, raised, rulings });
     return review ? [{ id, commit: t.commit, review: review.commit_full as string }] : [];
   });
@@ -185,12 +216,12 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
  * a review of only a range, and a later round that left anything open never close.
  */
 export function clearByReview(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[]; ruledNotes?: readonly RuledNote[] }): TrailerClearing[] {
-  const rulings = (o.ruledNotes ?? []).filter(isVerifiedRuling);
+  const rulings = activeRulings(o.ruledNotes);
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b).filter(x => x.f.fingerprint === fp);
     const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(fp);
-    if (!m || !raised.length || raised.some(x => x.f.gate !== undefined || isSecurityFinding(x.f)) || isSecurityFinding(fp) || isSecurityFinding(id)) return [];
+    if (!m || !raised.length || raised.some(x => isGateFinding(x.f) || isSecurityRowFinding(x.f)) || isSecurityId(fp) || isSecurityId(id)) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
     const newest = raised.reduce((a, x) => (rowTime(x.r) >= rowTime(a.r) ? x : a)).r.commit_full as string;

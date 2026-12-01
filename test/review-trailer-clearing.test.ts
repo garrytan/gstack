@@ -7,6 +7,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
+import { deriveReviewStatus } from '../lib/headless-artifacts';
 import { buildRow } from '../lib/approval-record';
 import { readRuledNotes, ruledNotes as parseRuledNotes, shiftedFinding, traceFinding, type RuledNote } from '../lib/ruled-notes';
 import { ruledOn } from '../lib/gate-dispositions';
@@ -449,5 +450,91 @@ describe('a later full review whose own open findings are closed by verified rul
     expect(trw.status).toBe(3);
     expect(trw.stderr).toContain('RECEIPT_BLOCKER_OPEN');
     expect(trw.stderr).toContain(ID);
+  });
+
+  // Value: protects=Pass 1 review fixes — compound/sliced security ledger_ids and raised_by never clear via rulings or
+  //   clearByReview, derived/status-open and boolean gate:true findings never bypass holdingFinding/stillRaisedIn,
+  //   stillRaisedIn falls back to path:line:category identity, and direct callers passing uncollapsed revocations fail closed;
+  //   fails_when=any of those bypasses clears an earlier blocker; seam=clearByTrailer and clearByReview
+  test('Pass 1 hardening: compound/sliced security ids, derived status:open, boolean gate:true, identity fallback, and uncollapsed revocations', () => {
+    const g = setupFixed(true);
+    const fixHead = headOf(g.f);
+    logRow(g, 'review', { pass: 3, range_base: null, completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [p3Blocker] });
+    ruleAt(g, P3_FP, fixHead);
+    const env = { ...process.env, GSTACK_STATE_ROOT: g.f.state, GSTACK_HOME: g.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+    const verifiedNotes = readRuledNotes(g.f.work, env);
+    const rows = rowsOf(g);
+    const pass3 = rows.filter(r => r.skill === 'review').at(-1)!;
+    const baseRows = rows.filter(r => r !== pass3);
+    const open = [{ id: ID, fingerprint: FP }];
+    const runBoth = (r3: Record<string, unknown>, notes: readonly RuledNote[] = verifiedNotes, openList = open, prior = baseRows) => [
+      clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...prior, r3], open: openList, ruledNotes: notes }),
+      clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...prior, r3], open: openList, ruledNotes: notes }),
+    ];
+
+    // Security ledger IDs & compound/sliced reader keys never clear via ruling (whether ruled by ledger_id or generic fingerprint)
+    const secLedgerFindings: Record<string, unknown>[] = [
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/red-team#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/security#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/auth#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/secret#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/specialist/security#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/specialist/security#1/2#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/red-team#1/2#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/red-team#2.1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/red-team#v1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, raised_by: 'specialist/security', ledger_id: 'p3/other#1' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, raised_by: 'red-team#1/2', ledger_id: 'p3/other#2' },
+      { fingerprint: 'src/y.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, specialist: 'specialist/security', ledger_id: 'p3/other#3' },
+    ];
+    for (const f of secLedgerFindings) {
+      const lid = String(f.ledger_id);
+      expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [f] }, [{ ...verifiedNotes[0]!, finding: lid }])).toEqual([[], []]);
+      expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [f] }, [{ ...verifiedNotes[0]!, finding: 'src/y.ts:1:logic' }])).toEqual([[], []]);
+    }
+    // Earlier Pass 1 security blocker identified only by ledger_id or compound raised_by never clears via clearByReview
+    const secP1 = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ fingerprint: 'src/x.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: 'p1/red-team#1', raised_by: 'specialist/security' }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...secP1, pass3], open: [{ id: 'p1/red-team#1', fingerprint: 'src/x.ts:1:logic' }], ruledNotes: verifiedNotes })).toEqual([]);
+    // Gate finding with only gate_id set never clears on either route
+    const gateIdP1 = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...blocker, gate_id: 'g-only' }] }
+      : r);
+    expect(runBoth(pass3, verifiedNotes, open, gateIdP1)).toEqual([[], []]);
+    // Positive control: a plain logic finding in a file whose path contains /auth/ is NOT treated as security
+    const authPathFinding = { fingerprint: 'lib/auth/helper.ts:1:logic', severity: 'CRITICAL', action: 'open', blocking: true, gate: null, ledger_id: 'p3/correctness#1', raised_by: 'specialist/correctness' };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [authPathFinding] }, [{ ...verifiedNotes[0]!, finding: 'lib/auth/helper.ts:1:logic' }]).map(x => x.length)).toEqual([1, 1]);
+
+    // Derived row with {action:'fixed', status:'open'} security finding or re-raised blocker never bypasses holdingFinding/stillRaisedIn
+    const fSecOpen = { fingerprint: 'src/sec.ts:1:security', severity: 'CRITICAL', action: 'fixed', status: 'open' };
+    const fRuledFixedStatus = { fingerprint: P3_FP, severity: 'CRITICAL', action: 'noted', status: 'fixed', blocking: true };
+    const derivedSec = deriveReviewStatus([fSecOpen, fRuledFixedStatus]);
+    expect(runBoth({ ...pass3, ...derivedSec, status_source: 'derived', findings: [fSecOpen, fRuledFixedStatus] })).toEqual([[], []]);
+    const fReraisedOpen = { fingerprint: FP, severity: 'CRITICAL', action: 'fixed', status: 'open' };
+    const derivedReraised = deriveReviewStatus([fReraisedOpen, fRuledFixedStatus]);
+    expect(runBoth({ ...pass3, ...derivedReraised, status_source: 'derived', findings: [fReraisedOpen, fRuledFixedStatus] })).toEqual([[], []]);
+    // Claimed row with {action:'fixed', disposition:'open'} never clears
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 2, findings: [p3Blocker, { fingerprint: 'src/z.ts:1:logic', severity: 'CRITICAL', action: 'fixed', disposition: 'open' }] })).toEqual([[], []]);
+
+    // Boolean gate:true findings never slip past holdingFinding (whether action:'skipped' or action:'kept' with actor:'interactive')
+    const boolGateSkipped = { fingerprint: 'src/g.ts:1:gate', severity: 'CRITICAL', gate: true, action: 'skipped' };
+    const boolGateKept = { fingerprint: 'src/g.ts:1:gate', severity: 'CRITICAL', gate: true, action: 'kept', actor: 'interactive' };
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 2, findings: [p3Blocker, boolGateSkipped] })).toEqual([[], []]);
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 2, findings: [p3Blocker, boolGateKept] })).toEqual([[], []]);
+    // Positive control: a real string gate kept interactively (non-blocking) does not block clearing alongside a ruled non-gate finding
+    const realInteractiveGate = { fingerprint: 'src/g.ts:1:gate', severity: 'INFORMATIONAL', gate: 'RH-1', gate_id: 'g1', action: 'kept', actor: 'interactive', blocking: false };
+    expect(runBoth({ ...pass3, issues_found: 2, critical: 1, findings: [p3Blocker, realInteractiveGate] }).map(x => x.length)).toEqual([1, 1]);
+
+    // stillRaisedIn falls back to path:line:category when Pass 3 omits fingerprint under a new ruled ledger_id
+    const noFpReraise = { ledger_id: 'p3/correctness#1', path: 'src/x.ts', line: 1, category: 'outside-voice', severity: 'CRITICAL', action: 'open', blocking: true };
+    expect(runBoth({ ...pass3, issues_found: 1, critical: 1, findings: [noFpReraise] }, [{ ...verifiedNotes[0]!, finding: 'p3/correctness#1' }])).toEqual([[], []]);
+
+    // Direct caller passing uncollapsed ruling history (approved followed by rejected) fails closed
+    const uncollapsed = [
+      { ...verifiedNotes[0]!, outcome: 'approved' },
+      { ...verifiedNotes[0]!, at: '2026-12-01T13:00:00Z', approval: 'a-222222222222', outcome: 'rejected' },
+    ] as unknown as RuledNote[];
+    expect(runBoth(pass3, uncollapsed)).toEqual([[], []]);
   });
 });
