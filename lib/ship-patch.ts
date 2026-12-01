@@ -47,8 +47,8 @@ import { CHECK_IDS } from './pregate/index';
 export interface PatchSides { reviewedBase: string; reviewed: string; currentBase: string; current: string }
 export type PathVerdict = 'same' | 'context' | 'spliced' | 'changed';
 
-function git(repoRoot: string, args: string[], input?: string): string | null {
-  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: repoRoot, encoding: 'utf8', input, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
+function git(repoRoot: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): string | null {
+  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: repoRoot, encoding: 'utf8', input, env, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : null;
 }
 
@@ -338,9 +338,9 @@ export function gateEditedPaths(repoRoot: string, from: string, to: string, path
 }
 
 /** Paths with a hunk lib/gate-diff tags, or a diff its scan cannot read; null when git cannot diff them. */
-function gateTaggedPaths(repoRoot: string, from: string, to: string, paths: readonly string[]): Set<string> | null {
+function gateTaggedPaths(repoRoot: string, from: string, to: string, paths: readonly string[], env?: NodeJS.ProcessEnv): Set<string> | null {
   if (!paths.length) return new Set();
-  const diff = git(repoRoot, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', from, to, '--', ...paths]);
+  const diff = git(repoRoot, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', from, to, '--', ...paths], undefined, env);
   if (diff === null) return null;
   const scan = scanCandidate({ files: parseUnifiedDiff(diff), commits: [], project: EMPTY_PROJECT_CONFIG, specIsTestPath: true, candidate: 'route', artifact: '' });
   return new Set([...scan.hunks.filter(h => h.tags.length > 0).map(h => h.path), ...scan.unsupportedPaths.map(u => u.path)]);
@@ -394,43 +394,76 @@ export const auditProse = (p: string) => (/^docs\/[^/]+\.md$/.test(p) || /^(AGEN
  * kind needs both base sides, at most BOUNDED_LINES changed lines, readable text and no gate-scan tag. A candidate of a kind
  * that fails a proof is refused with the reason and the fix; any other path is not a candidate.
  */
+/** Build a scratch tree merging base changes onto i.reviewed for candidates when the base moved, leaving .git untouched. */
+function boundedBaseline(repoRoot: string, i: BoundedInput, candidates: readonly string[]): { ref: string; env?: NodeJS.ProcessEnv; done: () => void } {
+  const plain = { ref: i.reviewed, done: () => {} };
+  if (!candidates.length || !i.sides || i.sides.reviewedBase === i.sides.currentBase) return plain;
+  const objects = git(repoRoot, ['rev-parse', '--git-path', 'objects'])?.trim();
+  if (!objects) return plain;
+  const updates = candidates.map(p => [p, mergedBaseline(repoRoot, i.sides!, p)] as const).filter(([, m]) => m !== null);
+  if (!updates.length) return plain;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-patch-bounded-'));
+  const objDir = path.join(dir, 'objects');
+  fs.mkdirSync(objDir);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OBJECT_DIRECTORY: objDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.resolve(repoRoot, objects), GIT_INDEX_FILE: path.join(dir, 'index') };
+  const done = () => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    if (git(repoRoot, ['read-tree', i.reviewed], undefined, env) === null) { done(); return plain; }
+    const lines: string[] = [];
+    for (const [p, m] of updates) {
+      if ('absent' in m!) { lines.push(`0 ${'0'.repeat(40)}\t${p}\0`); continue; }
+      const hashed = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, env, input: m!.bytes, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+      const sha = hashed.status === 0 ? hashed.stdout.trim() : '';
+      if (!/^[0-9a-f]{40,64}$/.test(sha)) { done(); return plain; }
+      lines.push(`${m!.mode} blob ${sha}\t${p}\0`);
+    }
+    if (git(repoRoot, ['update-index', '-z', '--index-info'], lines.join(''), env) === null) { done(); return plain; }
+    const tree = git(repoRoot, ['write-tree'], undefined, env)?.trim();
+    if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) { done(); return plain; }
+    return { ref: tree, env, done };
+  } catch { done(); return plain; }
+}
+
 export function boundedPaths(repoRoot: string, i: BoundedInput): { kinds: Record<string, BoundedKind>; refused: BoundedRefusal[] } {
   const kinds: Record<string, BoundedKind> = {};
   const refused: BoundedRefusal[] = [];
   const full = 'take Steps 5–11.5';
   const kindOf = (p: string): BoundedKind | null => auditProse(p) ? 'audit prose' : p === PREGATE_CONFIG_PATH ? 'lanes' : matchesAny([...i.bookkeeping], p) ? 'bookkeeping' : null;
   const candidates = i.candidates.filter(p => kindOf(p));
-  const tagged = candidates.length ? gateTaggedPaths(repoRoot, i.reviewed, i.now, candidates) : new Set<string>();
-  const blob = (tree: string, p: string) => git(repoRoot, ['rev-parse', '--verify', '--quiet', `${tree}:${p}`])?.trim() ?? null;
-  for (const p of candidates) {
-    const kind = kindOf(p)!;
-    const refuse = (reason: string, fix: string) => refused.push({ path: p, reason, fix });
-    if (!i.sides) { refuse('needs --reviewed-base', 'rerun finish with --reviewed-base <the merge base saved with the reviewed tree>'); continue; }
-    const stat = git(repoRoot, ['--literal-pathspecs', 'diff', '--numstat', '--no-renames', i.reviewed, i.now, '--', p])?.trim().split(/\s+/) ?? [];
-    const lines = Number(stat[0]) + Number(stat[1]);
-    if (!Number.isFinite(lines)) { refuse('is binary or unreadable', full); continue; }
-    if (lines > BOUNDED_LINES) { refuse(`changed ${lines} lines since review (at most ${BOUNDED_LINES})`, full); continue; }
-    if (!tagged || tagged.has(p)) { refuse(tagged ? 'carries a hunk the gate scan tagged' : 'could not be gate-scanned', full); continue; }
-    if (kind === 'bookkeeping' && (isGatePath(p) || /^\.(gstack|github)\//.test(p))) { refuse('is a gate path or under .gstack/ or .github/, never bookkeeping', full); continue; }
-    if (kind === 'audit prose') {
-      const recorded = i.audited?.[p];
-      if (!recorded) { refuse('is not a doc the Step 14.5 audit snapshot recorded', 'include it in the audit (--docs), or ' + full); continue; }
-      if (blob(i.now, p) !== recorded) { refuse('is not the bytes the post-audit snapshot recorded (edited after the audit)', 'restore the audited bytes, or ' + full); continue; }
+  const base = boundedBaseline(repoRoot, i, candidates);
+  try {
+    const tagged = candidates.length ? gateTaggedPaths(repoRoot, base.ref, i.now, candidates, base.env) : new Set<string>();
+    const blob = (tree: string, p: string) => git(repoRoot, ['rev-parse', '--verify', '--quiet', `${tree}:${p}`], undefined, base.env)?.trim() ?? null;
+    for (const p of candidates) {
+      const kind = kindOf(p)!;
+      const refuse = (reason: string, fix: string) => refused.push({ path: p, reason, fix });
+      if (!i.sides) { refuse('needs --reviewed-base', 'rerun finish with --reviewed-base <the merge base saved with the reviewed tree>'); continue; }
+      const stat = git(repoRoot, ['--literal-pathspecs', 'diff', '--numstat', '--no-renames', base.ref, i.now, '--', p], undefined, base.env)?.trim().split(/\s+/) ?? [];
+      const lines = Number(stat[0]) + Number(stat[1]);
+      if (!Number.isFinite(lines)) { refuse('is binary or unreadable', full); continue; }
+      if (lines > BOUNDED_LINES) { refuse(`changed ${lines} lines since review (at most ${BOUNDED_LINES})`, full); continue; }
+      if (!tagged || tagged.has(p)) { refuse(tagged ? 'carries a hunk the gate scan tagged' : 'could not be gate-scanned', full); continue; }
+      if (kind === 'bookkeeping' && (isGatePath(p) || /^\.(gstack|github)\//.test(p))) { refuse('is a gate path or under .gstack/ or .github/, never bookkeeping', full); continue; }
+      if (kind === 'audit prose') {
+        const recorded = i.audited?.[p];
+        if (!recorded) { refuse('is not a doc the Step 14.5 audit snapshot recorded', 'include it in the audit (--docs), or ' + full); continue; }
+        if (blob(i.now, p) !== recorded) { refuse('is not the bytes the post-audit snapshot recorded (edited after the audit)', 'restore the audited bytes, or ' + full); continue; }
+      }
+      if (kind === 'lanes') {
+        const [refText, headText] = [base.ref, i.now].map(tree => git(repoRoot, ['show', `${tree}:${p}`], undefined, base.env));
+        const [ref, head] = [refText, headText].map(t => t === null ? null : parseConfig(t, CHECK_IDS));
+        if (!ref || !head || ref.errors.length || head.errors.length) { refuse('does not parse at both the reviewed and the current tree', full); continue; }
+        const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon)}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`)}}` : JSON.stringify(v);
+        const [was, now] = [refText!, headText!].map(t => JSON.parse(t) as Record<string, unknown>);
+        const moved = [...new Set([...Object.keys(was), ...Object.keys(now)])].find(k => k !== 'dependencies' && canon(was[k]) !== canon(now[k]));
+        if (moved) { refuse(`changes ${moved}; a lanes edit changes only dependencies`, full); continue; }
+        const d = headPolicyDiff(ref.config, head.config, i.base);
+        if (d.loosens.length) { refuse(`loosens the reviewed policy: ${d.loosens[0]}`, 'restore what it removed (a [] declaration lands on the base first), or ' + full); continue; }
+        if (!Object.keys(d.adds).length) { refuse('adds no lane', full); continue; }
+      }
+      kinds[p] = kind;
     }
-    if (kind === 'lanes') {
-      const [refText, headText] = [i.reviewed, i.now].map(tree => git(repoRoot, ['show', `${tree}:${p}`]));
-      const [ref, head] = [refText, headText].map(t => t === null ? null : parseConfig(t, CHECK_IDS));
-      if (!ref || !head || ref.errors.length || head.errors.length) { refuse('does not parse at both the reviewed and the current tree', full); continue; }
-      const canon = (v: unknown): string => Array.isArray(v) ? `[${v.map(canon)}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`)}}` : JSON.stringify(v);
-      const [was, now] = [refText!, headText!].map(t => JSON.parse(t) as Record<string, unknown>);
-      const moved = [...new Set([...Object.keys(was), ...Object.keys(now)])].find(k => k !== 'dependencies' && canon(was[k]) !== canon(now[k]));
-      if (moved) { refuse(`changes ${moved}; a lanes edit changes only dependencies`, full); continue; }
-      const d = headPolicyDiff(ref.config, head.config, i.base);
-      if (d.loosens.length) { refuse(`loosens the reviewed policy: ${d.loosens[0]}`, 'restore what it removed (a [] declaration lands on the base first), or ' + full); continue; }
-      if (!Object.keys(d.adds).length) { refuse('adds no lane', full); continue; }
-    }
-    kinds[p] = kind;
-  }
+  } finally { base.done(); }
   return { kinds, refused };
 }
 
@@ -459,28 +492,49 @@ export function readScopedReview(file: string, bind: { head?: string; tree?: str
  * `git merge-file` of reviewedBase -> reviewed onto currentBase is clean and gives current's exact bytes, with the mode the same
  * three-way rule gives; a conflict, a hunk dropped or edited in the resolution, a binary or a non-file entry is not.
  */
-export function absorbedByBase(repoRoot: string, s: PatchSides, rel: string): boolean {
-  const entry = (ref: string) => {
-    const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', ref, '--', rel], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 });
-    if (r.status !== 0) return null;
-    const rows = r.stdout.split('\0').filter(Boolean);
-    if (rows.length > 1 || rows.some(e => e.slice(e.indexOf('\t') + 1) !== rel)) return null;
-    const [mode, type, sha] = (rows[0] ?? '').split('\t')[0]!.split(' ');
-    return rows.length ? (type === 'blob' ? { key: `${mode} ${sha}`, mode: mode!, sha: sha! } : null) : { key: '', mode: '', sha: '' };
-  };
-  const [rb, rv, cb, cv] = [s.reviewedBase, s.reviewed, s.currentBase, s.current].map(entry);
-  if (!rb || !rv || !cb || !cv) return false;
+type TreeFile = { key: string; mode: string; sha: string };
+function treeFile(repoRoot: string, ref: string, rel: string): TreeFile | null {
+  const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', ref, '--', rel], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 });
+  if (r.status !== 0) return null;
+  const rows = r.stdout.split('\0').filter(Boolean);
+  if (rows.length > 1 || rows.some(e => e.slice(e.indexOf('\t') + 1) !== rel)) return null;
+  const [mode, type, sha] = (rows[0] ?? '').split('\t')[0]!.split(' ');
+  return rows.length ? (type === 'blob' ? { key: `${mode} ${sha}`, mode: mode!, sha: sha! } : null) : { key: '', mode: '', sha: '' };
+}
+const readBlob = (repoRoot: string, sha: string) => spawnSync('git', ['cat-file', 'blob', sha], { cwd: repoRoot, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+
+/** Clean three-way merge of reviewedBase -> reviewed onto currentBase for one file; null on conflict, binary or non-file entry. */
+function mergedBaseline(repoRoot: string, s: PatchSides, rel: string): { absent: true } | { mode: string; bytes: Buffer } | null {
+  const [rb, rv, cb] = [s.reviewedBase, s.reviewed, s.currentBase].map(ref => treeFile(repoRoot, ref, rel));
+  if (!rb || !rv || !cb) return null;
   const replay = (b: string, r: string, c: string) => (r === b ? c : c === b || c === r ? r : null);
-  if (!rb.sha || !rv.sha || !cb.sha || !cv.sha) return replay(rb.key, rv.key, cb.key) === cv.key;
-  if (replay(rb.mode, rv.mode, cb.mode) !== cv.mode) return false;
-  if ([rb, rv, cb, cv].some(e => e.mode !== '100644' && e.mode !== '100755')) return false;
-  const blobs = [cb, rb, rv, cv].map(e => spawnSync('git', ['cat-file', 'blob', e.sha], { cwd: repoRoot, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }));
-  if (blobs.some(b => b.status !== 0 || b.stdout.includes(0))) return false;
+  const direct = replay(rb.key, rv.key, cb.key);
+  if (direct !== null) {
+    if (!direct) return { absent: true };
+    const [mode, sha] = direct.split(' ') as [string, string];
+    const b = readBlob(repoRoot, sha);
+    return b.status === 0 ? { mode, bytes: Buffer.from(b.stdout) } : null;
+  }
+  const mode = replay(rb.mode, rv.mode, cb.mode);
+  if (!rb.sha || !rv.sha || !cb.sha || !mode || [rb, rv, cb].some(e => e.mode !== '100644' && e.mode !== '100755')) return null;
+  const blobs = [cb, rb, rv].map(e => readBlob(repoRoot, e.sha));
+  if (blobs.some(b => b.status !== 0 || b.stdout.includes(0))) return null;
   let dir: string;
-  try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-patch-absorbed-')); } catch { return false; }
+  try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-patch-absorbed-')); } catch { return null; }
   try {
     const files = ['current-base', 'reviewed-base', 'reviewed'].map((n, i) => { const f = path.join(dir, n); fs.writeFileSync(f, blobs[i]!.stdout); return f; });
     const merged = spawnSync('git', ['merge-file', '-p', '-q', ...files], { cwd: repoRoot, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-    return merged.status === 0 && Buffer.from(merged.stdout).equals(blobs[3]!.stdout);
+    return merged.status === 0 ? { mode, bytes: Buffer.from(merged.stdout) } : null;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+export function absorbedByBase(repoRoot: string, s: PatchSides, rel: string): boolean {
+  const cv = treeFile(repoRoot, s.current, rel);
+  if (!cv) return false;
+  const merged = mergedBaseline(repoRoot, s, rel);
+  if (!merged) return false;
+  if ('absent' in merged) return !cv.sha;
+  if (!cv.sha || merged.mode !== cv.mode) return false;
+  const cur = readBlob(repoRoot, cv.sha);
+  return cur.status === 0 && !cur.stdout.includes(0) && merged.bytes.equals(Buffer.from(cur.stdout));
 }

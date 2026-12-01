@@ -270,4 +270,33 @@ describe('gstack-pregate --remote (C-c)', () => {
     expect(remote(backendOnly, ['--remote', '--allow-repo-commands', '--spend-cap', '2']).status).toBe(EXIT.fail);
     expect(lanes(backendOnly).detail).toContain('--remote runs only a declared remote gate');
   });
+
+  // Value: protects=clearing pregate.json/remote_gate with --receipt under a home directory never stores a raw home path
+  //   that trips publicReceiptLeaks in gstack-ship-receipt write; fails_when=clearDecision writes path.resolve(receiptPath)
+  //   containing /home/<user>/ into pregate.json; seam=lib/pregate/index.ts clearDecision
+  test('clear --receipt stores a public-safe receipt name (basename outside repo, repo-relative inside) instead of a home path', async () => {
+    const repo = gated();
+    const fileAt = path.join(repo.work, '.gstack/tmp/pregate.json');
+    const { file } = await lanesOn(repo, { cores: 4, testBackend: 'local' });
+    fs.mkdirSync(path.dirname(fileAt), { recursive: true });
+    fs.writeFileSync(fileAt, JSON.stringify(file));
+    const homeDir = path.join(repo.root, 'home', 'alice', 'work');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const extLog = path.join(homeDir, 'remote-gate.log');
+    fs.writeFileSync(extLog, `PREGATE_REMOTE: tree=${file.tree} tests=3 failed=0\n`);
+    const r = runBin(repo, 'gstack-pregate', ['clear', '--remote', 'pregate.json/remote_gate', '--receipt', extLog]);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    const stored = JSON.parse(fs.readFileSync(fileAt, 'utf8')).requires_remote[0].receipt as string;
+    expect(stored).not.toContain('/home/alice/');
+    expect(stored).toMatch(/receipt=remote-gate\.log sha256=[0-9a-f]{12}$/);
+
+    // Inside repo: stores repo-relative path without any absolute home prefix.
+    fs.writeFileSync(fileAt, JSON.stringify(file));
+    const relLog = path.join(repo.work, '.gstack/tmp/gate.log');
+    fs.writeFileSync(relLog, `PREGATE_REMOTE: tree=${file.tree} tests=3 failed=0\n`);
+    const r2 = runBin(repo, 'gstack-pregate', ['clear', '--remote', 'pregate.json/remote_gate', '--receipt', relLog]);
+    expect(r2.status, r2.err).toBe(EXIT.ok);
+    const stored2 = JSON.parse(fs.readFileSync(fileAt, 'utf8')).requires_remote[0].receipt as string;
+    expect(stored2).toMatch(/receipt=\.gstack\/tmp\/gate\.log sha256=[0-9a-f]{12}$/);
+  });
 });

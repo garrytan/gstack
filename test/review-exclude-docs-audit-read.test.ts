@@ -119,3 +119,83 @@ describe('a docs-audit edit to a doc the reviewers read takes one scoped reader 
     }
   }, 240_000);
 });
+
+describe('gstack-ship-receipt write binds review_exclude when only verified ruled edits changed the selection', () => {
+  // Value: protects=a Captain-ruled edit (edit:<path>) that adds, modifies, or deletes files under review_exclude_paths
+  //   after the final review binds into gstack-ship-receipt write without demanding another review round;
+  //   negative controls keep unruled or post-ruling edits refused; seam=lib/ship-receipt-depth.ts writeExcludeBinds
+  test('verified edit:<path> rulings bind the changed review_exclude selection; missing or stale rulings still refuse', () => {
+    const repo = makeFixtureRepo({ prefix: 'exclude-ruled-', baseFiles: { '.gstack/ship-policy.json': policyText, 'lib/index.js': 'exports.i = 1;\n' } });
+    repos.push(repo);
+    const env = { GSTACK_APPROVALS_MIRROR: '0' };
+    commit(repo, { 'lib/feature.js': 'exports.v = 1;\n', 'docs/guides/notes.md': '# Notes\n\nInitial doc.\n' }, 'feat: initial');
+    const plan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json'], env).out);
+    const reviewed = plan.review_exclude.digest as string;
+
+    commit(repo, {
+      'docs/guides/notes.md': '# Notes\n\nUpdated doc after review.\n',
+      'docs/guides/extra.md': '# Extra\n\nAdded doc after review.\n',
+    }, 'post-review ruled doc edits');
+    const head = repo.git('rev-parse', 'HEAD');
+    const body = path.join(repo.root, 'body.md');
+    const writeReceipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed], env);
+    const rule = (file: string) => runBin(repo, 'gstack-approvals', ['rule', '--finding', `edit:${file}`, '--head', head, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env);
+
+    // Unruled: must refuse.
+    fs.writeFileSync(body, '## Summary\n\nChange.\n');
+    const unruled = writeReceipt();
+    expect(unruled.status).toBe(EXIT.fail);
+    expect(unruled.err).toContain('field=review_exclude');
+
+    // Only one of the two changed files ruled: must still refuse.
+    expect(rule('docs/guides/notes.md').status).toBe(0);
+    const ruling1 = runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim();
+    fs.writeFileSync(body, `## Summary\n\nChange.\n\n${ruling1}\n`);
+    const partial = writeReceipt();
+    expect(partial.status).toBe(EXIT.fail);
+    expect(partial.err).toContain('field=review_exclude');
+
+    // Both changed files ruled at HEAD: must bind cleanly and record HEAD's digest.
+    expect(rule('docs/guides/extra.md').status).toBe(0);
+    const rulings = runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim();
+    fs.writeFileSync(body, `## Summary\n\nChange.\n\n${rulings}\n`);
+    const ok = writeReceipt();
+    expect({ status: ok.status, err: ok.status === EXIT.ok ? '' : ok.err }).toEqual({ status: EXIT.ok, err: '' });
+    expect(ok.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
+    const receipt = JSON.parse(/```gstack-ship-receipt\n([\s\S]*?)\n```/.exec(fs.readFileSync(body, 'utf8'))![1]!);
+    expect(receipt.review_exclude.digest).not.toBe(reviewed);
+
+    // Negative control: editing a ruled file again after the ruling must refuse again.
+    commit(repo, { 'docs/guides/extra.md': '# Extra\n\nUnruled edit after ruling.\n' }, 'unruled edit');
+    const stale = writeReceipt();
+    expect(stale.status).toBe(EXIT.fail);
+    expect(stale.err).toContain('field=review_exclude');
+  }, 240_000);
+
+  test('combined Step 14.5 docs audit and a subsequent verified ruled edit bind together', () => {
+    const repo = makeFixtureRepo({ prefix: 'exclude-ruled-audit-', baseFiles: { '.gstack/ship-policy.json': policyText, 'lib/index.js': 'exports.i = 1;\n' } });
+    repos.push(repo);
+    const env = { GSTACK_APPROVALS_MIRROR: '0' };
+    commit(repo, { 'lib/feature.js': 'exports.v = 1;\n', 'docs/guides/notes.md': '# Notes\n\nInitial doc.\n' }, 'feat: initial');
+    const plan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json'], env).out);
+    const reviewed = plan.review_exclude.digest as string;
+    const base = repo.git('rev-parse', 'origin/main');
+    const snapshot = (out: string, extra: string[] = []) => runBin(repo, 'gstack-docs-candidate', ['snapshot', '--out', out, '--audit-id', 'ship-docs-1', '--mode', 'edit', '--base', base, '--docs', 'docs', '--run', '/records/ship-record.md', ...extra], env);
+    const pre = path.join(repo.root, 'pre.json');
+    expect(snapshot(pre).status).toBe(0);
+    write(repo.work, 'docs/guides/audited.md', '# Audited\n\nAdded by Step 14.5 docs audit.\n');
+    const post = path.join(repo.root, 'post.json');
+    expect(snapshot(post, ['--pre', pre]).status).toBe(0);
+    commit(repo, {}, 'docs audit');
+    commit(repo, { 'docs/guides/ruled.md': '# Ruled\n\nAdded by a ruled edit.\n' }, 'ruled edit');
+    const head = repo.git('rev-parse', 'HEAD');
+    expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:docs/guides/ruled.md', '--head', head, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env).status).toBe(0);
+    const rulings = runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim();
+    const body = path.join(repo.root, 'body.md');
+    fs.writeFileSync(body, `## Summary\n\nChange.\n\n${rulings}\n`);
+    const ok = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
+    expect({ status: ok.status, err: ok.status === EXIT.ok ? '' : ok.err }).toEqual({ status: EXIT.ok, err: '' });
+    expect(ok.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
+    expect(ok.err).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
+  }, 240_000);
+});

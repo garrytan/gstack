@@ -475,28 +475,28 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   injected('version');
 
   const rt = stage('release_tool');
-  if (plan.policy.release_tool) {
-    const r = spawnSync('sh', ['-c', plan.policy.release_tool], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
+  const runTool = (seen: Set<string>, suffix = '') => {
+    const r = spawnSync('sh', ['-c', plan.policy.release_tool!], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
     if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
-    const outside = changedPaths(staging).filter(p => !before.has(p) && !allowedOutput(plan, staging, p));
+    const outside = changedPaths(staging).filter(p => !seen.has(p) && !allowedOutput(plan, staging, p));
     if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
-    rt.status = 'done'; rt.detail = plan.policy.release_tool;
-  } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
+    rt.status = 'done'; rt.detail = plan.policy.release_tool! + suffix;
+  };
+  if (plan.policy.release_tool) runTool(before); else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
   injected('release_tool');
 
   const cl = stage('changelog');
-  const clRel = plan.policy.changelog;
-  const clPath = clRel ? path.join(staging, clRel) : null;
+  const clRel = plan.policy.changelog, clPath = clRel ? path.join(staging, clRel) : null;
+  let clChanged = false;
   if (clPath && fs.existsSync(clPath)) {
-    const date = (o.now ?? new Date()).toISOString().slice(0, 10);
-    const from = o.was ?? plan.branchStamp;
-    const dir = plan.policy.changelog_fragments?.dir;
+    const date = (o.now ?? new Date()).toISOString().slice(0, 10), from = o.was ?? plan.branchStamp, dir = plan.policy.changelog_fragments?.dir;
     const frags = dir ? readFragments(staging, null, dir, o.release ? null : plan.baseSha, clRel) : null;
     if (frags?.errors.length) { cl.status = 'failed'; cl.detail = `${frags.errors[0]!.path}: ${frags.errors[0]!.message}`; throw new Refusal('CHANGELOG_FRAGMENT_INVALID', `${cl.detail}; nothing written to the branch`); }
     for (const f of frags?.fragments ?? []) fs.rmSync(path.join(staging, f.path));
     const r = reheadChangelog(foldIntoUnreleased(fs.readFileSync(clPath, 'utf8'), frags?.fragments ?? []), { from, to: plan.newVersion, date, file: clRel! });
     if (r.error) { cl.status = 'failed'; cl.detail = r.error.message; throw new Refusal(r.error.code, `${clRel}: ${r.error.message}; nothing written to the branch`); }
     if (r.moved) fs.writeFileSync(clPath, r.text);
+    clChanged = r.moved || (frags?.fragments.length ?? 0) > 0;
     // Inherited duplicates are allowed at the larger count of two base readings: the base tip and
     // `since`, the commit the branch's own lines are counted from (its fork point, or the predecessor's
     // head in a gate-ahead stamp), so neither a duplicate main collapsed after the fork nor one it
@@ -513,8 +513,10 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   } else { cl.status = 'skipped'; cl.detail = clRel ? `${clRel} absent` : 'changelog: null'; }
   injected('changelog');
 
-  rewriteStampPaths(o, plan, staging, since, stage('stamp_paths'));
+  const sp = stage('stamp_paths');
+  rewriteStampPaths(o, plan, staging, since, sp);
   injected('stamp_paths');
+  if (plan.policy.release_tool && (clChanged || sp.status === 'done')) runTool(new Set(changedPaths(staging)), ' (refreshed after changelog/stamp_paths)');
 
   const mi = stage('mirror');
   mi.status = 'skipped'; mi.detail = plan.policy.mirror ? `tier 2: declared ${plan.policy.mirror}, not run` : 'no mirror in policy';

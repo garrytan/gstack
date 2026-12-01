@@ -513,3 +513,29 @@ describe('abandon needs an open PR that records the run, on the branch\'s push r
   });
 });
 
+describe('public ship receipt strips home-directory paths from pregate requires_remote receipts', () => {
+  test('write succeeds on a public repo when pregate.json holds a legacy home-path receipt= entry and leaks nothing', () => {
+    const f = fixture('PUBLIC');
+    const pregateRun = bin(f, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands']);
+    expect(pregateRun.status, pregateRun.stderr).toBe(EXIT.ok);
+    const pregatePath = path.join(f.work, '.gstack/tmp/pregate.json');
+    const pg = JSON.parse(fs.readFileSync(pregatePath, 'utf8'));
+    pg.requires_remote = [{
+      lane: 'pregate.json/remote_gate',
+      platform: 'remote',
+      workflow: 'pregate.json',
+      job: 'remote_gate',
+      tests: ['test/a.test.ts'],
+      receipt: `remote-gate tree=${pg.tree.slice(0, 12)} tests=3 receipt=/home/alice/.work/remote-gate.log sha256=abcdef012345`,
+    }];
+    pg.verdict = 'requires-remote cleared';
+    fs.writeFileSync(pregatePath, JSON.stringify(pg));
+    const body = bodyFile(f);
+    const w = write(f, body, ['--pregate', pregatePath]);
+    expect(w.status, w.stderr).toBe(EXIT.ok);
+    const rec = extractReceipt(w.stdout).receipt;
+    expect(publicReceiptLeaks(rec)).toEqual([]);
+    expect(rec?.requires_remote?.[0]).toContain('receipt=remote-gate.log sha256=abcdef012345');
+  });
+});
+

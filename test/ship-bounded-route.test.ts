@@ -207,6 +207,83 @@ describe('a value-only test literal after review (GST-1276 instance 5: #3984)', 
   });
 });
 
+describe('base-merge isolation in boundedPaths and --reviewed-base ahead of the reviewed commit', () => {
+  const pregate = (deps: Record<string, string[]>, extra: Record<string, unknown> = {}) => JSON.stringify({ dependencies: deps, ...extra }, null, 2) + '\n';
+  const mergeMain = (f: ShipFx) => {
+    expect(f.git('fetch', '-q', 'origin').status).toBe(0);
+    expect(f.git('merge', '-q', '--no-edit', 'origin/main').status).toBe(0);
+  };
+
+  // Value: protects=a base merge that edited run_profiles in .gstack/pregate.json (or added >20 lines to a bookkeeping table)
+  //   does not trip ROUTE_BOUNDED_REFUSED when the PR's own post-review edit only adds a lane or updates one bookkeeping row;
+  //   fails_when=boundedPaths diffs reviewed..now directly instead of the base-merged baseline..now; seam=lib/ship-patch.ts boundedPaths
+  test('base changes to run_profiles or >20 bookkeeping lines do not fail a bounded post-review PR edit; PR run_profiles edit still refuses', () => {
+    const profile1 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan'], artifact: 'tested-tree' };
+    const profile2 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan', 'free-tests'], artifact: 'tested-tree' };
+    const baseTsv = 'fn\tlines\n' + Array.from({ length: 5 }, (_, i) => `f${i}\t10`).join('\n') + '\n';
+    const movedTsv = 'fn\tlines\n' + Array.from({ length: 30 }, (_, i) => `f${i}\t10`).join('\n') + '\n';
+    const f = fx({
+      '.gstack/ship-policy.json': JSON.stringify({ bookkeeping: ['scripts/*-baseline.tsv'], min_gstack_version: BOOKKEEPING_KEY_VERSION }) + '\n',
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }),
+      'scripts/size-baseline.tsv': baseTsv,
+    });
+    const reviewed = wtree(f);
+    const reviewedBase = mergeBase(f);
+    const post = snapshot(f);
+    f.advanceBase({
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile2 } }),
+      'scripts/size-baseline.tsv': movedTsv,
+    });
+    mergeMain(f);
+    f.write({
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'], 'src/b.ts': ['test/b.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile2 } }),
+      'scripts/size-baseline.tsv': movedTsv.replace('f0\t10', 'f0\t12'),
+    });
+    f.commit('post-review: map lane and update one baseline row');
+    const r = finish(f, reviewed, post, ['--reviewed-base', reviewedBase]);
+    expect(lineOf(r.stdout, 'ROUTE'), r.stdout).toMatch(/ behavior=0 .* bounded=2$/);
+    expect(r.stdout).not.toContain('ROUTE_BOUNDED_REFUSED:');
+
+    // Negative control: if the PR's own edit also changes run_profiles, boundedPaths still refuses it.
+    f.write({
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'], 'src/b.ts': ['test/b.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }),
+    });
+    f.commit('post-review: also revert run_profiles');
+    const bad = finish(f, reviewed, post, ['--reviewed-base', reviewedBase]);
+    expect([bad.status, lineOf(bad.stdout, 'ROUTE_BOUNDED_REFUSED')]).toEqual([3, expect.stringContaining('.gstack/pregate.json changes run_profiles')]);
+  });
+
+  // Value: protects=passing origin/main's tip at review time as --reviewed-base (ahead of the reviewed commit's merge base)
+  //   normalizes to the reviewed commit's actual merge base instead of diffing base commits backwards into behavior=N;
+  //   fails_when=route diffs tip..reviewed and routes base-only files including .gstack/pregate.json into behavior; seam=lib/ship-release.ts route
+  test('--reviewed-base on origin/main ahead of the reviewed commit uses the reviewed commit merge base and still catches late PR edits', () => {
+    const profile1 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan'], artifact: 'tested-tree' };
+    const profile2 = { workflow: 'free-tests.yml', events: ['pull_request'], jobs: ['free-plan', 'free-tests'], artifact: 'tested-tree' };
+    const f = fx({
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile1 } }),
+      'src/base-only.ts': 'export const b = 1;\n',
+    });
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    f.advanceBase({
+      '.gstack/pregate.json': pregate({ 'src/a.ts': ['test/a.test.ts'] }, { run_profiles: { 'ci-reuse/free-tests': profile2 } }),
+      'src/base-only.ts': 'export const b = 2;\n',
+    });
+    f.git('fetch', '-q', 'origin');
+    const mainTip = f.git('rev-parse', 'origin/main').stdout.trim();
+    mergeMain(f);
+    const ok = finish(f, reviewed, post, ['--reviewed-base', mainTip]);
+    expect(lineOf(ok.stdout, 'ROUTE'), ok.stdout).toMatch(/ behavior=0 docs=0 metadata=0 tests=0 base=2 context=0$/);
+    expect(ok.stdout).not.toContain('ROUTE_BOUNDED_REFUSED:');
+
+    // Negative control: an unreviewed PR edit after the merge still stops.
+    f.write({ 'src/b.ts': 'export const b = 99;\n' });
+    f.commit('late unreviewed edit');
+    const bad = finish(f, reviewed, post, ['--reviewed-base', mainTip]);
+    expect([bad.status, lineOf(bad.stdout, 'STOP')]).toEqual([3, behaviorStop('src/b.ts')]);
+  });
+});
+
 describe('gstack-diff-scope and gate paths for .gstack/ (GST-1276: GEVA-2 ask c)', () => {
   test('a .gstack/-only diff is config, not unmatched; .gstack/always-run.json is a gate path', () => {
     const f = fx({ '.gstack/pregate.json': '{"dependencies":{}}\n' });

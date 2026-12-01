@@ -682,3 +682,60 @@ describe('gstack-restamp stages what it writes (#3531)', () => {
     expect(restamp(repo, ['--next']).status).toBe(EXIT.ok);
   });
 });
+
+describe('gstack-restamp --release refreshes release_tool after changelog and stamp_paths', () => {
+  // Value: protects=a release_tool whose generated rows depend on post-rewrite stamp_paths or post-fold CHANGELOG matches
+  //   running release_tool directly (--check) after gstack-restamp --release; fails_when=release_tool runs only before
+  //   changelog and stamp_paths, leaving generated rows in stale pre-rewrite sort order; seam=lib/restamp.ts runStages
+  test('release_tool output matches direct --check row order after stamp_paths rewrites tentative versions and changelog folds fragments', () => {
+    const toolScript = [
+      "const fs = require('node:fs');",
+      "const rows = fs.readFileSync('src/behavior-changes.ts', 'utf8').split('\\n').map(l => /^\\s*\\/\\/ since: ([0-9.]+) (.+)$/.exec(l)).filter(Boolean).map(m => ({ v: m[1], text: m[2] }));",
+      "const parse = v => v.split('.').map(Number);",
+      "rows.sort((a, b) => { const pa = parse(a.v), pb = parse(b.v); for (let i = 0; i < 4; i++) if (pa[i] !== pb[i]) return pb[i] - pa[i]; return a.text.localeCompare(b.text); });",
+      "const top = fs.readFileSync('CHANGELOG.md', 'utf8').split('\\n').find(l => l.startsWith('## ')) || '';",
+      "const out = ['# Behavior changes', top, ...rows.map(r => '- v' + r.v + ': ' + r.text), ''].join('\\n');",
+      "if (process.argv.includes('--check')) { if (fs.readFileSync('generated/behavior-changes.md', 'utf8') !== out) { console.error('row order mismatch'); process.exit(1); } process.exit(0); }",
+      "fs.mkdirSync('generated', { recursive: true });",
+      "fs.writeFileSync('generated/behavior-changes.md', out);",
+    ].join('\n') + '\n';
+    const repo = fixture({
+      policy: {
+        ...BASE_POLICY,
+        bump: 'patch',
+        queue_mode: 'stamp-at-merge',
+        release_tool: 'node gen-behavior.js',
+        release_outputs: ['generated/behavior-changes.md'],
+        stamp_paths: ['src/behavior-changes.ts', 'generated/behavior-changes.md'],
+        changelog_fragments: { dir: 'changelog.d' },
+        min_gstack_version: '1.91.336.0',
+      },
+    });
+    fs.writeFileSync(path.join(repo.work, 'gen-behavior.js'), toolScript);
+    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.2.3.1\n');
+    fs.writeFileSync(path.join(repo.work, 'CHANGELOG.md'), '# Changelog\n\n## [1.2.3.1] - 2026-10-02\n\n- alpha\n\n## [1.2.3.0] - 2026-10-01\n\n- base\n');
+    fs.writeFileSync(path.join(repo.work, 'src/behavior-changes.ts'), '// since: 1.2.3.1 alpha change\n// since: 1.2.2.0 older change\n');
+    fs.mkdirSync(path.join(repo.work, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, 'changelog.d/README.md'), '# fragments\n');
+    expect(spawnSync('node', ['gen-behavior.js'], { cwd: repo.work, timeout: 30_000 }).status).toBe(0);
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'release 1.2.3.1 with alpha behavior change');
+    repo.git('push', '-q', 'origin', 'main');
+
+    // A change lands after 1.2.3.1 with a tentative 1.2.3.1 row ("zeta" sorts after "alpha" while both say 1.2.3.1,
+    // until restamp moves zeta to 1.2.4.0, which must sort ABOVE 1.2.3.1!) plus a changelog fragment.
+    fs.writeFileSync(path.join(repo.work, 'src/behavior-changes.ts'), '// since: 1.2.3.1 alpha change\n// since: 1.2.3.1 zeta new change\n// since: 1.2.2.0 older change\n');
+    fs.writeFileSync(path.join(repo.work, 'changelog.d/zeta.md'), '- **Zeta change.** Added zeta behavior.\n');
+    expect(spawnSync('node', ['gen-behavior.js'], { cwd: repo.work, timeout: 30_000 }).status).toBe(0);
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'add zeta row before release');
+    repo.git('push', '-q', 'origin', 'main');
+
+    const r = restamp(repo, ['--release', '--base', 'main']);
+    expect(r.status, r.err + r.out).toBe(EXIT.ok);
+    const check = spawnSync('node', ['gen-behavior.js', '--check'], { cwd: repo.work, encoding: 'utf8', timeout: 30_000 });
+    expect(check.status, check.stderr + '\nactual:\n' + readFile(repo, 'generated/behavior-changes.md')).toBe(0);
+    expect(readFile(repo, 'generated/behavior-changes.md')).toMatch(/## \[1\.2\.4\.0\][\s\S]*- v1\.2\.4\.0: zeta new change\n- v1\.2\.3\.1: alpha change\n- v1\.2\.2\.0: older change\n/);
+  });
+});
