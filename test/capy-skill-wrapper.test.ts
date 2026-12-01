@@ -711,7 +711,9 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // documented first, as gstack's default; the template is docs/shelved-attempt.md).
     // 5,875 for point 18's first versions (Garry's "do it" of 2026-11-23 on GST-3608: a first version's plan quotes the owner's
     // words with a line each, and gstack-first-use runs his exact try-it steps on the real target first; docs/first-use-check.md).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(5875);
+    // 6,125 for point 19's spend ceiling (the owner's "do it" of 2026-12-01 on the spend-discipline plan: count list price, a crew at
+    // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6125);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
