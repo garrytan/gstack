@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { QM_EDITION, type QmSkill } from '../hosts/qm';
-import { commandWords, qmCommandViolations, renderQmEdition, renderSkill, staleQmFiles } from '../scripts/gen-qm-edition';
+import { commandWords, qmCommandViolations, qmExecutableFiles, renderQmEdition, renderSkill, renderTool, staleQmFiles } from '../scripts/gen-qm-edition';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const edition = renderQmEdition();
@@ -53,6 +53,49 @@ describe('QM edition (hosts/qm.ts)', () => {
 
   test('every command a QM skill names is POSIX, git or a script the skill ships', () => {
     for (const s of QM_EDITION.skills) expect(qmCommandViolations(s.id, skillFiles(s.id))).toEqual([]);
+  });
+
+  test('the tool folder is fresh, its binary executable and identical to the review script', () => {
+    const files = qmExecutableFiles();
+    expect(files).toEqual(['qm/sandbox/tools/gstack/gstack-diff-base']);
+    for (const f of files) {
+      if (process.platform !== 'win32') expect(fs.statSync(path.join(ROOT, f)).mode & 0o755).toBe(0o755);
+      expect(fs.readFileSync(path.join(ROOT, f), 'utf-8')).toBe(fs.readFileSync(path.join(ROOT, 'hosts/qm/scripts/diff-base.sh'), 'utf-8'));
+    }
+    const manifest = JSON.parse(edition.get(QM_EDITION.manifest)!);
+    expect(manifest.tools_root).toBe(QM_EDITION.toolsDir);
+    expect(manifest.tools.map((t: { id: string; files: string[] }) => [t.id, t.files])).toEqual([['gstack', ['tool.json', 'gstack-diff-base']]]);
+  });
+
+  test('tool.json follows QM\'s descriptor rules and its hint names a shipped skill', () => {
+    const idRule = /^[a-z0-9][a-z0-9-]{0,63}$/;
+    const skillIds = new Set(QM_EDITION.skills.map(s => s.id));
+    for (const tool of QM_EDITION.tools) {
+      const files = renderTool(tool);
+      const d = JSON.parse(edition.get(`${QM_EDITION.toolsDir}/${tool.id}/tool.json`)!);
+      expect(Object.keys(d)).toEqual(['id', 'hints', 'install']);
+      expect(d.id).toMatch(idRule);
+      expect(d.install.binary).toMatch(idRule);
+      expect(d.install.files).toEqual([{ from: d.install.binary, to: `/usr/local/bin/${d.install.binary}`, mode: '0755' }]);
+      expect(files.has(d.install.binary)).toBe(true);
+      expect(d.hints.length).toBeGreaterThan(0);
+      for (const hint of d.hints as string[]) {
+        const named = [...hint.matchAll(/\bgstack-[a-z0-9-]+/g)].map(m => m[0]);
+        expect(named.length).toBeGreaterThan(0);
+        for (const id of named) expect(skillIds.has(id)).toBe(true);
+      }
+      expect(qmCommandViolations(tool.id, files)).toEqual([]);
+    }
+    expect(new Set(QM_EDITION.tools.map(t => t.id)).size).toBe(QM_EDITION.tools.length);
+    const reviewHint = JSON.parse(edition.get(`${QM_EDITION.toolsDir}/gstack/tool.json`)!).hints[0];
+    expect(reviewHint).toContain('reading the gstack-review skill with skills action read, before any other tool call');
+  });
+
+  test('tool files get the forbidden-text and command checks (negative controls)', () => {
+    const tool = (json: string, script = '#!/bin/sh\necho ok\n') => new Map([['tool.json', json], ['gstack-diff-base', script]]);
+    expect(qmCommandViolations('gstack', tool('{"hints":["read gstack-nope first"]}')).join('\n')).toMatch(/gstack-nope/);
+    expect(qmCommandViolations('gstack', tool('{"hints":["see ~/.claude"]}')).join('\n')).toMatch(/~\/\.claude/);
+    expect(qmCommandViolations('gstack', tool('{}', '#!/bin/sh\nnode -e 1\n')).join('\n')).toMatch(/"node"/);
   });
 
   test('the command check refuses what QM\'s sandbox lacks (negative controls)', () => {
