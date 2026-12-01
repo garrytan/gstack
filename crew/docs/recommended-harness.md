@@ -268,7 +268,7 @@ line whose input could not be read says `unavailable (<reason>)` rather than 0.
 gstack-factory-scorecard --repo owner/name --since-days 7 \
   [--crew login,login] [--gate-workflow evals.yml] [--free-workflow free-tests.yml] \
   [--train-prefix train/] [--ready-marker 'READY #\d+|SHIP_RECEIPT:'] [--pass-marker '"passes": (\d+)|passes=(\d+)'] \
-  [--pass-cap 2] [--out-dir .context/factory-scorecard] [--now <iso>]
+  [--pass-cap 2] [--plumbing-paths <glob,glob>] [--out-dir .context/factory-scorecard] [--now <iso>]
 ```
 
 `--repo` defaults to the origin remote's owner/name on github.com (or
@@ -292,6 +292,7 @@ measured later does not count anything that happened after that week.
 | Flaky events | `flake-records-a*` records of the newest gate runs (count, known rerun spend) and `flake-ledger-*` entries of free runs on the default branch; a run whose artifacts cannot be read is counted and named, never scored 0, and a main push that reused its pull request's run (no shard artifacts, `reuse` job green) is left out and named | 0 repeat cases; under 1 flaky case per 10 gates; free retries under 1% of runs |
 | Issues opened / closed | GitHub search, created and closed in the window | closed ≥ opened; nothing severe older than a week |
 | Releases cut | releases published in the window, drafts excluded | at least one tagged release a week, on schedule |
+| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>`, merged PRs whose every changed path (and a rename's old path) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
 
 The third column is a bar, not a boast: it is what DORA's elite band and the
 best-run open source projects show, and it is in the table so a reader sees

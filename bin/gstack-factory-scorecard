@@ -12,14 +12,20 @@
  *       [--crew login,login] [--gate-workflow evals.yml] [--gate-event workflow_dispatch|any]
  *       [--free-workflow free-tests.yml] [--train-prefix train/] [--ready-marker <regex>]
  *       [--pass-marker <regex>] [--pass-cap 2] [--max-artifact-runs 60]
- *       [--out-dir <dir>] [--csv <file>] [--json] [--cache-dir <dir>]
+ *       [--plumbing-paths <glob,glob>] [--out-dir <dir>] [--csv <file>] [--json] [--cache-dir <dir>]
  *       [--fixtures <recorded gh responses.json>] [--now <iso>]
  *
  * The window is [now - since-days, now): --now (default: the current time) is
  * its end, and every line counts only items inside it.
  * --repo defaults to the GitHub owner/name of the origin remote; without one,
- * pass it. Every run writes this window's scorecard.{csv,md} and appends its
- * rows to trend.csv in --out-dir, so the weeks line up.
+ * pass it. --plumbing-paths turns on the self-plumbing PR share line (off by
+ * default, where it prints "not configured"): a merged PR counts as
+ * self-plumbing when every path it changed matches one of the comma-separated
+ * globs (* stays inside a folder, ** crosses folders), for example
+ * --plumbing-paths 'bin/**,scripts/**,.github/**'. It reads each merged PR's
+ * changed-file list, one more gh read per PR. Every run writes this window's
+ * scorecard.{csv,md} and appends its rows to trend.csv in --out-dir, so the
+ * weeks line up.
  * Exit 0 with the table even when an input is unavailable (the line says so);
  * exit 2 on bad usage. Needs gh with read access to the repository unless
  * --fixtures replays recorded responses.
@@ -29,7 +35,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  DEFAULTS, collectScorecard, fixtureSource, ghSource, renderCsv, renderMarkdown, scorecardRows, type FixtureFile, type ScorecardOptions,
+  DEFAULTS, collectScorecard, fixtureSource, ghSource, parsePlumbingPaths, renderCsv, renderMarkdown, scorecardRows, type FixtureFile, type ScorecardOptions,
 } from '../lib/factory-scorecard';
 
 function usage(code: number): never {
@@ -64,6 +70,8 @@ if (!Number.isInteger(passCap) || passCap < 1) { console.error('--pass-cap must 
 const gateEvent = flags.get('gate-event') ?? DEFAULTS.gateEvent;
 const maxArtifactRuns = Number(flags.get('max-artifact-runs') ?? DEFAULTS.maxArtifactRuns);
 if (!Number.isInteger(maxArtifactRuns) || maxArtifactRuns < 0) { console.error('--max-artifact-runs must be a non-negative integer'); usage(2); }
+let plumbingPaths: string[] | null = null;
+if (flags.has('plumbing-paths')) try { plumbingPaths = parsePlumbingPaths(flags.get('plumbing-paths')!); } catch (e: any) { console.error(`--plumbing-paths ${e.message}`); usage(2); }
 
 function originRepo(): string {
   const origin = spawnSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 10_000 });
@@ -83,7 +91,7 @@ const options: ScorecardOptions = {
   freeWorkflow: flags.get('free-workflow') ?? DEFAULTS.freeWorkflow,
   trainPrefix: flags.get('train-prefix') ?? DEFAULTS.trainPrefix,
   readyMarker, passMarker, passCap,
-  maxArtifactRuns,
+  maxArtifactRuns, plumbingPaths,
 };
 
 const cacheDir = flags.get('cache-dir') ?? path.join(os.tmpdir(), 'gstack-factory-scorecard', options.repo.replace('/', '__'));
