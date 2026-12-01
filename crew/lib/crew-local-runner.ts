@@ -19,7 +19,7 @@ import {
   readCrewState,
   reconcileCrewState,
 } from './crew-local-state';
-import { executePreparedLane, terminateProcessGroup } from './crew-local-supervise';
+import { executePreparedLane, SUPERVISOR_SIGNALS, terminateProcessGroup } from './crew-local-supervise';
 import {
   CrewValidationError,
   DEFAULT_CONCURRENCY,
@@ -115,6 +115,8 @@ function buildInitialLaneRecord(p: {
   allowBash: string[];
   spendCapUsd: number;
   timeoutSeconds: number;
+  supervisorDedicated: boolean;
+  batchId: string | null;
 }): LaneRecord {
   const runId = generateRunId();
   const now = new Date().toISOString();
@@ -141,6 +143,8 @@ function buildInitialLaneRecord(p: {
     pid_identity: null,
     supervisor_pid: null,
     supervisor_identity: null,
+    supervisor_dedicated: p.supervisorDedicated,
+    batch_id: p.batchId,
     starting_owner_pid: process.pid,
     starting_owner_identity: captureProcessIdentity(process.pid),
     session_id: null,
@@ -204,9 +208,13 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
   const initialRecord = buildInitialLaneRecord({
     stateDir, id, harness, model, branch, base, worktreePath, planned, prompt, allowBash,
     spendCapUsd: caps.spendCapUsd, timeoutSeconds: caps.timeoutSeconds,
+    supervisorDedicated: Boolean(opts.detach), batchId: opts.batchId ?? null,
   });
 
   mutateCrewState(stateDir, repoRoot, base, (s) => {
+    if (opts.batchId && Array.isArray(s.cancelled_batches) && s.cancelled_batches.includes(opts.batchId)) {
+      throw new CrewValidationError('BATCH_CANCELLED', `batch ${opts.batchId} was cancelled`);
+    }
     if (hasLane(s.lanes, id)) {
       throw new CrewValidationError(
         'LANE_EXISTS',
@@ -324,6 +332,8 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
     rec.starting_owner_identity = captureProcessIdentity(process.pid);
     rec.supervisor_pid = null;
     rec.supervisor_identity = null;
+    rec.supervisor_dedicated = Boolean(opts.detach);
+    rec.batch_id = null;
     rec.stop_reason = null;
     rec.stop_detail = null;
     rec.stopped_at = null;
@@ -424,17 +434,56 @@ export async function stopLanes(opts: {
     targets = activeLanes;
   }
 
+  if (opts.all) {
+    const batchIds = [...new Set(targets.map((l) => l.batch_id).filter((b): b is string => Boolean(b)))];
+    if (batchIds.length > 0) {
+      mutateCrewState(stateDir, repoRoot, base, (s) => {
+        const merged = [...new Set([...(s.cancelled_batches ?? []), ...batchIds])];
+        s.cancelled_batches = merged.slice(-32);
+      });
+    }
+    const signalledBatches = new Set<number>();
+    for (const lane of targets) {
+      if (
+        lane.batch_id &&
+        lane.supervisor_pid &&
+        lane.supervisor_pid !== process.pid &&
+        !signalledBatches.has(lane.supervisor_pid) &&
+        isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity)
+      ) {
+        signalledBatches.add(lane.supervisor_pid);
+        // Signal the batch controller gracefully so it aborts its queue without SIGKILLing it mid-spawn.
+        try { process.kill(lane.supervisor_pid, 'SIGTERM'); } catch { /* already gone */ }
+      }
+    }
+  }
+
   const targetIds = new Set(targets.map((l) => l.id));
   const stopped: LaneRecord[] = [];
   for (const lane of targets) {
-    // Only kill supervisor_pid if it is dedicated (not process.pid and not shared by an untargeted active sibling).
+    // Record stop intent before signalling so a live supervisor finalizing the killed worker records 'stopped' instead of 'failed'.
+    const stillActive = mutateCrewState(stateDir, repoRoot, base, (s) => {
+      const rec = getLane(s.lanes, lane.id);
+      if (!rec || !isActiveStatus(rec.status)) return false;
+      rec.stop_reason = 'stopped';
+      rec.stop_detail = 'stopped by user';
+      rec.updated_at = new Date().toISOString();
+      return true;
+    });
+    if (!stillActive) continue;
+
+    // Only terminate a dedicated --detach _supervise process; never SIGKILL a run batch controller.
     const sharedSupervisor =
       lane.supervisor_pid === process.pid ||
       (lane.supervisor_pid !== null && activeLanes.some(
         (other) => !targetIds.has(other.id) && other.supervisor_pid === lane.supervisor_pid,
       ));
 
-    if (!sharedSupervisor && isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity)) {
+    if (
+      lane.supervisor_dedicated === true &&
+      !sharedSupervisor &&
+      isTrackedProcessAlive(lane.supervisor_pid, lane.supervisor_identity)
+    ) {
       await terminateProcessGroup(lane.supervisor_pid, null, opts.graceMs);
     }
     const latest = getLane(readCrewState(stateDir, repoRoot, base).lanes, lane.id) ?? lane;
@@ -446,20 +495,19 @@ export async function stopLanes(opts: {
     const prior = typeof latest.attempt_prior_spent_usd === 'number' ? latest.attempt_prior_spent_usd : latest.spent_usd;
     const logSummary = scanLogFileFromOffset(latest.harness, latest.log_file, offset, prior, latest.model);
 
-    // Settle spend.json BEFORE transitioning state.json to stopped so failures cannot orphan reservations.
-    const spendFile = spendFilePath(stateDir);
-    if (latest.attempts > 0 && fs.existsSync(spendFile)) {
-      settle(
-        spendFile,
-        attemptKey(latest.id, latest.attempts, latest.run_id),
-        logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
-      );
-    }
-
     const now = new Date().toISOString();
     const updated = mutateCrewState(stateDir, repoRoot, base, (s) => {
       const rec = getLane(s.lanes, lane.id);
       if (!rec) return null;
+      if (!isActiveStatus(rec.status)) return rec.status === 'stopped' ? { ...rec } : null;
+      const spendFile = spendFilePath(stateDir);
+      if (rec.attempts > 0 && fs.existsSync(spendFile)) {
+        settle(
+          spendFile,
+          attemptKey(rec.id, rec.attempts, rec.run_id),
+          logSummary.hasUsage ? logSummary.attemptUsd : 'unknown',
+        );
+      }
       rec.spent_usd = Math.round(Math.max(rec.spent_usd, logSummary.totalUsd) * 1e6) / 1e6;
       if (!logSummary.hasUsage) rec.spend_unknown = true;
       rec.session_id = logSummary.sessionId ?? rec.session_id;
@@ -664,7 +712,11 @@ export async function runParallelLanes(opts: {
   const base = validateBaseRef(repoRoot, opts.base?.trim() || detectBaseBranch(repoRoot));
   prevalidateManifest(repoRoot, stateDir, base, opts.entries, opts.env);
 
+  const batchId = generateRunId();
   const ac = new AbortController();
+  const onSig = () => ac.abort();
+  for (const sig of SUPERVISOR_SIGNALS) process.on(sig, onSig);
+
   const results: Array<LaneRunResult | undefined> = new Array(opts.entries.length);
   let firstError: unknown = null;
   let nextIdx = 0;
@@ -691,8 +743,13 @@ export async function runParallelLanes(opts: {
           env: opts.env,
           graceMs: opts.graceMs,
           signal: ac.signal,
+          batchId,
         });
       } catch (err) {
+        if (err instanceof CrewValidationError && err.code === 'BATCH_CANCELLED') {
+          ac.abort();
+          return;
+        }
         if (!ac.signal.aborted) {
           firstError = err;
           // Immediately cancel in-flight sibling workers instead of waiting for them to finish.
@@ -703,9 +760,13 @@ export async function runParallelLanes(opts: {
     }
   };
 
-  await Promise.allSettled(
-    Array.from({ length: Math.min(concurrency, opts.entries.length) }, () => worker()),
-  );
+  try {
+    await Promise.allSettled(
+      Array.from({ length: Math.min(concurrency, opts.entries.length) }, () => worker()),
+    );
+  } finally {
+    for (const sig of SUPERVISOR_SIGNALS) process.off(sig, onSig);
+  }
 
   if (firstError !== null) throw firstError;
   return results.filter((r): r is LaneRunResult => r !== undefined);

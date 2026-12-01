@@ -67,6 +67,8 @@ export interface LaneRecord {
   pid_identity: ProcessIdentity | null;
   supervisor_pid: number | null;
   supervisor_identity: ProcessIdentity | null;
+  supervisor_dedicated?: boolean;
+  batch_id?: string | null;
   starting_owner_pid: number | null;
   starting_owner_identity: ProcessIdentity | null;
   session_id: string | null;
@@ -90,6 +92,7 @@ export interface CrewStateFile {
   base: string;
   created_at: string;
   updated_at: string;
+  cancelled_batches?: string[];
   lanes: Record<string, LaneRecord>;
 }
 
@@ -136,6 +139,7 @@ export interface LaneStartOptions {
   graceMs?: number;
   crewBinPath?: string;
   signal?: AbortSignal;
+  batchId?: string;
 }
 
 export interface LaneResumeOptions {

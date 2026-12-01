@@ -382,6 +382,22 @@ describe('SpendTracker pricing, dedup, transient error handling and chunked reco
     expect(tracker.terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
   });
 
+  test('prices Codex lanes with unset or unpriced models conservatively at gpt-6.2-astra rates', () => {
+    const unset = new SpendTracker('codex', undefined, 0);
+    unset.ingestLine(JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 1_000_000 },
+    }));
+    expect(unset.attemptUsd()).toBeGreaterThanOrEqual(48);
+
+    const unpriced = new SpendTracker('codex', 'gpt-5.5', 0);
+    unpriced.ingestLine(JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 1_000_000 },
+    }));
+    expect(unpriced.attemptUsd()).toBeGreaterThanOrEqual(48);
+  });
+
   test('scanLogFileFromOffset streams logs >600 KB without truncating early session_id or usage', () => {
     const dir = mkTemp('gstack-crew-biglog-');
     const logFile = path.join(dir, 'big.jsonl');

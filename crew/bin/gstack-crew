@@ -199,10 +199,11 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
 
     case 'run': {
       if (!flags['--manifest']) throw new CrewValidationError('USAGE', 'run requires --manifest <lanes.json>');
+      const entries = loadManifest(flags['--manifest']);
       const results = await runParallelLanes({
         repoRoot,
         stateDir,
-        entries: loadManifest(flags['--manifest']),
+        entries,
         base: flags['--base'],
         concurrency: parseOptionalNumber(flags['--concurrency'], '--concurrency'),
         graceMs: parseGraceMs(flags['--grace-ms']),
@@ -211,7 +212,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         (r) => `lane=${r.lane.id} status=${r.lane.status} stop_reason=${r.lane.stop_reason ?? '-'} spent=$${r.lane.spent_usd.toFixed(4)}/$${r.lane.spend_cap_usd.toFixed(4)}`,
       );
       printOut(asJson, { results }, lines.join('\n'));
-      return results.every((r) => r.lane.status === 'completed') ? 0 : 1;
+      return results.length === entries.length && results.every((r) => r.lane.status === 'completed') ? 0 : 1;
     }
 
     case 'status': {

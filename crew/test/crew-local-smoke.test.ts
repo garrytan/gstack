@@ -518,4 +518,126 @@ describe('gstack-crew scratch-repo smoke (zero paid calls)', () => {
     expect(enoentLedger.unknown_usd).toBe(0);
     expect(enoentLedger.worst_case_usd).toBe(0);
   }, 60_000);
+
+  test('run batch SIGINT/stop cancellation and foreground SIGHUP leave zero orphaned workers', async () => {
+    const repo = makeScratchRepo();
+    const mockScript = writeMockCli(mkTemp('gstack-crew-sig-mock-'));
+    const waitPidFile = async (file: string, timeoutMs = 15_000): Promise<number> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(file)) {
+          const n = Number(fs.readFileSync(file, 'utf8').trim());
+          if (Number.isInteger(n) && n > 0) return n;
+        }
+        await Bun.sleep(50);
+      }
+      throw new Error(`timed out waiting for ${file}`);
+    };
+    const isAlive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    const waitChildExit = (child: ReturnType<typeof spawn>, timeoutMs = 15_000) =>
+      new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('child did not exit in time')), timeoutMs);
+        child.once('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+      });
+
+    // 1. SIGINT on queued run (--concurrency 1): stops lane a, never starts queued lane b.
+    const sdSig = mkTemp('gstack-crew-sigint-');
+    const sigReady = path.join(sdSig, 'sig-a.pid');
+    const sigManifest = path.join(sdSig, 'sig.json');
+    fs.writeFileSync(sigManifest, JSON.stringify({
+      lanes: [
+        { lane: 'sig-a', harness: 'claude', planned: ['src/a.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_HANG' },
+        { lane: 'sig-b', harness: 'claude', planned: ['src/b.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_B' },
+      ],
+    }));
+    const sigProc = spawn(
+      process.execPath,
+      [...bunIsolationArgs(), CREW_BIN, 'run', '--repo', repo, '--state-dir', sdSig, '--manifest', sigManifest, '--concurrency', '1', '--grace-ms', '150'],
+      { env: makeEnv(mockScript, { MOCK_MODE: 'parallel-sib', MOCK_READY_FILE: sigReady }), stdio: 'pipe' },
+    );
+    const sigWorkerPid = await waitPidFile(sigReady);
+    sigProc.kill('SIGINT');
+    const sigExit = await waitChildExit(sigProc);
+    expect(sigExit.signal).toBeNull();
+    expect(sigExit.code).toBe(1);
+    await Bun.sleep(100);
+    expect(isAlive(sigWorkerPid)).toBe(false);
+    const sigState = JSON.parse(fs.readFileSync(path.join(sdSig, 'state.json'), 'utf8'));
+    expect(sigState.lanes['sig-a']?.status).toBe('stopped');
+    expect(sigState.lanes['sig-b']).toBeUndefined();
+
+    // 2. stop --all on queued run (--concurrency 1): stops lane a, cancels batch without SIGKILL, never starts lane b.
+    const sdAll = mkTemp('gstack-crew-stopall-');
+    const allReady = path.join(sdAll, 'all-a.pid');
+    const allManifest = path.join(sdAll, 'all.json');
+    fs.writeFileSync(allManifest, JSON.stringify({
+      lanes: [
+        { lane: 'all-a', harness: 'claude', planned: ['src/a.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_HANG' },
+        { lane: 'all-b', harness: 'claude', planned: ['src/b.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_HANG' },
+      ],
+    }));
+    const allProc = spawn(
+      process.execPath,
+      [...bunIsolationArgs(), CREW_BIN, 'run', '--repo', repo, '--state-dir', sdAll, '--manifest', allManifest, '--concurrency', '1', '--grace-ms', '150'],
+      { env: makeEnv(mockScript, { MOCK_MODE: 'parallel-sib', MOCK_READY_FILE: allReady }), stdio: 'pipe' },
+    );
+    const allWorkerPid = await waitPidFile(allReady);
+    const stopAllRes = runCrew(repo, sdAll, ['stop', '--all', '--grace-ms', '150'], makeEnv(mockScript));
+    expect(stopAllRes.status, stopAllRes.stderr).toBe(0);
+    const allExit = await waitChildExit(allProc);
+    expect(allExit.signal).toBeNull();
+    await Bun.sleep(100);
+    expect(isAlive(allWorkerPid)).toBe(false);
+    const allState = JSON.parse(fs.readFileSync(path.join(sdAll, 'state.json'), 'utf8'));
+    expect(allState.lanes['all-a']?.status).toBe('stopped');
+    expect(allState.lanes['all-b']).toBeUndefined();
+
+    // 3. stop --lane single-a on queued run (--concurrency 1): stops only single-a, keeps controller alive so single-b finishes cleanly.
+    const sdOne = mkTemp('gstack-crew-stopone-');
+    const oneReady = path.join(sdOne, 'one-a.pid');
+    const oneManifest = path.join(sdOne, 'one.json');
+    fs.writeFileSync(oneManifest, JSON.stringify({
+      lanes: [
+        { lane: 'one-a', harness: 'claude', planned: ['src/a.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_HANG' },
+        { lane: 'one-b', harness: 'claude', planned: ['src/b.ts'], spend_cap: 2, timeout: 30, prompt: 'SIB_B' },
+      ],
+    }));
+    const oneProc = spawn(
+      process.execPath,
+      [...bunIsolationArgs(), CREW_BIN, 'run', '--repo', repo, '--state-dir', sdOne, '--manifest', oneManifest, '--concurrency', '1', '--grace-ms', '150'],
+      { env: makeEnv(mockScript, { MOCK_MODE: 'parallel-sib', MOCK_READY_FILE: oneReady }), stdio: 'pipe' },
+    );
+    const oneWorkerPid = await waitPidFile(oneReady);
+    const stopOneRes = runCrew(repo, sdOne, ['stop', '--lane', 'one-a', '--grace-ms', '150'], makeEnv(mockScript));
+    expect(stopOneRes.status, stopOneRes.stderr).toBe(0);
+    const oneExit = await waitChildExit(oneProc);
+    expect(oneExit.signal).toBeNull();
+    expect(isAlive(oneWorkerPid)).toBe(false);
+    const oneState = JSON.parse(fs.readFileSync(path.join(sdOne, 'state.json'), 'utf8'));
+    expect(oneState.lanes['one-a']?.status).toBe('stopped');
+    expect(oneState.lanes['one-b']?.status).toBe('completed');
+
+    // 4. SIGHUP on foreground start supervisor stops its detached worker group and records stopped.
+    if (process.platform !== 'win32') {
+      const sdHup = mkTemp('gstack-crew-sighup-');
+      const hupReady = path.join(sdHup, 'hup-a.pid');
+      const hupProc = spawn(
+        process.execPath,
+        [...bunIsolationArgs(), CREW_BIN, 'start', '--repo', repo, '--state-dir', sdHup, '--lane', 'hup-a', '--harness', 'claude', '--spend-cap', '2', '--timeout', '30', '--grace-ms', '150', '--prompt', 'hang'],
+        { env: makeEnv(mockScript, { MOCK_MODE: 'hang-until-killed', MOCK_READY_FILE: hupReady }), stdio: 'pipe' },
+      );
+      const hupWorkerPid = await waitPidFile(hupReady);
+      hupProc.kill('SIGHUP');
+      const hupExit = await waitChildExit(hupProc);
+      expect(hupExit.signal).toBeNull();
+      expect(hupExit.code).toBe(1);
+      await Bun.sleep(100);
+      expect(isAlive(hupWorkerPid)).toBe(false);
+      const hupState = JSON.parse(fs.readFileSync(path.join(sdHup, 'state.json'), 'utf8'));
+      expect(hupState.lanes['hup-a']?.status).toBe('stopped');
+      expect(hupState.lanes['hup-a']?.stop_reason).toBe('stopped');
+    }
+  }, 60_000);
 });

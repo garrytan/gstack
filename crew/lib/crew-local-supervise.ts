@@ -30,6 +30,8 @@ import {
 } from './crew-local-types';
 
 const DEFAULT_GRACE_MS = 2_000;
+export const SUPERVISOR_SIGNALS: readonly NodeJS.Signals[] =
+  process.platform === 'win32' ? ['SIGTERM', 'SIGINT'] : ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT'];
 const PIPE_DRAIN_MS = 250;
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
@@ -259,7 +261,7 @@ function finalizeLaneRun(opts: {
     const rec = getLane(s.lanes, opts.lane.id);
     if (!rec) return { ...opts.lane, status: outcome.status, stop_reason: outcome.stopReason, stop_detail: outcome.stopDetail };
     const externallyStopped =
-      opts.run.stopReason === null && rec.status === 'stopped' && rec.stop_reason === 'stopped';
+      opts.run.stopReason === null && rec.stop_reason === 'stopped';
     rec.status = externallyStopped ? 'stopped' : outcome.status;
     rec.stop_reason = externallyStopped ? 'stopped' : outcome.stopReason;
     rec.stop_detail = externallyStopped ? (rec.stop_detail ?? 'stopped by user') : outcome.stopDetail;
@@ -457,8 +459,9 @@ export async function executePreparedLane(opts: {
 
   const onSig = (sig: NodeJS.Signals) => triggerStop('stopped', `supervisor received ${sig}`);
   const onAbort = () => triggerStop('stopped', 'aborted by controller');
-  process.on('SIGTERM', onSig);
-  process.on('SIGINT', onSig);
+  if (!opts.signal) {
+    for (const sig of SUPERVISOR_SIGNALS) process.on(sig, onSig);
+  }
   if (opts.signal?.aborted) onAbort();
   else opts.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -509,8 +512,9 @@ export async function executePreparedLane(opts: {
     }
   } finally {
     clearTimeout(timeoutHandle);
-    process.off('SIGTERM', onSig);
-    process.off('SIGINT', onSig);
+    if (!opts.signal) {
+      for (const sig of SUPERVISOR_SIGNALS) process.off(sig, onSig);
+    }
     opts.signal?.removeEventListener('abort', onAbort);
     if (run.stopPromise) await run.stopPromise;
     await Promise.all([closeStream(logStream), closeStream(stderrStream)]);
