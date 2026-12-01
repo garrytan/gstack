@@ -2,7 +2,7 @@
 name: learn
 preamble-tier: 2
 version: 1.1.0
-description: "Manage project learnings. Use for: show learnings, learn my taste."
+description: Manage project learnings.
 triggers:
   - show learnings
   - learn my taste
@@ -17,6 +17,7 @@ allowed-tools:
   - Glob
   - Grep
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

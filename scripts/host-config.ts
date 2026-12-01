@@ -99,6 +99,13 @@ export interface HostConfig {
     renameFields?: Record<string, string>;
     /** Conditionally add fields based on template frontmatter values. */
     conditionalFields?: Array<{ if: Record<string, unknown>; add: Record<string, unknown> }>;
+    /**
+     * When set, skills whose frontmatter name is not in this list receive
+     * `disable-model-invocation: true` in generated frontmatter so the host
+     * omits their descriptions from the passive startup catalog while keeping
+     * explicit `/<skill>` invocation and on-disk hook discovery intact.
+     */
+    modelInvocableSkills?: string[];
   };
 
   // --- Generation ---

@@ -2,7 +2,7 @@
 name: setup-browser-cookies
 preamble-tier: 1
 version: 1.0.0
-description: "Import cookies from your real Chromium browser into the headless browse session. Use for: import browser cookies, login to test site. (gstack)"
+description: Import cookies from your real Chromium browser into the headless browse session. (gstack)
 triggers:
   - import browser cookies
   - login to test site
@@ -12,6 +12,7 @@ allowed-tools:
   - Read
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

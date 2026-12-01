@@ -2,7 +2,7 @@
 name: gstack
 preamble-tier: 1
 version: 1.2.0
-description: "Picks the gstack skill that fits a request: planning, review, QA, shipping, docs, security or design. Use for: gstack, which gstack skill, route this with gstack. (gstack)"
+description: "Picks the gstack skill that fits a request: planning, review, QA, shipping, docs, security or design. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -13,6 +13,7 @@ triggers:
   - which gstack skill
   - route this with gstack
 
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

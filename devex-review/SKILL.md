@@ -2,7 +2,7 @@
 name: devex-review
 preamble-tier: 3
 version: 1.0.0
-description: "Live developer experience audit. Use for: live dx audit, test developer experience. (gstack)"
+description: Live developer experience audit. (gstack)
 triggers:
   - live dx audit
   - test developer experience
@@ -16,6 +16,7 @@ allowed-tools:
   - AskUserQuestion
   - WebSearch
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

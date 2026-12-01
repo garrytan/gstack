@@ -22,6 +22,15 @@ const claude = defineHost({
     conditionalFields: [
       { if: { manual_only: true }, add: { 'disable-model-invocation': true } },
     ],
+    // Keep only the UserPromptSubmit hook-routed skills, PROACTIVE=core
+    // skills, and safety guards in Claude Code's passive startup catalog.
+    // All other skills remain explicitly invocable via /<skill> and stay on
+    // disk for hook discovery, without bloating every session's prompt.
+    modelInvocableSkills: [
+      'review', 'qa', 'build-check',
+      'gstack-ship', 'office-hours',
+      'careful', 'freeze', 'guard', 'unfreeze',
+    ],
   },
 
   generation: {

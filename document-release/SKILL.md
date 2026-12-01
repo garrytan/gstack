@@ -2,7 +2,7 @@
 name: document-release
 preamble-tier: 2
 version: 1.0.0
-description: "Release documentation audit. Use for: update docs after ship, document what changed. (gstack)"
+description: Release documentation audit. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -16,6 +16,7 @@ triggers:
   - update docs after ship
   - document what changed
   - post-ship docs
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

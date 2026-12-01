@@ -2,7 +2,7 @@
 name: document-generate
 preamble-tier: 2
 version: 1.0.0
-description: "Generate missing documentation from scratch for a feature, module, or entire project. Use for: write docs for this, generate documentation. (gstack)"
+description: Generate missing documentation from scratch for a feature, module, or entire project. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -20,6 +20,7 @@ triggers:
   - write a how-to
   - explain this module
   - docs for this project
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

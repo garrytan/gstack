@@ -2,7 +2,7 @@
 name: plan-eng-review
 preamble-tier: 3
 version: 1.0.0
-description: "Use when you plan a feature before building it, or review a plan: locks in architecture, data flow, diagrams, edge cases, test coverage and performance. Use for: plan a feature, review architecture, eng plan review. (gstack)"
+description: "Use when you plan a feature before building it, or review a plan: locks in architecture, data flow, diagrams, edge cases, test coverage and performance. (gstack)"
 allowed-tools:
   - Read
   - Write
@@ -17,6 +17,7 @@ triggers:
   - review architecture
   - eng plan review
   - check the implementation plan
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

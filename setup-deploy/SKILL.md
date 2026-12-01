@@ -2,7 +2,7 @@
 name: setup-deploy
 preamble-tier: 2
 version: 1.0.0
-description: "Configure deployment settings for /land-and-deploy. Use for: configure deploy, setup deployment."
+description: Configure deployment settings for /land-and-deploy.
 triggers:
   - configure deploy
   - setup deployment
@@ -16,6 +16,7 @@ allowed-tools:
   - Grep
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

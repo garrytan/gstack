@@ -2,7 +2,7 @@
 name: write-skill
 preamble-tier: 2
 version: 0.1.0
-description: "Write a new agent skill or improve one without bloat: the edit ladder, levels, drift and size checks, full diets. Use for: write a skill, improve this skill. (gstack)"
+description: "Write a new agent skill or improve one without bloat: the edit ladder, levels, drift and size checks, full diets. (gstack)"
 triggers:
   - write a skill
   - improve this skill
@@ -17,6 +17,7 @@ allowed-tools:
   - Glob
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

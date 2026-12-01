@@ -2,7 +2,7 @@
 name: ios-clean
 preamble-tier: 2
 version: 1.0.0
-description: "Remove the DebugBridge SPM package and all #if DEBUG wiring from an iOS app. Use for: clean the ios debug bridge, remove debugbridge. (gstack)"
+description: "Remove the DebugBridge SPM package and all #if DEBUG wiring from an iOS app. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -15,6 +15,7 @@ triggers:
   - clean the ios debug bridge
   - remove debugbridge
   - strip the gstack ios instrumentation
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

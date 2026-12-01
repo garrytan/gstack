@@ -1,7 +1,7 @@
 ---
 name: gstack-upgrade
 version: 1.1.0
-description: "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version."
+description: Upgrade gstack to the latest version.
 triggers:
   - upgrade gstack
   - update gstack version
@@ -11,6 +11,7 @@ allowed-tools:
   - Read
   - Write
   - AskUserQuestion
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->

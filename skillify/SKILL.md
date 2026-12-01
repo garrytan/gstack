@@ -2,7 +2,7 @@
 name: skillify
 preamble-tier: 2
 version: 1.0.0
-description: "Codify the most recent successful /scrape flow into a permanent browser-skill on disk. Use for: skillify, codify this scrape, save this scrape. (gstack)"
+description: Codify the most recent successful /scrape flow into a permanent browser-skill on disk. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -14,6 +14,7 @@ triggers:
   - codify this scrape
   - save this scrape
   - make this permanent
+disable-model-invocation: true
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
