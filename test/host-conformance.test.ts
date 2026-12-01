@@ -222,7 +222,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     expect(status.status).toBe(0);
     expect(tree(f.dir)).toEqual(before);
-    expect(status.stdout).toMatch(/codex\s+experimental\s+global\s+unregistered/);
+    expect(status.stdout).toMatch(/codex\s+full\s+global\s+unregistered/);
     expect(status.stdout).toContain(`register it: cd ${realpathSync(src)} && ./setup --host codex`);
   }, 60_000);
 
@@ -304,7 +304,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const upgrade = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
     expect(upgrade.status, upgrade.stdout + upgrade.stderr).toBe(0);
     expect(upgrade.stdout).toContain(`Refreshing registered gstack installs from source: ${realpathSync(src)}`);
-    expect(upgrade.stdout).toMatch(/Upgrade summary:\n[\s\S]*claude\s+full\s+global\s+unchanged\s+1\.91\.14\.0[\s\S]*codex\s+experimental\s+global\s+installed\s+1\.91\.14\.0/);
+    expect(upgrade.stdout).toMatch(/Upgrade summary:\n[\s\S]*claude\s+full\s+global\s+unchanged\s+1\.91\.14\.0[\s\S]*codex\s+full\s+global\s+installed\s+1\.91\.14\.0/);
     expect(upgrade.stdout.trim().split('\n').at(-1)).toBe('gstack ready (claude, codex)');
     expect(registryRows(f).map(r => [r[0], r[6]]).sort()).toEqual([['claude', '1.91.14.0'], ['codex', '1.91.14.0']]);
     // The refreshed Codex install runs the new checkout's render.
@@ -362,7 +362,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(status.stdout).toContain(`captured by the project-vendored copy at ${realpathSync(vendored)} (#2879)`);
     const upgrade = runSetup(f, join(global, 'setup'), ['--refresh-registered']);
     expect(upgrade.status, upgrade.stdout + upgrade.stderr).toBe(0);
-    expect(upgrade.stdout).toMatch(/codex\s+experimental\s+global\s+skipped/);
+    expect(upgrade.stdout).toMatch(/codex\s+full\s+global\s+skipped/);
     expect(upgrade.stdout).toContain('choose: refresh it there');
     expect(tree(join(f.home, '.codex'))).toEqual(codexBefore);
   }, 90_000);
@@ -384,7 +384,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(upgrade.status).toBe(1);
     expect(upgrade.stdout).toContain('NOT every install was refreshed');
     expect(upgrade.stdout).toMatch(/claude\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0/);
-    expect(upgrade.stdout).toMatch(/codex\s+experimental\s+global\s+failed/);
+    expect(upgrade.stdout).toMatch(/codex\s+full\s+global\s+failed/);
     expect(upgrade.stdout).toContain(`Retry: cd ${realpathSync(src)} && ./setup --host codex`);
     expect(tree(join(f.home, '.codex'))).toEqual(codexBefore);
     expect(registryRows(f).find(r => r[0] === 'codex')![6]).toBe('1.91.12.0');

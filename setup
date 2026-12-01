@@ -31,8 +31,8 @@ Usage: ./setup [options]
 
 Options:
   --host <name>     Install for one host. Default: claude. Hosts by tier:
-                      full:             claude
-                      experimental:     codex, kiro, factory, opencode, cursor, copilot, agy, gemini, openclaw, hermes
+                      full:             claude, codex
+                      experimental:     kiro, factory, opencode, cursor, copilot, agy, gemini, openclaw, hermes
                       instruction-only: slate, gbrain
                       auto:             every installed agent that setup detects
                     An explicit --host never changes another host's install.
@@ -5492,9 +5492,10 @@ _skill_hook_gate() {
   done
 }
 # ─── Codex hooks (GST-3172) ──────────────────────────────────────────────────
-# The same switches register three Codex hooks in ${CODEX_HOME:-~/.codex}/hooks.json
+# Registers four Codex hooks in ${CODEX_HOME:-~/.codex}/hooks.json
 # (docs/skill-routing-and-contracts.md#codex): skill_routing (UserPromptSubmit),
-# skill_contracts (Stop, GST-3173) and destructive_guard (PreToolUse on Bash), each in its own matcher group with
+# skill_contracts (Stop, GST-3173), destructive_guard (PreToolUse on Bash) and
+# freeze (PreToolUse on apply_patch, active only while /freeze is set), each in its own matcher group with
 # an explicit timeout (Codex's default is 600 s). gstack-settings-hook writes the
 # file in its Codex format: no tag keys (Codex skips a hooks.json with a key it
 # does not know, the user's hooks included), the user's groups left as they are,
@@ -5520,14 +5521,17 @@ if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_S
 fi
 CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"
 CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"
+CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"
 CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"
 # _codex_hook_gate KEY DECISION SOURCE_OF_DECISION — called from _skill_hook_gate
-# with the decision it resolved, so both hosts follow one switch (D1).
+# with the decision it resolved, so both hosts follow one switch (D1), and for
+# freeze (PreToolUse on apply_patch, active only while /freeze is set).
 _codex_hook_gate() {
   local key="$1" decision="$2" src="$3" event cmd source timeout matcher out
   case "$key" in
     skill_routing) event=UserPromptSubmit; cmd="$CODEX_ROUTE_HOOK"; source=gstack-skill-route; timeout=5; matcher="" ;;
     destructive_guard) event=PreToolUse; cmd="$CODEX_GUARD_HOOK"; source=gstack-destructive-guard; timeout=10; matcher=Bash ;;
+    freeze) event=PreToolUse; cmd="$CODEX_FREEZE_HOOK"; source=gstack-freeze; timeout=10; matcher=apply_patch ;;
     skill_contracts) event=Stop; cmd="$CODEX_CONTRACT_HOOK"; source=gstack-skill-contract; timeout=10; matcher="" ;;
     *) return 0 ;;
   esac
@@ -5547,7 +5551,11 @@ _codex_hook_gate() {
     case "$out" in
       *unchanged*) : ;;
       *) _CODEX_HOOKS_CHANGED=1
-         log "  registered Codex $event hook in $CODEX_HOOKS_FILE (on via $src; turn off: gstack-config set $key off, or ./setup --no-${key//_/-})" ;;
+         if [ "$key" = "freeze" ]; then
+           log "  registered Codex $event hook (apply_patch) in $CODEX_HOOKS_FILE (/freeze edit boundary; active only while /freeze is set)"
+         else
+           log "  registered Codex $event hook in $CODEX_HOOKS_FILE (on via $src; turn off: gstack-config set $key off, or ./setup --no-${key//_/-})"
+         fi ;;
     esac
   else
     log "  warning: Codex hooks not registered: $(printf '%s\n' "$out" | head -1)"
@@ -5570,6 +5578,10 @@ DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guar
 _skill_hook_gate destructive_guard "$DESTRUCTIVE_GUARD_MODE" GSTACK_DESTRUCTIVE_GUARD PreToolUse \
   "$DESTRUCTIVE_GUARD_HOOK" gstack-destructive-guard 10 \
   "destructive commands (rm -rf, DROP TABLE, force-push) ask before they run" 'Bash|PowerShell'
+# /freeze edit-boundary check on Codex apply_patch (active only while /freeze is set).
+if [ -n "${CODEX_HOOKS_FILE:-}" ]; then
+  _codex_hook_gate freeze on "/freeze"
+fi
 # Codex skips a hook nobody trusted yet, silently, so say so once per run while
 # any of gstack's Codex hooks waits for trust; setup never writes trust itself.
 if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then

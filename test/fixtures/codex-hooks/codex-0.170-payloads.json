@@ -37,5 +37,19 @@
       "command": "echo tui-probe"
     },
     "tool_use_id": "call_jnsEUlxnBr5cuaqZaMTRvMEz"
+  },
+  "PreToolUseApplyPatch": {
+    "session_id": "01a23013-19dd-7310-9e02-cde0a6f3871c",
+    "turn_id": "01a23013-19f3-7f62-9ff8-807d24d43dfc",
+    "transcript_path": "/home/you/.codex/sessions/2026/12/01/rollout-2026-12-01T05-28-07-01a23013-19dd-7310-9e02-cde0a6f3871c.jsonl",
+    "cwd": "/home/you/repo",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Add File: outside.txt\n+hello from apply_patch\n*** End Patch"
+    },
+    "tool_use_id": "call_ap_1"
   }
 }

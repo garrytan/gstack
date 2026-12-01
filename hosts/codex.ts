@@ -13,8 +13,8 @@ export const CODEX_SUBAGENT_CALL = "`spawn_agent` with `fork_turns: \"none\"`, t
 const codex = defineHost({
   name: 'codex',
   displayName: 'OpenAI Codex CLI',
-  tier: 'experimental',
-  capabilities: { toolExecution: true, questions: 'prose', planMode: false, delegation: false, browser: true, safetyHooks: 'advisory' },
+  tier: 'full',
+  capabilities: { toolExecution: true, questions: 'prose', planMode: false, delegation: false, browser: true, safetyHooks: 'enforced' },
   cliAliases: ['agents'],
   defaultModel: 'gpt',
 
