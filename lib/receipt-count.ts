@@ -337,7 +337,14 @@ function subtractOneDayUtc(isoTimestamp: string): string | null {
 async function evaluateSearchCandidates(
   search: SearchPaginationResult,
   client: GitHubClientConfig,
-  opts: { stateFilter: CountStateFilter; explainerUrl: string; maxPrChecks: number; allowTruncated: boolean; detailConcurrency: number },
+  opts: {
+    stateFilter: CountStateFilter;
+    explainerUrl: string;
+    maxPrChecks: number;
+    allowTruncated: boolean;
+    detailConcurrency: number;
+    singleRepo: boolean;
+  },
 ): Promise<SearchCountBreakdown> {
   const excludedByReason: Record<string, number> = {};
   const toFetch: SearchPaginationResult['items'] = [];
@@ -369,7 +376,7 @@ async function evaluateSearchCandidates(
   let verifiedCount = 0;
   const details = await mapWithConcurrency(fetchBatch, opts.detailConcurrency, async item => ({
     item,
-    detail: await fetchPullDetail(item.repo, item.number, client),
+    detail: await fetchPullDetail(item.repo, item.number, client, { allowInaccessible: !opts.singleRepo }),
   }));
   for (const { item, detail } of details) {
     if (!detail) { recordExclusion(excludedByReason, 'pr-fetch-failed'); continue; }
@@ -380,6 +387,14 @@ async function evaluateSearchCandidates(
     } else {
       recordExclusion(excludedByReason, check.reason);
     }
+  }
+  const fetchFailures = excludedByReason['pr-fetch-failed'] ?? 0;
+  if (fetchBatch.length >= 3 && fetchFailures === fetchBatch.length) {
+    throw new ReceiptCountError(
+      'RECEIPT_COUNT_API_ERROR',
+      `all ${fetchBatch.length} PR detail verification fetches failed; refusing to publish a zeroed count`,
+      { fix: 'check GitHub API status and GITHUB_TOKEN permissions, then retry' },
+    );
   }
 
   const excludedCount = Object.values(excludedByReason).reduce((sum, n) => sum + n, 0);
@@ -609,6 +624,7 @@ export async function countPublicReceipts(opts: CountPublicReceiptsOptions = {})
     maxPrChecks: cfg.maxPrChecks,
     allowTruncated,
     detailConcurrency: opts.detailConcurrency ?? DEFAULT_DETAIL_CONCURRENCY,
+    singleRepo: Boolean(opts.repo),
   });
 
   const selfCensus = opts.verifySelf

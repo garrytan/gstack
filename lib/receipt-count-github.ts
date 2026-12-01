@@ -163,12 +163,15 @@ export function parseRepoFromSearchItem(item: SearchIssueItem): string | null {
   return null;
 }
 
+const REPO_BLOCKED_403_RE =
+  /repository access blocked|access to this repository has been disabled|repository has been disabled/i;
+
 function isRateLimitResponse(status: number, headers: Headers, bodyText: string): boolean {
   if (status === 429) return true;
   if (status !== 403) return false;
   if (headers.get('x-ratelimit-remaining') === '0') return true;
   if (headers.get('retry-after')) return true;
-  return /rate limit/i.test(bodyText);
+  return /rate limit|abuse detection/i.test(bodyText);
 }
 
 function parseRetryWaitMs(headers: Headers, nowMs: number, attempt: number, baseBackoffMs: number): number {
@@ -278,7 +281,7 @@ async function githubRequestJsonWithMeta<T>(
       );
     }
     if (response.status === 403) {
-      if (opts.allowInaccessible) return null;
+      if (opts.allowInaccessible && REPO_BLOCKED_403_RE.test(text)) return null;
       throw new ReceiptCountError('RECEIPT_COUNT_AUTH', `GitHub API access forbidden (HTTP 403: ${extractApiMessage(text)})`, {
         status: 403,
         fix: 'confirm the repository is public and GITHUB_TOKEN has read access',
@@ -388,10 +391,14 @@ export async function fetchPullDetail(
   repo: string,
   number: number,
   client: GitHubClientConfig,
+  opts: { allowInaccessible?: boolean } = {},
 ): Promise<PrDetailRecord | null> {
   const [owner, name] = repo.split('/') as [string, string];
   const encoded = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`;
-  const detail = await githubRequestJson<PullDetailResponse>(encoded, client, { allowInaccessible: true });
+  const detail = await githubRequestJson<PullDetailResponse>(encoded, client, {
+    allowNotFound: true,
+    allowInaccessible: opts.allowInaccessible ?? true,
+  });
   if (!detail) return null;
   const mergedAt = typeof detail.merged_at === 'string' ? detail.merged_at : null;
   return {

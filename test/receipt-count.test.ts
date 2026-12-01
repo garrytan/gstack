@@ -770,6 +770,61 @@ describe('edge cases, truncation, and error handling regressions', () => {
     });
     expect(recovered.count).toBe(0);
     expect(sleeps).toEqual([250]);
+
+    // Integration/token 403 on PR detail must fail closed (RECEIPT_COUNT_AUTH), never silently drop PRs.
+    const token403DetailFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        return jsonResponse({ total_count: 1, incomplete_results: false, items: [makeSearchItem('acme/ok', 1, body1)] });
+      }
+      return jsonResponse({ message: 'Resource not accessible by integration' }, 403);
+    };
+    await expect(
+      countPublicReceipts({ fetcher: token403DetailFetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_AUTH', status: 403 });
+
+    // Single-repo --repo mode never swallows 403 even on repository-blocked responses.
+    const repoBlockedSingleFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        return jsonResponse({ total_count: 1, incomplete_results: false, items: [makeSearchItem('acme/disabled', 4, body4)] });
+      }
+      return jsonResponse({ message: 'Repository access blocked' }, 403);
+    };
+    await expect(
+      countPublicReceipts({ repo: 'acme/disabled', fetcher: repoBlockedSingleFetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_AUTH', status: 403 });
+
+    // Legacy abuse-detection 403 without "rate limit" retries as a rate limit.
+    let abuseCalls = 0;
+    const abuseFetcher: FetchLike = async () => {
+      abuseCalls += 1;
+      if (abuseCalls === 1) return jsonResponse({ message: 'You have triggered an abuse detection mechanism.' }, 403);
+      return jsonResponse({ total_count: 0, incomplete_results: false, items: [] });
+    };
+    const afterAbuse = await countPublicReceipts({ baseBackoffMs: 50, fetcher: abuseFetcher, sleep: async () => {} });
+    expect(afterAbuse.count).toBe(0);
+    expect(abuseCalls).toBe(2);
+
+    // Systemic 100% PR detail failure across >=3 candidates refuses to publish 0.
+    const all404Fetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        return jsonResponse({
+          total_count: 3,
+          incomplete_results: false,
+          items: [
+            makeSearchItem('acme/a', 1, body1),
+            makeSearchItem('acme/b', 2, body2),
+            makeSearchItem('acme/c', 3, body3),
+          ],
+        });
+      }
+      return jsonResponse({ message: 'Not Found' }, 404);
+    };
+    await expect(
+      countPublicReceipts({ fetcher: all404Fetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_API_ERROR' });
   });
 
   test('self-census fallback labels receipt-basis and bounded windows honestly and never overrides explicit --repo or --state', async () => {
