@@ -62,6 +62,11 @@ export const PAGE_CONTENT_COMMANDS = new Set([
   // primary read path, so unwrapped snapshot output is the biggest ingress
   // for indirect prompt injection. Envelope it like every other read.
   'snapshot',
+  // Page titles, request URLs/headers, storage values, and DOM/CSS details are
+  // attacker-controlled page metadata; wrap and filter them like other reads.
+  // Keep `js` and `eval` out because lib/aside-render.ts and /make-pdf parse
+  // their raw stdout directly.
+  'tabs', 'network', 'storage', 'inspect',
 ]);
 
 /**
