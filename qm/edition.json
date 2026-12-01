@@ -6,11 +6,10 @@
       "id": "gstack-review",
       "source": "review",
       "files": [
-        "SKILL.md",
-        "scripts/diff-base.sh"
+        "SKILL.md"
       ],
-      "first_step": "sh skills/gstack-review/scripts/diff-base.sh <base>",
-      "first_step_marker": "diff-base\\.sh|\\bgit\\s+(diff|merge-base)\\b"
+      "first_step": "gstack-diff-base <base>",
+      "first_step_marker": "\\bgstack-diff-base\\b|\\bgit\\s+(diff|merge-base)\\b"
     },
     {
       "id": "gstack-plan",
@@ -20,6 +19,20 @@
       ],
       "first_step": "git log --oneline -10",
       "first_step_marker": "\\bgit\\s+log\\b"
+    }
+  ],
+  "tools_root": "qm/sandbox/tools",
+  "tools": [
+    {
+      "id": "gstack",
+      "files": [
+        "tool.json",
+        "gstack-diff-base"
+      ],
+      "binary": "gstack-diff-base",
+      "hints": [
+        "Any review of a diff, branch or pull request starts by reading the gstack-review skill with skills action read, before any other tool call, even when the request names the git commands to run."
+      ]
     }
   ]
 }
