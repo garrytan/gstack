@@ -1,0 +1,24 @@
+{
+  "name": "gstack",
+  "description": "Official marketplace for gstack — AI engineering workflow skills, code review, QA browser automation, and shipping tools for Claude Code.",
+  "owner": {
+    "name": "gstack",
+    "url": "https://github.com/garrytan/gstack"
+  },
+  "plugins": [
+    {
+      "name": "gstack",
+      "source": "./plugins/gstack",
+      "description": "Installer plugin for gstack: detects when ./setup has not been run yet at session start and provides /gstack:gstack-setup.",
+      "category": "development",
+      "tags": [
+        "workflow",
+        "code-review",
+        "qa",
+        "browser",
+        "shipping",
+        "devtools"
+      ]
+    }
+  ]
+}

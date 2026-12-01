@@ -1,1 +1,0 @@
-**README Measured section now focuses on workflows gstack actively runs.** Removed the generic bug-fix benchmark bullet from the top of README.md; all published eval results and losses remain linked in gstack-evals.
