@@ -75,7 +75,16 @@ INIT_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVers
 
 # Capture HTTP code + body in one pass; --max-time 10 caps total wall time.
 TMPBODY=$(mktemp "${TMPDIR:-/tmp}/gstack-mcp-verify.XXXXXX")
-trap 'rm -f "$TMPBODY"' EXIT
+# The bearer goes to curl through a private (mktemp, 0600) config file, never
+# argv, where other local users could read it via ps or /proc. printf is a
+# builtin, so the token never appears on any command line. Curl config
+# strings escape backslash and double quote.
+AUTH_CFG=$(mktemp "${TMPDIR:-/tmp}/gstack-mcp-auth.XXXXXX")
+trap 'rm -f "$TMPBODY" "$AUTH_CFG"' EXIT
+_token=${GBRAIN_MCP_TOKEN//\\/\\\\}
+_token=${_token//\"/\\\"}
+printf 'header = "Authorization: Bearer %s"\n' "$_token" > "$AUTH_CFG"
+unset _token
 
 # Receipted fail-closed: the payload file is hashed and handed to curl as
 # the exact wire bytes. A refused receipt never hits the network — it lands
@@ -89,7 +98,7 @@ HTTP_CODE=$(_receipted_curl closed gbrain-mcp-verify "$MCP_HOST" mcp-initialize-
   -X POST \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -H "Authorization: Bearer $GBRAIN_MCP_TOKEN" \
+  --config "$AUTH_CFG" \
   "$URL")
 CURL_EXIT=$?
 set -e
@@ -173,7 +182,7 @@ _receipted_curl closed gbrain-mcp-verify "$MCP_HOST" mcp-tools-list-probe "user-
   -X POST \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -H "Authorization: Bearer $GBRAIN_MCP_TOKEN" \
+  --config "$AUTH_CFG" \
   "$URL" >/dev/null 2>&1
 TOOLS_EXIT=$?
 set -e
