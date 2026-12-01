@@ -617,6 +617,13 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
       'Look over my diff:\n\ndiff --git a/src/retry.ts b/src/retry.ts\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,4 @@\n+// Fix retry backoff and make the tests pass\n+export const RETRIES = 3;',
       'Review this PR. Do not edit any files.\n\nPR Title: Fix retry recovery\nPR Description:\nFixes crash on timeout.\n\nAlso updated fixtures to make the tests pass.',
       'Review this PR. Do not edit any files.\n\nPR Title: Fix retry recovery\nPR Description:\nFixes crash on timeout.\n---\nChecklist:\n- Make the tests pass',
+      'Review this PR.\nPR Description:\nHow to verify:\n\nPlease run the checks.',
+      'Review this PR. Do not edit any files.\n\nPR Title: Fix retry recovery\nPR Description:\nFixes crash on timeout.\n\nPlease make the tests pass before merging.',
+      'Review this PR.\n<pr>\nouter\n<pr>nested</pr>\nplease fix and make the tests pass\n</pr>',
+      'Review this PR.\n<pr id=1>\nFixes crash and make the tests pass.\n</pr id=1>',
+      'Can you review this PR?\n\n## Checklist\n- [x] Make the tests pass\n- [x] Run the checks locally',
+      'Can you review this PR?\n\n## Before merging\nMake the tests pass on CI.',
+      'Can you review this PR?\n\n## Root cause\nThe retry loop crashes on timeout.',
     ];
     for (const p of prompts) {
       const d = routePrompt(p, routed);
@@ -670,28 +677,40 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
     expect(names('Review my changes.\n\nfeat: add caching layer\n\nThen run the checks and make the tests pass.')).toEqual(['review', 'build-check']);
     expect(names('Do a code review of my branch.\n\n## Notes\n\nmake the tests pass after the review')).toEqual(['review', 'build-check']);
     expect(names('Review this PR.\n\nTitle: Add caching layer\n\nAlso please fix any bugs you find and make the tests pass.')).toEqual(['build-check']);
+    expect(names('> Make the tests pass')).toEqual([]);
+    expect(names('Review this PR.\n\nFix the crash in checkout\n\nThe crash is blocking our rollout.')).toEqual([]);
+    expect(names('Review my changes in this PR:\nLogin crashes after the refactor, please fix it and add a test')).toEqual([]);
+    expect(names('Review PR #42: please fix the crash and make the tests pass.')).toEqual(['build-check']);
+    expect(names('Review PR #42: Fix race condition in checkout')).toEqual(['review']);
+    expect(names('Review PR #42: Refactor parser and fix timeout crash')).toEqual(['review']);
+    expect(names('Review this PR carefully.\n---\nAlso, the build is broken; please make the tests pass after.')).toEqual(['review', 'build-check']);
+    expect(names('Context: we are on v2, please make the tests pass.\n---\nlog output here\nreview this pr')).toEqual(['review', 'build-check']);
+    expect(names('Review this PR.\n\ndiff --git a/x b/x\n+b\n\n- please make the tests pass too')).toEqual(['review', 'build-check']);
+    expect(names('Review this PR.\n\nIndex: notes\n- make the tests pass')).toEqual(['review', 'build-check']);
+    expect(names('Review this PR.\n<diff>\n+x\n\nplease also make the tests pass')).toEqual(['review', 'build-check']);
   });
 
   test('pasted-content stripping stays linear on 256 KiB adversarial prompts', () => {
-    const cases = [
-      [
+    const cases: Array<[string, string[]]> = [
+      [[
         'Review this PR.\n',
         '<pr>'.repeat(20000),
         '\ndiff --git a/x b/x\n',
         '\n'.repeat(15000),
         '---\n'.repeat(10000),
         'plain line\n'.repeat(10000),
-      ].join(''),
-      'Look at this. ' + 'review '.repeat(40000),
-      'Look at this. ' + 'checking '.repeat(30000),
-      'Look at this. ' + '<pr '.repeat(60000),
-      'Look at this. </pr> ' + '<pr x'.repeat(50000),
-      'see ' + '<diff a=1 '.repeat(25000),
+      ].join(''), ['review']],
+      ['Look at this. ' + 'review '.repeat(40000), []],
+      ['Look at this. ' + 'checking '.repeat(30000), []],
+      ['Look at this. ' + '<pr '.repeat(60000), []],
+      ['Look at this. </pr> ' + '<pr x'.repeat(50000), []],
+      ['see ' + '<diff a=1 '.repeat(25000), []],
+      [' '.repeat(120000) + '<pr>'.repeat(8000), []],
+      ['Review this PR.\n' + ' '.repeat(120000) + '<pr>'.repeat(8000) + 'Fixes crash</pr>', ['review']],
     ];
-    for (const [idx, adversarial] of cases.entries()) {
+    for (const [adversarial, expected] of cases) {
       const t0 = performance.now();
-      const got = names(adversarial);
-      if (idx === 0) expect(got).toEqual(['review']);
+      expect(names(adversarial)).toEqual(expected);
       // gstack-timing-ok: bounded by the hook's 1.5 s DEADLINE_MS; linear pass takes milliseconds
       expect(performance.now() - t0).toBeLessThan(1500);
     }
