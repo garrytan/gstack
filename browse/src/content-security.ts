@@ -360,7 +360,15 @@ export function urlBlocklistFilter(content: string, url: string, _command: strin
     const normalizedContentUrl = contentUrl.toLowerCase();
     for (const domain of BLOCKLIST_DOMAINS) {
       if (normalizedContentUrl.includes(domain)) {
-        warnings.push(`Content contains blocklisted URL: ${contentUrl.slice(0, 100)}`);
+        const rawAuthority = contentUrl.replace(/^https?:\/\//i, '').split(/[/?#]/, 1)[0] || '';
+        const rawHost = rawAuthority.includes('@')
+          ? rawAuthority.slice(rawAuthority.lastIndexOf('@') + 1)
+          : rawAuthority;
+        const hostIdx = rawHost.toLowerCase().indexOf(domain);
+        const matchedDomain = hostIdx >= 0
+          ? rawHost.slice(hostIdx, hostIdx + domain.length)
+          : domain;
+        warnings.push(`Content contains blocklisted domain: ${matchedDomain}`);
         break;
       }
     }
