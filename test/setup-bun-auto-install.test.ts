@@ -945,6 +945,47 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     }
   });
 
+  test('concurrent failing downloads do not abort waiter with lock exit 2; Windows drive paths never collapse to $PWD on POSIX', async () => {
+    const fx = createSetupFixture({ serveMode: '404' });
+    const nobun = filteredPath(fx.base, ['bun', 'bunx']);
+    const env = {
+      PATH: `${fx.localBin}:${nobun}`,
+      HOME: fx.home,
+      GSTACK_STATE_ROOT: fx.state,
+      GSTACK_BUN_DOWNLOAD_BASE_URL: fx.baseUrl,
+      TMPDIR: fx.base,
+    };
+    const [r1, r2] = await Promise.all([
+      runAsync(['bash', path.join(fx.repo, 'setup'), '--yes'], { env }),
+      runAsync(['bash', path.join(fx.repo, 'setup'), '--yes'], { env }),
+    ]);
+    expect(r1.status).toBe(1);
+    expect(r2.status).toBe(1);
+    expect(r1.stderr).toContain('SETUP_BUN_DOWNLOAD_FAILED:');
+    expect(r2.stderr).toContain('SETUP_BUN_DOWNLOAD_FAILED:');
+    expect(r1.stderr).not.toContain('lock exit 2');
+    expect(r2.stderr).not.toContain('lock exit 2');
+
+    // Windows drive-letter override on POSIX is rejected cleanly rather than turning into $PWD/C:\...
+    const fxWinPath = createSetupFixture();
+    const nobunWin = filteredPath(fxWinPath.base, ['bun', 'bunx']);
+    for (const badPath of ['C:\\Users\\alice\\.local\\share\\gstack-bun', 'C:/nonexistent/gstack-bun']) {
+      const rBad = await runAsync(['bash', path.join(fxWinPath.repo, 'setup'), '--yes'], {
+        env: {
+          PATH: nobunWin,
+          HOME: fxWinPath.home,
+          GSTACK_BUN_TOOL_ROOT: badPath,
+          GSTACK_STATE_ROOT: fxWinPath.state,
+          GSTACK_BUN_DOWNLOAD_BASE_URL: fxWinPath.baseUrl,
+          TMPDIR: fxWinPath.base,
+        },
+      });
+      expect(rBad.status).toBe(1);
+      expect(rBad.stderr).toContain('SETUP_BUN_EXTRACT_FAILED:');
+      expect(fxWinPath.getRequests()).toBe(0);
+    }
+  });
+
   test('every setup-bun-* troubleshooting anchor referenced in setup exists in docs/troubleshooting.md', () => {
     const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
     const docSrc = fs.readFileSync(path.join(ROOT, 'docs', 'troubleshooting.md'), 'utf8');

@@ -404,19 +404,16 @@ _link_or_copy() {
 . "$(dirname "$0")/bin/gstack-bun-version.sh" 2>/dev/null || { echo "$0: bin/gstack-bun-version.sh is missing; nothing was installed or changed. Fix: reinstall gstack (git clone https://github.com/garrytan/gstack)" >&2; exit 1; }
 
 _SETUP_BUN_LOCK=""
-_SETUP_BUN_RECLAIM_LOCK=""
 _SETUP_BUN_TMP=""
 _setup_bun_cleanup() {
   if [ -n "${_SETUP_BUN_TMP:-}" ]; then
     rm -rf "$_SETUP_BUN_TMP" 2>/dev/null || true
     _SETUP_BUN_TMP=""
   fi
-  if [ -n "${_SETUP_BUN_RECLAIM_LOCK:-}" ]; then
-    rm -rf "$_SETUP_BUN_RECLAIM_LOCK" 2>/dev/null || true
-    _SETUP_BUN_RECLAIM_LOCK=""
-  fi
   if [ -n "${_SETUP_BUN_LOCK:-}" ]; then
-    rm -rf "$_SETUP_BUN_LOCK" 2>/dev/null || true
+    if [ "$(cat "$_SETUP_BUN_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$_SETUP_BUN_LOCK" 2>/dev/null || true
+    fi
     _SETUP_BUN_LOCK=""
   fi
 }
@@ -452,11 +449,23 @@ _setup_bun_reason_header() {
 }
 
 _setup_bun_abs_path() {
-  local p="$1" tail="" dir="" base="" next="" phys=""
+  local p="$1" tail="" dir="" base="" next="" phys="" drv=""
   [ -n "$p" ] || return 1
+  case "$p" in
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
+        p="$(cygpath -u "$p" 2>/dev/null)" || return 1
+      elif [ "$IS_WINDOWS" -eq 1 ]; then
+        p="$(printf '%s' "$p" | tr '\\' '/')"
+        drv="$(printf '%s' "${p%%:*}" | tr '[:upper:]' '[:lower:]')"
+        p="/$drv${p#?:}"
+      else
+        return 1
+      fi ;;
+  esac
   while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   case "$p" in
-    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    /*) ;;
     *) p="$PWD/$p" ;;
   esac
   dir="$p"
@@ -468,7 +477,7 @@ _setup_bun_abs_path() {
       tail="$base$tail"
     fi
     next="$(dirname "$dir")"
-    [ "$next" = "$dir" ] && return 1
+    if [ "$next" = "$dir" ] || [ "$next" = "." ]; then return 1; fi
     dir="$next"
   done
   phys="$(cd -P "$dir" 2>/dev/null && pwd -P)" || return 1
@@ -522,7 +531,7 @@ _setup_bun_auto_install() {
   local tool_root="" bin_dir="" tool_dir="" bun_is_win=0 bun_exe="bun" bunx_exe="bunx"
   local reply="" need_download=1 existing_ver="" bun_tmp="" base_url="" url=""
   local curl_rc=0 sha_line="" actual_sha="" got_ver="" unpack_src=""
-  local bun_lock="" reclaim_lock="" lock_wait=0 lock_rc=0 reclaim_rc=0 holder="" holder2="" is_stale=0 kill_err=""
+  local bun_lock="" reap_dir="" lock_wait=0 lock_rc=0 holder="" is_stale=0 kill_err=""
   local resolved_bun="" same_bun=0 rp_res="" rp_tool="" rp_bin="" other_ver=""
 
   if [ "$YES_INSTALL_BUN" -eq 1 ]; then
@@ -539,7 +548,7 @@ _setup_bun_auto_install() {
   fi
 
   if [ -z "$auto_choice" ]; then
-    if [ "$QUIET" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; then
+    if [ "$QUIET" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ] || [ ! -t 2 ]; then
       _setup_bun_reason_header "$reason" "$old_ver" "$old_path"
       _setup_bun_fail SETUP_BUN_NONINTERACTIVE \
         "cannot prompt to auto-install Bun ${GSTACK_BUN_INSTALL_VERSION:-$GSTACK_BUN_DEFAULT} in a non-interactive shell." \
@@ -662,6 +671,9 @@ _setup_bun_auto_install() {
         "setup-bun-missing-tool"
     fi
 
+  fi
+
+  if [ "$need_download" -eq 1 ] || [ "$bun_is_win" -eq 1 ] || [ "$IS_WINDOWS" -eq 1 ]; then
     if ! command -v gstack_lock_take >/dev/null 2>&1; then
       . "$(dirname "$0")/bin/gstack-lock.sh" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
         "bin/gstack-lock.sh is missing." \
@@ -670,22 +682,25 @@ _setup_bun_auto_install() {
         "setup-bun-extract-failed"
     fi
 
-    mkdir -p "$tool_root" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
-      "cannot create Bun tool directory $tool_root." \
-      "check write permissions on $(dirname "$tool_root") or set GSTACK_BUN_TOOL_ROOT to a writable directory, then re-run ./setup." \
-      "nothing was downloaded or linked." \
-      "setup-bun-extract-failed"
-
     trap '_setup_bun_cleanup; exit 130' INT
     trap '_setup_bun_cleanup; exit 143' TERM
     trap '_setup_bun_cleanup' EXIT
 
     bun_lock="$tool_root/.install.lock"
-    reclaim_lock="$tool_root/.install.reclaim.lock"
     lock_wait=0
     while :; do
+      mkdir -p "$tool_root" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
+        "cannot create Bun tool directory $tool_root." \
+        "check write permissions on $(dirname "$tool_root") or set GSTACK_BUN_TOOL_ROOT to a writable directory, then re-run ./setup." \
+        "nothing was downloaded or linked." \
+        "setup-bun-extract-failed"
       lock_rc=0
       gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      if [ "$lock_rc" -eq 2 ]; then
+        mkdir -p "$tool_root" 2>/dev/null || true
+        lock_rc=0
+        gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+      fi
       if [ "$lock_rc" -eq 0 ]; then
         _SETUP_BUN_LOCK="$bun_lock"
         break
@@ -705,7 +720,7 @@ _setup_bun_auto_install() {
             is_stale=1
           fi ;;
         *)
-          if ! kill_err="$(kill -0 "$holder" 2>&1)"; then
+          if ! kill_err="$(LC_ALL=C kill -0 "$holder" 2>&1)"; then
             case "$kill_err" in
               *[Pp]erm*|*EPERM*) ;;
               *) is_stale=1 ;;
@@ -713,35 +728,19 @@ _setup_bun_auto_install() {
           fi ;;
       esac
       if [ "$is_stale" -eq 1 ]; then
-        reclaim_rc=0
-        gstack_lock_take "$reclaim_lock" pid "$$" || reclaim_rc=$?
-        if [ "$reclaim_rc" -eq 0 ]; then
-          _SETUP_BUN_RECLAIM_LOCK="$reclaim_lock"
-          holder2="$(cat "$bun_lock/pid" 2>/dev/null || true)"
-          if [ "$holder2" = "$holder" ]; then
-            rm -rf "$bun_lock" 2>/dev/null || true
-            if [ -e "$bun_lock" ] || [ -L "$bun_lock" ]; then
-              _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
-                "cannot remove stale Bun install lock $bun_lock (pid ${holder:-unknown})." \
-                "check permissions on $bun_lock and remove it manually, then re-run ./setup." \
-                "nothing was downloaded or changed by this process." \
-                "setup-bun-extract-failed"
-            fi
-            lock_rc=0
-            gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
-            if [ "$lock_rc" -eq 0 ]; then
-              _SETUP_BUN_LOCK="$bun_lock"
-            fi
-          fi
-          rm -rf "$reclaim_lock" 2>/dev/null || true
-          _SETUP_BUN_RECLAIM_LOCK=""
-          if [ -n "$_SETUP_BUN_LOCK" ]; then
+        reap_dir="$bun_lock.reap.$$"
+        if mv "$bun_lock" "$reap_dir" 2>/dev/null; then
+          rm -rf "$reap_dir" 2>/dev/null || true
+          lock_rc=0
+          gstack_lock_take "$bun_lock" pid "$$" || lock_rc=$?
+          if [ "$lock_rc" -eq 0 ]; then
+            _SETUP_BUN_LOCK="$bun_lock"
             break
           fi
-        elif [ "$reclaim_rc" -ne 1 ]; then
+        elif [ ! -w "$tool_root" ]; then
           _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
-            "cannot reclaim stale Bun install lock $bun_lock in $tool_root (lock exit $reclaim_rc)." \
-            "check write permissions on $tool_root and remove $bun_lock manually, then re-run ./setup." \
+            "cannot remove stale Bun install lock $bun_lock (pid ${holder:-unknown})." \
+            "check permissions on $tool_root and remove $bun_lock manually, then re-run ./setup." \
             "nothing was downloaded or changed by this process." \
             "setup-bun-extract-failed"
         fi
@@ -757,7 +756,7 @@ _setup_bun_auto_install() {
       lock_wait=$((lock_wait + 1))
     done
 
-    if [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
+    if [ "$need_download" -eq 1 ] && [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] && [ -f "$tool_dir/$bun_exe" ] && [ ! -L "$tool_dir/$bun_exe" ] && [ -x "$tool_dir/$bun_exe" ]; then
       existing_ver="$("$tool_dir/$bun_exe" --version </dev/null 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9.+-' || true)"
       if [ "$existing_ver" = "$want" ]; then
         need_download=0
@@ -867,10 +866,9 @@ _setup_bun_auto_install() {
         "check write permissions on $tool_root, then re-run ./setup." \
         "temporary files removed; nothing was linked into $bin_dir." \
         "setup-bun-extract-failed"
+      rm -rf "$bun_tmp" 2>/dev/null || true
+      _SETUP_BUN_TMP=""
     fi
-
-    _setup_bun_cleanup
-    trap - INT TERM EXIT 2>/dev/null || true
   fi
 
   mkdir -p "$bin_dir" 2>/dev/null || _setup_bun_fail SETUP_BUN_EXTRACT_FAILED \
@@ -913,6 +911,9 @@ _setup_bun_auto_install() {
       echo "warning: $bin_dir/$bunx_exe already exists and is not a gstack-bun link; left untouched." >&2
     fi
   fi
+
+  _setup_bun_cleanup
+  trap - INT TERM EXIT 2>/dev/null || true
 
   hash -r 2>/dev/null || true
   resolved_bun="$(command -v bun 2>/dev/null || true)"
