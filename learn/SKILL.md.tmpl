@@ -4,12 +4,14 @@ preamble-tier: 2
 version: 1.1.0
 description: |
   Manage project learnings. Review, search, prune, and export what gstack
-  has learned across sessions. Use when asked to "what have we learned",
-  "show learnings", "prune stale learnings", or "export learnings".
+  has learned across sessions, and turn a session's UI corrections into
+  DESIGN.md rules. Use when asked to "what have we learned", "show
+  learnings", "prune stale learnings", "export learnings", or "learn my taste".
 triggers:
   - show learnings
-  - what have we learned
+  - learn my taste
   - manage project learnings
+  - what have we learned
 allowed-tools:
   - Bash
   - Read
@@ -24,7 +26,8 @@ allowed-tools:
 
 # /learn: project learnings
 
-**Hard gate:** manage learnings only. Make no code changes, even when a learning names a fix.
+**Hard gate:** manage learnings only. Make no code changes, even when a learning names a fix. Taste mode may
+also write DESIGN.md and one CLAUDE.md or AGENTS.md line, only after the user approves its list.
 
 `gstack-learnings-search` reads this project's learnings (latest entry per key+type); `gstack-learnings-log`
 appends one. Both live in `~/.claude/skills/gstack/bin/` and take `--help`. Pick the mode from the request:
@@ -38,6 +41,9 @@ appends one. Both live in `~/.claude/skills/gstack/bin/` and take `--help`. Pick
 | export | `~/.claude/skills/gstack/bin/gstack-learnings-search --limit 50` | a `## Project Learnings` section, `### <Type>s` per type, lines `- **key**: insight (confidence: N/10)`; show it, and write it into CLAUDE.md or a file only if the user asks |
 | add | `~/.claude/skills/gstack/bin/gstack-learnings-log '<json>'` | ask only for what is missing: type, kebab-case key, one-sentence insight, confidence 1-10, files; `"source":"user-stated"` |
 | prune | `~/.claude/skills/gstack/bin/gstack-learnings-search --all` | see Prune |
+| taste, "learn my taste", taste prune | | see Taste |
+
+{{SECTION_INDEX:learn}}
 
 ## Prune
 
@@ -53,3 +59,7 @@ For each flagged entry, ask: remove, keep, or update. Only a request that alread
   echo "$GSTACK_STATE_ROOT/projects/$SLUG/learnings.jsonl"
   ```
 - Update: log a corrected entry with the same key and type; the latest one wins.
+
+## Taste
+
+{{SECTION:taste}}
