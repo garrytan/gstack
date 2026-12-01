@@ -333,6 +333,9 @@ function ruledExcludeBinds(root: string, base: string, head: string, review: { e
       const before = exclusionAt(root, ref, sha, c.out, collectCommit(root, sha ?? ref, c.out), review.tagged, 'gstack-ship-receipt');
       const changedRuled = revEntries.filter(([p, e]) => e !== headEntries.get(p)).map(([p]) => p);
       if (!changedRuled.length) continue;
+      const pathsOf = (s: Exclusion) => (s.state === 'active' ? [...s.excluded, ...s.kept.map(k => k.path)] : []);
+      const ruledSet = new Set(changedRuled);
+      if ([...new Set([...pathsOf(before), ...pathsOf(review.exclude)])].some(p => !ruledSet.has(p) && (before.state !== 'active' || review.exclude.state !== 'active' || treatment(before, p) !== treatment(review.exclude, p)))) continue;
       const matched = given === 'none' ? before.state === 'none' : before.state === 'active' && carryExcludeBinds(before, { review_exclude: reviewedRecord(root, base, before, given) });
       const now = review.exclude.state === 'active' ? review.exclude.record.digest : 'none';
       if (matched) return { ok: true, line: `REVIEW_EXCLUDE_RULED_EDIT: reviewed=${short(given)} head=${short(now)} files=${changedRuled.join(',')} (the selection changed only by verified ruled edits; the receipt records HEAD's)` };
@@ -379,7 +382,7 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
   const since = (rev: string) => { const moved = names([rev, head]); const merged = names([`${rev}...${sha ?? ref}`]); return moved && merged && own ? moved.filter(p => own.includes(p) || !merged.includes(p)) : null; };
   const changed = since(at);
   if (!changed) return no(`git could not list the files under review_exclude_paths that changed since ${short(at)}`);
-  if (!changed.length && !earlier.length) return no(`no file under review_exclude_paths changed since its HEAD ${short(at)}, so the docs audit did not change the selection`);
+  if (!changed.length && !earlier.length) { const ruled = tryRuled(); return ruled.ok || ruled.packet ? ruled : no(`no file under review_exclude_paths changed since its HEAD ${short(at)}, so the docs audit did not change the selection`); }
   const blob = (rev: string, p: string) => { const b = git(root, ['rev-parse', '--verify', '--quiet', `${rev}:${p}`]); return b.ok ? b.out : null; };
   const holds = (rev: string, p: string, want: unknown) => {
     const id = blob(rev, p);

@@ -227,4 +227,38 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     expect(bound.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
     expect(bound.err).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
   }, 240_000);
+
+  test('ruled edit that flips an unruled excluded file to named-by-code refuses, and a ruled edit before a no-op docs audit binds with --docs-post', () => {
+    const repo = makeFixtureRepo({ prefix: 'exclude-ruled-edge-', baseFiles: { '.gstack/ship-policy.json': policyText, 'lib/index.js': 'exports.i = 1;\n' } });
+    repos.push(repo);
+    const env = { GSTACK_APPROVALS_MIRROR: '0' };
+    commit(repo, { 'lib/feature.js': 'exports.v = 1;\n', 'docs/guides/notes.md': '# Notes\n\nExcluded doc.\n' }, 'feat: initial');
+    const plan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json'], env).out);
+    const reviewed = plan.review_exclude.digest as string;
+
+    // 1. Ruled edit before a no-op Step 14.5 docs audit must still bind when --docs-post is passed.
+    commit(repo, { 'docs/guides/ruled-only.md': '# Ruled\n\nAdded before docs audit.\n' }, 'ruled edit');
+    const head1 = repo.git('rev-parse', 'HEAD');
+    const base = repo.git('rev-parse', 'origin/main');
+    const snapshot = (out: string, extra: string[] = []) => runBin(repo, 'gstack-docs-candidate', ['snapshot', '--out', out, '--audit-id', 'ship-docs-noop', '--mode', 'edit', '--base', base, '--docs', 'docs', '--run', '/records/ship-record.md', ...extra], env);
+    const pre = path.join(repo.root, 'noop-pre.json');
+    const post = path.join(repo.root, 'noop-post.json');
+    expect(snapshot(pre).status).toBe(0);
+    expect(snapshot(post, ['--pre', pre]).status).toBe(0);
+    expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:docs/guides/ruled-only.md', '--head', head1, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env).status).toBe(0);
+    const body = path.join(repo.root, 'body-edge.md');
+    fs.writeFileSync(body, `## Summary\n\nChange.\n\n${runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim()}\n`);
+    const noopOk = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '44', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
+    expect({ status: noopOk.status, err: noopOk.status === EXIT.ok ? '' : noopOk.err }).toEqual({ status: EXIT.ok, err: '' });
+    expect(noopOk.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
+
+    // 2. Ruled source edit that starts naming an unruled excluded doc (flipping it to named-by-code) must refuse.
+    commit(repo, { 'lib/feature.js': "exports.v = 'docs/guides/notes.md';\n" }, 'code starts naming excluded doc');
+    const head2 = repo.git('rev-parse', 'HEAD');
+    expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:lib/feature.js', '--head', head2, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env).status).toBe(0);
+    fs.writeFileSync(body, `## Summary\n\nChange.\n\n${runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim()}\n`);
+    const flipped = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '44', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed], env);
+    expect(flipped.status).toBe(EXIT.fail);
+    expect(flipped.err).toContain('field=review_exclude');
+  }, 240_000);
 });

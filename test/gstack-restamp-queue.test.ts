@@ -776,5 +776,23 @@ describe('gstack-restamp --release refreshes release_tool after changelog and st
     const dup = restamp(repo, ['--release', '--base', 'main', '--json']);
     expect(dup.status).toBe(EXIT.refused);
     expect(JSON.parse(dup.out)).toMatchObject({ code: 'CHANGELOG_DUPLICATE_HEADING' });
+
+    // A release_tool that keeps the new version heading while dropping folded fragment entries is refused.
+    fs.writeFileSync(path.join(repo.work, 'rogue.js'), "const fs = require('node:fs'); fs.writeFileSync('CHANGELOG.md', '# Changelog\\n\\n## [1.2.4.0] - 2026-10-03\\n\\n- unrelated\\n');\n");
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'dropping folded entries tool');
+    repo.git('push', '-q', 'origin', 'main');
+    const dropped = restamp(repo, ['--release', '--base', 'main', '--json']);
+    expect(dropped.status).toBe(EXIT.refused);
+    expect(JSON.parse(dropped.out)).toMatchObject({ code: 'CHANGELOG_SECTION_MISSING', message: expect.stringContaining('dropped folded entries') });
+
+    // A release_tool that deletes CHANGELOG.md is refused instead of skipping validation.
+    fs.writeFileSync(path.join(repo.work, 'rogue.js'), "const fs = require('node:fs'); fs.rmSync('CHANGELOG.md');\n");
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'deleting changelog tool');
+    repo.git('push', '-q', 'origin', 'main');
+    const removed = restamp(repo, ['--release', '--base', 'main', '--json']);
+    expect(removed.status).toBe(EXIT.refused);
+    expect(JSON.parse(removed.out)).toMatchObject({ code: 'CHANGELOG_SECTION_MISSING', message: expect.stringContaining('removed CHANGELOG.md') });
   });
 });

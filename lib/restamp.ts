@@ -477,7 +477,7 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   const rt = stage('release_tool');
   const cl = stage('changelog');
   const clRel = plan.policy.changelog, clPath = clRel ? path.join(staging, clRel) : null;
-  let clBaseTexts: string[] = [], clBaseNote = '';
+  let clBaseTexts: string[] = [], clBaseNote = '', clFolded: string | null = null;
   if (clPath && fs.existsSync(clPath)) {
     const date = (o.now ?? new Date()).toISOString().slice(0, 10), from = o.was ?? plan.branchStamp, dir = plan.policy.changelog_fragments?.dir;
     const frags = dir ? readFragments(staging, null, dir, o.release ? null : plan.baseSha, clRel) : null;
@@ -485,7 +485,7 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
     for (const f of frags?.fragments ?? []) fs.rmSync(path.join(staging, f.path));
     const r = reheadChangelog(foldIntoUnreleased(fs.readFileSync(clPath, 'utf8'), frags?.fragments ?? []), { from, to: plan.newVersion, date, file: clRel! });
     if (r.error) { cl.status = 'failed'; cl.detail = r.error.message; throw new Refusal(r.error.code, `${clRel}: ${r.error.message}; nothing written to the branch`); }
-    if (r.moved) fs.writeFileSync(clPath, r.text);
+    if (r.moved) fs.writeFileSync(clPath, r.text); if (frags?.fragments.length) clFolded = fs.readFileSync(clPath, 'utf8').replace(/\r\n/g, '\n').match(/^## \[[^\n]+\][\s\S]*?(?=\n## \[|$)/m)?.[0]?.trim() ?? null;
     const readings = [...new Set([plan.baseSha, since])].map(sha => ({ sha, cl: git(o.repoRoot, ['show', `${sha}:${clRel}`]) }));
     const readable = readings.filter(x => x.cl.ok);
     const unreadable = readings.filter(x => !x.cl.ok).map(x => `${x.sha.slice(0, 12)}:${clRel}`);
@@ -512,7 +512,7 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
     const outside = changedPaths(staging).filter(p => !preSet.has(p) && !allowedOutput(plan, staging, p));
     for (const [p, was] of guard) if (hashOf(p) !== was && !outside.includes(p)) outside.push(p);
     if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
-    if (clRel && clPath && fs.existsSync(clPath) && hashOf(clRel) !== clBefore) { const c = checkChangelog(fs.readFileSync(clPath, 'utf8'), plan.newVersion, clRel, clBaseTexts); if (c.length) { rt.status = 'failed'; rt.detail = c[0]!.message + clBaseNote; throw new Refusal(c[0]!.code, `${c[0]!.path}: ${c[0]!.message}${clBaseNote}; nothing written to the branch`); } }
+    if (clRel && clPath && clBefore !== null && hashOf(clRel) !== clBefore) { const afterCl = fs.existsSync(clPath) ? fs.readFileSync(clPath, 'utf8') : null; const err = afterCl === null ? { code: 'CHANGELOG_SECTION_MISSING' as const, msg: `release_tool removed ${clRel}` } : (c => c.length ? { code: c[0]!.code, msg: c[0]!.message + clBaseNote } : clFolded && !afterCl.replace(/\r\n/g, '\n').includes(clFolded) ? { code: 'CHANGELOG_SECTION_MISSING' as const, msg: `release_tool dropped folded entries from ${clRel}` } : null)(checkChangelog(afterCl, plan.newVersion, clRel, clBaseTexts)); if (err) { rt.status = 'failed'; rt.detail = err.msg; throw new Refusal(err.code, `${clRel}: ${err.msg}; nothing written to the branch`); } }
     rt.status = 'done'; rt.detail = plan.policy.release_tool;
   } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
   injected('release_tool');
