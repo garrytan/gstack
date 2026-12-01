@@ -421,10 +421,21 @@ describe('codex-freeze-hook end-to-end', () => {
     fs.symlinkSync(subAllowed, path.join(outsideDir, 'link-in'));
     const realCheckFreeze = path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh');
 
+    fs.symlinkSync('/', path.join(allowedDir, 's-root1'));
+    fs.symlinkSync('//', path.join(allowedDir, 's-root2'));
+    fs.symlinkSync('///', path.join(allowedDir, 's-root3'));
+    fs.symlinkSync('s-root2', path.join(allowedDir, 's-rel-chain'));
+    const outsideRel = outsideDir.replace(/^\/+/, '');
+
     const cases: Array<[string, string, 'allow' | 'deny']> = [
       ['nested new file inside', 'allowed/deep/new/file.ts', 'allow'],
       ['symlink into allowed stays allowed', 'outside/link-in/file.ts', 'allow'],
       ['symlink pointing outside', 'allowed/link-out/new.ts', 'deny'],
+      ['single-slash root symlink escape', `allowed/s-root1/${outsideRel}/pwn.ts`, 'deny'],
+      ['double-slash root symlink escape', `allowed/s-root2/${outsideRel}/pwn.ts`, 'deny'],
+      ['triple-slash root symlink escape', `allowed/s-root3/${outsideRel}/pwn.ts`, 'deny'],
+      ['bare double-slash root symlink', 'allowed/s-root2', 'deny'],
+      ['chained relative symlink to double-slash root', `allowed/s-rel-chain/${outsideRel}/pwn.ts`, 'deny'],
       ['link/.. lexical outside trap', 'outside/link-in/../file.ts', 'deny'],
       ['link/.. physical outside trap', 'allowed/link-out/../ok.txt', 'deny'],
       ['prefix sibling', 'allowed-sibling/x.ts', 'deny'],

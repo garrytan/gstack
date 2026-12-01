@@ -390,12 +390,14 @@ function resolveBoundaryPath(
     }
     budget += target.length;
     if (budget > MAX_RESOLVE_BUDGET) return null;
-    const trimmedTarget = target.endsWith('/') && target.length > 1 ? target.replace(/\/+$/, '') : target;
-    if (trimmedTarget.startsWith('/')) {
-      rem = queue.length ? `${trimmedTarget}/${queue.join('/')}` : trimmedTarget;
+    if (target.startsWith('/')) {
+      if (win && /^\/{2,}$/.test(target)) return null;
+      const trimmed = target.replace(/\/+$/, '');
+      rem = queue.length ? `${trimmed}/${queue.join('/')}` : (trimmed || '/');
       reroot = true;
     } else {
-      const targetParts = trimmedTarget.split('/');
+      const trimmed = target.replace(/\/+$/, '');
+      const targetParts = trimmed ? trimmed.split('/') : [];
       queue = [...targetParts, ...queue];
     }
   }
