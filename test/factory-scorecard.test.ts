@@ -381,14 +381,14 @@ describe('factory-scorecard: self-plumbing PR share', () => {
     expect(card.unavailable).toEqual([]);
     expect(card.plumbing).toEqual({ globs: ['scripts/**'], prs: [101] });
     expect(row.value).toBe('33% (1 of 3 merged PRs)');
-    expect(row.rule).toContain('matches one of: scripts/**');
+    expect(row.rule).toContain('matches one of: `scripts/**`');
     fx.responses[filesKey(103)] = [];
     expect(plumbingRow(fx, ['scripts/**']).row.value).toBe('33% (1 of 3 merged PRs)');
   });
 
   test('several comma-separated globs: a PR whose files spread across them counts, * stays inside one folder', () => {
     // Value: protects=a file may match any one glob and the CLI string splits into globs; fails_when=all files must match the same glob or * crosses folders; why_new=new row; seam=fixtureSource; no_claim=none beyond protects
-    const globs = parsePlumbingPaths(' ./bin/*, .github/** ,, scripts/**');
+    const globs = parsePlumbingPaths(' ./bin/*, .github/** ,, /scripts/');
     expect(globs).toEqual(['bin/*', '.github/**', 'scripts/**']);
     const fx = withFiles({
       101: [{ filename: 'bin/gstack-x' }, { filename: '.github/workflows/ci.yml' }, { filename: 'scripts/a.ts' }],
@@ -412,6 +412,14 @@ describe('factory-scorecard: self-plumbing PR share', () => {
     expect(partial.card.unavailable[0]).toStartWith('self-plumbing PRs: ');
     expect(partial.row.value).toStartWith('unavailable (');
     expect(byId(scorecardRows(partial.card)).merged).toBe('3 (crew 2, outside 1)');
+    for (const bad of [{ message: 'Not Found' }, [{ filename: 'scripts/a.ts' }, { status: 'added' }]]) {
+      const fx = withFiles({ 101: [{ filename: 'scripts/a.ts' }], 102: [{ filename: 'scripts/b.ts' }] });
+      fx.responses[filesKey(103)] = bad;
+      const malformed = plumbingRow(fx, ['**']);
+      expect(malformed.card.unavailable).toHaveLength(1);
+      expect(malformed.card.unavailable[0]).toStartWith('self-plumbing PRs: changed files of PR #103: unexpected response');
+      expect(malformed.row.value).toStartWith('unavailable (');
+    }
     const noPrs = fixture();
     for (const key of Object.keys(noPrs.responses)) if (key.includes('/pulls?')) delete noPrs.responses[key];
     expect(plumbingRow(noPrs, ['scripts/**']).row.value).toStartWith('unavailable (');

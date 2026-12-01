@@ -202,9 +202,9 @@ export function readMergedPrs(source: ScorecardSource, o: ScorecardOptions, w: S
   return out.sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
 }
 
-/** --plumbing-paths: comma-separated globs, blanks and a leading ./ dropped; throws when none is left or a glob cannot compile. */
+/** --plumbing-paths: comma-separated globs relative to the repository root (blanks and a leading ./ or / dropped, a trailing / means the whole folder); throws when none is left or a glob cannot compile. */
 export function parsePlumbingPaths(text: string): string[] {
-  const globs = text.split(',').map(s => s.trim().replace(/^\.\//, '')).filter(Boolean);
+  const globs = text.split(',').map(s => s.trim().replace(/^\.?\/+/, '').replace(/\/$/, '/**')).filter(Boolean);
   if (globs.length === 0) throw new Error('needs at least one glob, comma-separated');
   for (const g of globs) try { globToRegExp(g); } catch (e: any) { throw new Error(`${g}: ${e.message}`); }
   return globs;
@@ -218,8 +218,9 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
     for (let page = 1; ; page++) {
       if (page > MAX_PAGES) throw pageCap(`changed files of PR #${pr.number}`);
       const body = source.getJson(`repos/${repo}/pulls/${pr.number}/files?per_page=${PAGE}&page=${page}`);
-      const list = Array.isArray(body) ? body : [];
-      for (const f of list) files.push(String(f.filename ?? ''), ...(typeof f.previous_filename === 'string' ? [f.previous_filename] : []));
+      if (!Array.isArray(body) || body.some(f => typeof f?.filename !== 'string')) throw new Error(`changed files of PR #${pr.number}: unexpected response`);
+      const list = body as Array<{ filename: string; previous_filename?: unknown }>;
+      for (const f of list) files.push(f.filename, ...(typeof f.previous_filename === 'string' ? [f.previous_filename] : []));
       if (list.length < PAGE) break;
     }
     return files.length > 0 && files.every(file => patterns.some(p => p.test(file)));
@@ -502,7 +503,7 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
     row('releases', 'Releases cut', 'releases', () => `${card.releases.length}${card.releases.length ? ` (${card.releases.map(r => r.tag).join(', ')})` : ''}`, 'releases published inside the window, drafts excluded'),
     plumbing
       ? row('plumbing', 'Self-plumbing PR share', ['merged PRs', 'self-plumbing PRs'], plumbingShare,
-        `merged PRs whose every changed path (and a rename's old path) matches one of: ${plumbing.globs.join(', ')}; a PR with any other path counts as product`)
+        `merged PRs whose every changed path (and a rename's old path) matches one of: ${plumbing.globs.map(g => `\`${g}\``).join(', ')}; a PR with any other path counts as product`)
       : row('plumbing', 'Self-plumbing PR share', [], () => 'not configured (pass --plumbing-paths)', 'off by default; --plumbing-paths <glob,glob> counts a merged PR whose every changed path matches a glob'),
   ];
 }
