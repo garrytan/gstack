@@ -17,6 +17,7 @@ triggers:
   - qa test this
   - find bugs on site
   - test the site
+  - worst-case data
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -193,6 +194,7 @@ Read sections in full when directed; do not work from memory.
 | rechecking a reproduced browser defect after repair; never for a functional-only repair | `sections/browser-verify.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 | checking the browser target's test framework during Setup; never for functional-only targets — ecosystem detection, authorized bootstrap, CI pipeline and first tests | `sections/test-bootstrap.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 | running the QA baseline (Phases 1-6) — mode selection (Diff-aware/Full/Quick/Regression), the phase-by-phase browser workflow, the Health Score Rubric, framework-specific guidance, and the browser-testing Important Rules | `sections/qa-patterns.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
+| running a worst-case data pass (/qa worst-case or /qa-only worst-case) | `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 
 ---
 
@@ -211,6 +213,7 @@ Read sections in full when directed; do not work from memory.
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
 | Output dir | `.gstack/qa-reports/` | `Output to /tmp/qa` |
 | Scope | Selected target (or diff-scoped) | `Focus on duplicate webhook delivery` |
+| Worst-case | off | `worst-case the member row`: hardest plausible data in one component |
 | Auth | Isolated synthetic identity for functional probes | Browser session handling lives in browser setup; never request credentials in chat |
 
 **Tiers determine which issues get fixed:**
@@ -320,6 +323,13 @@ Prefer the richer of recent project test plans and plans in conversation over gi
 ---
 
 ## Phases 1-6: QA Baseline
+
+**Worst-case mode only** (other runs skip this pointer): after Setup, run this pass on the
+named component or screen in place of the baseline below; its clear breaks enter Phase 7.
+
+> **STOP.** Before running a worst-case data pass (/qa worst-case or /qa-only worst-case), Read `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
+> Use this host's installed path, never the product working directory or another host's assets.
+> If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
 
 Follow the shared section's ordered preparation, then run its probe loop.
 In that loop, browser runs use qa-patterns.md's Phases 1-6 as techniques (touch: `$B device "iPhone 15"`, then `tap`),

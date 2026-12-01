@@ -163,6 +163,7 @@ Start at Request Parameters, then follow the sections below in order.
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
 | Output dir | `.gstack/qa-reports/` | `Output to /tmp/qa` |
 | Scope | Selected target (or diff-scoped) | `Focus on duplicate webhook delivery` |
+| Worst-case | off | `worst-case the member row`: report-only worst-case data pass |
 
 Use an isolated synthetic identity for functional probes. For browser sessions,
 follow Browser Setup; never request credentials in chat.
@@ -242,6 +243,13 @@ same file, not a sidecar.
 **Browser surface only:** load its setup; functional-only runs skip this section.
 
 Read `sections/browser-setup.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full. Find qa/gstack-qa beside this host's installed caller skill. If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA. No product-directory or cross-host substitutes.
+
+## Worst-case data (conditional)
+
+**Only for `worst-case`:** after the charter Write below, this pass is the run's probes.
+Data stays in the browser or a scratch folder outside the repository; the tree must not change.
+
+Read `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full. Find qa/gstack-qa beside this host's installed caller skill. If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA. No product-directory or cross-host substitutes.
 
 ---
 

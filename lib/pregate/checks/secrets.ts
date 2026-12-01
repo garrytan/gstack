@@ -16,7 +16,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { base64Forms, credentialEnvValues, normalizeWithMap } from '../../redact-engine';
 import { runScriptSync } from '../../script-invocation';
-import { allowlistDigest, applyAllowlist, describeAllowlisted, describeMissed, describeUntested, displayPath, type AllowlistFinding } from '../allowlist';
+import { allowlistDigest, applyAllowlist, describeAllowlisted, describeMissed, describePinCounts, describeStale, describeUntested, displayPath, type AllowlistFinding } from '../allowlist';
+import { hashPinnable, pinnedPaths } from '../pins';
 import { baseInputs, sha256 } from '../context';
 import { environmentResult, launchCause } from '../environment';
 import { checkScratch } from '../run-scratch';
@@ -138,7 +139,7 @@ export function scannableReadings(text: string): string[] {
 }
 
 /** Files whose source-syntax exemption needs the whole file: a line added inside an existing `'''`/`"""` block is a literal (#3630). */
-const LEXICAL_CONTEXT_SOURCE = /\.(?:dart|pyi?)$/i;
+export const LEXICAL_CONTEXT_SOURCE = /\.(?:dart|pyi?)$/i;
 
 /**
  * The scratch names a part is scanned under. The scanner reads the file type
@@ -156,6 +157,8 @@ function scratchNames(part: { file: string; keep?: number[] }): string[] {
   return gitMangledPath(part.file) && name !== 'added.txt' ? [name, 'added.txt'] : [name];
 }
 const WHOLE_FILE_MAX_BYTES = 4 * 1024 * 1024;
+/** An untracked file read whole: past it the file is reported not scanned (and fails), never skipped. */
+export const UNTRACKED_MAX_BYTES = 64 * 1024 * 1024;
 /** Postimage text the full-context diff may hold in all: past it every file is scanned on its added lines, as when that diff overran its 256 MiB buffer. */
 const FULL_CONTEXT_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -177,7 +180,7 @@ const FULL_CONTEXT_MAX_BYTES = 256 * 1024 * 1024;
  * timeout) throws: its partial output is never scanned as complete. git writes each diff to a private file read back in
  * whole-file parts (lib/diff-parts.ts), so no output buffer caps a PR's size (GST-4003, harness-evals#616's 255.7 MB).
  */
-export function addedLines(ctx: PregateContext): Array<{ file: string; texts: string[]; keep?: number[]; binary?: boolean }> {
+export function addedLines(ctx: PregateContext): Array<{ file: string; texts: string[]; keep?: number[]; binary?: boolean; unscanned?: string }> {
   const files = new Map<string, string[]>();
   const numbers = new Map<string, number[]>();
   const run = { cwd: ctx.repoRoot, timeout: 60_000, env: ctx.env };
@@ -199,22 +202,25 @@ export function addedLines(ctx: PregateContext): Array<{ file: string; texts: st
     });
     if (!full.ok || held > FULL_CONTEXT_MAX_BYTES) whole.clear();
   }
+  const unscanned = new Map<string, string>();
   for (const t of ctx.touched) {
     if (!t.uncommitted || t.status === 'D') continue;
     const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', t.path], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 15_000 }).status === 0;
     if (tracked) continue;
     try {
       const st = fs.statSync(path.join(ctx.repoRoot, t.path));
-      if (!st.isFile() || st.size > WHOLE_FILE_MAX_BYTES) continue;
+      if (!st.isFile()) continue;
+      if (st.size > UNTRACKED_MAX_BYTES) { unscanned.set(t.path, `untracked, ${st.size} bytes: over the ${UNTRACKED_MAX_BYTES} the check reads from an untracked file; commit it so the diff scan reads it`); continue; }
       const lines = fs.readFileSync(path.join(ctx.repoRoot, t.path), 'utf8').split('\n');
-      if (LEXICAL_CONTEXT_SOURCE.test(t.path) && !files.has(t.path)) whole.set(t.path, { text: lines.join('\n'), keep: lines.map((_, n) => n + 1) });
+      if (LEXICAL_CONTEXT_SOURCE.test(t.path) && !files.has(t.path) && st.size <= WHOLE_FILE_MAX_BYTES) whole.set(t.path, { text: lines.join('\n'), keep: lines.map((_, n) => n + 1) });
       files.set(t.path, [...(files.get(t.path) ?? []), ...lines]);
     } catch { /* unreadable: skipped */ }
   }
   return [...files]
     .map(([file, lines]) => whole.get(file) ? { file, ...whole.get(file)! } : { file, text: lines.join('\n') })
     .map(({ text, ...p }) => ({ ...p, texts: scannableReadings(text), ...(text.includes('\0') ? { binary: true } : {}) }))
-    .filter(p => p.texts.some(text => text.trim()));
+    .filter(p => p.texts.some(text => text.trim()))
+    .concat([...unscanned].map(([file, why]) => ({ file, texts: [], unscanned: why })));
 }
 /** gstack-redact refuses a file over 16 MiB, whatever --max-bytes says, and asks for the input in parts (bin/gstack-redact). */
 const SCAN_MAX_BYTES = 16 * 1024 * 1024;
@@ -277,6 +283,36 @@ export function uniqueFindings<T extends Pick<Scanned, 'file' | 'id' | 'line' | 
   });
 }
 
+/** Each part's readings through gstack-redact, written under `tmp`: the findings (each file's credential findings only for a binary file, and only on `keep` lines when set), the exit-code verdicts, and the lines too long to scan; or why the scan did not finish, which never passes. */
+export function scanReadings(parts: ReturnType<typeof addedLines>, tmp: string, opts: { repoRoot: string; timeoutMs: number; env?: PregateContext['env'] }): { findings: Scanned[]; high: boolean; medium: boolean; parsedAll: boolean; unsplit: Set<string> } | { failed: { evidence: string; detail: string } } {
+  const findings: Scanned[] = [];
+  let high = false;
+  let medium = false;
+  let parsedAll = true;
+  const unsplit = new Set<string>();
+  const overlapChars = Math.max(SCAN_OVERLAP_CHARS, ...credentialEnvValues(opts.env ?? process.env).flatMap(({ value }) => { const normalized = normalizeWithMap(value).normalized; return [normalized, ...base64Forms(normalized), ...base64Forms(value)].map((form) => form.length); }));
+  for (const [i, part] of parts.entries()) for (const [j, reading] of part.texts.entries()) {
+    const pieces = scanParts(reading, SCAN_MAX_BYTES, SCAN_OVERLAP_LINES, overlapChars);
+    if (!Array.isArray(pieces)) { unsplit.add(`${part.file ? `${displayPath(part.file)}, ` : ''}${part.keep ? 'line' : 'added line'} ${pieces.line} (${pieces.why})`); continue; }
+    for (const [k, name] of scratchNames(part).entries()) for (const [m, { first, text }] of pieces.entries()) {
+      const file = path.join(tmp, `${i}.${j}.${k}.${m}`, name);
+      fs.mkdirSync(path.dirname(file), { mode: 0o700 });
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      const r = runScriptSync(path.join(BIN_DIR, 'gstack-redact'), ['--from-file', file, '--json', '--max-bytes', String(64 * 1024 * 1024)], { cwd: opts.repoRoot, encoding: 'utf8', timeout: Math.min(opts.timeoutMs, 300_000), maxBuffer: 64 * 1024 * 1024, env: opts.env });
+      if (r.error || r.status === null) return { failed: { evidence: `gstack-redact did not finish on ${part.file ? displayPath(part.file) : 'added lines'} (${r.error?.message ?? 'killed'})`, detail: `gstack-redact did not finish on ${part.file ? displayPath(part.file) : 'added lines'}; an incomplete scan never passes` } };
+      if (r.status !== 0 && r.status !== 2 && r.status !== 3) return { failed: { evidence: `gstack-redact exited ${r.status} on ${part.file ? displayPath(part.file) : 'added lines'}: ${(r.stderr ?? '').trim().split('\n').pop() ?? ''}`, detail: `gstack-redact exited ${r.status}; an incomplete scan never passes` } };
+      high ||= r.status === 3;
+      medium ||= r.status === 2;
+      const lines = text.split('\n');
+      try { for (const f of (JSON.parse(r.stdout).findings ?? []).map((f: Omit<Finding, 'file'>) => ({ ...f, lineText: f.line ? lines[f.line - 1] : undefined, ...(f.line !== undefined ? { line: f.line + first } : {}) })).filter((f: Omit<Finding, 'file'>) => (!part.binary || f.category === 'secret') && (!part.keep || f.id?.startsWith('engine.') || (f.line !== undefined && part.keep.includes(f.line)))).map((f: Omit<Finding, 'file'>) => ({ ...f, id: f.id ?? 'finding', category: f.category ?? '?', severity: f.severity ?? '?', file: part.file, fileLine: !!part.keep }))) findings.push(f); } catch {
+        if (r.status !== 3) return { failed: { evidence: `gstack-redact exited ${r.status} with no JSON report on ${part.file ? displayPath(part.file) : 'added lines'}`, detail: `gstack-redact printed no JSON report; an incomplete scan never passes` } };
+        parsedAll = false;
+      }
+    }
+  }
+  return { findings, high, medium, parsedAll, unsplit };
+}
+
 function run(ctx: PregateContext): CheckResult {
   let parts: ReturnType<typeof addedLines>;
   try { parts = addedLines(ctx); } catch (err) {
@@ -289,38 +325,20 @@ function run(ctx: PregateContext): CheckResult {
   const tmp = checkScratch(ctx.scratch, 'secrets');
   const base: CheckResult = { id: 'secrets', stage: 'preflight', status: 'incomplete', inputs };
   try {
-    const findings: Scanned[] = [];
-    let high = false;
-    let medium = false;
-    let parsedAll = true;
-    const unsplit = new Set<string>();
-    const overlapChars = Math.max(SCAN_OVERLAP_CHARS, ...credentialEnvValues(ctx.env ?? process.env).flatMap(({ value }) => { const normalized = normalizeWithMap(value).normalized; return [normalized, ...base64Forms(normalized), ...base64Forms(value)].map((form) => form.length); }));
-    for (const [i, part] of parts.entries()) for (const [j, reading] of part.texts.entries()) {
-      const pieces = scanParts(reading, SCAN_MAX_BYTES, SCAN_OVERLAP_LINES, overlapChars);
-      if (!Array.isArray(pieces)) { unsplit.add(`${part.file ? `${displayPath(part.file)}, ` : ''}${part.keep ? 'line' : 'added line'} ${pieces.line} (${pieces.why})`); continue; }
-      for (const [k, name] of scratchNames(part).entries()) for (const [m, { first, text }] of pieces.entries()) {
-        const file = path.join(tmp, `${i}.${j}.${k}.${m}`, name);
-        fs.mkdirSync(path.dirname(file), { mode: 0o700 });
-        fs.writeFileSync(file, text, { mode: 0o600 });
-        const r = runScriptSync(path.join(BIN_DIR, 'gstack-redact'), ['--from-file', file, '--json', '--max-bytes', String(64 * 1024 * 1024)], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: Math.min(ctx.timeoutMs, 300_000), maxBuffer: 64 * 1024 * 1024, env: ctx.env });
-        if (r.error || r.status === null) return environmentResult(base, launchCause('tool', `gstack-redact did not finish on ${part.file ? displayPath(part.file) : 'added lines'} (${r.error?.message ?? 'killed'})`), `gstack-redact did not finish on ${part.file ? displayPath(part.file) : 'added lines'}; an incomplete scan never passes`);
-        if (r.status !== 0 && r.status !== 2 && r.status !== 3) return environmentResult(base, launchCause('tool', `gstack-redact exited ${r.status} on ${part.file ? displayPath(part.file) : 'added lines'}: ${(r.stderr ?? '').trim().split('\n').pop() ?? ''}`), `gstack-redact exited ${r.status}; an incomplete scan never passes`);
-        high ||= r.status === 3;
-        medium ||= r.status === 2;
-        const lines = text.split('\n');
-        try { for (const f of (JSON.parse(r.stdout).findings ?? []).map((f: Omit<Finding, 'file'>) => ({ ...f, lineText: f.line ? lines[f.line - 1] : undefined, ...(f.line !== undefined ? { line: f.line + first } : {}) })).filter((f: Omit<Finding, 'file'>) => (!part.binary || f.category === 'secret') && (!part.keep || f.id?.startsWith('engine.') || (f.line !== undefined && part.keep.includes(f.line)))).map((f: Omit<Finding, 'file'>) => ({ ...f, id: f.id ?? 'finding', category: f.category ?? '?', severity: f.severity ?? '?', file: part.file, fileLine: !!part.keep }))) findings.push(f); } catch {
-          if (r.status !== 3) return environmentResult(base, launchCause('tool', `gstack-redact exited ${r.status} with no JSON report on ${part.file ? displayPath(part.file) : 'added lines'}`), `gstack-redact printed no JSON report; an incomplete scan never passes`);
-          parsedAll = false;
-        }
-      }
-    }
+    const scan = scanReadings(parts, tmp, { repoRoot: ctx.repoRoot, timeoutMs: ctx.timeoutMs, env: ctx.env });
+    if ('failed' in scan) return environmentResult(base, launchCause('tool', scan.failed.evidence), scan.failed.detail);
+    const { findings, parsedAll, unsplit } = scan;
+    let { high, medium } = scan;
     // The allowlist applies only to findings the scanner reported in full; an unparsed report keeps its exit-code verdict.
     const unique = uniqueFindings(findings);
-    const applied = parsedAll && ctx.config.allowlist.length ? applyAllowlist(unique, ctx.config.allowlist) : { kept: unique, allowlisted: [], untested: [], missed: [] };
+    const pinned = parsedAll ? pinnedPaths(ctx.config.allowlist, unique) : [];
+    const pins = hashPinnable(ctx.repoRoot, pinned, !ctx.headBootstrap);
+    if (pinned.length) inputs.pins = sha256(JSON.stringify(pinned.map(p => [p, pins.digests.get(p) ?? `inert: ${pins.inert.get(p)}`])));
+    const applied = parsedAll && ctx.config.allowlist.length ? applyAllowlist(unique, ctx.config.allowlist, pins) : { kept: unique, allowlisted: [], untested: [], missed: [], stale: [] };
     const kept = applied.kept;
     if (parsedAll) { high = kept.some(f => f.severity === 'HIGH'); medium = kept.some(f => f.severity === 'MEDIUM'); }
     const render = (f: Scanned) => `${f.severity} ${f.id} [${f.category}]: ${f.description ?? ''}${f.line ? ` (${f.file ? `${displayPath(f.file)}, ` : ''}${f.fileLine ? 'line' : 'added line'} ${f.line})` : ''}`;
-    const allowLines = [...applied.allowlisted.map(describeAllowlisted), ...applied.untested.map(describeUntested), ...applied.missed.map(describeMissed)];
+    const allowLines = [...describePinCounts(applied.allowlisted), ...applied.allowlisted.map(describeAllowlisted), ...describeStale(applied.stale), ...applied.untested.map(describeUntested), ...applied.missed.map(describeMissed)];
     const allowNote = applied.allowlisted.length ? `; ${applied.allowlisted.length} allowlisted (${[...new Set(applied.allowlisted.map(a => a.finding.id))].join(', ')})` : '';
     // HIGH and any MEDIUM credential fail; a MEDIUM hygiene/internal/pii/legal
     // hit in code (a `.local` property reads as a hostname) is listed as warn:
@@ -329,9 +347,12 @@ function run(ctx: PregateContext): CheckResult {
     const advisory = kept.filter(f => f.severity === 'MEDIUM' && f.category !== 'secret');
     const binary = parts.filter(p => p.binary).length;
     const scanned = `${parts.length} file${parts.length === 1 ? '' : 's'}${binary ? ` (${binary} binary)` : ''}`;
-    const lineCount = parts.reduce((n, p) => n + (p.keep?.length ?? p.texts[0].split('\n').length), 0);
-    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: 'rotate and remove the credential from the added lines (history included); secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)' });
+    const lineCount = parts.reduce((n, p) => n + (p.keep?.length ?? (p.texts[0] ?? '').split('\n').length), 0);
+    const repin = applied.stale.length ? `a pinned file's pin did not apply (the allowlist[…] pin lines): if its new bytes are intended, run gstack-pregate pin ${displayPath(applied.stale[0]!.finding.file)} --source "<upstream repository@commit and the command that built it>" --reason "<why its findings are benign>", land that entry on ${ctx.base} in its own PR first (it reads its policy from ${ctx.base}), then rerun; for an inert pin, fix the reason its line names first (docs/pregate.md#allowlist-pins). Otherwise ` : '';
+    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: `${repin}${repin ? 'r' : 'R'}otate and remove the credential from the added lines (history included); secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)` });
+    const notScanned = parts.filter(p => p.unscanned).map(p => `file not scanned: ${displayPath(p.file)} (${p.unscanned})`);
     if (unsplit.size) return { ...base, status: 'fail', cause: 'diff', lines: [...[...unsplit].map(l => `line not scanned within 16 MiB: ${l}`), ...[...blocking, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${unsplit.size} added line(s) cannot be scanned within gstack-redact's 16 MiB limit; a line is never cut for scanning, so it never passes${allowNote}`, fix: 'break the long lines into shorter ones (one record per line) or keep the file out of the branch; the secrets scan reads each line whole, beside 64K characters of the text before it, in parts of at most 16 MiB' };
+    if (notScanned.length) return { ...base, status: 'fail', cause: 'diff', lines: [...notScanned, ...[...blocking, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${notScanned.length} untracked file(s) too large to read; a file the check did not scan never passes${allowNote}`, fix: 'commit the file so the diff scan reads it in parts, or move it out of the working tree' };
     if (!high && !medium) return { ...base, status: 'pass', ...(allowLines.length ? { lines: allowLines } : {}), detail: `${lineCount} added lines clean in ${scanned}${kept.length ? ` (${kept.length} WARN)` : ''}${allowNote}` };
     if (blocking.length) return fail([...blocking, ...advisory].map(render), `${blocking.length} credential finding(s) in added lines (${blocking.map(f => f.id).join(', ')})`);
     if (high) return fail(kept.map(render), 'HIGH finding(s) in added lines');

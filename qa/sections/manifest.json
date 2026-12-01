@@ -45,6 +45,12 @@
       "file": "qa-patterns.md",
       "title": "Core QA patterns — modes, Phases 1-6 workflow, health rubric, framework guidance, testing rules",
       "trigger": "running the QA baseline (Phases 1-6) — mode selection (Diff-aware/Full/Quick/Regression), the phase-by-phase browser workflow, the Health Score Rubric, framework-specific guidance, and the browser-testing Important Rules"
+    },
+    {
+      "id": "worst-case",
+      "file": "worst-case.md",
+      "title": "Worst-case data pass",
+      "trigger": "running a worst-case data pass (/qa worst-case or /qa-only worst-case)"
     }
   ]
 }

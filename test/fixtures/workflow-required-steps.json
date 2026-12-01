@@ -32,6 +32,14 @@
         "### Phase 4: Explore",
         "### Phase 5: Document",
         "### Phase 6: Wrap Up"
+      ],
+      "sections/worst-case.md": [
+        "## 1. Data safety comes first",
+        "## 2. Map every rendered value",
+        "## 3. Build the fixture and states",
+        "## 4. Check every state",
+        "## 5. Report",
+        "## 6. After the report"
       ]
     },
     "qa-only": {

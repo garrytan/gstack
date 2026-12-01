@@ -209,6 +209,7 @@
     { "file": "lib/result-codes-clean.ts", "movedFrom": "lib/result-codes.ts (the gstack-clean rows, #2627)" },
     { "file": "lib/plain-title.ts", "movedFrom": "(new: the plain-English title, branch, opening and changelog check behind bin/gstack-plain-title, R76)" },
     { "file": "lib/result-codes-plain.ts", "movedFrom": "lib/result-codes.ts (the plain-title rows, R76)" },
+    { "file": "lib/result-codes-pregate.ts", "movedFrom": "lib/result-codes.ts (the pregate policy and allowlist rows, GST-4446)" },
     { "file": "lib/agent-notes.ts", "movedFrom": "(new: the PR body's closing Agent notes section, read by the receipt and Plan-line readers)" }
   ],
   "residualFiles": [

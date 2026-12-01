@@ -19,6 +19,7 @@ import { AUTOPLAN_RESULT_CODES } from './result-codes-autoplan';
 import { BROWSE_RESULT_CODES } from './result-codes-browse';
 import { CLEAN_RESULT_CODES } from './result-codes-clean';
 import { PLAIN_RESULT_CODES } from './result-codes-plain';
+import { PREGATE_POLICY_RESULT_CODES } from './result-codes-pregate';
 
 export interface ResultCode {
   /** Stable `<a id>` in docs/troubleshooting.md. */
@@ -373,16 +374,6 @@ export const RESULT_CODES = {
     anchor: 'regen-command-failed',
     summary: 'a registered regen command exited non-zero in the scratch worktree',
     fix: 'run the command by hand in the repository, read its output, fix the generator or its inputs',
-  },
-  PREGATE_CONFIG_INVALID: {
-    anchor: 'pregate-config-invalid',
-    summary: 'the pregate policy (.gstack/pregate.json, or the user-owned copy) has an unknown key, a wrong type, a non-downgradable check in `warn`, or an uncontained glob',
-    fix: 'run `gstack-pregate validate` and fix the file on the base branch (secrets and required lanes cannot be downgraded)',
-  },
-  PREGATE_SECRETS: {
-    anchor: 'pregate-secrets',
-    summary: 'gstack-redact found a HIGH or MEDIUM finding in the branch’s added lines',
-    fix: 'rotate the credential, remove it from the added lines (git history included), then rerun; `secrets` cannot be downgraded',
   },
   PREGATE_STRAYS: {
     anchor: 'pregate-strays',
@@ -772,6 +763,7 @@ export const RESULT_CODES = {
   ...BROWSE_RESULT_CODES,
   ...CLEAN_RESULT_CODES,
   ...PLAIN_RESULT_CODES,
+  ...PREGATE_POLICY_RESULT_CODES,
 } as const satisfies Record<string, ResultCode>;
 
 export type ResultCodeName = keyof typeof RESULT_CODES;

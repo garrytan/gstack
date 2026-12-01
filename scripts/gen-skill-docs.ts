@@ -1086,6 +1086,19 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           const report = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'functional-report-template.md'), 'utf-8');
           emit(path.join(path.dirname(result.outputPath), 'templates', 'functional-report-template.md'),
             (host === 'claude' ? '' : GENERATED_HEADER.replace('{{SOURCE}}', 'qa/templates/functional-report-template.md')) + report, 'asset', host);
+          if (host !== 'claude') {
+            const values = fs.readFileSync(path.join(ROOT, 'qa', 'references', 'worst-case-values.md'), 'utf-8');
+            emit(path.join(path.dirname(result.outputPath), 'references', 'worst-case-values.md'),
+              GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
+          }
+        }
+        const assetsDir = path.join(ROOT, skillDir, 'assets');
+        if (host !== 'claude' && fs.existsSync(assetsDir)) {
+          for (const name of fs.readdirSync(assetsDir).sort()) {
+            if (!name.endsWith('.js')) throw new Error(`${skillDir}/assets/${name}: only .js assets have a generated banner form`);
+            const banner = GENERATED_HEADER.replace('{{SOURCE}}', `${skillDir}/assets/${name}`).replace(/^/gm, '// ').replace(/\/\/ $/, '');
+            emit(path.join(path.dirname(result.outputPath), 'assets', name), banner + fs.readFileSync(path.join(assetsDir, name), 'utf-8'), 'asset', host);
+          }
         }
         tokenBudget.push({ skill: relativePath, lines: result.content.split('\n').length, tokens: Math.round(result.content.length / 4) });
         const bytes = Buffer.byteLength(result.content, 'utf8');
