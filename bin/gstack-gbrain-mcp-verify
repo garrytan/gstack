@@ -39,6 +39,8 @@ die_usage() {
 [ $# -eq 1 ] || die_usage
 URL="$1"
 [ -n "${GBRAIN_MCP_TOKEN:-}" ] || { echo "gstack-gbrain-mcp-verify: GBRAIN_MCP_TOKEN env var required" >&2; exit 2; }
+# A newline would let the token add directives to curl's --config file below.
+case $GBRAIN_MCP_TOKEN in *[[:cntrl:]]*) echo "gstack-gbrain-mcp-verify: GBRAIN_MCP_TOKEN contains a control character" >&2; exit 2 ;; esac
 
 command -v curl >/dev/null 2>&1 || { echo "gstack-gbrain-mcp-verify: curl is required" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "gstack-gbrain-mcp-verify: jq is required (brew install jq)" >&2; exit 2; }
