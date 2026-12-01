@@ -65,7 +65,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object" && typeof f.gate === "string" && f.gate) delete f.disposition;
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));

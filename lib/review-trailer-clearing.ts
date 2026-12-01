@@ -111,7 +111,7 @@ function stillRaisedIn(cwd: string, r: Row, b: OpenBlocker, raised: readonly Rai
     const key = `${from}\0${fp}`;
     if (seenTrace.has(key)) continue;
     seenTrace.add(key);
-    const t = traceFinding(cwd, fp, from, commit);
+    const t = traceFinding(cwd, fp, from, commit, { allowSecurity: true });
     if (t && t !== 'changed') traced.add(t);
   }
   const derived = r.status_source === 'derived';
@@ -200,7 +200,9 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const raised = raisedBy(o.rows, b);
     const alone = o.open.filter(c => (typeof c === 'string' ? c : c.fingerprint) === fp).length === 1;
     const t = trailers.find(x => x.finding === id || (alone && x.finding === fp));
-    if (!t || !raised.length || raised.some(x => isGateFinding(x.f)) || isSecurityFinding(t.finding)) return [];
+    if (!t || !raised.length || raised.some(x => isGateFinding(x.f))
+      || isSecurityFinding(t.finding) || isSecurityFinding(id)
+      || (raised.some(x => isSecurityRowFinding(x.f)) && (t.finding.includes(':') || id.includes(':')))) return [];
     const review = cleanReviewOf(cwd, { rows: o.rows, after: Math.max(...raised.map(x => rowTime(x.r))), fix: t.commit, head: o.head, whole: false, blocker: b, raised, rulings });
     return review ? [{ id, commit: t.commit, review: review.commit_full as string }] : [];
   });

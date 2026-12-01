@@ -537,4 +537,85 @@ describe('a later full review whose own open findings are closed by verified rul
     ] as unknown as RuledNote[];
     expect(runBoth(pass3, uncollapsed)).toEqual([[], []]);
   });
+
+  // Value: protects=Pass 2 red-team fixes: (1) stillRaisedIn traces line-shifted security findings while traceFinding/shiftedFinding
+  //   stay fail-closed for security by default; (2) gstack-review-read preserves FindingRow.disposition on non-string-gate findings so
+  //   derived --findings rows with action:fixed + disposition:open fail closed end-to-end; (3) clearByTrailer blocks raw path:line
+  //   security fingerprints and security-row findings with colons in id or trailer while keeping opaque security ledger ids clearable;
+  //   fails_when=any of the three red-team bypasses or leaks succeeds; seam=lib/review-trailer-clearing.ts, lib/ruled-notes.ts, bin/gstack-review-read
+  test('Pass 2 red-team fixes: shifted security stillRaisedIn, gstack-review-read disposition preservation, and security-row colon guard', () => {
+    // 1. Line-shifted security finding re-raised with a non-holding disposition stays blocked in clearByTrailer
+    const secId = 'p1/red-team#1', secFp10 = 'src/auth.ts:10:red-team', secFp15 = 'src/auth.ts:15:red-team';
+    const secShifted = raised(
+      { 'src/auth.ts': lines(20), 'src/y.ts': 'export const y = 2;\n' },
+      { fingerprint: secFp10, severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: secId, raised_by: 'red-team' },
+    );
+    const beforeShift = headOf(secShifted.f);
+    secShifted.f.write({ 'src/auth.ts': lines(5, 'top') + lines(20) });
+    secShifted.f.git('add', '-A');
+    secShifted.f.git('commit', '-qm', 'insert five lines above security blocker', '--trailer', 'Review-Finding: ' + secId + ' reader=red-team');
+    const afterShift = headOf(secShifted.f);
+    expect(traceFinding(secShifted.f.work, secFp10, beforeShift, afterShift)).toBeNull();
+    expect(traceFinding(secShifted.f.work, secFp10, beforeShift, afterShift, { allowSecurity: true })).toBe(secFp15);
+    expect(shiftedFinding(secShifted.f.work, secFp10, beforeShift, afterShift)).toBeNull();
+    logRow(secShifted, 'review', {
+      pass: 2,
+      range_base: beforeShift,
+      completed: true,
+      converged: true,
+      status: 'clean',
+      issues_found: 0,
+      critical: 0,
+      informational: 1,
+      findings: [{ fingerprint: secFp15, severity: 'INFORMATIONAL', action: 'deferred', blocking: false, ledger_id: 'p2/red-team#1', raised_by: 'red-team' }],
+    });
+    const shiftRows = rowsOf(secShifted);
+    expect(clearByTrailer(secShifted.f.work, { head: afterShift, baseRef: 'origin/main', rows: shiftRows, open: [{ id: secId, fingerprint: secFp10 }] })).toEqual([]);
+    // Positive control: once Pass 2 does not re-raise the shifted security finding, opaque ledger id clears
+    const cleanSecRows = shiftRows.map(r => (r.skill === 'review' && r.pass === 2 ? { ...r, findings: [], informational: 0 } : r));
+    expect(clearByTrailer(secShifted.f.work, { head: afterShift, baseRef: 'origin/main', rows: cleanSecRows, open: [{ id: secId, fingerprint: secFp10 }] }).map(t => t.id)).toEqual([secId]);
+
+    // 2. Live gstack-review-read preserves FindingRow.disposition on non-gate and non-string-gate --findings rows
+    for (const extra of [{}, { gate_id: 'g-1' }, { gate: true }]) {
+      const disp = setupFixed(true);
+      const dispHead = headOf(disp.f);
+      const dispEnv = { ...process.env, GSTACK_STATE_ROOT: disp.f.state, GSTACK_HOME: disp.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+      logPass3WithFindingsFile(disp, [
+        { fingerprint: FP, severity: 'CRITICAL', action: 'fixed', disposition: 'open', ledger_id: 'p3/specialist#1', ...extra },
+        { fingerprint: P3_FP, severity: 'CRITICAL', action: 'deferred', blocking: true, disposition: 'deferred', ledger_id: P3_ID },
+      ]);
+      ruleAt(disp, P3_FP, dispHead);
+      const readRows = rowsOf(disp);
+      const p3Row = readRows.filter(r => r.skill === 'review' && r.pass === 3).at(-1)!;
+      expect(p3Row.findings[0].disposition).toBe('open');
+      expect(p3Row.findings[1].disposition).toBe('deferred');
+      const dispNotes = readRuledNotes(disp.f.work, dispEnv);
+      expect(clearByTrailer(disp.f.work, { head: dispHead, baseRef: 'origin/main', rows: readRows, open: [{ id: ID, fingerprint: FP }], ruledNotes: dispNotes })).toEqual([]);
+      const dw = summaryThenWrite(disp).w;
+      expect(dw.status).toBe(3);
+      expect(dw.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    }
+
+    // 3. clearByTrailer rejects raw path:line fingerprints on security-row findings and security ids
+    const leakFixture = (finding: Record<string, unknown>, trailerFinding: string, openEntry: string | { id: string; fingerprint: string }) => {
+      const f = shipFixture({ 'src/auth.ts': 'export const a = 1;\n' }, { 'src/auth.ts': 'export const a = 2;\n' });
+      fxs.push(f);
+      const run = (bin: string, args: string[]) => f.run(path.join(BIN, bin), args, { GSTACK_APPROVALS_MIRROR: '0' });
+      const g = { run } as LoggedRun;
+      logRow(g, 'review', { pass: 1, ...CLEAN });
+      logRow(g, 'adversarial-review', { status: 'issues_found', source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true, findings: [finding] });
+      f.write({ 'src/auth.ts': 'export const a = 3;\n' });
+      f.git('add', '-A');
+      f.git('commit', '-qm', 'fix security finding', '--trailer', 'Review-Finding: ' + trailerFinding + ' reader=security');
+      logRow(g, 'review', { pass: 2, ...CLEAN });
+      return clearByTrailer(f.work, { head: headOf(f), baseRef: 'origin/main', rows: rowsOf(g), open: [openEntry] });
+    };
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:xss', specialist: 'security', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts:10:xss', 'src/auth.ts:10:xss')).toEqual([]);
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:sqli', category: 'security', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts:10:sqli', 'src/auth.ts:10:sqli')).toEqual([]);
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:bypass', raised_by: 'red-team', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts:10:bypass', 'src/auth.ts:10:bypass')).toEqual([]);
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:xss', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts:10:xss', { id: 'src/auth.ts:10:security', fingerprint: 'src/auth.ts:10:xss' })).toEqual([]);
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:xss', raised_by: 'red-team', ledger_id: 'p1/red-team#1', severity: 'CRITICAL', action: 'open', blocking: true }, 'src/auth.ts:10:xss', { id: 'p1/red-team#1', fingerprint: 'src/auth.ts:10:xss' })).toEqual([]);
+    // Positive control: opaque security ledger id with matching opaque trailer still clears
+    expect(leakFixture({ fingerprint: 'src/auth.ts:10:xss', raised_by: 'red-team', ledger_id: 'p1/red-team#1', severity: 'CRITICAL', action: 'open', blocking: true }, 'p1/red-team#1', { id: 'p1/red-team#1', fingerprint: 'src/auth.ts:10:xss' }).map(t => t.id)).toEqual(['p1/red-team#1']);
+  });
 });

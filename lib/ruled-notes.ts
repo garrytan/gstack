@@ -170,12 +170,13 @@ export function shiftedFinding(cwd: string, finding: string, from: string, to: s
 
 /**
  * Where a `path:line:category` finding at `from` sits at `to`: its moved fingerprint; 'changed' only when git shows a commit in between
- * rewrote that line or deleted (or renamed away) its file; null when nothing can be shown (not an ancestor, a security-class finding, a
- * binary file, a git error), so a caller that needs proof of a change fails closed.
+ * rewrote that line or deleted (or renamed away) its file; null when nothing can be shown (not an ancestor, a security-class finding
+ * unless `opts.allowSecurity` is set for fail-closed re-raise checks, a binary file, a git error), so a caller that needs proof of a
+ * change fails closed.
  */
-export function traceFinding(cwd: string, finding: string, from: string, to: string): string | 'changed' | null {
+export function traceFinding(cwd: string, finding: string, from: string, to: string, opts?: { allowSecurity?: boolean }): string | 'changed' | null {
   const m = /^(.+):([1-9]\d*):([^:\s]+)$/.exec(finding);
-  if (!m || isSecurityFinding(finding)) return null;
+  if (!m || (!opts?.allowSecurity && isSecurityFinding(finding))) return null;
   const [, file, at, category] = m as unknown as [string, string, string, string];
   const git = (args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout ?? '') : null; };
   if (git(['merge-base', '--is-ancestor', from, to]) === null) return null;
