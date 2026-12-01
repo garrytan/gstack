@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { discoverTemplates } from '../scripts/discover-skills';
-import { DISPATCHES, LEDGER_PATH, ROOT_KEY, SHARED_KEYS, SHARED_PARTS, evidenceRef, installReason, inventoryKeys, keyOf, validateEntry, validateLedger } from '../lib/inventory';
+import { DISPATCHES, LEDGER_PATH, ROOT_KEY, SHARED_KEYS, SHARED_PARTS, docsProblems, evidenceRef, installReason, inventoryKeys, keyOf, renderSkillsEvidence, validateEntry, validateLedger } from '../lib/inventory';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-inventory');
@@ -226,5 +226,75 @@ describe('bin/gstack-inventory', () => {
   test('the real ledger passes --check', () => {
     const r = run(['--check']);
     expect(r.status, r.stderr).toBe(0);
+  });
+});
+
+describe('docs/inventory.md and docs/skills.md follow the ledger', () => {
+  const TABLE = ['# Skills', '', '| Skill | Your specialist | What they do |', '|-------|----------------|--------------|',
+    '| [`/alpha`](#alpha) | **A** | Does `a\\|b` things. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |', '| [`/gone`](#gone) | **G** | Deleted. |',
+    '| | | |', '| **Group** | | |', '', '## `/alpha`', '| not | the | table |'].join('\n');
+
+  test('the Evidence column: plain-word status after Skill, "no row" for an unknown key, empty on spacer and group rows, idempotent', () => {
+    const parts: any = { alpha: { status: 'no-effect' }, beta: { status: 'safety' } };
+    const out = renderSkillsEvidence(TABLE, parts);
+    expect(out.split('\n').slice(2, 9)).toEqual([
+      '| Skill | Evidence | Your specialist | What they do |', '|-------|----------|----------------|--------------|',
+      '| [`/alpha`](#alpha) | no difference | **A** | Does `a\\|b` things. |', '| [`/gstack-beta`](#beta) | safety | **B** | Guards. |',
+      '| [`/gone`](#gone) | no row | **G** | Deleted. |', '| | | | |', '| **Group** | | | |']);
+    expect(out).toContain('## `/alpha`\n| not | the | table |');
+    expect(renderSkillsEvidence(out, parts)).toBe(out);
+    expect(renderSkillsEvidence(out, { ...parts, alpha: { status: 'helps' } })).toContain('| [`/alpha`](#alpha) | helps | **A** |');
+    expect(renderSkillsEvidence('no table here\n', parts)).toBe('no table here\n');
+    const added = out.replace('| [`/gstack-beta`](#beta) | safety | **B** | Guards. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |');
+    expect(renderSkillsEvidence(added, parts)).toBe(out);
+  });
+
+  test('a ledger change the docs do not show fails --check until bin/gstack-inventory rewrites both', () => {
+    const dir = fixtureTree(path.join(tmp, 'docs-stale'), grandfathered);
+    fs.writeFileSync(path.join(dir, 'docs/skills.md'), TABLE.replace('/gone', '/alpha').replace('(#gone)', '(#alpha)'));
+    expect(run(['--root', dir]).status).toBe(0);
+    expect(fs.readFileSync(path.join(dir, 'docs/skills.md'), 'utf8')).toContain('| [`/gstack-beta`](#beta) | safety | **B** |');
+    const fresh = run(['--root', dir, '--check']);
+    expect(fresh.status, fresh.stderr).toBe(0);
+    const ledgerFile = path.join(dir, LEDGER_PATH);
+    const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+    ledger.parts.beta = { status: 'untested', grandfathered: true, plan: 'none' };
+    fs.writeFileSync(ledgerFile, JSON.stringify(ledger, null, 2));
+    const stale = run(['--root', dir, '--check']);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain('beta: docs/inventory.md shows safety where docs/inventory/evidence.json says untested');
+    expect(stale.stderr).toContain('(INVENTORY_DOC_STALE)');
+    expect(stale.stderr).toContain('(SKILLS_DOC_STALE)');
+    expect(run(['--root', dir]).status).toBe(0);
+    const again = run(['--root', dir, '--check']);
+    expect(again.status, again.stderr).toBe(0);
+  });
+
+  test('a skill edit alone does not stale docs/inventory.md: token counts and ranks are not compared', () => {
+    const dir = fixtureTree(path.join(tmp, 'docs-tokens'), grandfathered);
+    expect(run(['--root', dir]).status).toBe(0);
+    fs.appendFileSync(path.join(dir, 'alpha/SKILL.md'), 'more text\n'.repeat(200));
+    const ledger = JSON.parse(fs.readFileSync(path.join(dir, LEDGER_PATH), 'utf8'));
+    expect(docsProblems(dir, ledger, inventoryKeys(dir))).toEqual([]);
+  });
+});
+
+describe('docs/cut-skills.md', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'docs/cut-skills.md'), 'utf8');
+  const rows = page.split('\n').filter(l => /^\| `\/[a-z-]+`/.test(l));
+  const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, LEDGER_PATH), 'utf8'));
+
+  test('every deleted skill is really gone, has no ledger row, and links its gstack-evals result', () => {
+    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['cso', 'investigate']);
+    for (const row of rows) {
+      const name = /`\/([a-z-]+)`/.exec(row)![1]!;
+      expect(fs.existsSync(path.join(ROOT, name)), name).toBe(false);
+      expect(ledger.parts[name], name).toBeUndefined();
+      expect(row, name).toContain('https://github.com/garrytan/gstack-evals/blob/');
+    }
+  });
+
+  test('docs/skills.md links the page from its Evidence legend', () => {
+    expect(fs.readFileSync(path.join(ROOT, 'docs/skills.md'), 'utf8')).toContain('](cut-skills.md)');
   });
 });
