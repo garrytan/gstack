@@ -55,16 +55,23 @@ describe('setup: ensure_emoji_font static invariants', () => {
     // Every package-manager INSTALL (not just apt update) must be timeout-bound
     // so a stuck lock/mirror fails fast instead of hanging setup.
     expect(helper).toMatch(/timeout \d+ .*apt-get install/);
+    expect(helper).toMatch(/timeout \d+ .*zypper install/);
     expect(helper).toMatch(/timeout \d+ .*dnf install/);
     expect(helper).toMatch(/timeout \d+ .*pacman -Sy/);
     expect(helper).toMatch(/timeout \d+ .*apk add/);
   });
 
-  test('covers all four package managers with the correct package names', () => {
+  test('covers all five package managers with the correct package names', () => {
     expect(helper).toContain('apt-get install -y -qq fonts-noto-color-emoji');
+    expect(helper).toContain('zypper install -y google-noto-coloremoji-fonts');
     expect(helper).toContain('dnf install -y google-noto-color-emoji-fonts');
     expect(helper).toContain('pacman -Sy --noconfirm noto-fonts-emoji');
     expect(helper).toContain('apk add --no-cache font-noto-emoji');
+  });
+
+  test('checks zypper before dnf, which openSUSE also ships', () => {
+    expect(helper.indexOf('command -v zypper')).toBeGreaterThanOrEqual(0);
+    expect(helper.indexOf('command -v zypper')).toBeLessThan(helper.indexOf('command -v dnf'));
   });
 
   test('refreshes the fontconfig cache under sudo after install', () => {
