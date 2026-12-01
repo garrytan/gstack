@@ -484,8 +484,8 @@ function runQueueFenceWithoutJq(
 const QUEUE_CASES: Array<[string, string | null, string]> = [
   [
     "an online queue reply",
-    '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}',
-    '{"offline":false,"version":"1.2.3.4","claimed":[{"pr":1},{"pr":2}]}',
+    '{"branch_version":"1.2.3.4","version":"1.2.4.0","claimed_count":2,"offline":false}',
+    '{"branch_version":"1.2.3.4","version":"1.2.4.0","claimed_count":2,"offline":false}',
   ],
   ["the offline fallback when gstack-next-version fails", null, '{"offline":true}'],
   ["malformed non-JSON output", "not json", "not json"],
@@ -497,8 +497,8 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
     const res = runQueueFenceWithoutJq(block, queueOutput, "1.2.3.4");
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
-    expect(res.stdout).toBe(`BRANCH_VERSION=1.2.3.4\n${expectedJson}`);
-    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0"]);
+    expect(res.stdout).toBe(expectedJson);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0", "--summary"]);
   });
 
   test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
@@ -511,23 +511,108 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
   });
 }
 
-test("/review Step 3.4 prints empty BRANCH_VERSION cleanly without jq when HEAD has no VERSION", () => {
-  const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
-  const reply = '{"version":null,"no_version":true}';
-  const res = runQueueFenceWithoutJq(block, reply, null);
-  expect(res.status).toBe(0);
-  expect(res.stderr).toBe("");
-  expect(res.stdout).toBe(`BRANCH_VERSION=\n${reply}`);
+test("/review Step 3.4 runs end-to-end with real gstack-next-version without jq and leaks no sibling or warning fields", () => {
+  const work = mkdtempSync(join(tmpdir(), "review-summary-e2e-"));
+  try {
+    const binDir = buildNoJqBinDir(work);
+    const homeDir = join(work, "home");
+    const repoDir = join(work, "repo");
+    mkdirSync(homeDir, { recursive: true });
+    seedQueueRepo(repoDir, "1.0.1.0");
+    const git = (...args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    git("remote", "add", "origin", "https://github.com/example/demo.git");
+    const siblingDir = join(work, "secret-sibling-dir-4410", "wt");
+    git("worktree", "add", "-q", "-b", "secret-sibling-branch-4410", siblingDir);
+    writeFileSync(join(siblingDir, "VERSION"), "1.0.2.0\n");
+    const sibCommit = spawnSync(
+      "git",
+      ["-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-qam", "sib"],
+      { cwd: siblingDir, encoding: "utf8", timeout: 30_000 },
+    );
+    if (sibCommit.status !== 0) throw new Error(`sibling commit failed: ${sibCommit.stderr}`);
+
+    const goodB64 = Buffer.from("1.0.1.0\n").toString("base64");
+    const badB64 = Buffer.from("CANARY_OTHER_PR_MALFORMED_4410\n").toString("base64");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+case "$1 $2" in
+  "pr list")
+    printf '%s\n' '[{"number":50,"headRefName":"feat-good","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/50","isDraft":false},{"number":51,"headRefName":"feat-bad","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/51","isDraft":false}]'
+    exit 0
+    ;;
+  "auth status")
+    exit 0
+    ;;
+  "repo view")
+    printf '%s\n' 'example'
+    exit 0
+    ;;
+  "api "*)
+    case "$*" in
+      *ref=feat-good*) printf '%s\n' "${goodB64}"; exit 0 ;;
+      *ref=feat-bad*) printf '%s\n' "${badB64}"; exit 0 ;;
+    esac
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
+    const realNextVer = join(REPO_ROOT, "bin", "gstack-next-version");
+    const script = block
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
+    const res = spawnSync(join(binDir, "bash"), ["-c", script], {
+      cwd: repoDir,
+      env: { PATH: binDir, HOME: homeDir },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
+    const parsed = JSON.parse(res.stdout);
+    expect(Object.keys(parsed).sort()).toEqual(["branch_version", "claimed_count", "offline", "version"]);
+    expect(parsed).toEqual({
+      branch_version: "1.0.1.0",
+      version: "1.0.3.0",
+      claimed_count: 1,
+      offline: false,
+    });
+    expect(res.stdout).not.toContain("secret-sibling-dir-4410");
+    expect(res.stdout).not.toContain("secret-sibling-branch-4410");
+    expect(res.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
 
-test("/review Step 3.4 documents the JSON fields and skip rule", () => {
+test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
   const rules = between(
     readFileSync(join(REPO_ROOT, "review/SKILL.md"), "utf8"),
     REVIEW_QUEUE_HEADING,
     "Compare versions numerically",
   ).replace(/\s+/g, " ");
-  expectTokens(rules, ["NEXT_SLOT", "`version`", "CLAIMED_COUNT", "`claimed`"], "review Step 3.4");
-  expectMentions(rules, [["skip", "BRANCH_VERSION", "object", "offline", "dotted-number"]], "review Step 3.4 skip rule");
+  expectTokens(
+    rules,
+    ["BRANCH_VERSION", "`branch_version`", "NEXT_SLOT", "`version`", "CLAIMED_COUNT", "`claimed_count`"],
+    "review Step 3.4",
+  );
+  expectMentions(
+    rules,
+    [["skip", "offline", "false", "branch_version", "version", "dotted-number"]],
+    "review Step 3.4 skip rule",
+  );
+  expectAbsent(extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING), [/BRANCH_VERSION=/], "review Step 3.4 fence");
 });
 
 test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {

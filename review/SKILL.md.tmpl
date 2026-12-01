@@ -124,17 +124,16 @@ Keep the review-record terms separate:
 Check the claimed VERSION's queue slot. This landing-order advice never blocks review.
 
 ```bash
-BRANCH_VERSION=$(git show HEAD:VERSION 2>/dev/null | tr -d '\r\n[:space:]' || echo "")
 BASE_BRANCH="<base>"
 BASE_VERSION=$(git show origin/$BASE_BRANCH:VERSION 2>/dev/null | tr -d '\r\n[:space:]' || echo "")
-printf 'BRANCH_VERSION=%s\n' "$BRANCH_VERSION"
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
   --base "$BASE_BRANCH" \
   --bump patch \
-  --current-version "$BASE_VERSION" 2>/dev/null || echo '{"offline":true}'
+  --current-version "$BASE_VERSION" \
+  --summary 2>/dev/null || echo '{"offline":true}'
 ```
 
-- Read the JSON: NEXT_SLOT is `version`, CLAIMED_COUNT is `claimed` length. Skip unless BRANCH_VERSION is nonempty and it is an object with `offline` false and a dotted-number `version`.
+- Read the JSON: BRANCH_VERSION is `branch_version`, NEXT_SLOT is `version`, CLAIMED_COUNT is `claimed_count`. Skip unless `offline` is `false` and both `branch_version` and `version` are dotted-number strings.
 - Otherwise, include ONE line in the review output: `Version claimed: v<BRANCH_VERSION>. Queue: <CLAIMED_COUNT> PR(s) ahead. <VERDICT>` where VERDICT is `Slot free` (`BRANCH_VERSION >= NEXT_SLOT`) or `⚠ queue moved — rerun /gstack-ship to reconcile v<BRANCH_VERSION> → v<NEXT_SLOT>`.
 
 Compare versions numerically per dotted component; missing ones count as zero.

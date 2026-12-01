@@ -20,6 +20,8 @@ import {
   resolveVersionPath,
   fetchGitClaimed,
   fetchGithubClaimed,
+  buildSummaryOutput,
+  normalizeValidatedVersion,
   VERSION_FETCH_TIMEOUT_MS,
 } from "../bin/gstack-next-version";
 
@@ -1415,6 +1417,234 @@ describe("sibling scan finds git worktrees outside the workspace_root layout (#4
       expect(run("null").siblings).toEqual([]);
     } finally {
       rmSync(stubDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("--summary output redaction for /review", () => {
+  const NEXTVER = join(import.meta.dir, "..", "bin", "gstack-next-version");
+
+  test("buildSummaryOutput emits only validated versions, claim count, and offline flag", () => {
+    expect(
+      buildSummaryOutput(
+        {
+          version: "1.6.5.0",
+          claimed: [
+            { pr: 81, branch: "feat/a", version: "1.6.4.0", url: "https://example.invalid/81" },
+            { pr: 82, branch: "feat/b", version: "1.6.4.1" },
+          ],
+          offline: false,
+        },
+        "1.6.4.0",
+      ),
+    ).toEqual({
+      branch_version: "1.6.4.0",
+      version: "1.6.5.0",
+      claimed_count: 2,
+      offline: false,
+    });
+
+    expect(
+      buildSummaryOutput({ version: "not-a-version", claimed: [], offline: false }, "CANARY_BAD_BRANCH_VALUE"),
+    ).toEqual({
+      branch_version: null,
+      version: null,
+      claimed_count: 0,
+      offline: false,
+    });
+
+    expect(normalizeValidatedVersion("1.2.3")).toBe("1.2.3");
+    expect(normalizeValidatedVersion("01.02.03.04")).toBe("1.2.3.4");
+    expect(normalizeValidatedVersion("invalid")).toBeNull();
+  });
+
+  test("--summary omits sibling worktree paths, branch names, and malformed PR VERSION warnings", () => {
+    const root = mkdtempSync(join(tmpdir(), "nextver-summary-"));
+    const work = join(root, "work");
+    const stubDir = join(root, "stub-bin");
+    mkdirSync(work, { recursive: true });
+    mkdirSync(stubDir, { recursive: true });
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      });
+    try {
+      git(work, "init", "-q", "-b", "main");
+      git(work, "remote", "add", "origin", "https://github.com/example/demo.git");
+      writeFileSync(join(work, "VERSION"), "1.6.3.0\n");
+      git(work, "add", "-A");
+      git(work, "commit", "-qm", "base");
+      writeFileSync(join(work, "VERSION"), "1.6.4.0\n");
+      git(work, "commit", "-qam", "branch bump");
+
+      const siblingDir = join(root, "private-sibling-path-8821", "wt-secret-branch");
+      git(work, "worktree", "add", "-q", "-b", "private-sibling-branch-8821", siblingDir);
+      writeFileSync(join(siblingDir, "VERSION"), "1.6.5.0\n");
+      git(siblingDir, "commit", "-qam", "sibling bump");
+
+      const validB64 = Buffer.from("1.6.4.0\n").toString("base64");
+      const malformedB64 = Buffer.from("CANARY_MALFORMED_PR_VALUE_9182\n").toString("base64");
+      const ghStub = join(stubDir, "gh");
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh
+case "$1 $2" in
+  "pr list")
+    printf '%s\n' '[{"number":81,"headRefName":"feat-valid","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false}]'
+    exit 0
+    ;;
+  "pr view")
+    exit 1
+    ;;
+  "auth status")
+    exit 0
+    ;;
+  "repo view")
+    printf '%s\n' 'example'
+    exit 0
+    ;;
+  "api repos/"*|"api "*)
+    case "$*" in
+      *ref=feat-valid*)
+        printf '%s\n' "${validB64}"
+        exit 0
+        ;;
+      *ref=feat-malformed*)
+        printf '%s\n' "${malformedB64}"
+        exit 0
+        ;;
+    esac
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const env = { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ""}` };
+      const baseArgs = [
+        "bun",
+        "--no-env-file",
+        "--config=/dev/null",
+        "run",
+        NEXTVER,
+        "--base",
+        "main",
+        "--bump",
+        "patch",
+        "--current-version",
+        "1.6.3.0",
+        "--exclude-pr",
+        "999",
+      ];
+      // Control: full output includes the sibling path/branch and malformed PR warning.
+      const fullProc = Bun.spawnSync(baseArgs, { cwd: work, env, timeout: 30_000 });
+      const fullStdout = new TextDecoder().decode(fullProc.stdout);
+      expect(fullProc.exitCode).toBe(0);
+      expect(fullStdout).toContain("private-sibling-path-8821");
+      expect(fullStdout).toContain("private-sibling-branch-8821");
+      expect(fullStdout).toContain("CANARY_MALFORMED_PR_VALUE_9182");
+
+      const proc = Bun.spawnSync([...baseArgs, "--summary"], { cwd: work, env, timeout: 30_000 });
+      const stdout = new TextDecoder().decode(proc.stdout);
+      const stderr = new TextDecoder().decode(proc.stderr);
+      expect(proc.exitCode, stderr).toBe(0);
+      const parsed = JSON.parse(stdout);
+      expect(Object.keys(parsed).sort()).toEqual(["branch_version", "claimed_count", "offline", "version"]);
+      expect(parsed).toEqual({
+        branch_version: "1.6.4.0",
+        version: "1.6.6.0",
+        claimed_count: 1,
+        offline: false,
+      });
+      expect(stdout).not.toContain("private-sibling-path-8821");
+      expect(stdout).not.toContain("private-sibling-branch-8821");
+      expect(stdout).not.toContain("CANARY_MALFORMED_PR_VALUE_9182");
+      expect(stdout).not.toContain("feat-malformed");
+      expect(stderr).not.toContain("CANARY_MALFORMED_PR_VALUE_9182");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("--summary returns null branch_version without leaking malformed HEAD:VERSION or no-version paths", () => {
+    const root = mkdtempSync(join(tmpdir(), "nextver-summary-edge-"));
+    const badHeadRepo = join(root, "bad-head");
+    const noVerRepo = join(root, "no-ver");
+    const stubDir = join(root, "stub-bin");
+    mkdirSync(badHeadRepo, { recursive: true });
+    mkdirSync(noVerRepo, { recursive: true });
+    mkdirSync(stubDir, { recursive: true });
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      });
+    try {
+      writeFileSync(join(stubDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const env = { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ""}` };
+
+      git(badHeadRepo, "init", "-q", "-b", "main");
+      writeFileSync(join(badHeadRepo, "VERSION"), "CANARY_BAD_HEAD_VALUE_7361\n");
+      git(badHeadRepo, "add", "-A");
+      git(badHeadRepo, "commit", "-qm", "bad head version");
+      writeFileSync(join(badHeadRepo, "VERSION"), "1.2.3.0\n");
+
+      const badProc = Bun.spawnSync(
+        [
+          "bun",
+          "--no-env-file",
+          "--config=/dev/null",
+          "run",
+          NEXTVER,
+          "--base",
+          "main",
+          "--bump",
+          "patch",
+          "--current-version",
+          "1.2.0.0",
+          "--workspace-root",
+          "null",
+          "--summary",
+        ],
+        { cwd: badHeadRepo, env, timeout: 30_000 },
+      );
+      const badStdout = new TextDecoder().decode(badProc.stdout);
+      const badStderr = new TextDecoder().decode(badProc.stderr);
+      expect(badProc.exitCode, badStderr).toBe(0);
+      expect(badStdout).not.toContain("CANARY_BAD_HEAD_VALUE_7361");
+      expect(badStderr).not.toContain("CANARY_BAD_HEAD_VALUE_7361");
+      expect(JSON.parse(badStdout)).toEqual({
+        branch_version: null,
+        version: "1.2.1.0",
+        claimed_count: 0,
+        offline: false,
+      });
+
+      git(noVerRepo, "init", "-q", "-b", "main");
+      writeFileSync(join(noVerRepo, "README.md"), "hi\n");
+      git(noVerRepo, "add", "-A");
+      git(noVerRepo, "commit", "-qm", "init");
+      const noVerProc = Bun.spawnSync(
+        ["bun", "--no-env-file", "--config=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--summary"],
+        { cwd: noVerRepo, env, timeout: 30_000 },
+      );
+      const noVerStdout = new TextDecoder().decode(noVerProc.stdout);
+      expect(noVerProc.exitCode).toBe(0);
+      expect(JSON.parse(noVerStdout)).toEqual({
+        branch_version: null,
+        version: null,
+        claimed_count: 0,
+        offline: true,
+      });
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
