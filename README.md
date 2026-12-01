@@ -49,7 +49,7 @@ Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
 ```
 
-Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack` (directory submission pending).
+Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack`.
 
 Then add the browsing rule to your project's `CLAUDE.md`:
 

@@ -1,6 +1,6 @@
 # Claude Code plugin
 
-gstack ships a Claude Code installer plugin in this repository so you can add gstack through Claude Code's `/plugin` command and install it from Anthropic's plugin directory.
+gstack ships a Claude Code installer plugin so you can add gstack through Claude Code's `/plugin` command and install it from this repository's GitHub marketplace (`/plugin marketplace add garrytan/gstack`).
 
 ## Install
 
@@ -32,7 +32,7 @@ The repository root holds `.claude-plugin/marketplace.json`, which points at the
 | `plugins/gstack/hooks/hooks.json` | Registers the `SessionStart` hook command (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"`). |
 | `plugins/gstack/scripts/session-start.sh` | Fast, offline, fail-open check run on `SessionStart` events. Checks only an absolute user-scoped Claude skills directory (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`) for the compiled browser binary, `bin/gstack-skill-start`, linked Claude skills, and `bin/gstack-paths` (never scanning untrusted project repositories or relative paths); prints a shell-quoted one-step fix (with `unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA`) when missing and stays silent when ready. |
 | `plugins/gstack/commands/gstack-setup.md` | Defines `/gstack:gstack-setup`, which checks prerequisites, targets `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack` (never executing a repo-local `./setup` without explicit confirmation), clones `garrytan/gstack` if needed, runs `./setup`, and verifies with `gstack-paths --explain` and `gstack-doctor`. |
-| `plugins/gstack/README.md`, `LICENSE`, `assets/icon.png` | Listing README, MIT license, and 512x512 square PNG icon required for Anthropic's plugin directory. |
+| `plugins/gstack/README.md`, `LICENSE`, `assets/icon.png` | Plugin README, MIT license, and 512x512 square PNG icon for the plugin bundle. |
 
 ### Why state does not split under the plugin
 
@@ -75,26 +75,8 @@ claude plugin validate --strict --profile directory ./plugins/gstack
 
 The repository also runs deterministic schema, hook, state-root pinning, and directory pre-submission checks in CI via `test/claude-plugin.test.ts`. Whenever files under `plugins/gstack/` change after initial publication, bump `version` in `plugins/gstack/.claude-plugin/plugin.json` so Claude Code invalidates cached plugin installs.
 
-## Anthropic directory submission metadata
+## Why GitHub marketplace instead of Anthropic's hosted directory
 
-Use these fields when submitting the plugin at `https://claude.ai/directory/manage` after merging to `main`:
+gstack's installer plugin ships a `SessionStart` hook (`plugins/gstack/hooks/hooks.json` and `plugins/gstack/scripts/session-start.sh`) so Claude Code can verify `~/.claude/skills/gstack` at session start and print the exact setup fix when anything is missing. Anthropic's hosted plugin directory currently blocks local hooks and shell scripts in community submissions, so gstack is distributed straight from this repository's GitHub marketplace instead.
 
-| Portal field | Value |
-| --- | --- |
-| Submission type | Plugin bundle |
-| Repository | `garrytan/gstack` |
-| Plugin path | `plugins/gstack` |
-| Branch or tag | *(leave blank to follow default branch `main`)* |
-| Plugin name (from `plugin.json`) | `gstack` |
-| Version (from `plugin.json`) | `1.0.0` |
-| Description (from `plugin.json`) | Installer plugin for gstack: detects when ./setup has not been run yet at session start and provides /gstack:gstack-setup. |
-| Author (from `plugin.json`) | `gstack` (`https://github.com/garrytan/gstack`) |
-| License | `MIT` (`plugins/gstack/LICENSE` and `plugin.json`) |
-| Homepage / Repository | `https://github.com/garrytan/gstack` |
-| Icon | `plugins/gstack/assets/icon.png` (512x512 PNG, 143 KiB; note Anthropic locks the icon on first submission) |
-| README | `plugins/gstack/README.md` |
-| Reads or stores personal data | No (hook checks local installation paths only; `/gstack:gstack-setup` clones the public repo and runs local `./setup` on user command) |
-| Sends data to undisclosed services | No (hook makes zero network calls; `/gstack:gstack-setup` clones `https://github.com/garrytan/gstack.git` only when invoked by the user) |
-| Data retention | None by the plugin |
-| Intended for people under 18 | No |
-| Updates | GitHub push webhook (recommended) or Scheduled check only |
+Install it from GitHub with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack` (or `/plugin install gstack --marketplace garrytan/gstack` on Claude Code 2.1.275 or later).
