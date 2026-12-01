@@ -599,6 +599,254 @@ describe('bin/gstack-receipt-count CLI end-to-end', () => {
   });
 });
 
+describe('edge cases, truncation, and error handling regressions', () => {
+  test('enforces --max-pr-checks cap and cleans up temp files when badge write fails', async () => {
+    const head1 = '1111111111111111111111111111111111111111';
+    const head2 = '2222222222222222222222222222222222222222';
+    const body1 = makeValidBody(1, head1);
+    const body2 = makeValidBody(2, head2);
+    const fetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        expect(url.searchParams.get('sort')).toBe('created');
+        return jsonResponse({
+          total_count: 2,
+          incomplete_results: false,
+          items: [makeSearchItem('acme/app', 1, body1), makeSearchItem('acme/app', 2, body2)],
+        });
+      }
+      if (url.pathname === '/repos/acme/app/pulls/1') return jsonResponse(makePullDetail('acme/app', 1, head1, body1));
+      if (url.pathname === '/repos/acme/app/pulls/2') return jsonResponse(makePullDetail('acme/app', 2, head2, body2));
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+
+    await expect(
+      countPublicReceipts({ maxPrChecks: 1, fetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_TRUNCATED' });
+
+    const partial = await countPublicReceipts({
+      maxPrChecks: 1,
+      allowTruncated: true,
+      fetcher,
+      sleep: async () => {},
+    });
+    expect(partial.global).toMatchObject({ truncated: true, pr_detail_fetches: 1, verified_count: 1 });
+
+    const dir = makeTmpDir();
+    await expect(
+      countPublicReceipts({ maxPrChecks: 2, badgeOut: dir, fetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_WRITE_FAILED' });
+    expect(fs.readdirSync(dir).filter(f => f.includes('.tmp-'))).toEqual([]);
+  });
+
+  test('continues pagination across post-filtered short pages and still enforces truncation cap', async () => {
+    const head1 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const head2 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const body1 = makeValidBody(10, head1);
+    const body2 = makeValidBody(11, head2);
+    const pagesSeen: string[] = [];
+
+    const twoPageFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        const page = url.searchParams.get('page') ?? '1';
+        pagesSeen.push(page);
+        if (page === '1') {
+          return jsonResponse({ total_count: 3, incomplete_results: false, items: [makeSearchItem('acme/app', 10, body1)] });
+        }
+        return jsonResponse({ total_count: 3, incomplete_results: false, items: [makeSearchItem('acme/app', 11, body2)] });
+      }
+      if (url.pathname === '/repos/acme/app/pulls/10') return jsonResponse(makePullDetail('acme/app', 10, head1, body1));
+      if (url.pathname === '/repos/acme/app/pulls/11') return jsonResponse(makePullDetail('acme/app', 11, head2, body2));
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+
+    const ok = await countPublicReceipts({ perPage: 2, maxPages: 2, fetcher: twoPageFetcher, sleep: async () => {} });
+    expect(pagesSeen).toEqual(['1', '2']);
+    expect(ok.count).toBe(2);
+
+    const cappedFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        return jsonResponse({ total_count: 10, incomplete_results: false, items: [makeSearchItem('acme/app', 10, body1)] });
+      }
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+    await expect(
+      countPublicReceipts({ perPage: 2, maxPages: 1, fetcher: cappedFetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_TRUNCATED' });
+  });
+
+  test('isolates inaccessible PR details (404/451/403), fails on search 403/5xx/network, and retries body stream + secondary rate limits', async () => {
+    const head1 = '3333333333333333333333333333333333333333';
+    const body1 = makeValidBody(1, head1);
+    const body2 = makeValidBody(2, '4444444444444444444444444444444444444444');
+    const body3 = makeValidBody(3, '5555555555555555555555555555555555555555');
+    const body4 = makeValidBody(4, '6666666666666666666666666666666666666666');
+
+    const isolatedFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        return jsonResponse({
+          total_count: 4,
+          incomplete_results: false,
+          items: [
+            makeSearchItem('acme/ok', 1, body1),
+            makeSearchItem('acme/gone', 2, body2),
+            makeSearchItem('acme/dmca', 3, body3),
+            makeSearchItem('acme/disabled', 4, body4),
+          ],
+        });
+      }
+      if (url.pathname === '/repos/acme/ok/pulls/1') return jsonResponse(makePullDetail('acme/ok', 1, head1, body1));
+      if (url.pathname === '/repos/acme/gone/pulls/2') return jsonResponse({ message: 'Not Found' }, 404);
+      if (url.pathname === '/repos/acme/dmca/pulls/3') return jsonResponse({ message: 'Unavailable For Legal Reasons' }, 451);
+      if (url.pathname === '/repos/acme/disabled/pulls/4') return jsonResponse({ message: 'Repository access blocked' }, 403);
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+    const isolated = await countPublicReceipts({ fetcher: isolatedFetcher, sleep: async () => {} });
+    expect(isolated.count).toBe(1);
+    expect(isolated.global?.excluded_by_reason).toMatchObject({ 'pr-fetch-failed': 3 });
+
+    await expect(
+      countPublicReceipts({
+        fetcher: async () => jsonResponse({ message: 'Resource not accessible' }, 403),
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_AUTH', status: 403 });
+
+    await expect(
+      countPublicReceipts({
+        maxRetries: 1,
+        fetcher: async () => jsonResponse({ message: 'Service Unavailable' }, 503),
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_API_ERROR', status: 503 });
+
+    await expect(
+      countPublicReceipts({
+        maxRetries: 1,
+        fetcher: async () => { throw new Error('ECONNRESET'); },
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_NETWORK' });
+
+    let streamAttempts = 0;
+    const streamFailFetcher: FetchLike = async () => {
+      streamAttempts += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => { throw new Error('body stream aborted'); },
+      } as unknown as Response;
+    };
+    await expect(
+      countPublicReceipts({ maxRetries: 1, fetcher: streamFailFetcher, sleep: async () => {} }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_COUNT_NETWORK' });
+    expect(streamAttempts).toBe(2);
+
+    const sleeps: number[] = [];
+    let secondaryCalls = 0;
+    const secondaryLimitFetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/search/issues') {
+        secondaryCalls += 1;
+        if (secondaryCalls === 1) {
+          return jsonResponse(
+            { message: 'You have exceeded a secondary rate limit.' },
+            403,
+            { 'x-ratelimit-remaining': '4500', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) },
+          );
+        }
+        return jsonResponse({ total_count: 0, incomplete_results: false, items: [] });
+      }
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+    const recovered = await countPublicReceipts({
+      baseBackoffMs: 250,
+      fetcher: secondaryLimitFetcher,
+      sleep: async ms => { sleeps.push(ms); },
+    });
+    expect(recovered.count).toBe(0);
+    expect(sleeps).toEqual([250]);
+  });
+
+  test('self-census fallback labels receipt-basis and bounded windows honestly and never overrides explicit --repo or --state', async () => {
+    const head1 = '7777777777777777777777777777777777777777';
+    const head2 = '8888888888888888888888888888888888888888';
+    const head3 = '9999999999999999999999999999999999999999';
+    const receiptOnly1 = makeValidBody(101, head1, { withFooter: false });
+    const receiptOnly2 = makeValidBody(102, head2, { withFooter: false });
+    const receiptOnly3 = makeValidBody(103, head3, { withFooter: false });
+    const footerOpen = makeValidBody(55, head1);
+
+    const fetcher: FetchLike = async input => {
+      const url = new URL(input);
+      if (url.pathname === '/repos/garrytan/gstack/pulls') {
+        return jsonResponse([
+          makePullDetail('garrytan/gstack', 101, head1, receiptOnly1),
+          makePullDetail('garrytan/gstack', 102, head2, receiptOnly2),
+          makePullDetail('garrytan/gstack', 103, head3, receiptOnly3),
+        ]);
+      }
+      if (url.pathname === '/search/issues') {
+        const q = url.searchParams.get('q') ?? '';
+        if (q.includes('is:open')) {
+          return jsonResponse({
+            total_count: 1,
+            incomplete_results: false,
+            items: [{ ...makeSearchItem('other/repo', 55, footerOpen), state: 'open', pull_request: { merged_at: null } }],
+          });
+        }
+        if (q.includes('repo:other/repo')) {
+          return jsonResponse({ total_count: 0, incomplete_results: false, items: [] });
+        }
+        return jsonResponse({ total_count: 0, incomplete_results: false, items: [] });
+      }
+      if (url.pathname === '/repos/other/repo/pulls/55') {
+        return jsonResponse({ ...makePullDetail('other/repo', 55, head1, footerOpen), state: 'open', merged: false, merged_at: null });
+      }
+      return jsonResponse({ message: 'not found' }, 404);
+    };
+
+    const fallback = await countPublicReceipts({ verifySelf: true, selfLimit: 2, fetcher, sleep: async () => {} });
+    expect(fallback.scope).toBe('repo-only');
+    expect(fallback.scope_reason).toBe('search-undercount-fallback');
+    expect(fallback.count_basis).toBe('receipt');
+    expect(fallback.count).toBe(2);
+    expect(fallback.self_census?.sample_truncated).toBe(true);
+    expect(fallback.badge.label).toBe('garrytan/gstack receipts');
+    expect(fallback.badge.message).toBe('2 verified PRs (last 2 PRs)');
+
+    const explicitRepo = await countPublicReceipts({
+      repo: 'other/repo',
+      verifySelf: true,
+      selfRepo: 'garrytan/gstack',
+      selfLimit: 2,
+      fetcher,
+      sleep: async () => {},
+    });
+    expect(explicitRepo.scope).toBe('repo-only');
+    expect(explicitRepo.scope_reason).toBe('repo-filter');
+    expect(explicitRepo.repo).toBe('other/repo');
+    expect(explicitRepo.count).toBe(0);
+    expect(explicitRepo.self_census?.undercount_exceeded).toBe(true);
+
+    const openState = await countPublicReceipts({
+      state: 'open',
+      verifySelf: true,
+      selfLimit: 2,
+      fetcher,
+      sleep: async () => {},
+    });
+    expect(openState.scope).toBe('global');
+    expect(openState.scope_reason).toBe('global-search');
+    expect(openState.count).toBe(1);
+    expect(openState.self_census?.undercount_exceeded).toBe(true);
+  });
+});
+
 describe('weekly workflow and docs/pr-receipt.md invariants', () => {
   test('.github/workflows/receipt-count.yml uses least-privilege permissions, pinned SHAs, bounded timeouts, and never pushes to main', () => {
     const raw = fs.readFileSync(WORKFLOW_PATH, 'utf8');
@@ -611,6 +859,10 @@ describe('weekly workflow and docs/pr-receipt.md invariants', () => {
     expect(doc.jobs?.publish?.permissions).toEqual({ contents: 'write' });
     expect(doc.jobs?.publish?.['timeout-minutes']).toBeLessThanOrEqual(10);
     expect(String(doc.jobs?.publish?.if)).toContain("github.ref == 'refs/heads/main'");
+    const steps = [...(doc.jobs?.count?.steps ?? []), ...(doc.jobs?.publish?.steps ?? [])];
+    const uses = steps.map((s: any) => s.uses).filter(Boolean);
+    expect(uses.length).toBeGreaterThanOrEqual(4);
+    for (const ref of uses) expect(String(ref)).toMatch(/@[0-9a-f]{40}$/);
     expect(raw).not.toContain('secrets.');
     expect(raw).toContain('HEAD:refs/heads/badges');
     expect(raw).not.toMatch(/git\s+push[^\n]*\bmain\b/);

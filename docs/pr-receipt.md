@@ -99,9 +99,9 @@ https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fga
 
 ### Search undercount safeguard
 
-GitHub Search can miss pull requests during indexing lag or on very long pull request bodies. Every weekly run passes `--verify-self`, which reads recent merged pull requests directly from `garrytan/gstack` through the repository Pulls API, verifies their records, and checks whether GitHub Search returned each of those exact pull request numbers.
+GitHub Search can miss pull requests during indexing lag or on very long pull request bodies. Every weekly run passes `--verify-self`, which reads recent merged pull requests directly from `garrytan/gstack` (up to `--self-limit`, default 100) through the repository Pulls API, verifies their records, and checks whether GitHub Search returned each of those exact pull request numbers. The check compares opted-in footer pull requests when any exist in the sample, or verified `gstack-ship-receipt` pull requests before any opted-in pull request has merged.
 
-If GitHub Search misses more than 10% of the verified direct census, the tool refuses to publish a misleading global undercount. Instead, it sets `scope` to `"repo-only"`, writes only the verified `garrytan/gstack` census onto the badge (labeled `garrytan/gstack shipped` so readers never confuse it with a global total), and includes the full comparison in the JSON report.
+If GitHub Search misses more than 10% of that direct census during an unfiltered merged count, the tool refuses to publish a misleading global undercount. Instead, it sets `scope` to `"repo-only"`, publishes only the verified `garrytan/gstack` census onto the badge (labeled `garrytan/gstack shipped` for opted-in footer pull requests or `garrytan/gstack receipts` when falling back to the receipt census, and noting the inspected window when the sample is bounded), and includes the full comparison in the JSON report. Explicit `--repo` filters and non-merged `--state` queries keep their requested scope while still reporting the `self_census` diagnostic.
 
 ### Reproduce the count locally
 

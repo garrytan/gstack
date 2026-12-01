@@ -167,6 +167,11 @@ async function main(argv: readonly string[]): Promise<number> {
       fix: 'rerun with --json or inspect stderr for details',
     });
     process.stderr.write(wrapped.formatLine('gstack-receipt-count') + '\n');
+    if (json) {
+      process.stdout.write(
+        JSON.stringify({ ok: false, code: wrapped.code, message: wrapped.message, fix: wrapped.fix }, null, 2) + '\n',
+      );
+    }
     return EXIT.fail;
   }
 }

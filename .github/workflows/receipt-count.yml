@@ -50,6 +50,7 @@ jobs:
           bun --no-env-file --config=/dev/null --no-install bin/gstack-receipt-count \
             --verify-self \
             --self-repo "$GITHUB_REPOSITORY" \
+            --max-pr-checks 1000 \
             --json \
             --badge-out "$out_dir/receipt-count.json" \
             > "$out_dir/receipt-count-report.json"

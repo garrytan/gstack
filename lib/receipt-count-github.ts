@@ -179,11 +179,13 @@ function parseRetryWaitMs(headers: Headers, nowMs: number, attempt: number, base
     const until = Date.parse(retryAfter);
     if (Number.isFinite(until)) return Math.max(0, until - nowMs);
   }
-  const resetHeader = headers.get('x-ratelimit-reset');
-  if (resetHeader) {
-    const resetEpochSec = Number(resetHeader);
-    if (Number.isFinite(resetEpochSec) && resetEpochSec > 0) {
-      return Math.max(1_000, resetEpochSec * 1000 - nowMs + 1_000);
+  if (headers.get('x-ratelimit-remaining') === '0') {
+    const resetHeader = headers.get('x-ratelimit-reset');
+    if (resetHeader) {
+      const resetEpochSec = Number(resetHeader);
+      if (Number.isFinite(resetEpochSec) && resetEpochSec > 0) {
+        return Math.max(1_000, resetEpochSec * 1000 - nowMs + 1_000);
+      }
     }
   }
   return baseBackoffMs * Math.pow(2, attempt);
@@ -199,11 +201,16 @@ function extractApiMessage(bodyText: string): string {
   return bodyText.trim().slice(0, 200) || 'no error body';
 }
 
-export async function githubRequestJson<T>(
+interface JsonResponseWithMeta<T> {
+  data: T;
+  linkHeader: string | null;
+}
+
+async function githubRequestJsonWithMeta<T>(
   apiPath: string,
   client: GitHubClientConfig,
-  opts: { allowNotFound?: boolean } = {},
-): Promise<T | null> {
+  opts: { allowNotFound?: boolean; allowInaccessible?: boolean } = {},
+): Promise<JsonResponseWithMeta<T> | null> {
   const base = client.apiBaseUrl.replace(/\/+$/, '');
   const url = `${base}${apiPath.startsWith('/') ? apiPath : `/${apiPath}`}`;
   const headers: Record<string, string> = {
@@ -212,15 +219,20 @@ export async function githubRequestJson<T>(
     'X-GitHub-Api-Version': '2022-11-28',
   };
   if (client.token) headers.Authorization = `Bearer ${client.token}`;
+  const ignoreMissing = opts.allowNotFound || opts.allowInaccessible;
 
   for (let attempt = 0; attempt <= client.maxRetries; attempt++) {
     let response: Response;
+    let text: string;
     try {
       response = await client.fetcher(url, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(client.timeoutMs),
       });
+      if (ignoreMissing && (response.status === 404 || response.status === 410)) return null;
+      if (opts.allowInaccessible && response.status === 451) return null;
+      text = await response.text();
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       if (attempt < client.maxRetries) {
@@ -232,11 +244,9 @@ export async function githubRequestJson<T>(
       });
     }
 
-    if (opts.allowNotFound && (response.status === 404 || response.status === 410)) return null;
-    const text = await response.text();
     if (response.ok) {
       try {
-        return JSON.parse(text) as T;
+        return { data: JSON.parse(text) as T, linkHeader: response.headers.get('link') };
       } catch {
         throw new ReceiptCountError('RECEIPT_COUNT_API_ERROR', `GitHub API returned non-JSON response (HTTP ${response.status})`, {
           status: response.status,
@@ -268,6 +278,7 @@ export async function githubRequestJson<T>(
       );
     }
     if (response.status === 403) {
+      if (opts.allowInaccessible) return null;
       throw new ReceiptCountError('RECEIPT_COUNT_AUTH', `GitHub API access forbidden (HTTP 403: ${extractApiMessage(text)})`, {
         status: 403,
         fix: 'confirm the repository is public and GITHUB_TOKEN has read access',
@@ -287,6 +298,15 @@ export async function githubRequestJson<T>(
   });
 }
 
+export async function githubRequestJson<T>(
+  apiPath: string,
+  client: GitHubClientConfig,
+  opts: { allowNotFound?: boolean; allowInaccessible?: boolean } = {},
+): Promise<T | null> {
+  const res = await githubRequestJsonWithMeta<T>(apiPath, client, opts);
+  return res ? res.data : null;
+}
+
 export async function searchPullRequests(
   query: string,
   client: GitHubClientConfig,
@@ -304,7 +324,8 @@ export async function searchPullRequests(
       params.set('sort', opts.sort);
       params.set('order', 'desc');
     }
-    const payload = await githubRequestJson<SearchIssuesResponse>(`/search/issues?${params.toString()}`, client);
+    const res = await githubRequestJsonWithMeta<SearchIssuesResponse>(`/search/issues?${params.toString()}`, client);
+    const payload = res?.data ?? null;
     if (!payload || !Array.isArray(payload.items)) {
       throw new ReceiptCountError('RECEIPT_COUNT_API_ERROR', 'GitHub Search API returned an invalid response shape', {
         fix: 'verify GITHUB_API_URL points to a GitHub REST API endpoint',
@@ -339,9 +360,19 @@ export async function searchPullRequests(
         htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : undefined,
       });
     }
-    if (pageItems.length < opts.perPage || page * opts.perPage >= rawTotalCount) break;
-    if (page === opts.maxPages && rawTotalCount > page * opts.perPage) truncated = true;
+    const linkHeader = res?.linkHeader ?? null;
+    const hasNextLink = Boolean(linkHeader && /<[^>]+>;\s*rel="next"/i.test(linkHeader));
+    const moreExpected = rawTotalCount > page * opts.perPage || hasNextLink;
+    if (page === opts.maxPages && moreExpected) {
+      truncated = true;
+      break;
+    }
+    if (pageItems.length === 0) break;
+    if (linkHeader !== null && !hasNextLink) break;
+    if (!moreExpected) break;
   }
+
+  if (rawTotalCount > opts.maxPages * opts.perPage) truncated = true;
 
   if (truncated && !opts.allowTruncated) {
     throw new ReceiptCountError(
@@ -360,7 +391,7 @@ export async function fetchPullDetail(
 ): Promise<PrDetailRecord | null> {
   const [owner, name] = repo.split('/') as [string, string];
   const encoded = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`;
-  const detail = await githubRequestJson<PullDetailResponse>(encoded, client, { allowNotFound: true });
+  const detail = await githubRequestJson<PullDetailResponse>(encoded, client, { allowInaccessible: true });
   if (!detail) return null;
   const mergedAt = typeof detail.merged_at === 'string' ? detail.merged_at : null;
   return {
@@ -376,18 +407,24 @@ export async function fetchPullDetail(
   };
 }
 
-export async function fetchRecentMergedPulls(
+export interface RecentMergedPullsResult {
+  pulls: PrDetailRecord[];
+  hasMore: boolean;
+}
+
+export async function fetchRecentMergedPullsWithMeta(
   repo: string,
   limit: number,
   client: GitHubClientConfig,
   maxPages: number,
-): Promise<PrDetailRecord[]> {
+): Promise<RecentMergedPullsResult> {
   const [owner, name] = repo.split('/') as [string, string];
-  const perPage = Math.min(100, Math.max(limit, 30));
+  const perPage = Math.min(100, Math.max(limit + 1, 30));
   const merged: PrDetailRecord[] = [];
   const seen = new Set<number>();
+  let hasMore = false;
 
-  for (let page = 1; page <= maxPages && merged.length < limit; page++) {
+  for (let page = 1; page <= maxPages; page++) {
     const params = new URLSearchParams({
       state: 'closed',
       sort: 'updated',
@@ -408,6 +445,10 @@ export async function fetchRecentMergedPulls(
       seen.add(num);
       const mergedAt = typeof raw.merged_at === 'string' ? raw.merged_at : null;
       if (!mergedAt) continue;
+      if (merged.length >= limit) {
+        hasMore = true;
+        break;
+      }
       merged.push({
         repo,
         number: num,
@@ -419,9 +460,22 @@ export async function fetchRecentMergedPulls(
         body: typeof raw.body === 'string' ? raw.body : '',
         htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : undefined,
       });
-      if (merged.length >= limit) break;
     }
+    if (hasMore) break;
     if (list.length < perPage) break;
+    if (page === maxPages) {
+      hasMore = true;
+      break;
+    }
   }
-  return merged;
+  return { pulls: merged, hasMore };
+}
+
+export async function fetchRecentMergedPulls(
+  repo: string,
+  limit: number,
+  client: GitHubClientConfig,
+  maxPages: number,
+): Promise<PrDetailRecord[]> {
+  return (await fetchRecentMergedPullsWithMeta(repo, limit, client, maxPages)).pulls;
 }

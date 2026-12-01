@@ -23,7 +23,7 @@ import {
   DEFAULT_PER_PAGE,
   DEFAULT_TIMEOUT_MS,
   fetchPullDetail,
-  fetchRecentMergedPulls,
+  fetchRecentMergedPullsWithMeta,
   isValidRepoSlug,
   parseRepoFromSearchItem,
   ReceiptCountError,
@@ -123,6 +123,7 @@ export interface SelfCensusComparison {
   repo: string;
   sample_limit: number;
   merged_prs_inspected: number;
+  sample_truncated: boolean;
   comparison_basis: 'footer' | 'receipt';
   search_query: string | null;
   census_count: number;
@@ -141,6 +142,7 @@ export interface ReceiptCountReport {
   generated_at: string;
   scope: CountScope;
   scope_reason: CountScopeReason;
+  count_basis: 'footer' | 'receipt';
   repo: string | null;
   state: CountStateFilter;
   count: number;
@@ -401,7 +403,7 @@ async function runSelfCensus(
   client: GitHubClientConfig,
   opts: { selfLimit: number; undercountThreshold: number; perPage: number; maxPages: number; explainerUrl: string },
 ): Promise<SelfCensusComparison> {
-  const recentMerged = await fetchRecentMergedPulls(selfRepo, opts.selfLimit, client, opts.maxPages);
+  const { pulls: recentMerged, hasMore } = await fetchRecentMergedPullsWithMeta(selfRepo, opts.selfLimit, client, opts.maxPages);
   const verifiedReceiptPrs: PrCandidate[] = [];
   const verifiedFooterPrs: PrCandidate[] = [];
 
@@ -420,6 +422,7 @@ async function runSelfCensus(
       repo: selfRepo,
       sample_limit: opts.selfLimit,
       merged_prs_inspected: recentMerged.length,
+      sample_truncated: hasMore,
       comparison_basis: comparisonBasis,
       search_query: null,
       census_count: 0,
@@ -455,6 +458,7 @@ async function runSelfCensus(
     repo: selfRepo,
     sample_limit: opts.selfLimit,
     merged_prs_inspected: recentMerged.length,
+    sample_truncated: hasMore,
     comparison_basis: comparisonBasis,
     search_query: searchQuery,
     census_count: target.length,
@@ -469,12 +473,22 @@ async function runSelfCensus(
   };
 }
 
-export function buildShieldsBadge(opts: { scope: CountScope; repo: string | null; count: number }): ShieldsEndpointBadge {
+export function buildShieldsBadge(opts: {
+  scope: CountScope;
+  repo: string | null;
+  count: number;
+  countBasis?: 'footer' | 'receipt';
+  sampleWindow?: number | null;
+}): ShieldsEndpointBadge {
   const formatted = new Intl.NumberFormat('en-US').format(opts.count);
   const noun = opts.count === 1 ? 'verified PR' : 'verified PRs';
-  const label = opts.scope === 'repo-only' && opts.repo ? `${opts.repo} shipped` : 'shipped with gstack';
+  const suffix = opts.sampleWindow && opts.sampleWindow > 0 ? ` (last ${opts.sampleWindow} PRs)` : '';
+  let label = 'shipped with gstack';
+  if (opts.scope === 'repo-only' && opts.repo) {
+    label = opts.countBasis === 'receipt' ? `${opts.repo} receipts` : `${opts.repo} shipped`;
+  }
   const color = opts.count === 0 ? 'lightgrey' : opts.scope === 'repo-only' ? 'blue' : 'brightgreen';
-  return { schemaVersion: 1, label, message: `${formatted} ${noun}`, color, namedLogo: 'github' };
+  return { schemaVersion: 1, label, message: `${formatted} ${noun}${suffix}`, color, namedLogo: 'github' };
 }
 
 export function validateShieldsBadge(badge: unknown): string[] {
@@ -583,7 +597,12 @@ export async function countPublicReceipts(opts: CountPublicReceiptsOptions = {})
   };
 
   const query = buildSearchQuery({ repo: opts.repo, state: cfg.state });
-  const search = await searchPullRequests(query, client, { perPage: cfg.perPage, maxPages: cfg.maxPages, allowTruncated });
+  const search = await searchPullRequests(query, client, {
+    perPage: cfg.perPage,
+    maxPages: cfg.maxPages,
+    allowTruncated,
+    sort: 'created',
+  });
   const globalBreakdown = await evaluateSearchCandidates(search, client, {
     stateFilter: cfg.state,
     explainerUrl,
@@ -604,16 +623,20 @@ export async function countPublicReceipts(opts: CountPublicReceiptsOptions = {})
 
   let scope: CountScope = opts.repo ? 'repo-only' : 'global';
   let scopeReason: CountScopeReason = opts.repo ? 'repo-filter' : 'global-search';
+  let countBasis: 'footer' | 'receipt' = 'footer';
   let publishedRepo: string | null = opts.repo ?? null;
   let publishedCount = globalBreakdown.verified_count;
-  if (selfCensus?.undercount_exceeded) {
+  let sampleWindow: number | null = null;
+  if (!opts.repo && cfg.state === 'merged' && selfCensus?.undercount_exceeded) {
     scope = 'repo-only';
     scopeReason = 'search-undercount-fallback';
+    countBasis = selfCensus.comparison_basis;
     publishedRepo = selfCensus.repo;
     publishedCount = selfCensus.census_count;
+    sampleWindow = selfCensus.sample_truncated ? selfCensus.merged_prs_inspected : null;
   }
 
-  const badge = buildShieldsBadge({ scope, repo: publishedRepo, count: publishedCount });
+  const badge = buildShieldsBadge({ scope, repo: publishedRepo, count: publishedCount, countBasis, sampleWindow });
   let badgeWritten = false;
   if (opts.badgeOut && !dryRun) {
     writeBadgeFile(opts.badgeOut, badge);
@@ -625,6 +648,7 @@ export async function countPublicReceipts(opts: CountPublicReceiptsOptions = {})
     generated_at: new Date(now()).toISOString(),
     scope,
     scope_reason: scopeReason,
+    count_basis: countBasis,
     repo: publishedRepo,
     state: cfg.state,
     count: publishedCount,
