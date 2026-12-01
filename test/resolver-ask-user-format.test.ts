@@ -388,3 +388,28 @@ describe('CQ4 — the hook directive keeps destructive or irreversible options p
     expectMentions(directiveFor('unattended'), [['destructive', 'irreversible', 'pending']], 'hook unattended directive');
   });
 });
+
+describe('Antigravity (agy) AskUserQuestion rendering format', () => {
+  const agyOut = generateAskUserFormat({ ...makeCtx(), host: 'agy', paths: HOST_PATHS.agy });
+  const agyPlanOut = generateAskUserFormat({ ...makeCtx(), skillName: 'plan-eng-review', host: 'agy', paths: HOST_PATHS.agy });
+  const claudeOut = generateAskUserFormat(makeCtx());
+
+  test('agy emits Antigravity rendering section, Markdown-brief-first + single-line question, and GFM option bullets', () => {
+    expect(agyOut).toContain('### Antigravity rendering');
+    expect(agyOut).toContain('`ask_question.question` collapses all newlines');
+    expect(agyOut).toContain('Print the full decision brief in visible chat text **first** as GitHub-Flavored Markdown');
+    expect(agyOut).toContain('ONLY a single-line title in `question` (`D<N> — <one-line question title>`)');
+    expect(agyOut).toContain('**A) <option label> (recommended)**\n- ✅');
+    expect(agyOut).toContain('\n\n**B) <option label>**\n- ✅');
+    expect(agyOut).toContain('literal `- ✅`/`- ❌` bullets');
+    expect(agyOut).toContain('`Net:` closes the Markdown brief above `ask_question`');
+    expect(agyPlanOut).toContain('### Antigravity rendering');
+    expect(agyPlanOut).toContain('Antigravity rendering (chat Markdown brief + one-line `ask_question.question`)');
+  });
+
+  test('non-agy hosts (claude) do not contain Antigravity-only rendering wording', () => {
+    expect(claudeOut).not.toContain('### Antigravity rendering');
+    expect(claudeOut).not.toContain('ask_question.question');
+    expect(claudeOut).not.toContain('GitHub-Flavored Markdown');
+  });
+});

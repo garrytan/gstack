@@ -4,6 +4,7 @@ export function generateAskUserFormat(ctx: TemplateContext): string {
   // Q3 (#2719, PR #2729): office-hours asks open-ended diagnostic questions, which have no option set.
   const openQuestions = ctx.skillName === 'office-hours';
   const planReview = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'].includes(ctx.skillName);
+  const isAgy = ctx.host === 'agy';
   return `## AskUserQuestion Format
 
 ### Tool resolution (read first)
@@ -42,9 +43,37 @@ Layout: a \`D<N>\` title; an explicit reply line listing the offered selectors; 
 
 **One-way / destructive confirmations in prose.** A one-way door (irreversible or destructive: delete, force-push, drop, overwrite) makes prose a WEAKER gate than the tool, so strengthen it: require an explicit typed confirmation (the exact option letter or word), state plainly what is irreversible, and NEVER proceed on a vague, partial or ambiguous reply — re-ask. Silence or "ok"/"sure" without the explicit choice is not-yet-confirmed.
 
-### Format
+${isAgy ? `### Antigravity rendering
 
-Every AskUserQuestion is a decision brief and must be sent as tool_use, not prose — unless the documented failure fallback above applies (interactive session + the call is unavailable/erroring), when the prose fallback is the correct output.
+On Antigravity, \`ask_question.question\` collapses all newlines into spaces and strips Markdown, turning multi-line briefs into one wall of text. For every interactive decision brief (even where terse/concise nudges or "tool_use, not prose" apply):
+1. Print the full decision brief in visible chat text **first** as GitHub-Flavored Markdown (headings, blank lines between options \`A)\`/\`B)\`/\`C)\`/\`D)\`, and \`- ✅\` / \`- ❌\` bullet lists so every field and choice renders on its own line).
+2. In the **same turn**, immediately call \`ask_question\` with ONLY a single-line title in \`question\` (\`D<N> — <one-line question title>\`) and concise single-line labels in \`options\` (\`["A) <option label> (recommended)", "B) <option label>", ...]\`). Never put multi-line text, \`ELI10:\`, \`Pros / cons:\`, \`✅\`/\`❌\`, or \`Net:\` inside \`ask_question.question\`. When \`QUESTION_TUNING: true\`, append \`<gstack-qid:{question_id}>\` to the \`Net:\` line in the Markdown brief.
+
+` : ''}### Format
+
+${isAgy ? `Every AskUserQuestion is a decision brief. Follow \`### Antigravity rendering\` above: emit the Markdown brief in chat first, then call \`ask_question\` with a one-line title and short \`options\` (unless the failure fallback applies).
+
+\`\`\`markdown
+### D<N> — <one-line title>
+
+- **Project/branch/task:** <1 grounding sentence using _BRANCH>
+- **ELI10:** <plain English, 2-4 sentences, name the stakes>
+- **Stakes if we pick wrong:** <1 sentence: what breaks or is lost>
+- **Recommendation:** <choice> because <one-line reason>
+- **Completeness:** A=X/10, B=Y/10 (or kind-note below)
+
+**Pros / cons:**
+
+**A) <option label> (recommended)**
+- ✅ <pro — concrete, observable, ≥40 chars>
+- ❌ <con — honest, ≥40 chars>
+
+**B) <option label>**
+- ✅ <pro>
+- ❌ <con>
+
+**Net:** <one-line synthesis of the tradeoff>
+\`\`\`` : `Every AskUserQuestion is a decision brief and must be sent as tool_use, not prose — unless the documented failure fallback above applies (interactive session + the call is unavailable/erroring), when the prose fallback is the correct output.
 
 \`\`\`
 D<N> — <one-line question title>
@@ -61,7 +90,7 @@ B) <option label>
   ✅ <pro>
   ❌ <con>
 Net: <one-line synthesis of what you're actually trading off>
-\`\`\`
+\`\`\``}
 
 ${ctx.skillName === 'plan-eng-review'
   ? 'D-numbering: exclude the initial target menu. Start `D1` at the first later brief; increment through preamble, prerequisite, inline /office-hours, preparation, complexity and review. Never reset between stages or on return. This is a model-maintained counter.'
@@ -73,13 +102,13 @@ Completeness: use \`Completeness: N/10\` only when options differ in coverage. 1
 
 Accepted shortcuts leave a trail: when the user selects an option that is BOTH Completeness ≤ 7 AND a durable-scope call (architecture or scope-cut, never a turn-level choice), log it via \`gstack-decision-log\` with the ceiling and the upgrade trigger in the rationale, and, while implementing that option (same edit, no follow-up question), mark each cut corner in code with \`gstack-shortcut(dec-<id>): <ceiling>, upgrade when <trigger>\` in the language's comment syntax. Never agent-initiated: the marker exists only downstream of the user's explicit choice. /retro harvests these into a debt ledger, joined on the decision id.
 
-\`Pros / cons:\` in question text; descriptions use literal ✅/❌ bullets, not Pro:/Con:. Each real option: ≥2 pros and ≥1 con, ≥40 chars each. One-way/destructive escape: \`✅ No cons — this is a hard-stop choice\`.
+${isAgy ? '`Pros / cons:` in chat Markdown above `ask_question` (never in `question`); blank line per option, literal `- ✅`/`- ❌` bullets, not Pro:/Con:. Each real option: ≥2 pros and ≥1 con, ≥40 chars each. Hard-stop escape: `✅ No cons — this is a hard-stop choice`.' : '`Pros / cons:` in question text; descriptions use literal ✅/❌ bullets, not Pro:/Con:. Each real option: ≥2 pros and ≥1 con, ≥40 chars each. One-way/destructive escape: `✅ No cons — this is a hard-stop choice`.'}
 
 Neutral posture: \`Recommendation: <default> — this is a taste call, no strong preference either way\`; \`(recommended)\` STAYS on the default option for AUTO_DECIDE.
 
 Effort both-scales: when an option involves effort, label both human-team and CC+gstack time, e.g. \`(human: ~2 days / CC: ~15 min)\`, so AI compression is visible at decision time.
 
-\`Net:\` line closes question text. Per-skill instructions may add stricter rules.
+${isAgy ? '`Net:` closes the Markdown brief above `ask_question`. Per-skill rules may be stricter.' : '`Net:` line closes question text. Per-skill instructions may add stricter rules.'}
 
 ### Handling 5+ options — split, never drop
 
@@ -111,17 +140,18 @@ ${planReview ? `Before emitting a tool or prose decision brief, verify:
 - [ ] Resolve unresolved adoption/disposition prerequisites before implementation-policy choices. Hold other approved values fixed and other choices pending across ALL options.
 - [ ] Keep routine mechanics and code/tests/docs establishing the same chosen behavior together; do not demand extra approvals for them. Score completeness within that one decision.
 - [ ] Format above: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), coverage Completeness or kind-note, ≥2 ✅/≥1 ❌ per option at ≥40 chars (or hard-stop escape), human/CC effort when needed, and Net.
-- [ ] Follow Tool resolution: tool call unless Conductor or documented prose fallback; prose includes the mandatory triad + explicit reply selectors, then STOP. Spawned sessions follow their auto-choice rule.
+${isAgy ? `- [ ] Follow Tool resolution and Antigravity rendering (chat Markdown brief + one-line \`ask_question.question\`); fallback prose needs triad, selectors, STOP; spawned auto-chooses.` : `- [ ] Follow Tool resolution: tool call unless Conductor or documented prose fallback; prose includes the mandatory triad + explicit reply selectors, then STOP. Spawned sessions follow their auto-choice rule.`}
 - [ ] Write non-ASCII directly, not \\u-escaped. For 5+ options, split/batch into ≤4 without dropping; check dependencies and stop the chain immediately on Hold.` : `Before calling AskUserQuestion, verify:
 - [ ] D<N> header present
 - [ ] ELI10 paragraph present (stakes line too)
 - [ ] Recommendation line present with concrete reason
 - [ ] Completeness scored (coverage) OR kind-note present (kind)
-- [ ] \`Pros / cons:\` in question; options: ≥2 ✅, ≥1 ❌, ≥40 chars/bullet (or escape)
+${isAgy ? `- [ ] \`Pros / cons:\` in chat Markdown above \`ask_question\` (blank line per option, \`- ✅\` / \`- ❌\` bullets, ≥2 ✅, ≥1 ❌, ≥40 chars/bullet or escape)` : `- [ ] \`Pros / cons:\` in question; options: ≥2 ✅, ≥1 ❌, ≥40 chars/bullet (or escape)`}
 - [ ] (recommended) label on one option (even for neutral-posture)
 - [ ] Dual-scale effort labels on effort-bearing options (human/CC)
-- [ ] \`Net:\` closes question text
-- [ ] You are calling the tool, not writing prose — unless \`CONDUCTOR_SESSION: true\` (then prose is the DEFAULT, not the tool) OR the documented failure fallback applies (then: the prose fallback's mandatory triad + a "reply with a letter" instruction, then STOP); in \`SESSION_KIND: spawned\` or \`unattended\` (the echoed STATUS line only) you should never reach this checklist — auto-choose the recommended option, no tool call, no prose
+${isAgy ? `- [ ] \`Net:\` closes the Markdown brief above \`ask_question\`
+- [ ] Chat Markdown brief printed first before \`ask_question\`, with \`question\` as a single-line title and concise \`options\` — unless \`CONDUCTOR_SESSION: true\` (prose default) OR failure fallback (triad + letter prompt, STOP); in \`SESSION_KIND: spawned\` or \`unattended\` (echoed STATUS line only) auto-choose, no tool call, no prose` : `- [ ] \`Net:\` closes question text
+- [ ] You are calling the tool, not writing prose — unless \`CONDUCTOR_SESSION: true\` (then prose is the DEFAULT, not the tool) OR the documented failure fallback applies (then: the prose fallback's mandatory triad + a "reply with a letter" instruction, then STOP); in \`SESSION_KIND: spawned\` or \`unattended\` (the echoed STATUS line only) you should never reach this checklist — auto-choose the recommended option, no tool call, no prose`}
 - [ ] Non-ASCII characters (CJK / accents) written directly, NOT \\u-escaped
 - [ ] If you had 5+ options, you split (or batched into ≤4-groups) — did NOT drop any
 - [ ] If you split, you checked dependencies between options before firing the chain

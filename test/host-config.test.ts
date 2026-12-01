@@ -913,6 +913,8 @@ describe('Antigravity CLI host render', () => {
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
     const line = md.slice(glossary, md.indexOf('\n', glossary));
     expectTokens(line, ['`ask_question`', '`run_command`', '`view_file`', '`write_to_file`', '`replace_file_content`', '`grep_search`', '`find_by_name`', '`invoke_subagent`']);
+    expect(line).toContain('`ask_question.question` collapses newlines and strips Markdown');
+    expect(line).toContain('print multi-line briefs as Markdown in chat first');
   });
 
   test('frontmatter keeps only name and description, and every name equals its directory', () => {

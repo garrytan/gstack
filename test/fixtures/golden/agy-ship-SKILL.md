@@ -12,7 +12,7 @@ description: |
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `50e185c5cf74` (AskUserQuestion format, voice, writing, completeness and completion rules). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
+This skill follows gstack shared preamble `f1e441bdb78a` (AskUserQuestion format, voice, writing, completeness and completion rules). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
 
 ## Preamble (run first)
 
@@ -23,7 +23,7 @@ This skill follows gstack shared preamble `50e185c5cf74` (AskUserQuestion format
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "ship" --model "gemini"
 ```
 
-**Antigravity tool names:** `AskUserQuestion` means your `ask_question` tool (options as choices); there is no `mcp__*__AskUserQuestion` variant. The Bash tool means `run_command`, the Read tool `view_file`, the Write tool `write_to_file`, the Edit tool `replace_file_content` (`multi_replace_file_content` for several edits in one file), Grep `grep_search`, Glob `find_by_name`, and the Agent tool `invoke_subagent`. There is no Skill tool: load a skill by reading its SKILL.md with `view_file`. If a step says to call `ExitPlanMode`, tell the user the plan is ready and wait. `view_file` can return only part of a long file: when a SKILL.md or a file it tells you to read ends before its last line, read the remaining line ranges before acting on it.
+**Antigravity tool names:** `AskUserQuestion` means `ask_question` (no `mcp__*__AskUserQuestion` variant); `ask_question.question` collapses newlines and strips Markdown, so print multi-line briefs as Markdown in chat first and pass a one-line title in `question` with short `options`. Map: Bash=`run_command`, Read=`view_file`, Write=`write_to_file`, Edit=`replace_file_content` (`multi_replace_file_content` for multiple edits), Grep=`grep_search`, Glob=`find_by_name`, Agent=`invoke_subagent`. No Skill tool: read SKILL.md via `view_file`. On `ExitPlanMode`, say the plan is ready and wait. If `view_file` returns only part of a long file, read the remaining line ranges before acting.
 
 Read the echoed `KEY: value` STATUS lines — they drive every preamble rule
 below. **Degraded mode:** if `SKILL_START_PROTO: 1` is missing from the output

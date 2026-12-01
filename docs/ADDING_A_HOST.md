@@ -238,7 +238,10 @@ runtime root `~/.gemini/antigravity-cli/skills/gstack` with `.source-path` for
 turns each name into a slash command, and has `/plan`, `/diff`, `/skills` and
 other built-ins), frontmatter limited to `name` and `description`, the Gemini
 model overlay, and a one-paragraph tool glossary ahead of the preamble's STATUS
-rules. The glossary also tells the agent to keep reading when `view_file`
+rules. Because Antigravity's `ask_question` UI collapses newlines and strips
+Markdown inside `question`, `agy` skills also emit formatted Markdown decision
+briefs in chat before calling `ask_question` with a single-line title and
+concise option labels. The glossary also tells the agent to keep reading when `view_file`
 returns only part of a long SKILL.md: users report a first read that stops at
 800 lines ([forum](https://discuss.ai.google.dev/t/make-the-800-line-forced-first-read-in-view-file-configurable-or-opt-out/172257)),
 which Google's docs do not state, so the rendered text names no number.
@@ -277,8 +280,8 @@ Disposition of the community attempts:
 Unverified without a real Antigravity CLI (why it is not `full`): that the
 CLI follows symlinked skill directories, that it does not import the runtime
 root's extra markdown files (`ETHOS.md`, `review/*.md`) as skills, the
-partial-read behavior of `view_file` on long skills, `ask_question` option
-handling, and an upgrade from an existing install.
+partial-read behavior of `view_file` on long skills, and an upgrade from an
+existing install.
 
 ## Gemini CLI (#1247)
 
