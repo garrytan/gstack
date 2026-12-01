@@ -165,6 +165,7 @@ var KNOWN_HOOKS = {
   "autoplan-stop-gate-publish": { source: "gstack-autoplan-gate", event: "PreToolUse", matcher: "Bash", relpath: "hosts/claude/hooks/autoplan-stop-gate-publish" },
   "codex-skill-route-hook":   { source: "gstack-skill-route", event: "UserPromptSubmit", matcher: "", relpath: "hosts/codex/hooks/codex-skill-route-hook", host: "codex" },
   "codex-destructive-guard-hook": { source: "gstack-destructive-guard", event: "PreToolUse", matcher: "Bash", relpath: "hosts/codex/hooks/codex-destructive-guard-hook", host: "codex" },
+  "codex-freeze-hook":        { source: "gstack-freeze", event: "PreToolUse", matcher: "apply_patch", relpath: "hosts/codex/hooks/codex-freeze-hook", host: "codex" },
   "codex-skill-contract-stop-hook": { source: "gstack-skill-contract", event: "Stop", matcher: "", relpath: "hosts/codex/hooks/codex-skill-contract-stop-hook", host: "codex" }
 };
 // GSTACK_HOOKS_FORMAT=codex: the file is Codex hooks.json, and only rows with
@@ -271,13 +272,20 @@ function gsCodexConfigClash() {
 // or "*" as every tool, [A-Za-z0-9_|] as exact names and anything else as an
 // unanchored regex (Rust syntax: a leading (?i), (?m) or (?s) group and \A / \z
 // are translated). A matcher JS still cannot compile counts as a clash
-// (refusal is the safe side). Bash, the only tool a Codex row names, has no matcher aliases.
+// (refusal is the safe side). Codex matches apply_patch against Edit and Write
+// aliases in PreToolUse matchers, while Bash has no matcher aliases.
+var CODEX_MATCHER_ALIASES = { apply_patch: ["apply_patch", "Edit", "Write"] };
 function gsCodexClashRow(cmd, event, matcher) {
   var b = gsBaseOf(cmd);
   var row = Object.prototype.hasOwnProperty.call(KNOWN_HOOKS, b) ? KNOWN_HOOKS[b] : null;
   if (!row || !gsOwnedRow(cmd, event, row.matcher)) return null;
   if (!row.matcher || matcher === undefined || matcher === null || matcher === "" || matcher === "*") return row;
-  var tools = row.matcher.split("|");
+  var tools = [];
+  row.matcher.split("|").forEach(function (t) {
+    (CODEX_MATCHER_ALIASES[t] || [t]).forEach(function (alias) {
+      if (tools.indexOf(alias) < 0) tools.push(alias);
+    });
+  });
   if (/^[A-Za-z0-9_|]+$/.test(matcher)) {
     var names = matcher.split("|");
     return tools.some(function (t) { return names.indexOf(t) >= 0; }) ? row : null;

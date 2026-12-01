@@ -88,7 +88,7 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     const r = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toMatch(/claude\s+full\s+global\s+updated\s+1\.91\.10\.0 -> 1\.91\.14\.0/);
-    expect(r.stdout).toMatch(/codex\s+experimental\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0/);
+    expect(r.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0/);
     expect((lstatSync(file).mode & 0o777).toString(8)).toBe('600');
   }, 90_000);
 

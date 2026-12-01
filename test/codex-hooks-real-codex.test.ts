@@ -42,6 +42,7 @@ function install(): void {
   const shims = path.join(ROOT, 'hosts', 'codex', 'hooks');
   hook(['ensure-event', '--event', 'UserPromptSubmit', '--command', path.join(shims, 'codex-skill-route-hook'), '--source', 'gstack-skill-route', '--timeout', '5']);
   hook(['ensure-event', '--event', 'PreToolUse', '--command', path.join(shims, 'codex-destructive-guard-hook'), '--source', 'gstack-destructive-guard', '--matcher', 'Bash', '--timeout', '10']);
+  hook(['ensure-event', '--event', 'PreToolUse', '--command', path.join(shims, 'codex-freeze-hook'), '--source', 'gstack-freeze', '--matcher', 'apply_patch', '--timeout', '10']);
   hook(['ensure-event', '--event', 'Stop', '--command', path.join(shims, 'codex-skill-contract-stop-hook'), '--source', 'gstack-skill-contract', '--timeout', '10']);
   const skills = path.join(dir, 'skills', 'gstack-review');
   fs.mkdirSync(skills, { recursive: true });
@@ -192,6 +193,93 @@ test("removing gstack's group before yours leaves an empty group, and Codex stil
     expect(fs.readFileSync(routeLog(), 'utf8')).toMatch(/event=routed skill=review .*host=codex/);
     expect(out).not.toMatch(/blocked|exit code 2|syntax error/i);
   }, 90_000);
+
+  test('real Codex enforces /freeze on apply_patch: blocks outside writes and moves, allows inside, allows after /unfreeze', async () => {
+    install();
+    const work = path.join(dir, 'freeze-work');
+    const allowed = path.join(work, 'allowed');
+    fs.mkdirSync(allowed, { recursive: true });
+    fs.writeFileSync(path.join(allowed, 'inside.txt'), 'old\n');
+    const state = path.join(dir, 'state');
+    const set = spawnSync('bash', [path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh'), 'set', allowed], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: state },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(set.status, set.stderr).toBe(0);
+
+    const runApplyPatch = async (patch: string, extraArgs: string[] = ['--dangerously-bypass-hook-trust']) => {
+      const sse = (data: Record<string, unknown>) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+      let turn = 0;
+      let toolOutput = '';
+      const server = Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        async fetch(req) {
+          const body = JSON.parse(await req.text());
+          turn++;
+          const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
+          if (turn === 1) {
+            const item = { type: 'custom_tool_call', id: 'ctc_1', call_id: 'call_ap', name: 'apply_patch', input: patch };
+            return new Response(sse({ type: 'response.created', response: { id: 'resp_1' } })
+              + sse({ type: 'response.output_item.done', output_index: 0, item })
+              + sse({ type: 'response.completed', response: { id: 'resp_1', usage } }), { headers: { 'content-type': 'text/event-stream' } });
+          }
+          const outItem = (body.input ?? []).find((x: any) => x.call_id === 'call_ap' && String(x.type ?? '').includes('output'));
+          toolOutput = String(outItem?.output ?? '');
+          const item = { type: 'message', id: 'msg_2', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done', annotations: [] }] };
+          return new Response(sse({ type: 'response.created', response: { id: 'resp_2' } })
+            + sse({ type: 'response.output_item.done', output_index: 0, item })
+            + sse({ type: 'response.completed', response: { id: 'resp_2', usage } }), { headers: { 'content-type': 'text/event-stream' } });
+        },
+      });
+      let stderr = '';
+      try {
+        // Use danger-full-access in this hermetic local-stub test: Ubuntu 24.04 CI runners
+        // restrict unprivileged user namespaces for bubblewrap under workspace-write, which
+        // would block even allowed apply_patch writes after the PreToolUse hook approves.
+        const child = spawn('codex', ['exec', '--skip-git-repo-check', ...extraArgs, '-m', 'gpt-6.2-sol', '-s', 'danger-full-access',
+          '-c', 'model_provider=gstack_stub',
+          '-c', `model_providers.gstack_stub={name="stub",base_url="http://127.0.0.1:${server.port}/v1",wire_api="responses"}`, 'apply the patch'], {
+          cwd: work,
+          stdio: ['ignore', 'ignore', 'pipe'],
+          env: {
+            PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash',
+            GSTACK_STATE_ROOT: state, GSTACK_INSTALLED_SKILLS_DIR: path.join(home(), 'skills'),
+          },
+        });
+        child.stderr.on('data', d => { stderr += d; });
+        const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+        await new Promise(resolve => child.on('exit', resolve));
+        clearTimeout(killer);
+      } finally {
+        server.stop(true);
+      }
+      return { toolOutput, stderr };
+    };
+
+    const blockedAdd = await runApplyPatch('*** Begin Patch\n*** Add File: outside.txt\n+nope\n*** End Patch');
+    expect(fs.existsSync(path.join(work, 'outside.txt')), blockedAdd.toolOutput + '\n' + blockedAdd.stderr).toBe(false);
+    expect(blockedAdd.toolOutput, blockedAdd.stderr).toContain('[freeze] Blocked');
+
+    const blockedMove = await runApplyPatch('*** Begin Patch\n*** Update File: allowed/inside.txt\n*** Move to: escaped.txt\n@@\n-old\n+new\n*** End Patch');
+    expect(fs.existsSync(path.join(work, 'escaped.txt')), blockedMove.toolOutput + '\n' + blockedMove.stderr).toBe(false);
+    expect(fs.readFileSync(path.join(allowed, 'inside.txt'), 'utf8')).toBe('old\n');
+    expect(blockedMove.toolOutput, blockedMove.stderr).toContain('[freeze] Blocked');
+
+    const allowedAdd = await runApplyPatch('*** Begin Patch\n*** Add File: allowed/ok.txt\n+yes\n*** End Patch');
+    expect(fs.existsSync(path.join(allowed, 'ok.txt')), allowedAdd.toolOutput + '\n' + allowedAdd.stderr).toBe(true);
+    expect(allowedAdd.toolOutput, allowedAdd.stderr).not.toContain('[freeze] Blocked');
+
+    const clear = spawnSync('bash', [path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh'), 'clear'], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: state },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(clear.status, clear.stderr).toBe(0);
+    const afterUnfreeze = await runApplyPatch('*** Begin Patch\n*** Add File: outside.txt\n+after-unfreeze\n*** End Patch');
+    expect(fs.existsSync(path.join(work, 'outside.txt')), afterUnfreeze.toolOutput + '\n' + afterUnfreeze.stderr).toBe(true);
+  }, 180_000);
 
   test('negative controls: an unknown key makes Codex skip the whole file, and untrusted hooks never run', async () => {
     install();

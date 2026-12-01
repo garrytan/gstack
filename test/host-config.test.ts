@@ -717,7 +717,7 @@ describe('host contract: one tier vocabulary everywhere', () => {
 
   test('only hosts that run gstack hooks claim enforced safety', () => {
     for (const c of ALL_HOST_CONFIGS) {
-      expect(c.capabilities.safetyHooks).toBe(c.name === 'claude' ? 'enforced' : 'advisory');
+      expect(c.capabilities.safetyHooks).toBe(c.name === 'claude' || c.name === 'codex' ? 'enforced' : 'advisory');
     }
   });
 

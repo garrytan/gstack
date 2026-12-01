@@ -34,8 +34,10 @@ function settingsHook(args: string[], env: Record<string, string> = {}) {
 const runtime = () => path.join(dir, 'skills', 'gstack');
 const ROUTE_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook');
 const GUARD_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
+const FREEZE_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-freeze-hook');
 const ensureRoute = (root?: string) => settingsHook(['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(root), '--source', 'gstack-skill-route', '--timeout', '5']);
 const ensureGuard = (root?: string) => settingsHook(['ensure-event', '--event', 'PreToolUse', '--command', GUARD_CMD(root), '--source', 'gstack-destructive-guard', '--matcher', 'Bash', '--timeout', '10']);
+const ensureFreeze = (root?: string) => settingsHook(['ensure-event', '--event', 'PreToolUse', '--command', FREEZE_CMD(root), '--source', 'gstack-freeze', '--matcher', 'apply_patch', '--timeout', '10']);
 
 const USER_FILE = {
   description: 'my hooks',
@@ -68,12 +70,14 @@ describe('gstack-settings-hook: Codex hooks.json format', () => {
     writeUser();
     expect(ensureRoute().out).toContain('OK: UserPromptSubmit hook registered (source: gstack-skill-route)');
     expect(ensureGuard().out).toContain('OK: PreToolUse hook registered (source: gstack-destructive-guard)');
+    expect(ensureFreeze().out).toContain('OK: PreToolUse hook registered (source: gstack-freeze)');
     const doc = read();
     expect(doc.description).toBe('my hooks');
     expect(doc.hooks.Stop).toEqual(USER_FILE.hooks.Stop);
     expect(doc.hooks.PreToolUse[0]).toEqual(USER_FILE.hooks.PreToolUse[0]);
     expect(doc.hooks.UserPromptSubmit[0]).toEqual(USER_FILE.hooks.UserPromptSubmit[0]);
     expect(doc.hooks.PreToolUse[1]).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: GUARD_CMD(), timeout: 10 }] });
+    expect(doc.hooks.PreToolUse[2]).toEqual({ matcher: 'apply_patch', hooks: [{ type: 'command', command: FREEZE_CMD(), timeout: 10 }] });
     expect(doc.hooks.UserPromptSubmit[1]).toEqual({ hooks: [{ type: 'command', command: ROUTE_CMD(), timeout: 5 }] });
     expect(JSON.stringify(doc)).not.toContain('_gstack_source');
     codexKeysOnly(doc);
@@ -344,6 +348,16 @@ describe('gstack-settings-hook: hardening after #4512 and #4522 (GST-3197)', () 
     for (const matcher of ['PowerShell', '^Edit$', 'apply_patch|Write', '(?i)^Edit$', '\\AEdit\\z']) {
       declare(matcher);
       expect({ matcher, code: ensureGuard().code }).toEqual({ matcher, code: 0 });
+    }
+    for (const matcher of ['apply_patch', 'Edit', 'Write', 'Edit|Write', '^Edit$', '(?i)^write$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      const clash = ensureFreeze();
+      expect({ matcher, code: clash.code }).toEqual({ matcher, code: 3 });
+      expect(clash.out).toContain('already declares gstack hook gstack-freeze under [hooks.PreToolUse], and Codex would run it twice');
+    }
+    for (const matcher of ['Bash', 'PowerShell', '^Bash$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      expect({ matcher, code: ensureFreeze().code }).toEqual({ matcher, code: 0 });
     }
   });
 

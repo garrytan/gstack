@@ -3103,13 +3103,14 @@ describe('Codex generation (--host codex)', () => {
     expect(frontmatter).toContain('YC Office Hours');
   });
 
-  test('hook skills have safety prose and no hooks: in frontmatter', () => {
+  test('hook skills omit Claude-only frontmatter hooks and false advisory banner on Codex', () => {
     const HOOK_SKILLS = ['gstack-careful', 'gstack-freeze', 'gstack-guard'];
     for (const skillName of HOOK_SKILLS) {
       const content = fs.readFileSync(path.join(AGENTS_DIR, skillName, 'SKILL.md'), 'utf-8');
-      // Must have safety advisory prose
-      expect(content).toContain('Safety Advisory');
-      // Must NOT have hooks: in frontmatter
+      // Codex enforces /careful and /freeze via hooks.json (safetyHooks: 'enforced'),
+      // so generated Codex skills must not carry the hookless "not enforced" banner.
+      expect(content).not.toContain('not enforced on OpenAI Codex CLI');
+      // Must NOT have Claude frontmatter hooks:
       const fmEnd = content.indexOf('\n---', 4);
       const frontmatter = content.slice(4, fmEnd);
       expect(frontmatter).not.toContain('hooks:');

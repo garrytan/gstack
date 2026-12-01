@@ -37,13 +37,14 @@ const run = (script: string, env: Record<string, string> = {}) => {
 };
 
 describe('setup: Codex hook registration', () => {
-  test('both Codex hooks resolve through _hook_command_path against the Codex runtime root, which links hosts/codex/hooks', () => {
+  test('all four Codex hooks resolve through _hook_command_path against the Codex runtime root, which links hosts/codex/hooks', () => {
     expect(setupSrc).toContain('CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"');
     expect(setupSrc).toContain('CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"');
+    expect(setupSrc).toContain('CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"');
     expect(setupSrc).toContain('CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"');
     expect(fnBody('create_codex_runtime_root')).toContain('_link_or_copy "$gstack_dir/hosts/codex/hooks" "$codex_gstack/hosts/codex/hooks"');
     expect(fnBody('_skill_hook_gate')).toContain('if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi');
-    for (const f of ['codex-skill-route-hook', 'codex-destructive-guard-hook', 'codex-skill-contract-stop-hook']) {
+    for (const f of ['codex-skill-route-hook', 'codex-destructive-guard-hook', 'codex-freeze-hook', 'codex-skill-contract-stop-hook']) {
       expect(fs.statSync(path.join(ROOT, 'hosts', 'codex', 'hooks', f)).mode & 0o111).toBeTruthy();
     }
   });
@@ -63,6 +64,13 @@ describe('setup: Codex hook registration', () => {
     const guard = shim('codex-destructive-guard-hook', payloads.PreToolUse);
     expect(guard.status).toBe(0);
     expect(JSON.parse(guard.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    const allowed = path.join(dir, 'allowed');
+    fs.mkdirSync(allowed, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state', 'freeze-dir.txt'), allowed + '\n');
+    const freeze = shim('codex-freeze-hook', { ...payloads.PreToolUseApplyPatch, cwd: dir });
+    expect(freeze.status, freeze.stderr).toBe(0);
+    expect(JSON.parse(freeze.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     for (const [name, payload] of [['codex-skill-route-hook', payloads.UserPromptSubmit], ['codex-skill-contract-stop-hook', { hook_event_name: 'Stop', stop_hook_active: false }]] as const) {
       const r = shim(name, payload);
       expect({ name, status: r.status, stderr: r.stderr }).toEqual({ name, status: 0, stderr: expect.not.stringMatching(/Cannot find|ResolveMessage|error:/i) });
@@ -70,7 +78,7 @@ describe('setup: Codex hook registration', () => {
   });
 
   /** One gate run with Codex selected and Claude not: SETTINGS_HOOK is empty, as setup leaves it for --host codex. */
-  function gate(key: 'skill_routing' | 'destructive_guard' | 'skill_contracts', mode: string, env: Record<string, string> = {}, noTeam = 0) {
+  function gate(key: 'skill_routing' | 'destructive_guard' | 'skill_contracts' | 'freeze', mode: string, env: Record<string, string> = {}, noTeam = 0) {
     const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
     const script = [
       'set -e',
@@ -83,10 +91,13 @@ describe('setup: Codex hook registration', () => {
       'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"; CODEX_GSTACK="' + runtimeRoot + '"',
       'CODEX_ROUTE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-skill-route-hook"',
       'CODEX_GUARD_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-destructive-guard-hook"',
+      'CODEX_FREEZE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-freeze-hook"',
       'CODEX_CONTRACT_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-skill-contract-stop-hook"',
       fnBody('_codex_hook_gate'),
       fnBody('_skill_hook_gate'),
-      '_skill_hook_gate ' + key + ' "$1" GSTACK_X Event "" source 5 "what"',
+      key === 'freeze'
+        ? '_codex_hook_gate freeze "$1" "/freeze"'
+        : '_skill_hook_gate ' + key + ' "$1" GSTACK_X Event "" source 5 "what"',
     ].join('\n');
     fs.mkdirSync(path.dirname(hooksFile()), { recursive: true });
     const r = spawnSync('bash', ['-c', script, 'gate', mode], {
@@ -100,8 +111,13 @@ describe('setup: Codex hook registration', () => {
     expect(routing.code).toBe(0);
     expect(routing.out).toContain('registered Codex UserPromptSubmit hook in ' + hooksFile() + ' (on via flag; turn off: gstack-config set skill_routing off, or ./setup --no-skill-routing)');
     expect(gate('destructive_guard', 'on').out).toContain('registered Codex PreToolUse hook');
+    expect(gate('freeze', 'on').out).toContain('registered Codex PreToolUse hook (apply_patch)');
+    expect(gate('freeze', 'on')).toEqual({ code: 0, out: '' });
     expect(hooks().UserPromptSubmit).toEqual([{ hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-skill-route-hook$/), timeout: 5 }] }]);
-    expect(hooks().PreToolUse).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-destructive-guard-hook$/), timeout: 10 }] }]);
+    expect(hooks().PreToolUse).toEqual([
+      { matcher: 'Bash', hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-destructive-guard-hook$/), timeout: 10 }] },
+      { matcher: 'apply_patch', hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-freeze-hook$/), timeout: 10 }] },
+    ]);
     expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
     expect(gate('skill_contracts', 'on').out).toContain('registered Codex Stop hook in ' + hooksFile() + ' (on via flag; turn off: gstack-config set skill_contracts off, or ./setup --no-skill-contracts)');
     expect(hooks().Stop).toEqual([{ hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-skill-contract-stop-hook$/), timeout: 10 }] }]);
@@ -119,6 +135,10 @@ describe('setup: Codex hook registration', () => {
     gate('skill_contracts', 'on');
     gate('skill_contracts', 'off');
     expect(hooks().Stop).toBeUndefined();
+    gate('freeze', 'on');
+    expect(hooks().PreToolUse).toHaveLength(2);
+    gate('freeze', 'on', {}, 1);
+    expect(hooks().PreToolUse).toHaveLength(1);
     gate('destructive_guard', '', {}, 1);
     expect(hooks()).toEqual({});
   });
@@ -147,9 +167,10 @@ describe('gstack-uninstall and gstack-doctor with Codex hooks', () => {
     fs.mkdirSync(codex, { recursive: true });
     const user = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/my-guard', timeout: 3 }] };
     const ours = { matcher: 'Bash', hooks: [{ type: 'command', command: codex + '/skills/gstack/hosts/codex/hooks/codex-destructive-guard-hook', timeout: 10 }] };
+    const freeze = { matcher: 'apply_patch', hooks: [{ type: 'command', command: codex + '/skills/gstack/hosts/codex/hooks/codex-freeze-hook', timeout: 10 }] };
     const route = { hooks: [{ type: 'command', command: codex + '/skills/gstack/hosts/codex/hooks/codex-skill-route-hook', timeout: 5 }] };
     const contract = { hooks: [{ type: 'command', command: codex + '/skills/gstack/hosts/codex/hooks/codex-skill-contract-stop-hook', timeout: 10 }] };
-    fs.writeFileSync(path.join(codex, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [user, ours], UserPromptSubmit: [route], Stop: [contract] } }, null, 2));
+    fs.writeFileSync(path.join(codex, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [user, ours, freeze], UserPromptSubmit: [route], Stop: [contract] } }, null, 2));
     return { user };
   }
 
@@ -202,7 +223,7 @@ describe('gstack-uninstall and gstack-doctor with Codex hooks', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("gstack's Codex hooks in " + r.file);
     expect(r.stderr).not.toContain('WARNING');
-    expect(JSON.parse(fs.readFileSync(r.file, 'utf8'))).toEqual({ hooks: { PreToolUse: [{ hooks: [] }, user] } });
+    expect(JSON.parse(fs.readFileSync(r.file, 'utf8'))).toEqual({ hooks: { PreToolUse: [{ hooks: [] }, { hooks: [] }, user] } });
   });
 
   test("uninstall says so, naming the one handler to delete, when your handler sits inside gstack's group", () => {
@@ -230,10 +251,10 @@ describe('gstack-uninstall and gstack-doctor with Codex hooks', () => {
       'BIN="' + ROOT + '/bin"; SRC="' + ROOT + '"', fn, 'check_codex_hooks',
     ].join('\n');
     const codexHome = path.join(dir, 'home', '.codex');
-    expect(run(script, { CODEX_HOME: codexHome }).out).toBe('warn|codex hooks|destructive-guard no trust entry, skill-route no trust entry, skill-contract no trust entry (Codex skips a hook until it is trusted)|open Codex and trust them at its startup prompt or in /hooks\n');
+    expect(run(script, { CODEX_HOME: codexHome }).out).toBe('warn|codex hooks|destructive-guard no trust entry, freeze no trust entry, skill-route no trust entry, skill-contract no trust entry (Codex skips a hook until it is trusted)|open Codex and trust them at its startup prompt or in /hooks\n');
     const file = fs.realpathSync(path.join(codexHome, 'hooks.json'));
-    fs.writeFileSync(path.join(codexHome, 'config.toml'), '[hooks.state."' + file + ':pre_tool_use:1:0"]\ntrusted_hash = "sha256:a"\n[hooks.state."' + file + ':user_prompt_submit:0:0"]\ntrusted_hash = "sha256:b"\n[hooks.state."' + file + ':stop:0:0"]\ntrusted_hash = "sha256:c"\n');
-    expect(run(script, { CODEX_HOME: codexHome }).out).toBe('ok|codex hooks|destructive-guard trusted, skill-route trusted, skill-contract trusted (trust entry found; hash not checked)|\n');
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), '[hooks.state."' + file + ':pre_tool_use:1:0"]\ntrusted_hash = "sha256:a"\n[hooks.state."' + file + ':pre_tool_use:2:0"]\ntrusted_hash = "sha256:d"\n[hooks.state."' + file + ':user_prompt_submit:0:0"]\ntrusted_hash = "sha256:b"\n[hooks.state."' + file + ':stop:0:0"]\ntrusted_hash = "sha256:c"\n');
+    expect(run(script, { CODEX_HOME: codexHome }).out).toBe('ok|codex hooks|destructive-guard trusted, freeze trusted, skill-route trusted, skill-contract trusted (trust entry found; hash not checked)|\n');
     fs.writeFileSync(path.join(codexHome, 'hooks.json'), JSON.stringify({ hooks: {} }));
     expect(run(script, { CODEX_HOME: codexHome }).out).toBe('');
   });

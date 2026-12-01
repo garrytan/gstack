@@ -186,8 +186,8 @@ gstack_install_render_for() {
 # test/host-config.test.ts keeps this table equal to hosts/index.ts.
 gstack_host_tier() {
   case "$1" in
-    claude) echo full ;;
-    codex|kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes) echo experimental ;;
+    claude|codex) echo full ;;
+    kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes) echo experimental ;;
     slate|gbrain) echo instruction-only ;;
     *) echo unknown ;;
   esac
