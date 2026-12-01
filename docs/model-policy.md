@@ -289,7 +289,7 @@ reviews stay disabled; an unavailable model is reported, never silently replaced
 ## First completed outside review
 
 Policy setup and a completed review are different milestones. Install and
-authenticate the opposing CLI using the [host setup instructions](../README.md#install--about-30-seconds)
+authenticate the opposing CLI using the [host setup instructions](hosts.md#install-on-another-agent)
 before invoking a paid review. From Claude Code, use `/codex consult --role
 plan-review`. From Codex, use `/claude-code consult --role plan-review` (or its
 installed namespaced name). Ask it to challenge the plan and supply the full plan

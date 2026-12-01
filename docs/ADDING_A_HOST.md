@@ -145,7 +145,7 @@ name to the record first.
 
 Every host declares `tier` and `capabilities` (`scripts/host-config.ts`).
 One vocabulary is used everywhere: `./setup --help`, setup and `--status`
-rows, host errors, and the README host matrix, all checked against
+rows, host errors, and the [docs/hosts.md](hosts.md#install-on-another-agent) host matrix, all checked against
 `hosts/index.ts` by `test/host-config.test.ts`.
 
 | Tier | Meaning |
@@ -486,9 +486,9 @@ bun test test/host-config.test.ts
 The parameterized smoke tests automatically pick up the new host. They verify: output exists, no path leakage, valid frontmatter,
 freshness check passes, and outside-review skills match each host's exclusions.
 
-### 6. Update README.md and docs/hosts.md
+### 6. Update docs/hosts.md
 
-Add the new host's row to the README host matrix (tier, install command, first invocation, safety skills, outside-review needs, repair). Per-host notes live in [docs/hosts.md](hosts.md), not the README.
+Add the new host's row to the host matrix in [docs/hosts.md](hosts.md#install-on-another-agent) (tier, install command, first invocation, safety skills, outside-review needs, repair), along with any per-host notes. The root [README.md](../README.md) links to [docs/hosts.md](hosts.md) instead of keeping its own host matrix.
 
 ## Config field reference
 

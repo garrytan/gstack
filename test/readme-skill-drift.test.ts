@@ -11,7 +11,7 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DOCS = ['README.md', 'docs/why-gstack.md'];
-const EXTERNAL = new Set(['impeccable']);
+const EXTERNAL = new Set(['impeccable', 'plugin']);
 const REMOVED_LINE = /\b(removed|deleted|cut)\b/i;
 
 export function slashCommands(text: string): { name: string; line: number; removed: boolean }[] {
@@ -50,6 +50,7 @@ describe('front-door docs name only shipped skills', () => {
     expect(driftedCommands('`/cso` was removed after a plain prompt won.', known)).toEqual([]);
     expect(driftedCommands('See docs/skills.md, ~/.claude/skills/gstack, https://x.com/garrytan and /usr/local/bin/bun or /tmp/a.txt.', known)).toEqual([]);
     expect(driftedCommands('Run `/review`, then (/qa).', known)).toEqual([]);
+    expect(driftedCommands('Install with `/plugin marketplace add garrytan/gstack`.', known)).toEqual([]);
   });
 
   // Value: protects=README and why-gstack never advertise a skill that no longer ships;
