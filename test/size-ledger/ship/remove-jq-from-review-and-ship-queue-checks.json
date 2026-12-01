@@ -1,0 +1,4 @@
+{
+  "bytes": -31,
+  "why": "Remove jq dependency and use --ship-summary in Step 12 queue-aware pick"
+}

@@ -14,7 +14,7 @@
 // Usage:
 //   gstack-next-version --base <branch> --bump <major|minor|patch|micro> \
 //     --current-version <X.Y.Z.W> [--workspace-root <path>|null] \
-//     [--version-path <path>] [--json]
+//     [--version-path <path>] [--summary|--ship-summary] [--json]
 //
 // VERSION path resolution (monorepo support):
 //   1. --version-path <path> CLI flag (highest priority)
@@ -89,6 +89,24 @@ type Output = {
   warnings: string[];
   unknown_claims: number[];
   complete: boolean;
+};
+
+type SummaryOutput = {
+  branch_version: string | null;
+  version: string | null;
+  claimed_count: number;
+  offline: boolean;
+};
+
+type ShipSummaryOutput = {
+  version: string | null;
+  offline: boolean;
+  fallback: "git" | null;
+  complete: boolean;
+  unknown_claims: number[];
+  claimed: Array<{ pr: number; version: string }>;
+  active_siblings: Array<{ version: string }>;
+  warnings: string[];
 };
 
 const ACTIVE_SIBLING_MAX_AGE_S = 24 * 60 * 60;
@@ -464,13 +482,15 @@ function markActiveSiblings(siblings: Sibling[], baseVersion: Version): Sibling[
   });
 }
 
-function parseArgs(argv: string[]): { base: string; bump: Bump; current: string; workspaceRoot?: string; excludePR: number | null; versionPath?: string; help: boolean } {
+function parseArgs(argv: string[]): { base: string; bump: Bump; current: string; workspaceRoot?: string; excludePR: number | null; versionPath?: string; summary: boolean; shipSummary: boolean; help: boolean } {
   let base = "";
   let bump: Bump | "" = "";
   let current = "";
   let workspaceRoot: string | undefined;
   let excludePR: number | null = null;
   let versionPath: string | undefined;
+  let summary = false;
+  let shipSummary = false;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -479,13 +499,15 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     else if (a === "--current-version") current = argv[++i] ?? "";
     else if (a === "--workspace-root") workspaceRoot = argv[++i];
     else if (a === "--version-path") versionPath = argv[++i];
+    else if (a === "--summary") summary = true;
+    else if (a === "--ship-summary") shipSummary = true;
     else if (a === "--exclude-pr") {
       const n = Number(argv[++i]);
       excludePR = Number.isFinite(n) && n > 0 ? n : null;
     }
     else if (a === "-h" || a === "--help") help = true;
   }
-  if (help) return { base: "", bump: "micro", current: "", excludePR: null, help: true };
+  if (help) return { base: "", bump: "micro", current: "", excludePR: null, summary: false, shipSummary: false, help: true };
   if (!base) {
     // Detect the default branch instead of assuming main (local-only repos
     // on trunk/master work like GitHub repos on main). Same probe order as
@@ -520,7 +542,11 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     console.error(`Error: --bump must be major|minor|patch|micro (got ${bump})`);
     process.exit(2);
   }
-  return { base, bump: bump as Bump, current, workspaceRoot, excludePR, versionPath, help: false };
+  if (summary && shipSummary) {
+    console.error("Error: --summary and --ship-summary are mutually exclusive");
+    process.exit(2);
+  }
+  return { base, bump: bump as Bump, current, workspaceRoot, excludePR, versionPath, summary, shipSummary, help: false };
 }
 
 // Auto-detect: if --exclude-pr wasn't passed, check whether the current branch
@@ -742,11 +768,65 @@ function fetchGitClaimed(
   return claims;
 }
 
+function normalizeValidatedVersion(raw: string): string | null {
+  const parsed = parseVersion(raw);
+  return parsed ? fmtVersion(parsed, versionWidth(raw)) : null;
+}
+
+function readGitVersionLocal(ref: string, versionPath: string): string | null {
+  const r = runCommand("git", ["show", `${ref}:${versionPath}`]);
+  if (!r.ok) return null;
+  return normalizeValidatedVersion(extractVersion(r.stdout, versionPath));
+}
+
+function sanitizeShipWarning(warning: string): string {
+  return warning
+    .replace(/^(PR #\d+: VERSION is malformed) \(.*\)$/s, "$1")
+    .replace(/^(MR !\d+: VERSION malformed) \(.*\)$/s, "$1")
+    .replace(/^(PR #\d+: VERSION fetch failed) \(.*\)(; .*)$/s, "$1$2")
+    .replace(/^((?:gh pr|glab mr) list failed): .*$/s, "$1")
+    .replace(/^origin\/.+?: (VERSION unreadable even after a targeted fetch — .*?)(?:\. Run .*|$)/s, "remote branch: $1");
+}
+
+function buildSummaryOutput(
+  out: Pick<Output, "version" | "claimed" | "offline" | "complete">,
+  branchVersion: string | null,
+): SummaryOutput {
+  return {
+    branch_version: branchVersion ? normalizeValidatedVersion(branchVersion) : null,
+    version: out.complete && out.version ? normalizeValidatedVersion(out.version) : null,
+    claimed_count: out.claimed.length,
+    offline: Boolean(out.offline),
+  };
+}
+
+function buildShipSummaryOutput(
+  out: Pick<Output, "version" | "offline" | "fallback" | "complete" | "unknown_claims" | "claimed" | "active_siblings" | "warnings">,
+): ShipSummaryOutput {
+  return {
+    version: out.version ? normalizeValidatedVersion(out.version) : null,
+    offline: Boolean(out.offline),
+    fallback: out.fallback,
+    complete: Boolean(out.complete),
+    unknown_claims: out.unknown_claims,
+    claimed: out.claimed.flatMap((c) => {
+      const v = normalizeValidatedVersion(c.version);
+      return v ? [{ pr: c.pr, version: v }] : [];
+    }),
+    active_siblings: out.active_siblings.flatMap((s) => {
+      const v = normalizeValidatedVersion(s.version);
+      return v ? [{ version: v }] : [];
+    }),
+    warnings: out.warnings.map(sanitizeShipWarning),
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const redacted = args.summary || args.shipSummary;
   if (args.help) {
     console.log(
-      "Usage: gstack-next-version --base <branch> --bump <level> --current-version <X.Y.Z.W> [--workspace-root <path|null>] [--version-path <path>]",
+      "Usage: gstack-next-version --base <branch> --bump <level> --current-version <X.Y.Z.W> [--workspace-root <path|null>] [--version-path <path>] [--summary|--ship-summary]",
     );
     process.exit(0);
   }
@@ -758,31 +838,57 @@ async function main() {
   // allocate nothing; a broken configured source → stop with the reason.
   const src = resolveVersionSource(repoRoot, args.versionPath);
   if (src.outcome === "broken") {
-    console.error(`Error: version source is broken: ${src.reason}. Fix that file or its pin (gstack never substitutes 0.0.0.0).`);
+    console.error(
+      redacted
+        ? "Error: version source is broken."
+        : `Error: version source is broken: ${src.reason}. Fix that file or its pin (gstack never substitutes 0.0.0.0).`,
+    );
     process.exit(2);
   }
   if (src.outcome !== "valid") {
-    process.stdout.write(
-      JSON.stringify(
-        {
-          version: null,
-          no_version: true,
-          version_source: { outcome: src.outcome, path: src.path, reason: src.reason },
-          notice: noVersionNotice(src),
-          bump: args.bump,
-          warnings,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
+    const payload = args.summary
+      ? ({ branch_version: null, version: null, claimed_count: 0, offline: true } satisfies SummaryOutput)
+      : args.shipSummary
+        ? ({
+            version: null,
+            offline: true,
+            fallback: null,
+            complete: true,
+            unknown_claims: [],
+            claimed: [],
+            active_siblings: [],
+            warnings: [],
+          } satisfies ShipSummaryOutput)
+        : {
+            version: null,
+            no_version: true,
+            version_source: { outcome: src.outcome, path: src.path, reason: src.reason },
+            notice: noVersionNotice(src),
+            bump: args.bump,
+            warnings,
+          };
+    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
     return;
   }
   const versionPath = src.path!;
-  const baseVersion = args.current || readBaseVersion(args.base, versionPath, repoRoot, warnings);
+  let baseVersion: string;
+  if (args.current) {
+    baseVersion = args.current;
+  } else if (args.summary) {
+    const baseShort = args.base.replace(/^origin\//, "");
+    const localBase = readGitVersionLocal(`origin/${baseShort}`, versionPath);
+    if (!localBase) {
+      const payload: SummaryOutput = { branch_version: null, version: null, claimed_count: 0, offline: true };
+      process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+      return;
+    }
+    baseVersion = localBase;
+  } else {
+    baseVersion = readBaseVersion(args.base, versionPath, repoRoot, warnings);
+  }
   const baseParsed = parseVersion(baseVersion);
   if (!baseParsed) {
-    console.error(`Error: could not parse base version '${baseVersion}'`);
+    console.error(redacted ? "Error: could not parse base version." : `Error: could not parse base version '${baseVersion}'`);
     process.exit(2);
   }
   // The repo's own width governs everything downstream: a 3-digit repo must
@@ -864,7 +970,7 @@ async function main() {
   if (!complete) {
     const provisional = `provisional pick: the VERSION claims of PR ${unknownClaims.map((n) => `#${n}`).join(", ")} are unknown, so ${fmtVersion(finalVersion, width)} is not a verified slot and may collide; rerun, then ask the coordinator before stamping`;
     warnings.push(provisional);
-    console.error(`gstack-next-version: ${provisional}`);
+    if (!redacted) console.error(`gstack-next-version: ${provisional}`);
   }
   const out: Output = {
     version: fmtVersion(finalVersion, width),
@@ -883,6 +989,16 @@ async function main() {
     unknown_claims: unknownClaims,
     complete,
   };
+  if (args.summary) {
+    const summary = buildSummaryOutput(out, readGitVersionLocal("HEAD", versionPath));
+    process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
+    return;
+  }
+  if (args.shipSummary) {
+    const summary = buildShipSummaryOutput(out);
+    process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
+    return;
+  }
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }
 
@@ -890,7 +1006,18 @@ async function main() {
 // from lib/version-source so existing importers of this module keep working
 // unchanged.
 export { parseVersion, fmtVersion, bumpVersion, cmpVersion, versionWidth, extractVersion };
-export { pickNextSlot, markActiveSiblings, resolveVersionPath, fetchGitClaimed, fetchGithubClaimed, VERSION_FETCH_TIMEOUT_MS };
+export {
+  pickNextSlot,
+  markActiveSiblings,
+  resolveVersionPath,
+  fetchGitClaimed,
+  fetchGithubClaimed,
+  buildSummaryOutput,
+  buildShipSummaryOutput,
+  sanitizeShipWarning,
+  normalizeValidatedVersion,
+  VERSION_FETCH_TIMEOUT_MS,
+};
 
 // Only run main() when invoked as a script, not when imported by tests.
 if (import.meta.main) {

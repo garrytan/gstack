@@ -20,6 +20,10 @@ import {
   resolveVersionPath,
   fetchGitClaimed,
   fetchGithubClaimed,
+  buildSummaryOutput,
+  buildShipSummaryOutput,
+  sanitizeShipWarning,
+  normalizeValidatedVersion,
   VERSION_FETCH_TIMEOUT_MS,
 } from "../bin/gstack-next-version";
 
@@ -1415,6 +1419,502 @@ describe("sibling scan finds git worktrees outside the workspace_root layout (#4
       expect(run("null").siblings).toEqual([]);
     } finally {
       rmSync(stubDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("--summary and --ship-summary redaction", () => {
+  const NEXTVER = join(import.meta.dir, "..", "bin", "gstack-next-version");
+
+  const isolatedEnv = (stubDir: string, homeDir: string): Record<string, string> => {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      if (["GSTACK_HOME", "GSTACK_STATE_ROOT", "GSTACK_STATE_DIR", "CLAUDE_PLUGIN_DATA"].includes(k)) continue;
+      env[k] = v;
+    }
+    env.HOME = homeDir;
+    env.PATH = `${stubDir}:${process.env.PATH ?? ""}`;
+    return env;
+  };
+
+  test("buildSummaryOutput returns version:null when incomplete and rejects malformed versions", () => {
+    expect(
+      buildSummaryOutput(
+        {
+          version: "1.6.5.0",
+          claimed: [
+            { pr: 81, branch: "feat/a", version: "1.6.4.0", url: "https://example.invalid/81" },
+            { pr: 82, branch: "feat/b", version: "1.6.4.1" },
+          ],
+          offline: false,
+          complete: true,
+        },
+        "1.6.4.0",
+      ),
+    ).toEqual({
+      branch_version: "1.6.4.0",
+      version: "1.6.5.0",
+      claimed_count: 2,
+      offline: false,
+    });
+
+    expect(
+      buildSummaryOutput({ version: "1.6.5.0", claimed: [], offline: false, complete: false }, "1.6.4.0"),
+    ).toEqual({
+      branch_version: "1.6.4.0",
+      version: null,
+      claimed_count: 0,
+      offline: false,
+    });
+
+    expect(
+      buildSummaryOutput({ version: "not-a-version", claimed: [], offline: false, complete: true }, "CANARY_BAD_BRANCH_VALUE"),
+    ).toEqual({
+      branch_version: null,
+      version: null,
+      claimed_count: 0,
+      offline: false,
+    });
+
+    expect(normalizeValidatedVersion("1.2.3")).toBe("1.2.3");
+    expect(normalizeValidatedVersion("01.02.03.04")).toBe("1.2.3.4");
+    expect(normalizeValidatedVersion("invalid")).toBeNull();
+  });
+
+  test("buildShipSummaryOutput and sanitizeShipWarning strip paths, branches, URLs, and raw malformed text", () => {
+    expect(
+      buildShipSummaryOutput({
+        version: "1.6.6.0",
+        offline: false,
+        fallback: null,
+        complete: false,
+        unknown_claims: [83],
+        claimed: [{ pr: 81, branch: "private/branch", version: "1.6.4.0", url: "https://github.com/org/repo/pull/81" }],
+        active_siblings: [
+          {
+            path: "/Users/dev/private-worktree/wt",
+            branch: "private/sibling",
+            version: "1.6.5.0",
+            last_commit_ts: 1700000000,
+            has_open_pr: false,
+            is_active: true,
+          },
+        ],
+        warnings: [
+          "PR #82: VERSION is malformed (CANARY_RAW_PR_TEXT)",
+          "MR !14: VERSION malformed (CANARY_RAW_MR_TEXT)",
+          "PR #83: VERSION fetch failed (CANARY_STDERR_BODY); claim unknown, the slot may collide; rerun, then ask the coordinator",
+          "gh pr list failed: CANARY_GH_STDERR",
+          "origin/private-branch: VERSION unreadable even after a targeted fetch — counted as an UNKNOWN claim. Run `git fetch origin private-branch` and re-run to verify.",
+          "provisional pick: the VERSION claims of PR #83 are unknown, so 1.6.6.0 is not a verified slot and may collide; rerun, then ask the coordinator before stamping",
+        ],
+      }),
+    ).toEqual({
+      version: "1.6.6.0",
+      offline: false,
+      fallback: null,
+      complete: false,
+      unknown_claims: [83],
+      claimed: [{ pr: 81, version: "1.6.4.0" }],
+      active_siblings: [{ version: "1.6.5.0" }],
+      warnings: [
+        "PR #82: VERSION is malformed",
+        "MR !14: VERSION malformed",
+        "PR #83: VERSION fetch failed; claim unknown, the slot may collide; rerun, then ask the coordinator",
+        "gh pr list failed",
+        "remote branch: VERSION unreadable even after a targeted fetch — counted as an UNKNOWN claim",
+        "provisional pick: the VERSION claims of PR #83 are unknown, so 1.6.6.0 is not a verified slot and may collide; rerun, then ask the coordinator before stamping",
+      ],
+    });
+    expect(sanitizeShipWarning("PR #9: VERSION is malformed (line1\nline2)")).toBe("PR #9: VERSION is malformed");
+  });
+
+  test("--summary and --ship-summary redact sibling paths, branch names, and malformed PR text under isolated HOME/workspace-root", () => {
+    const root = mkdtempSync(join(tmpdir(), "nextver-summary-"));
+    const work = join(root, "work");
+    const stubDir = join(root, "stub-bin");
+    const homeDir = join(root, "home");
+    const wsRoot = join(root, "ws-root");
+    mkdirSync(work, { recursive: true });
+    mkdirSync(stubDir, { recursive: true });
+    mkdirSync(join(homeDir, ".gstack"), { recursive: true });
+    mkdirSync(wsRoot, { recursive: true });
+    // Even if HOME configures workspace_root: null, explicit --workspace-root takes precedence.
+    writeFileSync(join(homeDir, ".gstack", "config.yaml"), "workspace_root: null\n");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      });
+    try {
+      git(work, "init", "-q", "-b", "main");
+      git(work, "remote", "add", "origin", "https://github.com/example/demo.git");
+      writeFileSync(join(work, "VERSION"), "1.6.3.0\n");
+      git(work, "add", "-A");
+      git(work, "commit", "-qm", "base");
+      git(work, "update-ref", "refs/remotes/origin/main", "HEAD");
+      writeFileSync(join(work, "VERSION"), "1.6.4.0\n");
+      git(work, "commit", "-qam", "branch bump");
+
+      const siblingDir = join(root, "private-sibling-path-8821", "wt-secret-branch");
+      git(work, "worktree", "add", "-q", "-b", "private-sibling-branch-8821", siblingDir);
+      writeFileSync(join(siblingDir, "VERSION"), "1.6.5.0\n");
+      git(siblingDir, "commit", "-qam", "sibling bump");
+
+      const validB64 = Buffer.from("1.6.4.0\n").toString("base64");
+      const malformedB64 = Buffer.from("CANARY_MALFORMED_PR_VALUE_9182\n").toString("base64");
+      const ghStub = join(stubDir, "gh");
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh
+case "$1 $2" in
+  "pr list")
+    if [ "\${FAKE_FAIL_PR:-0}" = "1" ]; then
+      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false},{"number":83,"headRefName":"feat-error","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/83","isDraft":false}]'
+    else
+      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false}]'
+    fi
+    exit 0
+    ;;
+  "pr view")
+    exit 1
+    ;;
+  "auth status")
+    exit 0
+    ;;
+  "repo view")
+    printf '%s\n' 'example'
+    exit 0
+    ;;
+  "api repos/"*|"api "*)
+    case "$*" in
+      *ref=feat-valid*)
+        printf '%s\n' "${validB64}"
+        exit 0
+        ;;
+      *ref=feat-malformed*)
+        printf '%s\n' "${malformedB64}"
+        exit 0
+        ;;
+      *ref=feat-error*)
+        printf '%s\n' 'CANARY_STDERR_LEAK_9182 (HTTP 502)' >&2
+        exit 1
+        ;;
+    esac
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const env = isolatedEnv(stubDir, homeDir);
+      const baseArgs = [
+        "bun",
+        "--no-env-file",
+        "--config=/dev/null",
+        "run",
+        NEXTVER,
+        "--base",
+        "main",
+        "--bump",
+        "patch",
+        "--current-version",
+        "1.6.3.0",
+        "--workspace-root",
+        wsRoot,
+        "--exclude-pr",
+        "999",
+      ];
+      // Control: full output includes the sibling path/branch and malformed PR warning.
+      const fullProc = Bun.spawnSync(baseArgs, { cwd: work, env, timeout: 30_000 });
+      const fullStdout = new TextDecoder().decode(fullProc.stdout);
+      expect(fullProc.exitCode).toBe(0);
+      expect(fullStdout).toContain("private-sibling-path-8821");
+      expect(fullStdout).toContain("private-sibling-branch-8821");
+      expect(fullStdout).toContain("CANARY_MALFORMED_PR_VALUE_9182");
+
+      // --summary (complete queue)
+      const proc = Bun.spawnSync([...baseArgs, "--summary"], { cwd: work, env, timeout: 30_000 });
+      const stdout = new TextDecoder().decode(proc.stdout);
+      const stderr = new TextDecoder().decode(proc.stderr);
+      expect(proc.exitCode, stderr).toBe(0);
+      const parsed = JSON.parse(stdout);
+      expect(Object.keys(parsed).sort()).toEqual(["branch_version", "claimed_count", "offline", "version"]);
+      expect(parsed).toEqual({
+        branch_version: "1.6.4.0",
+        version: "1.6.6.0",
+        claimed_count: 1,
+        offline: false,
+      });
+      for (const secret of ["private-sibling-path-8821", "private-sibling-branch-8821", "CANARY_MALFORMED_PR_VALUE_9182", "feat-malformed"]) {
+        expect(stdout).not.toContain(secret);
+      }
+      expect(stderr).not.toContain("CANARY_MALFORMED_PR_VALUE_9182");
+
+      // --summary (incomplete queue -> version is null so /review skips instead of claiming Slot free)
+      const incEnv = { ...env, FAKE_FAIL_PR: "1" };
+      const incProc = Bun.spawnSync([...baseArgs, "--summary"], { cwd: work, env: incEnv, timeout: 30_000 });
+      const incStdout = new TextDecoder().decode(incProc.stdout);
+      expect(incProc.exitCode).toBe(0);
+      expect(JSON.parse(incStdout)).toEqual({
+        branch_version: "1.6.4.0",
+        version: null,
+        claimed_count: 1,
+        offline: false,
+      });
+      expect(incStdout).not.toContain("CANARY_STDERR_LEAK_9182");
+
+      // --ship-summary (incomplete queue -> preserves complete:false, unknown_claims, version-only siblings, sanitized warnings)
+      const shipProc = Bun.spawnSync([...baseArgs, "--ship-summary"], { cwd: work, env: incEnv, timeout: 30_000 });
+      const shipStdout = new TextDecoder().decode(shipProc.stdout);
+      const shipStderr = new TextDecoder().decode(shipProc.stderr);
+      expect(shipProc.exitCode, shipStderr).toBe(0);
+      const shipParsed = JSON.parse(shipStdout);
+      expect(Object.keys(shipParsed).sort()).toEqual([
+        "active_siblings",
+        "claimed",
+        "complete",
+        "fallback",
+        "offline",
+        "unknown_claims",
+        "version",
+        "warnings",
+      ]);
+      expect(shipParsed).toEqual({
+        version: "1.6.6.0",
+        offline: false,
+        fallback: null,
+        complete: false,
+        unknown_claims: [83],
+        claimed: [{ pr: 81, version: "1.6.4.0" }],
+        active_siblings: [{ version: "1.6.5.0" }],
+        warnings: [
+          "PR #82: VERSION is malformed",
+          "PR #83: VERSION fetch failed; claim unknown, the slot may collide; rerun, then ask the coordinator",
+          "provisional pick: the VERSION claims of PR #83 are unknown, so 1.6.6.0 is not a verified slot and may collide; rerun, then ask the coordinator before stamping",
+        ],
+      });
+      for (const leaked of [
+        "private-sibling-path-8821",
+        "private-sibling-branch-8821",
+        "feat-valid",
+        "feat-malformed",
+        "feat-error",
+        "CANARY_MALFORMED_PR_VALUE_9182",
+        "CANARY_STDERR_LEAK_9182",
+      ]) {
+        expect(shipStdout).not.toContain(leaked);
+        expect(shipStderr).not.toContain(leaked);
+      }
+
+      // Mutually exclusive flags fail closed with exit 2.
+      const bothProc = Bun.spawnSync([...baseArgs, "--summary", "--ship-summary"], { cwd: work, env, timeout: 30_000 });
+      expect(bothProc.exitCode).toBe(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("--summary without --current-version resolves base and branch from the same .gstack/version-path locally without git fetch", () => {
+    const root = mkdtempSync(join(tmpdir(), "nextver-monorepo-summary-"));
+    const work = join(root, "work");
+    const stubDir = join(root, "stub-bin");
+    const homeDir = join(root, "home");
+    const wsRoot = join(root, "ws-root");
+    mkdirSync(join(work, ".gstack"), { recursive: true });
+    mkdirSync(join(work, "pkg"), { recursive: true });
+    mkdirSync(stubDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(wsRoot, { recursive: true });
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      });
+    try {
+      git(work, "init", "-q", "-b", "main");
+      // Unreachable remote ensures any unexpected git fetch would fail or stall.
+      git(work, "remote", "add", "origin", "file:///nonexistent/remote-should-not-fetch");
+      writeFileSync(join(work, "VERSION"), "1.0.0\n");
+      writeFileSync(join(work, ".gstack", "version-path"), "pkg/package.json\n");
+      writeFileSync(join(work, "pkg", "package.json"), JSON.stringify({ name: "pkg", version: "5.0.0" }) + "\n");
+      git(work, "add", "-A");
+      git(work, "commit", "-qm", "base");
+      git(work, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+      writeFileSync(
+        join(stubDir, "gh"),
+        `#!/bin/sh
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "pr list") printf '[]\n'; exit 0 ;;
+  "repo view") printf 'example\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const env = isolatedEnv(stubDir, homeDir);
+      const proc = Bun.spawnSync(
+        [
+          "bun",
+          "--no-env-file",
+          "--config=/dev/null",
+          "run",
+          NEXTVER,
+          "--base",
+          "main",
+          "--bump",
+          "patch",
+          "--workspace-root",
+          wsRoot,
+          "--exclude-pr",
+          "999",
+          "--summary",
+        ],
+        { cwd: work, env, timeout: 30_000 },
+      );
+      const stdout = new TextDecoder().decode(proc.stdout);
+      const stderr = new TextDecoder().decode(proc.stderr);
+      expect(proc.exitCode, stderr).toBe(0);
+      // Both base and branch resolved from pkg/package.json (5.0.0 -> next patch 5.0.1), NOT root VERSION (1.0.0).
+      expect(JSON.parse(stdout)).toEqual({
+        branch_version: "5.0.0",
+        version: "5.0.1",
+        claimed_count: 0,
+        offline: false,
+      });
+
+      // Missing origin/<base> ref returns offline:true locally with no git fetch.
+      git(work, "update-ref", "-d", "refs/remotes/origin/main");
+      const missingProc = Bun.spawnSync(
+        [
+          "bun",
+          "--no-env-file",
+          "--config=/dev/null",
+          "run",
+          NEXTVER,
+          "--base",
+          "main",
+          "--bump",
+          "patch",
+          "--workspace-root",
+          wsRoot,
+          "--summary",
+        ],
+        { cwd: work, env, timeout: 30_000 },
+      );
+      expect(missingProc.exitCode).toBe(0);
+      expect(JSON.parse(new TextDecoder().decode(missingProc.stdout))).toEqual({
+        branch_version: null,
+        version: null,
+        claimed_count: 0,
+        offline: true,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("--summary returns null branch_version without leaking malformed HEAD:VERSION or no-version paths", () => {
+    const root = mkdtempSync(join(tmpdir(), "nextver-summary-edge-"));
+    const badHeadRepo = join(root, "bad-head");
+    const noVerRepo = join(root, "no-ver");
+    const stubDir = join(root, "stub-bin");
+    const homeDir = join(root, "home");
+    mkdirSync(badHeadRepo, { recursive: true });
+    mkdirSync(noVerRepo, { recursive: true });
+    mkdirSync(stubDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      });
+    try {
+      writeFileSync(join(stubDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const env = isolatedEnv(stubDir, homeDir);
+
+      git(badHeadRepo, "init", "-q", "-b", "main");
+      writeFileSync(join(badHeadRepo, "VERSION"), "CANARY_BAD_HEAD_VALUE_7361\n");
+      git(badHeadRepo, "add", "-A");
+      git(badHeadRepo, "commit", "-qm", "bad head version");
+      writeFileSync(join(badHeadRepo, "VERSION"), "1.2.3.0\n");
+
+      const badProc = Bun.spawnSync(
+        [
+          "bun",
+          "--no-env-file",
+          "--config=/dev/null",
+          "run",
+          NEXTVER,
+          "--base",
+          "main",
+          "--bump",
+          "patch",
+          "--current-version",
+          "1.2.0.0",
+          "--workspace-root",
+          "null",
+          "--summary",
+        ],
+        { cwd: badHeadRepo, env, timeout: 30_000 },
+      );
+      const badStdout = new TextDecoder().decode(badProc.stdout);
+      const badStderr = new TextDecoder().decode(badProc.stderr);
+      expect(badProc.exitCode, badStderr).toBe(0);
+      expect(badStdout).not.toContain("CANARY_BAD_HEAD_VALUE_7361");
+      expect(badStderr).not.toContain("CANARY_BAD_HEAD_VALUE_7361");
+      expect(JSON.parse(badStdout)).toEqual({
+        branch_version: null,
+        version: "1.2.1.0",
+        claimed_count: 0,
+        offline: false,
+      });
+
+      git(noVerRepo, "init", "-q", "-b", "main");
+      writeFileSync(join(noVerRepo, "README.md"), "hi\n");
+      git(noVerRepo, "add", "-A");
+      git(noVerRepo, "commit", "-qm", "init");
+      const noVerProc = Bun.spawnSync(
+        ["bun", "--no-env-file", "--config=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--summary"],
+        { cwd: noVerRepo, env, timeout: 30_000 },
+      );
+      const noVerStdout = new TextDecoder().decode(noVerProc.stdout);
+      expect(noVerProc.exitCode).toBe(0);
+      expect(JSON.parse(noVerStdout)).toEqual({
+        branch_version: null,
+        version: null,
+        claimed_count: 0,
+        offline: true,
+      });
+
+      const noVerShipProc = Bun.spawnSync(
+        ["bun", "--no-env-file", "--config=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--ship-summary"],
+        { cwd: noVerRepo, env, timeout: 30_000 },
+      );
+      expect(noVerShipProc.exitCode).toBe(0);
+      expect(JSON.parse(new TextDecoder().decode(noVerShipProc.stdout))).toEqual({
+        version: null,
+        offline: true,
+        fallback: null,
+        complete: true,
+        unknown_claims: [],
+        claimed: [],
+        active_siblings: [],
+        warnings: [],
+      });
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
