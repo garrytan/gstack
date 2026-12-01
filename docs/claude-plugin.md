@@ -30,7 +30,7 @@ The repository root holds `.claude-plugin/marketplace.json`, which points at the
 | `.claude-plugin/marketplace.json` | Marketplace catalog read by `/plugin marketplace add garrytan/gstack`. Points `gstack` at `./plugins/gstack`. |
 | `plugins/gstack/.claude-plugin/plugin.json` | Plugin manifest (`name: "gstack"`, metadata, license). |
 | `plugins/gstack/hooks/hooks.json` | Registers the `SessionStart` hook command (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"`). |
-| `plugins/gstack/scripts/session-start.sh` | Fast, offline, fail-open check run at session start. Checks only the user-scoped Claude skills directory (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`) for the compiled browser binary, `bin/gstack-skill-start`, linked Claude skills, and `bin/gstack-paths` (never scanning untrusted project repositories); prints a shell-quoted one-step fix when missing and stays silent when ready. |
+| `plugins/gstack/scripts/session-start.sh` | Fast, offline, fail-open check run on `SessionStart` events. Checks only an absolute user-scoped Claude skills directory (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack`) for the compiled browser binary, `bin/gstack-skill-start`, linked Claude skills, and `bin/gstack-paths` (never scanning untrusted project repositories or relative paths); prints a shell-quoted one-step fix (with `unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA`) when missing and stays silent when ready. |
 | `plugins/gstack/commands/gstack-setup.md` | Defines `/gstack:gstack-setup`, which checks prerequisites, targets `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/gstack` (never executing a repo-local `./setup` without explicit confirmation), clones `garrytan/gstack` if needed, runs `./setup`, and verifies with `gstack-paths --explain` and `gstack-doctor`. |
 | `plugins/gstack/README.md`, `LICENSE`, `assets/icon.png` | Listing README, MIT license, and 512x512 square PNG icon required for Anthropic's plugin directory. |
 
@@ -47,7 +47,7 @@ Keeping `.claude-plugin/marketplace.json` at the repository root and the plugin 
 1. **Existing `~/.claude/skills/gstack/` installs stay untouched.** Claude Code treats any folder under `~/.claude/skills/` that contains `.claude-plugin/plugin.json` as a `@skills-dir` plugin. Putting `plugin.json` at the repository root would convert every existing git-clone install into a plugin automatically, colliding with marketplace installs and activating `CLAUDE_PLUGIN_DATA`.
 2. **Strict validation passes.** `CLAUDE.md` lives at the repository root, and `claude plugin validate --strict` fails with a warning when a plugin root contains `CLAUDE.md`.
 3. **Anthropic directory size and file rules pass.** Anthropic's directory stops validation if any file inside the plugin folder exceeds 5 MiB (`lib/diagram-render/dist/diagram-render.html` is 7.52 MiB), holds plugins with more than 512 files or a lockfile (`package.json` + `bun.lock` + `bunfig.toml`), and blocks claude.ai and Cowork installs for plugins with a top-level `bin/` directory.
-4. **Small cache footprint.** Installing the plugin copies 8 files (about 160 KiB) instead of the entire 86 MiB repository.
+4. **Small cache footprint.** Installing the plugin copies 7 files (about 158 KiB) instead of the entire 86 MiB repository.
 
 ## Native-plugin feasibility spike (Step 2 decision)
 
@@ -56,7 +56,7 @@ Keeping `.claude-plugin/marketplace.json` at the repository root and the plugin 
 This spike audited `garrytan/gstack` (at commit `7f7b0f1`, referencing `TODOS.md` #526) against Claude Code v2.1.326 to test whether gstack's skills can run unchanged from `CLAUDE_PLUGIN_ROOT`. Six blockers prevent a native plugin today:
 
 1. **Compiled binaries and runtime assets are not committed to git.** `scripts/build.sh` compiles five executables (`browse/dist/browse`, `browse/dist/find-browse`, `design/dist/design`, `make-pdf/dist/pdf`, `bin/gstack-global-discover`), vendors xterm assets into `extension/lib/`, builds the Node fallback server, and relies on Playwright Chromium. None of those outputs are tracked in git: 11 skills invoke `browse/dist/browse`, 5 invoke `design/dist/design`, 1 invokes `make-pdf/dist/pdf`, and 108 of 213 `bin/` helpers require Bun. Claude Code's automatic plugin dependency installer cannot replace `./setup`: it runs with `--ignore-scripts`, skips Bun lockfiles when `package.json` declares `patchedDependencies` (gstack patches `playwright-core@1.65.0`), and enforces a 60-second timeout.
-2. **All 63 generated `SKILL.md` files hardcode `~/.claude/skills/gstack`.** Because `hosts/claude.ts` sets `usesEnvVars: false`, generated Claude skills contain 1,161 literal `~/.claude/skills/gstack/...` paths (plus 105 of 134 `*/sections/*.md` files), including 56 skills using `!` inline `gstack-skill-load` commands and 37 calling `gstack-paths`. Zero skills reference `CLAUDE_PLUGIN_ROOT` or `CLAUDE_SKILL_DIR`.
+2. **All 62 generated Claude `SKILL.md` files hardcode `~/.claude/skills/gstack`.** Because `hosts/claude.ts` sets `usesEnvVars: false`, all 62 generated Claude `SKILL.md` files (`SKILL.md` plus 61 sub-skills checked by `scripts/skill-check.ts`) contain 1,154 literal `~/.claude/skills/gstack/...` paths (plus 105 of 134 `*/sections/*.md` files), including 56 skills using `!` inline `gstack-skill-load` commands and 36 calling `gstack-paths`. Zero skills reference `CLAUDE_PLUGIN_ROOT` or `CLAUDE_SKILL_DIR`.
 3. **Skill frontmatter hooks and `settings.json` hooks expect `~/.claude/skills/gstack`.** Five skills (`autoplan`, `careful`, `freeze`, `guard`, `plan-ceo-review`) define frontmatter hooks pointing at `$HOME/.claude/skills/gstack/...`, and `autoplan`'s `PreToolUse` publication hook fails closed when its script is absent. Twelve additional wrappers in `hosts/claude/hooks/` are registered by `./setup` in `~/.claude/settings.json` with per-hook opt-outs in `gstack-config`; moving them into a static plugin `hooks/hooks.json` would bypass per-hook opt-outs and double-fire alongside `./setup`.
 4. **Forced plugin namespacing breaks unprefixed slash commands.** Claude Code namespaces every plugin skill under `/gstack:<skill>` (for example `/gstack:office-hours`, `/gstack:review`), while gstack's cross-skill routing, templates, and documentation invoke unprefixed `/office-hours`, `/review`, `/qa`, and `/gstack-ship`.
 5. **Repo-root packaging fails strict and directory validation.** Verified empirically with `@anthropic-ai/claude-code@2.1.326`: root `CLAUDE.md` fails `claude plugin validate --strict`, `lib/diagram-render/dist/diagram-render.html` (7.52 MiB) trips the directory's 5 MiB per-file limit, top-level `bin/` blocks claude.ai/Cowork, and root `plugin.json` collides with existing `~/.claude/skills/gstack/` checkouts.
@@ -73,7 +73,7 @@ claude plugin validate --strict .
 claude plugin validate --strict --profile directory ./plugins/gstack
 ```
 
-The repository also runs deterministic schema, hook, state-root pinning, and directory pre-submission checks in CI via `test/claude-plugin.test.ts`.
+The repository also runs deterministic schema, hook, state-root pinning, and directory pre-submission checks in CI via `test/claude-plugin.test.ts`. Whenever files under `plugins/gstack/` change after initial publication, bump `version` in `plugins/gstack/.claude-plugin/plugin.json` so Claude Code invalidates cached plugin installs.
 
 ## Anthropic directory submission metadata
 
@@ -91,7 +91,7 @@ Use these fields when submitting the plugin at `https://claude.ai/directory/mana
 | Author (from `plugin.json`) | `gstack` (`https://github.com/garrytan/gstack`) |
 | License | `MIT` (`plugins/gstack/LICENSE` and `plugin.json`) |
 | Homepage / Repository | `https://github.com/garrytan/gstack` |
-| Icon | `plugins/gstack/assets/icon.png` (512x512 PNG, 146 KiB; note Anthropic locks the icon on first submission) |
+| Icon | `plugins/gstack/assets/icon.png` (512x512 PNG, 143 KiB; note Anthropic locks the icon on first submission) |
 | README | `plugins/gstack/README.md` |
 | Reads or stores personal data | No (hook checks local installation paths only; `/gstack:gstack-setup` clones the public repo and runs local `./setup` on user command) |
 | Sends data to undisclosed services | No (hook makes zero network calls; `/gstack:gstack-setup` clones `https://github.com/garrytan/gstack.git` only when invoked by the user) |

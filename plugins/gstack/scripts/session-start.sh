@@ -14,14 +14,6 @@ if [ "${1:-}" = "--status" ]; then
   MODE="status"
 fi
 
-strip_trailing_slashes() {
-  local _p="$1"
-  while [ "${#_p}" -gt 1 ] && [ "${_p%/}" != "$_p" ]; do
-    _p="${_p%/}"
-  done
-  printf '%s' "$_p"
-}
-
 has_unsafe_chars() {
   local _raw="${1}x"
   local _clean
@@ -31,6 +23,44 @@ has_unsafe_chars() {
 
 sanitize_line() {
   printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' ' '
+}
+
+strip_trailing_slashes() {
+  local _p="$1"
+  while [ "${#_p}" -gt 1 ]; do
+    case "$_p" in
+      */) _p="${_p%/}" ;;
+      *\\) _p="${_p%\\}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$_p"
+}
+
+is_absolute_path() {
+  case "$1" in
+    /*) return 0 ;;
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      case "${OSTYPE:-}" in
+        msys*|cygwin*|win32*) return 0 ;;
+      esac
+      return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+normalize_win_path() {
+  local _p="$1"
+  case "${OSTYPE:-}" in
+    msys*|cygwin*|win32*)
+      if command -v cygpath >/dev/null 2>&1; then
+        cygpath -u "$_p" 2>/dev/null || printf '%s' "$_p"
+        return 0
+      fi
+      ;;
+  esac
+  printf '%s' "$_p"
 }
 
 shell_quote() {
@@ -52,28 +82,45 @@ shell_quote() {
   printf "'%s'" "$_out"
 }
 
-USER_HOME="${HOME:-}"
-if [ -z "$USER_HOME" ] && [ -n "${USERPROFILE:-}" ]; then
-  case "${OSTYPE:-}" in
-    msys*|cygwin*|win32*)
-      if command -v cygpath >/dev/null 2>&1; then
-        USER_HOME="$(cygpath -u "$USERPROFILE" 2>/dev/null || printf '%s' "$USERPROFILE")"
-      else
-        USER_HOME="$USERPROFILE"
-      fi
-      ;;
-  esac
-fi
-
+UNSAFE_INSTALL_DIR=0
+RAW_BASE=""
 TARGET_BASE=""
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-  TARGET_BASE="$(strip_trailing_slashes "$CLAUDE_CONFIG_DIR")"
-elif [ -n "$USER_HOME" ]; then
-  _uh="$(strip_trailing_slashes "$USER_HOME")"
-  if [ "$_uh" = "/" ]; then
-    TARGET_BASE="/.claude"
+  RAW_BASE="$CLAUDE_CONFIG_DIR"
+  if has_unsafe_chars "$RAW_BASE"; then
+    UNSAFE_INSTALL_DIR=1
+    TARGET_BASE="$RAW_BASE"
   else
-    TARGET_BASE="$_uh/.claude"
+    TARGET_BASE="$(normalize_win_path "$RAW_BASE")"
+    TARGET_BASE="$(strip_trailing_slashes "$TARGET_BASE")"
+    if ! is_absolute_path "$TARGET_BASE"; then
+      UNSAFE_INSTALL_DIR=1
+    fi
+  fi
+else
+  USER_HOME="${HOME:-}"
+  if [ -z "$USER_HOME" ] && [ -n "${USERPROFILE:-}" ]; then
+    case "${OSTYPE:-}" in
+      msys*|cygwin*|win32*) USER_HOME="$USERPROFILE" ;;
+    esac
+  fi
+  if [ -n "$USER_HOME" ]; then
+    RAW_BASE="$USER_HOME"
+    if has_unsafe_chars "$RAW_BASE"; then
+      UNSAFE_INSTALL_DIR=1
+      TARGET_BASE="$RAW_BASE/.claude"
+    else
+      _uh="$(normalize_win_path "$RAW_BASE")"
+      _uh="$(strip_trailing_slashes "$_uh")"
+      if ! is_absolute_path "$_uh"; then
+        UNSAFE_INSTALL_DIR=1
+        TARGET_BASE="$_uh/.claude"
+      elif [ "$_uh" = "/" ]; then
+        TARGET_BASE="/.claude"
+      else
+        TARGET_BASE="$_uh/.claude"
+      fi
+    fi
   fi
 fi
 
@@ -100,8 +147,9 @@ has_browse_binary() {
 
 has_linked_claude_skills() {
   local _cand="$1"
-  local _skills_dir _entry _target
-  _skills_dir="$(dirname "$_cand")"
+  local _skills_dir _cand_real _entry _target
+  _skills_dir="$(dirname -- "$_cand")"
+  _cand_real="$(cd -- "$_cand" 2>/dev/null && pwd -P || printf '%s' "$_cand")"
   for _entry in "$_skills_dir"/*; do
     [ -e "$_entry" ] || [ -L "$_entry" ] || continue
     [ "$_entry" = "$_cand" ] && continue
@@ -110,14 +158,14 @@ has_linked_claude_skills() {
       return 0
     fi
     if [ -L "$_entry/SKILL.md" ]; then
-      _target="$(readlink "$_entry/SKILL.md" 2>/dev/null || true)"
+      _target="$(readlink -- "$_entry/SKILL.md" 2>/dev/null || readlink "$_entry/SKILL.md" 2>/dev/null || true)"
       case "$_target" in
-        "$_cand/"*|*/gstack/*/SKILL.md|*/render/claude/*/SKILL.md) return 0 ;;
+        "$_cand/"*|"$_cand_real/"*|*/render/claude/*/SKILL.md|*/render/installs/claude-*/*/SKILL.md|gstack/*/SKILL.md) return 0 ;;
       esac
     elif [ -L "$_entry" ]; then
-      _target="$(readlink "$_entry" 2>/dev/null || true)"
+      _target="$(readlink -- "$_entry" 2>/dev/null || readlink "$_entry" 2>/dev/null || true)"
       case "$_target" in
-        "$_cand/"*|*/gstack/*|gstack/*) return 0 ;;
+        "$_cand/"*|"$_cand_real/"*|gstack/*) return 0 ;;
       esac
     fi
   done
@@ -128,11 +176,12 @@ resolve_state_root() {
   local _dir="$1"
   local _paths_bin="$_dir/bin/gstack-paths"
   [ -x "$_paths_bin" ] || return 1
-  local _out
-  _out="$(
+  local _raw _out
+  _raw="$({
     GSTACK_STATE_ROOT=$("$_paths_bin" --get GSTACK_STATE_ROOT 2>/dev/null); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-    printf '%s' "$GSTACK_STATE_ROOT"
-  )" 2>/dev/null || return 1
+    printf '%sx' "$GSTACK_STATE_ROOT"
+  } 2>/dev/null)" || return 1
+  _out="${_raw%x}"
   _out="$(printf '%s' "$_out" | tr -d '\r')"
   [ -n "$_out" ] || return 1
   if has_unsafe_chars "$_out"; then
@@ -151,10 +200,6 @@ if [ -z "$INSTALL_DIR" ]; then
 fi
 
 SAFE_INSTALL_DIR="$(sanitize_line "$INSTALL_DIR")"
-UNSAFE_INSTALL_DIR=0
-if has_unsafe_chars "$INSTALL_DIR"; then
-  UNSAFE_INSTALL_DIR=1
-fi
 
 if [ "$UNSAFE_INSTALL_DIR" -eq 0 ] && [ -d "$INSTALL_DIR" ] \
   && has_browse_binary "$INSTALL_DIR" \
@@ -176,16 +221,16 @@ if [ "$UNSAFE_INSTALL_DIR" -eq 0 ] && [ -f "$INSTALL_DIR/setup" ]; then
     exit 0
   fi
   QUOTED_DIR="$(shell_quote "$INSTALL_DIR")"
-  printf 'gstack is checked out at %s, but ./setup has not finished building and linking its Claude skills yet. Run /gstack:gstack-setup (or run: cd %s && ./setup).\n' "$SAFE_INSTALL_DIR" "$QUOTED_DIR"
+  printf 'gstack is checked out at %s, but ./setup has not finished building and linking its Claude skills yet. Run /gstack:gstack-setup (or run: unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA && ( cd -- %s && ./setup )).\n' "$SAFE_INSTALL_DIR" "$QUOTED_DIR"
   exit 0
 fi
 
-if [ "$UNSAFE_INSTALL_DIR" -eq 0 ] && [ -e "$INSTALL_DIR" ]; then
+if [ "$UNSAFE_INSTALL_DIR" -eq 0 ] && { [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; }; then
   if [ "$MODE" = "status" ]; then
     printf 'status=needs-setup\ninstall_dir=%s\nstate_root=\n' "$SAFE_INSTALL_DIR"
     exit 0
   fi
-  printf 'An incomplete directory exists at %s without ./setup. Run /gstack:gstack-setup to inspect it and finish installing gstack.\n' "$SAFE_INSTALL_DIR"
+  printf 'An incomplete directory or broken symlink exists at %s without ./setup. Run /gstack:gstack-setup to inspect it and finish installing gstack.\n' "$SAFE_INSTALL_DIR"
   exit 0
 fi
 
@@ -195,11 +240,11 @@ if [ "$MODE" = "status" ]; then
 fi
 
 if [ "$UNSAFE_INSTALL_DIR" -eq 1 ]; then
-  printf '%s\n' 'gstack plugin is active, but gstack is not installed yet. Run /gstack:gstack-setup to install gstack and build its compiled tools.'
+  printf '%s\n' 'gstack plugin is active, but gstack is not installed yet (or CLAUDE_CONFIG_DIR/HOME is not a safe absolute path). Run /gstack:gstack-setup to install gstack and build its compiled tools.'
   exit 0
 fi
 
 QUOTED_DIR="$(shell_quote "$INSTALL_DIR")"
-QUOTED_PARENT="$(shell_quote "$(dirname "$INSTALL_DIR")")"
-printf 'gstack plugin is active, but gstack is not installed yet. Run /gstack:gstack-setup (or run: mkdir -p %s && git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git %s && cd %s && ./setup).\n' "$QUOTED_PARENT" "$QUOTED_DIR" "$QUOTED_DIR"
+QUOTED_PARENT="$(shell_quote "$(dirname -- "$INSTALL_DIR")")"
+printf 'gstack plugin is active, but gstack is not installed yet. Run /gstack:gstack-setup (or run: unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA && mkdir -p -- %s && git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git -- %s && ( cd -- %s && ./setup )).\n' "$QUOTED_PARENT" "$QUOTED_DIR" "$QUOTED_DIR"
 exit 0
