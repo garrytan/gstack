@@ -31,9 +31,8 @@ number and starts blank.
    owner's word.
 4. **One big thread.** Give the owner a heads-up before one thread passes
    `THREAD_HEADS_UP` all-in, subagents included. Below it, nobody asks or reports.
-5. **Tripwire.** Any billed spend on a `SEAT_METERED` model is reported to the owner the
-   same day: it means a route or setting moved. This is the one place the billed figure
-   matters.
+5. **Tripwire.** A `SEAT_METERED` model run on any route but the seat plan is reported to
+   the owner the same day: it means a route or setting moved.
 
 ## The check
 
@@ -42,8 +41,9 @@ crew, naming the controller. It changes no thread and writes only `WEEK_SNAPSHOT
 the shell so it runs on every lane. It counts each crew thread's own list-price total,
 archived threads included, because a crew rollup can drop threads once they are archived.
 The first run after `WEEK_RESET` records every thread's total and reports
-`BASELINE_TAKEN`, so schedule it at the reset (a late baseline counts threads archived
-before it in full, which overstates the week); later runs add up what each thread spent
+`BASELINE_TAKEN`, so schedule it at the reset (a late baseline misses what live threads
+spent before it and counts threads archived before it in full, so that week is wrong both
+ways); later runs add up what each thread spent
 since then, and a thread with no baseline line is new this week.
 
 ```js
@@ -86,12 +86,12 @@ return {
   share_pct: CREW_SHARE ? Math.floor(1000 * spent / CREW_SHARE) / 10 : null,
   level: !CREW_SHARE ? "NO_SHARE_SET" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "STOP_NEW_THREADS" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK",
   tripwire: [...week].flatMap(([code, t]) => (t.cost.routes ?? [])
-    .filter(r => SEAT_METERED.includes(r.model) && r.route !== "subscription" && usd(r.charged_dollars) > 0)
-    .map(r => `${code} ${r.model} ${r.route} billed ${r.charged_dollars}`)),
+    .filter(r => SEAT_METERED.includes(r.model) && r.route !== "subscription")
+    .map(r => `${code} ${r.model} ${r.route} ${r.dollars}`)),
 };
 ```
 
-The tripwire lists every thread active this week that billed a `SEAT_METERED` model on any
+The tripwire lists every thread active this week that ran a `SEAT_METERED` model on any
 route but the seat plan; compare it with the last check's line in the log below and report
 anything new. Another host needs its own way to read list-price spend per thread; the rules
 stay the same.

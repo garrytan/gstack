@@ -27,8 +27,9 @@ yesterday still has a line; a thread with no line is new since the last run. Kee
 `SNAPSHOT` at an absolute path in the controller's drive, because each automation thread
 starts on a fresh machine. With no snapshot file, the run records a baseline and the top
 five and reread sections wait for tomorrow; a snapshot that cannot be parsed stops the run
-instead of being overwritten, and a failed write stops it too. The controller's own thread is not in its crew list: add its
-line by hand from `tools.thread.get`. Crew list rows carry tokens with subagents included,
+instead of being overwritten, and a failed write stops it too. The run writes
+`SNAPSHOT.next`; move it over `SNAPSHOT` only after the report is saved, so a run that
+dies first keeps yesterday's figures. Crew list rows carry tokens with subagents included,
 so confirm a 250M flag with `tools.thread.get` (`cost.own.tokens`) and check the 3-day
 side by hand.
 
@@ -60,14 +61,14 @@ const list = async extra => {
   return out;
 };
 const live = await list({});
-const active = await list({ updated_since: since, include_archived: true });
+const active = [...await list({ updated_since: since, include_archived: true }), await tools.thread.get({ thread_id: CONTROLLER })];
 const totals = t => { const k = t.cost.token_kinds; return [usd(t.cost.dollars), (k.uncached_input ?? 0) + (k.cache_write ?? 0), k.cache_read ?? 0, k.output ?? 0]; };
 const rows = active.map(t => {
   const cur = totals(t), d = cur.map((v, i) => v - (prev?.[t.code]?.[i] ?? 0));
   return { code: t.code, title: t.title, spent: Math.round(d[0] * 100) / 100, uncached: d[1], cache_read: d[2], output: d[3], new_since_snapshot: !!prev && !prev[t.code] };
 });
 const snapshot = JSON.stringify({ taken_at, totals: Object.fromEntries([...live, ...active].map(t => [t.code, totals(t)])) }).replaceAll('],"', '],\n"');
-await sh("mkdir -p \"$(dirname " + q(SNAPSHOT) + ")\" && printf %s " + q(btoa(String.fromCharCode(...new TextEncoder().encode(snapshot)))) + " | base64 -d > " + q(SNAPSHOT + ".tmp") + " && mv " + q(SNAPSHOT + ".tmp") + " " + q(SNAPSHOT));
+await sh("mkdir -p \"$(dirname " + q(SNAPSHOT) + ")\" && printf %s " + q(btoa(String.fromCharCode(...new TextEncoder().encode(snapshot)))) + " | base64 -d > " + q(SNAPSHOT + ".next"));
 const stalled = live.filter(t => t.status !== "working" && (t.idle_seconds ?? 0) >= STALL_HOURS * 3600)
   .map(t => ({ code: t.code, status: t.status, idle_h: Math.round(t.idle_seconds / 3600), open_prs: t.open_pull_requests.map(p => p.repo + "#" + p.number) }));
 const check_250m = live.filter(t => t.cost.tokens > 250e6).map(t => t.code);

@@ -915,8 +915,8 @@ into its drive and names it in `CREW.md`'s `SPEND` parameter.
   goes down by the same amount, and the total rises only on the owner's word.
 - Give the owner a heads-up before any one thread passes the template's single-thread
   figure; below it, nobody asks or reports.
-- Tripwire: spend billed on a route the team expected to be seat-metered (a plan rather
-  than a per-token key) is reported the same day, because it means a setting moved.
+- Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
+  running on any other route is reported the same day, because it means a setting moved.
 
 gstack cannot read a host's cost data, so the ceiling is a rule plus a copy-paste check in
 the template, not a meter.
