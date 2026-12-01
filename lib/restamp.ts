@@ -475,46 +475,47 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   injected('version');
 
   const rt = stage('release_tool');
-  if (plan.policy.release_tool) {
-    const r = spawnSync('sh', ['-c', plan.policy.release_tool], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
-    if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
-    const outside = changedPaths(staging).filter(p => !before.has(p) && !allowedOutput(plan, staging, p));
-    if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
-    rt.status = 'done'; rt.detail = plan.policy.release_tool;
-  } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
-  injected('release_tool');
-
   const cl = stage('changelog');
-  const clRel = plan.policy.changelog;
-  const clPath = clRel ? path.join(staging, clRel) : null;
+  const clRel = plan.policy.changelog, clPath = clRel ? path.join(staging, clRel) : null;
+  let clBaseTexts: string[] = [], clBaseNote = '', clFolded: string | null = null;
   if (clPath && fs.existsSync(clPath)) {
-    const date = (o.now ?? new Date()).toISOString().slice(0, 10);
-    const from = o.was ?? plan.branchStamp;
-    const dir = plan.policy.changelog_fragments?.dir;
+    const date = (o.now ?? new Date()).toISOString().slice(0, 10), from = o.was ?? plan.branchStamp, dir = plan.policy.changelog_fragments?.dir;
     const frags = dir ? readFragments(staging, null, dir, o.release ? null : plan.baseSha, clRel) : null;
     if (frags?.errors.length) { cl.status = 'failed'; cl.detail = `${frags.errors[0]!.path}: ${frags.errors[0]!.message}`; throw new Refusal('CHANGELOG_FRAGMENT_INVALID', `${cl.detail}; nothing written to the branch`); }
     for (const f of frags?.fragments ?? []) fs.rmSync(path.join(staging, f.path));
     const r = reheadChangelog(foldIntoUnreleased(fs.readFileSync(clPath, 'utf8'), frags?.fragments ?? []), { from, to: plan.newVersion, date, file: clRel! });
     if (r.error) { cl.status = 'failed'; cl.detail = r.error.message; throw new Refusal(r.error.code, `${clRel}: ${r.error.message}; nothing written to the branch`); }
-    if (r.moved) fs.writeFileSync(clPath, r.text);
-    // Inherited duplicates are allowed at the larger count of two base readings: the base tip and
-    // `since`, the commit the branch's own lines are counted from (its fork point, or the predecessor's
-    // head in a gate-ahead stamp), so neither a duplicate main collapsed after the fork nor one it
-    // gained since refuses the PR. A reading the base cannot show (the PR adds the file) is named.
+    if (r.moved) fs.writeFileSync(clPath, r.text); if (frags?.fragments.length) clFolded = fs.readFileSync(clPath, 'utf8').replace(/\r\n/g, '\n').match(/^## \[[^\n]+\][\s\S]*?(?=\n## \[|$)/m)?.[0]?.trim() ?? null;
     const readings = [...new Set([plan.baseSha, since])].map(sha => ({ sha, cl: git(o.repoRoot, ['show', `${sha}:${clRel}`]) }));
     const readable = readings.filter(x => x.cl.ok);
     const unreadable = readings.filter(x => !x.cl.ok).map(x => `${x.sha.slice(0, 12)}:${clRel}`);
-    const baseNote = unreadable.length === 0 ? '' : readable.length === 0
+    clBaseTexts = readable.map(x => x.cl.out + '\n');
+    clBaseNote = unreadable.length === 0 ? '' : readable.length === 0
       ? `; base ${clRel} unreadable at ${unreadable.join(', ')}, so every duplicate heading counts`
       : `; base ${clRel} unreadable at ${unreadable.join(', ')}, inherited headings counted at ${readable.map(x => x.sha.slice(0, 12)).join(', ')} only`;
-    const check = checkChangelog(fs.readFileSync(clPath, 'utf8'), plan.newVersion, clRel!, readable.map(x => x.cl.out + '\n'));
-    if (check.length) { cl.status = 'failed'; cl.detail = check[0]!.message + baseNote; throw new Refusal(check[0]!.code, `${check[0]!.path}: ${check[0]!.message}${baseNote}; nothing written to the branch`); }
-    cl.status = 'done'; cl.detail = (r.moved ? `${r.from} -> ${r.to}` : `already headed ${plan.newVersion}`) + (frags?.fragments.length ? `; folded ${frags.fragments.map(f => f.path).join(', ')}` : '') + baseNote;
+    const check = checkChangelog(fs.readFileSync(clPath, 'utf8'), plan.newVersion, clRel!, clBaseTexts);
+    if (check.length) { cl.status = 'failed'; cl.detail = check[0]!.message + clBaseNote; throw new Refusal(check[0]!.code, `${check[0]!.path}: ${check[0]!.message}${clBaseNote}; nothing written to the branch`); }
+    cl.status = 'done'; cl.detail = (r.moved ? `${r.from} -> ${r.to}` : `already headed ${plan.newVersion}`) + (frags?.fragments.length ? `; folded ${frags.fragments.map(f => f.path).join(', ')}` : '') + clBaseNote;
   } else { cl.status = 'skipped'; cl.detail = clRel ? `${clRel} absent` : 'changelog: null'; }
   injected('changelog');
 
-  rewriteStampPaths(o, plan, staging, since, stage('stamp_paths'));
+  const sp = stage('stamp_paths');
+  rewriteStampPaths(o, plan, staging, since, sp);
   injected('stamp_paths');
+
+  if (plan.policy.release_tool) {
+    const hashOf = (p: string): string | null => { try { const f = path.join(staging, p), st = fs.lstatSync(f); return st.isSymbolicLink() ? `link:${fs.readlinkSync(f)}` : st.isDirectory() ? 'dir' : createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch (e: any) { return e?.code === 'ENOENT' ? null : `err:${e?.code ?? 'read'}`; } };
+    const preTool = changedPaths(staging), preSet = new Set(preTool), guard = new Map(preTool.filter(p => !allowedOutput(plan, staging, p)).map(p => [p, hashOf(p)] as const));
+    const clBefore = clRel && clPath && fs.existsSync(clPath) ? hashOf(clRel) : null;
+    const r = spawnSync('sh', ['-c', plan.policy.release_tool], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
+    if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
+    const outside = changedPaths(staging).filter(p => !preSet.has(p) && !allowedOutput(plan, staging, p));
+    for (const [p, was] of guard) if (hashOf(p) !== was && !outside.includes(p)) outside.push(p);
+    if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
+    if (clRel && clPath && clBefore !== null && hashOf(clRel) !== clBefore) { const afterCl = fs.existsSync(clPath) ? fs.readFileSync(clPath, 'utf8') : null; const err: [ConstructorParameters<typeof Refusal>[0], string] | null = afterCl === null ? ['CHANGELOG_SECTION_MISSING', `release_tool removed ${clRel}`] : (c => c.length ? [c[0]!.code, c[0]!.message + clBaseNote] : clFolded && !afterCl.replace(/\r\n/g, '\n').includes(clFolded) ? ['CHANGELOG_SECTION_MISSING', `release_tool dropped folded entries from ${clRel}`] : null)(checkChangelog(afterCl, plan.newVersion, clRel, clBaseTexts)); if (err) { rt.status = 'failed'; rt.detail = err[1]; throw new Refusal(err[0], `${clRel}: ${err[1]}; nothing written to the branch`); } }
+    rt.status = 'done'; rt.detail = plan.policy.release_tool;
+  } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
+  injected('release_tool');
 
   const mi = stage('mirror');
   mi.status = 'skipped'; mi.detail = plan.policy.mirror ? `tier 2: declared ${plan.policy.mirror}, not run` : 'no mirror in policy';

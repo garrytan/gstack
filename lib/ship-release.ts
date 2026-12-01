@@ -15,7 +15,7 @@ import { mergeChangelogs, normalizeChangelog } from './changelog-check';
 import { versionAtRef } from './restamp';
 import { classifyPath } from './review-depth';
 import { matchesAny, resolveBaseBranch } from './ship-policy';
-import { baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
+import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
@@ -284,10 +284,20 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
   const parent = reviewedBase?.parent ? reviewedBase.commit : undefined;
   if (reviewedBase !== undefined) {
     const cb = git(cwd, ['merge-base', baseRef, 'HEAD']).stdout.trim();
-    const a = touchedPaths(cwd, reviewedBase.commit, reviewed);
+    let rb = reviewedBase.commit;
+    if (!parent) {
+      const reviewedCommit = git(cwd, ['log', '--first-parent', '--max-count=200', '--format=%H %T', 'HEAD']).stdout
+        .split('\n').map(l => l.trim().split(' ')).find(([, t]) => t === reviewed)?.[0];
+      const actualMb = reviewedCommit ? git(cwd, ['merge-base', baseRef, reviewedCommit]).stdout.trim() : '';
+      if (actualMb && actualMb !== rb && git(cwd, ['merge-base', '--is-ancestor', actualMb, rb]).status === 0) {
+        r.add(`REVIEWED_BASE: ${rb.slice(0, 12)} is ahead of reviewed commit ${reviewedCommit!.slice(0, 12)}'s merge base with ${baseRef}; using merge base ${actualMb.slice(0, 12)}`);
+        rb = actualMb;
+      }
+    }
+    const a = touchedPaths(cwd, rb, reviewed);
     const b = cb ? touchedPaths(cwd, cb, now) : null;
     if (!a || !b) { r.stop(`git could not diff the branch against ${baseRef} (fetch it first): stage 2 is blocked`); return null; }
-    sides = { reviewedBase: reviewedBase.commit, reviewed, currentBase: cb, current: now };
+    sides = { reviewedBase: rb, reviewed, currentBase: cb, current: now };
     touched = new Set([...a, ...b]);
     shipped = b;
   }
@@ -296,7 +306,8 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
   const onlyShipped = new Set(parent ? [...shipped].filter(p => !changedSet.has(p)) : []);
   const baseSide = new Set<string>();
   for (const p of [...changedSet, ...onlyShipped].sort()) {
-    const verdict = sides ? (!touched.has(p) || (parent && !shipped.has(p) && baseHolds(cwd, sides, p)) ? 'same' : comparePath(cwd, sides, p)) : 'changed';
+    let verdict = sides ? (!touched.has(p) || (parent && !shipped.has(p) && baseHolds(cwd, sides, p)) ? 'same' : comparePath(cwd, sides, p)) : 'changed';
+    if (verdict === 'changed' && sides && !parent && sides.reviewedBase !== sides.currentBase && absorbedByBase(cwd, sides, p)) verdict = 'same';
     if (verdict === 'context' || verdict === 'spliced') baseSide.add(p);
     const metadata = isMetadata(p);
     by[verdict === 'same' || verdict === 'context' ? 'base' : metadata ? 'metadata' : sides && isTestCode(p, opts.testCode) ? 'tests' : classifyPath(p, cwd) === 'docs' && !matchesAny(opts.bookkeeping, p) ? 'docs' : verdict === 'spliced' ? 'context' : 'behavior'].push(p);

@@ -38,6 +38,8 @@ export function ruledCarries(root: string, base: string, rangeBase: string, ran:
   const read = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
   const head = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])?.trim();
   if (!read || !head || patchAt(git, base, read) !== ran) return false;
+  const skip = excluded?.size ? [...excluded] : [];
+  if (docsChangeSince(root, read, head, base, skip)?.verdict === 'claim') return false;
   return targetedClassesSince(root, read, head, base, excluded)?.length === 0;
 }
 
