@@ -894,7 +894,7 @@ cmd_reap() {
 # any destroy.
 cmd_sweep() {
   local apply=0 keep_file="" keep_set=0 line n=0 i target has_until until reason today now rows loc name owner expires created
-  local kept_by stale candidates=0 destroyed=0 failed=0 kept=0 targets=() untils=()
+  local kept_by stale candidates=0 destroyed=0 failed=0 kept=0 targets=() untils=() skip_re='^[[:blank:]]*(#.*)?$'
   while [ $# -gt 0 ]; do
     case $1 in
       --apply) apply=1; shift ;;
@@ -907,7 +907,7 @@ cmd_sweep() {
     while IFS= read -r line || [ -n "$line" ]; do
       n=$(( n + 1 ))
       line=${line%$'\r'}
-      [[ ! "$line" =~ ^[[:blank:]]*(#.*)?$ ]] || continue
+      [[ ! "$line" =~ $skip_re ]] || continue
       [[ "$line" =~ ^[[:blank:]]*([a-z0-9][a-z0-9-]*)([[:blank:]]+until=([^[:blank:]]*))?([[:blank:]]+reason=(.*))?[[:blank:]]*$ ]] \
         || die "sweep: $keep_file line $n is not '<vm name or prefix> until=<YYYY-MM-DD> reason=<text>'; nothing destroyed (UBI_SWEEP_KEEP_INVALID)"
       target=${BASH_REMATCH[1]} has_until=${BASH_REMATCH[2]-} until=${BASH_REMATCH[3]-} reason=${BASH_REMATCH[5]-}
@@ -2324,11 +2324,11 @@ usage: ubi-runner.sh <command> [args]
   reap                   destroy this owner's VMs whose -t<hours> TTL has ended and its
                          TTL-less ubirun-* VMs older than UBI_LEGACY_HOURS (never other owners')
   sweep [--apply] [--keep-file PATH]
-                         list every owner's ubirun-* VMs whose -t<hours> TTL ended over ten
-                         minutes ago (UBI_SWEEP: lines); --apply destroys them through down
+                         list the ubirun-* VMs of every owner whose -t<hours> TTL ended over
+                         ten minutes ago (UBI_SWEEP: lines); --apply destroys them through down
                          (UBI_REAP=0 keeps it a dry run) and exits 1 if any destroy fails.
-                         Ends with UBI_SWEEP_SUMMARY. A keep-file line "<vm name or prefix>
-                         until=<YYYY-MM-DD> reason=<text>" spares matching VMs through that UTC
+                         Ends with UBI_SWEEP_SUMMARY. A keep-file line, <vm name or prefix>
+                         until=<YYYY-MM-DD> reason=<text>, spares matching VMs through that UTC
                          day; a bad keep-file or a failed VM list destroys nothing
   cli ARGS...            raw Ubicloud CLI passthrough (e.g. cli vm list)
 
