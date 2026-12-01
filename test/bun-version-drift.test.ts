@@ -190,6 +190,24 @@ describe('install default Bun (A2, A-g)', () => {
       }
     }
   });
+  test.skipIf(process.platform === 'win32')('gstack_bun_target rejects musl under set -o pipefail even when ldd --version exits 1', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-bun-musl-'));
+    try {
+      const fakeBin = path.join(base, 'bin');
+      fs.mkdirSync(fakeBin);
+      fs.writeFileSync(path.join(fakeBin, 'uname'), '#!/usr/bin/env bash\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(fakeBin, 'ldd'), '#!/usr/bin/env bash\necho "musl libc (x86_64)" >&2\nexit 1\n', { mode: 0o755 });
+      const r = spawnSync(
+        'bash',
+        ['-o', 'pipefail', '-c', `. "${path.join(ROOT, 'bin', 'gstack-bun-version.sh')}" && gstack_bun_target`],
+        { encoding: 'utf-8', env: { PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}` }, timeout: 10_000 },
+      );
+      expect(r.status).not.toBe(0);
+      expect(r.stdout.trim()).toBe('');
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
   test('one CI job runs the quick free tier on GSTACK_BUN_DEFAULT, and the free-tests aggregate requires it', () => {
     const onDefault = collectPins().filter(p => p.job === DEFAULT_BUN_JOB);
     expect(onDefault.map(p => p.version)).toEqual([installDefault]);

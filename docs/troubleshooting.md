@@ -1225,8 +1225,12 @@ manually and re-run:
 GSTACK_INSTALL_BUN=1 ./setup
 ```
 
+On Windows, automatic Bun installation runs through Git Bash (`./setup --yes`
+or `GSTACK_INSTALL_BUN=1 ./setup`); `.\setup.ps1` expects Bun to be on
+`PATH` first.
+
 **Expected result.** Setup downloads the SHA-256 verified Bun archive into
-`~/.local/share/gstack/bun/<version>/`, links it into `~/.local/bin`, and
+`~/.local/share/gstack-bun/<version>/`, links it into `~/.local/bin`, and
 continues.
 
 <a id="setup-bun-declined"></a>
@@ -1331,40 +1335,42 @@ completes.
 ### `SETUP_BUN_EXTRACT_FAILED: could not unpack or verify Bun <version> ...`
 
 **Meaning.** Extracting the verified archive, checking the unpacked binary's
-`--version`, creating the tool folder (`~/.local/share/gstack/bun/<version>`),
-or writing the `~/.local/bin` link failed.
+`--version`, acquiring the install lock, creating the tool folder
+(`~/.local/share/gstack-bun/<version>`), or writing the `~/.local/bin` link
+failed.
 
 **What is kept.** Temporary staging files were removed and no partial binary
 was linked into `~/.local/bin`. If failure happened only while linking into
 `~/.local/bin`, the verified binary remains at
-`~/.local/share/gstack/bun/<version>` and can be removed to undo.
+`~/.local/share/gstack-bun/<version>` and can be removed to undo.
 
 **Fix.** Check free disk space and write permissions on `~/.local/share` and
-`~/.local/bin` (or set `GSTACK_BUN_TOOL_ROOT` / `GSTACK_BUN_BIN_DIR`),
+`~/.local/bin` (or set `GSTACK_BUN_TOOL_ROOT` and `GSTACK_BUN_BIN_DIR`),
 confirm `unzip` works, and re-run `./setup --yes`.
 
 **Expected result.** Setup unpacks, verifies, and links Bun cleanly.
 
 <a id="setup-bun-link-conflict"></a>
-### `SETUP_BUN_LINK_CONFLICT: ~/.local/bin/bun already exists and is not managed by gstack; left untouched.`
+### `SETUP_BUN_LINK_CONFLICT: ~/.local/bin/bun already exists and is not a gstack-bun link; left untouched.`
 
 **Meaning.** `~/.local/bin/bun` (or `bun.exe` on Windows) already exists
-and is not a symlink or shim managed by gstack. Setup never overwrites a
-user-managed binary in `~/.local/bin`.
+and does not point into `~/.local/share/gstack-bun/`. Setup never overwrites
+a user-managed binary, a foreign symlink, or a per-directory Bun shim in
+`~/.local/bin`.
 
 **What is kept.** Your existing `~/.local/bin/bun` is untouched. The verified
-Bun archive was unpacked under `~/.local/share/gstack/bun/<version>/` (delete
+Bun archive was unpacked under `~/.local/share/gstack-bun/<version>/` (delete
 that folder to undo).
 
 **Fix.** Upgrade or remove the existing `~/.local/bin/bun`, or prepend the
-printed `~/.local/share/gstack/bun/<version>` directory to `PATH`, then
+printed `~/.local/share/gstack-bun/<version>` directory to `PATH`, then
 re-run `./setup`.
 
 **Expected result.** `command -v bun` resolves to Bun 1.4.2 or newer and
 `./setup` completes.
 
 <a id="setup-bun-path-missing"></a>
-### `SETUP_BUN_PATH_MISSING: installed Bun <version> to ~/.local/share/gstack/bun/<version> and linked ~/.local/bin/bun, but ~/.local/bin is not on PATH.`
+### `SETUP_BUN_PATH_MISSING: installed Bun <version> to ~/.local/share/gstack-bun/<version> and linked ~/.local/bin/bun, but ~/.local/bin is not on PATH.`
 
 **Meaning.** Setup installed and linked the verified Bun binary, but
 `~/.local/bin` is not on your shell's `PATH`. Because gstack's
@@ -1372,7 +1378,7 @@ re-run `./setup`.
 does not report success and never edits shell profiles automatically.
 
 **What is kept.** The verified Bun binary stays installed at
-`~/.local/share/gstack/bun/<version>/` and linked at `~/.local/bin/bun`. To
+`~/.local/share/gstack-bun/<version>/` and linked at `~/.local/bin/bun`. To
 undo, delete those paths.
 
 **Fix.** Run the exact `export PATH=...` line printed by setup (and add it to
@@ -1397,7 +1403,7 @@ new shells would still run the older Bun. Setup never edits shell profiles
 automatically.
 
 **What is kept.** The verified Bun binary stays installed at
-`~/.local/share/gstack/bun/<version>/` and linked at `~/.local/bin/bun`. To
+`~/.local/share/gstack-bun/<version>/` and linked at `~/.local/bin/bun`. To
 undo, delete those paths.
 
 **Fix.** Put `~/.local/bin` ahead of the older directory on `PATH` (or

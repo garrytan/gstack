@@ -4,7 +4,7 @@
  * Exercises every install and failure path against a local HTTP server serving
  * real ZIP archives (zero network calls):
  *   - Missing or below-floor Bun with --yes / GSTACK_INSTALL_BUN=1 installs
- *     into ~/.local/share/gstack/bun/<version>/ (never ~/.gstack), links
+ *     into ~/.local/share/gstack-bun/<version>/ (never ~/.gstack or ~/.local/share/gstack), links
  *     ~/.local/bin/bun, never touches shell profiles, and passes a fresh-shell
  *     `#!/usr/bin/env -S bun --no-env-file --config=/dev/null` helper check
  *     with zero system Bun on PATH.
@@ -133,10 +133,11 @@ function hostTarget(): string {
 /** Async subprocess runner so the in-process Bun.serve fixture stays responsive. */
 async function runAsync(
   cmd: string[],
-  opts: { env: Record<string, string>; timeoutMs?: number },
+  opts: { env: Record<string, string>; cwd?: string; timeoutMs?: number },
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(cmd, {
     env: opts.env,
+    cwd: opts.cwd,
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -259,7 +260,7 @@ process.exit(99);
   servers.push(server);
 
   const localBin = path.join(home, '.local', 'bin');
-  const toolRoot = path.join(home, '.local', 'share', 'gstack', 'bun');
+  const toolRoot = path.join(home, '.local', 'share', 'gstack-bun');
   const baseUrl = `http://127.0.0.1:${server.port}`;
   return {
     base,
@@ -286,7 +287,7 @@ function assertNoShellProfilesTouched(home: string) {
 }
 
 describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto-install (B1, C1, G1)', () => {
-  test('missing Bun with --yes installs into ~/.local/share/gstack/bun/<ver>, links ~/.local/bin, keeps ~/.gstack clean, and passes fresh-shell #!/usr/bin/env -S bun', async () => {
+  test('missing Bun with --yes installs into ~/.local/share/gstack-bun/<ver>, avoids ~/.local/share/gstack and ~/.gstack, links ~/.local/bin, and passes fresh-shell #!/usr/bin/env -S bun', async () => {
     const fx = createSetupFixture();
     const nobun = filteredPath(fx.base, ['bun', 'bunx']);
     const env = {
@@ -302,7 +303,8 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     expect(r.stdout).toContain(`Installed verified Bun ${fx.version}`);
     expect(fx.getRequests()).toBe(1);
 
-    // Fixed tool path under ~/.local/share/gstack/bun/<version>, NOT inside ~/.gstack state root.
+    // Fixed tool path under ~/.local/share/gstack-bun/<version>, never colliding
+    // with ~/.local/share/gstack (CAPY_INSTALL_ROOT) or ~/.gstack state root.
     const installedBin = path.join(fx.toolRoot, fx.version, 'bun');
     const linkedBin = path.join(fx.localBin, 'bun');
     const linkedBunx = path.join(fx.localBin, 'bunx');
@@ -311,6 +313,7 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     expect(fs.readlinkSync(linkedBin)).toBe(installedBin);
     expect(fs.lstatSync(linkedBunx).isSymbolicLink()).toBe(true);
     expect(fs.readlinkSync(linkedBunx)).toBe(path.join(fx.toolRoot, fx.version, 'bunx'));
+    expect(fs.existsSync(path.join(fx.home, '.local', 'share', 'gstack'))).toBe(false);
     expect(fs.existsSync(path.join(fx.state, 'runtimes'))).toBe(false);
     expect(fs.existsSync(path.join(fx.state, 'bun'))).toBe(false);
     assertNoShellProfilesTouched(fx.home);
@@ -752,6 +755,123 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     expect(fxYes.getRequests()).toBe(1);
     expect(fs.lstatSync(path.join(fxYes.localBin, 'bun')).isSymbolicLink()).toBe(true);
     assertNoShellProfilesTouched(fxYes.home);
+  });
+
+  test('ownership rules: replaces gstack-bun symlink on upgrade, refuses Capy shim, foreign symlink, traversal symlink, and symlink-to-dir', async () => {
+    // 1. Existing gstack-owned symlink into tool_root/<old>/bun is upgraded atomically.
+    const fxUpgrade = createSetupFixture();
+    const oldVerDir = path.join(fxUpgrade.toolRoot, '1.3.2');
+    fs.mkdirSync(oldVerDir, { recursive: true });
+    fs.mkdirSync(fxUpgrade.localBin, { recursive: true });
+    fs.writeFileSync(path.join(oldVerDir, 'bun'), '#!/usr/bin/env bash\necho 1.3.2\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(oldVerDir, 'bun'), path.join(fxUpgrade.localBin, 'bun'));
+    const nobun1 = filteredPath(fxUpgrade.base, ['bun', 'bunx']);
+    const rUp = await runAsync(['bash', path.join(fxUpgrade.repo, 'setup'), '--yes', '--claude-model', 'claude-opus-4-8'], {
+      env: { PATH: `${fxUpgrade.localBin}:${nobun1}`, HOME: fxUpgrade.home, GSTACK_STATE_ROOT: fxUpgrade.state, GSTACK_BUN_DOWNLOAD_BASE_URL: fxUpgrade.baseUrl, TMPDIR: fxUpgrade.base },
+    });
+    expect(rUp.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(fs.readlinkSync(path.join(fxUpgrade.localBin, 'bun'))).toBe(path.join(fxUpgrade.toolRoot, fxUpgrade.version, 'bun'));
+
+    // 2. Capy per-directory Bun shim (GSTACK_BUN_SHIM_MARKER) is never clobbered with a symlink.
+    const fxShim = createSetupFixture();
+    fs.mkdirSync(fxShim.localBin, { recursive: true });
+    const shimPath = path.join(fxShim.localBin, 'bun');
+    const shimBody = '#!/bin/sh\n# gstack-bun-shim: gstack-owned; delete this file to remove it\necho 1.3.2\n';
+    fs.writeFileSync(shimPath, shimBody, { mode: 0o755 });
+    const nobun2 = filteredPath(fxShim.base, ['bun', 'bunx']);
+    const rShim = await runAsync(['bash', path.join(fxShim.repo, 'setup'), '--yes'], {
+      env: { PATH: `${fxShim.localBin}:${nobun2}`, HOME: fxShim.home, GSTACK_STATE_ROOT: fxShim.state, GSTACK_BUN_DOWNLOAD_BASE_URL: fxShim.baseUrl, TMPDIR: fxShim.base },
+    });
+    expect(rShim.status).toBe(1);
+    expect(rShim.stderr).toContain('SETUP_BUN_LINK_CONFLICT:');
+    expect(fs.lstatSync(shimPath).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(shimPath, 'utf8')).toBe(shimBody);
+
+    // 3. Foreign symlink, .. traversal symlink, and symlink-to-directory under tool_root are all refused cleanly.
+    for (const kind of ['foreign', 'traversal', 'dir'] as const) {
+      const fxBad = createSetupFixture();
+      fs.mkdirSync(fxBad.localBin, { recursive: true });
+      const outside = path.join(fxBad.base, 'outside');
+      fs.mkdirSync(outside, { recursive: true });
+      const outsideBun = path.join(outside, 'bun');
+      fs.writeFileSync(outsideBun, '#!/usr/bin/env bash\necho 1.3.2\n', { mode: 0o755 });
+      const linkPath = path.join(fxBad.localBin, 'bun');
+      let target = outsideBun;
+      if (kind === 'traversal') {
+        fs.mkdirSync(fxBad.toolRoot, { recursive: true });
+        target = `${fxBad.toolRoot}/../../../outside/bun`;
+      } else if (kind === 'dir') {
+        const subDir = path.join(fxBad.toolRoot, '1.3.2');
+        fs.mkdirSync(subDir, { recursive: true });
+        target = subDir;
+      }
+      fs.symlinkSync(target, linkPath);
+      const nobunBad = filteredPath(fxBad.base, ['bun', 'bunx']);
+      const rBad = await runAsync(['bash', path.join(fxBad.repo, 'setup'), '--yes'], {
+        env: { PATH: `${fxBad.localBin}:${nobunBad}`, HOME: fxBad.home, GSTACK_STATE_ROOT: fxBad.state, GSTACK_BUN_DOWNLOAD_BASE_URL: fxBad.baseUrl, TMPDIR: fxBad.base },
+      });
+      expect(rBad.status, `kind=${kind}`).toBe(1);
+      expect(rBad.stderr, `kind=${kind}`).toContain('SETUP_BUN_LINK_CONFLICT:');
+      expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+      expect(fs.readlinkSync(linkPath)).toBe(target);
+    }
+  });
+
+  test('HOME unset without GSTACK_BUN_BIN_DIR fails before downloading; relative tool/bin overrides canonicalize to absolute symlinks', async () => {
+    const fxNoHome = createSetupFixture();
+    const nobunNoHome = filteredPath(fxNoHome.base, ['bun', 'bunx']);
+    const rNoHome = await runAsync(['bash', path.join(fxNoHome.repo, 'setup'), '--yes'], {
+      env: {
+        PATH: nobunNoHome,
+        GSTACK_BUN_TOOL_ROOT: path.join(fxNoHome.base, 'custom-tools'),
+        GSTACK_STATE_ROOT: fxNoHome.state,
+        GSTACK_BUN_DOWNLOAD_BASE_URL: fxNoHome.baseUrl,
+        TMPDIR: fxNoHome.base,
+      },
+    });
+    expect(rNoHome.status).toBe(1);
+    expect(rNoHome.stderr).toContain('SETUP_BUN_EXTRACT_FAILED:');
+    expect(rNoHome.stderr).toContain('HOME is unset');
+    expect(fxNoHome.getRequests()).toBe(0);
+
+    const fxRel = createSetupFixture();
+    const nobunRel = filteredPath(fxRel.base, ['bun', 'bunx']);
+    const expectedBin = path.join(fxRel.base, 'rel-bin');
+    const expectedTool = path.join(fxRel.base, 'rel-tools');
+    const rRel = await runAsync(['bash', path.join(fxRel.repo, 'setup'), '--yes', '--claude-model', 'claude-opus-4-8'], {
+      cwd: fxRel.base,
+      env: {
+        PATH: `${expectedBin}:${nobunRel}`,
+        GSTACK_BUN_TOOL_ROOT: 'rel-tools',
+        GSTACK_BUN_BIN_DIR: 'rel-bin',
+        GSTACK_STATE_ROOT: fxRel.state,
+        GSTACK_BUN_DOWNLOAD_BASE_URL: fxRel.baseUrl,
+        TMPDIR: fxRel.base,
+      },
+    });
+    expect(rRel.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(fs.readlinkSync(path.join(expectedBin, 'bun'))).toBe(path.join(expectedTool, fxRel.version, 'bun'));
+  });
+
+  test('concurrent ./setup --yes runs serialize via lock with one download and zero publish corruption', async () => {
+    const fx = createSetupFixture();
+    const nobun = filteredPath(fx.base, ['bun', 'bunx']);
+    const env = {
+      PATH: `${fx.localBin}:${nobun}`,
+      HOME: fx.home,
+      GSTACK_STATE_ROOT: fx.state,
+      GSTACK_BUN_DOWNLOAD_BASE_URL: fx.baseUrl,
+      TMPDIR: fx.base,
+    };
+    const [r1, r2] = await Promise.all([
+      runAsync(['bash', path.join(fx.repo, 'setup'), '--yes', '--claude-model', 'claude-opus-4-8'], { env }),
+      runAsync(['bash', path.join(fx.repo, 'setup'), '--yes', '--claude-model', 'claude-opus-4-8'], { env }),
+    ]);
+    expect(r1.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(r2.stderr).toContain('SETUP_BUN_SENTINEL_REACHED');
+    expect(fx.getRequests()).toBe(1);
+    expect(fs.existsSync(path.join(fx.toolRoot, '.install.lock'))).toBe(false);
+    expect(fs.existsSync(path.join(fx.toolRoot, fx.version, 'pub'))).toBe(false);
   });
 
   test('every setup-bun-* troubleshooting anchor referenced in setup exists in docs/troubleshooting.md', () => {

@@ -107,7 +107,9 @@ gstack_bun_target() {
     Linux)
       if [ "$_gt_live" -eq 1 ]; then
         if [ -f /etc/alpine-release ]; then return 1; fi
-        if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then return 1; fi
+        if command -v ldd >/dev/null 2>&1; then
+          case "$(ldd --version 2>&1 || true)" in *[Mm][Uu][Ss][Ll]*) return 1 ;; esac
+        fi
       fi
       case "$_gt_arch" in
         x86_64|amd64)
