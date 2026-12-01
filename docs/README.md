@@ -58,6 +58,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | Page | Type | What it covers |
 |---|---|---|
 | [Running a Captain crew](captain.md) | reference | Pointer to the full Captain manual in [`crew/docs/captain.md`](../crew/docs/captain.md) and [`crew/`](../crew/README.md). |
+| [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | Install and run `crew/bin/gstack-crew` locally with Claude Code or Codex CLI in git worktrees, with permission, spend, timeout, crash-recovery, and merge-queue bounds. |
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |

@@ -1,0 +1,292 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-crew — Phase 1 local Captain controller for parallel Claude Code
+ * (`claude -p`) and Codex CLI (`codex exec`) workers in git worktrees.
+ *
+ * Safety bounds (F1 / I1):
+ *   - Local git worktrees only (no cloud runners in Phase 1).
+ *   - Per-worktree permission allowlist for `claude -p` and
+ *     `--sandbox workspace-write` for `codex exec`.
+ *   - Hard per-lane `--spend-cap` (USD) and wall-clock `--timeout` (seconds).
+ *   - Durable state under GSTACK_STATE_ROOT with crash recovery (`status`, `resume`, `stop`).
+ *   - Merges strictly through `gstack-ship-queue` (`ready`, `land`); never raw git/gh merge.
+ */
+import * as fs from 'node:fs';
+import { EXIT } from '../../lib/headless-artifacts';
+import {
+  cleanLanes,
+  executePreparedLane,
+  resumeLane,
+  runParallelLanes,
+  startLane,
+  stopLanes,
+} from '../lib/crew-local-runner';
+import { buildStatusViews, mutateCrewState } from '../lib/crew-local-state';
+import {
+  CrewValidationError,
+  DEFAULT_CONCURRENCY,
+  DEFAULT_SPEND_CAP_USD,
+  DEFAULT_TIMEOUT_SECONDS,
+  resolveCrewStateDir,
+  type LaneManifestEntry,
+  type LaneRecord,
+  type LaneStatusView,
+} from '../lib/crew-local-types';
+import {
+  landLaneViaShipQueue,
+  readyLaneViaShipQueue,
+  resolveRepoRoot,
+} from '../lib/crew-local-worktree';
+
+const HELP = `gstack-crew — run parallel Claude Code or Codex CLI workers in local git worktrees (Phase 1)
+
+  gstack-crew start  --lane <id> --harness claude|codex (--prompt <text> | --prompt-file <file>)
+                     [--planned <p,p>] [--branch <name>] [--base <ref>] [--model <m>]
+                     [--spend-cap <usd>] [--timeout <s>] [--allow-bash <prefix>]... [--detach]
+  gstack-crew run    --manifest <file.json> [--concurrency <n>] [--base <ref>]
+  gstack-crew status [--lane <id>]
+  gstack-crew resume --lane <id> [--prompt <text> | --prompt-file <file>]
+                     [--spend-cap <usd>] [--timeout <s>] [--fresh-session] [--detach]
+  gstack-crew stop   (--lane <id> | --all) [--remove-worktree]
+  gstack-crew ready  --lane <id> --pr <n> [--screen | --no-screen]
+  gstack-crew land   --lane <id> --pr <n> [--pin <sha>] [--dry-run] [--allow-repo-commands]
+  gstack-crew clean  (--lane <id> | --finished)
+
+Common flags: [--repo <path>] [--state-dir <dir>] [--json]
+Defaults: --spend-cap ${DEFAULT_SPEND_CAP_USD} (USD), --timeout ${DEFAULT_TIMEOUT_SECONDS} (seconds), --concurrency ${DEFAULT_CONCURRENCY}.
+Exit: 0 ok · 1 failed or stopped by cap · 2 usage · 3 refused by safety/policy check.`;
+
+interface ParsedArgs { cmd: string; flags: Record<string, string[]>; bools: Set<string> }
+interface CliCtx { p: ParsedArgs; json: boolean; repoRoot: string; stateDir: string }
+
+const BOOL_FLAGS = new Set([
+  '--help', '-h', '--json', '--detach', '--fresh-session', '--all',
+  '--remove-worktree', '--dry-run', '--allow-repo-commands',
+  '--screen', '--no-screen', '--finished',
+]);
+
+function parseCli(argv: string[]): ParsedArgs {
+  const [cmd = '', ...rest] = argv;
+  const flags: Record<string, string[]> = {};
+  const bools = new Set<string>();
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (BOOL_FLAGS.has(a)) { bools.add(a); continue; }
+    if (a.startsWith('--')) {
+      const val = rest[++i];
+      if (val === undefined) throw new CrewValidationError('USAGE', `flag ${a} requires a value`);
+      (flags[a] ??= []).push(val);
+      continue;
+    }
+    throw new CrewValidationError('USAGE', `unexpected argument ${a}`);
+  }
+  return { cmd, flags, bools };
+}
+
+const one = (p: ParsedArgs, name: string): string | undefined => p.flags[name]?.at(-1);
+const many = (p: ParsedArgs, name: string): string[] => p.flags[name] ?? [];
+const num = (p: ParsedArgs, name: string): number | undefined => {
+  const v = one(p, name);
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new CrewValidationError('USAGE', `${name} must be a number, got ${JSON.stringify(v)}`);
+  return n;
+};
+
+function readPrompt(p: ParsedArgs): string | undefined {
+  const inline = one(p, '--prompt');
+  const file = one(p, '--prompt-file');
+  if (inline && file) throw new CrewValidationError('USAGE', 'pass either --prompt or --prompt-file, not both');
+  if (file) {
+    if (!fs.existsSync(file)) throw new CrewValidationError('USAGE', `--prompt-file not found: ${file}`);
+    return fs.readFileSync(file, 'utf8');
+  }
+  return inline;
+}
+
+function formatLaneLine(lane: LaneRecord, view?: LaneStatusView): string {
+  const head = (view?.worktree.head_sha ?? lane.head_sha ?? '-').slice(0, 12);
+  const dirty = view?.worktree.dirty ? ' dirty=yes' : '';
+  const reason = lane.stop_reason ? ` reason=${lane.stop_reason}` : '';
+  const detail = lane.stop_detail ? ` detail=${JSON.stringify(lane.stop_detail)}` : '';
+  return `CREW_LANE: id=${lane.id} status=${lane.status} harness=${lane.harness} branch=${lane.branch} head=${head}${dirty} spend=$${lane.spent_usd.toFixed(4)}/$${lane.spend_cap_usd.toFixed(2)} timeout=${lane.timeout_seconds}s attempts=${lane.attempts}${reason}${detail}`;
+}
+
+function emit(jsonMode: boolean, payload: unknown, lines: string[]): void {
+  if (jsonMode) process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  else for (const l of lines) process.stdout.write(l + '\n');
+}
+
+async function cmdStart({ p, json, repoRoot, stateDir }: CliCtx): Promise<number> {
+  const id = one(p, '--lane');
+  const harness = one(p, '--harness');
+  const prompt = readPrompt(p);
+  if (!id || !harness || !prompt) {
+    throw new CrewValidationError('USAGE', 'start requires --lane, --harness (claude|codex), and --prompt|--prompt-file');
+  }
+  const planned = many(p, '--planned').flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean);
+  const res = await startLane({
+    repoRoot, stateDir, id, harness: harness as any, prompt, planned,
+    branch: one(p, '--branch'), base: one(p, '--base'), model: one(p, '--model'),
+    spendCapUsd: num(p, '--spend-cap'), timeoutSeconds: num(p, '--timeout'),
+    allowBash: many(p, '--allow-bash'), detach: p.bools.has('--detach'), graceMs: num(p, '--grace-ms'),
+  });
+  emit(json, res, [formatLaneLine(res.lane), `WORKTREE: ${res.lane.worktree}`, `LOG: ${res.lane.log_file}`]);
+  return res.detached || res.lane.status === 'completed' ? EXIT.ok : EXIT.fail;
+}
+
+async function cmdRun({ p, json, repoRoot, stateDir }: CliCtx): Promise<number> {
+  const manifestPath = one(p, '--manifest');
+  if (!manifestPath || !fs.existsSync(manifestPath)) {
+    throw new CrewValidationError('USAGE', 'run requires an existing --manifest <file.json>');
+  }
+  const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const entries: LaneManifestEntry[] = Array.isArray(raw) ? raw : raw?.lanes;
+  if (!Array.isArray(entries)) throw new CrewValidationError('USAGE', 'manifest must be a JSON array or { "lanes": [...] }');
+  const results = await runParallelLanes({
+    repoRoot, stateDir, entries, base: one(p, '--base'),
+    concurrency: num(p, '--concurrency'), graceMs: num(p, '--grace-ms'),
+  });
+  emit(json, { state_dir: stateDir, results }, results.map((r) => formatLaneLine(r.lane)));
+  return results.every((r) => r.lane.status === 'completed') ? EXIT.ok : EXIT.fail;
+}
+
+function cmdStatus({ p, json, repoRoot, stateDir }: CliCtx): number {
+  const res = buildStatusViews(stateDir, repoRoot, 'main', { laneId: one(p, '--lane') });
+  const lines = [
+    `CREW_STATUS: lanes=${res.views.length} recovered=${res.recovered.length} spent=$${res.spend.spent_usd.toFixed(4)} state_dir=${stateDir}`,
+    ...res.views.map((v) => formatLaneLine(v.lane, v)),
+  ];
+  emit(json, { state_dir: stateDir, recovered: res.recovered, spend: res.spend, lanes: res.views }, lines);
+  return EXIT.ok;
+}
+
+async function cmdResume({ p, json, repoRoot, stateDir }: CliCtx): Promise<number> {
+  const id = one(p, '--lane');
+  if (!id) throw new CrewValidationError('USAGE', 'resume requires --lane <id>');
+  const res = await resumeLane({
+    repoRoot, stateDir, id, prompt: readPrompt(p),
+    spendCapUsd: num(p, '--spend-cap'), timeoutSeconds: num(p, '--timeout'),
+    freshSession: p.bools.has('--fresh-session'), detach: p.bools.has('--detach'), graceMs: num(p, '--grace-ms'),
+  });
+  emit(json, res, [formatLaneLine(res.lane), `WORKTREE: ${res.lane.worktree}`, `LOG: ${res.lane.log_file}`]);
+  return res.detached || res.lane.status === 'completed' ? EXIT.ok : EXIT.fail;
+}
+
+async function cmdStop({ p, json, repoRoot, stateDir }: CliCtx): Promise<number> {
+  const id = one(p, '--lane');
+  const all = p.bools.has('--all');
+  if (!id && !all) throw new CrewValidationError('USAGE', 'stop requires --lane <id> or --all');
+  const stopped = await stopLanes({
+    repoRoot, stateDir, laneId: id, all,
+    removeWorktree: p.bools.has('--remove-worktree'), graceMs: num(p, '--grace-ms'),
+  });
+  emit(json, { stopped }, stopped.length ? stopped.map((l) => formatLaneLine(l)) : ['CREW_STOP: none']);
+  return EXIT.ok;
+}
+
+function cmdReady({ p, json, repoRoot, stateDir }: CliCtx): number {
+  const id = one(p, '--lane');
+  const pr = num(p, '--pr');
+  if (!id || !pr || !Number.isInteger(pr) || pr <= 0) {
+    throw new CrewValidationError('USAGE', 'ready requires --lane <id> and positive --pr <n>');
+  }
+  const res = readyLaneViaShipQueue({
+    repoRoot, stateDir, laneId: id, pr,
+    screen: p.bools.has('--screen') ? 'screen' : 'no-screen',
+    shipQueueBin: one(p, '--ship-queue-bin'),
+  });
+  emit(json, res, [res.stdout.trimEnd(), res.stderr.trimEnd()].filter(Boolean));
+  return res.exit_code;
+}
+
+function cmdLand({ p, json, repoRoot, stateDir }: CliCtx): number {
+  const id = one(p, '--lane');
+  const pr = num(p, '--pr');
+  if (!id || !pr || !Number.isInteger(pr) || pr <= 0) {
+    throw new CrewValidationError('USAGE', 'land requires --lane <id> and positive --pr <n>');
+  }
+  const res = landLaneViaShipQueue({
+    repoRoot, stateDir, laneId: id, pr, pin: one(p, '--pin'),
+    dryRun: p.bools.has('--dry-run'), allowRepoCommands: p.bools.has('--allow-repo-commands'),
+    shipQueueBin: one(p, '--ship-queue-bin'),
+  });
+  emit(json, res, [
+    `CREW_LAND: lane=${res.lane.id} pr=#${pr} pin=${res.pin ?? '-'} status=${res.ok ? 'ok' : 'failed'} via=gstack-ship-queue`,
+    ...[res.stdout.trimEnd(), res.stderr.trimEnd()].filter(Boolean),
+  ]);
+  return res.exit_code;
+}
+
+function cmdClean({ p, json, repoRoot, stateDir }: CliCtx): number {
+  const id = one(p, '--lane');
+  const finished = p.bools.has('--finished');
+  if (!id && !finished) throw new CrewValidationError('USAGE', 'clean requires --lane <id> or --finished');
+  const cleaned = cleanLanes({ repoRoot, stateDir, laneId: id, finished });
+  emit(json, { cleaned }, [`CREW_CLEAN: removed=${cleaned.length}${cleaned.length ? ` lanes=${cleaned.join(',')}` : ''}`]);
+  return EXIT.ok;
+}
+
+async function cmdSupervise({ p, repoRoot, stateDir }: CliCtx): Promise<number> {
+  const id = one(p, '--lane');
+  if (!id) throw new CrewValidationError('USAGE', '_supervise requires --lane <id>');
+  try {
+    const res = await executePreparedLane({
+      repoRoot, stateDir, laneId: id,
+      freshSession: p.bools.has('--fresh-session'),
+      supervisorPid: process.pid,
+      graceMs: num(p, '--grace-ms'),
+    });
+    return res.lane.status === 'completed' ? EXIT.ok : EXIT.fail;
+  } catch (err: any) {
+    mutateCrewState(stateDir, repoRoot, 'main', (s) => {
+      const rec = s.lanes[id];
+      if (!rec) return;
+      rec.status = 'failed';
+      rec.stop_reason = 'failed';
+      rec.stop_detail = err?.message ?? String(err);
+      rec.pid = null;
+      rec.pgid = null;
+      rec.supervisor_pid = null;
+      rec.stopped_at = new Date().toISOString();
+      rec.updated_at = rec.stopped_at;
+    });
+    throw err;
+  }
+}
+
+const HANDLERS: Record<string, (ctx: CliCtx) => number | Promise<number>> = {
+  start: cmdStart,
+  run: cmdRun,
+  status: cmdStatus,
+  resume: cmdResume,
+  stop: cmdStop,
+  ready: cmdReady,
+  land: cmdLand,
+  clean: cmdClean,
+  _supervise: cmdSupervise,
+};
+
+async function dispatch(p: ParsedArgs): Promise<number> {
+  if (!p.cmd || p.cmd === '--help' || p.cmd === '-h' || p.bools.has('--help') || p.bools.has('-h')) {
+    process.stdout.write(HELP + '\n');
+    return EXIT.ok;
+  }
+  const handler = HANDLERS[p.cmd];
+  if (!handler) throw new CrewValidationError('USAGE', `unknown subcommand ${JSON.stringify(p.cmd)}`);
+  const repoRoot = resolveRepoRoot(one(p, '--repo') ?? process.cwd());
+  const stateDir = resolveCrewStateDir(repoRoot, process.env, one(p, '--state-dir'));
+  return handler({ p, json: p.bools.has('--json'), repoRoot, stateDir });
+}
+
+try {
+  process.exitCode = await dispatch(parseCli(process.argv.slice(2)));
+} catch (err: any) {
+  if (err instanceof CrewValidationError) {
+    process.stderr.write(`gstack-crew (${err.code}): ${err.message}\n`);
+    process.exitCode = err.code === 'USAGE' ? EXIT.usage : EXIT.refused;
+  } else {
+    process.stderr.write(`gstack-crew: ${err?.message ?? String(err)}\n`);
+    process.exitCode = EXIT.fail;
+  }
+}

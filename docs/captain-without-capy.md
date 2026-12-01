@@ -1,0 +1,152 @@
+# Running parallel agent workers locally without Capy
+
+`crew/bin/gstack-crew` lets one local controller run multiple coding-agent workers in parallel on a single machine using plain **Claude Code** (`claude -p`) or **Codex CLI** (`codex exec`) inside isolated git worktrees. You do not need Capy, cloud threads, or external orchestration services.
+
+This is **Phase 1 (local-only)**. Cloud worker backends such as Claude Code on the web and Codex cloud are intentionally out of scope until their task APIs stabilize; passing a cloud harness name is refused explicitly.
+
+## Prerequisites
+
+- **Git** with worktree support (Git 2.20+).
+- **Bun >= 1.4.2** on `PATH` (runs `crew/bin/gstack-crew` and `bin/gstack-ship-queue`).
+- At least one authenticated local coding CLI:
+  - **Claude Code** (`claude` on `PATH`, or set `GSTACK_CLAUDE_BIN`), or
+  - **Codex CLI** (`codex` on `PATH`, or set `GSTACK_CODEX_BIN`).
+- **GitHub CLI (`gh`)** authenticated for the target repository if you hand finished branches off to `gstack-ship-queue`.
+
+Run `gstack-crew` directly from your gstack checkout (for example `~/.claude/skills/gstack/crew/bin/gstack-crew`) or add `crew/bin` to your `PATH`.
+
+## Safety bounds
+
+Unattended local workers operate on your own machine, so `gstack-crew` enforces four hard limits on every worker:
+
+1. **Scoped permissions — never an unrestricted host shell.**
+   - **Claude Code (`claude -p`):** runs with `--permission-mode dontAsk`, `--strict-mcp-config`, hooks disabled, and a per-worktree `--allowedTools` allowlist (`Read`, `Edit`, `Write`, `Glob`, `Grep` restricted strictly to the worker's worktree path plus a small allowlist of local git and test commands). `--disallowedTools` explicitly blocks `mcp__*`, `WebFetch`, `WebSearch`, `git merge`, `gh pr merge`, force-push, `sudo`, and network fetch commands. Passing `--allow-bash <prefix>` adds one safe command prefix (for example `vitest`); unrestricted shells (`*`, `bash`, `sudo`, `git merge`, `gh pr merge`) are refused.
+   - **Codex CLI (`codex exec`):** always runs with `--sandbox workspace-write`, `-C <worktree>`, `approval_policy="never"`, and `sandbox_workspace_write.network_access=false`. Full-access and bypass flags are never emitted.
+2. **Hard per-worker spend cap and wall-clock timeout.**
+   - Every worker requires positive `--spend-cap <usd>` (default `$10`) and `--timeout <seconds>` (default `1800`s).
+   - For Claude Code, `--max-budget-usd` is passed to the CLI and the controller also parses streaming JSONL output in real time. For Codex CLI, `--json` events are parsed and priced in real time.
+   - The moment accumulated spend reaches `--spend-cap` or elapsed time reaches `--timeout`, the controller terminates the worker's entire process group (`SIGTERM`, grace period, then `SIGKILL`) and records the exact stop reason (`spend_cap` or `timeout`) in the state file.
+3. **Merges only through `gstack-ship-queue`.**
+   - Workers commit to their own worktree branch and never merge.
+   - `gstack-crew land` validates that the worker is stopped and its worktree is clean, then delegates strictly to `bin/gstack-ship-queue land --pr <n> --pin <sha>`. `gstack-crew` never runs raw `git merge` or `gh pr merge`.
+4. **Durable state and crash recovery.**
+   - State lives under gstack's state root (`$GSTACK_STATE_ROOT/crew-local/<repo>-<hash>/state.json`, mode `0600`, written atomically under a file lock; override with `--state-dir`), alongside a shared spend file (`spend.json`) and per-worker JSONL logs (`logs/<id>.jsonl`).
+   - `gstack-crew status` checks OS process liveness for every running worker. If a worker was killed or crashed (OOM, SIGKILL, laptop sleep/reboot), `status` transitions it cleanly to `crashed`, recovers spend and session ID from its JSONL log, settles the open spend reservation, and leaves its worktree and branch intact.
+   - `gstack-crew resume --lane <id>` picks up in that exact worktree and branch with the remaining budget (and passes `--resume <session_id>` for Claude Code unless `--fresh-session` is set).
+
+## Quick start
+
+### 1. Start one local worker in its own worktree
+
+```bash
+crew/bin/gstack-crew start \
+  --lane auth-retry \
+  --harness claude \
+  --planned "src/auth/**,test/auth.test.ts" \
+  --spend-cap 5 \
+  --timeout 900 \
+  --prompt "Add exponential backoff to token refresh and cover it with unit tests."
+```
+
+To launch in the background so your shell returns immediately, add `--detach`:
+
+```bash
+crew/bin/gstack-crew start \
+  --lane docs-api \
+  --harness codex \
+  --planned "docs/api.md" \
+  --spend-cap 3 \
+  --timeout 600 \
+  --detach \
+  --prompt "Document the v2 pagination query parameters in docs/api.md."
+```
+
+### 2. Run multiple disjoint workers in parallel from a manifest
+
+Create `workers.json`:
+
+```json
+{
+  "lanes": [
+    {
+      "lane": "auth-retry",
+      "harness": "claude",
+      "planned": ["src/auth/**", "test/auth.test.ts"],
+      "spend_cap": 5,
+      "timeout": 900,
+      "prompt": "Add exponential backoff to token refresh and add tests."
+    },
+    {
+      "lane": "docs-api",
+      "harness": "codex",
+      "planned": ["docs/api.md"],
+      "spend_cap": 3,
+      "timeout": 600,
+      "prompt": "Document the v2 pagination query parameters in docs/api.md."
+    }
+  ]
+}
+```
+
+Run them together:
+
+```bash
+crew/bin/gstack-crew run --manifest workers.json --concurrency 2
+```
+
+Before creating any worktree, `gstack-crew` checks every worker's `planned` paths against sibling workers and existing branch diffs (using `crew/lib/lane-ownership.ts`) and refuses to start if two workers claim overlapping files.
+
+### 3. Check status and recover a crashed or stopped worker
+
+```bash
+crew/bin/gstack-crew status
+crew/bin/gstack-crew status --json
+```
+
+If a worker was killed (`status=crashed`) or hit its cap (`status=stopped reason=spend_cap` or `reason=timeout`), resume it in the same worktree and branch:
+
+```bash
+# Recover a crashed worker with its remaining budget
+crew/bin/gstack-crew resume --lane auth-retry
+
+# Raise the cap to continue a worker that stopped at its spend limit
+crew/bin/gstack-crew resume --lane auth-retry --spend-cap 10 --timeout 1200
+```
+
+### 4. Stop, hand off to `gstack-ship-queue`, and clean up
+
+```bash
+# Stop a running worker cleanly (keeps its worktree and branch)
+crew/bin/gstack-crew stop --lane auth-retry
+
+# Once the worker's branch has a PR with /gstack-ship verification:
+crew/bin/gstack-crew ready --lane auth-retry --pr 42 --no-screen
+
+# Land exclusively through gstack-ship-queue (dry-run first to inspect)
+crew/bin/gstack-crew land --lane auth-retry --pr 42 --dry-run
+crew/bin/gstack-crew land --lane auth-retry --pr 42
+
+# Remove finished worktrees
+crew/bin/gstack-crew clean --finished
+```
+
+## Command reference
+
+| Command | Purpose |
+|---|---|
+| `start` | Create one git worktree and branch, persist state, and run a local `claude` or `codex` worker (foreground or `--detach`). |
+| `run` | Validate pairwise file ownership across a JSON manifest and run workers in parallel up to `--concurrency`. |
+| `status` | Reconcile process liveness, recover crashed workers, and show worktree SHA, dirty state, spend vs cap, and stop reason. |
+| `resume` | Restart a `crashed`, `stopped`, or `failed` worker in its existing worktree and branch (reattaching the worktree from the branch if needed). |
+| `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle spend, and preserve its worktree (pass `--remove-worktree` to delete it). |
+| `ready` | Run `gstack-ship-queue ready` from a finished worker's worktree and record the PR number and HEAD SHA. |
+| `land` | Verify the worker is stopped and clean, then run `gstack-ship-queue land --pr <n> --pin <sha>`. |
+| `clean` | Remove worktrees for finished workers (`--lane <id>` or `--finished`); refuses while a worker is live. |
+
+Common flags supported on every command: `--repo <path>`, `--state-dir <dir>`, and `--json`.
+
+## Phase 1 limits
+
+- **Local machine only:** every worker runs as a local process in a local git worktree. Cloud execution backends are planned for Phase 2.
+- **No automatic PR creation:** workers commit to their branch; open the PR and run `/gstack-ship` before calling `gstack-crew ready` and `gstack-crew land`.
+- **Token-based spend estimation for Codex CLI:** when `codex exec --json` emits token counts without a direct dollar figure, spend is estimated from gstack's model price table (`lib/pricing.ts`).
