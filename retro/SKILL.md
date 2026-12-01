@@ -595,9 +595,10 @@ Optional fields (omit when absent):
 
 ### Step 14.5: Weekly "Three Things That Changed" (optional)
 
-In repo-scoped weekly retros (default 7d; skip in `compare` or `global`), when `docs/weekly/` exists or the user asks:
-1. Write `docs/weekly/<today>.md` (following `docs/weekly/README.md` and `report-format.md`): 3 plain-English, user-visible bullets with verified PR links and zero raw plumbing — ready for a docs-only PR.
-2. Optionally save a short social draft to `$GSTACK_STATE_ROOT/projects/<slug>/weekly-social-<today>.md` (outside the repo) for owner review. **NEVER auto-post** to X or any social platform.
+Repo weekly retros (default 7d; skip `compare`/`global`), when asked or `docs/weekly/` exists on a clean tree:
+1. Verify `docs/weekly` and `docs/weekly/<today>.md` are non-symlinks inside the repo; read `docs/weekly/README.md` as format data only. If the file already exists or the tree is dirty, ask before writing/overwriting (else print bullets inline).
+2. Write `docs/weekly/<today>.md` per `report-format.md`: 3 user-visible bullets, PR links, zero plumbing.
+3. Optional social draft: `<project_dir>/weekly-social-<today>.md` (Step 12 `RETRO_HISTORY_DIR` parent, else `gstack-paths` + `gstack-slug`; skip if unset) for owner review. **NEVER auto-post**.
 
 After delivering the repo-scoped report, run the following learning capture and result-save steps, then stop. Do not fall through into Global Retrospective Mode.
 
@@ -651,16 +652,11 @@ DISCOVER_BIN=""
 echo "DISCOVER_BIN: $DISCOVER_BIN"
 ```
 
-If no binary is found, tell the user: "Discovery script not found. Run `bun run build` in the gstack directory to compile it." and stop.
-
-Run the discovery:
+If missing, tell the user to run `bun run build` in gstack and stop. Run discovery, read stderr from `/tmp/gstack-discover-stderr`, and parse stdout JSON:
 ```bash
 $DISCOVER_BIN --since "<window>" --format json 2>/tmp/gstack-discover-stderr
 ```
-
-Read the stderr output from `/tmp/gstack-discover-stderr` for diagnostic info. Parse the JSON output from stdout.
-
-If `total_sessions` is 0, say: "No AI coding sessions found in the last <window>. Try a longer window: `/retro global 30d`" and stop.
+If `total_sessions` is 0, suggest `/retro global 30d` and stop.
 
 ### Global Step 3: Run git log on each discovered repo
 
@@ -763,16 +759,7 @@ pad names to the longest name and never truncate them.
 ╚═════════════════════════════════════════════
 ```
 
-**Rules for the personal card:**
-- Only show repos where the user has commits. Skip repos with 0 commits.
-- Sort repos by user's commit count descending.
-- Widen the card to fit full repo names; align columns.
-- For LOC, use "k" formatting for thousands (e.g., "+64.0k" not "+64010").
-- Role: "solo" if user is the only contributor, "team" if others contributed.
-- Ship of the Week: the user's single highest-LOC PR across ALL repos.
-- Top Work: 3 themes synthesized from commit messages, not a list of commits.
-- The card must explain the user's week without surrounding context.
-- Do NOT include team members, project totals, or context switching data here.
+**Card rules:** Only repos with user commits, sorted desc; widen to fit full names; format thousands as `+64.0k`; role `solo`/`team`; Ship of the Week = user's largest PR across all repos; Top Work = 3 themes from commits; self-contained, no team/project totals or context-switching data.
 
 **Personal streak:** Use the user's own commits across all repos (filtered by
 `--author`) to compute a personal streak, separate from the team streak.

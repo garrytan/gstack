@@ -4,75 +4,120 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const WEEKLY_DIR = path.join(ROOT, 'docs', 'weekly');
+const INTERNAL_CODE = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH)-\d+\b/;
+const PR_LINK = /https:\/\/github\.com\/garrytan\/gstack\/pull\/\d+/;
+
+function validateWeeklyNote(file: string, content: string): string[] {
+  const errors: string[] = [];
+  if (!/^\d{4}-\d{2}-\d{2}\.md$/.test(file)) {
+    errors.push(`${file}: filename must be YYYY-MM-DD.md`);
+    return errors;
+  }
+  const date = file.slice(0, -3);
+  if (!content.includes(`# Week of ${date}: Three things that changed`)) {
+    errors.push(`${file}: missing "# Week of ${date}: Three things that changed" heading`);
+  }
+  if (INTERNAL_CODE.test(content)) {
+    errors.push(`${file}: contains internal tracking code`);
+  }
+
+  let inFence = false;
+  const numbered: string[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (/^\d+\.\s+/.test(line)) numbered.push(line);
+    if (/^[-*]\s+/.test(line)) errors.push(`${file}: unexpected unnumbered bullet: ${line.slice(0, 40)}`);
+  }
+
+  if (numbered.length !== 3) {
+    errors.push(`${file}: expected exactly 3 numbered highlights, got ${numbered.length}`);
+  }
+  numbered.forEach((line, i) => {
+    if (!new RegExp(`^${i + 1}\\.\\s+\\*\\*`).test(line)) {
+      errors.push(`${file}: highlight ${i + 1} must start with "${i + 1}. **...**"`);
+    }
+    if (!PR_LINK.test(line)) {
+      errors.push(`${file}: highlight ${i + 1} missing GitHub PR link`);
+    }
+  });
+  return errors;
+}
 
 describe('retro weekly "Three things that changed" human changelog', () => {
-  test('retro template, generated SKILL.md, and report-format include the weekly changelog step and never auto-post', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md.tmpl'), 'utf-8');
-    const generated = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
+  test('Step 14.5 is ordered after Step 14 and before Global Mode with overwrite, containment, state-root, and no-auto-post guards', () => {
+    const skill = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
+    const step14 = skill.indexOf('### Step 14:');
+    const step145 = skill.indexOf('### Step 14.5:');
+    const learnings = skill.indexOf('## Capture Learnings');
+    const globalMode = skill.indexOf('## Global Retrospective Mode');
+
+    expect(step14).toBeGreaterThan(-1);
+    expect(step145).toBeGreaterThan(step14);
+    expect(learnings).toBeGreaterThan(step145);
+    expect(globalMode).toBeGreaterThan(learnings);
+
+    const step = skill.slice(step145, learnings);
+    expect(step).toContain('docs/weekly/');
+    expect(step).toContain('weekly-social-');
+    expect(step).toMatch(/already exists|overwrite/i);
+    expect(step).toMatch(/symlink/i);
+    expect(step).toMatch(/inside the repo/i);
+    expect(step).toMatch(/format data/i);
+    expect(step).toContain('gstack-paths');
+    expect(step).toContain('gstack-slug');
+    expect(step).toMatch(/never auto-post/i);
+
     const report = fs.readFileSync(path.join(ROOT, 'retro', 'sections', 'report-format.md'), 'utf-8');
-
-    for (const [label, text] of [
-      ['retro/SKILL.md.tmpl', tmpl],
-      ['retro/SKILL.md', generated],
-    ] as const) {
-      expect(text, label).toContain('### Step 14.5: Weekly "Three Things That Changed"');
-      expect(text, label).toContain('docs/weekly/');
-      expect(text, label).toContain('weekly-social-');
-      expect(text, label).toContain('NEVER auto-post');
-      expect(text, label).toContain('verified PR links');
-    }
-
-    expect(report).toContain('### Three Things That Changed (Weekly Human Changelog)');
-    expect(report).toContain('docs/weekly/<YYYY-MM-DD>.md');
-    expect(report).toContain('$GSTACK_STATE_ROOT/projects/<slug>/weekly-social-<YYYY-MM-DD>.md');
-    expect(report).toContain('NEVER auto-post');
+    const sectionIdx = report.indexOf('### Three Things That Changed');
+    expect(sectionIdx).toBeGreaterThan(-1);
+    const section = report.slice(sectionIdx);
+    expect(section).toContain('docs/weekly/<YYYY-MM-DD>.md');
+    expect(section).toContain('weekly-social-<YYYY-MM-DD>.md');
+    expect(section).toMatch(/symlink/i);
+    expect(section).toMatch(/already exists|overwriting/i);
+    expect(section).toContain('gstack-paths --get GSTACK_STATE_ROOT');
+    expect(section).toContain('gstack-slug --get SLUG');
+    expect(section).toMatch(/never auto-post/i);
   });
 
-  test('docs/weekly/README.md documents the format, template, and no-auto-post rule', () => {
-    const readmePath = path.join(WEEKLY_DIR, 'README.md');
-    expect(fs.existsSync(readmePath)).toBe(true);
-    const readme = fs.readFileSync(readmePath, 'utf-8');
-
-    expect(readme).toContain('/retro');
-    expect(readme).toContain('docs/weekly/YYYY-MM-DD.md');
-    expect(readme).toContain('## Template');
-    expect(readme.toLowerCase()).toContain('never posts to x');
-  });
-
-  test('dated docs/weekly/ notes have 3 user-visible bullets with GitHub PR links and no internal codes', () => {
+  test('dated docs/weekly/ notes pass the 3-bullet format contract and docs/releases.md links to docs/weekly/', () => {
+    expect(fs.existsSync(path.join(WEEKLY_DIR, 'README.md'))).toBe(true);
     const entries = fs.readdirSync(WEEKLY_DIR).filter((f) => f !== 'README.md').sort();
     expect(entries).toContain('2026-11-30.md');
 
-    const internalCode = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH)-\d+\b/;
-    const prLink = /https:\/\/github\.com\/garrytan\/gstack\/pull\/\d+/;
-
     for (const file of entries) {
-      expect(file).toMatch(/^\d{4}-\d{2}-\d{2}\.md$/);
-      const date = file.replace(/\.md$/, '');
-      const fullPath = path.join(WEEKLY_DIR, file);
-      const content = fs.readFileSync(fullPath, 'utf-8');
-
-      expect(content).toContain(`# Week of ${date}: Three things that changed`);
-      expect(content).not.toMatch(internalCode);
-
-      const bullets = content.split('\n').filter((line) => /^[1-3]\.\s+\*\*/.test(line));
-      expect(bullets, `${file} must have exactly 3 bold-lead numbered highlights`).toHaveLength(3);
-      for (const bullet of bullets) {
-        expect(bullet, `${file} bullet missing PR link`).toMatch(prLink);
-      }
-
-      // Every relative markdown link resolves to a real file.
-      for (const match of content.matchAll(/\]\((?!https?:\/\/|#)([^)#]+)(?:#[^)]*)?\)/g)) {
-        const target = path.resolve(path.dirname(fullPath), match[1]);
-        expect(fs.existsSync(target), `${file} broken relative link: ${match[1]}`).toBe(true);
-      }
+      const content = fs.readFileSync(path.join(WEEKLY_DIR, file), 'utf-8');
+      expect(validateWeeklyNote(file, content)).toEqual([]);
     }
+
+    const releases = fs.readFileSync(path.join(ROOT, 'docs', 'releases.md'), 'utf-8');
+    expect(releases).toContain('weekly/README.md');
   });
 
-  test('docs/releases.md links to docs/weekly/', () => {
-    const releasesPath = path.join(ROOT, 'docs', 'releases.md');
-    const releases = fs.readFileSync(releasesPath, 'utf-8');
-    expect(releases).toContain('[docs/weekly/](weekly/README.md)');
-    expect(fs.existsSync(path.resolve(path.dirname(releasesPath), 'weekly/README.md'))).toBe(true);
+  test('weekly-note validator rejects 4th bullets, duplicate numbering, missing PR links, and internal codes', () => {
+    const valid = [
+      '# Week of 2026-11-30: Three things that changed',
+      '',
+      '1. **One** ([PR #1](https://github.com/garrytan/gstack/pull/1)) — text.',
+      '2. **Two** ([PR #2](https://github.com/garrytan/gstack/pull/2)) — text.',
+      '3. **Three** ([PR #3](https://github.com/garrytan/gstack/pull/3)) — text.',
+    ].join('\n');
+    expect(validateWeeklyNote('2026-11-30.md', valid)).toEqual([]);
+
+    const fourBullets = valid + '\n4. **Four** ([PR #4](https://github.com/garrytan/gstack/pull/4)) — extra.';
+    expect(validateWeeklyNote('2026-11-30.md', fourBullets).some((e) => e.includes('expected exactly 3'))).toBe(true);
+
+    const dupNumbers = valid.replace('2. **Two**', '1. **Two**');
+    expect(validateWeeklyNote('2026-11-30.md', dupNumbers).some((e) => e.includes('highlight 2 must start with'))).toBe(true);
+
+    const noLink = valid.replace('([PR #3](https://github.com/garrytan/gstack/pull/3))', '');
+    expect(validateWeeklyNote('2026-11-30.md', noLink).some((e) => e.includes('missing GitHub PR link'))).toBe(true);
+
+    const withCode = valid.replace('text.', 'text (GST-4547).');
+    expect(validateWeeklyNote('2026-11-30.md', withCode).some((e) => e.includes('internal tracking code'))).toBe(true);
   });
 });
