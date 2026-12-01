@@ -5696,8 +5696,11 @@ any arm whose own kappa is below the bar (its `JUDGE_ARM:` line). When
 ids or expected answers that don't hash to the plan's `anchors-digest:`, an
 anchor count other than the frozen `anchors:` count, an anchor id that is also
 a label row, fewer right answers than `anchor-pass:` (its `JUDGE_ANCHORS:`
-line), or for a panel a missing vote on any row or more than 20% can't-tell
-rows (its `JUDGE_PANEL:` line). Until it passes, the judge's numbers do not
+line), or for a panel fewer than 3 provider families left after excluding the
+judge's family (2 for plans frozen before 2026-12-01), a router-prefixed model
+without a recognizable provider family, the same model listed through multiple
+routes, a missing vote on any row, or more than 15% can't-tell rows (20% for
+plans frozen before 2026-12-01; its `JUDGE_PANEL:` line). Until it passes, the judge's numbers do not
 count.
 
 **Fix.** Label outputs by hand from development or calibration rows, never
@@ -5760,14 +5763,14 @@ rule is in [docs/TESTING_INTERNALS.md](TESTING_INTERNALS.md#result-checks).
 ### `EVAL_STAGE0_UNPROVEN`
 
 **Meaning.** `gstack-eval-plan prereg --check` (or `results --check`) read a
-counted run paid above $500 whose `## Stage 0` section is missing or fails:
-the smoke check cost more than $25, the part under test was used without being
+counted run paid $500 or more whose `## Stage 0` section is missing or fails:
+the smoke check cost $25 or more, the part under test was used without being
 told to on fewer than 50% of its tasks, the arm without the change already
 passed 75% or more, or the `run:` file is missing, unreadable or disagrees
 with the section. A plan frozen before the check's start date gets the same
 lines as `PREREG_WARN:` warnings instead.
 
-**Fix.** Run a smoke check of at most $25 before freezing the plan, write its
+**Fix.** Run a smoke check under $25 before freezing the plan, write its
 result as JSON (`{"spent_usd", "activation_pct", "baseline_pct", "tasks"}`)
 beside the plan (`run:` is a relative path inside the plan's repository, or
 its folder outside one), and add `## Stage 0` with `spent:`, `activation:`,
