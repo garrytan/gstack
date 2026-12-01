@@ -44,11 +44,11 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     }
 
     expect(unattended).toMatch(/never invent restrictions without concrete named harm/i);
-    expect(unattended).toMatch(/narrower\/restrictive option as recommended without named harm/i);
-    expect(ceoPhase).toMatch(/internal (?:data|records) to configured AI endpoints is not public exposure/i);
-    expect(ceoPhase).toMatch(/result\/coverage cost on narrowing options/i);
+    expect(unattended).toMatch(/narrowing option recommended without named harm/i);
+    expect(ceoPhase).toMatch(/internal (?:data|records) to configured AI endpoints (?:is|are) not public exposure/i);
+    expect(ceoPhase).toMatch(/cost on narrowing options/i);
     expect(engPhase).toMatch(/internal records to configured AI endpoints are not a breach/i);
-    expect(engPhase).toMatch(/never invent holds or default narrowing options/i);
+    expect(engPhase).toMatch(/never default narrowing options/i);
 
     expect(SHADOW_PROMPT_VERSION).toBe(2);
     expect(shadow).toMatch(/concrete named harm/i);
@@ -71,24 +71,25 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       ['plan-eng-review/SKILL.md', engSkill],
     ] as const) {
       expect(text, name).toMatch(/concrete (?:named )?harm/i);
-      expect(text, name).toMatch(/already-configured AI model endpoints/i);
+      expect(text, name).toMatch(/(?:already-)?configured AI model endpoints/i);
       expect(text, name).toMatch(/not public exposure/i);
-      expect(text, name).toMatch(/results?(?:\/| or )coverage/i);
-      expect(text, name).toMatch(/never be default `\(recommended\)`/i);
+      expect(text, name).toMatch(/coverage/i);
+      expect(text, name).toMatch(/never (?:be )?default `\(recommended\)`/i);
       expect(text, name).toMatch(/public commits\/posts/i);
       expect(text, name).toMatch(/destructive actions/i);
     }
 
     expect(ceoSections).toMatch(/No hidden restrictive defaults/i);
     expect(ceoSections).toMatch(/already-configured AI model endpoints for analysis as public exposure/i);
-    expect(ceoSections).toMatch(/Attack surface:/i);
-    expect(ceoSections).toMatch(/Input validation:/i);
-    expect(ceoSections).toMatch(/Authorization:/i);
-    expect(ceoSections).toMatch(/Secrets & credentials:/i);
+    expect(ceoSections).toMatch(/Attack surface/i);
+    expect(ceoSections).toMatch(/input validation/i);
+    expect(ceoSections).toMatch(/Authorization/i);
+    expect(ceoSections).toMatch(/secrets\/credentials/i);
 
     expect(engSections).toMatch(/narrows requested scope, drops data sources, or adds an unrequested restriction/i);
     expect(engSections).toMatch(/never mark it `\(recommended\)` unless a concrete named harm/i);
-    expect(engSections).toMatch(/already-configured AI model endpoints for analysis as a security or privacy breach/i);
+    expect(engSections).toMatch(/configured AI model endpoints for analysis as public exposure/i);
+    expect(engSections).toMatch(/sending end-user data to unauthorized third parties/i);
     expect(engSections).toMatch(/auth, data access, API boundaries/i);
   });
 

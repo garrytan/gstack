@@ -153,11 +153,9 @@ Select one pending ID. Prepare its question in this order:
 
 Put the problem and file:line in the native fields. Offer 2–3 options, including
 do-nothing when reasonable; Outside Voice retains its four-option menu.
-Each option explains human/CC effort, risk, and maintenance; tie the pick to
-engineering preferences and prefer full coverage when extra CC effort is
-marginal. If an option narrows requested scope, drops data sources, or adds an
-unrequested restriction, state its cost in results/coverage and never mark it
-`(recommended)` unless a concrete named harm sits beside that pick. Make the header and every label final before saving:
+Each option must explain human/CC effort, risk and maintenance. Tie the
+recommendation to the engineering preferences; prefer complete coverage when
+extra CC effort is marginal. If an option narrows requested scope, drops data sources, or adds an unrequested restriction, state its cost in results/coverage and never mark it `(recommended)` unless a concrete named harm sits beside that pick. Make the header and every label final before saving:
 within the host's stated length limits, or under 5 words each when none are stated.
 Put details in descriptions.
 
@@ -400,7 +398,7 @@ deferred or pending, with D-number or answer) for each finding.
 Evaluate:
 * System/component boundaries, dependencies and coupling.
 * Data flow, bottlenecks, scaling and single points of failure.
-* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending private/internal records to already-configured AI model endpoints for analysis as a security or privacy breach.
+* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending the user's own/internal records to configured AI model endpoints for analysis as public exposure (still flag product code exposing private data publicly, leaking secrets, or sending end-user data to unauthorized third parties).
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
@@ -408,19 +406,45 @@ Evaluate:
 <!-- "Design it twice" and the red flags derive from pstack's architect skill (Lauren Tan, MIT), rewritten for gstack. See NOTICE.md. -->
 ### Two shapes before one (design-twice)
 
-Run only when the plan introduces a new module, service, package, or public boundary (else note in one line).
+Run this only when the plan introduces a new module, service, package or
+boundary: a public surface other code calls; otherwise say so in one line.
 
-**Ask for the second shape.** Require a structurally different second shape (different state owner, split, or boundary — not a point fix); if absent, sketch one in five lines (types/signatures, `not implemented`). Compare on interface depth (policy/behavior hidden behind a small surface, not a deep call chain) and prefer the deeper module.
+**Ask for the second shape.** A plan with one design usually took the first
+shape that compiled in the author's head. Before judging it, require a second
+shape that is structurally different: another owner for the state, another
+split of responsibilities, another place for the boundary. A point fix inside
+the first shape is not a second candidate. When the plan has none, sketch one
+in five lines (types and signatures, bodies `not implemented`) and record it
+as the alternative. Compare the candidates on interface depth: how much
+behavior and policy each hides behind how small a public surface, and prefer
+the one that hides more behind less. A deep module is not a deep call chain:
+the chain scatters the understanding across layers, the module concentrates
+it behind one interface.
 
-**The eight red flags.** Screen the chosen shape assuming the next contributor sees only opened files; each flag is a finding with file/symbol and revision reason:
-1. **Shallow module:** large interface over little hidden complexity.
-2. **Information leakage:** one representation/policy/wire/storage decision split across modules; parse external data at boundaries.
-3. **Temporal decomposition:** split by execution order (load/validate/transform/save) instead of owned knowledge.
-4. **Pass-through method:** forwards identical arguments unchanged; inline or relocate.
-5. **Split ownership:** two modules write/copy the same state; keep one owner.
-6. **Two ways to do one task:** keep one, migrate callers, delete the other.
-7. **Importable internals:** make outside imports fail the build.
-8. **Hand-synced list:** derive the second list or fail the build on drift.
+**The eight red flags.** Screen the chosen shape before Section 1 closes.
+Assume the next contributor is an agent that sees only the files it opened,
+copies the nearest example and takes the shortest path that compiles; prefer
+the design where a change that looks right from one file is right for the
+whole repo. A flag is a finding with a file or symbol and a reason to revise
+the shape, not a comment asking for care.
+
+1. **Shallow module.** A large interface over little hidden complexity:
+   several calls per operation, options that expose internal stages.
+2. **Information leakage.** One decision (a representation, a policy, a wire
+   or storage detail) lives in more than one module. Re-exported transport
+   types are leakage; parse external data into domain types at the boundary.
+3. **Temporal decomposition.** Modules split by execution order (load,
+   validate, transform, save) instead of by the knowledge they own.
+4. **Pass-through method.** A function that forwards the same arguments to
+   another with the same shape; remove it or move the responsibility.
+5. **Split ownership.** Two modules write the same state or each keep a copy;
+   an agent editing one cannot see the other. One owner per piece of state.
+6. **Two ways to do one task.** An agent copies whichever it meets first.
+   Keep one; move the callers and delete the rest in the same change.
+7. **Importable internals.** The shortest path that compiles imports them and
+   they become interface. Make an outside import fail the build.
+8. **Hand-synced list.** The same items in two places; an agent that sees one
+   list edits one. Derive the second, or fail the build when they disagree.
 
 Record under Architecture: both shapes, the pick, the depth argument for it,
 and each flag with its fix.
