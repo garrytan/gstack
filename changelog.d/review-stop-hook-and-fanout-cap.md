@@ -1,0 +1,3 @@
+### Fixed
+- `/review` stop-hook contract checks no longer false-block runs that dispatched diff-applicable specialists or validly skipped specialists under diff-size/domain filters, and legitimate `/review` stop blocks now instruct preserving and re-emitting the final review summary and structured findings block.
+- `/review` now enforces strict domain-triggered specialist dispatch with a `>300`-line fan-out cap (`<= 4` matched domain specialists plus Red Team), clarifies verified silent safety/upgrade-gate bypasses and broken CLI flag/argument/exit-code contracts as blocking, and wires the pre-report precision gate helper inline while staying under 2,000 core tokens.

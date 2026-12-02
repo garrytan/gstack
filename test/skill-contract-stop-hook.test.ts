@@ -282,6 +282,51 @@ describe('never blocks the wrong turn', () => {
     const r = stop(transcript([slash('qa'), say('Done. STATUS: DONE')]));
     expect(r).toEqual({ code: 0, stdout: '', stderr: '' });
   });
+
+  test('/review with diff-filtered or directly dispatched specialists and final structured verdict is never false-blocked', () => {
+    const adv = [
+      tool('a2', 'Agent', { description: 'Adversarial review', prompt: 'Think like an attacker and a chaos engineer.' }),
+      result('a2', 'NO FINDINGS'),
+    ];
+    const structuredFinal = say(
+      'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n' +
+      '[CRITICAL] (confidence: 9/10, blocking: yes) src/cli.ts:14 — Broken exit code.\n' +
+      'Gate edits: none\n' +
+      '```json\n[{"path":"src/cli.ts","line":14,"severity":"CRITICAL","blocking":true}]\n```\n' +
+      'STATUS: DONE',
+    );
+    const directDispatched = [
+      slash('review'),
+      tool('a1', 'Agent', { description: 'Security review', prompt: 'Read review/specialists/security.md and audit the diff.' }),
+      result('a1', 'NO FINDINGS'),
+      ...adv,
+      structuredFinal,
+    ];
+    expect(stop(transcript(directDispatched, 'review-direct.jsonl'), {}, { session_id: 'sess-direct' })).toEqual({ code: 0, stdout: '', stderr: '' });
+
+    const domainSkipped = [
+      slash('review'),
+      say('Pure docs diff — no domain specialists triggered.'),
+      ...adv,
+      structuredFinal,
+    ];
+    expect(stop(transcript(domainSkipped, 'review-skip.jsonl'), {}, { session_id: 'sess-skip' })).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  test('/review legitimate Stop block explicitly instructs preserving and re-emitting structured final findings', () => {
+    const incompleteReview = [
+      slash('review'),
+      say('Small diff (14 lines) — skipping specialists.'),
+      say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\nGate edits: none\n```json\n[{"path":"src/gate.ts","line":8,"severity":"CRITICAL"}]\n```\nSTATUS: DONE'),
+    ];
+    const r = stop(transcript(incompleteReview, 'review-missing-adv.jsonl'), {}, { session_id: 'sess-preserve' });
+    expect(r.code).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.decision).toBe('block');
+    expect(out.reason).toContain('SKILL_CONTRACT_UNMET review');
+    expect(out.reason).toContain('preserve and re-emit the complete final review summary and any requested structured findings/JSON block');
+    expect(out.reason).not.toMatch(/skill_contracts|gstack-config|\boff\b/);
+  });
 });
 
 describe('fails open on state errors with one stderr line', () => {

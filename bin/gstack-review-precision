@@ -15,7 +15,7 @@ function usage(): never {
   process.stderr.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
-      '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...]\n' +
+      '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists]\n' +
       '  gstack-review-precision budget [--root <dir>]\n',
   );
   process.exit(2);
@@ -173,6 +173,7 @@ function runSelect(args: string[]): void {
   let changedPaths: string[] = [];
   const scope: Record<string, string> = {};
   const forceSpecialists: string[] = [];
+  let allSpecialists = false;
   let hasVerifiedBlocker = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -187,6 +188,8 @@ function runSelect(args: string[]): void {
       scope[pair.slice(0, eq)] = pair.slice(eq + 1);
     } else if (arg === '--force' && args[i + 1]) {
       forceSpecialists.push(args[++i]!);
+    } else if (arg === '--all-specialists') {
+      allSpecialists = true;
     } else if (arg === '--verified-blocker') {
       hasVerifiedBlocker = true;
     } else {
@@ -199,6 +202,7 @@ function runSelect(args: string[]): void {
     diffLines,
     scope,
     forceSpecialists,
+    allSpecialists,
     hasVerifiedBlocker,
   });
   process.stdout.write(JSON.stringify(res) + '\n');

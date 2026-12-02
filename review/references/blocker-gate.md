@@ -17,6 +17,14 @@ A finding may be marked `blocking: yes` (`CRITICAL`) ONLY when ALL four requirem
 4. **Caller and guard verification.**
    - Read surrounding callers, validators, type guards, error boundaries, middleware, and framework metadata (ORM schemas, decorators, migrations, metaclasses) to confirm nothing already prevents the bug.
 
+## Always-Blocking Verified Classes (when all 4 gates pass)
+
+When verified by all four evidence gates above, these defect classes are `CRITICAL` (`blocking: yes`) and must never be downgraded as minor edge cases or non-blocking UX notes:
+
+- **Data loss, trust-boundary bypass, or uncapped spend.**
+- **Silent safety or upgrade-gate bypasses:** code that silently skips, swallows, weakens, or fails open past a safety check, confirmation/preflight guard, version/upgrade gate, or integrity verification instead of blocking or surfacing the error.
+- **Broken CLI flag, argument, or exit-code contracts:** silently ignoring or misparsing a documented/accepted flag or argument, changing argument precedence/semantics without contract, or returning exit `0` on failure / wrong exit code that breaks callers or scripts.
+
 ## Read-Only Sandbox Calibration
 
 - **Mechanically code-traced bugs STAY `blocking: yes` (`CRITICAL`)** even when tests or commands cannot execute in a read-only sandbox.
