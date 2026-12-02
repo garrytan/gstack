@@ -110,16 +110,27 @@ TMPBODY=$(mktemp "${TMPDIR:-/tmp}/gstack-mcp-verify.XXXXXX")
 
 # Write the Authorization header into a private 0600 curl config file using
 # shell builtins only, so GBRAIN_MCP_TOKEN never appears in any child argv.
-# Disable Bash 5.2+ patsub_replacement so `\` and `&` stay literal in `${//}`.
-shopt -u patsub_replacement 2>/dev/null || true
-_bs='\'
-_dq='"'
-ESCAPED_TOKEN="${GBRAIN_MCP_TOKEN//"$_bs"/"$_bs$_bs"}"
-ESCAPED_TOKEN="${ESCAPED_TOKEN//"$_dq"/"$_bs$_dq"}"
+# Avoid `${var//"pat"/"rep"}`, whose quoted replacement keeps literal quotes on
+# bash <=4.2 (including macOS's default /bin/bash 3.2).
+_escape_curl_config() {
+  local LC_ALL=C
+  local s="$1" out="" i ch
+  for ((i = 0; i < ${#s}; i++)); do
+    ch="${s:i:1}"
+    case "$ch" in
+      '\') out="${out}\\\\" ;;
+      '"') out="${out}\\\"" ;;
+      *)   out="${out}${ch}" ;;
+    esac
+  done
+  ESCAPED_TOKEN="$out"
+}
+ESCAPED_TOKEN=""
+_escape_curl_config "$GBRAIN_MCP_TOKEN"
 AUTH_CFG=$(umask 077 && mktemp "${TMPDIR:-/tmp}/gstack-mcp-auth.XXXXXX")
 chmod 600 -- "$AUTH_CFG"
 builtin printf 'header = "Authorization: Bearer %s"\n' "$ESCAPED_TOKEN" > "$AUTH_CFG"
-unset ESCAPED_TOKEN _bs _dq
+unset ESCAPED_TOKEN
 
 # Receipted fail-closed: the payload file is hashed and handed to curl as
 # the exact wire bytes. A refused receipt never hits the network — it lands

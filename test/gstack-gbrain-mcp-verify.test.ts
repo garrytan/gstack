@@ -393,6 +393,28 @@ describe('gstack-gbrain-mcp-verify', () => {
     }
   });
 
+  test.each(['compat32', 'compat42'])('REGRESSION: escaping stays intact under bash -O %s (macOS /bin/bash 3.2 parity)', (compatOpt) => {
+    const initBody =
+      'event: message\ndata: {"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"gbrain","version":"0.27.1"}},"jsonrpc":"2.0","id":1}';
+    makeFakeCurl({ httpCode: '200', bodyOnInit: initBody });
+
+    const tok = 'a\\b"c&d';
+    const r = spawnSync('bash', ['-O', compatOpt, VERIFY_BIN, 'https://example.com/mcp'], {
+      env: {
+        ...process.env,
+        PATH: `${fakeBinDir}:${process.env.PATH}`,
+        GBRAIN_MCP_TOKEN: tok,
+        TMPDIR: tmpDir,
+        GSTACK_HOME: tmpDir,
+      },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const cfgLog = fs.readFileSync(curlConfigLog, 'utf-8');
+    expect(cfgLog).toContain('CFG_BODY=header = "Authorization: Bearer a\\\\b\\"c&d"\n');
+  });
+
   test('USAGE: missing GBRAIN_MCP_TOKEN env exits 2', () => {
     makeFakeCurl({});
     const r = spawnSync(VERIFY_BIN, ['https://example.com/mcp'], {
