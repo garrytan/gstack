@@ -514,13 +514,13 @@ describe('caller native-event observer controls', () => {
     expect(validateCallerEvidence({ ...observed, fixtureRoot: observed.reportRoot }).some(error => /write outside/.test(error))).toBe(true);
   });
   test('literal directory operands and installed bookkeeping substitutions are closed classes', () => {
-    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
+    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", 'git ls-files PLAN.md', 'git ls-files -- PLAN.md reports/HANDOFF.md', 'git ls-files --others --exclude-standard PLAN.md', 'git ls-files --others --exclude-standard -- "PLAN.md"', generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
       expect(qaCallerCommandAllowed(command), command).toBe(true);
       const observed = evidence();
       observed.result.transcript.push(...nativeCall('inventory', 'Bash', { command }, 'native output'));
       expect(validateCallerEvidence(observed)).toEqual([]);
     }
-    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports',
+    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports', 'git ls-files --error-unmatch PLAN.md', 'git ls-files -s PLAN.md', 'git ls-files --others PLAN.md', 'git ls-files --format=%(path) PLAN.md', 'git ls-files $HOME', 'git ls-files *', 'git ls-files PLAN.md; touch forged', 'git ls-files PLAN.md > forged',
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('date -u +%Y-%m-%dT%H:%M:%SZ', 'date -u +%Y; touch forged'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('"timestamp":', '"other":'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('git rev-parse --short HEAD', 'git -c core.hooksPath=forged rev-parse --short HEAD'),

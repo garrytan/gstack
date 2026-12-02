@@ -71,6 +71,8 @@ export interface ClaudePtyOptions {
   env?: Record<string, string>;
   /** Total run timeout (ms). Default 240000 (4 min). */
   timeoutMs?: number;
+  /** Hard ceiling for close()'s SIGINT/SIGKILL exit waits; defaults to wallDeadline. */
+  cleanupDeadlineAt?: number;
   /** Append this session's session-ledger row on close (default). runPtySession writes its own. */
   sessionLedger?: boolean;
 }
@@ -193,6 +195,7 @@ export async function launchClaudePty(
   const startedMono = performance.now();
   const startedAt = new Date().toISOString();
   const wallDeadline = startedMono + timeoutMs;
+  const cleanupDeadline = Math.max(wallDeadline, opts.cleanupDeadlineAt ?? wallDeadline);
   const screenAbort = new AbortController();
   const launch = prepareLaunch(opts);
 
@@ -202,7 +205,7 @@ export async function launchClaudePty(
   }) : undefined;
   const pty: PtyProcess = { buffer: '', exited: false, closing: false, exitCode: null, outputWaiters: new Set(),
     screen, screenAbort, screenClosing: undefined, screenFailure: undefined, lastScreen: '', proc: undefined,
-    exitedPromise: Promise.resolve(), wallDeadline, recorders: { pendingFiles: [] } };
+    exitedPromise: Promise.resolve(), wallDeadline, cleanupDeadline, recorders: { pendingFiles: [] } };
 
   try {
     createLaunchRecorders(opts, cwd, launch, pty.recorders);
@@ -397,6 +400,7 @@ interface PtyProcess {
   proc: any;
   exitedPromise: Promise<void>;
   wallDeadline: number;
+  cleanupDeadline: number;
   recorders: LaunchRecorders;
 }
 
@@ -495,7 +499,7 @@ async function closePty(pty: PtyProcess, wallTimer: ReturnType<typeof setTimeout
   trust: ReturnType<typeof watchTrustDialog>): Promise<void> {
   pty.closing = true;
   notifyOutput(pty);
-  const cleanupDeadline = Math.min(pty.wallDeadline, performance.now() + 3_000);
+  const cleanupDeadline = Math.min(pty.cleanupDeadline, performance.now() + 3_000);
   const cleanupTimer = setTimeout(() => pty.screenAbort.abort(new Error('PTY cleanup deadline exceeded.')),
     Math.max(0, cleanupDeadline - performance.now()));
   clearTimeout(trust.stop);

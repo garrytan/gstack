@@ -1,1 +1,1 @@
-{"blob":"4f0731ef39bc3a6a7c5c592ce98690a24cb1ed7f","since":8}
+{"blob":"54144473ee7edacc89367781744768298aa79f50","since":8,"nonBehavioral":"preserve cleanup deadline for PTY close() exit waits after work timeout; no eval scoring or prompt behavior changes"}
