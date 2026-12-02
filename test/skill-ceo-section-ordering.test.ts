@@ -630,7 +630,8 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
     '### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required Outputs',
     '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
     '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}', '{{BRAIN_WRITE_BACK}}',
-    "Return to this skill's main `SKILL.md`: Section self-check → EXIT PLAN MODE GATE."]);
+    '{{EXIT_PLAN_MODE_GATE}}']);
+  expect(section).not.toContain("Return to this skill's main");
   expect(skeleton).not.toContain('{{EXIT_PLAN_MODE_GATE}}');
   expect(skeleton).not.toContain('{{BRAIN_CACHE_REFRESH}}');
   expect(skeleton).toContain('## Section self-check');

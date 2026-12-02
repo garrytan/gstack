@@ -1049,7 +1049,7 @@ Continue through the blocks below in file order:
 4. **Required Outputs:** follow the three stages below: prepare the plan body and summary, save and verify the terminal report, then publish the summary in chat.
 5. **Cleanup and history:** archive old CEO plans only if the user approved it (otherwise skip cleanup), attempt Review Log under the Artifact outcomes policy, then display the dashboard with the actual logging outcome.
 6. **Navigation:** choose Next Steps and any docs/designs promotion; queue the next skill. For a substantive answer, call 0D for only that change, repeat Approval readiness and Required Outputs, then repeat step 5. Resume navigation without asking settled choices again. Navigation alone does not reopen decisions.
-7. **Learnings:** finish learning and brain write-back. Return to this skill's main `SKILL.md`, at **Section self-check**. Its EXIT gate verifies completed work and saved readiness without asking again. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
+7. **Learnings:** finish learning and brain write-back, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
 
 ### Outside Voice Integration Rule
 
@@ -1822,9 +1822,8 @@ If promoted and those writes are permitted, copy the CEO plan content to `docs/d
 
 ## Learnings and brain write-back
 
-Finish these review tasks without changing the plan. Then return to
-this skill's main `SKILL.md` at **Section self-check** for terminal verification.
-Success telemetry and exit happen there.
+Finish these review tasks without changing the plan, then continue to
+the EXIT PLAN MODE GATE below.
 
 ## Capture Learnings
 
@@ -1880,8 +1879,6 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate goals --project "$SLUG" 2>/dev/null || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate competitive-intel --project "$SLUG" 2>/dev/null || true
 ```
-
-Return to this skill's main `SKILL.md`: Section self-check → EXIT PLAN MODE GATE.
 
 ---
 

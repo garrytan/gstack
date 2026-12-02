@@ -79,20 +79,21 @@ Read sections in full when directed; do not work from memory.
 | test plan, fix/report | `sections/fix-loop-and-report.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 
 ## Setup
-Target: URL/API/CLI/job/worker/webhook; synthetic auth only.
+Read `sections/scope.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory before setup or dirty-tree actions.
+Target: URL/API/CLI/job/worker/webhook. Auth: synthetic only for functional probes; browser sessions via browser setup (no credentials).
 | Key | Default | Options |
 |---|---|---|
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
 | Tier | Standard | `--quick` (Quick exploration + Quick tier), `--exhaustive` |
 - **Quick:** Fix critical + high severity only · **Standard:** + medium severity (default) · **Exhaustive:** + low/cosmetic severity (`--exhaustive` changes only the fix tier). Special: worst-case data. Ask if both `--quick` & `--regression`.
-- **Test Plan Context:** Before probes, prefer project/chat test plans over `git diff` (Read `sections/fix-loop-and-report.md` for on-disk lookup).
+- **Test Plan Context:** Prefer project/chat test plans over `git diff` (on-disk: `sections/fix-loop-and-report.md`).
 - Clean tree (`git status --porcelain`): If dirty, **STOP** and use AskUserQuestion: A) Commit all current changes with a descriptive message (recommended), B) Stash changes, run QA, then pop the stash, C) Abort for manual cleanup. Execute only the user's choice before continuing.
 - Preserve prior report/baseline paths before writing: only create a fresh `run-YYYYMMDDTHHMMSSZ` subdirectory under `.gstack/qa-reports` otherwise (never overwrite prior screenshots or exploration evidence; if impossible, report an output blocker rather than expanding write authority). Use the directory as `REPORT_DIR` (caller paths win).
-- Read `sections/scope.md` before probing. Browser only:
+Browser only:
 > **STOP.** Before setup, Read `sections/browser-setup.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
-Browser-only without a test framework: Read `sections/test-bootstrap.md` (functional/report-only skip).
+No test framework (browser): Read `sections/test-bootstrap.md`.
 
 ## Phases 1-6: QA Baseline
 **Worst-case mode only** (other runs skip this pointer):
@@ -108,13 +109,13 @@ Follow the shared section's ordered preparation. Keep browser scores and functio
 `$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md` (+ `baseline.json`/`screenshots/` or functional evidence).
 
 ## Phase 7: Triage
-Sort by severity, apply tier, mark lower-tier/external "deferred".
+Sort by severity; apply tier; mark lower/external "deferred".
 
 ## Phase 8: Fix Loop
-See `sections/fix-loop-and-report.md`. Per issue:
+See `sections/fix-loop-and-report.md`.
 
 ### 8a. Diagnose and reproduce
-Hypothesis + minimal replay; edit responsible files only.
+Hypothesis + minimal replay; edit responsible files only. Environment failures and unclear contracts never authorize repair.
 
 ### 8a.5. Regression test before repair
 Match nearby tests; run detected command before repair so failure proves defect, not fixture/import.
@@ -123,7 +124,7 @@ Match nearby tests; run detected command before repair so failure proves defect,
 Minimal fix only.
 
 ### 8c. Re-test
-Rerun regression/probe/happy path & state; fail → 1 retry, else revert.
+Rerun regression/probe/happy path; fail → 1 retry, else revert.
 Browser only:
 > **STOP.** Before recheck, Read `sections/browser-verify.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.

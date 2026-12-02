@@ -1292,8 +1292,8 @@ must pass steps 1–4 again.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
 6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
-   then return to the entrypoint's Section self-check and read-only EXIT PLAN MODE GATE in
-   every host mode. Only after both pass, run success telemetry and cache refresh;
+   then complete Section self-check and this section's read-only EXIT PLAN MODE GATE in
+   every host mode below. Only after both pass, run success telemetry and cache refresh below;
    call ExitPlanMode only in host plan mode.
 
 ### Output reference — review body

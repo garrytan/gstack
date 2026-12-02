@@ -591,7 +591,7 @@ describe('Eng approved-work decision gate', () => {
       '## Learning hooks', '{{BRAIN_WRITE_BACK}}']);
     expect(template.split('{{PLAN_REVIEW_APPROVAL_CHECK}}')).toHaveLength(2);
     expect(template.split('{{BRAIN_CACHE_REFRESH}}')).toHaveLength(2);
-    expect(closing.match(/return to the entrypoint/g)).toHaveLength(1);
+    expect(closing).not.toMatch(/return to the entrypoint/i);
     const navigation = compactProse(template.slice(template.indexOf('{{REVIEW_DASHBOARD}}')).split('## Learning hooks')[0]!);
     expectAll(navigation, [/a next-step answer approves no implementation change/i, /without adding or strengthening them/i,
       /does not make every independent lane wait/i]);
