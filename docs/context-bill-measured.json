@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "note": "Counted public head-to-head eval deltas vs plain Claude Opus only (exploratory and uncounted runs are excluded). Every unlisted active skill renders as 'pending counted run'.",
+  "baseline_model": "claude-opus-5-5",
+  "skills": {
+    "review": {
+      "status": "counted",
+      "delta": "+22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost",
+      "model": "claude-opus-5-5",
+      "suite": "full procedure, R2 home-field (stacks-r1; 42 known bugs, 2 passes)",
+      "source_label": "gstack-evals#211",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/211",
+      "caveat": "41/42 bugs are home-field (stacks-r1 development suite, so no release claim and +22.6pp may run high); 42/66 sessions ran readers only after the contract Stop hook blocked them; new/false-blocker rows withdrawn in gstack-evals#458; judge checked against Gemini 4 Neon, not people."
+    },
+    "plan-ceo-review": {
+      "status": "counted",
+      "delta": "+0.0pp [-7.3, +7.2] (34.3% vs 34.3%)",
+      "secondary": "GPT-6.1 Sol +0.0pp [-6.0, +6.0]",
+      "model": "claude-opus-5-5",
+      "suite": "CEO plan review counted head-to-head",
+      "source_label": "gstack-evals#402",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/402",
+      "caveat": "Checked against model labels only (not human labels)."
+    },
+    "plan-eng-review": {
+      "status": "pending",
+      "reason": "plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).",
+      "source_label": "gstack-evals#364",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/364"
+    },
+    "autoplan": {
+      "status": "pending",
+      "reason": "plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).",
+      "source_label": "gstack-evals#364",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/364"
+    }
+  },
+  "footnotes": [
+    {
+      "label": "Skill-pack head-to-head (pack-level only)",
+      "summary": "58/100 vs 61/99 fixes, with 0/150 bug/security skill invocations — pack-level result only; not attributed to any individual active skill.",
+      "source_label": "gstack-evals#352",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/352"
+    },
+    {
+      "label": "Removed /cso",
+      "summary": "Claude Opus 5.5 -7.8pp [-19.6, +2.0] against a plain security audit prompt; skill removed in gstack#4833 (see [cut-skills.md](cut-skills.md)).",
+      "source_label": "gstack-evals#462",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/462"
+    },
+    {
+      "label": "Removed test-first B2",
+      "summary": "-1.5pp [-3.8, +0.9] pass-rate delta; removed in gstack#4707. Earlier retired/renamed names (/investigate removed; /verify renamed to /build-check) are excluded from the active-skill rows above.",
+      "source_label": "gstack-evals#426",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/426"
+    }
+  ]
+}
