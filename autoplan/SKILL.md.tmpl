@@ -59,12 +59,12 @@ The 6 principles answer intermediate questions; taste goes to one final gate.
 
 ## The 6 Decision Principles
 
-1. **Choose completeness** — Pick the approach covering more edge cases.
-2. **Boil lakes** — Fix the blast radius (plan files + direct importers); auto-approve expansions in radius with < 1 day effort (< 5 files, no new infra).
-3. **Pragmatic** — Between equivalent options, pick the cleaner one.
-4. **DRY** — Duplicates existing functionality? Reject; reuse what exists.
-5. **Explicit over clever** — Prefer the 10-line obvious fix over a 200-line abstraction.
-6. **Bias toward action** — Ship over deliberation; flag concerns without blocking.
+1. **Choose completeness** — Pick the option covering more edge cases.
+2. **Boil lakes** — Fix the blast radius (plan files + direct importers); auto-approve in-radius expansions (< 1 day, < 5 files, no new infra).
+3. **Pragmatic** — Pick the cleaner equivalent option.
+4. **DRY** — Reuse existing code; reject duplicates.
+5. **Explicit over clever** — 10-line obvious fix over 200-line abstraction.
+6. **Bias toward action** — Ship over deliberation; flag, don't block.
 
 **Tiebreakers:** **CEO:** P1 + P2. **Eng:** P5 + P3. **Design:** P5 + P1.
 
@@ -272,7 +272,7 @@ only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
 ### Auto-escalation preflight
 
 Run `~/.claude/skills/gstack/bin/gstack-models classify --paths <files>` (`--tag`, `--hops <n>`, `--eval-subject`).
-If `escalate: true`: run only the read-only `audit_models` check (<5 USD in `spend_cap_usd`); record `build_model_id`, `parallel_slice_model_id` (`carbon` audit-only), `review_model_id`, `cap_usd`, `max_hops: 2`, `tag` for post-approval build. Opt out: `auto_escalate off`.
+If `escalate: true`: run read-only `audit_models` (<5 USD in `spend_cap_usd`; skip outside on `--no-outside`/`codex_reviews: disabled`); record `build_model_id`, `parallel_slice_model_id` (`carbon` audit-only), `review_model_id`, `cap_usd`, `next_hops` (`--hops <next_hops>`, `max_hops: 2`), `tag` for post-approval build. Off: `auto_escalate off`.
 
 
 ## Phase 1: CEO Review (Strategy & Scope)

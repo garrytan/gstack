@@ -12,9 +12,9 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 260.8 KB (~63,628 tok) | ~6,223 tok | ~13,916 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 260.9 KB (~63,641 tok) | ~6,223 tok | ~13,929 tok (`/gstack-ship` (`ship`)) |
 | **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,951 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.4 MB (~340,579 tok) | ~4,812 tok | ~18,832 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.4 MB (~340,592 tok) | ~4,812 tok | ~18,832 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 50 opt-in skills omitted), cutting passive session-start frontmatter by ~6,306 tok (74%) vs all 61 shipped top-level skills (pack membership alone: 10 core vs 61 total is ~6,377 tok, 74%).
 
@@ -25,7 +25,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 
 | Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | 10-turn re-read | 25-turn re-read |
 |---:|---|---|---:|---:|---:|---:|---:|
 | 1 | `/design-review` | opt-in | 76.0 KB (~18,476 tok) | 1.4 KB (~356 tok) | 77.3 KB (~18,832 tok) | ~188,320 tok | ~470,800 tok |
-| 2 | `/gstack-ship` (`ship`) | core | 55.7 KB (~13,560 tok) | 1.4 KB (~356 tok) | 57.1 KB (~13,916 tok) | ~139,160 tok | ~347,900 tok |
+| 2 | `/gstack-ship` (`ship`) | core | 55.8 KB (~13,572 tok) | 1.4 KB (~356 tok) | 57.2 KB (~13,929 tok) | ~139,290 tok | ~348,225 tok |
 | 3 | `/plan-ceo-review` | core | 52.9 KB (~12,861 tok) | 1.4 KB (~356 tok) | 54.2 KB (~13,217 tok) | ~132,170 tok | ~330,425 tok |
 | 4 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~356 tok) | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok |
 | 5 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~356 tok) | 48.8 KB (~11,896 tok) | ~118,960 tok | ~297,400 tok |
@@ -42,7 +42,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | Skill | Pack | Passive frontmatter | Invoked body | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |
 |---|---|---:|---:|---:|---:|---|
 | `/design-review` | opt-in | 570 B (~143 tok) | 77.3 KB (~18,832 tok); +1.4 KB preamble | ~188,320 tok | ~470,800 tok | pending counted run |
-| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 57.1 KB (~13,916 tok); +1.4 KB preamble | ~139,160 tok | ~347,900 tok | pending counted run |
+| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 57.2 KB (~13,929 tok); +1.4 KB preamble | ~139,290 tok | ~348,225 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 54.2 KB (~13,217 tok); +1.4 KB preamble | ~132,170 tok | ~330,425 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402); [note 1](#measured-eval-notes)) |
 | `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,157 tok); +1.4 KB preamble | ~131,570 tok | ~328,925 tok | pending counted run |
 | `/plan-design-review` | opt-in | 420 B (~105 tok) | 48.8 KB (~11,896 tok); +1.4 KB preamble | ~118,960 tok | ~297,400 tok | pending counted run |

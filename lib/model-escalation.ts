@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
 import { spawnSync } from './spawn-sync';
-import { resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
+import { detectCustomProvider, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
 import type { StateRootEnv } from './state-root';
 
 export type EscalationTier = 'none' | 'tier1_preflight' | 'tier2_midflight';
@@ -114,7 +114,7 @@ const BROKEN_TAGS = new Set([
   'broken', 'stuck', 'escalated:broken',
 ]);
 
-const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|\.context\/|\.gstack\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
+const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|\.context\/|\.gstack\/(?:tmp|plans|runs|logs|cache|work)\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
 const DOC_OR_ASSET_EXT = /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|pdf|lock)$/i;
 const LOCKFILE_NAME = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|gemfile\.lock)$/i;
 const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures|mocks|e2e)\/|\.(?:test|spec)\.[^/]+$/i;
@@ -122,9 +122,9 @@ const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures
 const AUTH_SECURITY_PATH = /(?:^|\/|[_.-])(?:authn?|authz|oauth\d*|oidc|sso|jwt|saml|rbac|acl|login|logout|signup|passwd|password|credentials?|secrets?|crypto|encrypt|decrypt|hmac|signing|kms|tls|ssl|security|redact(?:ion)?|csrf|cors|csp|xss|sqli|waf|firewall|careful|freeze|sealed(?:[-_]?guard)?|destructive[-_]?guard|policy[-_]?guard|auth[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token)(?:$|\/|[_.-])/i;
 
 const NON_DATA_SYNC_PATH = /(?:^|\/|[_.-])(?:spawn|exec|fs|read|write|file)[-_]?sync(?:$|\/|[_.-])/i;
-const STORAGE_SYNC_MERGE_PATH = /(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)migrations?(?:\/|$)|(?:^|\/)[^/]*(?:migrations?|migrate)[^/]*\.(?:sql|prisma)$|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
+const STORAGE_SYNC_MERGE_PATH = /(?:^|\/)\.gstack\/(?:ship-policy|pregate|approval-classes|generated)\.json$|(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release|policy)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)migrations?(?:\/|$)|(?:^|\/)[^/]*(?:migrations?|migrate)[^/]*\.(?:sql|prisma)$|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
 
-const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|checkout|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
+const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|(?:billing|payment|stripe|cart|order|shop|store)[-_]?checkout|checkout[-_]?(?:session|payment|billing|stripe|flow|api|webhook|handler)|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
 
 const PROD_INFRA_PATH = /(?:^|\/)(?:deploy(?:ment|ments)?|infra(?:structure)?|k8s|kubernetes|helm|terraform|tf|pulumi|ansible|ops|releases?|\.github\/workflows)\/(?:.*(?:\/|[_.-]))?(?:prod(?:uction)?|deploy(?:ment)?|release|rollback)(?:$|\/|[_.-])|(?:^|\/)(?:prod|production)\/|(?:^|\/)(?:dockerfile|docker-compose)\.prod(?:\.ya?ml)?$/i;
 
@@ -155,6 +155,17 @@ function hasCustomPartnerAnthropicEndpoint(env: StateRootEnv): boolean {
   return Boolean(baseUrl && !/^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl));
 }
 
+function hasCustomOpenAIEndpoint(env: StateRootEnv): boolean {
+  const baseUrl = env.OPENAI_BASE_URL?.trim();
+  if (baseUrl && !/^https:\/\/api\.openai\.com(?:\/v1)?\/?$/i.test(baseUrl)) return true;
+  if (!env.CODEX_HOME?.trim() && !env.HOME?.trim()) return false;
+  try {
+    return detectCustomProvider('openai', { env, codexSystemConfig: null }).custom;
+  } catch {
+    return true;
+  }
+}
+
 function hasCodexAuthFile(env: StateRootEnv): boolean {
   const codexHome = env.CODEX_HOME?.trim() || (env.HOME?.trim() ? path.join(env.HOME.trim(), '.codex') : '');
   if (!codexHome) return false;
@@ -175,17 +186,18 @@ export function detectAvailableProviders(env: StateRootEnv = process.env): Escal
   const found: EscalationProvider[] = [];
   const hasAny = (keys: readonly string[]) => keys.some(k => Boolean(env[k]?.trim()));
   const activeHost = env.GSTACK_ACTIVE_HOST?.trim().toLowerCase();
-  const customPartner = hasCustomPartnerAnthropicEndpoint(env);
-  if (!customPartner && (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR']))) {
+  const customAnthropic = hasCustomPartnerAnthropicEndpoint(env);
+  const customOpenAI = hasCustomOpenAIEndpoint(env);
+  if (!customAnthropic && (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR']))) {
     found.push('anthropic');
   }
-  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) || hasCodexAuthFile(env)) {
+  if (!customOpenAI && (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) || hasCodexAuthFile(env))) {
     found.push('openai');
   }
   if (hasAny(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'VERTEX_API_KEY'])) {
     found.push('google');
   }
-  if (found.length === 0 && customPartner) return [];
+  if (found.length === 0 && (customAnthropic || customOpenAI)) return [];
   return found.length > 0 ? found : ['anthropic', 'openai'];
 }
 
@@ -217,10 +229,18 @@ export function selectEscalationModels(
   const neon = escalationCatalogEntry('neon');
   const carbon = escalationCatalogEntry('carbon');
 
-  const pickCrossFamily = (activeBuilder: EscalationProvider): { entry: typeof fable | typeof astra | typeof carbon | null; cross: boolean } => {
-    if (activeBuilder !== 'openai' && hasOpenAI) return { entry: astra, cross: true };
-    if (activeBuilder !== 'anthropic' && hasAnthropic) return { entry: fable, cross: true };
-    if (activeBuilder !== 'google' && hasGoogle) return { entry: carbon, cross: true };
+  const pickCrossFamily = (
+    escalatedBuilder: EscalationProvider,
+    originalBuilder?: EscalationProvider,
+  ): { entry: typeof fable | typeof astra | typeof carbon | null; cross: boolean } => {
+    const excluded = new Set<EscalationProvider>([escalatedBuilder]);
+    if (originalBuilder) excluded.add(originalBuilder);
+    if (!excluded.has('openai') && hasOpenAI) return { entry: astra, cross: true };
+    if (!excluded.has('anthropic') && hasAnthropic) return { entry: fable, cross: true };
+    if (!excluded.has('google') && hasGoogle) return { entry: carbon, cross: true };
+    if (escalatedBuilder !== 'openai' && hasOpenAI) return { entry: astra, cross: true };
+    if (escalatedBuilder !== 'anthropic' && hasAnthropic) return { entry: fable, cross: true };
+    if (escalatedBuilder !== 'google' && hasGoogle) return { entry: carbon, cross: true };
     if (hasAnthropic) return { entry: fable, cross: false };
     if (hasOpenAI) return { entry: astra, cross: false };
     return { entry: null, cross: false };
@@ -267,8 +287,7 @@ export function selectEscalationModels(
     sliceEntry = neon;
   }
 
-  const activeBuilder = builderProvider ?? buildEntry.provider;
-  const review = pickCrossFamily(activeBuilder);
+  const review = pickCrossFamily(buildEntry.provider, builderProvider);
   const plan: EscalationRolePlan = {
     provider_mode: mode,
     providers: effective,
@@ -287,6 +306,9 @@ export function selectEscalationModels(
 
   if (isReadOnlyAuditOnlyModel(plan.build_model) || (plan.parallel_slice_model !== null && isReadOnlyAuditOnlyModel(plan.parallel_slice_model))) {
     throw new Error(`invariant violation: ${carbon.modelId} is restricted to read-only audits`);
+  }
+  if (plan.review_cross_family && plan.review_model_id?.startsWith(`${buildEntry.provider}/`)) {
+    throw new Error(`invariant violation: cross-family review_model ${plan.review_model_id} collides with build_model ${plan.build_model_id}`);
   }
   return plan;
 }
@@ -571,7 +593,10 @@ function readWorkingTreePaths(cwd: string): string[] {
 export function readGitDiffPaths(cwd: string, base?: string): string[] {
   const working = readWorkingTreePaths(cwd);
   if (!base) return working;
-  const committed = readOnlyGit(cwd, ['diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`]);
+  if (base.startsWith('-')) {
+    throw new Error(`invalid --base ref '${base}': base ref must not start with '-'`);
+  }
+  const committed = readOnlyGit(cwd, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', `${base}...HEAD`]);
   if (committed.status !== 0) {
     throw new Error((committed.stderr || `git diff ${base}...HEAD failed (missing merge base or ref '${base}')`).trim());
   }

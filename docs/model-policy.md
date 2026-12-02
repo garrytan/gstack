@@ -234,10 +234,11 @@ stored setting.
 ### Triggers
 
 - **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths,
-  storage/migrations/WAL/OCC/sync/merge gates, money/billing paths, production/P0/red-`main`
-  surfaces, `>10`-file cross-system refactors across two or more subsystems, or explicit
-  `hard` / `p0` / `mission-critical` tags. Pure documentation and test-only diffs do not
-  trigger Tier 1 risk surfaces.
+  storage/migrations/WAL/OCC/sync/merge gates (including tracked `.gstack/ship-policy.json`
+  and `.gstack/pregate.json`), money/billing paths, production/P0/red-`main` surfaces,
+  `>10`-file cross-system refactors across two or more subsystems, or explicit `hard` /
+  `p0` / `mission-critical` tags. Pure documentation and test-only diffs do not trigger
+  Tier 1 risk surfaces.
 - **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
   `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at
   `>=150M` own session tokens or `>2h` working without a green reproduction.
@@ -271,13 +272,16 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 `review_model`, `review_model_id`, `review_cross_family`, `cap_usd`, `max_hops`, `next_hops`,
 `tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`
 (`no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
-when only a custom Bedrock/Vertex/Foundry/base-URL endpoint is detected without `--providers`).
+when only a custom Anthropic Bedrock/Vertex/Foundry/base-URL or OpenAI `OPENAI_BASE_URL` /
+custom Codex `model_provider` endpoint is detected without `--providers`).
 Pass `--builder-provider <anthropic|openai|google>` when classifying an already-built diff so
-`review_model_id` is selected from a different provider family than the builder.
+`review_model_id` is selected from a provider family different from both `build_model_id` and,
+when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
+multi-provider mode for an OpenAI builder).
 
 ### Guardrails
 
-- **Per-leg budget cap:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`.
+- **Per-leg budget cap and outside opt-out:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`, and preflight audits skip outside providers when `--no-outside` or `codex_reviews: disabled` is active.
 - **Maximum hops:** `classify` is stateless and writes nothing to disk; callers pass incremented `--hops <n>` (using `next_hops`) on repeat invocations. `max_hops` is `2`, and `--hops >= 2` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
 - **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
 

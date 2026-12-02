@@ -432,7 +432,7 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       if (value === null) return usage('--paths needs a value', jsonFlag);
       paths.push(...value.split(',').map(p => p.trim()).filter(Boolean));
     } else if (name === '--base') {
-      if (value === null) return usage('--base needs a value', jsonFlag);
+      if (value === null || value.startsWith('-')) return usage('--base needs a non-option ref value', jsonFlag);
       gitBase = value;
       useGitDiff = true;
     } else if (name === '--tag' || name === '--tags' || name === '--label' || name === '--labels') {

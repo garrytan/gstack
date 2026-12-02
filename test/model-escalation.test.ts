@@ -387,7 +387,7 @@ describe('zero false escalation on routine low-risk and docs diffs', () => {
   test.each([
     ['docs mentioning auth/billing', ['README.md', 'docs/auth.md', 'docs/billing.md', 'docs/model-policy.md', 'CHANGELOG.md', 'changelog.d/fix-typo.md']],
     ['test-only changes', ['test/auth.test.ts', 'test/billing.spec.ts', 'test/fixtures/migrations.sql']],
-    ['tricky substring false-positive controls', ['src/author.ts', 'src/walker.ts', 'src/occur.ts', 'src/products/item.ts', 'lib/spawn-sync.ts', 'lib/spawnSync.ts', 'lib/claude-code-migration.ts', 'styles/design-tokens.css', 'src/ui/recharge.ts']],
+    ['tricky substring false-positive controls', ['src/author.ts', 'src/walker.ts', 'src/occur.ts', 'src/products/item.ts', 'lib/spawn-sync.ts', 'lib/spawnSync.ts', 'lib/claude-code-migration.ts', 'lib/worktree-checkout.ts', '.gstack/tmp/scratch.json', 'styles/design-tokens.css', 'src/ui/recharge.ts']],
     ['routine UI and lint workflow', ['src/components/Button.tsx', 'src/utils/format.ts', '.github/workflows/lint.yml']],
     ['12 files inside one single subsystem', Array.from({ length: 12 }, (_, i) => `src/components/Card${i}.tsx`)],
     ['15 documentation files across directories', Array.from({ length: 15 }, (_, i) => `docs/guides/page-${i}.md`)],
@@ -556,23 +556,38 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
 
   test('provider-qualified *_id fields, cross-family review_model for Codex builders, fractional cap floor, and env opt-out over malformed config', () => {
     const { env } = fixture();
-    const codexBuilt = classifyEscalation({
+    const codexMulti = classifyEscalation({
       paths: ['src/auth/jwt.ts'],
       providers: ['anthropic', 'openai', 'google'],
       builderProvider: 'openai',
       capUsd: 25.75,
     }, { env });
-    expect(codexBuilt).toMatchObject({
+    expect(codexMulti).toMatchObject({
       escalate: true,
       build_model: 'claude-fable-5-2',
       build_model_id: 'anthropic/claude-fable-5-2',
-      review_model: 'claude-fable-5-2',
-      review_model_id: 'anthropic/claude-fable-5-2',
+      review_model: 'gemini-4-carbon',
+      review_model_id: 'google/gemini-4-carbon',
       review_cross_family: true,
       audit_model_ids: ['anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra', 'google/gemini-4-carbon'],
       cap_usd: 25.75,
       next_hops: 1,
     });
+    expect(codexMulti.review_model_id?.split('/')[0]).not.toBe(codexMulti.build_model_id?.split('/')[0]);
+
+    const codexDual = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['anthropic', 'openai'],
+      builderProvider: 'openai',
+    }, { env });
+    expect(codexDual).toMatchObject({
+      escalate: true,
+      provider_mode: 'claude_codex',
+      build_model_id: 'anthropic/claude-fable-5-2',
+      review_model_id: 'openai/gpt-6.2-astra',
+      review_cross_family: true,
+    });
+    expect(codexDual.review_model_id?.split('/')[0]).not.toBe(codexDual.build_model_id?.split('/')[0]);
 
     const singleOnly = classifyEscalation({ paths: ['src/auth/jwt.ts'], providers: ['anthropic'] }, { env });
     expect(singleOnly.review_cross_family).toBe(false);
@@ -611,5 +626,38 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     const committedOut = classifyCli(['--git-diff', '--base', 'main', '--providers', 'anthropic,openai,google'], env, repo);
     expect(committedOut.code).toBe(0);
     expect(committedOut.out).toMatchObject({ escalate: true, trigger: 'risk_surface:auth_security' });
+  });
+
+  test('tracked .gstack gate policies trigger storage_sync_merge, custom OPENAI endpoints fail closed, and dash-prefixed --base is rejected', () => {
+    const { root, env } = fixture();
+    for (const gatePath of ['.gstack/ship-policy.json', '.gstack/pregate.json']) {
+      const gate = classifyEscalation({ paths: [gatePath], providers: ['anthropic', 'openai', 'google'] }, { env });
+      expect(gate).toMatchObject({
+        escalate: true,
+        tier: 'tier1_preflight',
+        trigger: 'risk_surface:storage_sync_merge_gate',
+        tag: 'escalated:mission-critical',
+      });
+    }
+
+    const billingCheckout = classifyEscalation({ paths: ['src/stripe-checkout/handler.ts'], providers: ['anthropic', 'openai'] }, { env });
+    expect(billingCheckout).toMatchObject({ escalate: true, trigger: 'risk_surface:money_billing' });
+
+    const customOpenAIEnv = fixture(undefined, { OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: 'https://proxy.example.com/v1' }).env;
+    expect(detectAvailableProviders(customOpenAIEnv)).toEqual([]);
+    expect(classifyEscalation({ paths: ['src/auth/jwt.ts'] }, { env: customOpenAIEnv })).toMatchObject({
+      escalate: false,
+      reason: 'custom_provider_endpoint',
+    });
+
+    const codexCustomDir = path.join(root, 'codex-custom');
+    fs.mkdirSync(codexCustomDir, { recursive: true });
+    fs.writeFileSync(path.join(codexCustomDir, 'config.toml'), 'model_provider = "azure"\n');
+    const customCodexEnv = fixture(undefined, { CODEX_HOME: codexCustomDir }).env;
+    expect(detectAvailableProviders(customCodexEnv)).toEqual([]);
+
+    const badBase = modelsMain(['classify', '--base=-Ofoo', '--json'], env);
+    expect(badBase.code).toBe(2);
+    expect(JSON.parse(badBase.stdout).ok).toBe(false);
   });
 });
