@@ -35,7 +35,8 @@ start of each run and the router (`/gstack`) applies it to its routing rules. A
 value gstack does not know (a hand-edited `proactive: maybe`) reads as `core`.
 
 gstack no longer offers to add a `## Skill routing` section to your project's
-CLAUDE.md: its prompt-routing hook names the matching skill instead
+CLAUDE.md: its opt-in prompt-routing hook (`./setup --skill-routing`, or
+`gstack-config set skill_routing on` followed by `./setup`) can name matching skills instead
 ([skill-routing-and-contracts.md](skill-routing-and-contracts.md)). If an older
 gstack added that section, gstack never edits it, so it stays as you left it
 whatever this setting says. Trim it to match (the core four are /office-hours,
