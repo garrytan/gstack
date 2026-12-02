@@ -1,56 +1,68 @@
 {
-  "$schema": "https://gstack.dev/schemas/section-manifest.json",
+  "schema": 1,
   "skill": "office-hours",
-  "version": 1,
-  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section. No machine predicate here — see docs/designs/v2_PLAN.md.",
   "sections": [
     {
       "id": "preflight",
       "file": "preflight.md",
-      "title": "Session preflight & Phases 2.5–4",
-      "trigger": "Phases 1–4 preflight, related designs, premise/alternatives"
+      "trigger": "running Phase 1 brain preflight and prior learnings lookup",
+      "when": "Phase 1 — brain preflight & prior learnings"
     },
     {
       "id": "phase-2a-startup-diagnostic",
       "file": "phase-2a-startup-diagnostic.md",
-      "title": "Phase 2A startup diagnostic",
-      "trigger": "Phase 2A startup diagnostic"
+      "trigger": "entering Phase 2A (Startup mode — the Six Forcing Questions, pushback patterns, and anti-sycophancy rules)",
+      "when": "Phase 2A — Startup / intrapreneurship / pivot"
     },
     {
       "id": "phase-2c-pivot-discovery",
       "file": "phase-2c-pivot-discovery.md",
-      "title": "Phase 2C pivot/discovery memo",
-      "trigger": "Phase 2C pivot/discovery memo"
+      "trigger": "running Phase 2C (Pivot & discovery — reality check, 1-page memo route, and 10-day proof)",
+      "when": "Phase 2C — Pivot / discovery / memo route"
     },
     {
       "id": "phase-2b-builder-brainstorm",
       "file": "phase-2b-builder-brainstorm.md",
-      "title": "Phase 2B builder brainstorm",
-      "trigger": "Phase 2B builder brainstorm"
+      "trigger": "entering Phase 2B (Builder mode — design thinking brainstorming for side projects, hackathons, learning, open source)",
+      "when": "Phase 2B — Builder / hackathon / learning / OSS"
+    },
+    {
+      "id": "premises",
+      "file": "premises.md",
+      "trigger": "running Phase 2.5 related design discovery and Phase 3 Premise Challenge",
+      "when": "Phases 2.5–3 — Related designs & premise challenge"
     },
     {
       "id": "landscape",
       "file": "landscape.md",
-      "title": "Phase 2.75 landscape & third-party actions",
-      "trigger": "Phase 2.75 landscape search or external web action"
+      "trigger": "running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate)",
+      "when": "Phase 2.75 — Landscape search (after privacy gate)"
     },
     {
       "id": "second-opinion",
       "file": "second-opinion.md",
-      "title": "Phase 3.5 second opinion",
-      "trigger": "running the Phase 3.5 second opinion"
+      "module": "second-opinion",
+      "trigger": "running the Phase 3.5 second opinion",
+      "when": "Phase 3.5 — Optional cross-model second opinion"
+    },
+    {
+      "id": "alternatives",
+      "file": "alternatives.md",
+      "trigger": "running Phase 4 Alternatives Generation and approval gate",
+      "when": "Phase 4 — Alternatives generation & approval STOP"
     },
     {
       "id": "visual-design",
       "file": "visual-design.md",
-      "title": "Phase 4.25 visual design",
-      "trigger": "Phase 4.25 UI visual design"
+      "module": "visual-design",
+      "trigger": "running Phase 4.25 visual design (UI products only)",
+      "when": "Phase 4.25 — Visual sketch (UI only)"
     },
     {
       "id": "design-and-handoff",
       "file": "design-and-handoff.md",
-      "title": "Phases 4.5–6 signals, design doc & handoff",
-      "trigger": "Phases 4.5–6 design doc and handoff"
+      "trigger": "entering Phases 4.5–6 (Founder Signals, Design Doc, Spec Review, Closing, Handoff & Telemetry)",
+      "when": "Phases 4.5–6 — Signals, design doc, spec review, closing & telemetry"
     }
   ]
 }

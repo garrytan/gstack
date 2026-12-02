@@ -107,47 +107,54 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 | When | Read this section |
 |------|-------------------|
-| Phases 1–4 preflight, related designs, premise/alternatives | `sections/preflight.md` |
-| Phase 2A startup diagnostic | `sections/phase-2a-startup-diagnostic.md` |
-| Phase 2C pivot/discovery memo | `sections/phase-2c-pivot-discovery.md` |
-| Phase 2B builder brainstorm | `sections/phase-2b-builder-brainstorm.md` |
-| Phase 2.75 landscape search or external web action | `sections/landscape.md` |
+| running Phase 1 brain preflight and prior learnings lookup | `sections/preflight.md` |
+| entering Phase 2A (Startup mode — the Six Forcing Questions, pushback patterns, and anti-sycophancy rules) | `sections/phase-2a-startup-diagnostic.md` |
+| running Phase 2C (Pivot & discovery — reality check, 1-page memo route, and 10-day proof) | `sections/phase-2c-pivot-discovery.md` |
+| entering Phase 2B (Builder mode — design thinking brainstorming for side projects, hackathons, learning, open source) | `sections/phase-2b-builder-brainstorm.md` |
+| running Phase 2.5 related design discovery and Phase 3 Premise Challenge | `sections/premises.md` |
+| running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate) | `sections/landscape.md` |
 | running the Phase 3.5 second opinion | `sections/second-opinion.md` |
-| Phase 4.25 UI visual design | `sections/visual-design.md` |
-| Phases 4.5–6 design doc and handoff | `sections/design-and-handoff.md` |
+| running Phase 4 Alternatives Generation and approval gate | `sections/alternatives.md` |
+| running Phase 4.25 visual design (UI products only) | `sections/visual-design.md` |
+| entering Phases 4.5–6 (Founder Signals, Design Doc, Spec Review, Closing, Handoff & Telemetry) | `sections/design-and-handoff.md` |
 
-## Phases 1–4 Preflight & Shared Flows
-> **STOP.** Before Phases 1–4 preflight, related designs, premise/alternatives, Read `~/.claude/skills/gstack/office-hours/sections/preflight.md` and execute it
+## Phase 1 Preflight
+> **STOP.** Before running Phase 1 brain preflight and prior learnings lookup, Read `~/.claude/skills/gstack/office-hours/sections/preflight.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 2A: Startup Mode
-> **STOP.** Before Phase 2A startup diagnostic, Read `~/.claude/skills/gstack/office-hours/sections/phase-2a-startup-diagnostic.md` and execute it
+> **STOP.** Before entering Phase 2A (Startup mode — the Six Forcing Questions, pushback patterns, and anti-sycophancy rules), Read `~/.claude/skills/gstack/office-hours/sections/phase-2a-startup-diagnostic.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before Phase 2C pivot/discovery memo, Read `~/.claude/skills/gstack/office-hours/sections/phase-2c-pivot-discovery.md` and execute it
+> **STOP.** Before running Phase 2C (Pivot & discovery — reality check, 1-page memo route, and 10-day proof), Read `~/.claude/skills/gstack/office-hours/sections/phase-2c-pivot-discovery.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 2B: Builder Mode
 Applies to every builder reply. If the user shifts toward customers/revenue/company mid-session, upgrade to Phase 2A.
-> **STOP.** Before Phase 2B builder brainstorm, Read `~/.claude/skills/gstack/office-hours/sections/phase-2b-builder-brainstorm.md` and execute it
+> **STOP.** Before entering Phase 2B (Builder mode — design thinking brainstorming for side projects, hackathons, learning, open source), Read `~/.claude/skills/gstack/office-hours/sections/phase-2b-builder-brainstorm.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
-## Phases 2.5–4: Designs, Landscape, Premises & Alternatives
-- **2.5:** Grep prior designs by 3–5 problem keywords (`sections/preflight.md`); ask build-on vs fresh on overlap.
+## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
 - **2.75 Privacy gate:** Before any landscape search or third-party web action, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private).
-> **STOP.** Before Phase 2.75 landscape search or external web action, Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
+> **STOP.** Before running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate), Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-- **3–3.5:** Challenge premises and confirm via AskUserQuestion (`sections/preflight.md`).
-- **3.5 (optional):** Offer a cross-model second opinion via AskUserQuestion; if accepted:
+> **STOP.** Before running Phase 2.5 related design discovery and Phase 3 Premise Challenge, Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+
+## Phase 3.5: Second Opinion (optional)
+Offer a cross-model second opinion via AskUserQuestion; if accepted:
 > **STOP.** Before running the Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-- **4:** Present 2–3 approaches (minimal viable, ideal, optional lateral), recommend one, and emit ONE AskUserQuestion. **STOP** until approved — never proceed to 4.25–6 without explicit approval.
+
+## Phase 4: Alternatives Generation
+> **STOP.** Before running Phase 4 Alternatives Generation and approval gate, Read `~/.claude/skills/gstack/office-hours/sections/alternatives.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 4.25: Visual design (UI only; skip if none)
-> **STOP.** Before Phase 4.25 UI visual design, Read `~/.claude/skills/gstack/office-hours/sections/visual-design.md` and execute it
+> **STOP.** Before running Phase 4.25 visual design (UI products only), Read `~/.claude/skills/gstack/office-hours/sections/visual-design.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phases 4.5–6: Signals, Design Doc & Handoff
-> **STOP.** Before Phases 4.5–6 design doc and handoff, Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
+> **STOP.** Before entering Phases 4.5–6 (Founder Signals, Design Doc, Spec Review, Closing, Handoff & Telemetry), Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Section self-check

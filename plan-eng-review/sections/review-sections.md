@@ -1270,7 +1270,7 @@ unresolved decisions in the report.
 After Approval readiness passes, follow this finish sequence using the reference
 sections below; those references are not another review cycle.
 
-For recovery or changed outputs, use the entrypoint's **Recovery routing**.
+For recovery or changed outputs, use the entrypoint's **Recovery routing** (full details below in this section).
 Reuse a successful Review Log only for unchanged saved outputs; changed outputs
 must pass steps 1–4 again.
 
