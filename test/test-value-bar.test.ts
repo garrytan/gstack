@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
-import { generateTestCoverageAuditInner } from '../scripts/resolvers/testing';
+import { generateTestBootstrap, generateTestCoverageAuditInner } from '../scripts/resolvers/testing';
 import {
   CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN, CARD_FIELD_MAX_BYTES, CATALOG, MESSAGES, PRAGMA, QUESTIONS, REASON_CODES,
   RETENTION_ONE_LINER, RETIREMENT_FIELDS, REVIEW_EVIDENCE_FIELDS, SWEEP_POINTER, TEST_VALUE_BAR_MAX_BYTES, TEST_VALUE_BAR_MODES,
@@ -17,7 +17,7 @@ import {
   WEAK_REASONS, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode,
 } from '../scripts/resolvers/test-value';
 import { createShipCoverageValueFixture, recordsNonTestCallerSearch, weakGapCovers } from './helpers/test-value-fixture';
-import { expectMentions } from './helpers/prompt-structure';
+import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const FIX = 'Fix: bun run gen:skill-docs && bun test test/test-value-bar.test.ts';
@@ -333,4 +333,75 @@ describe('ship-coverage-value weak_gaps grader', () => {
   });
 
   afterAll(() => fs.rmSync(cwd, { recursive: true, force: true }));
+});
+
+describe('behavior-first test bootstrap and headless E2E routing', () => {
+  const bootstrapSources: [string, string][] = [
+    ['generateTestBootstrap', generateTestBootstrap(ctx)],
+    ['ship/sections/tests.md', read('ship/sections/tests.md')],
+    ['design-review/sections/test-bootstrap.md', read('design-review/sections/test-bootstrap.md')],
+  ];
+
+  test.each(bootstrapSources)('%s drops stale 100%-coverage boilerplate from B6/B7 templates while keeping upgrade checks', (name, text) => {
+    const b6Body = between(text, 'Write TESTING.md with:', '### B7. Update CLAUDE.md');
+    const b7Body = between(text, 'Append a `## Testing` section:', '### B8. Commit');
+    for (const [label, slice] of [['B6', b6Body], ['B7', b7Body]] as const) {
+      expectAbsent(slice, ['100% test coverage', 'vibe coding', 'When writing new functions, write a corresponding test'], `${name} ${label}`);
+      expectMentions(slice, [
+        ['behavior', 'invariants', 'contracts'],
+        ['mock choreography', 'private helper'],
+        ['parsers', 'auth/privacy', 'concurrency/races', 'state machines', 'storage invariants'],
+        ['at-most-once stripe debit', 'zero messages sent without consent'],
+      ], `${name} ${label}`);
+    }
+    const intro = between(text, '## Test Framework Bootstrap', '**Otherwise gather markers.');
+    if (name !== 'design-review/sections/test-bootstrap.md') {
+      expectTokens(intro, ['.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L "$f" ]', 'git ls-files --error-unmatch', 'git status --porcelain', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only', '100% test coverage is the key to great vibe coding', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
+    } else {
+      expectAbsent(intro, ['.gstack/no-legacy-test-upgrade'], `${name} intro should not duplicate ship-only early-skip check`);
+    }
+    const b6Check = between(text, '### B6. Create TESTING.md', 'Write TESTING.md with:');
+    const b7Check = between(text, '### B7. Update CLAUDE.md', 'Append a `## Testing` section:');
+    expectTokens(b6Check, ['100% test coverage is the key to great vibe coding', '.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L TESTING.md ]', 'git ls-files --error-unmatch -- TESTING.md', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only'], `${name} B6 upgrade check`);
+    expectTokens(b7Check, ['100% test coverage is the goal', 'When writing new functions, write a corresponding test', '.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L CLAUDE.md ]', 'git ls-files --error-unmatch -- CLAUDE.md', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only'], `${name} B7 upgrade check`);
+  });
+
+  test('plan and ship E2E decision matrices route multi-service flows to headless E2E + contract-backed twins', () => {
+    for (const [name, text] of [
+      ['plan-eng-review/sections/review-sections.md', read('plan-eng-review/sections/review-sections.md')],
+      ['ship/sections/test-coverage.md', shipSection],
+    ] as const) {
+      const matrix = between(text, 'E2E Test Decision Matrix', 'REGRESSION RULE (mandatory)');
+      expectTokens(matrix, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin'], `${name} matrix`);
+      expectAbsent(matrix, ['./setup --help', './setup --add-include'], `${name} matrix must not tell agents to run project-local ./setup`);
+      expectMentions(matrix, [
+        ['api', 'webhook', 'cli', 'worker'],
+        ['contract-backed local twins'],
+        ['installed', 'otherwise', 'directly'],
+        ['parsers', 'pure functions'],
+        ['auth/privacy', 'state machines', 'concurrency/races', 'storage invariants'],
+        ['mock choreography', 'private helper'],
+      ], `${name} matrix`);
+    }
+    const shipGen = between(shipSection, '**5. Generate tests for uncovered paths:**', '**6. After-count');
+    expectTokens(shipGen, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin'], 'ship Step 5 generation');
+    expectAbsent(shipGen, ['./setup --help', './setup --add-include'], 'ship Step 5 generation must not tell agents to run project-local ./setup');
+    expectMentions(shipGen, [
+      ['headless programmatic e2e', 'contract-backed local twins'],
+      ['installed', 'otherwise', 'directly'],
+      ['browser frameworks', 'ui'],
+    ], 'ship Step 5 generation');
+  });
+
+  test('docs/test-value-bar.md aligns with behavior-first rules, fast invariant unit tests, and external-boundary guards', () => {
+    const docs = read('docs/test-value-bar.md');
+    expectTokens(docs, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin'], 'docs/test-value-bar.md');
+    expectAbsent(docs, ['./setup --help', './setup --add-include'], 'docs/test-value-bar.md');
+    expectMentions(docs, [['stripe-mock', 'local'], ['stripe cli', 'remote sandbox']], 'docs/test-value-bar.md');
+    expectMentions(docs, [
+      ['mock choreography', 'private helper'],
+      ['parsers', 'state machines', 'storage invariants'],
+      ['at-most-once stripe debit', 'zero messages sent without consent'],
+    ], 'docs/test-value-bar.md');
+  });
 });

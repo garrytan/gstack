@@ -865,20 +865,22 @@ Retention bar: keep a test that independently enforces a public API, protocol, c
 
 When checking each branch, also determine whether a unit test or E2E/integration test is the right tool:
 
-**RECOMMEND E2E (mark as [→E2E] in the diagram):**
-- Common user flow spanning 3+ components/services (e.g., signup → verify email → first login)
-- Integration point where mocking hides real failures (e.g., API → queue → worker → DB)
-- Auth/payment/data-destruction flows — too important to trust unit tests alone
+**RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
+- Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
+- Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+- Drive the app programmatically against contract-backed local twins (official local simulators like `stripe-mock`, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; if the optional `/digital-twin` skill is installed in your gstack setup, follow it — Core-only installs can opt in with `--add-include digital-twin` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts)
+
+**RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
+- Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
 
 **RECOMMEND EVAL (mark as [→EVAL] in the diagram):**
 - Critical LLM call that needs a quality eval (e.g., prompt change → test output still meets quality bar)
 - Changes to prompt templates, system instructions, or tool definitions
 
-**STICK WITH UNIT TESTS:**
-- Pure function with clear inputs/outputs
-- Internal helper with no side effects
-- Edge case of a single function (null input, empty array)
-- Obscure/rare flow that isn't customer-facing
+**STICK WITH FAST BEHAVIOR / INVARIANT UNIT TESTS:**
+- Parsers, serializers, and pure functions with clear inputs/outputs
+- Auth/privacy boundaries, security guards, state machines, concurrency/races, storage invariants, and observable external-boundary assertions
+- Single-function edge cases (null input, empty array) — never post-hoc internal white-box mock choreography asserting private helper call counts or sequences
 
 #### REGRESSION RULE (mandatory)
 
@@ -898,17 +900,17 @@ Include BOTH code paths and user flows in the same diagram. Mark E2E-worthy and 
 CODE PATHS                                            USER FLOWS
 [+] src/services/billing.ts                           [+] Payment checkout
   ├── processPayment()                                  ├── [★★★ TESTED] Complete purchase — checkout.e2e.ts:15
-  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] Double-click submit
-  │   ├── [GAP]         Network timeout                 └── [GAP]        Navigate away mid-payment
-  │   └── [GAP]         Invalid currency
+  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] (browser) Double-click submit
+  │   ├── [GAP]         Network timeout                 ├── [GAP] [→E2E] (headless) Webhook retry → order sync
+  │   └── [GAP]         Invalid currency                └── [GAP]        Navigate away mid-payment
   └── refundPayment()                                 [+] Error states
       ├── [★★  TESTED] Full refund — :89                ├── [★★  TESTED] Card declined message
       └── [★   TESTED] Partial (non-throw only) — :101  └── [GAP]        Network timeout UX
 
 LLM integration: [GAP] [→EVAL] Prompt template change — needs eval test
 
-COVERAGE: 5/13 paths tested (38%)  |  Code paths: 3/5 (60%)  |  User flows: 2/8 (25%)
-QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 8 (2 E2E, 1 eval)
+COVERAGE: 5/12 paths tested (42%)  |  Code paths: 3/5 (60%)  |  User flows: 2/6 (33%)
+QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 7 (2 E2E, 1 eval)
 ```
 
 Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke check
@@ -916,7 +918,9 @@ Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke ch
 
 Avoid bare `[ ]` or `[x]` in diagrams unless the block includes
 `Legend: [x] tested | [ ] no test`. Prefer `[GAP]`, `[★★ TESTED]`,
-`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows.
+`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows and keep
+`(headless)` / `(browser)` qualifiers on diagram branch rows only (leave the
+Legend line unchanged).
 
 **Fast path:** All paths covered → "Test review: All new code paths have test coverage ✓" Still check LLM/eval scope and produce the Test Plan Artifact below.
 
@@ -929,7 +933,7 @@ For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in C
 Collect the requirements for each GAP and the LLM/eval scope above. Carry forward required proof of approved behavior. Mark new contracts and optional depth choices pending until the decision gate below resolves them. For every proposed test, specify:
 - What test file to create (match existing naming conventions)
 - What the test should assert (specific inputs → expected outputs/behavior)
-- Whether it's a unit test, E2E test, or eval (use the decision matrix)
+- Whether it's a fast behavior/invariant unit test, headless programmatic E2E test (with contract-backed local twin), browser E2E test, or eval (use the decision matrix)
 - Its value card (test value bar above)
 - For regression risks: flag as **CRITICAL** and name the behavior to protect
 

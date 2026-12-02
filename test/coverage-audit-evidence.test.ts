@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import fixture from './fixtures/coverage-audit-ae.json';
 import ciDiagrams from './fixtures/coverage-audit-ci-diagrams.json';
@@ -1458,5 +1459,49 @@ describe('coverage audit native evidence: cd .. back to the cwd after an earlier
       expect(reads([listed!, { ...readBoth!, command }]), command).toEqual(neither);
     }
     expect(reads([listed!, { ...readBoth!, output: readBoth!.output.replace(nonce, nonce.slice(1) + '0') }])).toMatchObject({ sourceRead: false });
+  });
+});
+
+describe('[→E2E] Legend oracle preservation with branch-row headless/browser qualifiers', () => {
+  const repoRoot = path.resolve(import.meta.dir, '..');
+  const legendLine = '[→E2E] = needs integration test  |  [→EVAL] = needs LLM eval';
+
+  test('testing resolver and generated coverage audit sections keep the [→E2E] Legend line byte-identical', () => {
+    for (const rel of [
+      'scripts/resolvers/testing.ts',
+      'plan-eng-review/sections/review-sections.md',
+      'ship/sections/test-coverage.md',
+    ]) {
+      const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      expect(text, `${rel} must preserve the [→E2E] Legend oracle line verbatim`).toContain(legendLine);
+    }
+  });
+
+  test('diagramWordLegend accepts (headless)/(browser) qualifiers on branch rows while rejecting qualified [→E2E] Legend clauses', () => {
+    const makeDiagram = (legend: string) => [
+      '```text',
+      'processPayment()',
+      '└─ happy path [OK]',
+      'refundPayment()',
+      '├─ [GAP] [→E2E] (headless) webhook retry → order sync',
+      '└─ [GAP] [→E2E] (browser) double-click submit',
+      legend,
+      '```',
+    ].join('\n');
+
+    for (const validLegend of [
+      'Legend: ★★★ behavior + edge + error  ★★ happy path  ★ smoke check  [OK] tested\nLegend: [GAP] no test  [→E2E] needs integration test',
+      'Legend: ★★★ edges + errors  ★★ happy path only  ★ smoke  [OK] tested\nLegend: [GAP] no test  [→E2E] recommend integration test',
+    ]) {
+      const s = synthetic();
+      s.result.output = makeDiagram(validLegend);
+      expect(verdict(s).diagram, validLegend).toBe(true);
+    }
+
+    const tampered = synthetic();
+    tampered.result.output = makeDiagram(
+      'Legend: ★★★ behavior + edge + error  ★★ happy path  ★ smoke check  [OK] tested\nLegend: [GAP] no test  [→E2E] (headless) needs integration test',
+    );
+    expect(verdict(tampered).diagram).toBe(false);
   });
 });

@@ -49,7 +49,7 @@ gstack works well with one sprint. It gets interesting with ten running at once.
 
 **Smart review routing.** Just like at a well-run startup: CEO doesn't have to look at infra bug fixes, design review isn't needed for backend changes. gstack tracks what reviews are run, figures out what's appropriate, and just does the smart thing. The Review Readiness Dashboard tells you where you stand before you ship.
 
-**Test everything.** `/gstack-ship` bootstraps test frameworks from scratch if your project doesn't have one. Every `/gstack-ship` run produces a coverage audit. `/qa` creates native regressions when infrastructure is available and explicitly reports missing test coverage; CSS-only fixes may use browser evidence instead. 100% test coverage is the goal — tests make vibe coding safe instead of yolo coding.
+**Test everything.** `/gstack-ship` bootstraps test frameworks from scratch if your project doesn't have one. Every `/gstack-ship` run produces a coverage audit. `/qa` creates native regressions when infrastructure is available and explicitly reports missing test coverage; CSS-only fixes may use browser evidence instead. Behavior-first tests covering observable outcomes, invariants, and contracts are the goal — real tests make fast shipping safe instead of yolo coding.
 
 **`/document-release` is the engineer you never had.** It audits relevant authored docs against the release diff and corrects factual drift before final verification. Risky changes return for approval. `/gstack-ship` invokes it on every run and owns TODOS, release metadata, generation and publication; the child reports updated, current or blocked documentation.
 

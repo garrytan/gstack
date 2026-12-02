@@ -19,7 +19,10 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
   drop the proposal.
 - **Value bar**: the authoring gate plus the rule that a test which breaks under a
   behavior-preserving refactor asserts implementation, unless its exact output is the
-  declared contract (goldens, prompt bytes, wire formats).
+  declared contract (goldens, prompt bytes, wire formats). Post-hoc internal
+  white-box mock choreography (asserting private helper call sequences or counts)
+  fails the bar, while observable external-boundary assertions (such as
+  "at-most-once Stripe debit" or "zero messages sent without consent") pass.
 - **Prompt-byte contract**: the machine-read tokens inside a prompt, nothing wider.
   A token qualifies when software consumes its exact bytes: a marker or sentinel
   line a parser, hook or grader matches; a field name or JSON shape a script reads;
@@ -39,7 +42,10 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
 - **Retention bar**: keep a test that independently enforces a public API, protocol,
   config, migration, storage, security, platform, default, prompt-byte (as defined
   above), generated-output (SKILL.md golden), package, release or architecture
-  contract; call order when order is observable; source inspection when it is the
+  contract; fast behavior, invariant, and security unit tests (parsers,
+  auth/privacy boundaries, concurrency/races, state machines, storage invariants);
+  observable external-boundary call counts and order (e.g., at-most-once billing
+  debit, zero messages sent without consent); and source inspection when it is the
   cheapest independent guard. Static or slow is not a reason to delete. Anything
   reachable from the package entrypoint is never retired.
 - **Value card**: the gate's four answers as one line,
@@ -61,6 +67,32 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
 - **Grep-only**: caller evidence from a text search. It cannot see re-exports,
   dynamic dispatch or generated code, so production code is never removed on grep
   evidence alone.
+
+## Behavior-first rules, fast unit tests, and E2E routing
+
+Test bootstrap and coverage audits follow the same behavior-first boundary across
+all test layers:
+
+- **Preserve fast behavior, invariant, and security unit tests.** Keep fast unit
+  tests for parsers, auth and privacy boundaries, concurrency and race conditions,
+  state machines, storage invariants, and observable external-boundary guarantees
+  ("at-most-once Stripe debit", "zero messages sent without consent").
+- **Ban post-hoc internal white-box mock choreography.** Do not write tests after
+  the code that mock internal collaborators and assert private helper call counts
+  or call sequences — they break on harmless refactors without protecting user
+  behavior.
+- **Route multi-service flows to headless programmatic E2E (`[→E2E] (headless)`).**
+  For API, webhook, CLI, RPC, and worker integrations where mocking hides real
+  failures, drive the app programmatically against contract-backed local twins
+  (official local simulators like `stripe-mock`, spec-backed stubs like
+  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; keep remote sandbox
+  tools like Stripe CLI for separate, explicitly authorized integration checks).
+  If the optional `/digital-twin` skill is installed in your gstack setup, use it
+  (Core-only installs can opt in with `--add-include digital-twin` when supported
+  by gstack's installer); otherwise stand up the local twin directly.
+- **Reserve browser E2E (`[→E2E] (browser)`) for UI behavior.** Use Playwright,
+  Cypress, or Capybara when browser rendering, DOM interaction, or navigation is
+  the contract being verified — not as the default for non-UI backend flows.
 
 ## Worked X/Y example
 
