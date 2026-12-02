@@ -979,11 +979,20 @@ const THANKS = new Set(['thanks', 'thank', 'thx', 'pls', 'plz']);
 const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with', 'across', 'this', 'that', 'these', 'those', 'the', 'a', 'an',
   'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after', 'yet']);
 const STOPWORD_PAST: Record<string, string> = { make: 'made', get: 'got', do: 'did', is: 'was', are: 'were' };
-const PAST_OR_STATE_AUX = new Set(['was', 'were', 'been', 'has', 'had', 'got', 'is', 'are', 'already', 'never', 'just', 'previously', 'recently', 'earlier']);
-const PASSIVE_SCAN_STOP = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though', 'if', 'which', 'what', 'that', 'who', 'when', 'where', 'was', 'were', 'had', 'got', 'did']);
-const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want']);
+const PAST_OR_STATE_AUX = new Set(['was', 'were', 'been', 'has', 'had', 'got', 'is', 'are', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't", 'already', 'never', 'just', 'previously', 'recently', 'earlier']);
+const PASSIVE_SCAN_STOP = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though', 'if', 'which', 'what', 'that', 'who', 'when', 'where', 'was', 'were', 'has', 'had', 'been', 'is', 'are', 'got', 'did', 'made', 'and', 'or', 'to', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't"]);
+const PASSIVE_SUBJECT_PRONOUNS = new Set(['i', 'we', 'he', 'she', 'they']);
+const PASSIVE_OBJ_PRONOUNS = new Set(['it', 'this', 'that', 'them', 'these', 'those']);
+const PASSIVE_DET = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'its', 'their', 'his', 'her', 'all', 'every', 'each']);
+const PASSIVE_PREP = new Set(['before', 'after', 'to', 'for', 'on', 'in', 'at', 'by', 'with', 'from', 'into', 'onto', 'out', 'off', 'up', 'down']);
 const PASSIVE_ADVERBS = new Set(['also', 'already', 'just', 'never', 'really', 'definitely', 'still', 'actually', 'probably', 'quickly', 'soon', 'now', 'only', 'even', 'always', 'often']);
-const MODAL_BE_GOV = new Set(['can', 'could', 'would', 'should', 'need', 'to']);
+const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want']);
+const PASSIVE_TO_BE_GOV = new Set(['need', 'want']);
+const MODAL_BE_GOV = new Set(['can', 'could', 'would', 'should']);
+const COORD_ASK_CUE = new RegExp(
+  String.raw`\b(?:please|pls|plz|let's|lets|can you|could you|would you|will you|can we|could we|should we|help (?:me|us)|go ahead|time to)\b`
+  + String.raw`|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|help (?:me|us)),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`
+  + String.raw`|^(?:can|could|would)\s+(?:(?!not\b|never\b)\S+\s+){1,5}be\s+[a-z]{3,}ed\b`);
 const NEGATION_BEFORE_PHRASE = new Set(["don't", "didn't", 'never', 'not', 'cannot', "can't", "won't", "wouldn't", "shouldn't"]);
 const PAST_INF_BEFORE_PHRASE = new Set(['had', 'used', 'needed', 'wanted', 'tried', 'managed', 'decided']);
 const DECLARATIVE_BEFORE_LEAD = new Set(['i', 'we', 'they', 'he', 'she', 'it', 'this', 'that', 'these', 'those', 'which', 'who', 'will', 'would', 'should', 'could', 'might', 'may', 'must']);
@@ -1016,27 +1025,45 @@ function holdsWordsAtStart(said: string[], phrase: string): number {
 }
 
 /** True when an -ed verb at verbIdx is a live passive causative request ("get my code reviewed", "can it be deployed"), not past tense. */
-function isPassiveCausative(rawWords: string[], verbIdx: number): boolean {
+function isPassiveCausative(rawWords: string[], toks: string[], verbIdx: number, verbStem: string, wantSet: Set<string>): boolean {
   if (verbIdx === 0) return false;
   const prev = rawWords[verbIdx - 1];
   if (PAST_OR_STATE_AUX.has(prev)) return false;
-  const needModalBe = prev === 'be';
-  const objEnd = needModalBe ? verbIdx - 1 : verbIdx;
+  const needToBe = prev === 'be' && verbIdx >= 2 && rawWords[verbIdx - 2] === 'to';
+  const needModalBe = prev === 'be' && !needToBe;
+  const isGetPassive = prev === 'get' || prev === 'gets';
+  const objEnd = needToBe ? verbIdx - 2 : (needModalBe || isGetPassive) ? verbIdx - 1 : verbIdx;
   if (objEnd < 2) return false;
-  if (needModalBe && (rawWords[objEnd - 1] === 'not' || rawWords[objEnd - 1] === 'never')) return false;
+  if ((needModalBe || needToBe) && (rawWords[objEnd - 1] === 'not' || rawWords[objEnd - 1] === 'never')) return false;
   for (let k = objEnd - 1; k >= 0; k--) {
     const w = rawWords[k];
     if (PASSIVE_SCAN_STOP.has(w)) return false;
-    const isWouldLike = !needModalBe && w === 'like' && k > 0 && (rawWords[k - 1] === 'would' || rawWords[k - 1].endsWith("'d"));
-    const isGov = needModalBe ? MODAL_BE_GOV.has(w) : (PASSIVE_CAUSATIVE_GOV.has(w) || isWouldLike);
+    const isWouldLike = (!needModalBe && !isGetPassive)
+      && w === 'like' && k > 0 && (rawWords[k - 1] === 'would' || rawWords[k - 1].endsWith("'d"));
+    const isMakeSure = isGetPassive && ((w === 'sure' && k > 0 && rawWords[k - 1] === 'make') || w === 'ensure');
+    const isGov = isGetPassive ? isMakeSure
+      : needToBe ? (PASSIVE_TO_BE_GOV.has(w) || isWouldLike)
+      : needModalBe ? MODAL_BE_GOV.has(w)
+      : (PASSIVE_CAUSATIVE_GOV.has(w) || isWouldLike);
     if (!isGov) continue;
-    if (k >= objEnd - 1) continue;
-    let hasObject = false;
+    const spanLen = objEnd - k - 1;
+    if (spanLen < 1 || spanLen > 5) return false;
+    let hasWantObj = false;
+    let hasPronObj = false;
+    let hasDetNounObj = false;
+    const startsWithDet = PASSIVE_DET.has(rawWords[k + 1]);
     for (let m = k + 1; m < objEnd; m++) {
-      if (!PASSIVE_ADVERBS.has(rawWords[m])) { hasObject = true; break; }
+      const mw = rawWords[m];
+      if (PASSIVE_SUBJECT_PRONOUNS.has(mw)) return false;
+      if (toks[m] !== verbStem && wantSet.has(toks[m])) hasWantObj = true;
+      else if (PASSIVE_OBJ_PRONOUNS.has(mw)) hasPronObj = true;
+      else if (startsWithDet && m > k + 1 && !STOPWORDS.has(mw) && !PASSIVE_DET.has(mw) && !mw.endsWith('ly') && !PASSIVE_ADVERBS.has(mw)) hasDetNounObj = true;
     }
-    if (!hasObject) continue;
-    const negCheckIdx = isWouldLike ? k - 1 : k;
+    if (!hasWantObj && !hasPronObj && !hasDetNounObj) return false;
+    if (!hasWantObj && verbIdx + 1 < rawWords.length
+      && toks[verbIdx + 1] !== verbStem && wantSet.has(toks[verbIdx + 1])
+      && !PASSIVE_PREP.has(rawWords[verbIdx + 1])) return false;
+    const negCheckIdx = (isWouldLike || (isMakeSure && w === 'sure')) ? k - 1 : k;
     if (negCheckIdx > 0 && NEGATION_BEFORE_PHRASE.has(rawWords[negCheckIdx - 1])) return false;
     for (let m = k + 1; m < verbIdx; m++) {
       if (NEGATION_BEFORE_PHRASE.has(rawWords[m])) return false;
@@ -1089,7 +1116,7 @@ function holdsLiveTriggerMatch(text: string, trigger: string, want: string[], le
       for (let j = i; j < end; j++) {
         if (toks[j] !== tok) continue;
         if (!isPastEd(rawWords[j], base)
-          || (!stopwordLed && (isNoun || tok === leadVerbStem) && isPassiveCausative(rawWords, j))) {
+          || (!stopwordLed && (isNoun || tok === leadVerbStem) && isPassiveCausative(rawWords, toks, j, tok, wantSet))) {
           hasLive = true;
           break;
         }
@@ -1177,23 +1204,31 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
     const rw = words(seg);
     return rw.length > 0 && rw.every(w => wantSet.has(concept(stem(w))) || THANKS.has(w));
   };
+  const isNounTrigger = nounPhrase(trigger);
+  const checkCoordinated = (text: string, inSubordinate: boolean): boolean => {
+    if (PAST_NARRATIVE_FRAME.test(text)) return false;
+    return text.split(/\s+and\s+/).slice(1).some(part =>
+      holdsLiveTriggerMatch(part, trigger, want, lead, threshold)
+      && (inSubordinate
+        ? (COORD_ASK_CUE.test(part) || (!isNounTrigger && startsWithCommand(part, trigger, lead)))
+        : (ASK_CUE.test(part) || startsWithCommand(part, trigger, lead))));
+  };
   const asksInSegment = (seg: string, adjacentPlease: boolean): boolean => {
     const subParts = seg.split(SUBORDINATE_BREAK).map(s => s.trim());
     if (subParts.length > 1) {
-      const mainHas = !!subParts[0] && holdsLiveTriggerMatch(subParts[0], trigger, want, lead, threshold);
-      const subOnly = !mainHas && subParts.slice(1).some(p => !!p && holdsLiveTriggerMatch(p, trigger, want, lead, threshold));
-      if (subOnly) return false;
+      const mainPart = subParts[0];
+      if (mainPart && holdsLiveTriggerMatch(mainPart, trigger, want, lead, threshold)) {
+        if (isBareShorthand(mainPart)) return true;
+        if (ASK_CUE.test(mainPart) || adjacentPlease) return true;
+        if (startsWithCommand(mainPart, trigger, lead)) return true;
+        return checkCoordinated(mainPart, false);
+      }
+      return subParts.slice(1).some(p => !!p && checkCoordinated(p, true));
     }
     if (isBareShorthand(seg)) return true;
     if (ASK_CUE.test(seg) || adjacentPlease) return true;
     if (startsWithCommand(seg, trigger, lead)) return true;
-    if (!PAST_NARRATIVE_FRAME.test(seg)) {
-      const coordinated = seg.split(/\s+and\s+/).slice(1);
-      if (coordinated.some(part =>
-        holdsLiveTriggerMatch(part, trigger, want, lead, threshold)
-        && (ASK_CUE.test(part) || startsWithCommand(part, trigger, lead)))) return true;
-    }
-    return false;
+    return checkCoordinated(seg, false);
   };
   return window.split(CLAUSE_BREAK).some(raw => {
     const clause = lowered(raw).trim();
