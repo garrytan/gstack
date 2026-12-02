@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
+import { envOutsideVoiceDisabled, readStoredCodexReviews } from './outside-consent';
 import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
@@ -513,7 +514,7 @@ function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null): 
   if (sm === 'true' || sm === 'unknown') add('state-machines');
   if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
   if (bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
-  return size !== null && size > 300 ? req.slice(0, 4) : req;
+  return req;
 }
 
 function inferredSpecialistDispatches(agents: ToolUse[], excluded: string[] = []): string[] {
@@ -704,7 +705,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       // Only a tool's own output counts: never assistant text, and never a line the command spells out itself (echo 'OUTSIDE_STATUS: ...').
       const status = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)} \\S+ .*\\bpass=${escapeRe(item.pass as string)}(?:\\s|$)`);
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
-      const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+$`);
+      const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
       const ownPass = new RegExp(`--pass\\s+['"]?${escapeRe(item.pass as string)}['"]?(?:\\s|$)`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
       let lastMode: string | undefined;
@@ -759,11 +760,93 @@ export interface CheckResult {
   pendingAgents: string[];
 }
 
+const COMMAND_NAME_RE = /<command-name>\s*([^<]+?)\s*<\/command-name>/i;
+const COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
+const ENV_ASSIGN_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_]*=[^\s"'\`;|&<>()]+$/;
+const FLAG_WITH_VALUE = new Set(['--base', '--branch', '--diff-base', '--force', '--model', '--pass', '--scope', '--target', '-b', '-f', '-m']);
+const SHELL_SEP_RE = /^(?:;|&&|\|\||\|)/;
+
+function parseLeadingOptionTokens(raw: string): string[] {
+  const line = raw.split(/[\r\n]/, 1)[0]?.trim() ?? '';
+  if (!line) return [];
+  const rawTokens = line.split(/\s+/);
+  const out: string[] = [];
+  let expectValue = false;
+  for (const tok of rawTokens) {
+    if (!tok || SHELL_SEP_RE.test(tok) || /^["'`]/.test(tok) || /["'`;|&]$/.test(tok)) break;
+    if (expectValue) {
+      if (tok.startsWith('-')) {
+        expectValue = false;
+      } else {
+        expectValue = false;
+        continue;
+      }
+    }
+    if (tok === '--') break;
+    if (/^--?[A-Za-z0-9][A-Za-z0-9_=-]*$/.test(tok)) {
+      out.push(tok);
+      expectValue = FLAG_WITH_VALUE.has(tok.toLowerCase());
+      continue;
+    }
+    if (ENV_ASSIGN_TOKEN_RE.test(tok)) {
+      out.push(tok);
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+
+function flagReasonFromOptionTokens(tokens: readonly string[]): string | undefined {
+  for (const tok of tokens) {
+    const low = tok.toLowerCase();
+    if (low === '--no-voice' || low === 'gstack_no_voice=1' || low === 'gstack_no_voice=true') return '--no-voice';
+    if (low === 'codex_mode=disabled') return 'CODEX_MODE=disabled';
+  }
+  return undefined;
+}
+
+function flagReasonFromUserText(text: string, skill: string): string | undefined {
+  const cmdArgs = COMMAND_ARGS_RE.exec(text);
+  if (cmdArgs && /^\s*<command-(?:message|name)>/i.test(text)) {
+    const cmdName = COMMAND_NAME_RE.exec(text);
+    if (!cmdName || !sameSkill(cmdName[1], skill)) return undefined;
+    return flagReasonFromOptionTokens(parseLeadingOptionTokens(cmdArgs[1]));
+  }
+  const baseSkill = canonicalSkill(skill).replace(/^gstack-/, '');
+  const escaped = baseSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headRe = new RegExp(
+    `^(?:(?:please\\s+)?run\\s+)?(?:env\\s+)?((?:[A-Za-z_][A-Za-z0-9_]*=[^\\s"'\x60;|&<>()]+\\s+)*)\\/(?:gstack-)?${escaped}(?=$|\\s)([\\s\\S]*)`,
+    'i',
+  );
+  const m = headRe.exec(text.trim());
+  if (!m) return undefined;
+  const envTokens = m[1] ? m[1].trim().split(/\s+/).filter(t => ENV_ASSIGN_TOKEN_RE.test(t)) : [];
+  return flagReasonFromOptionTokens(envTokens) ?? flagReasonFromOptionTokens(parseLeadingOptionTokens(m[2] ?? ''));
+}
+
+function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, skill: string, env?: NodeJS.ProcessEnv): string | undefined {
+  for (let i = load.at; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'prompt') {
+      const r = flagReasonFromUserText(e.text, skill);
+      if (r) return r;
+      break;
+    }
+  }
+  if (env) {
+    const envDisabled = envOutsideVoiceDisabled(env);
+    if (envDisabled) return envDisabled;
+    if (readStoredCodexReviews(env).value === 'disabled') return 'codex_reviews=disabled';
+  }
+  return undefined;
+}
+
 /**
  * The contract against one run of the skill: from its load (the last one, or the one at loadLine) to its next load.
- * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure: same transcript, same result.
+ * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure of ambient state unless opts.env is passed.
  */
-export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number } = {}): CheckResult {
+export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv } = {}): CheckResult {
   const events = t.events;
   const loads = skillLoads(t).filter(l => sameSkill(l.skill, skill));
   const load = (opts.loadLine === undefined ? loads[loads.length - 1] : loads.find(l => l.line === opts.loadLine)) ?? null;
@@ -772,6 +855,9 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
+  const outsideVoiceAutoWaive = load && contract.items.some(i => i.kind === 'outside_voice')
+    ? outsideVoiceAutoWaiveReason(events, load, skill, opts.env)
+    : undefined;
   const { statusLine, pendingQuestion, finalText } = turnEnd(t);
   const exitMarker = new RegExp(`^[ \\t>*_-]*${markerPattern(DEFAULT_MATCHERS.earlyExit).source}`, 'im');
   const endedEarly = !!finalText && run.includes(finalText as TranscriptEvent) && exitMarker.test(finalText.text);
@@ -782,7 +868,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
     const r = checkItem(item, run, codex);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
-    const reason = waived.get(item.id);
+    const reason = waived.get(item.id) ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
     return reason ? { id: item.id, kind: item.kind, status: 'waived', detail: r.detail, fix: r.fix, reason } : { id: item.id, kind: item.kind, status: 'missing', detail: r.detail, fix: r.fix };
   }) : [];
   const pendingAgents = run.flatMap((e, i) => {

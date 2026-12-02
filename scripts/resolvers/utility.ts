@@ -79,6 +79,11 @@ branch name wherever the instructions say "the base branch" or \`<default>\`.
 ---`;
 }
 
+export function generateBaseBranchDetectCompact(_ctx: TemplateContext): string {
+  return `## Step 0: Detect platform and base branch
+Base: \`gh pr view --json baseRefName -q .baseRefName\` / \`gh repo view --json defaultBranchRef -q .defaultBranchRef.name\` (GH); \`glab mr view -F json\` \`target_branch\` / \`glab repo view -F json\` \`default_branch\` (GL); \`origin/HEAD\`→\`origin/main\`→\`origin/master\`→\`main\`. Use as base.`;
+}
+
 export function generateDeployBootstrap(_ctx: TemplateContext): string {
   return `\`\`\`bash
 # Check for persisted deploy config in CLAUDE.md

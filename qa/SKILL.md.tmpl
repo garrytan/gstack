@@ -34,281 +34,77 @@ triggers:
 
 {{PREAMBLE}}
 
-{{BASE_BRANCH_DETECT}}
-
-{{GBRAIN_CONTEXT_LOAD}}
+{{BASE_BRANCH_DETECT_COMPACT}}
 
 # /qa: Test → Fix → Verify
 
----
-
 {{SECTION_INDEX:qa}}
 
----
-
 ## Setup
-
-{{SECTION:scope}}
-
-**Parse the user's request for these parameters:**
-
-| Parameter | Default | Override example |
-|-----------|---------|-----------------:|
-| Target | (infer from request/repository or ask) | Browser URL, API route, CLI command, job, worker or webhook |
-| Tier | Standard | `--quick`, `--exhaustive` |
+{{IF_SECTION:scope}}Read `sections/scope.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory before setup or dirty-tree actions.
+{{/IF_SECTION}}Target: URL/API/CLI/job/worker/webhook. Auth: synthetic functional probes only; browser via browser setup (no credentials).
+| Key | Default | Options |
+|---|---|---|
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
-| Output dir | `.gstack/qa-reports/` | `Output to /tmp/qa` |
-| Scope | Selected target (or diff-scoped) | `Focus on duplicate webhook delivery` |
-| Worst-case | off | `worst-case the member row`: hardest plausible data in one component |
-| Auth | Isolated synthetic identity for functional probes | Browser session handling lives in browser setup; never request credentials in chat |
-
-**Tiers determine which issues get fixed:**
-- **Quick:** Fix critical + high severity only
-- **Standard:** + medium severity (default)
-- **Exhaustive:** + low/cosmetic severity
-
-`--quick` sets both the Quick fix tier and Quick exploration; `--exhaustive` changes only the fix tier.
-Regression mode preserves the selected fix tier.
-If both `--quick` and `--regression` are supplied, ask which exploration mode to use
-before setup or probes. Keep the selected fix tier; this choice concerns exploration only.
-
-**On a feature branch without an explicit scope:** Use diff-aware testing of changed
-and adjacent behavior. Select the surface first; absence of a URL never forces a browser.
-
-**Check for clean working tree:**
-
-```bash
-git status --porcelain
-```
-
-If dirty, **STOP** and use AskUserQuestion. Explain that a clean tree keeps QA fixes atomic:
-- A) Commit all current changes with a descriptive message before QA (recommended).
-- B) Stash changes, run QA, then pop the stash.
-- C) Abort for manual cleanup.
-
-Execute only the user's choice before continuing setup.
-
-**Prepare report artifacts before browser setup.** Resolve any supplied prior report
-and baseline paths before writing. Select the output override or `.gstack/qa-reports`.
-Create that directory if absent. Use the directory as `REPORT_DIR`
-only when it is empty; otherwise choose a fresh owned run subdirectory.
-Use `run-YYYYMMDDTHHMMSSZ` in UTC, adding a suffix on collision. Keep all local evidence there.
-Never overwrite previous reports, baselines, screenshots or exploration notes.
-A caller's fixed artifact paths and permissions take precedence; if preserving them
-safely is impossible, report the output blocker rather than expanding write authority.
-
-**Browser surface only:** load its setup; functional-only runs skip this section.
-
+| Tier | Standard | `--quick` (Quick exploration + Quick tier), `--exhaustive` |
+- **Quick:** Fix critical + high severity only · **Standard:** + medium severity (default) · **Exhaustive:** + low/cosmetic severity (`--exhaustive` changes only the fix tier). Special: worst-case data. Ask if both `--quick` & `--regression`.
+- **Test Plan Context:** Project/chat plans over `git diff`{{IF_SECTION:fix-loop-and-report}} (`sections/fix-loop-and-report.md`){{/IF_SECTION}}.
+- Clean tree (`git status --porcelain`): If dirty, **STOP** and use AskUserQuestion: A) Commit all current changes with a descriptive message (recommended), B) Stash changes, run QA, then pop the stash, C) Abort for manual cleanup. Execute only the user's choice before continuing.
+- Preserve prior report/baseline paths before writing: only create a fresh `run-YYYYMMDDTHHMMSSZ` subdirectory under `.gstack/qa-reports` otherwise (never overwrite prior screenshots or exploration evidence; if impossible, report an output blocker rather than expanding write authority). Use the directory as `REPORT_DIR` (caller paths win).
+Browser only:
 {{SECTION:browser-setup}}
-
-**Browser surface only:** check the test framework and use the existing bootstrap
-offer if needed. Functional targets use supported native tests or report the gap;
-they do not load this browser bootstrap or generate CI.
-
-{{SECTION:test-bootstrap}}
-
----
-
-{{LEARNINGS_SEARCH:query=qa testing bug regression flake fixture}}
-
-## Test Plan Context
-
-Prefer the richer of recent project test plans and plans in conversation over git diff:
-
-1. **Project-scoped test plans:** Find the latest for this repo:
-   ```bash
-   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-   setopt +o nomatch 2>/dev/null || true  # zsh compat
-   {{SLUG_EVAL}}
-   ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-test-plan-*.md 2>/dev/null | head -1
-   ```
-2. **Conversation context:** Prior `/plan-eng-review` or `/plan-ceo-review` test plans.
-3. Fall back to git diff only if neither exists.
-
----
+{{IF_SECTION:test-bootstrap}}No test framework (browser): Read `sections/test-bootstrap.md`.{{/IF_SECTION}}
 
 ## Phases 1-6: QA Baseline
-
-**Worst-case mode only** (other runs skip this pointer): after Setup, run this pass on the
-named component or screen in place of the baseline below; its clear breaks enter Phase 7.
-
+**Worst-case mode only** (other runs skip this pointer): replaces baseline below → Phase 7 (skip exploratory).
 {{SECTION:worst-case}}
-
-Follow the shared section's ordered preparation, then run its probe loop.
-In that loop, browser runs use qa-patterns.md's Phases 1-6 as techniques (touch: `$B device "iPhone 15"`, then `tap`),
-and functional runs use system-functional.md's contract map; neither is a separate workflow.
-
+**Other runs:** Follow the shared section's ordered preparation. Keep browser scores and functional outcomes separate; report baseline before fixing.
 {{SECTION:exploratory}}
 
-Report baseline findings before fixing. Keep browser scores and functional outcomes separate.
-
----
-
 ## Output Structure
-
-Under `$REPORT_DIR`, write `qa-report-{target}-{YYYY-MM-DD}.md` and the browser's
-`baseline.json`. Browser `{target}` is a safe hostname.
-Browser evidence goes in `screenshots/`: `initial.jpg`,
-`issue-NNN-step-N.jpg`, `issue-NNN-result.jpg`, annotated `issue-NNN.png` and
-`issue-NNN-after.jpg` (Phase 5 is the before). Functional reports use a safe command/service
-label and sanitized command/request/state evidence.
-
----
+`$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md` (+ `baseline.json`/`screenshots/` or functional evidence).
 
 ## Phase 7: Triage
-
-Sort issues by severity and apply the selected fix tier. Mark lower-tier issues and
-those not fixable from source (third-party widgets, infrastructure) as "deferred."
-
-### Refresh learnings for the component/page where the bug lives
-
-Before the fix loop, search again for the buggy component/page. Use ONE noun containing
-only letters, digits or hyphens (e.g., `checkout-button`, `payment`), never a path,
-quotes, whitespace or other punctuation; simplify to an alphanumeric stem if needed.
-
-```bash
-{ _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --query "<your-keyword>" --limit 5 2>&1 >&3 3>&-); _LR=$?; } 3>&1
-[ "$_LR" = 0 ] || { _LE=${_LE%%$'\n'*}; echo "LEARNINGS: unavailable (${_LE:-exit $_LR})"; }
-```
-
-Name an applicable learning in one sentence, or continue if none applies.
-
----
+Sort by severity; apply tier; mark lower/external "deferred".
 
 ## Phase 8: Fix Loop
-
-For each fixable issue, in severity order:
+{{IF_SECTION:fix-loop-and-report}}See `sections/fix-loop-and-report.md`.{{/IF_SECTION}}
 
 ### 8a. Diagnose and reproduce
-
-Use the shared loop's causal hypothesis and minimized replay, recording actual versus
-documented behavior before edits. Modify only responsible files. Environment failures
-and unclear contracts never authorize repair.
+Hypothesis + minimal replay; edit responsible files only. Env failures & unclear contracts never authorize repair.
 
 ### 8a.5. Regression test before repair
-
-{{TEST_VALUE_BAR:qa}}
-
-Extend an existing table or fixture when one covers the boundary; never add a production
-seam for the test. Match 2-3 nearby tests' naming, imports, assertions and fixtures, and detect the command that runs them. Reproduce the failure
-in a new native test. Run its detected command before repair; prove the defect caused its
-failure, not a bad fixture, import or service. Attribute it in the language's comment syntax:
-
-```text
-// Regression: ISSUE-NNN — short defect description
-// Found by /qa on YYYY-MM-DD
-// Report: .gstack/qa-reports/qa-report-{target}-{date}.md
-```
-
-A clear, healthy uncovered contract may gain a passing test without product edits.
-
-Apply the shared exploratory section's native unit/integration/E2E rules.
-CSS-only defects may use browser evidence. Missing infrastructure stays coverage debt.
-
-Use the component's name and native extension in auto-incrementing `{name}.regression-N.test.{ext}`.
-Set N to max number + 1, starting at 1; never replace an existing file.
-Keep valid red regressions; narrowly correct a proved
-fixture/test error or report the unresolved bug.
+Match nearby tests; run detected command before repair so failure proves defect, not fixture/import.
 
 ### 8b. Fix
-
-Read the surrounding source and make the **minimal fix**. No unrelated refactors or features.
+Minimal fix only.
 
 ### 8c. Re-test
-
-Re-run the regression, original failing probe and adjacent happy path. Inspect each
-final state; acceptance alone cannot verify a worker repair. Failed/unavailable rechecks stay unresolved:
-try one revised minimal fix, else classify it reverted.
-
-For browser defects only:
-
-{{SECTION:browser-verify}}
+Rerun regression/probe/happy path; fail → 1 retry, else revert.
+{{IF_SECTION:browser-verify}}Browser only:
+{{/IF_SECTION}}{{SECTION:browser-verify}}
 
 ### 8d. Commit verified work
-
-```bash
-git add <only-verified-source-and-regression-files>
-git commit -m "fix(qa): ISSUE-NNN — short description"
-```
-
-Commit each verified fix with its regression, never unrelated fixes. Leave unresolved
-repairs and valid red regressions/evidence uncommitted; tell the user what remains.
+Commit fix + regression (`fix(qa): ISSUE-NNN — ...`); never unrelated fixes.
 
 ### 8e. Classify
-
-- **verified**: passed 8c (native regression when available); disclose missing test coverage
-- **best-effort**: fix applied but couldn't fully verify (e.g., needs auth state, external service)
-- **reverted**: regression detected or finding unresolved → undo only this run's repair (revert its commit if already committed), retain the valid regression/evidence, and mark the issue "deferred". Never discard user changes.
+- **verified**: passed 8c (native regression when available); disclose missing test coverage · **best-effort**: partial verify
+- **reverted**: regression/unresolved → undo only this run's repair (revert its commit if already committed), retain the valid regression/evidence, mark "deferred". Never discard user changes.
 
 ### 8e.5. Regression Test record
-
-Record the test created before repair in 8a.5 and its re-test result from 8c:
-file, command, attribution, tested boundary, value card and red/green evidence, or why it is deferred.
-This step records results; it does not create another test.
-Healthy-contract commits use `test(qa): regression test for {contract}`.
-**Self-regulation exclusion:** test-only commits do not count toward the stop rule in 8f.
+Records 8a.5 test + 8c results; does not create another test. `test(qa): regression test for {contract}`; test-only commits do not count toward 8f.
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
-
-Every 5 fixes, and after any revert, check whether the loop is doing more harm than
-good. **STOP immediately** after two reverts or one edit to a file unrelated to the
-finding. Also stop when fixes keep spanning many files or only Low issues remain.
-Show the user what you've done so far and ask whether to continue.
-
-**Hard cap: 50 fixes.** After 50 fixes, stop regardless of remaining issues.
-
----
+Every 5 fixes & after any revert: **STOP immediately** after 2 reverts or unrelated edit; stop & ask whether to continue if sprawling or Low only. **Hard cap: 50 fixes.**
 
 ## Phase 9: Final QA
-
-Re-run affected contracts and adjacent happy paths on the final inputs.
-Caller-required rechecks cannot be skipped as unaffected. For browser
-surfaces, recheck affected pages and compute the final health score. Warn prominently
-about a worse score or regressed contract; blocked/inconclusive rechecks never verify repairs.
-
----
+Re-run affected contracts/happy paths; caller-required rechecks cannot be skipped as unaffected and blocked/inconclusive rechecks never verify repairs. Recheck browser score (n/a worst-case); warn on regressions.
 
 ## Phase 10: Report
-
-Write the Output Structure report locally and copy the same content to project context:
-```bash
-{{SLUG_SETUP}}
-```
-Write to `<PROJECT_DIR>/{user}-{branch}-test-outcome-{datetime}.md` (`PROJECT_DIR` printed above)
-from `git config user.name`, `git branch --show-current` (else `unknown-user`, `detached`;
-non-alphanumerics → `-`) and UTC `YYYYMMDDTHHMMSSZ`.
-
-**Per-issue additions:**
-- Fix Status: verified / best-effort / reverted / deferred
-- Commit SHA (if fixed)
-- Files Changed (if fixed)
-- Before/After evidence: screenshots for browser, outputs/requests/durable state for functional
-
-**Summary:** total issues, verified/best-effort/reverted fixes and deferred issues.
-For browser coverage include the score delta. For functional coverage include
-passing/failing/blocked/not-run contracts, permanent regressions and remaining risks,
-never a score. Keep mixed results separate.
-
-**PR Summary:** one line, "QA found N issues, fixed M, health score X → Y."
-Functional targets: contract outcomes, not a score.
-
----
+Write Output Structure + `<PROJECT_DIR>/{user}-{branch}-test-outcome-{datetime}.md` (`git config user.name`, `git branch --show-current` or `unknown-user`/`detached`, UTC `YYYYMMDDTHHMMSSZ`).
 
 ## Phase 11: TODOS.md Update
-
-If the repo has a `TODOS.md`:
-
-1. **New deferred bugs** → add as TODOs with severity, category, and repro steps
-2. **Fixed bugs that were in TODOS.md** → annotate with "Fixed by /qa on {branch}, {date}"
-
----
-
-{{LEARNINGS_LOG}}
-
-{{GBRAIN_SAVE_RESULTS}}
+If `TODOS.md` exists: add deferred, mark fixed.
 
 ## Additional Rules (qa-specific)
-
-**Outside an explicitly approved browser bootstrap:** Only create tests through authorized codification in Phase 8a.5. Never modify CI configuration or weaken existing tests; use new native test files.
-
-When in doubt, stop and ask.
+**Outside an explicitly approved browser bootstrap:** Only create tests through authorized codification in Phase 8a.5. Never modify CI configuration or weaken existing tests; use new native test files. When in doubt, stop and ask.

@@ -38,24 +38,22 @@ echo "TEST_FW: ${TEST_FW:-unknown}"
 
 ### Select specialists
 
-Select ONLY domain-triggered specialists from the scope signals and changed files (aligned with `references/specialist-dispatch.md`). When available, run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <DIFF_LINES> --paths "<csv>" --scope "SCOPE_BACKEND=<val>" --scope "SCOPE_FRONTEND=<val>" --scope "SCOPE_MIGRATIONS=<val>" --scope "SCOPE_API=<val>" --scope "SCOPE_AUTH=<val>" --scope "SCOPE_STATE_MACHINE=<val>"` substituting the Step 2 values (plus any prompt `--force <name>` or `--all-specialists` flags) to compute the domain-matched, capped list deterministically (skip if absent in stripped bundles).
+Select specialists from the scope signals above.
 
-**Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch only `red-team` so the large-diff contract stays met.
+**Always-on (every review with 50+ changed lines):**
+1. **Testing** — read `~/.claude/skills/gstack/review/specialists/testing.md`
+2. **Maintainability** — read `~/.claude/skills/gstack/review/specialists/maintainability.md`
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (adversarial review), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
-**Domain-triggered specialists (dispatch ONLY when its diff trigger fires — never fan out blindly):**
-1. **Testing** — only on non-doc code diffs `>= 50` lines (skip on pure docs diffs). Read `~/.claude/skills/gstack/review/specialists/testing.md`
-2. **Maintainability** — opt-in advisory-only (`blocking: no`): skip by default unless forced (`--maintainability` / `--all-specialists`). Read `~/.claude/skills/gstack/review/specialists/maintainability.md`
-3. **Security** — if SCOPE_AUTH=true, auth/token/session/secret/permission/shell paths changed, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read `~/.claude/skills/gstack/review/specialists/security.md`
-4. **Performance** — only if non-doc code `>= 50` lines touches query/cache/pool/worker/queue/stream/database/loader/search hot-path files (skip on generic backend/frontend diffs). Read `~/.claude/skills/gstack/review/specialists/performance.md`
-5. **Data Migration** — if SCOPE_MIGRATIONS=true or migration/schema/SQL paths changed. Read `~/.claude/skills/gstack/review/specialists/data-migration.md`
-6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read `~/.claude/skills/gstack/review/specialists/api-contract.md`
-7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed. Use the existing design review checklist at `~/.claude/skills/gstack/review/design-checklist.md` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
-8. **Simplification** — advisory-only (`blocking: no`): only if non-doc code `DIFF_LINES > 100` AND a domain trigger (items 3–7 or 9) matched (skip when no domain trigger hits unless `--simplification` is passed). Read `~/.claude/skills/gstack/review/specialists/simplification.md`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
+**Conditional (dispatch when its scope signal is true):**
+3. **Security** — if SCOPE_AUTH=true, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read `~/.claude/skills/gstack/review/specialists/security.md`
+4. **Performance** — if SCOPE_BACKEND=true OR SCOPE_FRONTEND=true. Read `~/.claude/skills/gstack/review/specialists/performance.md`
+5. **Data Migration** — if SCOPE_MIGRATIONS=true. Read `~/.claude/skills/gstack/review/specialists/data-migration.md`
+6. **API Contract** — if SCOPE_API=true. Read `~/.claude/skills/gstack/review/specialists/api-contract.md`
+7. **Design** — if SCOPE_FRONTEND=true. Use the existing design review checklist at `~/.claude/skills/gstack/review/design-checklist.md` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
+8. **Simplification** — if DIFF_LINES > 100. Read `~/.claude/skills/gstack/review/specialists/simplification.md`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
 9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read `~/.claude/skills/gstack/review/specialists/state-machines.md`, run `~/.claude/skills/gstack/bin/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `~/.claude/skills/gstack/bin/gstack-state-matrix check <file>` on it.
-
-**Large-diff fan-out cap (`DIFF_LINES > 300`):** Unless `--all-specialists` is passed, cap parallel dispatch at **at most 4** matched domain specialists **+ `red-team`** (which runs after the parallel batch per `DIFF_LINES > 200`). When more than 4 match, prioritize blocking domains in order (`security`, `data-migration`, `state-machines`, `api-contract`, `performance`, `design`, `testing`), drop advisory-only specialists (`simplification`, `maintainability`) first, and list capped specialists under `Skipped:`.
 
 ### Adaptive gating
 
