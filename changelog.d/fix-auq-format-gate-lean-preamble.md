@@ -1,0 +1,1 @@
+- Restored compact AskUserQuestion decision-brief markers (`ELI10:`, `Recommendation: X because <why>`, `Pros / cons:` (`✅`/`❌`), `Net:`, `(recommended)`, and `options differ in kind`) inline in the default lean preamble stub while staying within the 1,400-byte budget, fixing the `auq-format-gate` release-gate regression.

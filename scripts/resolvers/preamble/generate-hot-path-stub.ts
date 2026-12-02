@@ -30,20 +30,20 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const stub = [
     '## Claims Need Evidence',
     '',
-    '- Limits: verbatim err/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1.',
+    '- Limits: verbatim err/doc; probe 1st. Runs: cmd+rev, stderr, kind+gaps, null=ok, repeat=1.',
     '',
     '## Ground Rules',
     '',
-    '- No dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); use `git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`.',
-    `- State \`${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT\`; CI \`gstack-pr-wait <n> --until green\`; no placeholders.`,
+    '- No dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); use `git config --get`, `[ -n "${NAME:-}" ] && echo set`.',
+    `- \`${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT\`; CI \`gstack-pr-wait <n> --until green\`; no placeholders.`,
     '',
     '## Completion Status & Questions',
     '',
-    '- **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; set `SKILL_NAME`, `--outcome success|error|abort|unknown`, `--used-browse yes|no`):',
+    '- DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT (PLAN MODE EXCEPTION; `--outcome success|error|abort|unknown`, `--used-browse yes|no`):',
     '```bash',
-    `${ctx.paths.binDir}/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE`,
+    `${ctx.paths.binDir}/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id SESSION_ID --tel-start TEL_START --used-browse USED_BROWSE`,
     '```',
-    `- Ask one decision per \`AskUserQuestion\` (ELI10, Recommendation; \`headless\`→BLOCKED; \`CONDUCTOR_SESSION: true\`→prose+STOP; \`QUESTION_TUNING: true\`→\`gstack-question-preference\`, \`<gstack-qid:id>\`, \`(recommended)\`). Full: \`${refPath}\`.`,
+    `- Ask one decision per \`AskUserQuestion\`: question: ELI10:, Recommendation: X because <why>, "Pros / cons:" (✅/❌), Net:, "options differ in kind" if kind-based, (recommended); headless=BLOCKED; CONDUCTOR_SESSION: true=prose+STOP; QUESTION_TUNING: true=\`gstack-question-preference\` <gstack-qid:id>. Full: ${refPath}`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');

@@ -159,10 +159,24 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     }
   });
 
+  const HOT_PATH_AUQ_MARKERS: Array<{ name: string; re: RegExp }> = [
+    { name: 'ELI10:', re: /ELI10\s*:/i },
+    { name: 'Recommendation:', re: /Recommendation\s*:/i },
+    { name: 'Pros / cons:', re: /Pros\s*\/\s*cons\s*:/i },
+    { name: '✅', re: /✅/ },
+    { name: '❌', re: /❌/ },
+    { name: 'Net:', re: /Net\s*:/i },
+    { name: '(recommended)', re: /\(recommended\)/i },
+    { name: 'options differ in kind', re: /options differ in kind/i },
+  ];
+
   for (const { skill, skillMd } of interactive) {
-    test(`${skill}: hot-path AUQ contract pointer present in always-loaded SKILL.md startup`, () => {
+    test(`${skill}: hot-path AUQ contract pointer and compact format markers present in always-loaded SKILL.md startup`, () => {
       const body = readSkillStartup(skillMd);
       expect(body).toMatch(HOT_PATH_AUQ_POINTER);
+      for (const m of HOT_PATH_AUQ_MARKERS) {
+        expect(body, `${skill} missing hot-path AUQ marker ${m.name}`).toMatch(m.re);
+      }
     });
   }
 
