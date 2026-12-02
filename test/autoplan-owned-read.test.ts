@@ -113,7 +113,7 @@ describe('/autoplan owned reads after the skill turn', () => {
   });
 
   test('Step 1 puts the restore point in the repository\'s git-excluded store, from a subdirectory too', () => {
-    const skill = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
+    const skill = fs.readFileSync(path.join(ROOT, 'autoplan/sections/intake-and-preflight.md'), 'utf8');
     const start = skill.indexOf('```bash\n', skill.indexOf('Fresh RESTORE_PATH')) + 8;
     const block = skill.slice(start, skill.indexOf('\n```', start));
     const home = scratch('autoplan-owned-home-'), repo = scratch('autoplan-owned-git-'), session = path.join(repo, 'packages', 'app');

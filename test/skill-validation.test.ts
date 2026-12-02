@@ -205,7 +205,7 @@ describe('SKILL.md command validation', () => {
     // verbatim; without this skip-list entry it ingests their scope gate — a
     // hard-STOP AskUserQuestion that contradicts autoplan's auto-decide
     // contract. Nothing else pins the skip-list contents.
-    const md = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf-8');
+    const md = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
     expect(md).toContain('- Scope gate (the plan under review is already the target)');
   });
 });

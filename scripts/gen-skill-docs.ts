@@ -16,6 +16,7 @@ import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
+import { DEFAULT_DOC_REL_PATH as CONTEXT_BILL_RELPATH, generateContextBillDoc } from '../lib/context-bill';
 import { generateDesignChecklistMd } from './resolvers/design-checklist';
 import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
@@ -84,7 +85,7 @@ interface RenderOptions {
 
 export interface GeneratedArtifact {
   relativePath: string;
-  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'asset';
+  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'context-bill' | 'asset';
   host?: Host;
 }
 
@@ -1280,6 +1281,11 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   }
   try {
     emit(path.join(options.outputRoot, DOCTOR_COMPONENTS_RELPATH), renderDoctorComponentsSh(), 'doctor-components');
+  } catch (error) {
+    failed(error);
+  }
+  try {
+    emit(path.join(options.outputRoot, CONTEXT_BILL_RELPATH), generateContextBillDoc(ROOT), 'context-bill');
   } catch (error) {
     failed(error);
   }

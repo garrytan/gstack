@@ -71,11 +71,17 @@ describe('authored ship-only plan verification handoff', () => {
 // Carved (v2 plan T9): the Plan Completion gate moved into sections/plan-completion.md.
 // Read the skeleton + sections union so these invariants follow the content.
 function readShipUnion(): string {
+  const ordered = ['preflight.md', 'tests.md', 'greptile-early.md', 'test-coverage.md', 'plan-completion.md', 'review-army.md', 'greptile.md', 'adversarial.md', 'release-prep.md', 'changelog.md', 'documentation.md', 'verify-and-push.md', 'pr-body.md', 'handoff.md'];
   let t = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
   const secDir = path.join(SHIP_DIR, 'sections');
+  const seen = new Set<string>();
+  for (const f of ordered) {
+    const p = path.join(secDir, f);
+    if (fs.existsSync(p)) { t += '\n' + fs.readFileSync(p, 'utf8'); seen.add(f); }
+  }
   if (fs.existsSync(secDir)) {
     for (const f of fs.readdirSync(secDir).sort()) {
-      if (f.endsWith('.md')) t += '\n' + fs.readFileSync(path.join(secDir, f), 'utf8');
+      if (f.endsWith('.md') && !seen.has(f)) t += '\n' + fs.readFileSync(path.join(secDir, f), 'utf8');
     }
   }
   return t;
@@ -135,7 +141,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
   });
 
   test('approved deferrals reach Step 14 without duplicating earlier P0 entries', () => {
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     const todos = entry.slice(entry.indexOf('## Step 14:'), entry.indexOf('## Step 15:'));
     expect(todos).toContain('Add approved deferrals');
     expect(todos).toMatch(/Step 2[^\n]+P1/);
@@ -151,7 +157,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
   });
 
   test('live evidence recovery distinguishes bookkeeping failure from stale inputs', () => {
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     const gate = entry.slice(entry.indexOf('## Step 16:'), entry.indexOf('## Step 17:'));
     const text = gate.replace(/\s+/g, ' ');
     expect(text).toContain('STALE/MISSING');
@@ -166,7 +172,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
   });
 
   test('ship contract precedes base detection and fresh remote facts precede distribution decisions', () => {
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     expect(entry.indexOf('# Ship:')).toBeLessThan(entry.indexOf('## Step 0:'));
     const preflight = entry.slice(entry.indexOf('## Step 1:'), entry.indexOf('## Step 2:'));
     expect(preflight).toContain('git fetch origin <base>');
@@ -176,7 +182,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
   });
 
   test('bisectable commits proceed directly to verification without rewriting existing history', () => {
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     const commit = entry.slice(entry.indexOf('## Step 15:'), entry.indexOf('## Step 16:'));
     expect(commit).toMatch(/bisectable commits/i);
     expect(commit).toContain('continue to Step 16');
@@ -187,7 +193,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
 
   test('one owner per release commit and a defined result for a version Step 12 does not write', () => {
     // Value: protects=the ship workflow judge's 6/6 cited conflict (Step 15 committed release metadata by hand while Step 16 finish also commits it) and its 3/6 undefined stamp-at-merge/kept result; fails_when=Step 15 regains a manual release commit or Step 12 drops the skipped/kept route; why_new=no pin covered commit ownership; seam=none; no_claim=judge scores
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     const commit = entry.slice(entry.indexOf('## Step 15:'), entry.indexOf('## Step 16:'));
     expect(commit).not.toContain('git commit');
     expect(commit.replace(/\s+/g, ' ')).toMatch(/TODOS\.md and the digest uncommitted: Step 16's `finish` commits them last/);
@@ -202,7 +208,7 @@ describe('ship/SKILL.md — Plan Completion gate invariants', () => {
   });
 
   test('a rejected push stops publication and routes changed content back through verification', () => {
-    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/preflight.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(SHIP_DIR, 'sections/verify-and-push.md'), 'utf8');
     const push = entry.slice(entry.indexOf('## Step 17:'), entry.indexOf('## Step 20:'));
     const recovery = push.replace(/\s+/g, ' ');
     expect(push).toMatch(/push fails[^\n]+\bstop\b/i);
@@ -234,7 +240,7 @@ test('push idempotency requires the live remote SHA and fails closed on transpor
     git('add', 'app'); git('commit', '-m', 'base');
     const remote = path.join(cwd, '.git/remote.git');
     git('init', '--bare', remote); git('remote', 'add', 'origin', remote);
-    const source = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md.tmpl'), 'utf8');
+    const source = fs.readFileSync(path.join(SHIP_DIR, 'sections', 'verify-and-push.md.tmpl'), 'utf8');
     const step17 = source.slice(source.indexOf('## Step 17:'), source.indexOf('## Step 18:'));
     expect(step17).toContain('gstack-ship-release push');
     expect(step17).toContain('a failed lookup STOPs');

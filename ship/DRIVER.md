@@ -2,38 +2,24 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 # /gstack-ship driver
 
-Read this, not `ship/SKILL.md`, to run /gstack-ship (`SESSION_KIND: unattended`) in the PR's
-own thread, never in a subagent. Commands live in `<root>/bin/` (`<root>` holds `ship/`); run each with
-the `GSTACK_LAUNCH` assignments your installer printed (`. <its GSTACK_LAUNCH_FILE>`), never
-`export $(...)`, `env`, `printenv` or a bare `set` in a tool fence.
+Read this (not `ship/SKILL.md`) for `/gstack-ship` (`SESSION_KIND: unattended`) in the PR thread, never a subagent. Bins `<root>/bin/`; source `. <GSTACK_LAUNCH_FILE>` (no `export $(...)`/`env`/`printenv`/bare `set`).
 
 **Rules.** Each phase below is one call: `gstack-ship-phase run --dir <run dir> --phase <n> --record <rec> -- <cmds>`
 runs its bins, reads, dispatches and waits, returning only result lines and reader
 outputs verbatim. Model keeps judgment, fixes, CHANGELOG, PR prose, gates, report.
 `STOP:` (exit 3) stops the call; `NEXT:` names the next act. Read sections only when sent, never
-up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, return. Unattended: take recommended options (log them); gates/approvals stay pending and end the run, except `gstack-no-stop`. Keep a record (`--record`): write its six headings at Phase 1, fill per phase: **Checks**
-(Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any phase: verbatim Q&A),
-**Reviews** (Phases 3-5: plan line, start tokens, `Pre-Landing Review:`, `Gate edits:`, reviewed tree),
-**Release** (Phases 5-7: version, CHANGELOG, commits), **Documentation** (Step 14.5) and **Next steps** (every phase: next act).
+up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, return. Unattended: take recommended options (log them); gates/approvals stay pending and end the run, except `gstack-no-stop`. Record (`--record`, write its six headings at Phase 1): **Checks** (Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any phase: Q&A), **Reviews** (Phases 3-5: plan, tokens, `Pre-Landing Review:`, `Gate edits:`, tree), **Release** (Phases 5-7: version, CHANGELOG, commits), **Documentation** (Step 14.5), **Next steps** (every phase).
 
-**Reviewers are the sections' own.** Every reviewer brief, its severity and confidence rules
-and gates come from its section verbatim; this file
-never shortens a reviewer's brief. A blocking reader's prompt is its `gstack-review-dispatch render`
-file, unchanged; its findings reach `merged.jsonl` only via `collect`; `judge` refuses a drop or downgrade. Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`,
-14.5 once; findings go to the PR body.
+**Reviewers are the sections' own.** Every reviewer brief, severity/confidence rule and gate comes verbatim from its section; this file never shortens a reviewer's brief. A blocking reader's prompt is its `gstack-review-dispatch render` file, unchanged; findings reach `merged.jsonl` only via `collect`; `judge` refuses a drop or downgrade. Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`, 14.5 once; findings go to the PR body.
 
-**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with a STOP's
-section read or a repeat pass, plus a keep-alive per 200 s waited under ~80 min (longer: end the turn on one wait; no 10-15 min polls).
+**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
 
-**Budget: start and close only.** `gstack-ship-budget start --mode observe` records the first reading and Step 22's
-`close` the last (R and C from the host; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step,
-no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
+**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
 --dispatched-credits <C> --readers <n>`) and, under `--token-cap`, `verdict=stop`: the one stop check on spend.
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
-readers run. A small waiting child saves nothing. Past 100 minutes the run stops:
-`STOP: past 100 minutes`, state in `stop.json`. Returns:
+readers run. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
 ≤32 KB per program; split longer reads at headings, each byte once, before first use: phase programs
 end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on
 `NEXT: parts` run it alone.
@@ -116,9 +102,9 @@ repo gates run with CI. Unattended, push defers the pre-push offer; else its STO
 
 ## Where each STOP sends you (paths under `<root>/ship/`)
 
-- `merge conflicts`: `SKILL.md#step-3-merge-the-base-branch-before-tests`
-- `NEXT: carry route`: `SKILL.md#step-1-pre-flight`
-- `DISTRIBUTION: candidates=`: `SKILL.md#step-2-distribution-pipeline-check`
+- `merge conflicts`: `sections/preflight.md#step-3-merge-the-base-branch-before-tests`
+- `NEXT: carry route`: `sections/preflight.md#step-1-pre-flight`
+- `DISTRIBUTION: candidates=`: `sections/preflight.md#step-2-distribution-pipeline-check`
 - `APPLE:` with a store ask: `sections/apple-release.md#apple-app-store-release`
 - `pregate fail` or `incomplete`: `sections/tests.md#step-5-run-tests-on-merged-code`
 - a failed or zero-run lane: `sections/tests.md#test-failure-ownership-triage`
@@ -129,13 +115,13 @@ repo gates run with CI. Unattended, push defers the pre-push offer; else its STO
 - `NEXT: stop`: `sections/review-army.md#decide-whether-to-repeat-step-9`
 - a `REVIEW_SCOPE_*` refusal, the review-log row: `sections/review-army.md#step-94-fix-first-and-persistence`
 - native adversarial incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
-- Step 11.5 mismatch: `SKILL.md#step-115-bind-the-reviews`
-- a `version` STOP: `SKILL.md#step-12-version-bump-auto-decide`
+- Step 11.5 mismatch: `sections/release-prep.md#step-115-bind-the-reviews`
+- a `version` STOP: `sections/release-prep.md#step-12-version-bump-auto-decide`
 - `Documentation: blocked` or a `DOCS_CAP:` over: `sections/documentation.md#blocked-recovery`
-- finish: changed since review: `SKILL.md#2-choose-the-change-route`
-- finish: documentation inputs changed: `SKILL.md#3-resolve-documentation-freshness`
-- finish: build, lane or pregate STOP: `SKILL.md#4-verify-the-frozen-candidate`
-- a push STOP: `SKILL.md#step-17-push`
+- finish: changed since review: `sections/verify-and-push.md#2-choose-the-change-route`
+- finish: documentation inputs changed: `sections/verify-and-push.md#3-resolve-documentation-freshness`
+- finish: build, lane or pregate STOP: `sections/verify-and-push.md#4-verify-the-frozen-candidate`
+- a push STOP: `sections/verify-and-push.md#step-17-push`
 - unattended, no open PR at HEAD: `sections/handoff.md#step-18-h-handoff-without-a-pr-automation-lanes`
 - a receipt write or `gstack-post` refusal: `sections/pr-body.md#compose-the-body-then-publish-through-gstack-post`
 - `verdict=stop` or `DELEGATE:`: `sections/budget-handoff.md#budget-and-context-handoff-read-when-a-cap-is-set-or-verdictdelegate-prints`

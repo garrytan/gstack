@@ -514,8 +514,8 @@ describe('run_in_background guidance (#2440)', () => {
   // Reasoned exemptions: files where the match is a reference to a dispatch
   // that lives (flag and all) in another file, not a dispatch spec itself.
   const BACKGROUND_OK: Record<string, string> = {
-    'ship/SKILL.md':
-      'skeleton anchors reference the Step 14.5 dispatch by name; the dispatch spec and flag live in sections/documentation.md',
+    'ship/sections/release-prep.md':
+      'Step 14.5 intro references the documentation audit dispatch by name; the dispatch spec and flag live in sections/documentation.md',
   };
   test('structural scanner: every generated dispatch imperative carries the flag', () => {
     for (const file of allGeneratedSkillFiles()) {

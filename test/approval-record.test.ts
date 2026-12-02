@@ -463,7 +463,7 @@ describe('import --autoplan', () => {
   //   digits; fails_when=the id puts those digits straight before the date stamp, which pii.phone.e164 and pii.cc read as a phone or card
   //   number, so the import is refused (#4402); why_new=the interactive cases above use branch names without digits; seam=none
   test('the run id interactive /autoplan mints on a numbered branch imports', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8');
+    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md.tmpl'), 'utf8');
     const stamp = /^DATETIME=\$\(date \+([^)]+)\)$/m.exec(tmpl)![1]!.replace(/%([YmdHMS])/g, (_, c: string) => ({ Y: '2026', m: '11', d: '22', H: '09', M: '33', S: '21' } as Record<string, string>)[c]!);
     const minted = (/^_ID=([^;\s]+);/m.exec(tmpl) ?? /^echo "RUN_ID=([^"]+)"/m.exec(tmpl))![1]!.replace(/\$\{?BRANCH\}?/, '<branch>').replace(/\$\{?DATETIME\}?/, stamp);
     const run = path.join(tmp('appr-run-'), 'autoplan');

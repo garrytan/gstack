@@ -103,7 +103,7 @@ test('compaction restores the exact dispatch field from the existing immutable m
 });
 
 test('the working-plan destination rule leaves conversation messages in the conversation', () => {
-  const intake = source('autoplan/SKILL.md.tmpl').split('### Step 1: Capture restore point')[1]!.split('### Step 2:')[0]!;
+  const intake = source('autoplan/sections/intake-and-preflight.md.tmpl').split('### Step 1: Capture restore point')[1]!.split('### Step 2:')[0]!;
   expect(intake).not.toContain('Write all amendments/outputs to ACTIVE_PLAN');
   expect(intake).toContain('Save plan amendments and review artifacts to ACTIVE_PLAN');
   expectMentions(intake, [['approval', 'announcements', 'conversation']], 'intake');
@@ -122,7 +122,7 @@ test('CEO applies Step 0 decisions before each spec dispatch and refreshes the n
 });
 
 test('compaction recovery separates saved artifacts, sent messages and pending reviewer state', () => {
-  const contract = source('autoplan/SKILL.md.tmpl').split('## Sequential Execution')[1]!.split('---')[0]!;
+  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
   expectMentions(contract, [['before', 'announcement', 'procedure']], 'contract');
   expectMentions(contract, [['wait', 'reviewer', 'pending']], 'contract');
   expect(contract).toContain('Read `snapshot.json` beside that final `<PHASE_INPUT>`');
@@ -139,14 +139,14 @@ test('a same-phase draft checkpoint cannot substitute for the post-Step-0 voice 
   expect(loadAutoplanMethodologyBinding(final.nativeDispatchPrompt, [f.root]).phase).toBe('ceo');
   expect(draft.sha256).toBe(captured.originalImplementationSha256);
   expect(final.sha256).not.toBe(draft.sha256);
-  const contract = source('autoplan/SKILL.md.tmpl').split('## Sequential Execution')[1]!.split('---')[0]!;
+  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
   expectMentions(contract, [['before', 'preliminary', 'incomplete']], 'contract');
   expect(contract).toContain('Never dispatch `<CEO_STEP0_CHECKPOINT>`');
   expectMentions(contract, [['does not', 'preliminary', 'create']], 'contract');
 });
 
 test('taste overrides follow the existing affected-phase and final Eng rerun rule', () => {
-  const skill = source('autoplan/SKILL.md.tmpl');
+  const skill = source('autoplan/sections/gate-and-completion.md.tmpl');
   const override = skill.split('- B:')[1]!.split('- B2:')[0]!;
   expect(override).toContain('before re-presenting the gate');
   expect(override).toContain('same 3-cycle cap as D');
@@ -202,7 +202,7 @@ test('captured parent text and a following tool can share a response without end
 });
 
 test('phase progress text permits immediate tool continuation in the same turn', () => {
-  const contract = source('autoplan/SKILL.md.tmpl').split('## Sequential Execution')[1]!.split('---')[0]!;
+  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
   expect(contract.replace(/\s+/g, ' ')).toContain("load its `phase-close` section afresh");
   expect(contract).toContain('in the same turn');
   const shared = source('autoplan/sections/phase-close.md.tmpl').replace(/\s+/g, ' ');

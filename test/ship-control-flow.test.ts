@@ -12,9 +12,9 @@ import { expectMentions } from './helpers/prompt-structure';
 
 const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const compact = (text: string) => text.replace(/\s+/g, ' ');
-const entry = read('ship/SKILL.md.tmpl');
+const entry = read('ship/SKILL.md.tmpl') + '\n' + read('ship/sections/preflight.md.tmpl') + '\n' + read('ship/sections/release-prep.md.tmpl') + '\n' + read('ship/sections/verify-and-push.md.tmpl');
 const start = entry.indexOf('### Ship control flow');
-const end = entry.indexOf('{{SECTION_INDEX:ship}}');
+const end = entry.indexOf('{{BASE_BRANCH_DETECT}}', start);
 const controller = entry.slice(start, end);
 const review = compact(read('ship/sections/review-army.md.tmpl'));
 const adversarial = compact(generateAdversarialStep({ host: 'claude', skillName: 'ship', tmplPath: '', paths: HOST_PATHS.claude }));
@@ -107,7 +107,7 @@ describe('ship source controller', () => {
       const home = join(root, 'home');
       const state = mode === 'home' ? join(home, '.gstack') : join(root, 'state root');
       mkdirSync(home, { recursive: true });
-      const nudge = entry.slice(entry.indexOf('## Step 21:'), entry.indexOf('## Section self-check'));
+      const nudge = entry.slice(entry.indexOf('## Step 21:'), entry.indexOf('## Step 22:'));
       const block = nudge.match(/```bash\n([\s\S]*?)\n```/);
       expect(block).not.toBeNull();
       const script = block![1].replaceAll('~/.claude/skills/gstack', JSON.stringify(resolve(import.meta.dir, '..')));
@@ -222,7 +222,7 @@ describe('ship source controller', () => {
   test('one early controller owns detours without replacing local gates', () => {
     expect(start).toBeGreaterThan(entry.indexOf('# Ship:'));
     expect(start).toBeLessThan(end);
-    expect(end).toBeLessThan(entry.indexOf('{{BASE_BRANCH_DETECT}}'));
+    expect(end).toBeLessThanOrEqual(entry.indexOf('{{BASE_BRANCH_DETECT}}'));
     expect(entry.match(/### Ship control flow/g)).toHaveLength(1);
     const text = compact(controller);
     expect(text).toMatch(/the \*\*parent\*\* running \/gstack-ship, own advancement/i);

@@ -252,7 +252,7 @@ describe('rendered templates carry the contract', () => {
   test('autoplan: CEO and Eng phase files run the check; the Pre-Gate names incomplete for unattended misses', () => {
     expect(read('autoplan/sections/ceo-phase.md')).toContain('gstack-plan-reality check --phase ceo');
     expect(read('autoplan/sections/eng-phase.md')).toContain('gstack-plan-reality check --phase eng');
-    const skeleton = read('autoplan/SKILL.md');
+    const skeleton = read('autoplan/sections/gate-and-completion.md');
     const pregate = skeleton.slice(skeleton.indexOf('## Pre-Gate Verification'), skeleton.indexOf('## Phase 4: Final Approval Gate'));
     expect(pregate).toContain('`REALITY:` lines');
     expect(pregate).toContain('verdict=complete');

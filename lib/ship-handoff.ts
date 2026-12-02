@@ -58,8 +58,10 @@ export function recordSection(text: string, name: string): string[] | undefined 
 
 /** The ship sections each step reads (ship/sections/manifest.json); conditional ones (apple-release, measure, greptile, shared-code-reuse, handoff) load only when their trigger fires. */
 const STEP_SECTIONS: Record<string, string[]> = {
+  '0': ['preflight'], '1': ['preflight'], '2': ['preflight'], '3': ['preflight'],
   '4': ['tests'], '5': ['tests'], '6': ['tests'], '6.5': ['greptile-early'], '7': ['test-coverage'], '8': ['plan-completion'], '9': ['review-army'],
-  '11': ['adversarial'], '13': ['changelog'], '14.5': ['documentation'], '18': ['pr-body', 'capy-pr'], '19': ['pr-body', 'capy-pr'],
+  '11': ['adversarial'], '11.5': ['release-prep'], '12': ['release-prep'], '13': ['changelog'], '14': ['release-prep'], '14.5': ['release-prep', 'documentation'], '15': ['release-prep'],
+  '16': ['verify-and-push'], '17': ['verify-and-push'], '18': ['verify-and-push', 'pr-body', 'capy-pr'], '19': ['pr-body', 'capy-pr'], '20': ['verify-and-push'], '21': ['verify-and-push'], '22': ['verify-and-push'],
 };
 
 /** The sections a child running Steps from..to reads (GSTA-167): its own steps' only. */

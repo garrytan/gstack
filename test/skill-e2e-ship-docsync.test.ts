@@ -19,7 +19,7 @@ async function runShipDocs(testName: string, scenario: DocsScenario) {
   const deadline = Date.now() + CAPTURE_LONG_MS;
   const fixture = fixtureDocs(scenario);
   try {
-    const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/SKILL.md'), 'utf8');
+    const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/sections/release-prep.md'), 'utf8');
     const prBody = fs.readFileSync(path.join(fixture.skills, 'ship/sections/pr-body.md'), 'utf8');
     const phase = path.join(fixture.home, 'phase.md');
     const storePointer = fs.readFileSync(path.join(process.env.DOCSYNC_GENERATED_ROOT || path.resolve(import.meta.dir, '..'), 'ship/sections/apple-release.md'), 'utf8')
