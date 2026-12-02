@@ -1,3 +1,15 @@
+## Preflight: Brain Context, Aside Research & Prerequisite Skill Offer
+
+Run these startup context steps (after target selection and Preamble) before **Review preparation** below.
+
+{{BRAIN_PREFLIGHT}}
+
+{{ASIDE_RESEARCH}}
+
+{{BENEFITS_FROM}}
+
+---
+
 ## Review preparation
 
 Follow the blocks below in order after startup. Confidence Calibration and
@@ -659,3 +671,37 @@ per preamble; use Capture Learnings below for other discoveries. Never log twice
 **Calibration gate status:** No supported preamble/config produces `BRAIN_CALIBRATION_WRITEBACK`. Skip unless that source explicitly enables it. Personal trust/MCP availability cannot enable it; never set it yourself.
 
 {{BRAIN_WRITE_BACK}}
+
+---
+
+## Recovery routing
+
+At every STOP or failed check, use this route; do not restart.
+
+**Paused question:** Wait for its actual answer without completion telemetry or ExitPlanMode.
+Handle a remedy answer under **Record the answer**; handle a selector answer at
+its menu. A call with no result that the user may have seen is still pending; do not resend it.
+
+**Repairable write/read failure:** Stop before the dependent question or output.
+Use that step's stated recovery, then repeat its full Read-back verification.
+If no recovery is specified or it fails, follow **Blocked outcome**. Never turn
+a failed permitted save into a chat-only success.
+
+**Late change or missing work:** Return to the affected review stage; new or
+reopened choices use Decision procedure. Refresh affected tests, tasks,
+dependencies and parallelization. Repeat Approval readiness, then Required
+outputs steps 1–4 for changed outputs before choosing navigation again. Unchanged saved outputs
+may reuse their successful Review Log. If a final gate discovers stale evidence,
+follow **Blocked outcome** first; then resume here.
+
+**Blocked outcome:** Stop the review and report `BLOCKED`, the missing path/work, actual attempts and what is needed to resume. Label complete chat-only output **not persisted**; it supplies no saved-review or completion credit. If startup values and a permitted telemetry command are available, run **Telemetry (run last)** once with `OUTCOME=error` and the actual `ERROR_MESSAGE`/`FAILED_STEP`. Do not call ExitPlanMode. Resume at the failed step using Recovery routing.
+
+**Report-back outcome:** The caller forbids the report file or required Review Log. Present Required outputs steps 1 and 4 as **not persisted**; skip navigation, Read-back, the EXIT PLAN MODE GATE and ExitPlanMode. Run permitted **Telemetry (run last)** with `OUTCOME=success`. Report `DONE` and `PERSISTED: no`; the last line is `PERSIST: ` plus the filled `gstack-review-log` command for the caller to run. No saved-review credit until then.
+
+{{EXIT_PLAN_MODE_GATE}}
+
+After the gate passes: **Telemetry (run last)** once with `OUTCOME=success`, then cache refresh. Make no further working-plan or approval changes between verification and exit.
+
+{{BRAIN_CACHE_REFRESH}}
+
+After success telemetry and cache dispatch, call ExitPlanMode for the selected next step only when the host is in plan mode. Outside plan mode, finish the review in the current conversation; do not call ExitPlanMode.
