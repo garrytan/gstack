@@ -205,6 +205,16 @@
         "### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)"
       ],
       "sections/review-sections.md": [
+        "## Step 0: Nuclear Scope Challenge + Mode Selection",
+        "### 0A. Premise Challenge",
+        "### 0B. Existing Code Leverage",
+        "### 0C. Dream State Mapping",
+        "### 0D. Alternatives (reusable decision procedure)",
+        "### 0E. Mode Selection",
+        "### 0F. Expansion Framing (shared by EXPANSION and SELECTIVE EXPANSION)",
+        "### 0G. Mode-Specific Analysis",
+        "### 0H. Persist CEO Plan (EXPANSION and SELECTIVE EXPANSION only)",
+        "### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)",
         "### Section 1: Architecture Review",
         "### Section 2: Error & Rescue Map",
         "### Section 3: Security & Threat Model",

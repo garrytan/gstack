@@ -364,8 +364,13 @@ test('every host renders /plan-eng-review; external hosts also keep the same met
       expect(standalone, host).toBeDefined();
       expect(sibling, host).toBeDefined();
       const body = fs.readFileSync(path.join(out, standalone!.relativePath), 'utf8');
+      const siblingBody = fs.readFileSync(path.join(out, sibling!.relativePath), 'utf8');
       expect(body).toMatch(/^---\nname: (gstack-)?plan-eng-review\n/);
-      expect(fs.readFileSync(path.join(out, sibling!.relativePath), 'utf8')).toBe(body);
+      expect(body).toContain('sections/review-sections.md');
+      expect(fs.existsSync(path.join(path.dirname(path.join(out, standalone!.relativePath)), 'sections', 'review-sections.md')), host).toBe(true);
+      expect(siblingBody).toMatch(/^---\nname: (gstack-)?plan-eng-review\n/);
+      expect(siblingBody).toContain('### Step 0: Scope Challenge');
+      expect(siblingBody).toContain('### 1. Architecture review');
     }
     const router = fs.readFileSync(path.join(out, 'SKILL.md'), 'utf8');
     expect(router).toContain('→ invoke `/plan-eng-review`');

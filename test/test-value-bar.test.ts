@@ -227,10 +227,12 @@ describe('static review specialist stays in sync', () => {
 
 describe('template contracts', () => {
   test('consumers use their mode placeholder and both plan reviews state one contract', () => {
-    expect(read('qa/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
+    expect(read('qa/sections/fix-loop-and-report.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
     expect(read('qa-only/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
     expect(read('test-audit/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:audit}}');
-    for (const skill of ['qa', 'qa-only']) expect(read(`${skill}/SKILL.md`), `${skill} lacks the rendered bar. ${FIX}`).toContain(generateTestValueBar({ ...ctx, skillName: skill }, ['qa']));
+    for (const [skill, file] of [['qa', 'qa/sections/fix-loop-and-report.md'], ['qa-only', 'qa-only/SKILL.md']] as const) {
+      expect(read(file), `${skill} lacks the rendered bar. ${FIX}`).toContain(generateTestValueBar({ ...ctx, skillName: skill }, ['qa']));
+    }
     expect(read('test-audit/SKILL.md')).toContain(bar('audit'));
     const templates = spawnSync('git', ['ls-files', '*.tmpl'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
     expect(templates.filter(file => read(file).includes('prefer too many to too few'))).toEqual([]);

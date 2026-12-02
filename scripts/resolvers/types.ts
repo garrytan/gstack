@@ -132,6 +132,8 @@ export interface TemplateContext {
    * explicit `--loadout full` sets preambleMode: 'full' for the complete 23.3 KB preamble.
    */
   modules?: ModuleFilter;
+  /** Internal generator flag: inline lazy sections for self-contained autoplan sibling copies. */
+  forceInlineSections?: boolean;
 }
 
 /** A resolved loadout: which module ids it leaves out, and which ids can never be left out. */

@@ -1311,7 +1311,7 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
 
   for (const skill of REVIEW_SKILLS) {
     test(`plan file review report appears in ${skill} generated file`, () => {
-      const content = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+      const content = readSkillUnion(skill);
       expect(content).toContain('GSTACK REVIEW REPORT');
     });
   }
@@ -1691,14 +1691,14 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
       expect(output).toMatch(/all five dimensions/i);
       expect(output).toMatch(/unsupported accepted expansions/i);
     }
-    const source = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md.tmpl'), 'utf8');
+    const source = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'review-sections.md.tmpl'), 'utf8');
     expect(source).toContain('## Plan under review\n{working plan path, or');
     const template = source.replace(/\s+/g, ' ');
     expectMentions(template, [['cannot','summary','serve']], 'template');
   });
 
   test('CEO shares both inputs after spec review and owns unresolved concerns in its scope document', () => {
-    const template = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md.tmpl'), 'utf8');
+    const template = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'review-sections.md.tmpl'), 'utf8');
     const persist = (template.split('### 0H.')[1]?.split('### 0I.')[0] ?? '').replace(/\s+/g, ' ');
     const review = persist.indexOf('{{SPEC_REVIEW_LOOP}}');
     const sharing = persist.search(/present both inputs for final scope-document approval/i);
@@ -1903,7 +1903,7 @@ describe('Codex outside voice is offered behind an executed availability probe',
 // --- {{BENEFITS_FROM}} resolver tests ---
 
 describe('BENEFITS_FROM resolver', () => {
-  const ceoContent = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8');
+  const ceoContent = readSkillUnion('plan-ceo-review'); // carved
   const engContent = readSkillUnion('plan-eng-review'); // carved
 
   test('plan-ceo-review contains prerequisite skill offer', () => {
@@ -2033,9 +2033,8 @@ describe('BENEFITS_FROM resolver', () => {
 });
 
 describe('office-hours closing reads the builder profile before logging the session (#2801)', () => {
-  const skeleton = fs.readFileSync(path.join(ROOT, 'office-hours', 'SKILL.md'), 'utf-8');
   const handoff = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf-8');
-  const phase45 = extractMarkdownSection(skeleton, '## Phase 4.5: Founder Signal Synthesis');
+  const phase45 = extractMarkdownSection(handoff, '## Phase 4.5: Founder Signal Synthesis');
   const step1 = between(handoff, '### Step 1: Builder Profile', '### Step 2:');
   const fence = (text: string, after: string) => between(text, after).match(/```bash\n([\s\S]*?)\n```/)![1]!;
   const readBlock = fence(phase45, '### Builder Profile Read');
@@ -2107,14 +2106,16 @@ describe('office-hours closing reads the builder profile before logging the sess
 
 describe('office-hours reports success only when this run wrote its design doc (#1049)', () => {
   const skeleton = fs.readFileSync(path.join(ROOT, 'office-hours', 'SKILL.md'), 'utf-8');
-  const check = between(skeleton, "## Before telemetry: confirm this run's design doc", '\n## ');
+  const handoff = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf-8');
+  const check = between(handoff, "## Before telemetry: confirm this run's design doc", '\n## ');
   const block = check.match(/```bash\n([\s\S]*?)\n```/)![1]!;
 
   test('success requires DESIGN_DOC: ok; a missing doc maps to abort or error, not success', () => {
     expect(block).toContain('bin/gstack-paths --get GSTACK_STATE_ROOT');
     expect(block).not.toMatch(/\bls -t\b|find /);
     expectMentions(check, [['success', 'design_doc: ok'], ['abort', 'error', 'design_doc']], 'design doc check');
-    expectOrdered(skeleton, ['## Phase 4.5', "## Before telemetry: confirm this run's design doc", '## Important Rules'], 'office-hours');
+    expectOrdered(handoff, ['## Phase 4.5', "## Before telemetry: confirm this run's design doc"], 'office-hours handoff');
+    expectOrdered(skeleton, ['sections/design-and-handoff.md', '## Important Rules'], 'office-hours skeleton');
   });
 
   test('the rendered check accepts only this run\'s non-empty doc under the state root', () => {
@@ -2163,7 +2164,7 @@ describe('office-hours shows the design doc before asking for approval (#879)', 
 // --- {{INVOKE_SKILL}} resolver tests ---
 
 describe('INVOKE_SKILL resolver', () => {
-  const ceoContent = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8');
+  const ceoContent = readSkillUnion('plan-ceo-review');
 
   test('plan-ceo-review uses INVOKE_SKILL for mid-session office-hours fallback', () => {
     // The mid-session detection path should use INVOKE_SKILL-generated prose
@@ -2191,7 +2192,7 @@ describe('INVOKE_SKILL resolver', () => {
   });
 
   test('template uses {{INVOKE_SKILL:office-hours}} placeholder', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md.tmpl'), 'utf-8');
+    const tmpl = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'review-sections.md.tmpl'), 'utf-8');
     expect(tmpl).toContain('{{INVOKE_SKILL:office-hours}}');
   });
 });
@@ -2520,10 +2521,11 @@ describe('Design approval reconciliation', () => {
   });
 
   test('CEO readiness binds actual approvals before its read-only exit verification', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/SKILL.md'), 'utf8');
-    const check = extractMarkdownSection(main, '## Section self-check').replace(/\s+/g, ' ');
-    const gate = extractMarkdownSection(main, '## EXIT PLAN MODE GATE (BLOCKING)').replace(/\s+/g, ' ');
+    const skeleton = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/SKILL.md'), 'utf8');
+    const check = extractMarkdownSection(skeleton, '## Section self-check').replace(/\s+/g, ' ');
     const section = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
+    const main = section;
+    const gate = extractMarkdownSection(section, '## EXIT PLAN MODE GATE (BLOCKING)').replace(/\s+/g, ' ');
     const readiness = extractMarkdownSection(section, '## Approval readiness').replace(/\s+/g, ' ');
     expect(section.indexOf('## Approval readiness')).toBeLessThan(section.indexOf('## Required Outputs'));
     expectMentions(readiness, [['approval','preamble-authorized','exact']], 'readiness');
@@ -2561,10 +2563,9 @@ describe('Design approval reconciliation', () => {
   });
 
   test('Eng cannot exit with unasked findings listed only in an unresolved-decisions report', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'plan-eng-review/SKILL.md'), 'utf8');
-    const rawGate = extractMarkdownSection(main, '## EXIT PLAN MODE GATE (BLOCKING)');
-    const gate = rawGate.replace(/\s+/g, ' ');
     const section = fs.readFileSync(path.join(ROOT, 'plan-eng-review/sections/review-sections.md'), 'utf8');
+    const rawGate = extractMarkdownSection(section, '## EXIT PLAN MODE GATE (BLOCKING)');
+    const gate = rawGate.replace(/\s+/g, ' ');
     const readiness = extractMarkdownSection(section, '## Approval readiness');
     const normalizedReadiness = readiness.replace(/\s+/g, ' ');
     expect(section.indexOf('## Approval readiness')).toBeLessThan(section.indexOf('## Required outputs'));
@@ -4591,7 +4592,7 @@ describe('voice-triggers processing', () => {
 
 describe('CEO accepted requirement preservation', () => {
   test('HOLD SCOPE includes implementation work needed to meet accepted requirements', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/SKILL.md'), 'utf8');
+    const main = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
     const hold = main.slice(main.indexOf('**For HOLD SCOPE**'), main.indexOf('**For SCOPE REDUCTION**'));
     expectMentions(hold, [['acceptance criteria', 'in scope']], 'HOLD SCOPE');
   });
@@ -4701,7 +4702,7 @@ describe('plan-mode-info resolver (handshake-replacement)', () => {
   });
 
   test('0D authority and fresh-approval paths precede mode selection', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8').replace(/\s+/g, ' ');
+    const content = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'review-sections.md'), 'utf-8').replace(/\s+/g, ' ');
     const approachIdx = content.indexOf('### 0D.');
     const constructIdx = content.indexOf('Build one `currentDecision`', approachIdx);
     const saveIdx = content.indexOf('**Pre-question checkpoint:**', constructIdx);
@@ -4855,13 +4856,14 @@ describe('EXIT PLAN MODE GATE placement', () => {
 
   test('gate follows review work, with only the declared cache hook after CEO and Eng verification', () => {
     for (const skill of planSkills) {
-      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+      const isCarvedGate = ['plan-ceo-review', 'plan-eng-review'].includes(skill);
+      const md = fs.readFileSync(path.join(ROOT, skill, isCarvedGate ? 'sections/review-sections.md' : 'SKILL.md'), 'utf-8');
       const stripped = stripFences(md);
       const headings = [...stripped.matchAll(/^## .+$/gm)].map(m => m[0]);
       const lastH2 = headings.at(-1);
-      if (['plan-ceo-review', 'plan-eng-review'].includes(skill)) {
+      if (isCarvedGate) {
         const gate = headings.indexOf('## EXIT PLAN MODE GATE (BLOCKING)');
-        expect(gate).toBeGreaterThan(headings.indexOf('## Section self-check (before you finish)'));
+        expect(gate).toBeGreaterThan(0);
         expect(headings.slice(gate)).toEqual(['## EXIT PLAN MODE GATE (BLOCKING)', '## Brain Cache Background Refresh']);
         const tail = md.slice(md.indexOf('## EXIT PLAN MODE GATE (BLOCKING)'));
         const telemetry = tail.indexOf('**Telemetry (run last)**');
@@ -5006,7 +5008,9 @@ describe('GSTACK REVIEW REPORT mandatory unresolved-decisions status', () => {
 
   for (const skill of GATE_SKILLS) {
     test(`${skill}: exit gate blocks unless the unresolved status is the final line`, () => {
-      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+      const md = ['plan-ceo-review', 'plan-eng-review'].includes(skill)
+        ? fs.readFileSync(path.join(ROOT, skill, 'sections/review-sections.md'), 'utf-8')
+        : fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
       // Gate check #4 — present, sentinel named, and explicitly blocking (no escape).
       expect(md).toContain('NO UNRESOLVED DECISIONS');
       if (['plan-ceo-review', 'plan-eng-review'].includes(skill)) {

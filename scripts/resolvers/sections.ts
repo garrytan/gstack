@@ -28,7 +28,7 @@ export const QA_ASSET_BLOCKER = 'If missing or unreadable, report a QA setup blo
 /** Skills carved on every host: QA (portable assets), those whose external
  * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), and design-review,
  * whose on-demand craft audit stays out of every skeleton (GSTA-92). */
-const CARVED_ON_EVERY_HOST = ['qa', 'qa-only', 'ship', 'plan-ceo-review', 'office-hours', 'design-review', 'review', 'autoplan'];
+const CARVED_ON_EVERY_HOST = ['qa', 'qa-only', 'ship', 'plan-ceo-review', 'plan-eng-review', 'office-hours', 'design-review', 'review', 'autoplan'];
 
 /** Hosts read at most this many UTF-8 bytes of one SKILL.md (~40K tokens). */
 export const SKILL_BYTE_CEILING = 160_000;
@@ -48,7 +48,7 @@ export function rewriteCarvedSectionRefs(content: string, ctx: TemplateContext):
   // The root arrives as $GSTACK_ROOT or as the host's literal ~/<globalRoot> (path rewrites).
   return content.replace(/`(?:\$GSTACK_ROOT|~\/[\w./-]*?skills\/gstack)\/([a-z0-9-]+)\/sections\/([A-Za-z0-9._-]+)`/g, (match, skill: string, file: string) => {
     if (!fs.existsSync(path.join(ROOT, skill, 'sections', `${file}.tmpl`))) return match;
-    if (usesLazySections(ctx.host, skill)) return `\`sections/${file}\` relative to the installed \`gstack-${skill}\` SKILL.md directory`;
+    if (usesLazySections(ctx.host, skill) && !(ctx.forceInlineSections && skill === ctx.skillName)) return `\`sections/${file}\` relative to the installed \`gstack-${skill}\` SKILL.md directory`;
     const entry = loadManifest(skill).sections.find(e => e.file === file);
     const inlined = skill === ctx.skillName && entry && fs.readFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), 'utf-8').includes(`{{SECTION:${entry.id}}}`);
     return inlined ? `the \`${file.replace(/\.md$/, '')}\` section inlined in this SKILL.md` : match;
@@ -112,7 +112,7 @@ export const SECTION: ResolverFn = (ctx: TemplateContext, args?: string[]): stri
     return `> Not loaded in the ${ctx.modules!.name} loadout: skip ${entry.trigger}. Do not offer it, and treat it as not run.`;
   }
 
-  if (usesLazySections(ctx.host, ctx.skillName)) {
+  if (usesLazySections(ctx.host, ctx.skillName) && !ctx.forceInlineSections) {
     if (ctx.skillName === 'qa' || ctx.skillName === 'qa-only') {
       return [
         `> **STOP.** Before ${entry.trigger}, Read ${sectionPath(ctx, ctx.skillName, id)} in full and follow it.`,
@@ -153,7 +153,7 @@ export function applySectionGuards(content: string, ctx: TemplateContext): strin
  */
 export const SECTION_INDEX: ResolverFn = (ctx: TemplateContext, args?: string[]): string => {
   const skill = args?.[0] ?? ctx.skillName;
-  if (!usesLazySections(ctx.host, skill)) return '';
+  if (!usesLazySections(ctx.host, skill) || (ctx.forceInlineSections && skill === ctx.skillName)) return '';
   const manifest = loadManifest(skill);
   const lines: string[] = [
     '## Section index — Read each section when its situation applies',

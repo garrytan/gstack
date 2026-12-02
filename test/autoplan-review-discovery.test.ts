@@ -107,7 +107,7 @@ describe('autoplan reads installed host methodology', () => {
           expect(loaded).toBe(fs.readFileSync(generatedReview, 'utf8'));
           expect(loaded).not.toContain('STALE FOREIGN HARNESS SKILL');
           // C4: a carved review (every host's plan-ceo-review; Claude's four) keeps its body in sections/.
-          const sectionSource = path.join(generatedRoot, reviewName, 'sections/review-sections.md');
+          const sectionSource = path.join(path.dirname(generatedReview), 'sections/review-sections.md');
           const carved = fs.existsSync(sectionSource);
           if (host.name === 'codex') expect(loaded + (carved ? fs.readFileSync(sectionSource, 'utf8') : '')).toContain('"outside_provider":"claude-code"');
           const phase = review === 'plan-devex-review' ? 'dx' : review.split('-')[1]!;
