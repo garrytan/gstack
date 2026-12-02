@@ -358,5 +358,30 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       explicitModel: true,
     });
     expect(claudeOnCodex).toContain('Model-Specific Behavioral Patch (claude)');
+
+    // Generic --host claude --model claude stays lean and byte-identical to unpinned Claude,
+    // while explicit non-default Claude pins (--claude-model claude-fable-5-2) still emit their overlay.
+    const genericClaude = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'claude',
+      paths: HOST_PATHS.claude,
+      preambleTier: 3,
+      model: 'claude',
+      explicitModel: true,
+    });
+    expect(Buffer.byteLength(genericClaude, 'utf-8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(genericClaude).not.toContain('Model-Specific Behavioral Patch');
+
+    const fableClaude = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'claude',
+      paths: HOST_PATHS.claude,
+      preambleTier: 3,
+      model: resolveModel('claude-fable-5-2')!,
+      explicitModel: true,
+    });
+    expect(fableClaude).toContain('Model-Specific Behavioral Patch (fable-5)');
   });
 });

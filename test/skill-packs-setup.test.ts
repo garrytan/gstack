@@ -471,4 +471,20 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.existsSync(backedUp)).toBe(true);
     expect(fs.readFileSync(backedUp, 'utf-8')).toBe(customized);
   }, 120_000);
+
+  test('switching flat full install to prefixed Core preserves user sibling files inside omitted marked skill dirs', () => {
+    const f = makeSetupFixture();
+    const r1 = f.runSetup(['--no-prefix', '--pack', 'full']);
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    const retroDir = path.join(f.skillsDir, 'retro');
+    expect(fs.existsSync(path.join(retroDir, '.gstack-owned'))).toBe(true);
+    const userNote = path.join(retroDir, 'team-notes.md');
+    fs.writeFileSync(userNote, 'keep retro team notes\n');
+
+    const r2 = f.runSetup(['--prefix', '--pack', 'core']);
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(fs.existsSync(path.join(retroDir, 'SKILL.md'))).toBe(false);
+    expect(fs.existsSync(userNote)).toBe(true);
+    expect(fs.readFileSync(userNote, 'utf-8')).toBe('keep retro team notes\n');
+  }, 120_000);
 });

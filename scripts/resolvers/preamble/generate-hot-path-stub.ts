@@ -29,16 +29,16 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const stub = [
     '## Claims Need Evidence',
     '',
-    '- Limits: verbatim error/doc/probe; probe first. Runs: cmd+rev; no silenced stderr; evidence kind+gaps; checked null=ok; repeat reads=1 datum.',
+    '- Limits: verbatim error/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1 datum.',
     '',
     '## Ground Rules',
     '',
     '- No env/git/proc dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); by name (`git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`).',
     '- State `bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.',
     '',
-    '## Completion Status',
+    '## Completion Status & Questions',
     '',
-    '- End **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; `--outcome success|error|abort|unknown`, `--used-browse yes|no`):',
+    '- **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; `--outcome success|error|abort|unknown`, `--used-browse yes|no`):',
     '```bash',
     `${ctx.paths.binDir}/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE`,
     '```',
@@ -58,12 +58,15 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   // --claude-model claude-fable-5-2, or Codex config.toml pins) set
   // explicitModel === true and always append their requested overlay even when
   // the normalized family matches the host default (e.g. gpt-6.2-sol -> gpt).
+  // On Claude, --model claude is the generic default (W7 contract: --host claude --model claude
+  // must stay byte-identical to unpinned --host claude). On Codex, explicit --model gpt-6.2-sol
+  // normalizes to 'gpt' (hostDefault) yet must still emit its requested overlay.
   const hostDefault = getHostConfig(ctx.host).defaultModel;
   const shouldAppendOverlay =
-    ctx.explicitModel === true
-      ? Boolean(ctx.model)
-      : ctx.explicitModel === false
-        ? false
+    ctx.explicitModel === false
+      ? false
+      : ctx.explicitModel === true
+        ? Boolean(ctx.model && !(ctx.host === 'claude' && ctx.model === hostDefault))
         : Boolean(ctx.model && ctx.model !== hostDefault);
   if (shouldAppendOverlay) {
     const overlay = generateModelOverlay(ctx);
