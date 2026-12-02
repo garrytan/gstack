@@ -266,16 +266,20 @@ function parseFrontmatter(text: string): { bytes: number; keys: string[]; block:
   return { bytes: Buffer.byteLength(block, "utf8"), keys, block, name };
 }
 
-function isSafeForcedRefPath(rel: string): boolean {
-  if (!rel.startsWith("references/") || rel.includes("\\")) return false;
-  const segments = rel.split("/");
-  if (segments.length < 2) return false;
-  for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || seg === "node_modules" || seg.startsWith(".")) {
-      return false;
+function normalizeForcedRefPath(rel: string): string | null {
+  if (!rel.startsWith("references/") || rel.includes("\\")) return null;
+  const clean: string[] = [];
+  for (const seg of rel.split("/")) {
+    if (seg === ".") continue;
+    if (!seg || seg === ".." || seg === "node_modules" || seg.startsWith(".")) {
+      return null;
     }
+    clean.push(seg);
   }
-  return true;
+  if (clean.length < 2 || clean[0] !== "references" || !clean[clean.length - 1].endsWith(".md")) {
+    return null;
+  }
+  return clean.join("/");
 }
 
 function extractForcedRefPaths(text: string): string[] {
@@ -286,8 +290,8 @@ function extractForcedRefPaths(text: string): string[] {
     for (const clause of line.split(/(?<=[.;])\s+/)) {
       if (!clause.includes(FORCED_PHRASE)) continue;
       for (const m of clause.matchAll(PROSE_REF)) {
-        const p = m[1];
-        if (!isSafeForcedRefPath(p) || seen.has(p)) continue;
+        const p = normalizeForcedRefPath(m[1]);
+        if (!p || seen.has(p)) continue;
         seen.add(p);
         out.push(p);
       }
@@ -1220,10 +1224,25 @@ export function exactSendSetForMarkdown(
   const render = realDirectory(path.join(stateRoot, "render"));
   const globalApproved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
 
+  const renderHostDirs: string[] = [];
+  if (render) {
+    renderHostDirs.push(render);
+    try {
+      for (const entry of fs.readdirSync(render, { withFileTypes: true })) {
+        if (entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith(".")) {
+          const hostDir = realDirectory(path.join(render, entry.name));
+          if (hostDir) renderHostDirs.push(hostDir);
+        }
+      }
+    } catch {
+      // Unreadable render directory leaves host subdirs empty.
+    }
+  }
+
   const considerFile = (
     lexicalPath: string,
     isFrontmatterSource: boolean,
-    allowedRoots: readonly string[],
+    isPermitted: (real: string) => boolean,
   ): string | null => {
     let real: string;
     let st: fs.Stats;
@@ -1238,8 +1257,7 @@ export function exactSendSetForMarkdown(
       if (isFrontmatterSource) frontmatter.add(real);
       return real;
     }
-    const permitted =
-      globalApproved.some((d) => encloses(d, real)) && allowedRoots.some((d) => encloses(d, real));
+    const permitted = globalApproved.some((d) => encloses(d, real)) && isPermitted(real);
     if (!permitted) {
       if (!refusedReal.has(real)) {
         refusedReal.add(real);
@@ -1275,20 +1293,26 @@ export function exactSendSetForMarkdown(
     } catch {
       skillDirReal = path.resolve(dir);
     }
-    const relSkill = path.relative(resolved, dir);
-    const skillScopedRoots = [
+    const relSkill = path.relative(resolved, dir).split(path.sep).join("/");
+    const isRootRouter = relSkill === "" || relSkill === "_gstack-command";
+    const skillNames = isRootRouter ? [] : [...new Set([relSkill, normalizeSkillKey(relSkill)])];
+    const skillSourceRoots = [
       skillDirReal,
-      checkout ? realDirectory(path.join(checkout, relSkill)) : undefined,
-      render ? realDirectory(path.join(render, relSkill)) : undefined,
+      ...(isRootRouter
+        ? [checkout, ...renderHostDirs]
+        : [
+            ...skillNames.map((n) => (checkout ? realDirectory(path.join(checkout, n)) : undefined)),
+            ...renderHostDirs.flatMap((h) => skillNames.map((n) => realDirectory(path.join(h, n)))),
+          ]),
     ].filter((d): d is string => d !== undefined);
-    const preambleRoots = [
-      ...skillScopedRoots,
-      realDirectory(path.join(rootReal, "sections")),
-      checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
-    ].filter((d): d is string => d !== undefined);
+    const uniqueSourceRoots = [...new Set(skillSourceRoots)];
 
     const skillMd = path.join(dir, "SKILL.md");
-    const skillMdReal = considerFile(skillMd, true, skillScopedRoots);
+    const skillMdReal = considerFile(skillMd, true, (real) => {
+      if (path.basename(real) !== "SKILL.md") return false;
+      const parent = path.dirname(real);
+      return uniqueSourceRoots.some((r) => parent === r || (!isRootRouter && encloses(r, real)));
+    });
     if (!skillMdReal) continue;
     let text: string;
     try {
@@ -1297,16 +1321,32 @@ export function exactSendSetForMarkdown(
       continue;
     }
     const refsRoot = path.resolve(dir, "references");
-    const refAllowedRoots = skillScopedRoots
-      .map((r) => realDirectory(path.join(r, "references")) ?? path.join(r, "references"));
+    const refAllowedRoots = [
+      ...new Set(
+        uniqueSourceRoots.map((r) => realDirectory(path.join(r, "references")) ?? path.join(r, "references")),
+      ),
+    ];
     for (const relRef of extractForcedRefPaths(text)) {
       const lexicalRef = path.resolve(dir, relRef);
       if (!encloses(refsRoot, lexicalRef)) continue;
-      considerFile(lexicalRef, false, refAllowedRoots);
+      considerFile(lexicalRef, false, (real) => refAllowedRoots.some((r) => encloses(r, real)));
     }
     const preamble = detectForcedPreamble(dir, text, estimateTokensOf);
     if (preamble && !preamble.missing) {
-      considerFile(path.join(dir, preamble.path), false, preambleRoots);
+      const preambleSectionsRoots = [
+        ...new Set(
+          [
+            ...uniqueSourceRoots.map((r) => realDirectory(path.join(r, "sections")) ?? path.join(r, "sections")),
+            realDirectory(path.join(rootReal, "sections")),
+            checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
+          ].filter((d): d is string => d !== undefined),
+        ),
+      ];
+      considerFile(
+        path.join(dir, preamble.path),
+        false,
+        (real) => path.basename(real) === "preamble.md" && preambleSectionsRoots.some((r) => encloses(r, real)),
+      );
     }
   }
   return { files, refused, frontmatter, checkout, render };

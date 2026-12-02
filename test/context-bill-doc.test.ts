@@ -662,4 +662,79 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(wErr.text()).toContain("offline or mixed estimates");
     });
   });
+
+  it("supports render/claude/<skill> and prefixed gstack-<skill> installs, blocks root-router preamble escape, and normalizes references/./guide.md", () => {
+    withTempDir("context-bill-install-layouts-", (tmp) => {
+      // 1. Standard render install ($GSTACK_STATE_ROOT/render/claude/<skill>/SKILL.md) + references/./guide.md
+      const stateRoot = path.join(tmp, "state");
+      const renderedReview = path.join(stateRoot, "render", "claude", "review");
+      fs.mkdirSync(path.join(renderedReview, "sections"), { recursive: true });
+      fs.mkdirSync(path.join(renderedReview, "references"), { recursive: true });
+      fs.writeFileSync(
+        path.join(renderedReview, "SKILL.md"),
+        "---\nname: review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\nLoad `references/./guide.md` for every invocation.\n",
+      );
+      fs.writeFileSync(path.join(renderedReview, "sections", "preamble.md"), "# Preamble\n");
+      fs.writeFileSync(path.join(renderedReview, "references", "guide.md"), "# Guide\n");
+
+      const installedSkills = path.join(tmp, "skills");
+      fs.mkdirSync(path.join(installedSkills, "review"), { recursive: true });
+      fs.symlinkSync(path.join(renderedReview, "SKILL.md"), path.join(installedSkills, "review", "SKILL.md"));
+      fs.symlinkSync(path.join(renderedReview, "sections"), path.join(installedSkills, "review", "sections"));
+      fs.symlinkSync(path.join(renderedReview, "references"), path.join(installedSkills, "review", "references"));
+
+      const renderSend = exactSendSetForMarkdown(installedSkills, { stateRoot });
+      expect(renderSend.refused).toEqual([]);
+      expect(renderSend.files.map((f) => f.real).sort()).toEqual(
+        [
+          fs.realpathSync(path.join(renderedReview, "SKILL.md")),
+          fs.realpathSync(path.join(renderedReview, "references", "guide.md")),
+          fs.realpathSync(path.join(renderedReview, "sections", "preamble.md")),
+        ].sort(),
+      );
+      const renderBill = buildBill(installedSkills);
+      expect(renderBill.skills[0]?.forcedRefs.map((r) => r.path)).toEqual(["references/guide.md"]);
+
+      // 2. Prefixed install (gstack-review -> gstack/review) inside ~/.claude/skills
+      const prefixedTree = path.join(tmp, "prefixed-skills");
+      const checkout = path.join(prefixedTree, "gstack");
+      fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "review", "sections"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(checkout, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(checkout, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\nRouter.\n");
+      fs.writeFileSync(
+        path.join(checkout, "review", "SKILL.md"),
+        "---\nname: gstack-review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\n",
+      );
+      fs.writeFileSync(path.join(checkout, "review", "sections", "preamble.md"), "# Preamble\n");
+      fs.mkdirSync(path.join(prefixedTree, "gstack-review"), { recursive: true });
+      fs.symlinkSync(path.join(checkout, "review", "SKILL.md"), path.join(prefixedTree, "gstack-review", "SKILL.md"));
+      fs.symlinkSync(path.join(checkout, "review", "sections"), path.join(prefixedTree, "gstack-review", "sections"));
+
+      const prefixedSend = exactSendSetForMarkdown(prefixedTree, { stateRoot });
+      expect(prefixedSend.refused).toEqual([]);
+      expect(prefixedSend.files.map((f) => f.real).sort()).toEqual(
+        [
+          fs.realpathSync(path.join(checkout, "review", "SKILL.md")),
+          fs.realpathSync(path.join(checkout, "review", "sections", "preamble.md")),
+        ].sort(),
+      );
+
+      // 3. Root router preamble symlink pointing at repo README.md must be refused.
+      const routerRepo = path.join(tmp, "router-repo");
+      fs.mkdirSync(path.join(routerRepo, "sections"), { recursive: true });
+      fs.writeFileSync(path.join(routerRepo, "README.md"), "# Secret root README\n");
+      fs.symlinkSync(path.join(routerRepo, "README.md"), path.join(routerRepo, "sections", "preamble.md"));
+      fs.writeFileSync(
+        path.join(routerRepo, "SKILL.md"),
+        "---\nname: gstack\ndescription: Router\n---\nRead `sections/preamble.md`.\n",
+      );
+      writeSkill(routerRepo, "review", "Review body.\n");
+
+      const routerSend = exactSendSetForMarkdown(routerRepo, { stateRoot });
+      expect(routerSend.files.some((f) => f.real.endsWith("README.md"))).toBe(false);
+      expect(routerSend.refused.some((f) => f.real.endsWith("README.md"))).toBe(true);
+    });
+  });
 });
