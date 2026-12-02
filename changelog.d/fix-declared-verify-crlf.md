@@ -1,0 +1,1 @@
+- Fixed `/build-check` missing `gstack:verify:` commands in `CLAUDE.md` files saved with Windows (`CRLF`) line endings, restoring parity with `gstack-verify-gate`.
