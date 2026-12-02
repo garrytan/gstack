@@ -419,8 +419,8 @@ describe('Cross-skill path consistency', () => {
   });
 
   test('every review-bot history write goes through the one writer (project and global rows: test/review-bots.test.ts)', () => {
-    // ship's bot handling moved into sections/greptile.md (T9 carve).
-    for (const content of [fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8'), readShipUnion()]) {
+    // ship's bot handling moved into sections/greptile.md (T9 carve) and review's into sections/full-workflow.md.
+    for (const content of [readSkillUnion('review'), readShipUnion()]) {
       expect(content).toContain('History File Writes');
       expect(content).not.toContain('greptile-history (type:');
     }
@@ -924,7 +924,7 @@ describe('Enum & Value Completeness in review checklist', () => {
     expect(checklist).toContain('AUTO-FIX');
     expect(checklist).toContain('ASK');
 
-    const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf-8');
+    const reviewSkill = readSkillUnion('review');
     const shipSkill = readShipUnion();
     expect(reviewSkill).toContain('AUTO-FIX');
     expect(reviewSkill).toContain('[AUTO-FIXED]');
@@ -1717,7 +1717,7 @@ describe('Codex skill', () => {
   });
 
   test('/review persists a review-log entry for ship readiness', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('"skill":"review"');
     expect(content).toContain('"issues_found":N');
     expect(content).toContain('Persist Eng Review result');

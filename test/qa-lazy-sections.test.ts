@@ -57,25 +57,29 @@ afterAll(() => fs.rmSync(owned, { recursive: true, force: true }));
 describe('QA-only cross-host lazy rendering', () => {
   test('Codex review defines omitted-Army records without waiving native or QA completion', () => {
     const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
-    const text = fs.readFileSync(path.join(rendered, codex.hostSubdir, 'skills/gstack-review/SKILL.md'), 'utf8');
-    const record = text.slice(text.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
+    const reviewDir = path.join(rendered, codex.hostSubdir, 'skills/gstack-review');
+    const text = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8')
+      + '\n' + fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
+    const record = fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
+    const recordFlat = record.slice(record.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
     expect(text).not.toContain('### Dispatch specialists');
     expect(text).not.toContain('### Step 4.6: Collect and merge findings');
     expect(text).not.toContain('SPECIALIST REVIEW: N findings');
-    expectTokens(record, ['`specialists: {}`'], 'record');
-    expectMentions(record, [['without', 'specialist', 'claiming']], 'record');
-    expect(record).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
-    expectMentions(record, [['not', 'completion', 'evidence']], 'record');
-    expectMentions(record, [['not', 'inconclusive', 'required']], 'record');
-    expect(record).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
-    expectTokens(record, ['`issues_found`'], 'record');
-    expect(record).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
+    expectTokens(recordFlat, ['`specialists: {}`'], 'record');
+    expectMentions(recordFlat, [['without', 'specialist', 'claiming']], 'record');
+    expect(recordFlat).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
+    expectMentions(recordFlat, [['not', 'completion', 'evidence']], 'record');
+    expectMentions(recordFlat, [['not', 'inconclusive', 'required']], 'record');
+    expect(recordFlat).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
+    expectTokens(recordFlat, ['`issues_found`'], 'record');
+    expect(recordFlat).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
   });
 
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name} review loads QA methods before static review and reuses them before probes`, () => {
       const directory = host.name === 'claude' ? 'review' : `${host.hostSubdir}/skills/gstack-review`;
-      const text = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
+      const entryText = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
+      const text = fs.readFileSync(path.join(rendered, directory, 'sections/full-workflow.md'), 'utf8');
       const start = text.indexOf('## Step 4: Critical pass (core review)');
       const core = text.indexOf('Apply both checklist passes in order', start);
       const exploration = text.indexOf('### Step 4.7: Exploratory QA', core);
@@ -116,10 +120,10 @@ describe('QA-only cross-host lazy rendering', () => {
       expectMentions(flat, [['never', 'bootstrap', 'install']], 'flat');
       expect(flat).toContain('Functional-only skips browser setup');
       if (usesLazySections(host.name, 'review')) {
-        const index = text.slice(text.indexOf('## Section index'), text.indexOf('## Step 1:'));
+        const index = entryText.slice(entryText.indexOf('## Section index'), entryText.indexOf('## Step 1:'));
         expect(index.indexOf('Select surfaces and read QA methods')).toBeLessThan(index.indexOf('sections/review-army.md'));
       } else {
-        expect(text).not.toContain('## Section index');
+        expect(entryText).not.toContain('## Section index');
       }
     });
 
@@ -161,10 +165,10 @@ describe('QA-only cross-host lazy rendering', () => {
         expect(fs.readFileSync(path.join(rendered, dir, 'SKILL.md'), 'utf8')).not.toContain(body.split('\n').slice(2).join('\n').trim());
       }
       const outside = generated.artifacts.filter(artifact => artifact.host === host.name && artifact.kind === 'section'
-        && !/^(?:qa|qa-only|ship|plan-ceo-review|office-hours|design-review)\//.test(artifact.relativePath)
-        && !/\/gstack-(?:qa(?:-only)?|ship|plan-ceo-review|office-hours|design-review)\//.test(artifact.relativePath));
+        && !/^(?:qa|qa-only|ship|plan-ceo-review|office-hours|design-review|review)\//.test(artifact.relativePath)
+        && !/\/gstack-(?:qa(?:-only)?|ship|plan-ceo-review|office-hours|design-review|review)\//.test(artifact.relativePath));
       expect(outside.length > 0).toBe(host.name === 'claude');
-      // C4: ship is carved on every host; external pointers are relative to the installed skill.
+      // C4: ship and review are carved on every host; external pointers are relative to the installed skill.
       const ctx = context(host.name, 'ship');
       const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'ship/sections/manifest.json'), 'utf8'));
       const entry = manifest.sections[0];
@@ -173,13 +177,14 @@ describe('QA-only cross-host lazy rendering', () => {
         ? `\`~/.claude/skills/gstack/ship/sections/${entry.file}\``
         : `\`sections/${entry.file}\` relative to the installed \`gstack-ship\` SKILL.md directory`;
       expect(SECTION(ctx, [entry.id])).toBe(`> **STOP.** Before ${entry.trigger}, Read ${pointer} and execute it\n> in full. Do not work from memory — that section is the source of truth for this step.`);
+      expect(usesLazySections(host.name, 'review')).toBe(true);
       // Skills carved only on Claude still inline their sections elsewhere.
-      const reviewCtx = context(host.name, 'review');
-      const reviewEntry = JSON.parse(fs.readFileSync(path.join(ROOT, 'review/sections/manifest.json'), 'utf8')).sections[0];
-      expect(usesLazySections(host.name, 'review')).toBe(host.name === 'claude');
+      const codexCtx = context(host.name, 'codex');
+      const codexEntry = JSON.parse(fs.readFileSync(path.join(ROOT, 'codex/sections/manifest.json'), 'utf8')).sections[0];
+      expect(usesLazySections(host.name, 'codex')).toBe(host.name === 'claude');
       if (host.name !== 'claude') {
-        expect(SECTION(reviewCtx, [reviewEntry.id])).toBe(fs.readFileSync(path.join(ROOT, 'review/sections', `${reviewEntry.file}.tmpl`), 'utf8').trimEnd());
-        expect(SECTION_INDEX(reviewCtx)).toBe('');
+        expect(SECTION(codexCtx, [codexEntry.id])).toBe(fs.readFileSync(path.join(ROOT, 'codex/sections', `${codexEntry.file}.tmpl`), 'utf8').trimEnd());
+        expect(SECTION_INDEX(codexCtx)).toBe('');
       }
     });
 
@@ -278,8 +283,7 @@ describe('QA-only cross-host lazy rendering', () => {
       for (const caller of ['review', 'ship']) {
         const dir = path.join(base, `${prefix}${caller}`);
         const body = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')
-          + (caller === 'ship' // C4: ship is carved on every host
-            ? fs.readFileSync(path.join(dir, 'sections/review-army.md'), 'utf8') : '');
+          + fs.readFileSync(path.join(dir, caller === 'ship' ? 'sections/review-army.md' : 'sections/full-workflow.md'), 'utf8');
         expect(body).toContain(`From the installed /${caller} SKILL.md's directory`);
         expect(body).toContain(`Read \`../${prefix}qa/sections/exploratory.md\` in full`);
         const scopeTarget = path.resolve(dir, `../${prefix}qa/sections/scope.md`);

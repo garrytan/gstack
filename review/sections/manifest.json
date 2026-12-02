@@ -11,6 +11,12 @@
       "trigger": "leaving Step 1.5"
     },
     {
+      "id": "full-workflow",
+      "file": "full-workflow.md",
+      "title": "Full interactive workflow (scans, QA, Fix-First edits, persistence)",
+      "trigger": "interactive scans, QA, edits, or persistence"
+    },
+    {
       "id": "review-army",
       "file": "review-army.md",
       "title": "Review Army — specialist dispatch and findings merge",

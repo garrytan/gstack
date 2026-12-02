@@ -162,10 +162,10 @@ QM_EDITION.skills.push(
         file: 'review/checklist.md', heading: 'Suppressions — DO NOT flag these', level: 2,
         dropBlocks: ['Eval threshold changes', 'gstack-shortcut'],
       },
-      { file: 'review/SKILL.md.tmpl', heading: 'Verification of claims', level: 2 },
+      { file: 'review/sections/full-workflow.md.tmpl', heading: 'Verification of claims', level: 2 },
       {
         file: 'review/SKILL.md.tmpl', heading: 'Important Rules', level: 2,
-        dropBlocks: ['greptile-triage.md', 'Optional extractions stay advisory', 'Fix-first, not read-only'],
+        replaceText: [[' (`/gstack-ship`)', '']],
       },
     ],
     firstStep: { command: 'gstack-diff-base <base>', marker: '\\bgstack-diff-base\\b|\\bgit\\s+(diff|merge-base)\\b' },

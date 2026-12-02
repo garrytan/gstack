@@ -95,9 +95,13 @@ describeIfSelected('Review gate integrity E2E', ['review-gate-integrity'], () =>
     run('git', ['add', '.']);
     run('git', ['commit', '-m', 'relax amount parsing']);
 
+    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'full-workflow.md'), 'utf-8');
+    const step35Start = fullWorkflow.indexOf('## Step 3.5: Diff scans');
+    const step35End = fullWorkflow.indexOf('\n## Step 3.6:', step35Start);
+    const step35 = step35Start >= 0 ? fullWorkflow.slice(step35Start, step35End >= 0 ? step35End : undefined) : '';
     fs.writeFileSync(
       path.join(dir, 'review-SKILL.md'),
-      extractSkillSections(path.join(ROOT, 'review'), [...REVIEW_E2E_SECTIONS, 'Step 3.5: Diff scans']),
+      `${extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS)}\n\n${step35}`,
     );
     fs.copyFileSync(path.join(ROOT, 'review', 'checklist.md'), path.join(dir, 'review-checklist.md'));
     fs.copyFileSync(path.join(ROOT, 'review', 'gate-integrity.md'), path.join(dir, 'review-gate-integrity.md'));

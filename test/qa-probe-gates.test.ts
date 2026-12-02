@@ -283,7 +283,7 @@ describe('QA probe entry and checkpoint gates', () => {
   });
 
   test('core review collects runtime checks without executing them ahead of QA setup', () => {
-    for (const [file, step] of [['review/SKILL.md.tmpl', 'Step 4.7'], ['ship/sections/review-army.md.tmpl', 'Step 9.2.1']]) {
+    for (const [file, step] of [['review/sections/full-workflow.md.tmpl', 'Step 4.7'], ['ship/sections/review-army.md.tmpl', 'Step 9.2.1']]) {
       const template = fs.readFileSync(path.join(import.meta.dir, '..', file), 'utf8');
       const text = template.replace('{{QA_REVIEW_PREFLIGHT}}', generateQAReviewPreflight({ host: 'claude', skillName: 'review', tmplPath: '', paths: HOST_PATHS.claude }));
       const staticRule = step === 'Step 4.7' ? 'Step 4 is read-only: defer charters, setup and probes to Step 4.7' : `This pass is static; defer product probes to ${step}`;
