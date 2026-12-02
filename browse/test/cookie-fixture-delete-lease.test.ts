@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { dlopen, FFIType, ptr } from 'bun:ffi';
-import { createFixtureDeleteLease, deleteWithFixtureLease, FixtureDeleteError, type FixtureDeleteBackend } from './fixtures/native-cookie-delete-lease';
+import { createFixtureDeleteLease, deleteWithFixtureLease, FixtureDeleteError, readFixtureIdentity, type FixtureDeleteBackend } from './fixtures/native-cookie-delete-lease';
 import { nativeCookieEnvironment } from '../src/cookie-import-native-worker';
 
 const root = mkdtempSync(path.join(tmpdir(), 'delete-lease-'));
@@ -146,9 +146,60 @@ test('the actual Windows binding uses the checked handle, NTFS identity, and Ex 
   expect(calls).toEqual(['verify', 'open', 'last-error', 'identity', 'filesystem', 'verify', 'dispose', 'close', 'absence', 'unload']);
 });
 
+test('ReFS admits a matching 128-bit FileIdInfo and rejects a mismatch without deleting', () => {
+  const fileId128 = '0123456789abcdef'.repeat(3);
+  const refsIdentity = { ...identity, fileId128 };
+  const ok = model();
+  ok.backend.identity = () => { ok.calls.push('identity'); return { ...identity, attributes: 0x80, filesystem: 'ReFS', fileId128 }; };
+  expect(deleteWithFixtureLease('owned', refsIdentity, 100, ok.verify, ok.backend, ok.clock)).toEqual({ admissionProbes: 1, waitedMs: 0 });
+  expect(ok.calls).toEqual(['verify', 'open', 'identity', 'verify', 'dispose', 'close', 'absent']);
+
+  const bad = model();
+  bad.backend.identity = () => { bad.calls.push('identity'); return { ...identity, attributes: 0x80, filesystem: 'ReFS', fileId128: 'f' + fileId128.slice(1) }; };
+  expect(() => deleteWithFixtureLease('owned', refsIdentity, 100, bad.verify, bad.backend, bad.clock)).toThrow('identity');
+  expect(bad.calls.filter(call => call === 'close')).toHaveLength(1);
+  expect(bad.calls).not.toContain('dispose');
+});
+
+test('the actual Windows binding uses 128-bit FileIdInfo and Ex flags on ReFS without a fallback', () => {
+  const source = readFileSync(path.join(import.meta.dir, 'fixtures/native-cookie-delete-lease.ts'), 'utf8');
+  const start = source.indexOf('export function createFixtureDeleteLease(');
+  expect(start).toBeGreaterThan(0);
+  const body = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start).replace('export function', 'function'));
+  const fileId128 = '00112233445566778899aabbccddeeff0123456789abcdef';
+  const calls: string[] = [];
+  const api = {
+    CreateFileW() { calls.push('open'); return 42; },
+    GetLastError() { calls.push('last-error'); return 0; },
+    GetFileInformationByHandle(_handle: number, info: Buffer) { calls.push('identity'); info.writeUInt32LE(0x80, 0); return 1; },
+    GetVolumeInformationByHandleW(_h: number, _n: unknown, _l: number, _s: unknown, _c: unknown, _f: unknown, filesystem: Buffer) {
+      calls.push('filesystem'); filesystem.write('ReFS\0', 'utf16le'); return 1;
+    },
+    GetFileInformationByHandleEx(handle: number, kind: number, idInfo: Buffer, size: number) {
+      calls.push('file-id-128'); expect([handle, kind, idInfo.length, size]).toEqual([42, 18, 24, 24]);
+      Buffer.from(fileId128, 'hex').copy(idInfo); return 1;
+    },
+    SetFileInformationByHandle(handle: number, kind: number, flags: Buffer, size: number) {
+      calls.push('dispose'); expect([handle, kind, flags.length, flags.readUInt32LE(0), size]).toEqual([42, 21, 4, 3, 4]); return 1;
+    },
+    CloseHandle(handle: number) { calls.push('close'); expect(handle).toBe(42); return 1; },
+  };
+  const factory = new Function('process', 'dlopen', 'FFIType', 'ptr', 'unlinkSync', 'lstatSync', 'toNamespacedPath',
+    'FixtureDeleteError', 'deleteWithFixtureLease', 'leaseClock', `${body}\nreturn createFixtureDeleteLease;`)(
+    { platform: 'win32' }, () => ({ symbols: api, close() { calls.push('unload'); } }),
+    { ptr: 'ptr', u32: 'u32', u64: 'u64', i32: 'i32' }, (value: Buffer) => value,
+    () => { throw new Error('Regular files must not use a path-based fallback'); },
+    () => { calls.push('absence'); throw Object.assign(new Error('Absent'), { code: 'ENOENT' }); },
+    (file: string) => file, FixtureDeleteError, deleteWithFixtureLease, { now: () => 0, wait: () => { throw new Error('Unexpected wait'); } });
+  const lease = factory(100);
+  lease.unlink('owned', { ...identity, fileId128 }, () => { calls.push('verify'); });
+  lease.close();
+  expect(calls).toEqual(['verify', 'open', 'last-error', 'identity', 'filesystem', 'file-id-128', 'verify', 'dispose', 'close', 'absence', 'unload']);
+});
+
 test.skipIf(process.platform !== 'win32')('the native lease refuses a persistent no-delete-sharing holder', () => {
   const file = path.join(root, 'persistent'); writeFileSync(file, 'fixture-only');
-  const expected = lstatSync(file, { bigint: true });
+  const expected = readFixtureIdentity(file);
   const kernel = dlopen('kernel32.dll', {
     CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
     CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
@@ -171,7 +222,7 @@ test.skipIf(process.platform !== 'win32')('the native lease refuses a persistent
 test.skipIf(process.platform !== 'win32')('a compatible reader retains its data while the admitted delete removes the namespace', () => {
   const directory = mkdtempSync(path.join(root, 'reader-'));
   const file = path.join(directory, 'data'); writeFileSync(file, 'fixture-only');
-  const expected = lstatSync(file, { bigint: true });
+  const expected = readFixtureIdentity(file);
   const kernel = dlopen('kernel32.dll', {
     CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
     ReadFile: { args: [FFIType.u64, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -197,7 +248,7 @@ test.skipIf(process.platform !== 'win32')('a compatible reader retains its data 
 test.skipIf(process.platform !== 'win32')('an independently released holder admits one identity-bound deletion', async () => {
   const directory = mkdtempSync(path.join(root, 'released-'));
   const file = path.join(directory, 'held'), ready = path.join(directory, 'ready'), release = path.join(directory, 'release');
-  writeFileSync(file, 'fixture-only'); const expected = lstatSync(file, { bigint: true });
+  writeFileSync(file, 'fixture-only'); const expected = readFixtureIdentity(file);
   const script = `
     const { dlopen, FFIType, ptr } = await import('bun:ffi');
     const { existsSync, writeFileSync } = await import('node:fs');
@@ -239,16 +290,21 @@ test.skipIf(process.platform !== 'win32').each(['identity', 'readonly', 'reparse
   'the native lease refuses %s without removing the file or target', defect => {
     const directory = mkdtempSync(path.join(root, 'refused-'));
     const file = path.join(directory, 'data'); writeFileSync(file, 'fixture-only');
-    const expected = lstatSync(file, { bigint: true });
+    const expected = readFixtureIdentity(file);
     const destination = path.join(directory, 'destination');
     if (defect === 'readonly') chmodSync(file, 0o444);
     if (defect === 'reparse') {
       unlinkSync(file); mkdirSync(destination); writeFileSync(path.join(destination, 'preserved'), 'fixture-only');
       symlinkSync(destination, file, 'junction');
     }
+    const wrongIdentity = {
+      ...expected,
+      ino: expected.ino + 1n,
+      ...(expected.fileId128 ? { fileId128: (expected.fileId128[0] === '0' ? '1' : '0') + expected.fileId128.slice(1) } : {}),
+    };
     const lease = createFixtureDeleteLease(performance.now() + 2_000);
     try {
-      expect(() => lease.unlink(file, defect === 'identity' ? { ...expected, ino: expected.ino + 1n } : expected, () => {})).toThrow();
+      expect(() => lease.unlink(file, defect === 'identity' ? wrongIdentity : expected, () => {})).toThrow();
       expect(existsSync(file)).toBe(true);
       if (defect === 'reparse') expect(readFileSync(path.join(destination, 'preserved'), 'utf8')).toBe('fixture-only');
       else expect(readFileSync(file, 'utf8')).toBe('fixture-only');
