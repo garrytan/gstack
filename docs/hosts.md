@@ -239,9 +239,10 @@ make it stick across upgrades. After changing your Codex model, rerun
 **Reasoning effort and hooks.** gstack's workflows do best at high reasoning
 effort; setup never changes it, so start Codex with
 `codex -c model_reasoning_effort=high` when you run them. With Codex 0.170 or
-newer, setup also adds gstack's routing hook, contract Stop hook,
-destructive-command check (`Bash`), and `/freeze` edit-boundary hook
-(`apply_patch`) to `${CODEX_HOME:-~/.codex}/hooks.json`, and Codex runs them
+newer, setup also adds gstack's contract Stop hook, destructive-command check
+(`Bash`), and `/freeze` edit-boundary hook (`apply_patch`) by default — plus
+the opt-in routing hook when `skill_routing` is enabled — to
+`${CODEX_HOME:-~/.codex}/hooks.json`, and Codex runs them
 once you trust them at its startup prompt or in `/hooks`: see
 [Codex hooks](skill-routing-and-contracts.md#codex).
 

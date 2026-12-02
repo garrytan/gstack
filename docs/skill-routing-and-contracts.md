@@ -1,6 +1,6 @@
 # Skill routing and skill contracts
 
-Three Claude Code hooks that help a model actually run gstack's skills (GST-1088, GST-3110); all three also run on Codex ([Codex](#codex)). Skill contracts and the destructive-command check are on by default; skill routing is off by default (opt in with `./setup --skill-routing`, `gstack-config set skill_routing on`, or `GSTACK_SKILL_ROUTING=on`). On Opus 5.5, unattended, a hook line naming a skill got it loaded in 58 of 60 bug-fix sessions, where the same skill relying on its description loaded in 0 of 60 (gstack-evals#369, and B1 before it on the same 60 tasks). With the contract hook, all 66 /review sessions ran its specialist reviewers, 42 of them after the hook's one block; in an earlier run without it, 0 of 66 did (gstack-evals board posts GEVA-271 and GEVA-105). Each has one default, `SWITCH_DEFAULT` in `lib/skill-route.ts`; `gstack-config defaults` prints it. With all three off nothing changes. The opt-in gates that hold one skill rule mid-run (the /plan-ceo-review and /autoplan gates) are in [skill-gates.md](skill-gates.md).
+Three Claude Code hooks that help a model actually run gstack's skills (GST-1088, GST-3110); all three also run on Codex ([Codex](#codex)). Skill contracts and the destructive-command check are on by default; skill routing is off by default (opt in with `./setup --skill-routing` on Claude Code or `./setup --host codex --skill-routing` on Codex; see [Turn them on or off](#turn-them-on-or-off)). On Opus 5.5, unattended, a hook line naming a skill got it loaded in 58 of 60 bug-fix sessions, where the same skill relying on its description loaded in 0 of 60 (gstack-evals#369, and B1 before it on the same 60 tasks). With the contract hook, all 66 /review sessions ran its specialist reviewers, 42 of them after the hook's one block; in an earlier run without it, 0 of 66 did (gstack-evals board posts GEVA-271 and GEVA-105). Each has one default, `SWITCH_DEFAULT` in `lib/skill-route.ts`; `gstack-config defaults` prints it. With all three off nothing changes. The opt-in gates that hold one skill rule mid-run (the /plan-ceo-review and /autoplan gates) are in [skill-gates.md](skill-gates.md).
 
 - **Skill routing** (`skill_routing`, a UserPromptSubmit hook, off by default). When enabled and a prompt matches an installed skill's `triggers:`, the hook adds one line of context naming that skill, for example "this request fits /build-check. Run /build-check with the Skill tool before you start".
 - **Skill contracts** (`skill_contracts`, a Stop hook, on by default). A skill can declare the outputs that must exist before it is done. When the model tries to stop without them, the hook blocks once and names what is missing.
@@ -17,13 +17,17 @@ Each switch resolves in this order, and the first one set wins:
 
 `on` also accepts yes, true and 1; `off` accepts no, false and 0. Setup warns about any other value, uses the default for that run, and does not save it; the hooks also use the default for such a value. A config file that exists but cannot be read turns all three hooks off in setup and in the hooks, whatever the default, because it may hold an `off` you set.
 
-Setup registers a hook only when its switch is on, prints one line the first time it registers it, and removes the registration when the switch is off (or with `--no-team`). The hooks also read the switch every time they run, so config changes take effect on the next prompt without re-running setup:
+Setup registers a hook only when its switch is on, prints one line the first time it registers it, and removes the registration when the switch is off (or with `--no-team`).
 
-    gstack-config set skill_routing on
-    gstack-config set skill_contracts off
-    gstack-config set destructive_guard off
+- **Turning a registered hook off** takes effect on the next prompt without re-running setup, because every registered hook reads its switch at run time:
 
-**Upgrading.** Each switch's default applies only when you never set it in config. Running `./setup` (or `/gstack-upgrade`) registers `skill_contracts` and `destructive_guard` unless you turned them off (printing one line per hook with its off switch, plus a one-time notice), and removes any previously default-installed `skill_routing` hook unless you explicitly opted in (`./setup --skill-routing`, `gstack-config set skill_routing on`, or `GSTACK_SKILL_ROUTING=on`). Any choice you saved earlier, by flag, `gstack-config`, or the environment, is read before the default and kept.
+      gstack-config set skill_contracts off
+      gstack-config set destructive_guard off
+      gstack-config set skill_routing off
+
+- **Turning `skill_routing` on from a default install** requires running setup so the host registers the hook (a config or environment value alone has no registered hook to read it yet). For persistent opt-in, run `./setup --skill-routing` (Claude Code) or `./setup --host codex --skill-routing` (Codex) — or save `gstack-config set skill_routing on` and then run `./setup` (or `./setup --host codex`). For an environment-only override without saving to config, pass `GSTACK_SKILL_ROUTING=on` both when running setup (`GSTACK_SKILL_ROUTING=on ./setup` or `GSTACK_SKILL_ROUTING=on ./setup --host codex`) and in the environment of the Claude Code or Codex session.
+
+**Upgrading.** Each switch's default applies only when you never set it in config. Running `./setup` (or `/gstack-upgrade`) registers `skill_contracts` and `destructive_guard` unless you turned them off (printing one line per hook with its off switch, plus a one-time notice), and removes any previously default-installed `skill_routing` hook unless you explicitly opted in (`./setup --skill-routing`, `gstack-config set skill_routing on` + `./setup`, or `GSTACK_SKILL_ROUTING=on` in setup and the host environment). Any choice you saved earlier, by flag, `gstack-config`, or the environment, is read before the default and kept.
 
 The off switch is for people. The text the Stop hook shows the model never mentions it.
 
