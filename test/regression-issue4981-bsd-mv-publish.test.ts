@@ -266,7 +266,7 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
   }
 
   // Value: protects=gstack_mv_file replaces files/symlinks atomically on BSD mv without ever nesting into directory or symlink-to-directory destinations; fails_when=mv -fT returns or symlink-to-dir/real-dir destination causes mv to nest src inside dst/; seam=PATH (BSD mv shim); no_claim=cross-filesystem rename atomicity
-  test('gstack_mv_file handles missing, regular file, file symlink, dangling symlink, dir symlink, and real dir without nesting', () => {
+  test('gstack_mv_file handles missing, regular file, file symlink, dangling symlink, and dir symlink, and refuses a real dir without deleting it', () => {
     const root = mkTmp('bsd-mv-file-');
     const preservedFile = path.join(root, 'preserved-file');
     const preservedDir = path.join(root, 'preserved-dir');
@@ -307,12 +307,14 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
     expect(fs.existsSync(path.join(preservedDir, 's5'))).toBe(false);
     expect(fs.readFileSync(path.join(preservedDir, 'sentinel'), 'utf8')).toBe('keep-dir');
 
-    writeFile(path.join(root, 'real-dir/old'), 'stale');
+    writeFile(path.join(root, 'real-dir/old'), 'preserve-me');
     writeFile(path.join(root, 's6'), 'v6');
     r = runRuntimeShell(root, `gstack_mv_file "${root}/s6" "${root}/real-dir"`);
-    expect(r.status, r.stderr).toBe(0);
-    expect(fs.lstatSync(path.join(root, 'real-dir')).isFile()).toBe(true);
-    expect(fs.readFileSync(path.join(root, 'real-dir'), 'utf8')).toBe('v6');
+    expect(r.status).not.toBe(0);
+    expect(fs.lstatSync(path.join(root, 'real-dir')).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'real-dir/old'), 'utf8')).toBe('preserve-me');
+    expect(fs.existsSync(path.join(root, 'real-dir/s6'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 's6'), 'utf8')).toBe('v6');
 
     r = runRuntimeShell(root, `gstack_mv_file "${root}/missing" "${root}/d1"`);
     expect(r.status).not.toBe(0);
@@ -374,7 +376,7 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
         `count=$(cat "${failCount}" 2>/dev/null || echo 0)`,
         'count=$((count + 1))',
         `printf '%s' "$count" > "${failCount}"`,
-        'if [ "$count" -eq 2 ]; then exit 1; fi',
+        'if [ "$count" -eq 3 ]; then exit 1; fi',
         `exec "${REAL_MV}" "$@"`,
       ].join('\n') + '\n',
       0o755,
@@ -395,11 +397,15 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
 
     const raceDst = path.join(root, 'store/raced');
     const raceBin = path.join(root, 'race-mv-bin');
+    const raceCount = path.join(root, 'race-mv-count');
     writeFile(
       path.join(raceBin, 'mv'),
       [
         '#!/bin/sh',
-        `mkdir -p "${raceDst}/bin" && printf 'winner' > "${raceDst}/bin/tool"`,
+        `count=$(cat "${raceCount}" 2>/dev/null || echo 0)`,
+        'count=$((count + 1))',
+        `printf '%s' "$count" > "${raceCount}"`,
+        `if [ "$count" -eq 2 ]; then mkdir -p "${raceDst}/bin" && printf 'winner' > "${raceDst}/bin/tool"; fi`,
         `exec "${REAL_MV}" "$@"`,
       ].join('\n') + '\n',
       0o755,
@@ -417,11 +423,43 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
     );
     expect(raceRes.status).not.toBe(0);
     expect(fs.readFileSync(path.join(raceDst, 'bin/tool'), 'utf8')).toBe('winner');
-    expect(fs.existsSync(path.join(raceDst, 'pub'))).toBe(false);
+    expect(fs.readdirSync(raceDst).filter(n => n.startsWith('.gstack-pub.'))).toEqual([]);
+
+    // Winner check: even if a second installer nests its own .gstack-pub.* dir inside dst
+    // immediately after winner's mv succeeds, winner still returns 0 (never mistakes another
+    // process's nested dir for its own).
+    const winDst = path.join(root, 'store/winner-ok');
+    const winBin = path.join(root, 'win-mv-bin');
+    const winCount = path.join(root, 'win-mv-count');
+    writeFile(
+      path.join(winBin, 'mv'),
+      [
+        '#!/bin/sh',
+        `count=$(cat "${winCount}" 2>/dev/null || echo 0)`,
+        'count=$((count + 1))',
+        `printf '%s' "$count" > "${winCount}"`,
+        `"${REAL_MV}" "$@" || exit $?`,
+        `if [ "$count" -eq 2 ]; then mkdir -p "${winDst}/.gstack-pub.999999.other"; fi`,
+      ].join('\n') + '\n',
+      0o755,
+    );
+    src = stage('7', 'winner-payload');
+    const winRes = spawnSync(
+      'bash',
+      ['-c', `set -u; . "${REPO}/bin/gstack-bun-version.sh"; . "${REPO}/bin/gstack-node-runtime.sh"; gstack_publish_dir "${src}" "${winDst}"`],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${winBin}${path.delimiter}${process.env.PATH ?? ''}` },
+        timeout: 30_000,
+      },
+    );
+    expect(winRes.status, winRes.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(winDst, 'bin/tool'), 'utf8')).toBe('winner-payload');
   });
 
   // Value: protects=gstack_launch_dir and gstack_node_install publish cleanly under BSD mv (the exact #4981 failure sites); fails_when=either function calls GNU mv -T / mv -fT or nests pub/ inside $store/$v; seam=PATH (BSD mv shim) and fake curl; no_claim=live nodejs.org network downloads
-  test('gstack_launch_dir publishes and updates symlinks under BSD mv shim (including replacing dir/symlink-to-dir entries)', () => {
+  test('gstack_launch_dir publishes and updates symlinks under BSD mv shim (unlinks dir-symlink safely; refuses real dir)', () => {
     const root = mkTmp('bsd-launch-dir-');
     const bun1 = path.join(root, 'runtimes/bun1/bun');
     const bun2 = path.join(root, 'runtimes/bun2/bun');
@@ -446,8 +484,6 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
     writeFile(path.join(rogueTarget, 'keep'), 'ok');
     fs.rmSync(path.join(launchDir, 'bun'));
     fs.symlinkSync(rogueTarget, path.join(launchDir, 'bun'));
-    fs.rmSync(path.join(launchDir, 'bunx'));
-    writeFile(path.join(launchDir, 'bunx/nested'), 'stale');
 
     r = runRuntimeShell(root, `gstack_launch_dir "${launchDir}" "${bun2}"`);
     expect(r.status, r.stderr).toBe(0);
@@ -456,6 +492,14 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
     expect(fs.realpathSync(path.join(launchDir, 'bunx'))).toBe(bun2);
     expect(fs.existsSync(path.join(rogueTarget, 'bun'))).toBe(false);
     expect(fs.readFileSync(path.join(rogueTarget, 'keep'), 'utf8')).toBe('ok');
+    expect(fs.readdirSync(root).filter(n => n.startsWith('verdict.launch.tmp.'))).toEqual([]);
+
+    // Real directory at a launch slot must be refused without deleting its contents.
+    fs.rmSync(path.join(launchDir, 'bunx'));
+    writeFile(path.join(launchDir, 'bunx/keep'), 'do-not-delete');
+    r = runRuntimeShell(root, `gstack_launch_dir "${launchDir}" "${bun2}"`);
+    expect(r.status).not.toBe(0);
+    expect(fs.readFileSync(path.join(launchDir, 'bunx/keep'), 'utf8')).toBe('do-not-delete');
     expect(fs.readdirSync(root).filter(n => n.startsWith('verdict.launch.tmp.'))).toEqual([]);
   });
 
@@ -498,6 +542,30 @@ describe('BSD mv shim and gstack-node-runtime.sh publish helpers (#4981)', () =>
     expect(fs.existsSync(path.join(nodeStore, '24.18.0/pub'))).toBe(false);
     const ver = spawnSync(path.join(nodeStore, '24.18.0/bin/node'), ['--version'], { encoding: 'utf8', timeout: 15_000 });
     expect(ver.stdout.trim()).toBe('v24.18.0');
+
+    // 3. Concurrent race: another installer publishes a verified 24.18.0 right before publish mv;
+    //    gstack_node_install cleans up its own nested staging dir and succeeds accepting the winner.
+    const racedStore = path.join(root, 'state/runtimes/node-raced');
+    const raceBin = path.join(root, 'node-race-mv-bin');
+    const raceCount = path.join(root, 'node-race-mv-count');
+    writeFile(
+      path.join(raceBin, 'mv'),
+      [
+        '#!/bin/sh',
+        `count=$(cat "${raceCount}" 2>/dev/null || echo 0)`,
+        'count=$((count + 1))',
+        `printf '%s' "$count" > "${raceCount}"`,
+        `if [ "$count" -eq 2 ]; then mkdir -p "${racedStore}/24.18.0/bin" && printf '#!/usr/bin/env bash\necho v24.18.0\n' > "${racedStore}/24.18.0/bin/node" && chmod 0755 "${racedStore}/24.18.0/bin/node"; fi`,
+        `exec "${REAL_MV}" "$@"`,
+      ].join('\n') + '\n',
+      0o755,
+    );
+    const racePath = `${fakeCurlDir}${path.delimiter}${raceBin}${path.delimiter}${process.env.PATH ?? ''}`;
+    r = runRuntimeShell(root, `gstack_node_install "${racedStore}" 24.18.0`, { PATH: racePath });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.readdirSync(path.join(racedStore, '24.18.0')).filter(n => n.startsWith('.gstack-pub.'))).toEqual([]);
+    const raceVer = spawnSync(path.join(racedStore, '24.18.0/bin/node'), ['--version'], { encoding: 'utf8', timeout: 15_000 });
+    expect(raceVer.stdout.trim()).toBe('v24.18.0');
   });
 });
 
