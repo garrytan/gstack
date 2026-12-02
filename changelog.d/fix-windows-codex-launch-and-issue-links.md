@@ -1,0 +1,4 @@
+**Fixed Windows launch failures for Codex CLI reviews and issue-link checks in `/gstack-ship`.**
+
+- **Windows Codex CLI reviews (#5003):** Updated the shared self-locate block in `bin/gstack-codex-probe` and `bin/gstack-egress-lib.sh` to recognize `C:/...` drive-letter paths as absolute, routed probe subcommands in `lib/outside-voice-runner.ts` through `runScriptSync`, passed validated unquoted `-c` flags so Bun can launch npm's `codex.cmd`, and shared Windows `taskkill /T /F` process-tree termination across `lib/claude-code.ts` and `lib/outside-voice-runner.ts` with stderr diagnostics preserved on failure.
+- **Windows `Fixes #N` preservation (#4945):** Updated `bin/gstack-issue-links` to invoke `gstack-issue-guard` through `runScriptSync` so issue readability checks succeed on Windows instead of downgrading `Fixes #N` links to `Refs #N`.
