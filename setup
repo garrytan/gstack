@@ -1481,6 +1481,7 @@ _link_runtime_dists() {
     scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
+    references/preamble-full.md packs/skill-packs.json packs/opt-in-manifest.json \
     review/checklist.md review/design-checklist.md review/greptile-triage.md review/TODOS-format.md \
     plan-devex-review/dx-hall-of-fame.md; do
     [ -f "$1/$f" ] || continue

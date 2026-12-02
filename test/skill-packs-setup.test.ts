@@ -87,9 +87,11 @@ function makeSetupFixture() {
     GSTACK_STATE_ROOT: stateRoot,
     GSTACK_NO_ANALYTICS: '1',
     GSTACK_SKIP_GBRAIN_DETECT: '1',
+    GSTACK_SKIP_PLAYWRIGHT: '1',
   };
   delete env.GSTACK_SKILL_PACKS;
   delete env.GSTACK_SKILL_INCLUDES;
+  delete env.GSTACK_CAPY;
   delete env.CLAUDE_PLUGIN_ROOT;
   delete env.CLAUDE_PLUGIN_DATA;
 
@@ -195,9 +197,13 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
 
     const r4 = f.runSetup(['--pack', 'full']);
     expect(r4.status, r4.stdout + r4.stderr).toBe(0);
-    // All 61 Claude-host skills + connect-chrome alias for open-gstack-browser
-    expect(f.linkedSkills().length).toBe(f.claudeSkills.size + 1);
-    expect(fs.existsSync(path.join(f.skillsDir, 'connect-chrome'))).toBe(true);
+    // All Claude-host skills (minus any host-unregistered crew skill like captain off Capy) + connect-chrome alias
+    const fullLinked = f.linkedSkills();
+    expect(fullLinked.length).toBeGreaterThanOrEqual(f.claudeSkills.size);
+    expect(fullLinked.length).toBeLessThanOrEqual(f.claudeSkills.size + 1);
+    for (const s of ['design-review', 'ios-qa', 'browse', 'codex', 'sync-gbrain', 'connect-chrome']) {
+      expect(fs.existsSync(path.join(f.skillsDir, s)), s).toBe(true);
+    }
 
     expect(f.runConfig(['unset', 'skill_includes']).status).toBe(0);
     const r5 = f.runSetup(['--pack', 'core']);

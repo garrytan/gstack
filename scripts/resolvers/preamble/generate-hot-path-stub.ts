@@ -53,7 +53,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   }
 
   // Default host renders stay strictly <= 1,400 bytes (no generic overlay bloat).
-  // Explicit non-default model pins (--claude-model claude-opus-4-7, --model gpt-5.4)
+  // Explicit non-default model pins (--claude-model claude-opus-5-5, --model gpt-5.4)
   // still append their requested model-specific overlay so opted-in model tuning works.
   const hostDefault = getHostConfig(ctx.host).defaultModel;
   if (ctx.model && ctx.model !== hostDefault) {
