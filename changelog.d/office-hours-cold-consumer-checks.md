@@ -1,1 +1,0 @@
-- Added cold-consumer clarity checks to `/office-hours` so design docs stand on their own without chat history, the independent spec reviewer flags dangling conversation references and unexplained shorthand under Clarity, and Startup Q5 and Builder mode prompt you to look at the product through a first-time user's eyes.
