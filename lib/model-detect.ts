@@ -29,8 +29,10 @@ export function resolveLoadout(input: { loadout?: string; model?: string; env?: 
   const env = input.env ?? process.env;
   if (input.loadout !== undefined) {
     const manifest = input.manifest ?? loadLoadouts();
-    if (!Object.hasOwn(manifest.loadouts, input.loadout)) {
-      throw new ModuleError('LOADOUT_UNKNOWN', `${JSON.stringify(input.loadout.slice(0, 40))} is not a loadout (valid: ${Object.keys(manifest.loadouts).sort().join(', ')})`, 'gstack-modules list');
+    const loadouts = manifest && typeof manifest === 'object' && manifest.loadouts && typeof manifest.loadouts === 'object' ? manifest.loadouts : null;
+    if (!loadouts || !Object.hasOwn(loadouts, input.loadout)) {
+      const valid = loadouts ? Object.keys(loadouts).sort().join(', ') : DEFAULT_LOADOUT;
+      throw new ModuleError('LOADOUT_UNKNOWN', `${JSON.stringify(input.loadout.slice(0, 40))} is not a loadout (valid: ${valid})`, 'gstack-modules list');
     }
     return { loadout: input.loadout, source: 'loadout-flag', model: null };
   }
@@ -38,6 +40,13 @@ export function resolveLoadout(input: { loadout?: string; model?: string; env?: 
   try {
     manifest = input.manifest ?? loadLoadouts();
   } catch {
+    const rawFallback = input.model ?? env.GSTACK_MODEL;
+    const source = rawFallback !== undefined && rawFallback.trim() !== ''
+      ? (input.model !== undefined ? 'model-flag' : 'GSTACK_MODEL')
+      : 'default';
+    return { loadout: DEFAULT_LOADOUT, source, model: null, reason: 'manifest-unreadable' };
+  }
+  if (!manifest || typeof manifest !== 'object' || !manifest.loadouts || typeof manifest.loadouts !== 'object') {
     const rawFallback = input.model ?? env.GSTACK_MODEL;
     const source = rawFallback !== undefined && rawFallback.trim() !== ''
       ? (input.model !== undefined ? 'model-flag' : 'GSTACK_MODEL')

@@ -153,6 +153,18 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     for (const off of ['ship', 'retro', 'qa']) expect(names).not.toContain(off);
   }, 60_000);
 
+  test('configured skill_packs and skill_includes filter sourceSkills() for harness targets', () => {
+    const d = tmp();
+    fs.mkdirSync(path.join(d, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'state', 'config.yaml'), 'skill_packs: core\nskill_includes: browse\n');
+    const names = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: path.join(d, 'state') }).map(s => s.name);
+    expect(names).toContain('office-hours');
+    expect(names).toContain('review');
+    expect(names).toContain('browse');
+    expect(names).not.toContain('retro');
+    expect(names).not.toContain('ios-qa');
+  }, 60_000);
+
   test('Claude-render targets (dots, generic) never register a retired skill; /autoplan still carries its methodology', () => {
     const d = tmp();
     const names = sourceSkills(TARGETS.dots, ROOT, d).map(s => s.name);

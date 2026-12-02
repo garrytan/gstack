@@ -122,7 +122,16 @@ _dc_check_host() {
   [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status "$id"
   case "$_dc_hs_result" in
-    current) _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
+    current)
+      if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ] \
+        && { [ -f "$_dc_hs_dest/office-hours/SKILL.md" ] || [ -f "$_dc_hs_dest/gstack-office-hours/SKILL.md" ]; }; then
+        if [ ! -f "$_dc_hs_dest/$CHECK_FOR/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$CHECK_FOR/SKILL.md" ] \
+          && { [ "$CHECK_FOR" != "claude-code" ] || [ ! -f "$_dc_hs_dest/gstack-claude/SKILL.md" ]; }; then
+          _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") missing skill '$CHECK_FOR' at $_dc_hs_dest (not enabled in current skill_packs)" "$fix --include $CHECK_FOR" COMPONENT_MISSING "not needed; skill '$CHECK_FOR' not installed"
+          return
+        fi
+      fi
+      _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
     none) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") not installed from $ROOT" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") not installed" ;;
     *) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") $_dc_hs_result at $_dc_hs_dest${_dc_hs_note:+ ($_dc_hs_note)}" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") $_dc_hs_result" ;;
   esac

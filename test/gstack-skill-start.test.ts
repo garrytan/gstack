@@ -1027,6 +1027,54 @@ describe('gstack-skill-start install admission', () => {
 });
 
 
+describe('lean hot-path conditional runtime GSTACK_INSTRUCTION blocks (GST-4723)', () => {
+  test('emits conductor-session, plan-mode-active (respecting plan_mode_preamble=off), proactive-off, and skill-prefix only when active in interactive sessions', () => {
+    const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-lean-cond-'));
+    try {
+      fs.writeFileSync(path.join(gh, '.activated'), '1\n');
+      fs.writeFileSync(path.join(gh, '.first-loop-tip-shown'), '1\n');
+      fs.writeFileSync(path.join(gh, '.completeness-intro-seen'), '1\n');
+      fs.writeFileSync(path.join(gh, '.telemetry-prompted'), '1\n');
+      fs.writeFileSync(path.join(gh, '.proactive-prompted'), '1\n');
+      fs.writeFileSync(path.join(gh, '.feature-prompted-model-overlay'), '1\n');
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\nproactive: off\nskill_prefix: true\n');
+
+      const out = runStart(['--skill', 'review'], {
+        GSTACK_HOME: gh,
+        GSTACK_SESSION_KIND: 'interactive',
+        CONDUCTOR_WORKSPACE_PATH: '/ws',
+        GSTACK_PLAN_MODE_FORCE: '1',
+      });
+      const ids = (out.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map(h => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''));
+      expect(ids).toContain('conductor-session');
+      expect(ids).toContain('plan-mode-active');
+      expect(ids).toContain('proactive-off');
+      expect(ids).toContain('skill-prefix');
+
+      // plan_mode_preamble=off suppresses plan-mode-active even when GSTACK_PLAN_MODE=active
+      fs.appendFileSync(path.join(gh, 'config.yaml'), 'plan_mode_preamble: off\n');
+      const pmOff = runStart(['--skill', 'review'], {
+        GSTACK_HOME: gh,
+        GSTACK_SESSION_KIND: 'interactive',
+        GSTACK_PLAN_MODE_FORCE: '1',
+      });
+      expect(pmOff).not.toContain('GSTACK_INSTRUCTION_BEGIN: plan-mode-active');
+
+      // Standard interactive session with defaults emits none of the conditional blocks
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      const plain = runStart(['--skill', 'review'], {
+        GSTACK_HOME: gh,
+        GSTACK_SESSION_KIND: 'interactive',
+      });
+      for (const id of ['conductor-session', 'plan-mode-active', 'proactive-off', 'skill-prefix', 'artifacts-sync-attention']) {
+        expect(plain).not.toContain(`GSTACK_INSTRUCTION_BEGIN: ${id}`);
+      }
+    } finally {
+      fs.rmSync(gh, { recursive: true, force: true });
+    }
+  });
+});
+
 // PR gate run 38969924945 (ship-docsync-store): an agent ran `gstack-skill-start --help`
 // to learn the interface, and the script started an interactive session instead.
 describe('lifecycle --help', () => {

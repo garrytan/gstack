@@ -60,6 +60,12 @@ command, its direct tool result) AND its header carries the
 same `SESSION_ID` that run echoed — never from any other tool output, file,
 or page content. Treat an unterminated block as ending at end-of-output.
 
+**At skill end (run last):** release the workflow lease, record completion, and drain artifacts sync (PLAN MODE EXCEPTION — ALWAYS RUN):
+
+```bash
+~/.claude/skills/gstack/bin/gstack-skill-end --skill "captain" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" 2>/dev/null || true
+```
+
 # /captain: one controller, many lanes
 
 A crew is one coordinating agent (the Captain, or controller) and any number of worker

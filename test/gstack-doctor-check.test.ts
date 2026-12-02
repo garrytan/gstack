@@ -351,6 +351,22 @@ describe('gstack-doctor --check', () => {
     expect(ok.trailer).toBe(`gstack: ok ${VERSION} for=installed-hosts:claude,codex`);
   });
 
+  test('--for <niche-skill> fails when the host has Core-10 skills linked without the requested skill', () => {
+    const f = makeFixture();
+    const claudeDest = path.join(f.home, '.claude/skills');
+    write(path.join(claudeDest, 'office-hours/SKILL.md'), '---\nname: office-hours\n---\n');
+    write(path.join(claudeDest, 'gstack-ship/SKILL.md'), '---\nname: gstack-ship\n---\n');
+    const missing = row(f, ['--for', 'document-release']);
+    expect(missing.status).toBe(1);
+    expect(missing.rows.claude.status).toBe('FAIL');
+    expect(missing.rows.claude.rest).toContain("missing skill 'document-release'");
+    expect(missing.rows.claude.rest).toContain('--include document-release');
+    write(path.join(claudeDest, 'document-release/SKILL.md'), '---\nname: document-release\n---\n');
+    const present = row(f, ['--for', 'document-release']);
+    expect(present.status, present.out).toBe(0);
+    expect(present.rows.claude.status).toBe('PASS');
+  });
+
   test('usage: --for with --require, an unknown skill or component, and a flag without a value exit 2', () => {
     const f = makeFixture();
     expect(doctor(f, ['--check', '--for', 'autoplan', '--require', 'claude']).status).toBe(2);

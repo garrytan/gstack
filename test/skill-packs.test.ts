@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -210,6 +211,33 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       '## Plan Status Footer',
     ]) {
       expect(fullRef).toContain(heading);
+    }
+  });
+
+  test('gstack-skill-packs.sh rejects shell globbing patterns like q? or * from repo root', () => {
+    for (const fn of ['gstack_packs_validate_packs', 'gstack_packs_validate_includes']) {
+      for (const pat of ['q?', '*', '[a-z]*']) {
+        const r = spawnSync('bash', ['-c', `. "$1" && ${fn} "$2" "$3"`, '_', path.join(ROOT, 'bin', 'gstack-skill-packs.sh'), path.join(ROOT, 'packs', 'skill-packs.json'), pat], {
+          cwd: ROOT, encoding: 'utf8', timeout: 15_000,
+        });
+        expect(r.status, `${fn}(${pat})`).not.toBe(0);
+      }
+    }
+  });
+
+  test('every lean preamble-bearing SKILL.md retains compact gstack-skill-end and external host preamble-full.md has zero ~/.claude paths', () => {
+    const startSkills = fs.readdirSync(ROOT).filter(d => {
+      const f = path.join(ROOT, d, 'SKILL.md');
+      return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('gstack-skill-start');
+    });
+    expect(startSkills.length).toBeGreaterThan(40);
+    for (const d of startSkills) {
+      const text = fs.readFileSync(path.join(ROOT, d, 'SKILL.md'), 'utf8');
+      expect(text, `${d}/SKILL.md missing gstack-skill-end`).toContain('gstack-skill-end');
+    }
+    const codexRef = path.join(ROOT, '.agents', 'skills', 'gstack', FULL_PREAMBLE_REFERENCE_PATH);
+    if (fs.existsSync(codexRef)) {
+      expect(fs.readFileSync(codexRef, 'utf8')).not.toContain('~/.claude/skills/gstack');
     }
   });
 });

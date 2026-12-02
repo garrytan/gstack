@@ -67,7 +67,7 @@ gstack_packs_validate_packs() {
   local file="$1" csv="$2" valid tok
   [ -f "$file" ] || { echo "Error: skill packs registry not found at $file" >&2; return 1; }
   valid=" $(gstack_packs_list_names "$file") "
-  for tok in $(printf '%s' "$csv" | tr ',' ' ' | tr -d "\"'"); do
+  while IFS= read -r tok; do
     tok="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
     [ -n "$tok" ] || continue
     case "$valid" in
@@ -76,7 +76,9 @@ gstack_packs_validate_packs() {
         echo "Error: unknown skill pack '$tok'. Valid packs: $(printf '%s' "$valid" | xargs | tr ' ' ', ')" >&2
         return 1 ;;
     esac
-  done
+  done <<EOF
+$(printf '%s\n' "$csv" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
   return 0
 }
 
@@ -84,7 +86,7 @@ gstack_packs_validate_includes() {
   local file="$1" csv="$2" all tok norm
   [ -f "$file" ] || { echo "Error: skill packs registry not found at $file" >&2; return 1; }
   all=" $(gstack_packs_list_skills "$file") "
-  for tok in $(printf '%s' "$csv" | tr ',' ' ' | tr -d "\"'"); do
+  while IFS= read -r tok; do
     [ -n "$tok" ] || continue
     norm="$(gstack_packs_normalize_skill "$tok")"
     case "$all" in
@@ -93,7 +95,9 @@ gstack_packs_validate_includes() {
         echo "Error: unknown skill '$tok' in --include / skill_includes. Check packs/skill-packs.json for valid skill names." >&2
         return 1 ;;
     esac
-  done
+  done <<EOF
+$(printf '%s\n' "$csv" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
   return 0
 }
 
@@ -117,7 +121,7 @@ gstack_packs_resolve() {
   all_skills=" $(printf '%s\n' "$table" | awk -F '\t' '$1 == "PACK" { print $3 }' | tr ' ' '\n' | sort -u | tr '\n' ' ') "
   GSTACK_ALL_PACK_SKILLS="$all_skills"
 
-  for tok in $(printf '%s' "$packs_csv" | tr ',' ' ' | tr -d "\"'"); do
+  while IFS= read -r tok; do
     tok="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
     [ -n "$tok" ] || continue
     case "$valid_packs" in
@@ -125,10 +129,13 @@ gstack_packs_resolve() {
       *) echo "Error: unknown skill pack '$tok'. Valid packs: $(printf '%s' "$valid_packs" | tr ' ' '\n' | sort -u | xargs | tr ' ' ', ')" >&2; return 1 ;;
     esac
     case ",$p_clean," in *",$tok,"*) ;; *) p_clean="${p_clean:+$p_clean,}$tok" ;; esac
-  done
+  done <<EOF
+$(printf '%s\n' "$packs_csv" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
   [ -n "$p_clean" ] || p_clean="core"
 
-  for tok in $(printf '%s' "$p_clean" | tr ',' ' '); do
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
     case "$expanded_packs" in *" $tok "*) ;; *) expanded_packs="$expanded_packs$tok " ;; esac
     while IFS='	' read -r kind pname pvals; do
       if [ "$kind" = "META" ] && [ "$pname" = "$tok" ]; then
@@ -139,7 +146,9 @@ gstack_packs_resolve() {
     done <<EOF
 $table
 EOF
-  done
+  done <<EOF
+$(printf '%s\n' "$p_clean" | tr ',' '\n')
+EOF
 
   while IFS='	' read -r kind pname pvals; do
     [ "$kind" = "PACK" ] || continue
@@ -153,7 +162,7 @@ EOF
 $table
 EOF
 
-  for tok in $(printf '%s' "$includes_csv" | tr ',' ' ' | tr -d "\"'"); do
+  while IFS= read -r tok; do
     [ -n "$tok" ] || continue
     norm="$(gstack_packs_normalize_skill "$tok")"
     case "$all_skills" in
@@ -162,7 +171,9 @@ EOF
     esac
     case ",$i_clean," in *",$norm,"*) ;; *) i_clean="${i_clean:+$i_clean,}$norm" ;; esac
     case "$enabled" in *" $norm "*) ;; *) enabled="$enabled$norm " ;; esac
-  done
+  done <<EOF
+$(printf '%s\n' "$includes_csv" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
 
   for tok in $enabled; do count=$((count + 1)); done
   for tok in $all_skills; do total_count=$((total_count + 1)); done

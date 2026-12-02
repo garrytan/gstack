@@ -1133,12 +1133,12 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
       }
 
-      if (host === 'claude') {
+      {
         const refCtx: TemplateContext = {
           skillName: 'gstack-shared-preamble',
           tmplPath: 'SKILL.md.tmpl',
-          host: 'claude',
-          paths: HOST_PATHS.claude,
+          host,
+          paths: HOST_PATHS[host],
           preambleTier: 3,
           model: options.model ?? hostConfig.defaultModel,
           explainLevel: options.explainLevel,
@@ -1146,21 +1146,25 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           planMode: options.planMode,
         };
         let refContent = generateFullPreambleReference(refCtx);
+        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig);
         refContent = rewriteInstallRoot(insertRuntimePreludes(refContent, refCtx), hostConfig, options.installRoot);
+        const refOut = host === 'claude'
+          ? path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH)
+          : path.join(options.outputRoot, hostConfig.hostSubdir, 'skills', 'gstack', FULL_PREAMBLE_REFERENCE_PATH);
         emit(
-          path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH),
+          refOut,
           GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + refContent,
           'asset',
           host,
         );
-        if (fs.existsSync(path.join(ROOT, 'packs', 'skill-packs.json'))) {
-          emit(
-            path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
-            renderOptInManifestJson(ROOT),
-            'asset',
-            host,
-          );
-        }
+      }
+      if (host === 'claude' && fs.existsSync(path.join(ROOT, 'packs', 'skill-packs.json'))) {
+        emit(
+          path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
+          renderOptInManifestJson(ROOT),
+          'asset',
+          host,
+        );
       }
 
       if (host === 'openclaw') {

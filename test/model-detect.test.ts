@@ -56,9 +56,11 @@ describe('resolveLoadout', () => {
     expect(resolve({ manifest: mappedManifest })).toEqual({ loadout: 'lean', source: 'default', model: null });
   });
 
-  test('an unknown explicit loadout is refused; a manifest without a models map serves lean', () => {
+  test('an unknown explicit loadout is refused; a manifest without a models map or loadouts object serves lean', () => {
     expect(() => resolve({ loadout: 'nope' })).toThrow(ModuleError);
     expect(resolveLoadout({ model: 'claude-opus-5-5', env: {}, manifest: { ...manifest, models: undefined } })).toMatchObject({ loadout: 'lean', reason: 'unmapped' });
+    expect(resolveLoadout({ env: {}, manifest: {} as unknown as typeof manifest })).toEqual({ loadout: 'lean', source: 'default', model: null, reason: 'manifest-unreadable' });
+    expect(resolveLoadout({ model: 'claude-opus-5-5', env: {}, manifest: { version: 1, loadouts: null } as unknown as typeof manifest })).toEqual({ loadout: 'lean', source: 'model-flag', model: null, reason: 'manifest-unreadable' });
   });
 });
 

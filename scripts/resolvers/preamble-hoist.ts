@@ -129,12 +129,22 @@ ${loadLine(ctx, `preamble ${claudeSharedPath(ctx)}`)}`;
 This skill follows gstack shared preamble \`${id}\` (${summary}). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below. A section or subsection here with a shared heading replaces the shared one.`;
 }
 
+/** Compact skill-end fence for default lean preambles: closes the workflow lease, ship run record, completion timeline, and artifacts-sync queue opened by gstack-skill-start. */
+function generateLeanSkillEnd(ctx: TemplateContext): string {
+  return `**At skill end (run last):** release the workflow lease, record completion, and drain artifacts sync (PLAN MODE EXCEPTION — ALWAYS RUN):
+
+\`\`\`bash
+${ctx.paths.binDir}/gstack-skill-end --skill "${ctx.skillName}" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" 2>/dev/null || true
+\`\`\``;
+}
+
 /** {{PREAMBLE}}: lean hot-path stub by default; full hoisted preamble on explicit --loadout full/lite. */
 export function generateSkillPreamble(ctx: TemplateContext): string {
   assertValidTier(ctx);
   if (isLeanPreamble(ctx)) {
     const startParts = [
       generatePreambleBash(ctx),
+      generateLeanSkillEnd(ctx),
       ...(ctx.skillName === 'make-pdf' ? [generateMakePdfSetup(ctx)] : []),
     ].filter(s => s && s.trim().length > 0);
     if (!hoistsPreamble(ctx)) {

@@ -158,6 +158,7 @@ export async function installLoadout(request: InstallRequest): Promise<InstallRe
     loadout: selection.name,
     excluded: [...selection.excluded].sort(),
     preamble_tier_max: selection.preambleTierMax ?? null,
+    preamble_mode: selection.preambleMode ?? 'lean',
     loadout_model: request.boundModel,
     full_root: request.fullRoot,
     host,
