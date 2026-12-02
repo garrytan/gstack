@@ -175,6 +175,41 @@ describe('API sends: gstack-outside-voice and the unattended runner', () => {
       expect(r.stdout).toContain('OUTSIDE_STATUS: not_run reason=consent_missing provider=api');
       expect(JSON.parse(fs.readFileSync(path.join(f.dir, 'out.md.meta.json'), 'utf8'))).toMatchObject({ status: 'not_run', reason: 'consent_missing' });
     }
+    for (const { extra, envVar } of [
+      { extra: { GSTACK_NO_VOICE: ' 1 ' }, envVar: 'GSTACK_NO_VOICE' },
+      { extra: { CODEX_MODE: ' disabled ' }, envVar: 'CODEX_MODE' },
+    ]) {
+      const f = fixture('enabled');
+      Object.assign(f.env, extra);
+      fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');
+      const before = requests;
+      const r = await outsideVoice(f, path.join(f.dir, 'prompt.md'), path.join(f.dir, 'out.md'));
+      expect([r.status, requests - before]).toEqual([3, 0]);
+      expect(r.stdout).toContain('OUTSIDE_STATUS: not_run reason=consent_missing provider=api');
+      expect(r.stderr).toContain(`Fix: unset ${envVar}`);
+      const tsDecision = outsideConsent({ userInvoked: false, env: f.env });
+      expect(tsDecision.allowed).toBe(false);
+      const bashSend = sh([path.join(BIN, 'gstack-codex-probe'), 'run-with-timeout', '5', 'codex', 'exec'], f.env);
+      expect(bashSend.status).toBe(3);
+      expect(bashSend.stderr).toContain(CONSENT_MARKER);
+      if (!tsDecision.allowed) expect(bashSend.stderr.split('\n')[0]).toBe(tsDecision.lines[0]);
+      expect(f.count()).toBe(0);
+      const roleReady = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', 'exec', '--cwd', f.dir], f.env);
+      expect(roleReady.status).toBe(3);
+      expect(roleReady.stderr).toContain(CONSENT_MARKER);
+      expect(f.count()).toBe(0);
+      const userInvokedRoleReady = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', '--user-invoked', 'exec', '--cwd', f.dir], f.env);
+      expect(userInvokedRoleReady.stderr).not.toContain(CONSENT_MARKER);
+      const userInvokedSend = sh([path.join(BIN, 'gstack-codex-probe'), 'run-with-timeout', '--user-invoked', '5', 'codex', 'review'], f.env);
+      expect([userInvokedSend.status, f.count()]).toEqual([0, 1]);
+    }
+    // Stored codex_reviews=disabled refuses automatic role-ready but allows role-ready --user-invoked (/codex --role plan-review)
+    const disabledRole = fixture('disabled');
+    const autoRoleDisabled = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', 'exec', '--cwd', disabledRole.dir], disabledRole.env);
+    expect(autoRoleDisabled.status).toBe(3);
+    expect(autoRoleDisabled.stderr).toContain(CONSENT_MARKER);
+    const manualRoleDisabled = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', '--user-invoked', 'exec', '--cwd', disabledRole.dir], disabledRole.env);
+    expect(manualRoleDisabled.stderr).not.toContain(CONSENT_MARKER);
     const f = fixture('enabled');
     fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');
     const before = requests;

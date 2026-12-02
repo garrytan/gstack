@@ -114,7 +114,7 @@ describe('gstack-design-doc-find names the host plan copy (#542)', () => {
 });
 
 describe('/office-hours writes the plan copy through before telemetry (#542)', () => {
-  const skill = fs.readFileSync(path.join(ROOT, 'office-hours', 'SKILL.md'), 'utf8');
+  const skill = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf8');
   const section = skill.slice(skill.indexOf("## Before telemetry: confirm this run's design doc"));
   const block = section.slice(section.indexOf('```bash\n') + 8, section.indexOf('\n```', section.indexOf('```bash\n') + 8));
 
@@ -154,9 +154,13 @@ describe('/office-hours writes the plan copy through before telemetry (#542)', (
 });
 
 describe('plan reviews act on the helper lines (#542)', () => {
-  for (const skill of ['plan-ceo-review', 'plan-eng-review']) {
+  const targets: Array<[string, string]> = [
+    ['plan-ceo-review', 'plan-ceo-review/sections/review-sections.md'],
+    ['plan-eng-review', 'plan-eng-review/SKILL.md'],
+  ];
+  for (const [skill, relPath] of targets) {
     test(`${skill} follows DESIGN_PLAN_COPY and STALE_DESIGN_DOC`, () => {
-      const text = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf8');
+      const text = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
       expect(text).toContain('DESIGN_PLAN_COPY');
       expect(text).toContain('STALE_DESIGN_DOC');
     });

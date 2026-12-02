@@ -1,4 +1,4 @@
 {
-  "bytes": 10,
+  "bytes": 11,
   "why": "Restore compact AUQ format markers inline in lean preamble stub (GST-4827)"
 }

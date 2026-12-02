@@ -229,9 +229,15 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
   test("rule 3 points at browse/SKILL.md for HOW to drive; planning skills do not embed {{ASIDE_SETUP}}", () => {
     expect(section).toContain("Read the /browse skill (`browse/SKILL.md`");
     expect(section).toContain("one flow per script");
-    for (const f of ["ship/SKILL.md.tmpl", "spec/SKILL.md.tmpl", "setup-deploy/SKILL.md.tmpl", "office-hours/SKILL.md.tmpl"]) {
-      const tmpl = fs.readFileSync(path.join(ROOT, f), "utf-8");
-      expect({ f, tpa: tmpl.includes("{{THIRD_PARTY_ACTIONS}}"), aside: tmpl.includes("{{ASIDE_SETUP}}") }).toEqual({ f, tpa: true, aside: false });
+    for (const skill of ["ship", "spec", "setup-deploy", "office-hours"]) {
+      const top = fs.readFileSync(path.join(ROOT, skill, "SKILL.md.tmpl"), "utf-8");
+      const secDir = path.join(ROOT, skill, "sections");
+      const sections = fs.existsSync(secDir)
+        ? fs.readdirSync(secDir).filter((name) => name.endsWith(".md.tmpl")).sort()
+            .map((name) => fs.readFileSync(path.join(secDir, name), "utf-8"))
+        : [];
+      const all = [top, ...sections].join("\n");
+      expect({ skill, tpa: all.includes("{{THIRD_PARTY_ACTIONS}}"), aside: all.includes("{{ASIDE_SETUP}}") }).toEqual({ skill, tpa: true, aside: false });
     }
   });
 

@@ -12,7 +12,7 @@ description: |
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `3eca99edd183` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
+This skill follows gstack shared preamble `016368345f8e` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `sections/preamble.md` relative to the installed `gstack-ship` SKILL.md directory in full before the command below. A section or subsection here with a shared heading replaces the shared one.
 
 ## Preamble (run first)
 

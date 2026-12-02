@@ -50,7 +50,7 @@ DIFF_BASE=$(git merge-base <base> HEAD) || { echo "ERROR: no merge base with <ba
 ~/.claude/skills/gstack/bin/gstack-review-log --start codex-review
 _CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe
 _CODEX_ROLE=''
-if [ -n "$_CODEX_ROLE" ]; then export _CODEX_DEADLINE=$(($(date +%s)+330)); _CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?
+if [ -n "$_CODEX_ROLE" ]; then export _CODEX_DEADLINE=$(($(date +%s)+330)); _CODEX_OUT=$("$_CODEX_PROBE" role-ready exec --user-invoked) || exit $?
 else _CODEX_OUT=$("$_CODEX_PROBE" select-model exec) || exit 1; fi
 _CODEX_SEL=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SEL: //p')
 _CODEX_SANDBOX_MODE=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SANDBOX: //p')

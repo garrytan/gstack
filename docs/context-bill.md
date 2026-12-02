@@ -1,6 +1,6 @@
 # Per-skill context bill
 
-Per-skill token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, eager invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), cumulative cached re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.
+Per-skill entry-file token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references; excludes deferred `sections/*.md` loaded after entry), entry-file cumulative cached re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.
 
 Generated deterministically by `bin/gstack-context-bill --write docs/context-bill.md` and verified in CI by `bin/gstack-context-bill --check docs/context-bill.md`.
 
@@ -12,9 +12,9 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 261.0 KB (~63,657 tok) | ~6,225 tok | ~13,931 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~277,073 tok) | ~4,593 tok | ~18,835 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.4 MB (~340,730 tok) | ~4,814 tok | ~18,835 tok (`/design-review`) |
+| **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 161.8 KB (~39,535 tok) | ~2,745 tok | ~13,931 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~277,083 tok) | ~4,593 tok | ~18,835 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.3 KB (~8,562 tok) | 1.3 MB (~316,618 tok) | ~4,422 tok | ~18,835 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 50 opt-in skills omitted), cutting passive session-start frontmatter by ~6,306 tok (74%) vs all 61 shipped top-level skills (pack membership alone: 10 core vs 61 total is ~6,377 tok, 74%).
 
@@ -26,54 +26,50 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 
 |---:|---|---|---:|---:|---:|---:|---:|
 | 1 | `/design-review` | opt-in | 76.0 KB (~18,476 tok) | 1.4 KB (~359 tok) | 77.3 KB (~18,835 tok) | ~188,350 tok | ~470,875 tok |
 | 2 | `/gstack-ship` (`ship`) | core | 55.8 KB (~13,572 tok) | 1.4 KB (~359 tok) | 57.2 KB (~13,931 tok) | ~139,310 tok | ~348,275 tok |
-| 3 | `/plan-ceo-review` | core | 52.9 KB (~12,861 tok) | 1.4 KB (~359 tok) | 54.2 KB (~13,220 tok) | ~132,200 tok | ~330,500 tok |
-| 4 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~359 tok) | 54.0 KB (~13,159 tok) | ~131,590 tok | ~328,975 tok |
-| 5 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~359 tok) | 48.8 KB (~11,899 tok) | ~118,990 tok | ~297,475 tok |
-| 6 | `/retro` | opt-in | 46.9 KB (~11,412 tok) | 1.4 KB (~359 tok) | 48.3 KB (~11,770 tok) | ~117,700 tok | ~294,250 tok |
-| 7 | `/plan-devex-review` | opt-in | 39.3 KB (~9,565 tok) | 1.4 KB (~359 tok) | 40.7 KB (~9,923 tok) | ~99,230 tok | ~248,075 tok |
-| 8 | `/office-hours` | core | 37.2 KB (~9,051 tok) | 1.4 KB (~359 tok) | 38.6 KB (~9,409 tok) | ~94,090 tok | ~235,225 tok |
-| 9 | `/autoplan` | core | 36.4 KB (~8,852 tok) | 1.4 KB (~359 tok) | 37.8 KB (~9,211 tok) | ~92,110 tok | ~230,275 tok |
-| 10 | `/sync-gbrain` | opt-in | 35.1 KB (~8,532 tok) | 1.4 KB (~359 tok) | 36.4 KB (~8,891 tok) | ~88,910 tok | ~222,275 tok |
+| 3 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~359 tok) | 54.0 KB (~13,160 tok) | ~131,600 tok | ~329,000 tok |
+| 4 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~359 tok) | 48.8 KB (~11,899 tok) | ~118,990 tok | ~297,475 tok |
+| 5 | `/retro` | opt-in | 46.9 KB (~11,412 tok) | 1.4 KB (~359 tok) | 48.3 KB (~11,771 tok) | ~117,710 tok | ~294,275 tok |
+| 6 | `/plan-devex-review` | opt-in | 39.3 KB (~9,565 tok) | 1.4 KB (~359 tok) | 40.7 KB (~9,924 tok) | ~99,240 tok | ~248,100 tok |
+| 7 | `/autoplan` | core | 36.4 KB (~8,852 tok) | 1.4 KB (~359 tok) | 37.8 KB (~9,211 tok) | ~92,110 tok | ~230,275 tok |
+| 8 | `/sync-gbrain` | opt-in | 35.1 KB (~8,532 tok) | 1.4 KB (~359 tok) | 36.4 KB (~8,891 tok) | ~88,910 tok | ~222,275 tok |
+| 9 | `/setup-gbrain` | opt-in | 34.4 KB (~8,357 tok) | 1.4 KB (~359 tok) | 35.7 KB (~8,716 tok) | ~87,160 tok | ~217,900 tok |
+| 10 | `/design-consultation` | opt-in | 34.0 KB (~8,282 tok) | 1.4 KB (~359 tok) | 35.4 KB (~8,641 tok) | ~86,410 tok | ~216,025 tok |
 
 ## All shipped top-level skills
 
-Sorted by invoked body tokens descending (tie-broken by invoked bytes descending, then skill folder name). Cumulative re-read columns apply the transparent formula `invoked_tokens × 10` and `invoked_tokens × 25`.
+Sorted by invoked body tokens descending (tie-broken by invoked bytes descending, then skill folder name). Cumulative re-read columns apply `invoked_tokens × 10` and `invoked_tokens × 25` to the entry-file invoked body only (excluding subsequent `sections/*.md` files loaded after skill entry, whether conditional or required once a workflow starts).
 
 | Skill | Pack | Passive frontmatter | Invoked body | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |
 |---|---|---:|---:|---:|---:|---|
 | `/design-review` | opt-in | 570 B (~143 tok) | 77.3 KB (~18,835 tok); +1.4 KB preamble | ~188,350 tok | ~470,875 tok | pending counted run |
 | `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 57.2 KB (~13,931 tok); +1.4 KB preamble | ~139,310 tok | ~348,275 tok | pending counted run |
-| `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 54.2 KB (~13,220 tok); +1.4 KB preamble | ~132,200 tok | ~330,500 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402); [note 1](#measured-eval-notes)) |
-| `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,159 tok); +1.4 KB preamble | ~131,590 tok | ~328,975 tok | pending counted run |
+| `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,160 tok); +1.4 KB preamble | ~131,600 tok | ~329,000 tok | pending counted run |
 | `/plan-design-review` | opt-in | 420 B (~105 tok) | 48.8 KB (~11,899 tok); +1.4 KB preamble | ~118,990 tok | ~297,475 tok | pending counted run |
-| `/retro` | opt-in | 1.0 KB (~259 tok) | 48.3 KB (~11,770 tok); +1.4 KB preamble | ~117,700 tok | ~294,250 tok | pending counted run |
-| `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,923 tok); +1.4 KB preamble | ~99,230 tok | ~248,075 tok | pending counted run |
-| `/office-hours` | core | 1.2 KB (~308 tok) | 38.6 KB (~9,409 tok); +1.4 KB preamble | ~94,090 tok | ~235,225 tok | pending counted run |
-| `/autoplan` | core | 1.6 KB (~410 tok) | 37.8 KB (~9,211 tok); +1.4 KB preamble | ~92,110 tok | ~230,275 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 2](#measured-eval-notes)) |
+| `/retro` | opt-in | 1.0 KB (~259 tok) | 48.3 KB (~11,771 tok); +1.4 KB preamble | ~117,710 tok | ~294,275 tok | pending counted run |
+| `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,924 tok); +1.4 KB preamble | ~99,240 tok | ~248,100 tok | pending counted run |
+| `/autoplan` | core | 1.6 KB (~410 tok) | 37.8 KB (~9,211 tok); +1.4 KB preamble | ~92,110 tok | ~230,275 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
 | `/sync-gbrain` | opt-in | 466 B (~117 tok) | 36.4 KB (~8,891 tok); +1.4 KB preamble | ~88,910 tok | ~222,275 tok | pending counted run |
-| `/setup-gbrain` | opt-in | 535 B (~134 tok) | 35.7 KB (~8,715 tok); +1.4 KB preamble | ~87,150 tok | ~217,875 tok | pending counted run |
+| `/setup-gbrain` | opt-in | 535 B (~134 tok) | 35.7 KB (~8,716 tok); +1.4 KB preamble | ~87,160 tok | ~217,900 tok | pending counted run |
 | `/design-consultation` | opt-in | 1.2 KB (~297 tok) | 35.4 KB (~8,641 tok); +1.4 KB preamble | ~86,410 tok | ~216,025 tok | pending counted run |
 | `/design-shotgun` | opt-in | 1.1 KB (~284 tok) | 33.6 KB (~8,205 tok); +1.4 KB preamble | ~82,050 tok | ~205,125 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.8 KB (~7,994 tok); +1.4 KB preamble | ~79,940 tok | ~199,850 tok | pending counted run |
-| `/codex` | opt-in | 395 B (~99 tok) | 32.0 KB (~7,802 tok); +1.4 KB preamble | ~78,020 tok | ~195,050 tok | pending counted run |
+| `/codex` | opt-in | 395 B (~99 tok) | 32.0 KB (~7,803 tok); +1.4 KB preamble | ~78,030 tok | ~195,075 tok | pending counted run |
 | `/spec` | opt-in | 487 B (~122 tok) | 30.5 KB (~7,456 tok); +1.4 KB preamble | ~74,560 tok | ~186,400 tok | pending counted run |
 | `/design-html` | opt-in | 449 B (~113 tok) | 30.1 KB (~7,344 tok); +1.4 KB preamble | ~73,440 tok | ~183,600 tok | pending counted run |
 | `/browse` | opt-in | 441 B (~111 tok) | 28.9 KB (~7,018 tok) | ~70,180 tok | ~175,450 tok | pending counted run |
-| `/eval-plan` | opt-in | 487 B (~122 tok) | 27.9 KB (~6,813 tok); +1.4 KB preamble | ~68,130 tok | ~170,325 tok | pending counted run |
+| `/eval-plan` | opt-in | 487 B (~122 tok) | 27.9 KB (~6,814 tok); +1.4 KB preamble | ~68,140 tok | ~170,350 tok | pending counted run |
 | `/land-and-deploy` | opt-in | 403 B (~101 tok) | 27.6 KB (~6,750 tok); +1.4 KB preamble | ~67,500 tok | ~168,750 tok | pending counted run |
 | `/canary` | opt-in | 368 B (~92 tok) | 27.0 KB (~6,591 tok); +1.4 KB preamble | ~65,910 tok | ~164,775 tok | pending counted run |
 | `/captain` | opt-in | 589 B (~148 tok) | 26.7 KB (~6,531 tok); +1.4 KB preamble | ~65,310 tok | ~163,275 tok | pending counted run |
-| `/qa` | core | 432 B (~108 tok) | 25.7 KB (~6,279 tok); +1.4 KB preamble | ~62,790 tok | ~156,975 tok | pending counted run |
 | `/benchmark` | opt-in | 402 B (~101 tok) | 25.6 KB (~6,219 tok) | ~62,190 tok | ~155,475 tok | pending counted run |
-| `/plan-eng-review` | core | 562 B (~141 tok) | 25.3 KB (~6,171 tok); +1.4 KB preamble | ~61,710 tok | ~154,275 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 3](#measured-eval-notes)) |
 | `/gstack-upgrade` | opt-in | 285 B (~71 tok) | 23.5 KB (~5,726 tok) | ~57,260 tok | ~143,150 tok | pending counted run |
 | `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,436 tok) | ~54,360 tok | ~135,900 tok | pending counted run |
-| `/context-restore` | opt-in | 458 B (~115 tok) | 21.5 KB (~5,267 tok); +1.4 KB preamble | ~52,670 tok | ~131,675 tok | pending counted run |
+| `/context-restore` | opt-in | 458 B (~115 tok) | 21.5 KB (~5,268 tok); +1.4 KB preamble | ~52,680 tok | ~131,700 tok | pending counted run |
 | `/document-generate` | opt-in | 554 B (~139 tok) | 20.5 KB (~5,015 tok); +1.4 KB preamble | ~50,150 tok | ~125,375 tok | pending counted run |
 | `/skillify` | opt-in | 435 B (~109 tok) | 19.9 KB (~4,867 tok); +1.4 KB preamble | ~48,670 tok | ~121,675 tok | pending counted run |
-| `/setup-deploy` | opt-in | 395 B (~99 tok) | 19.7 KB (~4,814 tok); +1.4 KB preamble | ~48,140 tok | ~120,350 tok | pending counted run |
+| `/setup-deploy` | opt-in | 395 B (~99 tok) | 19.7 KB (~4,815 tok); +1.4 KB preamble | ~48,150 tok | ~120,375 tok | pending counted run |
 | `/health` | opt-in | 378 B (~95 tok) | 18.8 KB (~4,593 tok); +1.4 KB preamble | ~45,930 tok | ~114,825 tok | pending counted run |
-| `/qa-only` | opt-in | 395 B (~99 tok) | 18.3 KB (~4,469 tok); +1.4 KB preamble | ~44,690 tok | ~111,725 tok | pending counted run |
+| `/qa-only` | opt-in | 395 B (~99 tok) | 18.3 KB (~4,470 tok); +1.4 KB preamble | ~44,700 tok | ~111,750 tok | pending counted run |
 | `/ios-qa` | opt-in | 453 B (~114 tok) | 18.2 KB (~4,465 tok); +1.4 KB preamble | ~44,650 tok | ~111,625 tok | pending counted run |
 | `/pair-agent` | opt-in | 359 B (~90 tok) | 18.1 KB (~4,422 tok); +1.4 KB preamble | ~44,220 tok | ~110,550 tok | pending counted run |
 | `/context-save` | opt-in | 385 B (~96 tok) | 17.1 KB (~4,189 tok); +1.4 KB preamble | ~41,890 tok | ~104,725 tok | pending counted run |
@@ -82,10 +78,14 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/make-pdf` | opt-in | 461 B (~116 tok) | 15.2 KB (~3,705 tok) | ~37,050 tok | ~92,625 tok | pending counted run |
 | `/document-release` | opt-in | 402 B (~101 tok) | 14.7 KB (~3,601 tok); +1.4 KB preamble | ~36,010 tok | ~90,025 tok | pending counted run |
 | `/ubicloud` | opt-in | 447 B (~112 tok) | 14.2 KB (~3,478 tok); +1.4 KB preamble | ~34,780 tok | ~86,950 tok | pending counted run |
-| `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,178 tok) | ~31,780 tok | ~79,450 tok | pending counted run |
+| `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,179 tok) | ~31,790 tok | ~79,475 tok | pending counted run |
 | `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,075 tok); +1.4 KB preamble | ~30,750 tok | ~76,875 tok | pending counted run |
-| `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,746 tok); +1.4 KB preamble | ~27,460 tok | ~68,650 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 4](#measured-eval-notes)) |
+| `/office-hours` | core | 1.2 KB (~308 tok) | 11.2 KB (~2,749 tok); +1.4 KB preamble | ~27,490 tok | ~68,725 tok | pending counted run |
+| `/qa` | core | 432 B (~108 tok) | 11.2 KB (~2,748 tok); +1.4 KB preamble | ~27,480 tok | ~68,700 tok | pending counted run |
+| `/plan-eng-review` | core | 527 B (~132 tok) | 11.2 KB (~2,747 tok); +1.4 KB preamble | ~27,470 tok | ~68,675 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 2](#measured-eval-notes)) |
+| `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,742 tok); +1.4 KB preamble | ~27,420 tok | ~68,550 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 3](#measured-eval-notes)) |
+| `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.1 KB (~2,717 tok); +1.4 KB preamble | ~27,170 tok | ~67,925 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402); [note 4](#measured-eval-notes)) |
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,667 tok) | ~26,670 tok | ~66,675 tok | pending counted run |
 | `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,644 tok) | ~26,440 tok | ~66,100 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,577 tok) | ~25,770 tok | ~64,425 tok | pending counted run |
@@ -105,10 +105,10 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 
 ## Measured eval notes
 
-1. **`/plan-ceo-review`** ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402), baseline `claude-opus-5-5`, CEO plan review counted head-to-head): +0.0pp [-7.3, +7.2] (34.3% vs 34.3%). Secondary model arm: GPT-6.1 Sol +0.0pp [-6.0, +6.0]. Caveats: Checked against model labels only (not human labels).
-2. **`/autoplan`** ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364)): pending counted run — plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).
-3. **`/plan-eng-review`** ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364)): pending counted run — plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).
-4. **`/review`** ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211), baseline `claude-opus-5-5`, full procedure, R2 home-field (stacks-r1; 42 known bugs, 2 passes)): +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost. Caveats: 41/42 bugs are home-field (stacks-r1 development suite, so no release claim and +22.6pp may run high); 42/66 sessions ran readers only after the contract Stop hook blocked them; new/false-blocker rows withdrawn in gstack-evals#458; judge checked against Gemini 4 Neon, not people.
+1. **`/autoplan`** ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364)): pending counted run — plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).
+2. **`/plan-eng-review`** ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364)): pending counted run — plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).
+3. **`/review`** ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211), baseline `claude-opus-5-5`, full procedure, R2 home-field (stacks-r1; 42 known bugs, 2 passes)): +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost. Caveats: 41/42 bugs are home-field (stacks-r1 development suite, so no release claim and +22.6pp may run high); 42/66 sessions ran readers only after the contract Stop hook blocked them; new/false-blocker rows withdrawn in gstack-evals#458; judge checked against Gemini 4 Neon, not people.
+4. **`/plan-ceo-review`** ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402), baseline `claude-opus-5-5`, CEO plan review counted head-to-head): +0.0pp [-7.3, +7.2] (34.3% vs 34.3%). Secondary model arm: GPT-6.1 Sol +0.0pp [-6.0, +6.0]. Caveats: Checked against model labels only (not human labels).
 
 ### Pack-level and historical context (not attributed to individual active skills)
 
@@ -119,9 +119,9 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 ## Methodology
 
 - **Passive frontmatter:** exact UTF-8 byte length of each skill's YAML `--- ... ---` frontmatter block loaded into the host skill scanner at session start. Excludes each host's own per-skill XML/JSON wrapper, which varies by client.
-- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. On-demand `sections/` and `references/` read conditionally during execution are excluded.
+- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. Measures the entry-file payload only: subsequent `sections/*.md` and `references/*.md` files loaded during execution — whether conditional (such as mode/surface branches in `/office-hours` and `/qa`) or required once a workflow begins (such as `plan-ceo-review/sections/review-sections.md`, `plan-eng-review/sections/review-sections.md`, and `review/sections/full-workflow.md`) — are excluded from this column and its multi-turn projections.
 - **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (`frontmatter` /3.99, `skillmd` /4.21, `reference` /4.15, `artifact` /3.67, `legacy` /3.47, fallback /3.9; binary units `1 KB = 1,024 B`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±40% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing `--exact` replaces estimates with live Anthropic `count_tokens` counts and drops the `~` prefix.
-- **Cumulative multi-turn re-read cost:** `10-turn re-read = invoked_tokens × 10` and `25-turn re-read = invoked_tokens × 25` (computed from each row's rounded invoked token count). Once a skill loads into conversation context, every later turn re-sends that body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. Real session spend varies with cache hit rates, compaction timing, and conditional section reads.
+- **Cumulative multi-turn re-read cost:** `10-turn re-read = invoked_tokens × 10` and `25-turn re-read = invoked_tokens × 25` (computed from each row's rounded entry-file invoked token count). Once a skill loads into conversation context, every later turn re-sends that entry body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. These projections cover the entry-file invoked body only, not full-conversation cost after workflow sections load; real session spend also includes any `sections/*.md` and `references/*.md` read during execution (conditional or required once a workflow begins) and varies with cache hit rates and compaction timing.
 - **Pack classification:** reads `packs/skill-packs.json` when present; otherwise falls back to the Core-10 list (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship` (`ship`), `/careful`, `/freeze`, `/unfreeze`). All other shipped top-level skills are labeled `opt-in`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.
 - **Measured delta vs plain Opus:** sourced exclusively from [docs/context-bill-measured.json](context-bill-measured.json), which records only counted public head-to-head runs against plain Claude Opus with public links and full suite caveats (exploratory quick-looks and uncounted runs are excluded). Every unmeasured active skill defaults to `pending counted run`. Safety guardrails (`/careful`, `/freeze`, `/unfreeze`, `/guard`) are kept as safety guards per [inventory.md](inventory.md) and have no counted head-to-head Opus delta.
 

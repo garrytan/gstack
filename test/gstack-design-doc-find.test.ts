@@ -86,7 +86,7 @@ describe('gstack-design-doc-find', () => {
 });
 
 describe('rendered Design Doc Check block', () => {
-  const rendered = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/SKILL.md'), 'utf8');
+  const rendered = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
   const block = rendered.slice(rendered.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find'))
     .split('\n').slice(0, 2).join('\n');
 

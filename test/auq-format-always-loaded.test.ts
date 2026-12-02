@@ -161,7 +161,7 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
 
   const HOT_PATH_AUQ_MARKERS: Array<{ name: string; re: RegExp }> = [
     { name: 'ELI10:', re: /ELI10\s*:/i },
-    { name: 'Recommendation: ... because ...', re: /Recommendation:\s*[^,;]+\bbecause\b\s+[^,;]+/i },
+    { name: 'Recommendation: ... because ...', re: /Recommendation:\s*\S[^,;]*\bbecause\b\s+\S[^,;]*/i },
     { name: 'Pros / cons:', re: /Pros\s*\/\s*cons\s*:/i },
     { name: '✅', re: /✅/ },
     { name: '❌', re: /❌/ },
