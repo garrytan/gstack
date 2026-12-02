@@ -113,7 +113,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | Phase 2B (Builder mode) | `sections/phase-2b-builder-brainstorm.md` |
 | Phase 2.75 search (after privacy gate) or third-party web actions | `sections/landscape.md` |
 | Phase 3 Premise Challenge | `sections/premises.md` |
-| Phase 3.5 second opinion | `sections/second-opinion.md` |
+| running the Phase 3.5 second opinion | `sections/second-opinion.md` |
 | Phase 4 Alternatives & approval | `sections/alternatives.md` |
 | Phase 4.25 visual design (UI only) | `sections/visual-design.md` |
 | Phases 4.5–6 (Design Doc, Spec Review, Closing) | `sections/design-and-handoff.md` |
@@ -144,7 +144,7 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 
 ## Phase 3.5: Second Opinion (optional)
 Offer cross-model second opinion via AskUserQuestion; if accepted:
-> **STOP.** Before Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
+> **STOP.** Before running the Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 4: Alternatives Generation

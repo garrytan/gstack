@@ -75,11 +75,11 @@ Read sections in full when directed; do not work from memory.
 | browser recheck | `sections/browser-verify.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 | bootstrap | `sections/test-bootstrap.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 | browser | `sections/qa-patterns.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
-| worst-case | `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
+| running a worst-case data pass | `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 | fix/report | `sections/fix-loop-and-report.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory |
 
 ## Setup
-Target: URL/API/CLI/job/worker/webhook (no URL never forces browser). Auth: synthetic; never ask credentials.
+Target: URL/API/CLI/job/worker/webhook (no URL never forces browser); synthetic auth only.
 | Key | Default | Options |
 |---|---|---|
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
@@ -87,15 +87,15 @@ Target: URL/API/CLI/job/worker/webhook (no URL never forces browser). Auth: synt
 - **Quick:** Fix critical + high severity only · **Standard:** + medium severity (default) · **Exhaustive:** + low/cosmetic severity (`--exhaustive` changes only the fix tier). Special: worst-case data. Ask if both `--quick` & `--regression`.
 - **Test Plan Context:** Prefer project/conversation test plans over `git diff`.
 - Clean tree (`git status --porcelain`): If dirty, **STOP** and use AskUserQuestion: A) Commit all current changes with a descriptive message (recommended), B) Stash changes, run QA, then pop the stash, C) Abort for manual cleanup. Execute only the user's choice before continuing.
-- Preserve prior report/baseline paths before writing: only create a fresh `run-YYYYMMDDTHHMMSSZ` subdirectory under `.gstack/qa-reports` otherwise (never overwrite prior screenshots or exploration evidence; if impossible, report an output blocker rather than expanding write authority). Use as `REPORT_DIR` (caller paths win).
-- Browser only (functional skips setup & bootstrap):
+- Preserve prior report/baseline paths before writing: only create a fresh `run-YYYYMMDDTHHMMSSZ` subdirectory under `.gstack/qa-reports` otherwise (never overwrite prior screenshots or exploration evidence; if impossible, report an output blocker rather than expanding write authority). Use the directory as `REPORT_DIR` (caller paths win).
+- Read `sections/scope.md` before probing. Browser only:
 > **STOP.** Before browser setup, Read `sections/browser-setup.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
 
 ## Phases 1-6: QA Baseline
-Worst-case only:
-> **STOP.** Before worst-case, Read `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
+**Worst-case mode only** (other runs skip this pointer):
+> **STOP.** Before running a worst-case data pass, Read `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
 Follow the shared section's ordered preparation. Keep browser scores and functional outcomes separate; report baseline before fixing.
@@ -145,7 +145,7 @@ Every 5 fixes & after any revert: **STOP immediately** after two reverts or unre
 Re-run affected contracts/happy paths; caller-required rechecks cannot be skipped as unaffected and blocked/inconclusive rechecks never verify repairs. Recheck browser score; warn on regressions.
 
 ## Phase 10: Report
-Write Output Structure + `<PROJECT_DIR>/{user}-{branch}-test-outcome-{datetime}.md` (status, SHA, files, evidence, totals, score/outcomes, PR summary).
+Write Output Structure + `<PROJECT_DIR>/{user}-{branch}-test-outcome-{datetime}.md` from `git config user.name`, `git branch --show-current` (`unknown-user`/`detached`), UTC `YYYYMMDDTHHMMSSZ` (status, SHA, files, evidence, score/outcomes, PR line).
 
 ## Phase 11: TODOS.md Update
 If `TODOS.md` exists: add deferred, mark fixed ("Fixed by /qa on {branch}, {date}").

@@ -11,7 +11,7 @@
     { "id": "browser-verify", "file": "browser-verify.md", "title": "Browser verify", "trigger": "browser recheck" },
     { "id": "test-bootstrap", "file": "test-bootstrap.md", "title": "Test bootstrap", "trigger": "bootstrap" },
     { "id": "qa-patterns", "file": "qa-patterns.md", "title": "Browser patterns", "trigger": "browser" },
-    { "id": "worst-case", "file": "worst-case.md", "title": "Worst-case pass", "trigger": "worst-case" },
+    { "id": "worst-case", "file": "worst-case.md", "title": "Worst-case pass", "trigger": "running a worst-case data pass" },
     { "id": "fix-loop-and-report", "file": "fix-loop-and-report.md", "title": "Fix & report", "trigger": "fix/report" }
   ]
 }

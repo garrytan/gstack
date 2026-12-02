@@ -45,7 +45,7 @@
       "file": "second-opinion.md",
       "module": "second-opinion",
       "title": "Phase 3.5 — Optional cross-model second opinion",
-      "trigger": "Phase 3.5 second opinion"
+      "trigger": "running the Phase 3.5 second opinion"
     },
     {
       "id": "alternatives",
