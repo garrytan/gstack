@@ -119,6 +119,7 @@ describe('autoplan phase order (Eng always last)', () => {
   test('generated workflow loads each complete skill at its own phase boundary', () => {
     const skill = read('autoplan/SKILL.md');
     const phase0 = skill.slice(skill.indexOf('### Step 3:'), skill.indexOf('## Phase 1:'));
+    expect(phase0.indexOf('**Section skip list')).toBeGreaterThanOrEqual(0);
     const setup = flat(phase0.split('**Section skip list')[0]!);
     expect(setup).toMatch(/never prefetch future phases/i);
     // Locating paths at intake does not load or execute their future phases.
@@ -148,7 +149,9 @@ describe('autoplan phase order (Eng always last)', () => {
       expect(phase).toContain('per `readRanges`');
       expect(load).toBeLessThan(phase.indexOf(`create ${child} `));
       if (id === '2' || id === '2.5') {
-        expect(block.indexOf('**Skip condition:**')).toBeLessThan(block.indexOf('> **STOP.**'));
+        const skipIdx = block.indexOf('**Skip condition:**');
+        expect(skipIdx).toBeGreaterThanOrEqual(0);
+        expect(skipIdx).toBeLessThan(block.indexOf('> **STOP.**'));
       }
     }
     const gate = skill.indexOf('## Phase 4: Final Approval Gate');

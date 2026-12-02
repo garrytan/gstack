@@ -9,16 +9,12 @@ the `GSTACK_LAUNCH` assignments your installer printed (`. <its GSTACK_LAUNCH_FI
 
 **Rules.** Each phase below is one call: `gstack-ship-phase run --dir <run dir> --phase <n> --record <rec> -- <cmds>`
 runs its bins, reads, dispatches and waits, returning only result lines and reader
-outputs verbatim. The model keeps only judgment, fixes, CHANGELOG, PR prose,
-gates, the report. `STOP:` (exit 3) means nothing after it ran; `NEXT:` names
-the next act. Read a section only when a phase or the list below sends you, never
-up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, finish there,
-come back. Unattended, take a question's recommended option (log it); gate
-dispositions and approvals stay pending and end the run, except `gstack-no-stop`. Keep a record (`--record`): write its six headings at Phase 1, fill each per phase: **Checks**
-(Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any
-phase: questions and answers, verbatim), **Reviews** (Phases 3-5: the plan line,
-start tokens, `Pre-Landing Review:`, `Gate edits:`, the reviewed tree), **Release** (Phases 5-7:
-version, CHANGELOG, commits), **Documentation** (Step 14.5) and **Next steps** (every phase: the next act).
+outputs verbatim. Model keeps judgment, fixes, CHANGELOG, PR prose, gates, report.
+`STOP:` (exit 3) stops the call; `NEXT:` names the next act. Read sections only when sent, never
+up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, return. Unattended: take recommended options (log them); gates/approvals stay pending and end the run, except `gstack-no-stop`. Keep a record (`--record`): write its six headings at Phase 1, fill per phase: **Checks**
+(Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any phase: verbatim Q&A),
+**Reviews** (Phases 3-5: plan line, start tokens, `Pre-Landing Review:`, `Gate edits:`, reviewed tree),
+**Release** (Phases 5-7: version, CHANGELOG, commits), **Documentation** (Step 14.5) and **Next steps** (every phase: next act).
 
 **Reviewers are the sections' own.** Every reviewer brief, its severity and confidence rules
 and gates come from its section verbatim; this file
@@ -60,11 +56,10 @@ Install check, this file.
 
 `gstack-ship-budget start --record <rec> --mode observe [--token-cap <n>] --reading R --credits C`, then
 `gstack-ship-preflight --base <base> --run <run dir name> --lane <label>=<test command>...`. `CARRY: carried` ends the run on its `GSTACK_RESULT:`
-line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). A lane passes on `tests_ran: N` with exit 0; `0` is ZERO-RUN (failed); `unknown`
-is `count unavailable`. In-branch failures stop; after a repair rerun `--tests-only`.
-`requires-remote` needs `gstack-pregate clear` before Step 18. Changed prompts, templates, judges or eval
-harness: start the eval selector and pre-merge command (detached past 30 min); else
-record `evals: none affected`. Step 6.5 runs only if `gstack-greptile-early detect` finds
+line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
+In-branch failures stop; after a repair rerun `--tests-only`.
+`requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: run eval selector + pre-merge (detached >30m); else `evals: none affected`.
+Auto-escalate: `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.
@@ -98,8 +93,7 @@ approvals; `VERSION: skipped|kept`: no write.
 ## 6. Notes and documentation: Steps 13, 14, 14.5
 
 Step 13: one user-facing entry from the commits file where `NEXT:` says;
-`gstack-prose-lint <it> --base origin/<base> --gate` until `PROSE_LINT: ok`. Step 14 is skipped (no catch
-recorded, L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
+`gstack-prose-lint <it> --base origin/<base> --gate` until `PROSE_LINT: ok`. Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
 one program (above), then `gstack-ship-receipt docs-caps --base <base>`; print `Documentation:`.
 One re-audit at most. It edits the docs discovery finds, never a `SKILL.md` or
 `SKILL.md.tmpl`; a skill edit after review costs the next round.
@@ -117,7 +111,7 @@ repo gates run with CI. Unattended, push defers the pre-push offer; else its STO
 
 - Step 18: the open-PR lookup; a plain `v<NEW_VERSION> ` title (`gstack-plain-title check`). `UNATTENDED_SHIP:` with no open PR at HEAD takes Step 18-H.
 - Step 19 body: plain opening sentences, then `sections/pr-body.md`'s sections, led under `CAPY_PR: on` (Step 19-C) by What changed, Why and Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius' --gate`; `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] [--review-targeted @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (new PR: host PR tool; draft while a gate finding is `open`). `SHIP_RECEIPT:` opens your report.
-- Steps 20-21 are skipped (no catch recorded, L; no /retro row).
+- Steps 20-21 are skipped (L; no /retro row).
 - Step 22: `gstack-ship-budget close --reading R --credits C` (report `BUDGET_FINAL:`, `BUDGET_TIMELINE:`, any `METER:` line), then `gstack-ship-receipt result --pr <n>`: `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`. Under a merge queue, `gstack-ship-queue ready --pr <n> [--screen|--no-screen]` at the pushed head; paste its output.
 
 ## Where each STOP sends you (paths under `<root>/ship/`)

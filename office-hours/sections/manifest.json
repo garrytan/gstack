@@ -8,7 +8,7 @@
       "id": "preflight",
       "file": "preflight.md",
       "title": "Phase 1 — brain preflight & prior learnings",
-      "trigger": "Phase 1 preflight & learnings"
+      "trigger": "Phase 1 preflight"
     },
     {
       "id": "phase-2a-startup-diagnostic",
@@ -31,8 +31,14 @@
     {
       "id": "landscape",
       "file": "landscape.md",
-      "title": "Phase 2.75 — Landscape search & third-party web actions",
-      "trigger": "Phase 2.75 search (after privacy gate) or third-party web actions"
+      "title": "Phase 2.75 — Landscape search (after search privacy gate)",
+      "trigger": "Phase 2.75 search (after privacy gate)"
+    },
+    {
+      "id": "third-party-actions",
+      "file": "third-party-actions.md",
+      "title": "Third-party web actions & vendor dashboards",
+      "trigger": "third-party web actions"
     },
     {
       "id": "premises",
@@ -64,7 +70,7 @@
       "id": "design-and-handoff",
       "file": "design-and-handoff.md",
       "title": "Phases 4.5–6 — Design doc & handoff",
-      "trigger": "Phases 4.5–6 (Design Doc, Spec Review, Closing)"
+      "trigger": "Phases 4.5–6 (Design Doc & Closing)"
     }
   ]
 }

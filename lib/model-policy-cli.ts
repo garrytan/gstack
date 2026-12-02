@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type ModelProvider } from './model-catalog';
+import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider } from './model-catalog';
 import {
   CODEX_MODEL_REPAIR,
   codexNativeModel,
@@ -10,6 +10,7 @@ import {
   ModelPolicyError,
   modelPolicyCommands,
   readModelPolicyConfig,
+  resolveAutoEscalate,
   resolveImplementationModels,
   resolvePlanReviewModel,
   type ModelPolicyConfig,
@@ -17,6 +18,21 @@ import {
   type ModelRole,
   type ModelSelection,
 } from './model-policy';
+import {
+  classifyEscalation,
+  detectAvailableProviders,
+  ESCALATION_AUDIT_BUDGET_USD,
+  ESCALATION_CAP_MAX_USD,
+  ESCALATION_CAP_MIN_USD,
+  MAX_ESCALATION_HOPS,
+  normalizeProviderName,
+  parseEscalationJson,
+  parseProvidersList,
+  readGitDiffPaths,
+  readInputText,
+  selectEscalationModels,
+  type EscalationInput,
+} from './model-escalation';
 import { readConfigKey, type StateRootEnv } from './state-root';
 import { AgentModelError, renderAgentModel, resolveAgentModel, type AgentModelSelection } from './agent-model';
 
@@ -38,6 +54,8 @@ export const MODELS_HELP = `Usage:
   gstack-models resolve --role implementation [--provider anthropic|openai] [--json]
   gstack-models resolve --role eval-arms [--provider anthropic|openai] [--json]
   gstack-models resolve --role agent [--request <model>] [--json]
+  gstack-models resolve --role escalation [--providers <list>] [--json]
+  gstack-models classify [options]
   gstack-models --help
 
 Shows which model each gstack role uses and why. It reads config.yaml, the
@@ -69,12 +87,25 @@ Roles:
                   GSTACK_PREFERENCES_FILE names (on Capy, preferences.yaml in
                   the gstack skill folder), then host (keep the agent's own
                   model). Values: host, a family (opus, fable, sonnet, haiku,
-                  astra, sol, luna, terra) or <provider>/<model>. A cross-family
-                  outside voice and a model under test in an eval ignore it.
+                  astra, sol, luna, terra, neon, carbon) or <provider>/<model>.
+                  A cross-family outside voice and a model under test in an eval
+                  ignore it.
+  escalation      Deterministic model routing for hard, broken or mission-critical
+                  work. Respects auto_escalate (default on) and provider fallback;
+                  keeps gemini-4-carbon strictly in read-only audits.
+
+Classify (zero-LLM-token deterministic JSON on stdout):
+  gstack-models classify [--paths <a,b>] [--path <p>] [--git-diff [--base <ref>]]
+    [--tag <t>] [--tags <a,b>] [--red-main] [--prod] [--p0]
+    [--ci-failures <n>] [--review-bounces <n>] [--first-use-failures <n>]
+    [--tokens <n>|--tokens-m <n>] [--hours <n>] [--green-repro]
+    [--hops <n>] [--cap-usd <25..100>] [--providers <list>]
+    [--eval-subject] [--input <path|->] [--json]
 
 Settings (gstack-config set|unset <key>):
   plan_review_tier       frontier | smart | host   (default frontier)
   implementation_tier    frontier | smart          (default smart)
+  auto_escalate          on | off                  (default on; GSTACK_AUTO_ESCALATE)
   model_frontier_claude, model_frontier_openai,
   model_smart_claude, model_smart_openai           (default: shipped catalog ID)
   codex_effort           ${CODEX_EFFORT_LEVELS.join(' | ')}
@@ -143,6 +174,7 @@ function settingsOf(config: ModelPolicyConfig) {
   const settings: Record<string, { value: string | null; effective: string; origin: 'config' | 'default' }> = {
     plan_review_tier: { value: config.planReviewTier.origin === 'config' ? config.planReviewTier.value : null, effective: config.planReviewTier.value, origin: config.planReviewTier.origin },
     implementation_tier: { value: config.implementationTier.origin === 'config' ? config.implementationTier.value : null, effective: config.implementationTier.value, origin: config.implementationTier.origin },
+    auto_escalate: { value: config.autoEscalate.origin === 'config' ? config.autoEscalate.value : null, effective: config.autoEscalate.value, origin: config.autoEscalate.origin },
   };
   for (const entry of MODEL_CATALOG) {
     const override = config.overrides[entry.provider][entry.tier];
@@ -204,6 +236,7 @@ function renderList(config: ModelPolicyConfig, selections: ModelSelection[], env
     '',
     ...renderSelections('plan-review', config, selections),
     ...renderSelections('implementation', config, selections),
+    `auto-escalation: ${config.autoEscalate.value} (${config.autoEscalate.origin === 'config' ? `auto_escalate in ${config.path}` : 'default; set auto_escalate'}) - classify with gstack-models classify`,
     '',
     `codex effort: ${effort.value ?? 'each gate\'s default'} (${effort.source === 'env' ? 'GSTACK_CODEX_EFFORT' : effort.source === 'config' ? `codex_effort in ${config.path}` : 'default; set codex_effort'})${effort.valid ? '' : ` - invalid; Codex calls stop before sending. Use ${CODEX_EFFORT_LEVELS.join(', ')}`}; /spec keeps medium`,
     '',
@@ -280,18 +313,250 @@ function agentResult(env: StateRootEnv, platform: NodeJS.Platform, request: stri
     : { code: 0, stdout: [...renderAgentModel(agent), `(${OFFLINE_NOTE})`].join('\n') + '\n', stderr: '' };
 }
 
+function parseNonNegativeInt(raw: string, flag: string): { value: number } | { error: string } {
+  if (!/^\d+$/.test(raw.trim())) return { error: `${flag} must be a non-negative integer` };
+  const n = Number(raw.trim());
+  if (!Number.isSafeInteger(n)) return { error: `${flag} is out of range` };
+  return { value: n };
+}
+
+function parseNonNegativeNumber(raw: string, flag: string): { value: number } | { error: string } {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return { error: `${flag} must be a non-negative number` };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return { error: `${flag} is out of range` };
+  return { value: n };
+}
+
+function escalationRoleResult(
+  env: StateRootEnv,
+  platform: NodeJS.Platform,
+  providersRaw: string | undefined,
+  json: boolean,
+): ModelsCliResult {
+  let providers: EscalationProvider[];
+  if (providersRaw !== undefined) {
+    const parsed = parseProvidersList(providersRaw);
+    if (!parsed || parsed.length === 0) {
+      return usage(`unknown providers '${providersRaw}': use anthropic, openai, google`, json);
+    }
+    providers = parsed;
+  } else {
+    providers = detectAvailableProviders(env);
+  }
+  let autoEscalate;
+  try {
+    autoEscalate = resolveAutoEscalate({ env, platform });
+  } catch (error) {
+    if (!(error instanceof ModelPolicyError)) throw error;
+    const errors: CliError[] = [error.toJSON()];
+    return json
+      ? { code: 1, stdout: `${JSON.stringify(document('resolve', null, [], errors, env), null, 2)}\n`, stderr: '' }
+      : { code: 1, stdout: '', stderr: errors.map(renderError).join('') };
+  }
+  const plan = selectEscalationModels(providers);
+  const escalation = {
+    role: 'escalation' as const,
+    auto_escalate: autoEscalate.value,
+    auto_escalate_source: autoEscalate.source,
+    ...plan,
+    audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
+    cap_usd_range: [ESCALATION_CAP_MIN_USD, ESCALATION_CAP_MAX_USD] as const,
+    max_hops: MAX_ESCALATION_HOPS,
+  };
+  if (json) {
+    return {
+      code: 0,
+      stdout: `${JSON.stringify({ schemaVersion: 1, command: 'resolve', ok: true, offline: true, note: OFFLINE_NOTE, escalation, errors: [] }, null, 2)}\n`,
+      stderr: '',
+    };
+  }
+  const lines = [
+    `escalation: auto_escalate=${autoEscalate.value} (${autoEscalate.source}) mode=${plan.provider_mode} providers=${plan.providers.join(',')}`,
+    `  audit_models (<$${ESCALATION_AUDIT_BUDGET_USD} blind read-only): ${plan.audit_models.join(', ')}`,
+    `  build_model: ${plan.build_model}${plan.parallel_slice_model ? ` (parallel slices: ${plan.parallel_slice_model} ${plan.parallel_slice_reasoning})` : ''}`,
+    `  review_model: ${plan.review_model ?? 'none'}`,
+    `  guardrails: cap $${ESCALATION_CAP_MIN_USD}-$${ESCALATION_CAP_MAX_USD}/leg, max_hops=${MAX_ESCALATION_HOPS}, eval-subject immune`,
+    `(${OFFLINE_NOTE})`,
+  ];
+  return { code: 0, stdout: lines.join('\n') + '\n', stderr: '' };
+}
+
+interface ParsedClassifyArgs {
+  jsonFlag: boolean;
+  paths: string[];
+  tags: string[];
+  useGitDiff: boolean;
+  gitBase?: string;
+  inputFile?: string;
+  cliOverrides: Partial<EscalationInput>;
+}
+
+function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult {
+  const jsonFlag = args.includes('--json');
+  const rest = [...args];
+  const paths: string[] = [];
+  const tags: string[] = [];
+  let useGitDiff = false;
+  let gitBase: string | undefined;
+  let inputFile: string | undefined;
+  const cliOverrides: Partial<EscalationInput> = {};
+
+  const takeValue = (name: string, inline: string | undefined): string | null => {
+    const val = inline ?? rest.shift();
+    if (val === undefined || val === '') return null;
+    if (name !== '--input' && val.startsWith('--')) return null;
+    return val;
+  };
+
+  while (rest.length) {
+    const arg = rest.shift()!;
+    if (arg === '--json') continue;
+    if (arg === '--git-diff') { useGitDiff = true; continue; }
+    if (arg === '--red-main') { cliOverrides.redMain = true; continue; }
+    if (arg === '--prod') { cliOverrides.prod = true; continue; }
+    if (arg === '--p0') { cliOverrides.p0 = true; continue; }
+    if (arg === '--green-repro') { cliOverrides.greenRepro = true; continue; }
+    if (arg === '--no-green-repro') { cliOverrides.greenRepro = false; continue; }
+    if (arg === '--eval-subject') { cliOverrides.evalSubject = true; continue; }
+
+    const eq = arg.indexOf('=');
+    const name = eq >= 0 ? arg.slice(0, eq) : arg;
+    const inline = eq >= 0 ? arg.slice(eq + 1) : undefined;
+    const value = takeValue(name, inline);
+
+    if (name === '--path') {
+      if (value === null) return usage('--path needs a value', jsonFlag);
+      paths.push(value);
+    } else if (name === '--paths') {
+      if (value === null) return usage('--paths needs a value', jsonFlag);
+      paths.push(...value.split(',').map(p => p.trim()).filter(Boolean));
+    } else if (name === '--base') {
+      if (value === null || value.startsWith('-')) return usage('--base needs a non-option ref value', jsonFlag);
+      gitBase = value;
+      useGitDiff = true;
+    } else if (name === '--tag' || name === '--tags' || name === '--label' || name === '--labels') {
+      if (value === null) return usage(`${name} needs a value`, jsonFlag);
+      tags.push(...value.split(',').map(t => t.trim()).filter(Boolean));
+    } else if (name === '--ci-failures' || name === '--test-failures' || name === '--fix-failures') {
+      if (value === null) return usage(`${name} needs a value`, jsonFlag);
+      const parsed = parseNonNegativeInt(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.ciFailures = parsed.value;
+    } else if (name === '--review-bounces') {
+      if (value === null) return usage('--review-bounces needs a value', jsonFlag);
+      const parsed = parseNonNegativeInt(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.reviewBounces = parsed.value;
+    } else if (name === '--first-use-failures') {
+      if (value === null) return usage('--first-use-failures needs a value', jsonFlag);
+      const parsed = parseNonNegativeInt(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.firstUseFailures = parsed.value;
+    } else if (name === '--tokens' || name === '--tokens-m') {
+      if (value === null) return usage(`${name} needs a value`, jsonFlag);
+      const parsed = parseNonNegativeNumber(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.ownTokens = name === '--tokens-m' ? parsed.value * 1_000_000 : parsed.value;
+    } else if (name === '--hours' || name === '--elapsed-hours' || name === '--elapsed-minutes') {
+      if (value === null) return usage(`${name} needs a value`, jsonFlag);
+      const parsed = parseNonNegativeNumber(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.workingHours = name === '--elapsed-minutes' ? parsed.value / 60 : parsed.value;
+    } else if (name === '--hops') {
+      if (value === null) return usage('--hops needs a value', jsonFlag);
+      const parsed = parseNonNegativeInt(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      cliOverrides.hops = parsed.value;
+    } else if (name === '--cap-usd') {
+      if (value === null) return usage('--cap-usd needs a value', jsonFlag);
+      const parsed = parseNonNegativeNumber(value, name);
+      if ('error' in parsed) return usage(parsed.error, jsonFlag);
+      if (parsed.value < ESCALATION_CAP_MIN_USD || parsed.value > ESCALATION_CAP_MAX_USD) {
+        return usage(`--cap-usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`, jsonFlag);
+      }
+      cliOverrides.capUsd = parsed.value;
+    } else if (name === '--providers' || name === '--provider') {
+      if (value === null) return usage(`${name} needs a value`, jsonFlag);
+      const parsed = parseProvidersList(value);
+      if (!parsed || parsed.length === 0) return usage(`unknown providers '${value}': use anthropic, openai, google`, jsonFlag);
+      cliOverrides.providers = parsed;
+    } else if (name === '--builder-provider') {
+      if (value === null) return usage('--builder-provider needs a value', jsonFlag);
+      const parsed = normalizeProviderName(value);
+      if (!parsed) return usage(`unknown builder provider '${value}': use anthropic, openai, or google`, jsonFlag);
+      cliOverrides.builderProvider = parsed;
+    } else if (name === '--input') {
+      if (value === null) return usage('--input needs a path or -', jsonFlag);
+      inputFile = value;
+    } else {
+      return usage(`unknown argument '${arg}' for classify`, jsonFlag);
+    }
+  }
+  return { jsonFlag, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides };
+}
+
+function runClassify(args: string[], env: StateRootEnv, platform: NodeJS.Platform, cwd: string): ModelsCliResult {
+  const parsed = parseClassifyArgs(args);
+  if ('code' in parsed) return parsed;
+  const { jsonFlag, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides } = parsed;
+
+  let baseInput: EscalationInput = {};
+  if (inputFile !== undefined) {
+    try {
+      baseInput = parseEscalationJson(readInputText(inputFile));
+    } catch (error) {
+      const msg = (error as Error).message;
+      return jsonFlag
+        ? { code: 1, stdout: `${JSON.stringify({ ok: false, error: msg }, null, 2)}\n`, stderr: '' }
+        : { code: 1, stdout: '', stderr: `gstack-models classify: ${msg}\n` };
+    }
+  }
+
+  let gitPaths: string[] = [];
+  if (useGitDiff) {
+    try {
+      gitPaths = readGitDiffPaths(cwd, gitBase);
+    } catch (error) {
+      const msg = (error as Error).message;
+      return jsonFlag
+        ? { code: 1, stdout: `${JSON.stringify({ ok: false, error: msg }, null, 2)}\n`, stderr: '' }
+        : { code: 1, stdout: '', stderr: `gstack-models classify: ${msg}\n` };
+    }
+  }
+
+  const merged: EscalationInput = {
+    ...baseInput,
+    ...cliOverrides,
+    paths: [...(baseInput.paths ?? []), ...gitPaths, ...paths],
+    tags: [...(baseInput.tags ?? []), ...tags],
+  };
+
+  try {
+    const decision = classifyEscalation(merged, { env, platform });
+    return { code: 0, stdout: `${JSON.stringify(decision, null, 2)}\n`, stderr: '' };
+  } catch (error) {
+    if (!(error instanceof ModelPolicyError)) throw error;
+    const errors: CliError[] = [error.toJSON()];
+    return jsonFlag
+      ? { code: 1, stdout: `${JSON.stringify(document(null, null, [], errors, env), null, 2)}\n`, stderr: '' }
+      : { code: 1, stdout: '', stderr: errors.map(renderError).join('') };
+  }
+}
+
 export function modelsMain(args: string[], env: StateRootEnv = process.env, platform: NodeJS.Platform = process.platform, cwd: string = process.cwd()): ModelsCliResult {
   const json = args.includes('--json');
   if (args.includes('--help') || args.includes('-h')) return { code: 0, stdout: MODELS_HELP, stderr: '' };
   const rest = [...args];
   const command = rest[0] === undefined || rest[0].startsWith('--') ? 'list' : rest.shift()!;
+  if (command === 'classify') return runClassify(rest, env, platform, cwd);
   if (command !== 'list' && command !== 'resolve') return usage(`unknown command '${command}'`, json);
   const options: Record<string, string> = {};
   while (rest.length) {
     const arg = rest.shift()!;
     if (arg === '--json') continue;
     const [name, inline] = arg.includes('=') ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)] : [arg, undefined];
-    if (command === 'list' || (name !== '--role' && name !== '--provider' && name !== '--request')) return usage(`unknown argument '${arg}' for ${command}`, json);
+    if (command === 'list' || (name !== '--role' && name !== '--provider' && name !== '--providers' && name !== '--request')) return usage(`unknown argument '${arg}' for ${command}`, json);
     if (options[name] !== undefined) return usage(`${name} given twice`, json);
     const value = inline ?? rest.shift();
     if (value === undefined || value === '' || value.startsWith('--')) return usage(`${name} needs a value`, json);
@@ -299,13 +564,21 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
   }
   const role = options['--role'];
   const providerArg = options['--provider'];
+  const providersArg = options['--providers'];
   const provider = parseProvider(providerArg);
   if (command === 'resolve') {
-    if (role !== 'plan-review' && role !== 'implementation' && role !== 'eval-arms' && role !== 'agent') return usage(role === undefined ? 'resolve needs --role plan-review|implementation|eval-arms|agent' : role === 'outside-voice' ? "unknown role 'outside-voice': the outside voice follows the harness, not the model policy (docs/model-policy.md#your-model-preference); use plan-review, implementation, eval-arms or agent" : `unknown role '${role}': use plan-review, implementation, eval-arms or agent`, json);
+    if (role !== 'plan-review' && role !== 'implementation' && role !== 'eval-arms' && role !== 'agent' && role !== 'escalation') {
+      return usage(role === undefined ? 'resolve needs --role plan-review|implementation|eval-arms|agent|escalation' : role === 'outside-voice' ? "unknown role 'outside-voice': the outside voice follows the harness, not the model policy (docs/model-policy.md#your-model-preference); use plan-review, implementation, eval-arms, agent or escalation" : `unknown role '${role}': use plan-review, implementation, eval-arms, agent or escalation`, json);
+    }
     if (role === 'agent') {
-      if (providerArg !== undefined) return usage('resolve --role agent takes no --provider; the preference names its provider', json);
+      if (providerArg !== undefined || providersArg !== undefined) return usage('resolve --role agent takes no --provider; the preference names its provider', json);
       return agentResult(env, platform, options['--request'], json);
     }
+    if (role === 'escalation') {
+      if (options['--request'] !== undefined) return usage('--request applies only to --role agent', json);
+      return escalationRoleResult(env, platform, providersArg ?? providerArg, json);
+    }
+    if (providersArg !== undefined) return usage('--providers applies only to --role escalation', json);
     if (options['--request'] !== undefined) return usage('--request applies only to --role agent', json);
     if (providerArg !== undefined && !provider) return usage(`unknown provider '${providerArg}': use anthropic or openai`, json);
     if (role === 'plan-review' && !provider) return usage('resolve --role plan-review needs --provider anthropic|openai (the opposing provider for your host)', json);

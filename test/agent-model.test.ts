@@ -51,7 +51,7 @@ describe('value grammar', () => {
 
   test('bin/gstack-config accepts and refuses exactly what the resolver does', () => {
     const e = env(tmp());
-    for (const value of ['host', 'Host', 'opus', 'OPUS', 'Sol', 'sonnet', 'terra', 'anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/a b', 'anthropic/']) {
+    for (const value of ['host', 'Host', 'opus', 'OPUS', 'Sol', 'sonnet', 'terra', 'neon', 'carbon', 'CARBON', 'google/gemini-4-carbon', 'gemini/gemini-4-carbon', 'google/gemini-4-carbon-preview', 'anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/a b', 'anthropic/']) {
       const r = config(e, ['set', 'agent_model', value]);
       expect(r.status === 0, value + r.stderr).toBe(parseAgentModel(value) !== null);
     }

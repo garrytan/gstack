@@ -283,7 +283,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
   },
   'office-hours': {
     skill: 'office-hours',
-    expectedSections: ['preflight.md', 'premises.md', 'alternatives.md', 'design-and-handoff.md', 'phase-2a-startup-diagnostic.md', 'phase-2b-builder-brainstorm.md', 'phase-2c-pivot-discovery.md', 'landscape.md'],
+    expectedSections: ['preflight.md', 'premises.md', 'alternatives.md', 'design-and-handoff.md', 'phase-2a-startup-diagnostic.md', 'phase-2b-builder-brainstorm.md', 'phase-2c-pivot-discovery.md', 'landscape.md', 'third-party-actions.md'],
     // This fixture fixes startup mode; both its diagnostic and closing must run.
     requiredReads: ['phase-2a-startup-diagnostic.md', 'design-and-handoff.md'],
     scenario: `Run office hours in STARTUP mode through the diagnostic, premise challenge,
