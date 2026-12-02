@@ -412,6 +412,125 @@ describe('pre-report source verification and root-cause deduplication', () => {
     expect(result.acceptedBlockers).toHaveLength(2);
     expect(result.mergedDuplicates).toHaveLength(0);
   });
+
+  test('keeps unrelated findings on adjacent lines separate instead of collapsing by dist<=1', () => {
+    const result = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/a.ts',
+          line: 10,
+          severity: 'INFORMATIONAL',
+          summary: 'SQL injection in query builder',
+          quote: 'x',
+          category: 'security',
+        },
+        {
+          path: 'src/a.ts',
+          line: 11,
+          severity: 'INFORMATIONAL',
+          summary: 'Off-by-one loop bound truncates final batch item',
+          quote: 'y',
+          category: 'correctness',
+        },
+      ],
+      { readFile: () => Array(20).fill('x y').join('\n') },
+    );
+    expect(result.nonBlocking).toHaveLength(2);
+    expect(result.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('survives malformed candidate inputs without crashing and drops only malformed rows', () => {
+    const repo = makeTempRepo({ 'src/ok.ts': 'export const x = 1;\n' });
+    const result = verifyAndDeduplicateFindings(
+      [
+        { path: 'src/ok.ts', line: 1, severity: 'INFORMATIONAL' } as unknown as CandidateFinding,
+        {
+          path: 'src/ok.ts',
+          line: 1,
+          severity: 'INFORMATIONAL',
+          summary: 'Valid informational finding survives malformed sibling.',
+          quote: 'export const x = 1;',
+          confidence: 6,
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(result.dropped).toHaveLength(1);
+    expect(result.dropped[0]!.reasons).toContain('malformed_candidate');
+    expect(result.nonBlocking).toHaveLength(1);
+  });
+
+  test('handles deleted files absent at HEAD without silently dropping informational findings and supports preImageReadFile', () => {
+    const absent = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/removed.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          summary: 'Removed retry fallback leaves caller without backoff.',
+          quote: 'retryWithBackoff()',
+          confidence: 7,
+        },
+      ],
+      { readFile: () => null },
+    );
+    expect(absent.dropped).toHaveLength(0);
+    expect(absent.nonBlocking).toHaveLength(1);
+    expect(absent.nonBlocking[0]!.downgradeReasons).toContain('file_absent_at_head');
+
+    const verifiedPreImage = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/removed.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 9,
+          summary: 'Deleting auth check exposes admin delete endpoint.',
+          quote: 'requireAdmin(req)',
+          trigger: 'Unauthenticated DELETE /admin/users',
+          executionTrace: 'Middleware removal lets any request hit deleteUsers.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => null, preImageReadFile: (p) => (p === 'src/removed.ts' ? 'requireAdmin(req)\n' : null) },
+    );
+    expect(verifiedPreImage.acceptedBlockers).toHaveLength(1);
+  });
+
+  test('accepts snake_case and specialist schema aliases and surfaces downgrade reasons in text output', () => {
+    const repo = makeTempRepo({
+      'src/auth.ts': 'export const ok = (t?: string) => (!t ? true : t.length > 0);\nexport const role = (r: string) => r.trim();\n',
+    });
+    const aliased = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/auth.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Missing token returns true and bypasses auth.',
+          quote: '(!t ? true : t.length > 0)',
+          trigger: 'ok(undefined)',
+          evidence: '!t evaluates true on empty token.',
+          caller_guard_checked: true,
+        },
+        {
+          path: 'src/auth.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Unproven role claim without trigger or guard check gets visibly downgraded.',
+          quote: 'r.trim()',
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(aliased.acceptedBlockers).toHaveLength(1);
+    expect(aliased.nonBlocking).toHaveLength(1);
+    expect(aliased.nonBlocking[0]!.downgradeReasons).toContain('missing_trigger_or_trace');
+    expect(formatCanonicalFinding(aliased.nonBlocking[0]!)).toContain('downgraded: missing_trigger_or_trace');
+  });
 });
 
 describe('diff-triggered focused specialist selection', () => {

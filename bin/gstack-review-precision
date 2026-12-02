@@ -29,11 +29,17 @@ function parseCandidateInput(raw: string): CandidateFinding[] {
     if (!Array.isArray(parsed)) throw new Error('Expected JSON array of candidate findings');
     return parsed as CandidateFinding[];
   }
-  return trimmed
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as CandidateFinding);
+  const out: CandidateFinding[] = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t) as CandidateFinding);
+    } catch {
+      out.push({ path: '', severity: 'INFORMATIONAL', summary: '' } as CandidateFinding);
+    }
+  }
+  return out;
 }
 
 async function runGate(args: string[]): Promise<void> {

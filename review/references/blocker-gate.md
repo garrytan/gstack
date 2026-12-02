@@ -43,3 +43,8 @@ Before emitting the final report:
 ## Executable helper
 
 When available, pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` to enforce anchor verification, quote matching, banned-class filtering, read-only calibration, and root-cause deduplication mechanically (skip if absent in stripped bundles).
+
+Each JSONL candidate accepts:
+- Required: `path` (relative path), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary`
+- Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `evidence`), `callerGuardChecked: true` (alias: `caller_guard_checked`), `confidence >= 7`
+- Optional: `secondaryPaths` (alias `secondary_paths`: `[{ "path": "...", "line": N }]`), `category`, `specialist`, `fix`. Downgraded CRITICALs print `downgraded: <reason>` in `--format text`.

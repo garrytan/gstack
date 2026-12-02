@@ -25,6 +25,7 @@ export interface CandidateFinding {
   path: string;
   line?: number;
   secondaryPaths?: SecondaryPathAnchor[];
+  secondary_paths?: SecondaryPathAnchor[];
   severity: ReviewSeverity;
   blocking?: boolean;
   confidence?: number;
@@ -34,21 +35,30 @@ export interface CandidateFinding {
   quote?: string;
   trigger?: string;
   executionTrace?: string;
+  execution_trace?: string;
+  trace?: string;
+  evidence?: string;
   callerGuardChecked?: boolean;
+  caller_guard_checked?: boolean;
   callerGuardEvidence?: string;
+  caller_guard_evidence?: string;
   codeTracedProof?: boolean;
   testsExecuted?: boolean;
   sandboxReadOnly?: boolean;
+  sandbox_read_only?: boolean;
   rootCauseKey?: string;
+  root_cause_key?: string;
   advisory?: boolean;
   fix?: string;
 }
 
 export type BlockerRejectionReason =
+  | 'malformed_candidate'
   | 'advisory_finding'
   | 'missing_primary_line_anchor'
   | 'missing_secondary_line_anchor'
   | 'invalid_secondary_line_anchor'
+  | 'file_absent_at_head'
   | 'missing_source_quote'
   | 'source_quote_mismatch'
   | 'missing_trigger_or_trace'
@@ -84,6 +94,7 @@ export interface CanonicalFinding {
   executionTrace?: string;
   callerGuardEvidence?: string;
   calibratedReadOnly: boolean;
+  downgradeReasons?: BlockerRejectionReason[];
   fix?: string;
   rootCauseKey: string;
 }
@@ -101,6 +112,7 @@ export interface MergedDuplicate {
 
 export interface PrecisionFilterOptions {
   readFile?: (relativePath: string) => string | null;
+  preImageReadFile?: (relativePath: string) => string | null;
   repoRoot?: string;
   sandboxReadOnly?: boolean;
   lineWindow?: number;
@@ -196,18 +208,49 @@ export function formatAnchor(anchor: Pick<PathLineAnchor, 'path' | 'line'>): str
   return anchor.path + ':' + String(anchor.line);
 }
 
+function firstString(...vals: Array<string | undefined>): string | undefined {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  return undefined;
+}
+
+function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.path !== 'string' || typeof raw.summary !== 'string' || !raw.summary.trim()) return null;
+  if (raw.severity !== 'CRITICAL' && raw.severity !== 'INFORMATIONAL') return null;
+  return {
+    ...raw,
+    executionTrace: firstString(raw.executionTrace, raw.execution_trace, raw.trace, raw.evidence),
+    callerGuardChecked: typeof raw.callerGuardChecked === 'boolean' ? raw.callerGuardChecked : typeof raw.caller_guard_checked === 'boolean' ? raw.caller_guard_checked : undefined,
+    callerGuardEvidence: firstString(raw.callerGuardEvidence, raw.caller_guard_evidence),
+    secondaryPaths: Array.isArray(raw.secondaryPaths) ? raw.secondaryPaths : Array.isArray(raw.secondary_paths) ? raw.secondary_paths : undefined,
+    sandboxReadOnly: typeof raw.sandboxReadOnly === 'boolean' ? raw.sandboxReadOnly : typeof raw.sandbox_read_only === 'boolean' ? raw.sandbox_read_only : undefined,
+    rootCauseKey: firstString(raw.rootCauseKey, raw.root_cause_key),
+  };
+}
+
 export function extractAnchors(finding: CandidateFinding): {
   anchors: PathLineAnchor[];
   missingPrimary: boolean;
   missingSecondary: boolean;
 } {
   const anchors: PathLineAnchor[] = [];
-  const primary = validatePathLineAnchor(finding.path, finding.line, 'primary');
+  const primary = typeof finding.path === 'string'
+    ? validatePathLineAnchor(finding.path, finding.line, 'primary')
+    : null;
   if (primary) anchors.push(primary);
 
   let missingSecondary = false;
-  for (const sec of finding.secondaryPaths ?? []) {
-    const valid = validatePathLineAnchor(sec.path, sec.line, 'secondary');
+  const secondaries = Array.isArray(finding.secondaryPaths)
+    ? finding.secondaryPaths
+    : Array.isArray(finding.secondary_paths)
+      ? finding.secondary_paths
+      : [];
+  for (const sec of secondaries) {
+    const valid = sec && typeof sec.path === 'string'
+      ? validatePathLineAnchor(sec.path, sec.line, 'secondary')
+      : null;
     if (valid) anchors.push(valid);
     else missingSecondary = true;
   }
@@ -284,9 +327,22 @@ export function detectBannedBlockerClass(finding: CandidateFinding): BlockerReje
 }
 
 export function evaluateBlockerGate(
-  finding: CandidateFinding,
-  opts: Pick<PrecisionFilterOptions, 'readFile' | 'repoRoot' | 'sandboxReadOnly' | 'lineWindow'> = {},
+  rawFinding: CandidateFinding,
+  opts: Pick<PrecisionFilterOptions, 'readFile' | 'preImageReadFile' | 'repoRoot' | 'sandboxReadOnly' | 'lineWindow'> = {},
 ): BlockerGateDecision {
+  const finding = normalizeCandidate(rawFinding);
+  if (!finding) {
+    return {
+      action: 'drop',
+      blocking: false,
+      severity: 'INFORMATIONAL',
+      reasons: ['malformed_candidate'],
+      anchors: [],
+      calibratedReadOnly: false,
+      sourceVerified: null,
+    };
+  }
+
   const reader = opts.readFile ?? (opts.repoRoot ? defaultRepoReader(opts.repoRoot) : undefined);
   const { anchors, missingPrimary, missingSecondary } = extractAnchors(finding);
   const reasons: BlockerRejectionReason[] = [];
@@ -295,20 +351,37 @@ export function evaluateBlockerGate(
   if (missingPrimary) reasons.push('missing_primary_line_anchor');
   if (missingSecondary) reasons.push('missing_secondary_line_anchor');
 
-  const quote = finding.quote?.trim() ?? '';
+  const quote = typeof finding.quote === 'string' ? finding.quote.trim() : '';
   let sourceVerified: boolean | null = null;
   if (!quote) {
     reasons.push('missing_source_quote');
   } else if (reader && anchors[0]) {
-    sourceVerified = verifyQuoteAgainstSource(
-      anchors[0].path,
-      anchors[0].line,
-      quote,
-      reader,
-      opts.lineWindow ?? 2,
-    );
-    if (!sourceVerified) {
-      reasons.push('source_quote_mismatch');
+    const headSource = reader(anchors[0].path);
+    if (headSource === null) {
+      if (opts.preImageReadFile) {
+        sourceVerified = verifyQuoteAgainstSource(
+          anchors[0].path,
+          anchors[0].line,
+          quote,
+          opts.preImageReadFile,
+          opts.lineWindow ?? 2,
+        );
+        if (!sourceVerified) reasons.push('source_quote_mismatch');
+      } else {
+        sourceVerified = false;
+        reasons.push('file_absent_at_head');
+      }
+    } else {
+      sourceVerified = verifyQuoteAgainstSource(
+        anchors[0].path,
+        anchors[0].line,
+        quote,
+        () => headSource,
+        opts.lineWindow ?? 2,
+      );
+      if (!sourceVerified) {
+        reasons.push('source_quote_mismatch');
+      }
     }
   }
 
@@ -439,7 +512,6 @@ function sameRootCause(
 
   if (existingPrimary.path === candidatePrimary.path) {
     const dist = Math.abs(existingPrimary.line - candidatePrimary.line);
-    if (dist <= 1) return true;
     if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, existing.category, candidate.category))) {
       return true;
     }
@@ -480,20 +552,23 @@ export function verifyAndDeduplicateFindings(
   const mergedDuplicates: MergedDuplicate[] = [];
   const canonicals: CanonicalFinding[] = [];
 
-  for (const finding of findings) {
-    const decision = evaluateBlockerGate(finding, opts);
+  for (const rawFinding of findings) {
+    const decision = evaluateBlockerGate(rawFinding, opts);
     if (decision.action === 'drop') {
-      dropped.push({ finding, reasons: decision.reasons });
+      dropped.push({ finding: rawFinding, reasons: decision.reasons });
       continue;
     }
+    const finding = normalizeCandidate(rawFinding)!;
 
     const primary = decision.anchors[0];
     if (!primary) {
-      dropped.push({ finding, reasons: ['missing_primary_line_anchor'] });
+      dropped.push({ finding: rawFinding, reasons: ['missing_primary_line_anchor'] });
       continue;
     }
 
-    const sourceLabel = finding.specialist?.trim() || 'core';
+    const sourceLabel = typeof finding.specialist === 'string' && finding.specialist.trim()
+      ? finding.specialist.trim()
+      : 'core';
     const key = rootCauseSignature(finding, primary);
     const existing = canonicals.find((c) => sameRootCause(c, finding, decision.anchors, key, proximity));
 
@@ -533,7 +608,13 @@ export function verifyAndDeduplicateFindings(
       executionTrace: finding.executionTrace?.trim(),
       callerGuardEvidence: finding.callerGuardEvidence?.trim(),
       calibratedReadOnly: decision.calibratedReadOnly,
-      fix: finding.fix?.trim(),
+      downgradeReasons:
+        !decision.blocking && (finding.blocking === true || finding.severity === 'CRITICAL') && decision.reasons.length > 0
+          ? decision.reasons
+          : decision.reasons.includes('file_absent_at_head')
+            ? ['file_absent_at_head']
+            : undefined,
+      fix: typeof finding.fix === 'string' ? finding.fix.trim() : undefined,
       rootCauseKey: key,
     });
   }
@@ -683,6 +764,7 @@ export function formatCanonicalFinding(finding: CanonicalFinding): string {
   const tag = finding.blocking ? 'CRITICAL' : 'INFORMATIONAL';
   const blockingFlag = finding.blocking ? 'yes' : 'no';
   const confirmed = finding.confirmedBy.length > 1 ? ', confirmed by: ' + finding.confirmedBy.join('+') : '';
+  const downgraded = finding.downgradeReasons?.length ? ', downgraded: ' + finding.downgradeReasons.join(',') : '';
   const fixLine = finding.fix ? '\n  Fix: ' + finding.fix : '';
-  return '[' + tag + '] (confidence: ' + String(finding.confidence) + '/10, blocking: ' + blockingFlag + confirmed + ') ' + anchorText + ' — ' + finding.summary + fixLine;
+  return '[' + tag + '] (confidence: ' + String(finding.confidence) + '/10, blocking: ' + blockingFlag + confirmed + downgraded + ') ' + anchorText + ' — ' + finding.summary + fixLine;
 }
