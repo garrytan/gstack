@@ -121,6 +121,13 @@
       "plan": "GEVA-2 registry row R56-11 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
       "seed": "GEVA-2, 2026-11-02: devex-review: untested (never measured)"
     },
+    "digital-twin": {
+      "status": "untested",
+      "plan": "docs/evals/digital-twin-prereg.md",
+      "reason": "new opt-in skill for headless end-to-end testing with contract-checked local service fakes and observed receipts; offline receipt verifier and Stripe demo are unit-tested while frontier agent lift is scheduled for evaluation",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-15"
+    },
     "diagram": {
       "status": "untested",
       "grandfathered": true,

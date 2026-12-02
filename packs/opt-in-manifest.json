@@ -84,13 +84,14 @@
     },
     "dev-tools": {
       "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 14,
+      "count": 15,
       "skills": [
         "claude-code",
         "codex",
         "deslop-shared-libs",
         "devex-review",
         "diagram",
+        "digital-twin",
         "document-generate",
         "guard",
         "make-pdf",
@@ -255,6 +256,14 @@
       "description": "Turn an English description (or mermaid source) into a diagram triplet: the source, an editable .excalidraw file you can open on excalidraw.com, and rendered SVG + PNG. Use for: make a diagram, draw a diagram. (gstack)",
       "path": "diagram/SKILL.md",
       "template_path": "diagram/SKILL.md.tmpl"
+    },
+    {
+      "name": "digital-twin",
+      "dir": "digital-twin",
+      "pack": "dev-tools",
+      "description": "Headless end-to-end tests with local, contract-checked fakes of Stripe, Slack, GitHub and other APIs. Use for: mock stripe, test webhooks. (gstack)",
+      "path": "digital-twin/SKILL.md",
+      "template_path": "digital-twin/SKILL.md.tmpl"
     },
     {
       "name": "document-generate",

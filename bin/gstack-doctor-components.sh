@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful claude-code context-restore context-save design-shotgun deslop-shared-libs document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -66,7 +66,7 @@ gstack_doctor_skill_requires() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
-    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
+    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
   esac
@@ -78,7 +78,7 @@ gstack_doctor_skill_optional() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
-    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
+    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
   esac
@@ -490,6 +490,27 @@ gstack_result_anchor() {
     PREGATE_CONFIG_INVALID) printf '%s' 'pregate-config-invalid' ;;
     PREGATE_SECRETS) printf '%s' 'pregate-secrets' ;;
     PREGATE_PIN_REFUSED) printf '%s' 'pregate-pin-refused' ;;
+    E2E_USAGE) printf '%s' 'e2e-usage' ;;
+    E2E_INPUT_VERSION) printf '%s' 'e2e-input-version' ;;
+    E2E_SECRET_DETECTED) printf '%s' 'e2e-secret-detected' ;;
+    E2E_INTERNAL) printf '%s' 'e2e-internal' ;;
+    E2E_SCENARIO_FAILED) printf '%s' 'e2e-scenario-failed' ;;
+    E2E_TIMEOUT) printf '%s' 'e2e-timeout' ;;
+    E2E_ZERO_RUN) printf '%s' 'e2e-zero-run' ;;
+    E2E_CONTRACT_VIOLATION) printf '%s' 'e2e-contract-violation' ;;
+    E2E_UNMATCHED_ROUTE) printf '%s' 'e2e-unmatched-route' ;;
+    E2E_TWIN_UNUSED) printf '%s' 'e2e-twin-unused' ;;
+    E2E_NON_LOOPBACK_TWIN) printf '%s' 'e2e-non-loopback-twin' ;;
+    E2E_LIVE_PARITY_STALE) printf '%s' 'e2e-live-parity-stale' ;;
+    E2E_LIVE_PARITY_UNVERIFIED) printf '%s' 'e2e-live-parity-unverified' ;;
+    E2E_MISSING_RUN) printf '%s' 'e2e-missing-run' ;;
+    E2E_SELF_REPORTED) printf '%s' 'e2e-self-reported' ;;
+    E2E_TREE_DIRTY) printf '%s' 'e2e-tree-dirty' ;;
+    E2E_STALE_RECEIPT) printf '%s' 'e2e-stale-receipt' ;;
+    E2E_CONTRACT_PIN_CHANGED) printf '%s' 'e2e-contract-pin-changed' ;;
+    E2E_CONTRACT_UNVERIFIED) printf '%s' 'e2e-contract-unverified' ;;
+    E2E_PARTIAL_SKIP) printf '%s' 'e2e-partial-skip' ;;
+    E2E_LOG_OVERSIZE) printf '%s' 'e2e-log-oversize' ;;
     *) return 1 ;;
   esac
 }

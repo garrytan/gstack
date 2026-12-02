@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import type { ResultCodeName } from './result-codes';
 import type { BoundLaneException } from './test-lane-exception';
 import { withFileLock } from './spend-ledger';
+import { E2E_RECEIPT_SCHEMA } from './e2e-receipt';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type Disposition = 'open' | 'accepted' | 'partially_accepted' | 'rejected' | 'deferred' | 'fixed';
@@ -305,12 +306,13 @@ export const ARTIFACT_SCHEMAS = {
       issues: { type: 'object', properties: { fixes: { type: 'array', items: { type: 'integer' } }, refs: { type: 'array', items: { type: 'integer' } }, flakes: { type: 'array', items: { type: 'object', required: ['issue', 'run'], properties: { issue: { type: 'integer' }, run: str } } }, related: { type: 'array', items: { type: 'object', required: ['pr', 'author', 'closes'], properties: { pr: { type: 'integer' }, repo: str, author: str, closes: { type: 'array', items: { type: 'integer' } }, supersedes: { type: 'boolean' }, credit: { type: 'boolean' } } } } } },
     },
   },
+  'e2e-receipt': E2E_RECEIPT_SCHEMA,
 } as const satisfies Record<string, Schema>;
 
 export type ArtifactName = keyof typeof ARTIFACT_SCHEMAS;
 export const ARTIFACT_NAMES = Object.keys(ARTIFACT_SCHEMAS) as ArtifactName[];
 export const SCHEMA_VERSIONS: Record<ArtifactName, number> = {
-  findings: 1, decisions: 1, tasks: 2, timing: 1, run: 1, pregate: 1, 'ship-receipt': 1,
+  findings: 1, decisions: 1, tasks: 2, timing: 1, run: 1, pregate: 1, 'ship-receipt': 1, 'e2e-receipt': 1,
 };
 
 /** JSON Schema document for one artifact, as `gstack-artifact schema <name>` prints it. */

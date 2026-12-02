@@ -20,6 +20,7 @@ import { BROWSE_RESULT_CODES } from './result-codes-browse';
 import { CLEAN_RESULT_CODES } from './result-codes-clean';
 import { PLAIN_RESULT_CODES } from './result-codes-plain';
 import { PREGATE_POLICY_RESULT_CODES } from './result-codes-pregate';
+import { E2E_RESULT_CODES } from './result-codes-e2e';
 
 export interface ResultCode {
   /** Stable `<a id>` in docs/troubleshooting.md. */
@@ -764,6 +765,7 @@ export const RESULT_CODES = {
   ...CLEAN_RESULT_CODES,
   ...PLAIN_RESULT_CODES,
   ...PREGATE_POLICY_RESULT_CODES,
+  ...E2E_RESULT_CODES,
 } as const satisfies Record<string, ResultCode>;
 
 export type ResultCodeName = keyof typeof RESULT_CODES;

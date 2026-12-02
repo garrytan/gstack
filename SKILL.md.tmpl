@@ -109,6 +109,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to find, stop or rotate runaway agent threads, or for a token sweep → invoke `/runaway-stopper`
 - User asks what gstack has learned, "show learnings" → invoke `/learn`
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
+- User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
 - User asks for code quality dashboard, "health check" → invoke `/health`{{VOICE_TRIGGER_ROUTING}}
 
 **Route only to skills in your available-skills list.** A rule above whose skill is
