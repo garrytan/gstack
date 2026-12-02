@@ -627,6 +627,36 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(promptCodexModeRes.waived).toEqual(['outside-voice']);
       expect(promptCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
 
+      // Native slash <command-args>--no-voice</command-args> auto-waives
+      const slashArgsRes = checkContract(
+        parseTranscript([slash('review', '--no-voice'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(slashArgsRes.met).toBe(true);
+      expect(slashArgsRes.waived).toEqual(['outside-voice']);
+      expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // Negated prose mentioning --no-voice does NOT waive
+      const negatedProseRes = checkContract(
+        parseTranscript([user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(negatedProseRes.met).toBe(false);
+      expect(negatedProseRes.missing).toEqual(['outside-voice']);
+
+      // Pure checkContract without opts.env ignores ambient config/env (preserves historical report replay)
+      const pureRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+      );
+      expect(pureRes.met).toBe(false);
+      expect(pureRes.missing).toEqual(['outside-voice']);
+
       // Parenthetical CODEX_MODE skip (e.g. CODEX_MODE: disabled (consent_missing)) counts as met
       const parenSkipRes = checkContract(
         parseTranscript([
@@ -642,6 +672,25 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(parenSkipRes.met).toBe(true);
       expect(parenSkipRes.waived).toEqual([]);
       expect(parenSkipRes.items[0]).toMatchObject({ status: 'met' });
+
+      // >300-line multi-scope diff enforces all 5 scope specialists without a 4-specialist cap
+      const fiveScopeContract = {
+        version: 1 as const,
+        items: [{ id: 'specialists-dispatched', kind: 'selected_specialists_dispatched' as const, marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } }],
+      };
+      const fiveScopeLines = [
+        slash('review'),
+        tool('s1', 'Bash', { command: 'gstack-diff-scope' }),
+        result('s1', 'DIFF_LINES: 380\nSCOPE_AUTH=true\nSCOPE_MIGRATIONS=true\nSCOPE_STATE_MACHINE=true\nSCOPE_API=true\nSCOPE_FRONTEND=true\n'),
+        tool('a1', 'Agent', { description: 'Security specialist', prompt: 'Read review/specialists/security.md' }), result('a1', 'NO FINDINGS'),
+        tool('a2', 'Agent', { description: 'Data migration specialist', prompt: 'Read review/specialists/data-migration.md' }), result('a2', 'NO FINDINGS'),
+        tool('a3', 'Agent', { description: 'State machines specialist', prompt: 'Read review/specialists/state-machines.md' }), result('a3', 'NO FINDINGS'),
+        tool('a4', 'Agent', { description: 'API contract specialist', prompt: 'Read review/specialists/api-contract.md' }), result('a4', 'NO FINDINGS'),
+        tool('a5', 'Agent', { description: 'Red team', prompt: 'Read review/specialists/red-team.md' }), result('a5', 'NO FINDINGS'),
+      ];
+      const fiveScopeRes = checkContract(parseTranscript(fiveScopeLines.join('\n')), 'review', fiveScopeContract);
+      expect(fiveScopeRes.met).toBe(false);
+      expect(fiveScopeRes.items[0].detail).toContain('design');
     } finally {
       fs.rmSync(disabledState, { recursive: true, force: true });
       fs.rmSync(enabledState, { recursive: true, force: true });

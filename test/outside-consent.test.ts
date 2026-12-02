@@ -175,6 +175,15 @@ describe('API sends: gstack-outside-voice and the unattended runner', () => {
       expect(r.stdout).toContain('OUTSIDE_STATUS: not_run reason=consent_missing provider=api');
       expect(JSON.parse(fs.readFileSync(path.join(f.dir, 'out.md.meta.json'), 'utf8'))).toMatchObject({ status: 'not_run', reason: 'consent_missing' });
     }
+    for (const extra of [{ GSTACK_NO_VOICE: '1' }, { CODEX_MODE: 'disabled' }]) {
+      const f = fixture('enabled');
+      Object.assign(f.env, extra);
+      fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');
+      const before = requests;
+      const r = await outsideVoice(f, path.join(f.dir, 'prompt.md'), path.join(f.dir, 'out.md'));
+      expect([r.status, requests - before]).toEqual([3, 0]);
+      expect(r.stdout).toContain('OUTSIDE_STATUS: not_run reason=consent_missing provider=api');
+    }
     const f = fixture('enabled');
     fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');
     const before = requests;

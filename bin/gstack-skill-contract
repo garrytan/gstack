@@ -79,7 +79,7 @@ function check(args: string[]): never {
   let result: CheckResult;
   try {
     if (readError) throw readError;
-    result = checkContract(transcript as Transcript, skill, found.contract);
+    result = checkContract(transcript as Transcript, skill, found.contract, { env: process.env });
   } catch (e) {
     if (e instanceof StateError) die(EXIT.STATE_ERROR, `SKILL_CONTRACT_STATE_ERROR ${e.file}: ${e.why}`);
     if (e instanceof UnknownShape) die(EXIT.UNKNOWN_SHAPE, `SKILL_CONTRACT_UNKNOWN_SHAPE ${transcriptPath}: ${e.message}`);

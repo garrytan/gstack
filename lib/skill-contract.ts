@@ -21,7 +21,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
-import { readStoredCodexReviews } from './outside-consent';
+import { envOutsideVoiceDisabled, readStoredCodexReviews } from './outside-consent';
 import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
@@ -514,7 +514,7 @@ function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null): 
   if (sm === 'true' || sm === 'unknown') add('state-machines');
   if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
   if (bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
-  return size !== null && size > 300 ? req.slice(0, 4) : req;
+  return req;
 }
 
 function inferredSpecialistDispatches(agents: ToolUse[], excluded: string[] = []): string[] {
@@ -760,33 +760,51 @@ export interface CheckResult {
   pendingAgents: string[];
 }
 
-const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(])--no-voice(?=$|[\s"'`),.:;])/i;
-const CODEX_MODE_DISABLED_RE = /(?:^|[\s"'`(])CODEX_MODE\s*[=:]\s*disabled(?=$|[\s"'`),.:;])/i;
+const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(>])--no-voice(?=$|[\s"'`),.:;<])/i;
+const CODEX_MODE_DISABLED_RE = /(?:^|[\s"'`(>])CODEX_MODE\s*[=:]\s*disabled(?=$|[\s"'`),.:;<])/i;
+const COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
+const NEGATED_OPT_PREFIX = /\b(?:not|don'?t|do\s+not|never|without|avoid|ignore|why\s+(?:is|does|was))\b[^\n.;!?]{0,24}$/i;
 
-function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env: NodeJS.ProcessEnv): string | undefined {
+function matchFlagUnnegated(text: string, re: RegExp, allowNegationCheck: boolean): boolean {
+  const m = re.exec(text);
+  if (!m) return false;
+  if (!allowNegationCheck) return true;
+  const before = text.slice(Math.max(0, m.index - 40), m.index);
+  return !NEGATED_OPT_PREFIX.test(before);
+}
+
+function flagReasonFromText(text: string, strictArgs: boolean): string | undefined {
+  if (matchFlagUnnegated(text, NO_VOICE_FLAG_RE, !strictArgs)) return '--no-voice';
+  if (matchFlagUnnegated(text, CODEX_MODE_DISABLED_RE, !strictArgs)) return 'CODEX_MODE=disabled';
+  return undefined;
+}
+
+function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env?: NodeJS.ProcessEnv): string | undefined {
   const loadEvent = events[load.at];
   if (loadEvent && isToolUse(loadEvent) && typeof loadEvent.input.args === 'string') {
-    if (NO_VOICE_FLAG_RE.test(loadEvent.input.args)) return '--no-voice';
-    if (CODEX_MODE_DISABLED_RE.test(loadEvent.input.args)) return 'CODEX_MODE=disabled';
+    const r = flagReasonFromText(loadEvent.input.args, true);
+    if (r) return r;
   }
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
     if (e.kind === 'prompt') {
-      if (NO_VOICE_FLAG_RE.test(e.text)) return '--no-voice';
-      if (CODEX_MODE_DISABLED_RE.test(e.text)) return 'CODEX_MODE=disabled';
+      const cmdArgs = COMMAND_ARGS_RE.exec(e.text);
+      const r = cmdArgs ? flagReasonFromText(cmdArgs[1], true) : flagReasonFromText(e.text, false);
+      if (r) return r;
       break;
     }
   }
-  const envNoVoice = (env.GSTACK_NO_VOICE ?? '').trim().toLowerCase();
-  if (envNoVoice === '1' || envNoVoice === 'true') return '--no-voice';
-  if ((env.CODEX_MODE ?? '').trim().toLowerCase() === 'disabled') return 'CODEX_MODE=disabled';
-  if (readStoredCodexReviews(env).value === 'disabled') return 'codex_reviews=disabled';
+  if (env) {
+    const envDisabled = envOutsideVoiceDisabled(env);
+    if (envDisabled) return envDisabled;
+    if (readStoredCodexReviews(env).value === 'disabled') return 'codex_reviews=disabled';
+  }
   return undefined;
 }
 
 /**
  * The contract against one run of the skill: from its load (the last one, or the one at loadLine) to its next load.
- * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure: same transcript, same result.
+ * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure of ambient state unless opts.env is passed.
  */
 export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv } = {}): CheckResult {
   const events = t.events;
@@ -797,9 +815,8 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
-  const env = opts.env ?? process.env;
   const outsideVoiceAutoWaive = load && contract.items.some(i => i.kind === 'outside_voice')
-    ? outsideVoiceAutoWaiveReason(events, load, env)
+    ? outsideVoiceAutoWaiveReason(events, load, opts.env)
     : undefined;
   const { statusLine, pendingQuestion, finalText } = turnEnd(t);
   const exitMarker = new RegExp(`^[ \\t>*_-]*${markerPattern(DEFAULT_MATCHERS.earlyExit).source}`, 'im');

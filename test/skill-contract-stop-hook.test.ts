@@ -338,15 +338,15 @@ describe('never blocks the wrong turn', () => {
       );
       expect(rDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
 
-      // 2. codex_reviews: enabled + --no-voice in prompt -> no block
+      // 2. codex_reviews: enabled + --no-voice in slash <command-args> -> no block
       fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: enabled\n');
       const rNoVoice = runHook(
         CONTRACT_HOOK,
         payload(
-          transcript([user('Please run /review --no-voice'), tool('s1', 'Skill', { skill: 'review' }), doneText], 'review-ov-novoice.jsonl'),
+          transcript([slash('review', '--no-voice'), doneText], 'review-ov-novoice.jsonl'),
           { session_id: 'sess-ov-novoice' },
         ),
-        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
       );
       expect(rNoVoice).toEqual({ code: 0, stdout: '', stderr: '' });
 
@@ -354,7 +354,7 @@ describe('never blocks the wrong turn', () => {
       const rCodexModeDisabled = runHook(
         CONTRACT_HOOK,
         payload(transcript([slash('review'), doneText], 'review-ov-codex-disabled.jsonl'), { session_id: 'sess-ov-codex-disabled' }),
-        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: 'disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: 'disabled', GSTACK_NO_VOICE: '' }),
       );
       expect(rCodexModeDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
 
@@ -362,7 +362,7 @@ describe('never blocks the wrong turn', () => {
       const rMissing = runHook(
         CONTRACT_HOOK,
         payload(transcript([slash('review'), doneText], 'review-ov-missing.jsonl'), { session_id: 'sess-ov-missing' }),
-        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
       );
       expect(rMissing.code).toBe(0);
       expect(JSON.parse(rMissing.stdout)).toMatchObject({ decision: 'block' });
