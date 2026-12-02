@@ -540,6 +540,93 @@ describe('checkContract is a pure function of the transcript', () => {
     ).met).toBe(true);
   });
 
+  test('outside_voice auto-waives when codex_reviews=disabled or --no-voice is passed, and accepts parenthetical CODEX_MODE skip (GST-4817)', () => {
+    const ovContract = {
+      version: 1 as const,
+      items: [{ id: 'outside-voice', kind: 'outside_voice' as const, pass: 'adversarial' }],
+    };
+    const disabledState = tmpDir('gstack-ov-disabled-');
+    const enabledState = tmpDir('gstack-ov-enabled-');
+    try {
+      fs.writeFileSync(path.join(disabledState, 'config.yaml'), 'codex_reviews: disabled\n');
+      fs.writeFileSync(path.join(enabledState, 'config.yaml'), 'codex_reviews: enabled\n');
+
+      // Enabled config with no probe/voice still reports missing
+      const missingRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(missingRes.met).toBe(false);
+      expect(missingRes.missing).toEqual(['outside-voice']);
+
+      // Disabled config auto-waives outside-voice so contract is met without blocking
+      const disabledRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: disabledState } },
+      );
+      expect(disabledRes.met).toBe(true);
+      expect(disabledRes.missing).toEqual([]);
+      expect(disabledRes.waived).toEqual(['outside-voice']);
+      expect(disabledRes.items[0]).toMatchObject({ id: 'outside-voice', status: 'waived', reason: 'codex_reviews=disabled' });
+
+      // --no-voice in user prompt auto-waives even when codex_reviews=enabled
+      const promptFlagRes = checkContract(
+        parseTranscript([user('Run /review --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptFlagRes.met).toBe(true);
+      expect(promptFlagRes.waived).toEqual(['outside-voice']);
+      expect(promptFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // --no-voice in Skill tool args auto-waives
+      const skillArgsRes = checkContract(
+        parseTranscript([user('Review my branch'), tool('sk1', 'Skill', { skill: 'review', args: '--no-voice' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(skillArgsRes.met).toBe(true);
+      expect(skillArgsRes.waived).toEqual(['outside-voice']);
+      expect(skillArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // GSTACK_NO_VOICE=1 env auto-waives
+      const envFlagRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, GSTACK_NO_VOICE: '1' } },
+      );
+      expect(envFlagRes.met).toBe(true);
+      expect(envFlagRes.waived).toEqual(['outside-voice']);
+      expect(envFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // Parenthetical CODEX_MODE skip (e.g. CODEX_MODE: disabled (consent_missing)) counts as met
+      const parenSkipRes = checkContract(
+        parseTranscript([
+          slash('review'),
+          tool('p1', 'Bash', { command: 'gstack-codex-probe' }),
+          result('p1', 'CODEX_MODE: disabled (consent_missing)\n'),
+          say('Pre-Landing Review: No issues found.'),
+        ].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(parenSkipRes.met).toBe(true);
+      expect(parenSkipRes.waived).toEqual([]);
+      expect(parenSkipRes.items[0]).toMatchObject({ status: 'met' });
+    } finally {
+      fs.rmSync(disabledState, { recursive: true, force: true });
+      fs.rmSync(enabledState, { recursive: true, force: true });
+    }
+  });
+
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
     const reviewMissing = check([slash('review'), say('Pre-Landing Review: 1 critical issue found.\n```json\n[{"severity":"CRITICAL"}]\n```\nGate edits: none')], 'review');
     expect(reviewMissing.met).toBe(false);

@@ -10,8 +10,7 @@ import {
   defaultRepoReader,
   detectBannedBlockerClass,
   evaluateBlockerGate,
-  LARGE_DIFF_CAP_THRESHOLD,
-  LARGE_DIFF_MAX_DOMAIN_SPECIALISTS,
+
   extractAnchors,
   formatAnchor,
   formatCanonicalFinding,
@@ -937,10 +936,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(simp?.advisoryOnly).toBe(true);
   });
 
-  test('caps >300-line multi-domain diffs to <=4 matched domain specialists plus red-team and skips advisories when no domain trigger hits', () => {
-    expect(LARGE_DIFF_CAP_THRESHOLD).toBe(300);
-    expect(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS).toBe(4);
-
+  test('restores full >300-line multi-domain specialist dispatch without fan-out cap (GST-4817)', () => {
     const broadDiff = selectDiffTriggeredSpecialists({
       changedPaths: [
         'src/auth/session.ts',
@@ -960,25 +956,25 @@ describe('diff-triggered focused specialist selection', () => {
         SCOPE_BACKEND: 'true',
       },
     });
-    const nonRedTeam = broadDiff.selected.filter((s) => s.name !== 'red-team');
-    expect(nonRedTeam.length).toBeLessThanOrEqual(4);
-    expect(nonRedTeam.map((s) => s.name)).toEqual(['security', 'data-migration', 'api-contract', 'state-machines']);
-    expect(broadDiff.selected.map((s) => s.name)).toContain('red-team');
-    expect(broadDiff.skipped.some((s) => s.name === 'performance' && s.reason.includes('fan-out cap'))).toBe(true);
-    expect(broadDiff.skipped.some((s) => s.name === 'simplification' && s.reason.includes('fan-out cap'))).toBe(true);
-    expect(broadDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
+    const selectedNames = broadDiff.selected.map((s) => s.name);
+    expect(selectedNames).toContain('security');
+    expect(selectedNames).toContain('data-migration');
+    expect(selectedNames).toContain('api-contract');
+    expect(selectedNames).toContain('design');
+    expect(selectedNames).toContain('performance');
+    expect(selectedNames).toContain('state-machines');
+    expect(selectedNames).toContain('testing');
+    expect(selectedNames).toContain('simplification');
+    expect(selectedNames).toContain('red-team');
+    expect(selectedNames).not.toContain('maintainability');
+    expect(broadDiff.skipped.some((s) => s.reason.includes('fan-out cap'))).toBe(false);
 
     const genericLargeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format-text.ts'],
       diffLines: 340,
     });
-    expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'red-team']);
-    expect(genericLargeDiff.skipped.some((s) => s.name === 'simplification')).toBe(true);
+    expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'simplification', 'red-team']);
     expect(genericLargeDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
-    expect(genericLargeDiff.skipped.some((s) => s.name === 'data-migration')).toBe(true);
-    expect(genericLargeDiff.skipped.some((s) => s.name === 'api-contract')).toBe(true);
-    expect(genericLargeDiff.skipped.some((s) => s.name === 'performance')).toBe(true);
-    expect(genericLargeDiff.skipped.some((s) => s.name === 'state-machines')).toBe(true);
 
     const forcedAll = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format-text.ts'],
@@ -1079,29 +1075,17 @@ describe('diff-triggered focused specialist selection', () => {
       summary: 'cosmetic: reorder the safety gate comment',
     })).toContain('style_or_nit');
 
-    // >4 individual force flags stay capped at 4 domain specialists unless --all-specialists is passed
+    // >4 forced specialists on >300L diffs are all preserved (no fan-out cap)
     const fiveForced = selectDiffTriggeredSpecialists({
       changedPaths: ['src/orders.ts'],
       diffLines: 320,
       forceSpecialists: ['testing', 'security', 'design', 'api-contract', 'performance'],
     });
     const fiveDomain = fiveForced.selected.filter((s) => s.name !== 'red-team');
-    expect(fiveDomain.length).toBe(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+    expect(fiveDomain.length).toBeGreaterThanOrEqual(5);
     expect(fiveForced.selected.some((s) => s.name === 'red-team')).toBe(true);
 
-    // Forced advisory specialists never evict auto-triggered blocking domains under >300L cap (red-team#3.2)
-    const forcedAdvisoriesOnMultiDomain = selectDiffTriggeredSpecialists({
-      changedPaths: ['src/auth/login.ts', 'db/migrations/004_tokens.sql', 'src/api/routes.ts', 'src/ui/Card.tsx'],
-      diffLines: 400,
-      scope: { SCOPE_AUTH: 'true', SCOPE_MIGRATIONS: 'true', SCOPE_API: 'true', SCOPE_FRONTEND: 'true' },
-      forceSpecialists: ['maintainability', 'simplification', 'design', 'testing'],
-    });
-    const keptNames = forcedAdvisoriesOnMultiDomain.selected.filter((s) => s.name !== 'red-team').map((s) => s.name);
-    expect(keptNames).toEqual(['security', 'data-migration', 'api-contract', 'design']);
-    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('maintainability');
-    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('simplification');
-
-    // CLI --all-specialists flag overrides the >300L cap end-to-end (red-team#3.3)
+    // CLI --all-specialists flag selects all specialists end-to-end
     const cliAll = spawnSync(
       'bun',
       [
@@ -1120,7 +1104,7 @@ describe('diff-triggered focused specialist selection', () => {
     );
     expect(cliAll.status).toBe(0);
     const cliAllParsed = JSON.parse(cliAll.stdout);
-    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(4);
 
     // Always-blocking verified classes promote verified evidence even if initially labeled INFORMATIONAL (Astra #5)
     const promoted = evaluateBlockerGate({
@@ -1139,8 +1123,8 @@ describe('diff-triggered focused specialist selection', () => {
     expect(promoted.blocking).toBe(true);
     expect(promoted.severity).toBe('CRITICAL');
 
-    // Explicit --all-specialists overrides the >300L cap while --force without --all-specialists records the cap reason
-    const capArgs = {
+    // Multi-domain >300L diffs keep all matched domain specialists (including testing) without capping
+    const multiDomainArgs = {
       diffLines: 400,
       changedPaths: [
         'src/auth/login.ts',
@@ -1160,12 +1144,9 @@ describe('diff-triggered focused specialist selection', () => {
       },
       forceSpecialists: ['testing'],
     };
-    const cappedForced = selectDiffTriggeredSpecialists(capArgs);
-    expect(cappedForced.selected.filter((s) => s.name !== 'red-team').length).toBe(4);
-    expect(cappedForced.skipped.find((s) => s.name === 'testing')?.reason).toContain('--all-specialists');
-    const overrideAll = selectDiffTriggeredSpecialists({ ...capArgs, allSpecialists: true });
-    expect(overrideAll.selected.map((s) => s.name)).toContain('testing');
-    expect(overrideAll.selected.filter((s) => s.name !== 'red-team').length).toBeGreaterThan(4);
+    const uncapped = selectDiffTriggeredSpecialists(multiDomainArgs);
+    expect(uncapped.selected.map((s) => s.name)).toContain('testing');
+    expect(uncapped.selected.filter((s) => s.name !== 'red-team').length).toBeGreaterThan(4);
 
     // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
     const sharedAdvisory = verifyAndDeduplicateFindings([
@@ -1266,7 +1247,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('specialist-dispatch.md aligns with review-army.md, >300L cap, gate-bypass/CLI criteria, and precision-gate wiring', () => {
+  test('specialist-dispatch.md restores 02c2f7ac dispatch and review/SKILL.md inlines Step-4 blocker & dedup rules (GST-4817)', () => {
     const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
     const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
     const blockerDoc = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
@@ -1274,28 +1255,22 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
     expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
     expect(dispatchDoc).toContain('DIFF_LINES > 200');
-    expect(dispatchDoc).toContain('DIFF_LINES > 300');
+    expect(dispatchDoc).not.toContain('DIFF_LINES > 300');
     expect(dispatchDoc).toContain('review-army.md');
     expect(armyDoc).toContain('DIFF_LINES > 200');
-    expect(armyDoc).toContain('DIFF_LINES > 300');
-    expect(armyDoc).toContain('at most 4');
-    expect(armyDoc).toContain('gstack-review-precision select');
-    expect(armyDoc).toContain('--diff-lines <DIFF_LINES>');
-    expect(armyDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
-    expect(armyDoc).not.toContain('--diff-lines "$DIFF_LINES"');
-    expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
-    expect(dispatchDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
-    expect(dispatchDoc).not.toContain('--diff-lines "$DIFF_LINES"');
+    expect(armyDoc).not.toContain('DIFF_LINES > 300');
+    expect(armyDoc).not.toContain('at most 4');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
+    for (const doc of [skillDoc, codexDoc]) {
+      expect(doc).toContain('Silent safety/upgrade-gate bypass = `CRITICAL`');
+      expect(doc).toContain('Broken CLI flag/arg/exit-code contracts = `CRITICAL`');
+      expect(doc).toContain('One finding per root cause');
+      expect(doc).toContain('gstack-review-precision gate');
+    }
     expect(skillDoc).toContain('over: 200, names: [red-team]');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
-    expect(skillDoc).toContain('gstack-review-precision gate');
-    expect(skillDoc).toContain('safety/upgrade-gate bypass');
-    expect(skillDoc).toContain('broken CLI flag/arg/exit-code contracts');
-    expect(codexDoc).toContain('gstack-review-precision gate');
-    expect(codexDoc).toContain('safety/upgrade-gate bypass');
   });
 
   test('bin/gstack-review-precision CLI enforces gate, select, and budget end to end', () => {

@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
+import { readStoredCodexReviews } from './outside-consent';
 import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
@@ -704,7 +705,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       // Only a tool's own output counts: never assistant text, and never a line the command spells out itself (echo 'OUTSIDE_STATUS: ...').
       const status = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)} \\S+ .*\\bpass=${escapeRe(item.pass as string)}(?:\\s|$)`);
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
-      const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+$`);
+      const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
       const ownPass = new RegExp(`--pass\\s+['"]?${escapeRe(item.pass as string)}['"]?(?:\\s|$)`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
       let lastMode: string | undefined;
@@ -759,11 +760,31 @@ export interface CheckResult {
   pendingAgents: string[];
 }
 
+const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(])--no-voice(?=$|[\s"'`),.:;])/i;
+
+function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env: NodeJS.ProcessEnv): string | undefined {
+  const loadEvent = events[load.at];
+  if (loadEvent && isToolUse(loadEvent) && typeof loadEvent.input.args === 'string' && NO_VOICE_FLAG_RE.test(loadEvent.input.args)) {
+    return '--no-voice';
+  }
+  for (let i = load.at; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'prompt') {
+      if (NO_VOICE_FLAG_RE.test(e.text)) return '--no-voice';
+      break;
+    }
+  }
+  const envNoVoice = (env.GSTACK_NO_VOICE ?? '').trim().toLowerCase();
+  if (envNoVoice === '1' || envNoVoice === 'true') return '--no-voice';
+  if (readStoredCodexReviews(env).value === 'disabled') return 'codex_reviews=disabled';
+  return undefined;
+}
+
 /**
  * The contract against one run of the skill: from its load (the last one, or the one at loadLine) to its next load.
  * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure: same transcript, same result.
  */
-export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number } = {}): CheckResult {
+export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv } = {}): CheckResult {
   const events = t.events;
   const loads = skillLoads(t).filter(l => sameSkill(l.skill, skill));
   const load = (opts.loadLine === undefined ? loads[loads.length - 1] : loads.find(l => l.line === opts.loadLine)) ?? null;
@@ -772,6 +793,10 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
+  const env = opts.env ?? process.env;
+  const outsideVoiceAutoWaive = load && contract.items.some(i => i.kind === 'outside_voice')
+    ? outsideVoiceAutoWaiveReason(events, load, env)
+    : undefined;
   const { statusLine, pendingQuestion, finalText } = turnEnd(t);
   const exitMarker = new RegExp(`^[ \\t>*_-]*${markerPattern(DEFAULT_MATCHERS.earlyExit).source}`, 'im');
   const endedEarly = !!finalText && run.includes(finalText as TranscriptEvent) && exitMarker.test(finalText.text);
@@ -782,7 +807,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
     const r = checkItem(item, run, codex);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
-    const reason = waived.get(item.id);
+    const reason = waived.get(item.id) ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
     return reason ? { id: item.id, kind: item.kind, status: 'waived', detail: r.detail, fix: r.fix, reason } : { id: item.id, kind: item.kind, status: 'missing', detail: r.detail, fix: r.fix };
   }) : [];
   const pendingAgents = run.flatMap((e, i) => {
