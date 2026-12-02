@@ -59,6 +59,12 @@ elif [ -n "${ZSH_VERSION:-}" ]; then
 fi
 case "$_gstack_helper_dir" in
   /*) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+  [A-Za-z]:/*)
+    case "${OSTYPE:-}:${OS:-}" in
+      msys*|cygwin*|*:Windows_NT) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+      *) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
+    esac
+    ;;
   */*) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
   ?*) _gstack_helper_dir="$PWD" ;;
 esac

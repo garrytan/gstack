@@ -26,6 +26,7 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { RESULT_FORMAT_HEADER } from '../lib/autoplan-reconcile';
 import { findingsLabel, type OutsideGate } from '../lib/outside-review-result';
 import { RUNNER_IDS, createRunner, familyConflict, modelFamily, outsideStatusLine, promptOutputClash, runnerTable, selectRunner, type RunnerId } from '../lib/outside-voice-runner';
+import { initializeWindowsReviewJob } from '../lib/claude-code-windows-job';
 import { outsideConsent } from '../lib/outside-consent';
 import { apiTimeoutMs } from '../lib/outside-voice-api';
 import { resultLine } from '../lib/result-codes';
@@ -96,6 +97,23 @@ function withDiff(promptFile: string, base: string, cwd: string): { file: string
 }
 const isRunner = (v: string | undefined): v is RunnerId => !!v && (RUNNER_IDS as readonly string[]).includes(v);
 
+async function initCodexWindowsContainment(outFile: string, json: boolean): Promise<boolean> {
+  try {
+    await initializeWindowsReviewJob();
+    return true;
+  } catch (e) {
+    const raw = e instanceof Error ? e.message : String(e);
+    const detail = raw.replace(/^Claude Code Windows process supervision/, 'Codex CLI Windows process supervision');
+    const result = { status: 'unavailable', reason: 'supervision_failed', runner: 'codex-cli', detail };
+    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
+    process.stderr.write(`gstack-outside-voice run: ${detail}\n`);
+    if (json) process.stdout.write(JSON.stringify(result) + '\n');
+    status('unavailable', 'reason=supervision_failed');
+    return false;
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const json = rest.includes('--json');
@@ -164,6 +182,8 @@ async function main(argv: string[]): Promise<number> {
     status('unavailable', 'reason=runner_unavailable');
     return EXIT.refused;
   }
+  if (choice.note) process.stderr.write(`${choice.note}\n`);
+  if (choice.runner === 'codex-cli' && !await initCodexWindowsContainment(outFile, json)) return EXIT.fail;
   const appendBase = flag(rest, '--append-diff');
   const prepared = appendBase === undefined ? null : withDiff(promptFile, appendBase, cwd);
   if (prepared && 'error' in prepared) {
@@ -171,7 +191,6 @@ async function main(argv: string[]): Promise<number> {
     status('unavailable', 'reason=diff_unreadable');
     return EXIT.fail;
   }
-  if (choice.note) process.stderr.write(`${choice.note}\n`);
   if (choice.runner === 'codex-cli') runScriptSync(path.join(import.meta.dir, 'gstack-codex-probe'), ['show-first-use-notice'], { stdio: ['ignore', 'ignore', 'inherit'], timeout: 10_000 });
   const runner = createRunner(choice.runner);
   const stop = () => runner.cancel();
@@ -182,6 +201,8 @@ async function main(argv: string[]): Promise<number> {
   try {
     result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, resultFile: resultFile ? path.resolve(resultFile) : undefined });
   } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
     if (prepared) fs.rmSync(prepared.dir, { recursive: true, force: true });
   }
   fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });

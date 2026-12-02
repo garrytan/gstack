@@ -5,6 +5,7 @@ import { initializeWindowsReviewJob, WindowsReviewSupervisionError } from './cla
 import { ModelPolicyError, describeSelection, resolvePlanReviewModel, selectionRepair, type ModelSelection } from './model-policy';
 import { emitModelPolicyNotice } from './model-policy-notice';
 import { BUDGET_FAILURE, CLAUDE_CODE_BUDGET_STOP, QUOTA_FAILURE } from './outside-review-result';
+import { killProcessTree } from './process-tree';
 
 export const CLAUDE_CODE_OUTPUT_LIMIT = 32 * 1024 * 1024;
 const DRAIN_TIMEOUT_MS = 500;
@@ -87,23 +88,7 @@ export function claudeCodeArgs(options: Pick<ClaudeCodeOptions, 'access' | 'resu
 
 /** Kill only the process tree owned by this invocation, never other sessions. */
 function killTree(child: ChildProcess): void {
-  if (typeof child.pid !== 'number') return;
-  if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    const timer = setTimeout(() => { killer.kill(); child.kill(); }, DRAIN_TIMEOUT_MS);
-    timer.unref();
-    killer.once('error', () => { clearTimeout(timer); child.kill(); });
-    killer.once('close', () => { clearTimeout(timer); child.kill(); });
-    killer.unref();
-    return;
-  }
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-      try { child.kill('SIGKILL'); } catch { /* Already reaped. */ }
-    }
-  }
+  killProcessTree(child, { detached: true, taskkillTimeoutMs: DRAIN_TIMEOUT_MS });
 }
 
 /** Parse only a completed invocation; a valid JSON error must never pass a gate. */

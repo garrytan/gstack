@@ -19,7 +19,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
+import { CODEX_EFFORT_LEVELS } from './model-catalog';
 import { classifyOutsideReview, usageFromEvents, type OutsideGate, type OutsideReviewClassification, type TokenUsage } from './outside-review-result';
+import { killProcessTree } from './process-tree';
+import { runScriptSync } from './script-invocation';
 
 export { usageFromEvents };
 
@@ -46,6 +49,8 @@ export interface RunnerRequest {
   binDir?: string;
   /** codex-cli: the gate's default reasoning effort, resolved by gstack-codex-probe check-effort (GSTACK_CODEX_EFFORT, then config codex_effort, then this); unset keeps high. */
   effort?: string;
+  /** codex-cli: grace period in milliseconds between SIGTERM and SIGKILL on cancel or timeout (defaults to 10000). */
+  killGraceMs?: number;
 }
 export type RunnerStatus = 'completed' | 'unverified' | 'unavailable' | 'failed' | 'timeout' | 'cancelled';
 export type RunnerUsage = TokenUsage;
@@ -125,6 +130,26 @@ function classify(text: string, gate: OutsideGate, extra: { stderr?: string; exi
   return { status, verdict };
 }
 
+const CODEX_MODEL_PATTERN = /^[A-Za-z0-9._:/-]{1,100}$/;
+const CODEX_SANDBOX_VALUES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
+const CODEX_EFFORT_SET = new Set<string>(CODEX_EFFORT_LEVELS);
+
+/**
+ * Codex CLI parses `-c key=value` as TOML and falls back to a literal string
+ * when TOML parsing fails. Unquoted values avoid embedded `"` that Bun
+ * refuses to pass to `.cmd` shims on Windows, so reject any model id that
+ * contains disallowed characters or parses as a non-string TOML scalar.
+ */
+export function isSafeUnquotedCodexModel(value: string): boolean {
+  if (!CODEX_MODEL_PATTERN.test(value)) return false;
+  try {
+    Bun.TOML.parse(`_x_ = ${value}`);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // codex-cli: today's path, as one process this module can cancel
 // ---------------------------------------------------------------------------
@@ -132,6 +157,8 @@ class CodexCliRunner implements OutsideRunner {
   id: RunnerId = 'codex-cli';
   capabilities: RunnerCapabilities = { repository_access: 'read-only', executes_here: true, label: 'repository review' };
   private child: ReturnType<typeof Bun.spawn> | undefined;
+  private killTimer: ReturnType<typeof setTimeout> | undefined;
+  private killGraceMs = 10_000;
   private cancelled = false;
 
   available(req: Pick<RunnerRequest, 'env'>): { ok: true } | { ok: false; reason: string } {
@@ -140,10 +167,36 @@ class CodexCliRunner implements OutsideRunner {
     return found ? { ok: true } : { ok: false, reason: 'codex CLI not on PATH' };
   }
 
-  cancel(): void { this.cancelled = true; this.child?.kill('SIGTERM'); }
+  private terminateChild(signal: NodeJS.Signals): void {
+    killProcessTree(this.child, {
+      signal,
+      onTaskkillFailure: (msg) => process.stderr.write(`gstack-outside-voice: ${msg}\n`),
+    });
+  }
+
+  private escalateKill(): void {
+    if (this.killTimer) return;
+    this.killTimer = setTimeout(() => {
+      if (this.child && this.child.exitCode === null) this.terminateChild('SIGKILL');
+    }, this.killGraceMs);
+    this.killTimer.unref();
+  }
+
+  cancel(): void {
+    if (this.cancelled) {
+      if (this.child && this.child.exitCode === null) this.terminateChild('SIGKILL');
+      return;
+    }
+    this.cancelled = true;
+    if (this.child && this.child.exitCode === null) {
+      this.terminateChild('SIGTERM');
+      this.escalateKill();
+    }
+  }
 
   async run(req: RunnerRequest): Promise<RunnerResult> {
     const env = { ...(req.env ?? process.env) } as Record<string, string>;
+    this.killGraceMs = req.killGraceMs ?? 10_000;
     const started = Date.now();
     const prompt = fs.readFileSync(req.promptFile);
     const base = { runner: this.id, capabilities: this.capabilities, input_sha256: sha256(prompt), started_at: new Date(started).toISOString(), usage: { usd: 'unknown' } as RunnerUsage, model: req.model ?? null, family: modelFamily(req.model), output: null } as const;
@@ -154,35 +207,60 @@ class CodexCliRunner implements OutsideRunner {
     const probe = path.join(req.binDir ?? DEFAULT_BIN, 'gstack-codex-probe');
     if (req.model) env.GSTACK_CODEX_MODEL = req.model;
     const role = req.gate === 'autoplan' || req.gate === 'spec' ? ['--role', 'plan-review'] : [];
-    const select = Bun.spawnSync([probe, 'select-model', 'exec', ...(req.model ? ['--model', req.model] : []), ...role], { cwd: req.cwd, env, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
-    const selOut = new TextDecoder().decode(select.stdout);
+    const select = runScriptSync(probe, ['select-model', 'exec', ...(req.model ? ['--model', req.model] : []), ...role], { cwd: req.cwd, env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    const selOut = select.stdout ?? '';
     const selected = /^CODEX_SEL: (.+)$/m.exec(selOut)?.[1]?.trim();
     const sandbox = /^CODEX_SANDBOX: (.+)$/m.exec(selOut)?.[1]?.trim();
-    if (select.exitCode !== 0 || !selected || !sandbox) {
-      return finish({ ...base, status: 'unavailable', exit: select.exitCode ?? 1, reason: 'model_unselected', detail: new TextDecoder().decode(select.stderr).trim() || 'select-model printed no CODEX_SEL/CODEX_SANDBOX' }, started);
+    if (select.error || select.status !== 0 || !selected || !sandbox) {
+      return finish({ ...base, status: 'unavailable', exit: select.status || 1, reason: 'model_unselected', detail: select.error?.message || (select.stderr ?? '').trim() || 'select-model printed no CODEX_SEL/CODEX_SANDBOX' }, started);
+    }
+    if (!CODEX_MODEL_PATTERN.test(selected)) {
+      return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsafe model id ${JSON.stringify(selected)}` }, started);
+    }
+    if (!CODEX_SANDBOX_VALUES.has(sandbox)) {
+      return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsupported sandbox ${JSON.stringify(sandbox)}` }, started);
     }
     let effort = 'high';
     if (req.effort) {
-      const check = Bun.spawnSync([probe, 'check-effort', req.effort], { cwd: req.cwd, env, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
-      const level = /^CODEX_EFFORT: ([a-z]+)$/m.exec(new TextDecoder().decode(check.stdout))?.[1];
-      if (check.exitCode !== 0 || !level) {
-        return finish({ ...base, status: 'failed', exit: check.exitCode ?? 1, reason: 'effort_invalid', detail: new TextDecoder().decode(check.stderr).trim() || 'check-effort printed no CODEX_EFFORT' }, started);
+      const check = runScriptSync(probe, ['check-effort', req.effort], { cwd: req.cwd, env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+      const level = /^CODEX_EFFORT: ([a-z]+)$/m.exec(check.stdout ?? '')?.[1];
+      if (check.error || check.status !== 0 || !level || !CODEX_EFFORT_SET.has(level)) {
+        const invalidLevel = level && !CODEX_EFFORT_SET.has(level) ? `check-effort returned unsupported effort ${JSON.stringify(level)}` : '';
+        return finish({ ...base, status: 'failed', exit: check.status || 1, reason: 'effort_invalid', detail: check.error?.message || (check.stderr ?? '').trim() || invalidLevel || 'check-effort printed no CODEX_EFFORT' }, started);
       }
       effort = level;
     }
+    if (this.cancelled) return finish({ ...base, model: selected, family: modelFamily(selected), status: 'cancelled', exit: 1, reason: 'cancelled' }, started);
     const eventsFile = `${req.outFile}.events.jsonl`;
     const stderrFile = `${req.outFile}.stderr`;
     const lastMessageFile = `${req.outFile}.last-message`;
     fs.mkdirSync(path.dirname(req.outFile), { recursive: true });
     fs.rmSync(req.outFile, { force: true });
     fs.rmSync(lastMessageFile, { force: true });
-    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, '-c', `model="${selected}"`, '-c', 'skills.include_instructions=false',
-      '-c', `model_reasoning_effort="${effort}"`, '-c', 'web_search="cached"', '--json', '-o', lastMessageFile];
+    const modelArgs = isSafeUnquotedCodexModel(selected) ? ['-c', `model=${selected}`] : ['--model', selected];
+    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, '-c', 'skills.include_instructions=false',
+      '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', '--json', '-o', lastMessageFile];
     this.child = Bun.spawn(argv, { cwd: req.cwd, env, stdin: new Blob([prompt]), stdout: Bun.file(eventsFile), stderr: Bun.file(stderrFile) });
-    const timer = setTimeout(() => { this.child?.kill('SIGTERM'); setTimeout(() => this.child?.kill('SIGKILL'), 10_000).unref(); }, Math.max(0, req.timeoutMs - (Date.now() - started)));
-    const exit = await this.child.exited;
-    clearTimeout(timer);
-    const timedOut = Date.now() - started >= req.timeoutMs && exit !== 0;
+    let timerFired = false;
+    const timer = setTimeout(() => {
+      if (this.cancelled) {
+        if (this.child && this.child.exitCode === null) this.escalateKill();
+        return;
+      }
+      timerFired = true;
+      this.terminateChild('SIGTERM');
+      this.escalateKill();
+    }, Math.max(0, req.timeoutMs - (Date.now() - started)));
+    let exit: number;
+    try {
+      exit = await this.child.exited;
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(this.killTimer);
+      this.killTimer = undefined;
+      this.child = undefined;
+    }
+    const timedOut = timerFired || (Date.now() - started >= req.timeoutMs && exit !== 0);
     const own = fs.existsSync(req.outFile) ? fs.readFileSync(req.outFile, 'utf8') : '';
     const last = fs.existsSync(lastMessageFile) ? fs.readFileSync(lastMessageFile, 'utf8') : '';
     const receipt = req.gate === 'autoplan' ? /INPUT: (\S+) ([0-9a-f]{64})/.exec(prompt.toString('utf8').split(RESULT_FORMAT_HEADER).at(-1) ?? '') : null;

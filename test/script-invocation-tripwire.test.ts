@@ -18,20 +18,21 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-const SPAWN_BIN_BY_PATH = /\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*(?:path\.)?join\(\s*(?:(?:BIN_DIR|binDir|BIN|bin|binRoot|BIN_ROOT)\b|(?:path\.)?dirname\(|import\.meta\.dir\b)/;
+const SPAWN_BIN_BY_PATH = /\b(?:(?:spawn|spawnSync|execFile|execFileSync)\(\s*|Bun\.spawn(?:Sync)?\(\s*\[\s*)(?:path\.)?join\(\s*(?:(?:BIN_DIR|binDir|BIN|bin|binRoot|BIN_ROOT)\b|(?:path\.)?dirname\(|import\.meta\.dir\b)/;
 const SPAWN_BARE_BASH = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync)\(\s*['"]bash['"]|Bun\.spawn(?:Sync)?\(\s*\[\s*['"]bash['"]|\[\s*['"]bash['"]\s*,\s*['"]-l?c['"]/;
 const COMMENT = /^\s*(?:\/\/|\*|\/\*)/;
-/** `const X = path.resolve(…, 'bin', 'gstack-…')`: a bin path held in a constant, then spawned by name (#3190's gstack-config). */
-const BIN_CONSTANT = /\bconst\s+([A-Za-z_]\w*)\s*=\s*(?:path\.)?(?:resolve|join)\([^;]*['"]bin['"]\s*,\s*['"][^'"]+['"]\s*\)/g;
+/** A gstack bin path held in a variable (`path.resolve/join(…, 'bin', '<name>')` or `path.resolve/join(…, 'gstack-…')`), then spawned directly (#3190, #5003). */
+const BIN_CONSTANT = /\b(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:path\.)?(?:resolve|join)\([^;]*(?:['"]bin['"]\s*,\s*['"][^'"]+['"]|['"]gstack-[^'"]+['"])\s*,?\s*\)/g;
 function spawnsBinConstant(source: string): RegExp | null {
-  const names = [...source.matchAll(BIN_CONSTANT)].map(m => m[1]!);
-  return names.length ? new RegExp(`\\b(?:spawn|spawnSync|execFile|execFileSync)\\(\\s*(?:${names.join('|')})\\b`) : null;
+  const names = [...new Set([...source.matchAll(BIN_CONSTANT)].map(m => m[1]!))];
+  if (!names.length) return null;
+  const alt = names.join('|');
+  return new RegExp(`\\b(?:(?:spawn|spawnSync|execFile|execFileSync)\\(\\s*(?:${alt})\\b|Bun\\.spawn(?:Sync)?\\(\\s*\\[\\s*(?:${alt})\\b)`);
 }
 
 const KNOWN_SITES: Record<string, string> = {
   'lib/evidence-bundle.ts': 'outside this wave: bundle replay commands (bash -lc) move to runBashSync',
   'bin/gstack-brain-context-load.ts': 'outside this wave: the brain context loader moves to runBashSync',
-  'bin/gstack-issue-links': 'outside this wave: the gstack-issue-guard spawn moves to runScriptSync',
   // Found when the bin-constant rule was added (fix wave PR 5, item 10b).
   'bin/gstack-brain-cache': 'outside this wave: the gstack-config salience read moves to runScriptSync',
   'lib/autoplan-admission.ts': 'returns before the spawn on win32; the bin/gstack-lease touch moves to runScriptSync with that bin\'s owner',
@@ -94,9 +95,18 @@ describe('#3197: shebang bins and bash go through lib/script-invocation.ts', () 
     expect(SPAWN_BARE_BASH.test("spawnSync('bash', ['-c', cmd], { timeout: 1 })")).toBe(true);
     expect(SPAWN_BARE_BASH.test('const argv = ["bash", "-c", command];')).toBe(true);
     expect(SPAWN_BARE_BASH.test("spawnSync(process.execPath, [script], { timeout: 1 })")).toBe(false);
+    expect(SPAWN_BIN_BY_PATH.test("Bun.spawnSync([path.join(BIN_DIR, 'gstack-codex-probe'), 'help'], { timeout: 1 })")).toBe(true);
+    expect(SPAWN_BIN_BY_PATH.test("Bun.spawn([join(binDir, 'gstack-codex-probe'), 'help'])")).toBe(true);
     const constant = spawnsBinConstant("const GSTACK_CONFIG = path.resolve(import.meta.dir, '..', '..', 'bin', 'gstack-config');");
     expect(constant?.test("const r = spawnSync(GSTACK_CONFIG, ['get', 'test_backend'], { timeout: 1 });")).toBe(true);
     expect(constant?.test("const r = runScriptSync(GSTACK_CONFIG, ['get', 'test_backend'], { timeout: 1 });")).toBe(false);
+    const probeVar = spawnsBinConstant("const probe = path.join(req.binDir ?? DEFAULT_BIN, 'gstack-codex-probe');");
+    expect(probeVar?.test("const select = Bun.spawnSync([probe, 'select-model', 'exec'], { timeout: 1 });")).toBe(true);
+    expect(probeVar?.test("const child = Bun.spawn([probe, 'select-model', 'exec']);")).toBe(true);
+    expect(probeVar?.test("const select = runScriptSync(probe, ['select-model', 'exec'], { timeout: 1 });")).toBe(false);
+    const multiLine = spawnsBinConstant("const probe = path.join(\n  req.binDir ?? DEFAULT_BIN,\n  'gstack-codex-probe',\n);");
+    expect(multiLine?.test("const r = spawnSync(probe, [], { timeout: 1 });")).toBe(true);
+    expect(multiLine?.test("const r = Bun.spawnSync([probe, 'help'], { timeout: 1 });")).toBe(true);
   });
 });
 
