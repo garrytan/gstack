@@ -16,7 +16,7 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 | **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 2.1 MB (~545,961 tok) | ~10,721 tok | ~25,825 tok (`/design-review`) |
 | **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 2.6 MB (~672,064 tok) | ~11,122 tok | ~25,825 tok (`/design-review`) |
 
-Installing only the Core pack (10 skills) instead of all 61 shipped top-level skills cuts passive session-start frontmatter by ~6,377 tok (74%).
+Using only the Core-10 subset (10 skills) instead of all 61 shipped top-level skills would cut passive session-start frontmatter by ~6,377 tok (74%).
 
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 tok) passive, 20.3 KB (~4,945 tok) body (tracked separately from the 61 top-level skills).
 

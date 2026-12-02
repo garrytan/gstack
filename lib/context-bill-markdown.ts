@@ -6,6 +6,7 @@
  * so `bin/gstack-context-bill --check docs/context-bill.md` is reproducible
  * across checkouts and platforms.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Bill, SkillBill } from "./context-bill";
@@ -90,6 +91,7 @@ export interface MarkdownSkillRow {
   preambleTokens: number;
   forcedRefsBytes: number;
   forcedRefsTokens: number;
+  missingForced: string[];
   invokedBytes: number;
   invokedTokens: number;
   reRead10Tokens: number;
@@ -115,6 +117,7 @@ export interface ContextBillTableData {
   tokenEstimateErrorPct: number;
   packSource: string;
   measuredSource: string | null;
+  filteredSkill: string | null;
   rows: MarkdownSkillRow[];
   rootRouter: {
     displayName: string;
@@ -146,10 +149,15 @@ function toPosix(rel: string): string {
   return rel.split(path.sep).join("/");
 }
 
-/** Normalize a skill directory or slash-command name to its canonical directory id. */
+const LITERALLY_PREFIXED_SKILLS = new Set(["gstack-upgrade"]);
+
+/** Normalize a skill directory or prefixed slash-command name to its canonical id. */
 export function normalizeSkillKey(raw: string): string {
   const cleaned = raw.trim().replace(/^\/+/, "");
-  if (cleaned === "gstack-ship") return "ship";
+  if (LITERALLY_PREFIXED_SKILLS.has(cleaned)) return cleaned;
+  if (cleaned.startsWith("gstack-") && cleaned.length > "gstack-".length) {
+    return cleaned.slice("gstack-".length);
+  }
   return cleaned;
 }
 
@@ -209,11 +217,18 @@ export function loadSkillPackCatalog(root: string, explicitPath?: string): Skill
 }
 
 function isNonEmptyString(v: unknown): v is string {
-  return typeof v === "string" && v.trim().length > 0;
+  return typeof v === "string" && v.trim().length > 0 && !/[\r\n]/.test(v);
 }
 
 function isHttpsUrl(v: unknown): v is string {
-  return typeof v === "string" && /^https:\/\/\S+$/.test(v.trim());
+  if (typeof v !== "string" || v.length === 0 || v !== v.trim()) return false;
+  if (/[\x00-\x20\x7f<>()[\]`\\]/.test(v)) return false;
+  try {
+    const parsed = new URL(v);
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function validateSkillEntry(key: string, entry: unknown, errors: string[]): void {
@@ -418,8 +433,8 @@ export function buildContextBillTableData(
   const topLevelCandidates: { skill: SkillBill; id: string }[] = [];
   for (const s of bill.skills) {
     const rel = toPosix(path.relative(bill.root, s.dir));
-    if (rel === "") {
-      rootRouterSkill = s;
+    if (rel === "" || rel === "_gstack-command") {
+      if (!rootRouterSkill || rel === "") rootRouterSkill = s;
       continue;
     }
     if (rel.includes("/")) continue;
@@ -441,12 +456,16 @@ export function buildContextBillTableData(
   }
 
   const keptIds = new Set([...canonicalByReal.values()].map((e) => e.id));
+  const aliasToCanonicalId = new Map<string, string>();
   const dedupedAliases = topLevelCandidates
     .filter((e) => !keptIds.has(e.id))
     .map((e) => {
       let target = "";
       try {
-        target = path.basename(fs.realpathSync(e.skill.dir));
+        const real = fs.realpathSync(e.skill.dir);
+        const canonical = canonicalByReal.get(real);
+        if (canonical) aliasToCanonicalId.set(normalizeSkillKey(e.id), canonical.id);
+        target = canonical?.id ?? path.basename(real);
       } catch {
         target = "";
       }
@@ -456,7 +475,10 @@ export function buildContextBillTableData(
 
   let rows: MarkdownSkillRow[] = [...canonicalByReal.values()].map(({ skill, id }) => {
     const skillName = skill.frontmatterName ?? id;
-    const displayName = skillName !== id ? "`/" + skillName + "` (`" + id + "`)" : "`/" + id + "`";
+    const displayName =
+      skillName !== id
+        ? `${formatCodeCell("/" + skillName)} (${formatCodeCell(id)})`
+        : formatCodeCell("/" + id);
     const isCore = packs.coreSkills.has(normalizeSkillKey(id)) || packs.coreSkills.has(normalizeSkillKey(skillName));
     const passiveTokens = Math.round(skill.frontmatterTokens);
     const skillMdTokens = Math.round(skill.skillMdTokens);
@@ -464,6 +486,10 @@ export function buildContextBillTableData(
     const preambleTokens = Math.round(skill.forcedPreamble?.tokens ?? 0);
     const forcedRefsBytes = skill.forcedRefs.reduce((n, r) => n + r.bytes, 0);
     const forcedRefsTokens = Math.round(skill.forcedRefs.reduce((n, r) => n + r.tokens, 0));
+    const missingForced: string[] = [
+      ...(skill.forcedPreamble?.missing ? [skill.forcedPreamble.path] : []),
+      ...skill.forcedRefs.filter((r) => r.missing).map((r) => r.path),
+    ];
     const invokedTokens = Math.round(skill.invokedTokens);
     return {
       id,
@@ -478,6 +504,7 @@ export function buildContextBillTableData(
       preambleTokens,
       forcedRefsBytes,
       forcedRefsTokens,
+      missingForced,
       invokedBytes: skill.invokedBytes,
       invokedTokens,
       reRead10Tokens: invokedTokens * RE_READ_TURNS[0],
@@ -486,10 +513,17 @@ export function buildContextBillTableData(
     };
   });
 
-  if (options.skill) {
-    const target = normalizeSkillKey(options.skill);
+  const filteredSkill = options.skill ? options.skill.trim() : null;
+  if (filteredSkill) {
+    const target = normalizeSkillKey(filteredSkill);
+    const aliasCanonical = aliasToCanonicalId.get(target);
     rows = rows.filter(
-      (r) => r.id === options.skill || r.skillName === options.skill || normalizeSkillKey(r.id) === target,
+      (r) =>
+        r.id === filteredSkill ||
+        r.skillName === filteredSkill ||
+        normalizeSkillKey(r.id) === target ||
+        normalizeSkillKey(r.skillName) === target ||
+        (aliasCanonical !== undefined && r.id === aliasCanonical),
     );
   }
 
@@ -514,6 +548,7 @@ export function buildContextBillTableData(
     tokenEstimateErrorPct: bill.tokenEstimateErrorPct,
     packSource: packs.source,
     measuredSource: loadedMeasured.source,
+    filteredSkill,
     rows,
     rootRouter,
     dedupedAliases,
@@ -545,14 +580,42 @@ function fmtSizeCell(bytes: number, tokens: number, exact: boolean): string {
   return `${fmtBytesCompact(bytes)} (${fmtTokExactness(tokens, exact)})`;
 }
 
+function sanitizeInline(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").trim();
+}
+
 function escapePipe(text: string): string {
-  return text.replaceAll("|", "\\|");
+  return sanitizeInline(text).replaceAll("|", "\\|");
+}
+
+function escapeLinkLabel(text: string): string {
+  return sanitizeInline(text)
+    .replaceAll("\\", "\\\\")
+    .replaceAll("[", "\\[")
+    .replaceAll("]", "\\]")
+    .replaceAll("|", "\\|");
+}
+
+function formatCodeSpan(text: string): string {
+  const clean = sanitizeInline(text);
+  const runs = clean.match(/`+/g) ?? [];
+  const maxRun = runs.reduce((m, r) => Math.max(m, r.length), 0);
+  const fence = "`".repeat(maxRun + 1);
+  const pad = clean.startsWith("`") || clean.endsWith("`") || clean.startsWith(" ") || clean.endsWith(" ") ? " " : "";
+  return `${fence}${pad}${clean}${pad}${fence}`;
+}
+
+function formatCodeCell(text: string): string {
+  return formatCodeSpan(text).replaceAll("|", "\\|");
 }
 
 function formatInvokedBreakdown(row: MarkdownSkillRow, exact: boolean): string {
   const parts: string[] = [];
   if (row.preambleBytes > 0) parts.push(`+${fmtBytesCompact(row.preambleBytes)} preamble`);
   if (row.forcedRefsBytes > 0) parts.push(`+${fmtBytesCompact(row.forcedRefsBytes)} refs`);
+  if (row.missingForced.length > 0) {
+    parts.push(`missing: ${row.missingForced.map(escapePipe).join(", ")}`);
+  }
   const base = fmtSizeCell(row.invokedBytes, row.invokedTokens, exact);
   return parts.length ? `${base}; ${parts.join(", ")}` : base;
 }
@@ -580,9 +643,24 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   const measuredRef = data.measuredSource
     ? data.measuredSource === DEFAULT_MEASURED_REL_PATH
       ? ` · **Measured delta ledger:** [${data.measuredSource}](${path.posix.basename(data.measuredSource)})`
-      : ` · **Measured delta ledger:** \`${data.measuredSource}\``
+      : ` · **Measured delta ledger:** ${formatCodeSpan(data.measuredSource)}`
     : "";
-  lines.push(`**Pack classification source:** \`${data.packSource}\`${measuredRef}.`, "");
+  lines.push(`**Pack classification source:** ${formatCodeSpan(data.packSource)}${measuredRef}.`, "");
+
+  if (data.filteredSkill) {
+    const s = data.totalSummary;
+    const heaviest =
+      s.maxInvokedSkill !== null ? `${fmtTokExactness(s.maxInvokedTokens, exact)} (${s.maxInvokedSkill})` : "—";
+    lines.push(
+      `## Selection summary (filtered to ${formatCodeSpan(data.filteredSkill)})`,
+      "",
+      "| Scope | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |",
+      "|---|---:|---:|---:|---:|---:|",
+      `| **Selected skill** | ${s.count} | ${fmtSizeCell(s.passiveBytes, s.passiveTokens, exact)} | ${fmtSizeCell(s.invokedBytes, s.invokedTokens, exact)} | ${s.count ? fmtTokExactness(s.medianInvokedTokens, exact) : "—"} | ${heaviest} |`,
+      "",
+    );
+    return lines;
+  }
 
   lines.push(
     "## Summary totals",
@@ -607,15 +685,16 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   if (data.totalSummary.passiveTokens > 0 && data.coreSummary.count > 0 && data.optInSummary.count > 0) {
     const savedTok = data.totalSummary.passiveTokens - data.coreSummary.passiveTokens;
     const savedPct = Math.round((savedTok / data.totalSummary.passiveTokens) * 100);
-    lines.push(
-      `Installing only the Core pack (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills cuts passive session-start frontmatter by ${fmtTokExactness(savedTok, exact)} (${savedPct}%).`,
-      "",
-    );
+    const phrasing =
+      data.packSource === "built-in Core-10 fallback"
+        ? `Using only the Core-10 subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedTok, exact)} (${savedPct}%).`
+        : `Installing only the Core pack (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills cuts passive session-start frontmatter by ${fmtTokExactness(savedTok, exact)} (${savedPct}%).`;
+    lines.push(phrasing, "");
   }
 
   if (data.rootRouter) {
     lines.push(
-      `Root router \`SKILL.md\` (\`${data.rootRouter.displayName}\`, installed as \`_gstack-command\`): ${fmtSizeCell(data.rootRouter.passiveBytes, data.rootRouter.passiveTokens, exact)} passive, ${fmtSizeCell(data.rootRouter.invokedBytes, data.rootRouter.invokedTokens, exact)} body (tracked separately from the ${data.totalSummary.count} top-level skills).`,
+      `Root router \`SKILL.md\` (${formatCodeSpan(data.rootRouter.displayName)}, installed as \`_gstack-command\`): ${fmtSizeCell(data.rootRouter.passiveBytes, data.rootRouter.passiveTokens, exact)} passive, ${fmtSizeCell(data.rootRouter.invokedBytes, data.rootRouter.invokedTokens, exact)} body (tracked separately from the ${data.totalSummary.count} top-level skills).`,
       "",
     );
   }
@@ -654,8 +733,9 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
     }
   }
 
+  const tableHeading = data.filteredSkill ? "## Selected skill" : "## All shipped top-level skills";
   const lines: string[] = [
-    "## All shipped top-level skills",
+    tableHeading,
     "",
     "Sorted by invoked body tokens descending (tie-broken by invoked bytes descending, then skill folder name). " +
       `Cumulative re-read columns apply the transparent formula \`invoked_tokens × ${RE_READ_TURNS[0]}\` and \`invoked_tokens × ${RE_READ_TURNS[1]}\`.`,
@@ -667,15 +747,12 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
     let deltaCell = PENDING_DELTA_TEXT;
     const noteNum = noteNumById.get(r.id);
     if (r.measured && noteNum !== undefined) {
+      const link = `[${escapeLinkLabel(r.measured.source_label)}](${r.measured.source_url})`;
       if (r.measured.status === "counted") {
-        const extra = r.measured.secondary ? `; ${r.measured.secondary}` : "";
-        deltaCell = escapePipe(
-          `${r.measured.delta}${extra} ([${r.measured.source_label}](${r.measured.source_url}); [note ${noteNum}](#measured-eval-notes))`,
-        );
+        const extra = r.measured.secondary ? `; ${escapePipe(r.measured.secondary)}` : "";
+        deltaCell = `${escapePipe(r.measured.delta)}${extra} (${link}; [note ${noteNum}](#measured-eval-notes))`;
       } else {
-        deltaCell = escapePipe(
-          `${PENDING_DELTA_TEXT} ([${r.measured.source_label}](${r.measured.source_url}); [note ${noteNum}](#measured-eval-notes))`,
-        );
+        deltaCell = `${PENDING_DELTA_TEXT} (${link}; [note ${noteNum}](#measured-eval-notes))`;
       }
     }
     lines.push(
@@ -686,29 +763,33 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
 
   if (noteEntries.length === 0) {
     lines.push(
-      "No counted public head-to-head runs are recorded in the ledger yet; every skill defaults to `pending counted run`.",
+      data.filteredSkill
+        ? "No counted public head-to-head run is recorded for this skill; it defaults to `pending counted run`."
+        : "No counted public head-to-head runs are recorded in the ledger yet; every skill defaults to `pending counted run`.",
       "",
     );
   } else {
     for (const { num, row, entry } of noteEntries) {
+      const link = `[${escapeLinkLabel(entry.source_label)}](${entry.source_url})`;
       if (entry.status === "counted") {
-        const sec = entry.secondary ? ` Secondary model arm: ${entry.secondary}.` : "";
+        const sec = entry.secondary ? ` Secondary model arm: ${sanitizeInline(entry.secondary)}.` : "";
         lines.push(
-          `${num}. **${row.displayName}** ([${entry.source_label}](${entry.source_url}), baseline \`${entry.model}\`, ${entry.suite}): ${entry.delta}.${sec} Caveats: ${entry.caveat}`,
+          `${num}. **${row.displayName}** (${link}, baseline ${formatCodeSpan(entry.model)}, ${sanitizeInline(entry.suite)}): ${sanitizeInline(entry.delta)}.${sec} Caveats: ${sanitizeInline(entry.caveat)}`,
         );
       } else {
         lines.push(
-          `${num}. **${row.displayName}** ([${entry.source_label}](${entry.source_url})): ${PENDING_DELTA_TEXT} — ${entry.reason}`,
+          `${num}. **${row.displayName}** (${link}): ${PENDING_DELTA_TEXT} — ${sanitizeInline(entry.reason)}`,
         );
       }
     }
     lines.push("");
   }
 
-  if (data.footnotes.length > 0) {
+  if (!data.filteredSkill && data.footnotes.length > 0) {
     lines.push("### Pack-level and historical context (not attributed to individual active skills)", "");
     for (const fn of data.footnotes) {
-      lines.push(`- **${fn.label}** ([${fn.source_label}](${fn.source_url})): ${fn.summary}`);
+      const link = `[${escapeLinkLabel(fn.source_label)}](${fn.source_url})`;
+      lines.push(`- **${sanitizeInline(fn.label)}** (${link}): ${sanitizeInline(fn.summary)}`);
     }
     lines.push("");
   }
@@ -725,7 +806,7 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
   const measuredLink =
     data.measuredSource === DEFAULT_MEASURED_REL_PATH || !data.measuredSource
       ? `[${DEFAULT_MEASURED_REL_PATH}](${path.posix.basename(DEFAULT_MEASURED_REL_PATH)})`
-      : "`" + data.measuredSource + "`";
+      : formatCodeSpan(data.measuredSource);
   return [
     "## Methodology",
     "",
@@ -775,20 +856,20 @@ export function firstDiffLine(
   const aLines = normActual.split("\n");
   const max = Math.max(eLines.length, aLines.length);
   for (let i = 0; i < max; i++) {
-    if ((eLines[i] ?? "") !== (aLines[i] ?? "")) {
+    if (eLines[i] !== aLines[i]) {
       return { line: i + 1, expected: eLines[i] ?? "<EOF>", actual: aLines[i] ?? "<EOF>" };
     }
   }
-  return null;
+  return { line: max + 1, expected: "<EOF>", actual: "<EOF>" };
 }
 
-/** Atomically write a text file (temp + rename) so interrupted writes never corrupt the output. */
+/** Atomically write a text file (O_EXCL temp + rename) so interrupted writes never corrupt the output. */
 export function writeFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = path.join(dir, `.context-bill.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
+  const tmp = path.join(dir, `.context-bill.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`);
   try {
-    fs.writeFileSync(tmp, content, "utf8");
+    fs.writeFileSync(tmp, content, { encoding: "utf8", flag: "wx" });
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try {

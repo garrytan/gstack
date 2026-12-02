@@ -13,6 +13,7 @@ import {
   buildContextBillTableData,
   contextBillMain,
   DEFAULT_CORE_SKILLS,
+  exactSendSetForMarkdown,
   firstDiffLine,
   loadMeasuredLedger,
   loadSkillPackCatalog,
@@ -377,6 +378,179 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       // No estimate tilde on token cells in exact mode.
       expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
       expect(out.text()).not.toMatch(/\| ~[0-9,]+ tok \|/);
+    });
+  });
+
+  it("catches missing trailing newline and extra blank lines in firstDiffLine and --check", async () => {
+    expect(firstDiffLine("line1\n", "line1")).toEqual({ line: 2, expected: "", actual: "<EOF>" });
+    expect(firstDiffLine("line1\n", "line1\n\n\n")).toEqual({ line: 3, expected: "<EOF>", actual: "" });
+    await withTempDirAsync("context-bill-trailing-nl-", async (tmp) => {
+      writeSkill(tmp, "review", "Review body.\n");
+      const outFile = path.join(tmp, "bill.md");
+      expect(await contextBillMain([tmp, "--write", outFile], { stdout: capture().stream, stderr: capture().stream })).toBe(0);
+      const original = fs.readFileSync(outFile, "utf8");
+
+      fs.writeFileSync(outFile, original.replace(/\n$/, ""), "utf8");
+      expect(await contextBillMain([tmp, "--check", outFile], { stdout: capture().stream, stderr: capture().stream })).toBe(1);
+
+      fs.writeFileSync(outFile, original + "\n\n", "utf8");
+      expect(await contextBillMain([tmp, "--check", outFile], { stdout: capture().stream, stderr: capture().stream })).toBe(1);
+    });
+  });
+
+  it("handles SKILL_PREFIX=1 installed trees (gstack-*, _gstack-command) and preserves gstack-upgrade", () => {
+    expect(normalizeSkillKey("gstack-review")).toBe("review");
+    expect(normalizeSkillKey("/gstack-office-hours")).toBe("office-hours");
+    expect(normalizeSkillKey("gstack-ship")).toBe("ship");
+    expect(normalizeSkillKey("gstack-upgrade")).toBe("gstack-upgrade");
+    withTempDir("context-bill-prefixed-", (tmp) => {
+      writeSkill(tmp, "gstack-review", "Review body.\n");
+      writeSkill(tmp, "gstack-qa", "QA body.\n");
+      writeSkill(tmp, "gstack-upgrade", "Upgrade body.\n");
+      writeSkill(tmp, "_gstack-command", "Router body.\n", { fmName: "gstack" });
+      const { ledger } = loadMeasuredLedger(ROOT);
+      const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
+      expect(data.rootRouter?.displayName).toBe("/gstack");
+      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-qa", "gstack-review", "gstack-upgrade"]);
+      expect(data.rows.find((r) => r.id === "gstack-review")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-review")?.measured?.status).toBe("counted");
+      expect(data.rows.find((r) => r.id === "gstack-qa")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-upgrade")?.pack).toBe("opt-in");
+      expect(data.coreSummary.count).toBe(2);
+      expect(data.optInSummary.count).toBe(1);
+    });
+  });
+
+  it("parses CRLF frontmatter without losing name or keys", () => {
+    withTempDir("context-bill-crlf-", (tmp) => {
+      const dir = path.join(tmp, "review");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "SKILL.md"),
+        "---\r\nname: review\r\ndescription: CRLF skill\r\nx-extra: 1\r\n---\r\nBody\r\n",
+        "utf8",
+      );
+      const bill = buildBill(tmp);
+      const skill = bill.skills[0]!;
+      expect(skill.frontmatterName).toBe("review");
+      expect(skill.frontmatterKeys).toEqual(["name", "description", "x-extra"]);
+      expect(skill.deadKeys).toEqual(["x-extra"]);
+      expect(skill.frontmatterBytes).toBeGreaterThan(0);
+    });
+  });
+
+  it("rejects Markdown/URL injection and newlines in measured ledgers", () => {
+    const injected = {
+      schema_version: 1,
+      note: "ok",
+      baseline_model: "claude-opus-5-5",
+      skills: {
+        review: {
+          status: "counted",
+          delta: "+1pp\n| INJECTED | ROW |",
+          model: "claude-opus-5-5",
+          suite: "suite",
+          source_label: "eval[1]",
+          source_url: "  https://example.com/a)[evil](javascript:alert(1))\n",
+          caveat: "line1\nline2",
+        },
+      },
+    };
+    const errors = validateMeasuredLedger(injected);
+    expect(errors.some((e) => e.includes("skills.review.delta"))).toBe(true);
+    expect(errors.some((e) => e.includes("skills.review.source_url"))).toBe(true);
+    expect(errors.some((e) => e.includes("skills.review.caveat"))).toBe(true);
+  });
+
+  it("scopes --exact --markdown send set strictly to priced files and never sends docs or filtered skills", async () => {
+    await withTempDirAsync("context-bill-exact-scope-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      fs.mkdirSync(egressHome, { recursive: true });
+      const repo = path.join(tmp, "repo");
+      fs.mkdirSync(path.join(repo, "docs"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\nRouter.\n");
+      fs.writeFileSync(path.join(repo, "docs", "README.md"), "# Secret checkout notes\n");
+      fs.writeFileSync(path.join(repo, "UNTRACKED.md"), "Private scratch note\n");
+      writeSkill(repo, "review", "Review body.\n", { refFile: { name: "lazy.md", content: "Lazy ref not forced.\n" } });
+      writeSkill(repo, "qa", "QA body.\n");
+
+      const fullSet = exactSendSetForMarkdown(repo);
+      const fullRels = fullSet.files.map((f) => path.relative(repo, f.path).split(path.sep).join("/")).sort();
+      expect(fullRels).toEqual(["SKILL.md", "qa/SKILL.md", "review/SKILL.md"]);
+
+      const sentBodies: string[] = [];
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        sentBodies.push(content);
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+
+      const out = capture();
+      const code = await contextBillMain([repo, "--markdown", "--exact", "--skill", "/review"], {
+        stdout: out.stream,
+        stderr: capture().stream,
+        apiKey: "test-key",
+        fetchImpl: fakeFetch,
+        egressHome,
+      });
+      expect(code).toBe(0);
+      expect(sentBodies.some((b) => b.includes("Secret checkout notes"))).toBe(false);
+      expect(sentBodies.some((b) => b.includes("Private scratch note"))).toBe(false);
+      expect(sentBodies.some((b) => b.includes("QA body"))).toBe(false);
+      expect(sentBodies.some((b) => b.includes("Lazy ref not forced"))).toBe(false);
+      expect(sentBodies.some((b) => b.includes("Review body"))).toBe(true);
+      expect(out.text()).toContain("## Selection summary (filtered to `/review`)");
+      expect(out.text()).not.toContain("Total shipped top-level catalog");
+      expect(out.text()).toContain("No counted public head-to-head run is recorded for this skill");
+      expect(out.text()).toContain("**Token mode:** Exact");
+    });
+  });
+
+  it("fails closed on --exact --write/--check degradation, empty flags, root-router --skill, and surfaces missing forced files", async () => {
+    await withTempDirAsync("context-bill-guards-", async (tmp) => {
+      fs.writeFileSync(path.join(tmp, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\nRouter.\n");
+      writeSkill(
+        tmp,
+        "review",
+        "!`bin/gstack-skill-load preamble review/sections/preamble.md`\nLoad `references/missing.md` for every invocation.\n",
+      );
+      const target = path.join(tmp, "out.md");
+
+      // --exact --write fails closed when API key is missing.
+      const wErr = capture();
+      expect(
+        await contextBillMain([tmp, "--exact", "--write", target], { stdout: capture().stream, stderr: wErr.stream, apiKey: "" }),
+      ).toBe(1);
+      expect(fs.existsSync(target)).toBe(false);
+      expect(wErr.text()).toContain("refused to write offline estimates");
+
+      // --exact --check fails closed too.
+      expect(
+        await contextBillMain([tmp, "--write", target], { stdout: capture().stream, stderr: capture().stream }),
+      ).toBe(0);
+      const cErr = capture();
+      expect(
+        await contextBillMain([tmp, "--exact", "--check", target], { stdout: capture().stream, stderr: cErr.stream, apiKey: "" }),
+      ).toBe(1);
+      expect(cErr.text()).toContain("refused to check offline estimates");
+
+      // Missing forced preamble/ref is surfaced in rendered Markdown.
+      const rendered = fs.readFileSync(target, "utf8");
+      expect(rendered).toContain("missing: sections/preamble.md, references/missing.md");
+
+      // Root router --skill gives a clear error instead of empty-tree error.
+      const rErr = capture();
+      expect(
+        await contextBillMain([tmp, "--markdown", "--skill", "gstack"], { stdout: capture().stream, stderr: rErr.stream }),
+      ).toBe(2);
+      expect(rErr.text()).toContain("root router SKILL.md");
+
+      // Empty-string flag values exit 2.
+      expect(await contextBillMain([tmp, "--write", ""], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
+      expect(await contextBillMain([tmp, "--markdown", "--measured", ""], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
+      expect(await contextBillMain([tmp, "--markdown", "--packs", "   "], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
+      expect(await contextBillMain([tmp, "--markdown", "--skill", ""], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
     });
   });
 });
