@@ -587,7 +587,7 @@ import * as fs from 'node:fs';
 const args = process.argv.slice(2);
 const out = args[args.indexOf('-o') + 1];
 process.on('SIGTERM', () => {
-  if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is.\\nVERDICT: CLEAN\\n');
+  if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is because nothing fails.\\nVERDICT: CLEAN\\n');
   process.exit(0);
 });
 await Bun.stdin.text();
@@ -684,7 +684,7 @@ const out = args[args.indexOf('-o') + 1];
 await Bun.stdin.text();
 const grandchild = spawn(process.execPath, [...${JSON.stringify(bunIsolationArgs())}, '-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
 if (process.env.GRANDCHILD_PID_FILE && grandchild.pid) fs.writeFileSync(process.env.GRANDCHILD_PID_FILE, String(grandchild.pid));
-if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is.\\nVERDICT: CLEAN\\n');
+if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is because nothing fails.\\nVERDICT: CLEAN\\n');
 process.exit(0);
 `);
 
