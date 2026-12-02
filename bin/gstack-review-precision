@@ -82,7 +82,9 @@ function parseJsonStream(raw: string): CandidateFinding[] {
 
 function parseCandidateInput(raw: string): CandidateFinding[] {
   const trimmed = raw.trim();
-  if (!trimmed) return [];
+  if (!trimmed) {
+    throw new Error('empty input (incomplete review; pass NO FINDINGS or [] for a clean review)');
+  }
   try {
     const whole = JSON.parse(trimmed);
     if (Array.isArray(whole)) return whole as CandidateFinding[];
@@ -118,13 +120,16 @@ async function runGate(args: string[]): Promise<void> {
   }
   const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly });
   if (format === 'text') {
-    const all = [...result.acceptedBlockers, ...result.nonBlocking];
-    if (all.length === 0 && result.needsEvidence.length === 0 && result.dropped.length === 0) {
+    const defectsNonBlocking = result.nonBlocking.filter((f) => !f.advisory);
+    const advisories = result.nonBlocking.filter((f) => f.advisory);
+    const defectCount = result.acceptedBlockers.length + defectsNonBlocking.length;
+    if (defectCount === 0 && advisories.length === 0 && result.needsEvidence.length === 0 && result.dropped.length === 0) {
       process.stdout.write('Pre-Landing Review: No issues found.\n');
     } else {
       const pendingPart = result.needsEvidence.length > 0 ? `, ${result.needsEvidence.length} needs-evidence` : '';
+      const advisoryPart = advisories.length > 0 ? `, ${advisories.length} advisory` : '';
       process.stdout.write(
-        `Pre-Landing Review: ${all.length} issues (${result.acceptedBlockers.length} critical, ${result.nonBlocking.length} informational${pendingPart})\n`,
+        `Pre-Landing Review: ${defectCount} issues (${result.acceptedBlockers.length} critical, ${defectsNonBlocking.length} informational${pendingPart}${advisoryPart})\n`,
       );
       for (const f of result.acceptedBlockers) process.stdout.write(formatCanonicalFinding(f) + '\n');
       if (result.needsEvidence.length > 0) {
@@ -133,7 +138,15 @@ async function runGate(args: string[]): Promise<void> {
         );
         for (const f of result.needsEvidence) process.stdout.write(formatCanonicalFinding(f) + '\n');
       }
-      for (const f of result.nonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      for (const f of defectsNonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      for (const f of advisories) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (result.mergedDuplicates.length > 0) {
+        process.stdout.write(`Merged: ${result.mergedDuplicates.length}\n`);
+        for (const m of result.mergedDuplicates) {
+          const loc = m.absorbed.path ? (m.absorbed.line ? `${m.absorbed.path}:${m.absorbed.line}` : m.absorbed.path) : '<missing-path>';
+          process.stdout.write(`  - [MERGED -> ${m.intoAnchor}] ${loc} — ${m.absorbed.summary.trim()}\n`);
+        }
+      }
       if (result.dropped.length > 0) {
         const counts = new Map<string, number>();
         for (const d of result.dropped) {
@@ -143,8 +156,9 @@ async function runGate(args: string[]): Promise<void> {
         const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
         process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
         for (const d of result.dropped) {
-          const loc = d.finding.path ? (d.finding.line ? `${d.finding.path}:${d.finding.line}` : d.finding.path) : '<missing-path>';
-          const text = typeof d.finding.summary === 'string' && d.finding.summary.trim() ? d.finding.summary.trim() : '<missing-summary>';
+          const f = d.finding && typeof d.finding === 'object' ? d.finding : null;
+          const loc = f && typeof f.path === 'string' && f.path ? (f.line ? `${f.path}:${f.line}` : f.path) : '<missing-path>';
+          const text = f && typeof f.summary === 'string' && f.summary.trim() ? f.summary.trim() : '<missing-summary>';
           process.stdout.write(`  - [DROPPED] ${loc} (${d.reasons.join(',')}) — ${text}\n`);
         }
       }
@@ -155,7 +169,7 @@ async function runGate(args: string[]): Promise<void> {
 }
 
 function runSelect(args: string[]): void {
-  let diffLines = 0;
+  let diffLines: number | null = null;
   let changedPaths: string[] = [];
   const scope: Record<string, string> = {};
   const forceSpecialists: string[] = [];
@@ -179,6 +193,7 @@ function runSelect(args: string[]): void {
       usage();
     }
   }
+  if (diffLines === null) usage();
   const res = selectDiffTriggeredSpecialists({
     changedPaths,
     diffLines,

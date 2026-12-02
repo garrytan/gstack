@@ -9,135 +9,61 @@ export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_
 
 export type ReviewSeverity = 'CRITICAL' | 'INFORMATIONAL';
 
-export interface SecondaryPathAnchor {
-  path: string;
-  line?: number;
-}
-
-export interface PathLineAnchor {
-  path: string;
-  line: number;
-  role: 'primary' | 'secondary';
-}
+export interface SecondaryPathAnchor { path: string; line?: number }
+export interface PathLineAnchor { path: string; line: number; role: 'primary' | 'secondary' }
 
 export interface CandidateFinding {
-  id?: string;
-  path: string;
-  line?: number;
-  secondaryPaths?: SecondaryPathAnchor[];
-  secondary_paths?: SecondaryPathAnchor[];
-  severity: ReviewSeverity;
-  blocking?: boolean;
-  confidence?: number;
-  category?: string;
-  specialist?: string;
-  summary: string;
-  quote?: string;
-  trigger?: string;
-  executionTrace?: string;
-  execution_trace?: string;
-  trace?: string;
-  evidence?: string;
-  callerGuardChecked?: boolean;
-  caller_guard_checked?: boolean;
-  callerGuardEvidence?: string;
-  caller_guard_evidence?: string;
-  codeTracedProof?: boolean;
-  testsExecuted?: boolean;
-  sandboxReadOnly?: boolean;
-  sandbox_read_only?: boolean;
-  rootCauseKey?: string;
-  root_cause_key?: string;
-  advisory?: boolean;
-  fix?: string;
+  id?: string; path: string; line?: number; severity: ReviewSeverity; summary: string;
+  secondaryPaths?: SecondaryPathAnchor[]; secondary_paths?: SecondaryPathAnchor[];
+  blocking?: boolean; confidence?: number; category?: string; specialist?: string;
+  quote?: string; trigger?: string; executionTrace?: string; execution_trace?: string;
+  trace?: string; evidence?: string; callerGuardChecked?: boolean; caller_guard_checked?: boolean;
+  callerGuardEvidence?: string; caller_guard_evidence?: string; codeTracedProof?: boolean;
+  testsExecuted?: boolean; sandboxReadOnly?: boolean; sandbox_read_only?: boolean;
+  rootCauseKey?: string; root_cause_key?: string; advisory?: boolean; test_stub?: string;
+  evidence_paths?: string[]; helper_target?: string; fingerprint?: string; fix?: string;
 }
 
 export type BlockerRejectionReason =
-  | 'malformed_candidate'
-  | 'advisory_finding'
-  | 'missing_primary_line_anchor'
-  | 'missing_secondary_line_anchor'
-  | 'invalid_secondary_line_anchor'
-  | 'file_absent_at_head'
-  | 'missing_source_quote'
-  | 'source_quote_mismatch'
-  | 'missing_trigger_or_trace'
-  | 'missing_caller_guard_check'
-  | 'speculative_what_if'
-  | 'style_or_nit'
-  | 'defensive_null_paranoia'
-  | 'invented_restriction'
-  | 'low_confidence_unverified';
+  | 'malformed_candidate' | 'advisory_finding' | 'missing_primary_line_anchor'
+  | 'missing_secondary_line_anchor' | 'invalid_secondary_line_anchor' | 'file_absent_at_head'
+  | 'missing_source_quote' | 'source_quote_mismatch' | 'missing_trigger_or_trace'
+  | 'missing_caller_guard_check' | 'speculative_what_if' | 'style_or_nit'
+  | 'defensive_null_paranoia' | 'invented_restriction' | 'low_confidence_unverified';
 
 export interface BlockerGateDecision {
   action: 'keep_blocking' | 'needs_evidence' | 'downgrade_non_blocking' | 'drop';
-  blocking: boolean;
-  severity: ReviewSeverity;
-  reasons: BlockerRejectionReason[];
-  anchors: PathLineAnchor[];
-  calibratedReadOnly: boolean;
-  sourceVerified: boolean | null;
+  blocking: boolean; severity: ReviewSeverity; reasons: BlockerRejectionReason[];
+  anchors: PathLineAnchor[]; calibratedReadOnly: boolean; sourceVerified: boolean | null;
 }
 
 export interface CanonicalFinding {
-  path: string;
-  line: number;
-  anchors: PathLineAnchor[];
-  severity: ReviewSeverity;
-  blocking: boolean;
-  confidence: number;
-  category?: string;
-  confirmedBy: string[];
-  summary: string;
-  quote: string;
-  trigger?: string;
-  executionTrace?: string;
-  callerGuardEvidence?: string;
-  calibratedReadOnly: boolean;
-  downgradeReasons?: BlockerRejectionReason[];
-  fix?: string;
-  rootCauseKey: string;
+  path: string; line: number; anchors: PathLineAnchor[]; severity: ReviewSeverity;
+  blocking: boolean; confidence: number; category?: string; confirmedBy: string[];
+  summary: string; quote: string; trigger?: string; executionTrace?: string;
+  callerGuardEvidence?: string; calibratedReadOnly: boolean;
+  downgradeReasons?: BlockerRejectionReason[]; advisory?: boolean; test_stub?: string;
+  evidence_paths?: string[]; helper_target?: string; fingerprint?: string; fix?: string;
+  rootCauseKey: string; explicitRootCauseKey?: string;
 }
 
-export interface DroppedFinding {
-  finding: CandidateFinding;
-  reasons: BlockerRejectionReason[];
-}
-
-export interface MergedDuplicate {
-  absorbed: CandidateFinding;
-  intoRootCauseKey: string;
-  intoAnchor: string;
-}
+export interface DroppedFinding { finding: CandidateFinding; reasons: BlockerRejectionReason[] }
+export interface MergedDuplicate { absorbed: CandidateFinding; intoRootCauseKey: string; intoAnchor: string }
 
 export interface PrecisionFilterOptions {
   readFile?: (relativePath: string) => string | null;
   preImageReadFile?: (relativePath: string) => string | null;
-  repoRoot?: string;
-  sandboxReadOnly?: boolean;
-  lineWindow?: number;
-  dedupLineProximity?: number;
+  repoRoot?: string; sandboxReadOnly?: boolean; lineWindow?: number; dedupLineProximity?: number;
 }
 
 export interface PrecisionFilterResult {
-  acceptedBlockers: CanonicalFinding[];
-  needsEvidence: CanonicalFinding[];
-  nonBlocking: CanonicalFinding[];
-  dropped: DroppedFinding[];
-  mergedDuplicates: MergedDuplicate[];
+  acceptedBlockers: CanonicalFinding[]; needsEvidence: CanonicalFinding[];
+  nonBlocking: CanonicalFinding[]; dropped: DroppedFinding[]; mergedDuplicates: MergedDuplicate[];
 }
 
 export type FocusedSpecialist =
-  | 'security'
-  | 'data-migration'
-  | 'api-contract'
-  | 'design'
-  | 'performance'
-  | 'state-machines'
-  | 'testing'
-  | 'maintainability'
-  | 'simplification'
-  | 'red-team';
+  | 'security' | 'data-migration' | 'api-contract' | 'design' | 'performance'
+  | 'state-machines' | 'testing' | 'maintainability' | 'simplification' | 'red-team';
 
 export interface SpecialistSelection {
   name: FocusedSpecialist;
@@ -219,10 +145,23 @@ export function formatAnchor(anchor: Pick<PathLineAnchor, 'path' | 'line'>): str
   return anchor.path + ':' + String(anchor.line);
 }
 
-function firstString(...vals: Array<string | undefined>): string | undefined {
-  for (const v of vals) {
-    if (typeof v === 'string' && v.trim()) return v;
-  }
+function optStr(val: unknown): string | undefined | null {
+  if (val === undefined || val === null) return undefined;
+  return typeof val === 'string' ? val : null;
+}
+
+function optBool(val: unknown): boolean | undefined | null {
+  if (val === undefined || val === null) return undefined;
+  return typeof val === 'boolean' ? val : null;
+}
+
+function optStrArr(val: unknown): string[] | undefined | null {
+  if (val === undefined || val === null) return undefined;
+  return Array.isArray(val) && val.every((x) => typeof x === 'string') ? (val as string[]) : null;
+}
+
+function firstStr(...vals: Array<string | undefined>): string | undefined {
+  for (const v of vals) if (v && v.trim()) return v;
   return undefined;
 }
 
@@ -230,14 +169,38 @@ function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
   if (!raw || typeof raw !== 'object') return null;
   if (typeof raw.path !== 'string' || typeof raw.summary !== 'string' || !raw.summary.trim()) return null;
   if (raw.severity !== 'CRITICAL' && raw.severity !== 'INFORMATIONAL') return null;
+  const r = raw as unknown as Record<string, unknown>;
+  const strFields = [
+    optStr(r.quote), optStr(r.trigger), optStr(r.executionTrace), optStr(r.execution_trace),
+    optStr(r.trace), optStr(r.evidence), optStr(r.callerGuardEvidence), optStr(r.caller_guard_evidence),
+    optStr(r.category), optStr(r.specialist), optStr(r.fix), optStr(r.rootCauseKey), optStr(r.root_cause_key),
+    optStr(r.test_stub), optStr(r.helper_target), optStr(r.fingerprint),
+  ];
+  const boolFields = [
+    optBool(r.blocking), optBool(r.callerGuardChecked), optBool(r.caller_guard_checked),
+    optBool(r.codeTracedProof), optBool(r.testsExecuted), optBool(r.sandboxReadOnly),
+    optBool(r.sandbox_read_only), optBool(r.advisory),
+  ];
+  const evidencePaths = optStrArr(r.evidence_paths);
+  if (strFields.some((v) => v === null) || boolFields.some((v) => v === null) || evidencePaths === null) return null;
+  if (r.confidence !== undefined && (typeof r.confidence !== 'number' || !Number.isFinite(r.confidence))) return null;
+  const secRaw = r.secondaryPaths !== undefined ? r.secondaryPaths : r.secondary_paths;
+  if (secRaw !== undefined && !Array.isArray(secRaw)) return null;
+  const [quote, trigger, et, etS, tr, ev, cge, cgeS, category, specialist, fix, rck, rckS, testStub, helperTarget, fingerprint] = strFields as Array<string | undefined>;
+  const [blocking, cgc, cgcS, ctp, te, sro, sroS, adv] = boolFields as Array<boolean | undefined>;
+  // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on INFORMATIONAL.
+  const advisory = raw.severity === 'CRITICAL' ? undefined : adv;
   return {
     ...raw,
-    executionTrace: firstString(raw.executionTrace, raw.execution_trace, raw.trace, raw.evidence),
-    callerGuardChecked: typeof raw.callerGuardChecked === 'boolean' ? raw.callerGuardChecked : typeof raw.caller_guard_checked === 'boolean' ? raw.caller_guard_checked : undefined,
-    callerGuardEvidence: firstString(raw.callerGuardEvidence, raw.caller_guard_evidence),
-    secondaryPaths: Array.isArray(raw.secondaryPaths) ? raw.secondaryPaths : Array.isArray(raw.secondary_paths) ? raw.secondary_paths : undefined,
-    sandboxReadOnly: typeof raw.sandboxReadOnly === 'boolean' ? raw.sandboxReadOnly : typeof raw.sandbox_read_only === 'boolean' ? raw.sandbox_read_only : undefined,
-    rootCauseKey: firstString(raw.rootCauseKey, raw.root_cause_key),
+    quote, trigger, category, specialist, fix, advisory,
+    test_stub: testStub, evidence_paths: evidencePaths, helper_target: helperTarget, fingerprint,
+    blocking, codeTracedProof: ctp, testsExecuted: te,
+    executionTrace: firstStr(et, etS, tr, ev),
+    callerGuardChecked: cgc ?? cgcS,
+    callerGuardEvidence: firstStr(cge, cgeS),
+    secondaryPaths: secRaw as SecondaryPathAnchor[] | undefined,
+    sandboxReadOnly: sro ?? sroS,
+    rootCauseKey: firstStr(rck, rckS),
   };
 }
 
@@ -270,11 +233,27 @@ export function extractAnchors(finding: CandidateFinding): {
 }
 
 function normalizeCodeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+  return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).join('\n');
 }
 
 function stripDiffLineMarkers(text: string): string {
   return text.split(/\r?\n/).map((l) => l.replace(/^[+\- ]/, '')).join('\n');
+}
+
+function isMeaningfulQuote(text: string): boolean {
+  return /[A-Za-z0-9_]{3,}/.test(text) || text.length >= 8;
+}
+
+function matchesWindowLiteral(windowLines: string[], quoteText: string): boolean {
+  const qLines = quoteText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+  if (qLines.length === 0) return false;
+  if (!isMeaningfulQuote(qLines.join(' '))) return false;
+  const trimmedWindow = windowLines.map((l) => l.trim());
+  if (qLines.length === 1) {
+    return trimmedWindow.some((wl) => wl.includes(qLines[0]!));
+  }
+  const joinedWindow = trimmedWindow.join('\n');
+  return joinedWindow.includes(qLines.join('\n'));
 }
 
 export function verifyQuoteAgainstSource(
@@ -289,17 +268,14 @@ export function verifyQuoteAgainstSource(
   const lines = source.split(/\r?\n/);
   if (line < 1 || line > lines.length) return false;
 
-  const target = normalizeCodeText(quote);
-  if (!target) return false;
-
   const quoteLines = quote.split(/\r?\n/).length;
   const start = Math.max(0, line - 1 - lineWindow);
   const end = Math.min(lines.length, line + Math.max(lineWindow, quoteLines - 1 + lineWindow));
-  const windowText = normalizeCodeText(lines.slice(start, end).join(' '));
-  if (windowText.includes(target)) return true;
+  const slice = lines.slice(start, end);
+  if (matchesWindowLiteral(slice, quote)) return true;
 
-  const stripped = normalizeCodeText(stripDiffLineMarkers(quote));
-  return Boolean(stripped) && stripped !== target && windowText.includes(stripped);
+  const stripped = stripDiffLineMarkers(quote);
+  return stripped !== quote && matchesWindowLiteral(slice, stripped);
 }
 
 export function defaultRepoReader(repoRoot: string): (relativePath: string) => string | null {
@@ -484,14 +460,13 @@ function mechanismTokens(text: string): Set<string> {
   return new Set(words);
 }
 
-function sharesMechanism(a: string, b: string, minOverlap = 2): boolean {
+function mechanismSimilarity(a: string, b: string): { overlap: number; jaccard: number } {
   const tokA = mechanismTokens(a);
   const tokB = mechanismTokens(b);
   let overlap = 0;
-  for (const t of tokA) {
-    if (tokB.has(t) && ++overlap >= minOverlap) return true;
-  }
-  return false;
+  for (const t of tokA) if (tokB.has(t)) overlap++;
+  const union = tokA.size + tokB.size - overlap;
+  return { overlap, jaccard: union > 0 ? overlap / union : 0 };
 }
 
 export function rootCauseSignature(finding: CandidateFinding, anchor: PathLineAnchor): string {
@@ -508,29 +483,39 @@ function sameRootCause(
   candidateKey: string,
   proximity: number,
 ): boolean {
-  if (candidate.rootCauseKey?.trim() && existing.rootCauseKey === candidateKey) return true;
+  // Partition defects and advisories per review-army.md: never merge advice with a defect.
+  if (Boolean(existing.advisory) !== Boolean(candidate.advisory)) return false;
+
+  const candExplicitKey = candidate.rootCauseKey?.trim().toLowerCase();
+  if (existing.explicitRootCauseKey && candExplicitKey) {
+    return existing.explicitRootCauseKey === candExplicitKey;
+  }
+  if (candExplicitKey && existing.rootCauseKey === candidateKey) return true;
 
   const existingPrimary = existing.anchors[0];
   const candidatePrimary = candidateAnchors[0];
   if (!existingPrimary || !candidatePrimary) return false;
 
+  const catConflict =
+    Boolean(existing.category && candidate.category) &&
+    existing.category!.toLowerCase().trim() !== candidate.category!.toLowerCase().trim();
   const sameQuote =
     Boolean(existing.quote && candidate.quote) &&
     normalizeCodeText(existing.quote) === normalizeCodeText(candidate.quote ?? '');
+  const sim = mechanismSimilarity(existing.summary, candidate.summary);
+  const matchesCause =
+    (sameQuote && sim.overlap >= 1 && !catConflict) ||
+    (!catConflict && sim.overlap >= 2 && sim.jaccard >= 0.45);
 
   if (existingPrimary.path === candidatePrimary.path) {
     const dist = Math.abs(existingPrimary.line - candidatePrimary.line);
-    if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, 2))) {
-      return true;
-    }
+    if (dist <= proximity && matchesCause) return true;
   }
 
   for (const a of existing.anchors) {
     for (const b of candidateAnchors) {
-      if (a.path === b.path && Math.abs(a.line - b.line) <= 2 && a.role !== b.role) {
-        if (sameQuote || sharesMechanism(existing.summary, candidate.summary, 2)) {
-          return true;
-        }
+      if (a.path === b.path && Math.abs(a.line - b.line) <= 2 && a.role !== b.role && matchesCause) {
+        return true;
       }
     }
   }
@@ -610,6 +595,10 @@ export function verifyAndDeduplicateFindings(
       if (!existing.trigger && finding.trigger) existing.trigger = finding.trigger;
       if (!existing.executionTrace && finding.executionTrace) existing.executionTrace = finding.executionTrace;
       if (!existing.fix && finding.fix) existing.fix = finding.fix;
+      if (!existing.test_stub && finding.test_stub) existing.test_stub = finding.test_stub;
+      if (!existing.evidence_paths && finding.evidence_paths) existing.evidence_paths = finding.evidence_paths;
+      if (!existing.helper_target && finding.helper_target) existing.helper_target = finding.helper_target;
+      if (!existing.fingerprint && finding.fingerprint) existing.fingerprint = finding.fingerprint;
       mergedDuplicates.push({
         absorbed: finding,
         intoRootCauseKey: existing.rootCauseKey,
@@ -639,8 +628,14 @@ export function verifyAndDeduplicateFindings(
       callerGuardEvidence: finding.callerGuardEvidence?.trim(),
       calibratedReadOnly: decision.calibratedReadOnly,
       downgradeReasons: noteReasons && noteReasons.length > 0 ? noteReasons : undefined,
+      advisory: finding.advisory,
+      test_stub: finding.test_stub,
+      evidence_paths: finding.evidence_paths,
+      helper_target: finding.helper_target,
+      fingerprint: finding.fingerprint,
       fix: typeof finding.fix === 'string' ? finding.fix.trim() : undefined,
       rootCauseKey: key,
+      explicitRootCauseKey: finding.rootCauseKey?.trim().toLowerCase(),
     });
   }
 
@@ -785,7 +780,7 @@ export function formatCanonicalFinding(finding: CanonicalFinding): string {
     .map((a) => formatAnchor(a))
     .join(', ');
   const anchorText = secondary ? primary + ' (also: ' + secondary + ')' : primary;
-  const tag = finding.blocking ? 'CRITICAL' : finding.severity === 'CRITICAL' ? 'NEEDS_EVIDENCE' : 'INFORMATIONAL';
+  const tag = finding.blocking ? 'CRITICAL' : finding.severity === 'CRITICAL' ? 'NEEDS_EVIDENCE' : finding.advisory ? 'ADVISORY' : 'INFORMATIONAL';
   const blockingFlag = finding.blocking ? 'yes' : 'no';
   const confirmed = finding.confirmedBy.length > 1 ? ', confirmed by: ' + finding.confirmedBy.join('+') : '';
   const noteLabel = tag === 'NEEDS_EVIDENCE' ? ', missing: ' : ', downgraded: ';

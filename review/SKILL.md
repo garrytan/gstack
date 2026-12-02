@@ -129,10 +129,10 @@ claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No co
 
 # Pre-Landing PR Review
 
-Load lazy sections/`references/` (in this skill dir) only when triggered. Read-only/stripped bundles skip missing helpers and `full-workflow.md` and note skipped coverage.
+Load lazy sections/`references/` (in this skill dir) only when triggered. Read-only/stripped bundles skip missing helpers and `full-workflow.md` (note skipped coverage).
 
 ## Step 0: Detect platform and base branch
-Base: `gh pr view --json baseRefName -q .baseRefName`, `origin/HEAD`, or `main`/`master` (skip without `.git/`).
+Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
 
 ## Section index — Read each section when its situation applies
 
@@ -177,7 +177,7 @@ A finding blocks only if it would fail a test, break production, or lose data or
 3. Reachable trigger + trace proving failure, data loss, exploit, or broken contract.
 4. Callers, validators, types, and framework metadata checked.
 
-**Never block on:** speculative "what if", style/naming nits, defensive-null paranoia without a reachable null path, invented restrictions without concrete harm, duplicates, or issues fixed in the diff.
+**Never block on:** speculative "what if", style/naming nits, defensive-null paranoia without a reachable path, invented restrictions without harm, duplicates, or already-fixed issues.
 
 **Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** when tests cannot run; downgrade/drop only unverified hypotheses.
 

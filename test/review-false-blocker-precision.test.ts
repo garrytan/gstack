@@ -282,9 +282,20 @@ describe('evidence-backed blocker gate and read-only sandbox calibration', () =>
       }),
     ).toContain('invented_restriction');
 
-    const advisory = evaluateBlockerGate(makeVerifiedBlocker({ advisory: true }), { repoRoot: repo });
-    expect(advisory.blocking).toBe(false);
-    expect(advisory.reasons).toContain('advisory_finding');
+    const infoAdvisory = evaluateBlockerGate(
+      makeVerifiedBlocker({ severity: 'INFORMATIONAL', blocking: true, advisory: true }),
+      { repoRoot: repo },
+    );
+    expect(infoAdvisory.blocking).toBe(false);
+    expect(infoAdvisory.reasons).toContain('advisory_finding');
+
+    // Per review-army.md: stray advisory:true on a verified CRITICAL clears advisory instead of downgrading.
+    const criticalWithStrayAdvisory = evaluateBlockerGate(
+      makeVerifiedBlocker({ severity: 'CRITICAL', advisory: true }),
+      { repoRoot: repo },
+    );
+    expect(criticalWithStrayAdvisory.blocking).toBe(true);
+    expect(criticalWithStrayAdvisory.severity).toBe('CRITICAL');
   });
 });
 
@@ -421,7 +432,7 @@ describe('pre-report source verification and root-cause deduplication', () => {
           line: 10,
           severity: 'INFORMATIONAL',
           summary: 'SQL injection in query builder',
-          quote: 'x',
+          quote: 'query(rawId)',
           category: 'security',
         },
         {
@@ -429,11 +440,11 @@ describe('pre-report source verification and root-cause deduplication', () => {
           line: 11,
           severity: 'INFORMATIONAL',
           summary: 'Off-by-one loop bound truncates final batch item',
-          quote: 'y',
+          quote: 'for (let i = 0; i <= n; i++)',
           category: 'correctness',
         },
       ],
-      { readFile: () => Array(20).fill('x y').join('\n') },
+      { readFile: () => Array(20).fill('query(rawId); for (let i = 0; i <= n; i++) {}').join('\n') },
     );
     expect(result.nonBlocking).toHaveLength(2);
     expect(result.mergedDuplicates).toHaveLength(0);
@@ -700,6 +711,149 @@ describe('pre-report source verification and root-cause deduplication', () => {
     expect(gone.nonBlocking).toHaveLength(0);
     expect(gone.needsEvidence[0]!.downgradeReasons).toContain('file_absent_at_head');
   });
+
+  test('respects conflicting explicit rootCauseKey, rejects weak word-overlap merges, and preserves Step 5 metadata', () => {
+    const src = [
+      'export function transfer(dst: string, amt: number) {',
+      '  sendFunds(dst, amt);',
+      '}',
+      'export function handle(payload: string) {',
+      '  authLookup(payload);',
+      '  dbWrite(payload);',
+      '}',
+    ].join('\n');
+    const base = {
+      path: 'src/pay.ts',
+      severity: 'CRITICAL' as const,
+      confidence: 9,
+      trigger: 'POST /transfer',
+      executionTrace: 'Executes sendFunds with wrong parameter.',
+      callerGuardChecked: true,
+    };
+
+    const conflictingKeys = verifyAndDeduplicateFindings(
+      [
+        {
+          ...base,
+          line: 2,
+          rootCauseKey: 'wrong-destination',
+          quote: 'sendFunds(dst, amt);',
+          summary: 'Wrong destination recipient address receives transferred funds.',
+        },
+        {
+          ...base,
+          line: 2,
+          rootCauseKey: 'wrong-amount',
+          quote: 'sendFunds(dst, amt);',
+          summary: 'Wrong transfer amount skips overflow check.',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(conflictingKeys.acceptedBlockers).toHaveLength(2);
+    expect(conflictingKeys.mergedDuplicates).toHaveLength(0);
+
+    const weakOverlap = verifyAndDeduplicateFindings(
+      [
+        {
+          ...base,
+          line: 5,
+          quote: 'authLookup(payload);',
+          summary: 'Untrusted request payload reaches auth lookup unvalidated.',
+        },
+        {
+          ...base,
+          line: 6,
+          quote: 'dbWrite(payload);',
+          summary: 'Untrusted request payload written to database causes data loss.',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(weakOverlap.acceptedBlockers).toHaveLength(2);
+    expect(weakOverlap.mergedDuplicates).toHaveLength(0);
+
+    const withMeta = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/pay.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          advisory: true,
+          confidence: 8,
+          summary: 'Extract shared transfer validation helper.',
+          quote: 'sendFunds(dst, amt);',
+          test_stub: 'test("transfer helper", () => {})',
+          evidence_paths: ['src/pay.ts', 'src/other.ts'],
+          helper_target: 'lib/transfer.ts',
+          fingerprint: 'shared-libs:transfer',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(withMeta.nonBlocking).toHaveLength(1);
+    const saved = withMeta.nonBlocking[0]!;
+    expect(saved.advisory).toBe(true);
+    expect(saved.test_stub).toBe('test("transfer helper", () => {})');
+    expect(saved.evidence_paths).toEqual(['src/pay.ts', 'src/other.ts']);
+    expect(saved.helper_target).toBe('lib/transfer.ts');
+    expect(saved.fingerprint).toBe('shared-libs:transfer');
+    expect(formatCanonicalFinding(saved)).toContain('[ADVISORY]');
+  });
+
+  test('rejects trivial punctuation quotes, preserves literal string spaces, and isolates malformed field types', () => {
+    const src = 'export const msg = () => "a  b";\nexport const ok = (x: string) => x.trim();\n';
+    const trivialAndLiteral = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/m.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Trivial semicolon quote must fail verification.',
+          quote: ';',
+          trigger: 'msg()',
+          executionTrace: 'Returns string.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Altered single-space string literal must not match double-space source.',
+          quote: 'return "a b"',
+          trigger: 'msg()',
+          executionTrace: 'Mismatch.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Numeric trigger must drop as malformed without crashing sibling findings.',
+          quote: 'x.trim()',
+          trigger: 12345 as unknown as string,
+          executionTrace: 'Crash test.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          confidence: 7,
+          summary: 'Valid sibling survives malformed neighbor.',
+          quote: 'x.trim()',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(trivialAndLiteral.acceptedBlockers).toHaveLength(0);
+    expect(trivialAndLiteral.nonBlocking).toHaveLength(1);
+    expect(trivialAndLiteral.dropped).toHaveLength(3);
+    expect(trivialAndLiteral.dropped[2]!.reasons).toContain('malformed_candidate');
+  });
 });
 
 describe('diff-triggered focused specialist selection', () => {
@@ -839,6 +993,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(content).toContain('Pre-Report Self-Verify & Dedup');
       expect(content).toContain('stripped bundles');
       expect(content).toContain('NO FINDINGS');
+      expect(content).toContain('glab mr view');
     }
   });
 
@@ -1033,6 +1188,38 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(mixedNoFindings.status).toBe(0);
     expect(mixedNoFindings.stdout).toContain('[CRITICAL]');
+
+    const emptyStdin = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '   \n' },
+    );
+    expect(emptyStdin.status).toBe(2);
+    expect(emptyStdin.stderr).toContain('empty input');
+
+    const cleanSentinel = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: 'NO FINDINGS\n' },
+    );
+    expect(cleanSentinel.status).toBe(0);
+    expect(cleanSentinel.stdout).toContain('Pre-Landing Review: No issues found.');
+
+    const nullCandidate = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '[null]' },
+    );
+    expect(nullCandidate.status).toBe(0);
+    expect(nullCandidate.stdout).toContain('Dropped: 1');
+    expect(nullCandidate.stdout).toContain('<missing-path>');
+
+    const missingDiffLines = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--paths', 'src/auth.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(missingDiffLines.status).toBe(2);
 
     const budgetRun = spawnSync(
       'bun',
