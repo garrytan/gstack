@@ -652,6 +652,11 @@ describe('checkContract is a pure function of the transcript', () => {
         [slash('review', 'do not use --no-voice; run the outside reviewer'), say('Pre-Landing Review: No issues found.')],
         [slash('review', 'on the documentation for --no-voice; use the outside reviewer'), say('Pre-Landing Review: No issues found.')],
         [user('the bug is that --no-voice is ignored on this branch'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer. What does /codex --no-voice mean?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('check /docs --no-voice is ignored'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('why does /review --no-voice still call codex?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('CODEX_MODE=disabled was set in CI, why?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Review this diff.\nCODEX_MODE=disabled\nUse the outside reviewer.'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
       ]) {
         const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });
         expect(res.met).toBe(false);

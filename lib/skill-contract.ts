@@ -760,8 +760,8 @@ export interface CheckResult {
   pendingAgents: string[];
 }
 
+const COMMAND_NAME_RE = /<command-name>\s*([^<]+?)\s*<\/command-name>/i;
 const COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
-const SLASH_INVOCATION_RE = /(?:^|[\s(>])\/(?:gstack-)?[a-z][a-z0-9-]*(?=$|[\s\n])/gi;
 const ENV_ASSIGN_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_]*=[^\s"'\`;|&<>()]+$/;
 const FLAG_WITH_VALUE = new Set(['--base', '--branch', '--diff-base', '--force', '--model', '--pass', '--scope', '--target', '-b', '-f', '-m']);
 const SHELL_SEP_RE = /^(?:;|&&|\|\||\|)/;
@@ -806,28 +806,30 @@ function flagReasonFromOptionTokens(tokens: readonly string[]): string | undefin
   return undefined;
 }
 
-function flagReasonFromUserText(text: string): string | undefined {
+function flagReasonFromUserText(text: string, skill: string): string | undefined {
   const cmdArgs = COMMAND_ARGS_RE.exec(text);
-  if (cmdArgs) return flagReasonFromOptionTokens(parseLeadingOptionTokens(cmdArgs[1]));
-  for (const line of text.split(/[\r\n]+/)) {
-    const leading = parseLeadingOptionTokens(line.replace(/^\s*(?:env\s+)?/i, ''));
-    const envHit = flagReasonFromOptionTokens(leading.filter(t => ENV_ASSIGN_TOKEN_RE.test(t)));
-    if (envHit) return envHit;
+  if (cmdArgs) {
+    const cmdName = COMMAND_NAME_RE.exec(text);
+    if (cmdName && !sameSkill(cmdName[1], skill)) return undefined;
+    return flagReasonFromOptionTokens(parseLeadingOptionTokens(cmdArgs[1]));
   }
-  const re = new RegExp(SLASH_INVOCATION_RE.source, SLASH_INVOCATION_RE.flags);
-  for (const m of text.matchAll(re)) {
-    const tail = text.slice((m.index ?? 0) + m[0].length);
-    const hit = flagReasonFromOptionTokens(parseLeadingOptionTokens(tail));
-    if (hit) return hit;
-  }
-  return undefined;
+  const baseSkill = canonicalSkill(skill).replace(/^gstack-/, '');
+  const escaped = baseSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headRe = new RegExp(
+    `^(?:(?:please\\s+)?run\\s+)?(?:env\\s+)?((?:[A-Za-z_][A-Za-z0-9_]*=[^\\s"'\x60;|&<>()]+\\s+)*)\\/(?:gstack-)?${escaped}(?=$|\\s)([\\s\\S]*)`,
+    'i',
+  );
+  const m = headRe.exec(text.trim());
+  if (!m) return undefined;
+  const envTokens = m[1] ? m[1].trim().split(/\s+/).filter(t => ENV_ASSIGN_TOKEN_RE.test(t)) : [];
+  return flagReasonFromOptionTokens(envTokens) ?? flagReasonFromOptionTokens(parseLeadingOptionTokens(m[2] ?? ''));
 }
 
-function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env?: NodeJS.ProcessEnv): string | undefined {
+function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, skill: string, env?: NodeJS.ProcessEnv): string | undefined {
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
     if (e.kind === 'prompt') {
-      const r = flagReasonFromUserText(e.text);
+      const r = flagReasonFromUserText(e.text, skill);
       if (r) return r;
       break;
     }
@@ -854,7 +856,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
   const outsideVoiceAutoWaive = load && contract.items.some(i => i.kind === 'outside_voice')
-    ? outsideVoiceAutoWaiveReason(events, load, opts.env)
+    ? outsideVoiceAutoWaiveReason(events, load, skill, opts.env)
     : undefined;
   const { statusLine, pendingQuestion, finalText } = turnEnd(t);
   const exitMarker = new RegExp(`^[ \\t>*_-]*${markerPattern(DEFAULT_MATCHERS.earlyExit).source}`, 'im');

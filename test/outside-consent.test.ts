@@ -198,9 +198,18 @@ describe('API sends: gstack-outside-voice and the unattended runner', () => {
       expect(roleReady.status).toBe(3);
       expect(roleReady.stderr).toContain(CONSENT_MARKER);
       expect(f.count()).toBe(0);
+      const userInvokedRoleReady = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', '--user-invoked', 'exec', '--cwd', f.dir], f.env);
+      expect(userInvokedRoleReady.stderr).not.toContain(CONSENT_MARKER);
       const userInvokedSend = sh([path.join(BIN, 'gstack-codex-probe'), 'run-with-timeout', '--user-invoked', '5', 'codex', 'review'], f.env);
       expect([userInvokedSend.status, f.count()]).toEqual([0, 1]);
     }
+    // Stored codex_reviews=disabled refuses automatic role-ready but allows role-ready --user-invoked (/codex --role plan-review)
+    const disabledRole = fixture('disabled');
+    const autoRoleDisabled = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', 'exec', '--cwd', disabledRole.dir], disabledRole.env);
+    expect(autoRoleDisabled.status).toBe(3);
+    expect(autoRoleDisabled.stderr).toContain(CONSENT_MARKER);
+    const manualRoleDisabled = sh([path.join(BIN, 'gstack-codex-probe'), 'role-ready', '--user-invoked', 'exec', '--cwd', disabledRole.dir], disabledRole.env);
+    expect(manualRoleDisabled.stderr).not.toContain(CONSENT_MARKER);
     const f = fixture('enabled');
     fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');
     const before = requests;

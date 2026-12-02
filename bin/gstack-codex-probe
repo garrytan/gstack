@@ -206,7 +206,7 @@ _gstack_codex_select_model() {
 }
 
 _gstack_codex_role_ready() {
-  # $1 exec|review, $2 target repository, $3 a model named for this request.
+  # $1 exec|review, $2 target repository, $3 a model named for this request, $4 user-invoked (0|1).
   # Resolves the plan-review model once and checks auth, the sandbox and that
   # model; the caller dispatches the same record. Under _CODEX_DEADLINE these
   # checks get the first half of the time left, so the dispatch keeps the rest.
@@ -215,7 +215,7 @@ _gstack_codex_role_ready() {
     ''|*[!0-9]*) local _CODEX_DEADLINE="" ;;
     *) _now=$(date +%s 2>/dev/null || echo 0); local _CODEX_DEADLINE=$(( _now + (_end - _now) / 2 )) ;;
   esac
-  _gstack_codex_consent 0 || return 3
+  _gstack_codex_consent "${4:-0}" || return 3
   _gstack_codex_select_model "$1" "${3:-}" plan-review "${2:-}" || return 1
   _gstack_codex_auth_probe || return 1
   _gstack_codex_sandbox_preflight || return $?
@@ -938,7 +938,7 @@ _gstack_codex_usage() {
     '  show-sandbox                               print CODEX_SANDBOX: read-only (or danger-full-access)' \
     '  check-sandbox                              free sandbox check; exit 0, or 3 with the reason on stderr' \
     '  probe-model <exec|review> [--model <id>]   paid round trip; print CODEX_PROBE_STATE:; exit 0, 1, 2 or 4' \
-    '  role-ready <exec|review> [--model <id>] [--cwd <dir>]' \
+    '  role-ready [--user-invoked] <exec|review> [--model <id>] [--cwd <dir>]' \
     '                                             plan-review selection, auth, sandbox and probe once; print' \
     '                                             CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:, CODEX_PROBE_STATE:' \
     '  check-version                              warn on stderr about known-bad Codex CLI versions; exit 0' \
@@ -973,12 +973,22 @@ _gstack_codex_kind_args() {
 _gstack_codex_role_args() {
   local _for="$1"
   shift
+  _GSTACK_CODEX_USER_INVOKED=0
+  if [ "$_for" = ready ] && [ "${1:-}" = "--user-invoked" ]; then
+    _GSTACK_CODEX_USER_INVOKED=1
+    shift
+  fi
   _GSTACK_CODEX_ARG_KIND="${1:-}"
   _GSTACK_CODEX_ARG_MODEL=""
   _GSTACK_CODEX_ARG_CWD=""
   _GSTACK_CODEX_ARG_ROLE=""
   case "$_GSTACK_CODEX_ARG_KIND" in exec|review) shift ;; *) return 64 ;; esac
   while [ "$#" -gt 0 ]; do
+    if [ "$_for" = ready ] && [ "$1" = "--user-invoked" ]; then
+      _GSTACK_CODEX_USER_INVOKED=1
+      shift
+      continue
+    fi
     { [ "$#" -ge 2 ] && [ -n "$2" ]; } || return 64
     case "$_for:$1" in
       *:--model) _GSTACK_CODEX_ARG_MODEL="$2" ;;
@@ -1037,7 +1047,7 @@ _gstack_codex_main() {
     role-ready)
       _gstack_codex_role_args ready "$@" || { _gstack_codex_usage >&2; return 64; }
       _gstack_codex_exclude_scratch
-      _gstack_codex_role_ready "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_CWD" "$_GSTACK_CODEX_ARG_MODEL" >&2
+      _gstack_codex_role_ready "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_CWD" "$_GSTACK_CODEX_ARG_MODEL" "$_GSTACK_CODEX_USER_INVOKED" >&2
       _rc=$?
       [ "$_rc" -eq 0 ] || return "$_rc"
       printf 'CODEX_SEL: %s\nCODEX_SEL_KIND: %s\nCODEX_SANDBOX: %s\nCODEX_PROBE_STATE: %s\n' "$_GSTACK_CODEX_SEL" "$_GSTACK_CODEX_SEL_KIND" "$_GSTACK_CODEX_SANDBOX" "${_GSTACK_CODEX_PROBE_STATE:-ok}" ;;
