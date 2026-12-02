@@ -12,9 +12,9 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 460.3 KB (~115,035 tok) | ~14,534 tok | ~20,699 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 460.3 KB (~115,029 tok) | ~14,534 tok | ~20,699 tok (`/gstack-ship` (`ship`)) |
 | **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 2.1 MB (~545,961 tok) | ~10,721 tok | ~25,825 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 2.6 MB (~660,996 tok) | ~10,953 tok | ~25,825 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 2.6 MB (~660,990 tok) | ~10,953 tok | ~25,825 tok (`/design-review`) |
 
 Using only the Core-10 subset (10 skills) instead of all 61 shipped top-level skills would cut passive session-start frontmatter by ~6,377 tok (74%).
 
@@ -78,7 +78,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/document-release` | opt-in | 402 B (~101 tok) | 39.9 KB (~10,135 tok); +22.8 KB preamble | ~101,350 tok | ~253,375 tok | pending counted run |
 | `/ubicloud` | opt-in | 447 B (~112 tok) | 39.3 KB (~10,008 tok); +22.8 KB preamble | ~100,080 tok | ~250,200 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 37.7 KB (~9,606 tok); +22.8 KB preamble | ~96,060 tok | ~240,150 tok | pending counted run |
-| `/review` | core | 1.0 KB (~259 tok) | 36.4 KB (~9,281 tok); +22.8 KB preamble | ~92,810 tok | ~232,025 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 4](#measured-eval-notes)) |
+| `/review` | core | 1.0 KB (~259 tok) | 36.3 KB (~9,275 tok); +22.8 KB preamble | ~92,750 tok | ~231,875 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 4](#measured-eval-notes)) |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 35.4 KB (~9,062 tok); +22.8 KB preamble | ~90,620 tok | ~226,550 tok | pending counted run |
 | `/browse` | opt-in | 441 B (~111 tok) | 35.2 KB (~8,551 tok) | ~85,510 tok | ~213,775 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 32.9 KB (~8,453 tok); +22.8 KB preamble | ~84,530 tok | ~211,325 tok | pending counted run |

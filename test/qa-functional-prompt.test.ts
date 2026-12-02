@@ -452,7 +452,7 @@ test('surface evidence checks defer to one exploratory execution sequence', () =
 
 test('all public callers directly require the functional method before exploration', () => {
   for (const skill of ['qa', 'qa-only', 'review', 'ship']) {
-    const file = skill === 'ship' ? 'ship/sections/review-army.md' : `${skill}/SKILL.md`;
+    const file = skill === 'ship' ? 'ship/sections/review-army.md' : skill === 'review' ? 'review/sections/full-workflow.md' : `${skill}/SKILL.md`;
     const source = readFileSync(join(import.meta.dir, '..', file), 'utf8');
     expect(source).toContain(['review', 'ship'].includes(skill) ? '../qa/sections/exploratory.md' : 'sections/exploratory.md');
     expect(source).not.toMatch(/Functional surfaces[^\n]*\n[^\n]*Read[^\n]*system-functional\.md/);

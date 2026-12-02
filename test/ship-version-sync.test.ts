@@ -493,7 +493,7 @@ const QUEUE_CASES: Array<[string, string | null, string]> = [
 
 for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
   test(`/review Step 3.4 runs cleanly without jq for ${label}`, () => {
-    const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
+    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
     const res = runQueueFenceWithoutJq(block, queueOutput, "1.2.3.4");
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
@@ -566,7 +566,7 @@ esac
       { mode: 0o755 },
     );
 
-    const block = extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING);
+    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
     const realNextVer = join(REPO_ROOT, "bin", "gstack-next-version");
     const script = block
       .replaceAll("<base>", "main")
@@ -628,7 +628,7 @@ esac
 
 test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
   const rules = between(
-    readFileSync(join(REPO_ROOT, "review/SKILL.md"), "utf8"),
+    readFileSync(join(REPO_ROOT, "review/sections/full-workflow.md"), "utf8"),
     REVIEW_QUEUE_HEADING,
     "Compare versions numerically",
   ).replace(/\s+/g, " ");
@@ -642,7 +642,7 @@ test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
     [["skip", "offline", "false", "branch_version", "version", "dotted-number"]],
     "review Step 3.4 skip rule",
   );
-  expectAbsent(extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING), [/BRANCH_VERSION=/], "review Step 3.4 fence");
+  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/BRANCH_VERSION=/], "review Step 3.4 fence");
 });
 
 test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {
@@ -652,7 +652,7 @@ test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON",
 });
 
 test("no /review or /gstack-ship queue block calls jq across generated docs and host goldens", () => {
-  expectAbsent(extractQueueFence("review/SKILL.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/SKILL.md Step 3.4");
+  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/sections/full-workflow.md Step 3.4");
   expectAbsent(extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/SKILL.md Step 12");
   for (const host of ["claude", "agy", "codex", "factory"]) {
     const golden = `test/fixtures/golden/${host}-ship-SKILL.md`;

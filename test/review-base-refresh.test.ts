@@ -17,7 +17,7 @@ function git(cwd: string, ...args: string[]) {
 /** Step 1 item 3's commands from the /review template, run in order, with `<base>` bound. */
 function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-  const item = body.slice(body.indexOf('3. Run `git fetch origin <base>'), body.indexOf('{{SCOPE_DRIFT}}'));
+  const item = body.slice(body.indexOf('2. Run `git fetch origin <base>'), body.indexOf('## Step 1.5:'));
   const commands = [...item.matchAll(/`(git fetch [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
   if (commands.length !== 2) throw new Error('Step 1 item 3 commands moved');
   return commands.join('\n').replaceAll('<base>', base);

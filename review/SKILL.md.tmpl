@@ -41,7 +41,7 @@ contract:
 
 # Pre-Landing PR Review
 
-Load lazy sections/`references/` (in this skill dir) only when triggered. Read-only/stripped bundles skip missing helpers and `full-workflow.md` (note skipped coverage).
+Load lazy sections/`references/` only when triggered; read-only/stripped bundles skip missing helpers and `full-workflow.md` (note skipped coverage).
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -50,20 +50,20 @@ Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_br
 
 ## Step 1: Check branch
 1. On base with no diff, print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (skip git without `.git/`).
-2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE" --stat`. On `stale`, continue and report `Base coverage: stale at <revision>`.
+2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
 3. Run `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked; skip if absent). On `CONTRIBUTOR_MODE: on`, follow it in Steps 4–5 and log mode/source/author in Step 5.8.
 
 ## Step 1.5: Scope Drift Detection
 {{SECTION:plan-completion}}
 
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: mark INCOMPLETE, note `Checklist: unavailable`). Optional: `references/blocker-gate.md`, `references/secondary-flows.md`.
+Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
 
 ## Step 2.5: Check for review bot comments
 Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md` if present.
 
 ## Step 3: Get the diff
-Read the full diff and callers/guards. Interactive runs load `full-workflow.md` now; read-only/stripped runs skip it.
+Read the diff and callers/guards. Interactive: load `full-workflow.md`; read-only/stripped: skip.
 {{SECTION:full-workflow}}
 
 ## Step 4: Critical pass (core review)
@@ -79,7 +79,9 @@ A finding blocks only if it would fail a test, break production, or lose data or
 
 **Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** when tests cannot run; downgrade/drop only unverified hypotheses.
 
-**Focused Specialists:** match domain (`references/specialist-dispatch.md`; `review-army.md` governs interactive runs and `DIFF_LINES > 200` `red-team`), keep `maintainability`/`simplification` advisory-only, enforce this gate.
+**Focused Specialists:** match domain (`references/specialist-dispatch.md`; `review-army.md` handles interactive/`DIFF_LINES > 200` `red-team`), keep `maintainability`/`simplification` advisory-only.
+
+## Step 4.5: Review Army & Adversarial
 {{SECTION:review-army}}
 {{SECTION:adversarial}}
 

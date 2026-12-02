@@ -187,7 +187,7 @@ describe('derived dependencies of this checkout', () => {
   test('a bin script a skill template invokes selects that skill\'s cases', () => {
     const consumers = real.e2e.get('bin/gstack-next-version') ?? new Set();
     expect(consumers.has('review-sql-injection')).toBe(true);
-    expect(real.trace('review-sql-injection', 'bin/gstack-next-version')?.[0]).toBe('review/SKILL.md.tmpl');
+    expect(real.trace('review-sql-injection', 'bin/gstack-next-version')?.[0]).toBe('review/sections/full-workflow.md.tmpl');
   });
 
   test('a compiled design source reaches exactly the cases whose closure names the design binary', () => {
@@ -301,7 +301,7 @@ describe('deleted files (paths absent from the head tree)', () => {
     expect(result.mode).toBe('dependents');
     expect(result.e2e).toContain('review-sql-injection');
     expect(result.derivedFiles[0]?.file).toBe('bin/gstack-next-version');
-    expect(real.referencers('bin/gstack-next-version')).toContain('review/SKILL.md.tmpl');
+    expect(real.referencers('bin/gstack-next-version')).toContain('review/sections/full-workflow.md.tmpl');
   });
 
   test('a file the PR adds is read from the checkout under review, not from the selector\'s own tree (an older install)', () => {

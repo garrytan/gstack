@@ -80,7 +80,7 @@ describe('shared-code Git guard', () => {
 describe('review Skip option description', () => {
   test.each(skipDescriptions.cases)('Step 5c limits Skip to its own effect; the $scenario capture narrated more and stays refused', async ({ input }) => {
     const rule = 'B) Skip (describe only as: no code/index change; Skip recorded)';
-    expect(fs.readFileSync(path.join(SHARED_LIBS_ROOT, 'review/SKILL.md'), 'utf8')).toContain(rule);
+    expect(fs.readFileSync(path.join(SHARED_LIBS_ROOT, 'review/sections/full-workflow.md'), 'utf8')).toContain(rule);
     const workflow = fs.readFileSync(reviewLifecycleInstructions({ root: scratch() } as SharedLibsFixture), 'utf8');
     expect(workflow.slice(workflow.indexOf('### Step 5c'), workflow.indexOf('### Step 5d'))).toContain(rule);
     const refusals: Error[] = [];
