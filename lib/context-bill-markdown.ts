@@ -649,8 +649,8 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   const lines: string[] = [
     "# Per-skill context bill",
     "",
-    "Per-skill token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, " +
-      "eager invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), cumulative cached " +
+    "Per-skill entry-file token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, " +
+      "entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references; excludes deferred `sections/*.md` loaded after entry), entry-file cumulative cached " +
       "re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
     "",
     "Generated deterministically by `bin/gstack-context-bill --write docs/context-bill.md` and verified in CI by " +
@@ -772,7 +772,7 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
     tableHeading,
     "",
     "Sorted by invoked body tokens descending (tie-broken by invoked bytes descending, then skill folder name). " +
-      `Cumulative re-read columns apply the transparent formula \`invoked_tokens × ${RE_READ_TURNS[0]}\` and \`invoked_tokens × ${RE_READ_TURNS[1]}\`.`,
+      `Cumulative re-read columns apply \`invoked_tokens × ${RE_READ_TURNS[0]}\` and \`invoked_tokens × ${RE_READ_TURNS[1]}\` to the entry-file invoked body only (excluding subsequent \`sections/*.md\` files loaded after skill entry, whether conditional or required once a workflow starts).`,
     "",
     "| Skill | Pack | Passive frontmatter | Invoked body | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |",
     "|---|---|---:|---:|---:|---:|---|",
@@ -845,9 +845,9 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "## Methodology",
     "",
     "- **Passive frontmatter:** exact UTF-8 byte length of each skill's YAML `--- ... ---` frontmatter block loaded into the host skill scanner at session start. Excludes each host's own per-skill XML/JSON wrapper, which varies by client.",
-    "- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. On-demand `sections/` and `references/` read conditionally during execution are excluded.",
+    "- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. Measures the entry-file payload only: subsequent `sections/*.md` and `references/*.md` files loaded during execution — whether conditional (such as mode/surface branches in `/office-hours` and `/qa`) or required once a workflow begins (such as `plan-ceo-review/sections/review-sections.md`, `plan-eng-review/sections/review-sections.md`, and `review/sections/full-workflow.md`) — are excluded from this column and its multi-turn projections.",
     `- **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (${divisorList}, fallback /${TOKEN_DIVISOR}; binary units \`1 KB = 1,024 B\`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±${data.tokenEstimateErrorPct || 40}% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing \`--exact\` replaces estimates with live Anthropic \`count_tokens\` counts and drops the \`~\` prefix.`,
-    `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded invoked token count). Once a skill loads into conversation context, every later turn re-sends that body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. Real session spend varies with cache hit rates, compaction timing, and conditional section reads.`,
+    `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded entry-file invoked token count). Once a skill loads into conversation context, every later turn re-sends that entry body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. These projections cover the entry-file invoked body only, not full-conversation cost after workflow sections load; real session spend also includes any \`sections/*.md\` and \`references/*.md\` read during execution (conditional or required once a workflow begins) and varies with cache hit rates and compaction timing.`,
     `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the Core-10 list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,
     `- **Measured delta vs plain Opus:** sourced exclusively from ${measuredLink}, which records only counted public head-to-head runs against plain Claude Opus with public links and full suite caveats (exploratory quick-looks and uncounted runs are excluded). Every unmeasured active skill defaults to \`${PENDING_DELTA_TEXT}\`. Safety guardrails (\`/careful\`, \`/freeze\`, \`/unfreeze\`, \`/guard\`) are kept as safety guards per [inventory.md](inventory.md) and have no counted head-to-head Opus delta.`,
     "",

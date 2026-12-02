@@ -32,7 +32,7 @@ const scope = section.split('## Scope Challenge\n')[1]?.split('## Review Section
 const assessment = scope.split('### A. Assess the target')[1]?.split('### B. Resolve complexity selectors')[0] ?? '';
 const complexity = scope.split('### B. Resolve complexity selectors')[1]?.split('### C. Resolve findings')[0] ?? '';
 const findings = scope.split('### C. Resolve findings')[1] ?? '';
-const recovery = entry.split('## Recovery routing')[1]?.split('{{EXIT_PLAN_MODE_GATE}}')[0] ?? '';
+const recovery = section.split('## Recovery routing')[1]?.split('{{EXIT_PLAN_MODE_GATE}}')[0] ?? '';
 
 describe('engineering review routing contracts', () => {
   test('the bounded engineering excerpt includes the recovery rules it references', () => {

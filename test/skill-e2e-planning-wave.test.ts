@@ -222,7 +222,7 @@ Session transcript:
 ${SESSION_TRANSCRIPT}
 
 Phase 4.5 signal list:
-${excerpt(fs.readFileSync(path.join(root, 'office-hours', 'SKILL.md'), 'utf8'), 'Track which of these signals appeared during the session:', '### Builder Profile Read')}
+${excerpt(fs.readFileSync(path.join(root, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf8'), 'Track which of these signals appeared during the session:', '### Builder Profile Read')}
 
 Beat 3 instructions:
 ${excerpt(fs.readFileSync(path.join(root, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf8'), "**Beat 3: Garry's Personal Plea**", 'Then proceed to Founder Resources below.')}`

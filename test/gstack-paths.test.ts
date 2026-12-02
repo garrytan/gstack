@@ -224,7 +224,8 @@ describe('CEO plan persistence uses the selected state root', () => {
           const selected = route === 'explicit' ? explicit : route === 'plugin' ? plugin : path.join(home, '.gstack');
           const expected = path.join(selected, 'projects', 'ceo-state-fixture', 'ceo-plans');
           fs.mkdirSync(home);
-          const document = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', source), 'utf8');
+          const ceoSource = source === 'SKILL.md.tmpl' ? 'sections/review-sections.md.tmpl' : 'sections/review-sections.md';
+          const document = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', ceoSource), 'utf8');
           // Only the directory-preparation commands precede the plan-format fence.
           // Later review-loop Bash blocks are outside this path-resolution contract.
           const section = document.split('### 0H. Persist CEO Plan')[1]!.split('\n```markdown\n')[0]!;

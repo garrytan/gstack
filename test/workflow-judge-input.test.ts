@@ -48,8 +48,9 @@ describe('skill file bundle', () => {
     expect(entry.content).toContain('Do not build features, acceptance suites or benchmarks unless explicitly authorized');
     expect(entry.content).toContain('## Scope gate');
     expect(entry.content).toContain('## Section self-check');
-    expect(entry.content).toContain('## EXIT PLAN MODE GATE (BLOCKING)');
-    expect(entry.content.trimEnd()).toMatch(/After success telemetry and cache dispatch, call ExitPlanMode[^\n]*\.$/);
+    const reviewSection = input.files.find(file => file.path === 'plan-eng-review/sections/review-sections.md')!;
+    expect(reviewSection.content).toContain('## EXIT PLAN MODE GATE (BLOCKING)');
+    expect(reviewSection.content.trimEnd()).toMatch(/After success telemetry and cache dispatch, call ExitPlanMode[^\n]*\.$/);
   });
 
   test('preserves the exact entrypoint excerpt and each complete section in sorted named files', () => {
@@ -240,9 +241,9 @@ describe('skill file bundle', () => {
     expect(entrypoint.content).toContain('B) A plan or design doc');
     expect(entrypoint.content).toContain('## Scope gate');
     expect(entrypoint.content.indexOf('## Scope gate')).toBeLessThan(entrypoint.content.indexOf('### Step 0: Scope Challenge'));
-    expect(entrypoint.content).toContain('## Web research runs in Aside');
+    expect(input.text).toContain('## Web research runs in Aside');
     // E7: the readiness probe prints the resolved Aside path (READY: $_A).
-    expect(entrypoint.content).toContain('echo "READY: $_A');
+    expect(input.text).toContain('echo "READY: $_A');
     expect(input.text.indexOf('echo "READY: $_A')).toBeLessThan(input.text.indexOf('- **Search check:**'));
     expect(entrypoint.content).not.toContain('- **Search check:**');
     expect(occurrences(input.text, '- **Search check:**')).toBe(1);

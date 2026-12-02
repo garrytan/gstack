@@ -80,6 +80,7 @@ interface RenderOptions {
   gbrainDetected: boolean;
   planMode: boolean;
   modules: ModuleFilter | null;
+  forceInlineSections?: boolean;
 }
 
 export interface GeneratedArtifact {
@@ -751,6 +752,7 @@ function buildContext(
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
     ...(options.modules ? { modules: options.modules } : {}),
+    ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
   };
 }
 
@@ -1100,9 +1102,12 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(result.outputPath, result.content, 'skill', host);
         if (result.autoplanSibling) {
           const siblingDir = path.basename(path.dirname(result.outputPath));
+          const baseSibling = usesLazySections(host, skillDir)
+            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...options, forceInlineSections: true }).content
+            : result.content;
           const siblingContent = skillDir === 'plan-eng-review'
-            ? result.content
-            : result.content.replaceAll(
+            ? baseSibling
+            : baseSibling.replaceAll(
                 `installed \`${siblingDir}\` SKILL.md directory`,
                 'installed `gstack-autoplan` SKILL.md directory',
               );
