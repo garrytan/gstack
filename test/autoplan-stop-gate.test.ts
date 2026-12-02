@@ -279,11 +279,13 @@ describe('a --ceo-only run is checked at its own end line', () => {
 });
 
 describe('small-feature fast-path (<=3 files scope gate)', () => {
-  const ASK = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path?' }] }), result('q1', 'A')];
+  const ASK = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path or full autoplan?' }] }), result('q1', 'User has answered your questions: "2 files — fast-path or full autoplan?"="A) Fast-path to focused /plan-eng-review or direct fix (recommended)".')];
   const NOOP = [tool('sf1', 'Bash', { command: 'true autoplan-small-feature' }), result('sf1', '')];
-  const SF_END = say('Taking small-feature fast-path to /plan-eng-review.\nGSTACK_RESULT: skill=autoplan status=small-feature');
+  const SF_END = say('Taking small-feature fast-path to /plan-eng-review.\nGSTACK_RESULT: skill=autoplan status=complete run=-');
 
-  test('AskUserQuestion + true autoplan-small-feature + GSTACK_RESULT releases cleanly', () => {
+  test('AskUserQuestion + fast-path answer + true autoplan-small-feature + GSTACK_RESULT releases cleanly', async () => {
+    const { parseResult } = await import('../lib/headless-artifacts');
+    expect(parseResult('GSTACK_RESULT: skill=autoplan status=complete run=-')).toEqual({ skill: 'autoplan', status: 'complete', run: '-' });
     const c = check([...LOADED, ...ASK, ...NOOP, SF_END]);
     expect(c).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
     const out = json(stop([...LOADED, ...ASK, ...NOOP, SF_END]).stdout);
@@ -291,7 +293,23 @@ describe('small-feature fast-path (<=3 files scope gate)', () => {
     expect(out.systemMessage).toMatch(/^GSTACK_GATE autoplan-gate released session=sess-1 skill=autoplan /m);
   });
 
-  test('true autoplan-small-feature without a preceding AskUserQuestion does not bypass Phase 0 scope', () => {
+  test('choosing B (full pipeline) or answering an unrelated question does not unlock small-feature mode', () => {
+    const choseB = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path or full autoplan?' }] }), result('q1', 'User has answered your questions: "2 files — fast-path or full autoplan?"="B) Run the full /autoplan pipeline".')];
+    expect(check([...LOADED, ...choseB, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    const unrelated = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Telemetry', question: 'Enable anonymous telemetry?' }] }), result('q1', 'A) Yes')];
+    expect(check([...LOADED, ...unrelated, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+  });
+
+  test('mcp__client__AskUserQuestion and Conductor prose reply both unlock small-feature when option A is chosen', () => {
+    const mcpAsk = [tool('q1', 'mcp__client__AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path?' }] }), result('q1', JSON.stringify({ answers: { Scope: 'A) Fast-path to /plan-eng-review' } }))];
+    expect(check([...LOADED, ...mcpAsk, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    const proseA = [say('2 files touched (<=3 files, low-risk). A) Fast-path to /plan-eng-review B) Run full /autoplan'), user('A')];
+    expect(check([...LOADED, ...proseA, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    const proseB = [say('2 files touched (<=3 files, low-risk). A) Fast-path to /plan-eng-review B) Run full /autoplan'), user('B, run the full pipeline')];
+    expect(check([...LOADED, ...proseB, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+  });
+
+  test('true autoplan-small-feature without a preceding scope confirmation does not bypass Phase 0 scope', () => {
     expect(check([...LOADED, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
   });
 
@@ -299,7 +317,7 @@ describe('small-feature fast-path (<=3 files scope gate)', () => {
     const out = json(stop([...LOADED, ...ASK, ...NOOP, say('Fast-pathing now.')]).stdout);
     expect(out.decision).toBe('block');
     expect(out.reason).toContain('missing=end');
-    expect(out.reason).toContain('GSTACK_RESULT: skill=autoplan status=small-feature');
+    expect(out.reason).toContain('GSTACK_RESULT: skill=autoplan status=complete run=-');
   });
 
   test('once Phase 0 scope has run, true autoplan-small-feature cannot cancel the full run', () => {

@@ -35,7 +35,11 @@ const GATE_FILE = /(?:^|[\\/])gate\.json$/;
 const RUNNER = /(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:bun\s+(?:-\S+\s+)*)?["']?(?:[^\s"';&|]*[\\/])?gstack-autoplan(?:\.ts)?["']?\s+(?:next|submit|answer|export)(?:\s|$)/;
 const CEO_ONLY_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=reviewed\b/;
 const SMALL_FEATURE_NOOP = /^\s*true\s+autoplan-small-feature\s*$/;
-const SMALL_FEATURE_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=small-feature\b/;
+const SMALL_FEATURE_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=complete\s+run=\S+/;
+const ASK_TOOL = /(?:^|__)AskUserQuestion$/;
+const SMALL_FEATURE_Q = /small[- ]feature|fast[- ]path|<=?\s*3\s*files|\bplan-eng-review\b/i;
+const CHOSE_FULL = /\b(?:run\s+(?:the\s+)?full|full\s+(?:\/?autoplan|pipeline|review)|option\s*B|choose\s*B)\b|(?:^|[:="\s(\[])B(?:\s*\)|\s*$)/im;
+const CHOSE_FAST = /\b(?:fast[- ]path|small[- ]feature|plan-eng-review|direct\s+fix|skip(?:\s+autoplan)?|option\s*A|choose\s*A)\b|(?:^|[:="\s(\[])A(?:\s*\)|\s*$)/im;
 const AGENT_TOOLS = /^(?:Agent|Task)$/;
 
 export interface RunCheck {
@@ -78,6 +82,42 @@ function scopePhases(scope: unknown): Phase[] | null {
   return PHASE_ORDER.filter(p => p === 'ceo' || p === 'eng' || (p === 'design' && uiRequired) || (p === 'dx' && dxRequired));
 }
 
+function extractAnswerText(raw: string): string {
+  const parsed = jsonObject(raw);
+  if (parsed && parsed.answers && typeof parsed.answers === 'object') {
+    return Object.values(parsed.answers as Record<string, unknown>).map(v => String(v ?? '')).join('\n');
+  }
+  const pairs = [...raw.matchAll(/="([^"]*)"/g)].map(m => m[1]!).filter(Boolean);
+  return pairs.length > 0 ? pairs.join('\n') : raw;
+}
+
+function smallFeatureConfirmedAt(
+  run: TranscriptEvent[],
+  uses: ToolUse[],
+  results: Map<string, ToolResult>,
+  ok: (u: ToolUse) => boolean,
+): number {
+  for (const u of uses) {
+    if (!ASK_TOOL.test(u.name) || !ok(u)) continue;
+    const qText = JSON.stringify(u.input ?? {});
+    const res = results.get(u.id);
+    if (!res) continue;
+    const aText = extractAnswerText(res.text);
+    if (SMALL_FEATURE_Q.test(qText) && CHOSE_FAST.test(aText) && !CHOSE_FULL.test(aText)) {
+      return run.indexOf(res);
+    }
+  }
+  for (let i = 0; i < run.length; i++) {
+    const e = run[i]!;
+    if (e.kind !== 'text' || !SMALL_FEATURE_Q.test(e.text)) continue;
+    const reply = run.slice(i + 1).find(x => x.kind === 'prompt');
+    if (reply?.kind === 'prompt' && CHOSE_FAST.test(reply.text) && !CHOSE_FULL.test(reply.text)) {
+      return run.indexOf(reply);
+    }
+  }
+  return -1;
+}
+
 function isCeoOnly(load: SkillLoad, events: TranscriptEvent[]): boolean {
   const e = events[load.at];
   if (e?.kind === 'prompt') return /<command-args>[^<]*--ceo-only\b/.test(e.text);
@@ -103,8 +143,7 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
     const out = jsonObject(results.get(u.id)!.text);
     phases = scopePhases(m[1] === 'init' ? out?.scope : out) ?? phases;
   }
-  const askAt = uses.findIndex(u => u.name === 'AskUserQuestion' && ok(u));
-  const askEventAt = askAt >= 0 ? run.indexOf(uses[askAt]!) : -1;
+  const askEventAt = smallFeatureConfirmedAt(run, uses, results, ok);
   const smallNoop = askEventAt >= 0 ? bash.find(u => SMALL_FEATURE_NOOP.test(u.input.command) && run.indexOf(u) > askEventAt) : undefined;
   const mode: RunCheck['mode'] = bash.some(u => RUNNER.test(u.input.command))
     ? 'runner'
@@ -205,7 +244,7 @@ export function missingStep(c: RunCheck): string {
   if (m === 'scope') return '/autoplan is not done: Phase 0 has not run scope, so no review phase has started. Run Phase 0 now (bun "<SNAPSHOT_TOOL>" init ...), then run every applicable phase in order in this turn.';
   if (m === 'gate') return '/autoplan is not done: every applicable phase published, but the Phase 4 Final Approval Gate is not written. Read autoplan/sections/tasks-aggregator.md, write $_AP/gate.json and run gstack-gate render on it, then present the gate.';
   if (m === 'end') return c.mode === 'small-feature'
-    ? '/autoplan small-feature fast-path is not done: end with GSTACK_RESULT: skill=autoplan status=small-feature'
+    ? '/autoplan small-feature fast-path is not done: end with GSTACK_RESULT: skill=autoplan status=complete run=-'
     : '/autoplan --ceo-only is not done: Phase 1 published, but the run has not finished. Write $_AP/ceo-review.md as the --ceo-only section says and end with: GSTACK_RESULT: skill=autoplan status=reviewed run=<absolute $_AP>';
   if (!m) return '';
   const uncounted = c.uncounted.length

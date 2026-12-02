@@ -155,11 +155,11 @@ describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', ()
     }
   });
 
-  test('docs/inventory/evidence.json records plan-ceo-review #402 as no-effect with FIX-METHOD', () => {
+  test('docs/inventory/evidence.json records plan-ceo-review #273 as no-effect with FIX-METHOD', () => {
     const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/inventory/evidence.json'), 'utf8'));
     const row = ledger.parts['plan-ceo-review'];
     expect(row.status).toBe('no-effect');
-    expect(row.sources.some((s: string) => s.includes('gstack-evals #402'))).toBe(true);
+    expect(row.sources.some((s: string) => s.includes('gstack-evals #273'))).toBe(true);
     expect(row.r48?.verdict).toBe('FIX-METHOD');
   });
 });

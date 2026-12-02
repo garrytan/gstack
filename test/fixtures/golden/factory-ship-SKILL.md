@@ -48,7 +48,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # Ship: Automated Ship Workflow
 
-STOP blocks advancement until the stated repair/resume route clears; answer every AskUserQuestion before continuing. Routine authorization never waives those gates or their required user decisions. Routine work (uncommitted changes, MICRO/PATCH bump, CHANGELOG, commits, TODOs, auto-fixes) needs no confirmation; Step 15 commits those tests.
+STOP blocks advancement until the stated repair/resume route clears; answer every AskUserQuestion before continuing. Routine authorization never waives those gates or their required user decisions. Routine work (uncommitted changes, MICRO/PATCH bump, CHANGELOG, commits, TODOs, auto-fixes) needs no confirmation. When Step 7 coverage meets its target, report remaining gaps and verify generated tests without asking again; Step 15 commits those tests.
 
 **Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1's carry binds a receipt to HEAD; Steps 12, 17 and 19 prevent duplicate bumps, pushes and PRs, never verification. Keep one private Markdown invocation record outside the tree.
 
@@ -104,7 +104,7 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit
-Step 14.5 runs the /document-release audit before push. No documentation writer runs after push.
+Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
 > **STOP.** Before binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15), Read `sections/release-prep.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

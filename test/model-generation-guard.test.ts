@@ -43,7 +43,7 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-5-50'], why: 'the Astra overlay name and an id the model map must not match' },
   'modules/loadouts.json': { ids: ['claude-fable-5', 'gpt-6-astra', 'claude-opus-5', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol'], why: 'rung globs that recognize the model a user runs, older ones included' },
   'lib/inventory.ts': { ids: ['gpt-6.1-sol'], why: 'ledger rows measured on 6.1 Sol keep it (R116: frozen plans keep their models)' },
-  'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol'], why: 'public measured ledger rows record the frozen model each run used (R116: gstack-evals #402 ran on gpt-6.1-sol)' },
+  'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol'], why: 'public measured ledger rows record the frozen model each run used (R116: gstack-evals #273 ran on gpt-6.1-sol)' },
   'docs/TESTING_INTERNALS.md': { ids: ['gpt-6.1-sol', 'claude-opus-4-7', 'gpt-6-astra', 'claude-fable-5-1', 'claude-opus-4-5'], why: 'R116 check: frozen plans and examples of refused older ids' },
   'docs/eval-models.md': { ids: ['claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-1', 'gpt-6.1-sol'], why: 'example families list, newest first, so it names older ids on purpose' },
   'docs/troubleshooting.md': { ids: ['claude-opus-5'], why: 'example of an arm identity that does not cover the newest id' },

@@ -12,7 +12,7 @@ up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at t
 
 **Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
 
-**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
+**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
 --dispatched-credits <C> --readers <n>`) and, under `--token-cap`, `verdict=stop`: the one stop check on spend.
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next

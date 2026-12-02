@@ -37,8 +37,8 @@ Read every CEO, design, DX and eng section from disk at full depth; auto-decide 
 
 ## Scope gate (small-feature check)
 
-Estimate touched files from the plan or diff. If `<= 3` files, low-risk (not touching auth/security, storage/migrations/sync/merge gates, billing/money, or multi-subsystem boundaries), and neither `--full` nor an explicit full-pipeline request (`SESSION_KIND: unattended` uses `gstack-autoplan next --kind feature`): **STOP** and ask once via `AskUserQuestion` naming the count:
-- A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=small-feature`
+Estimate touched files from the plan or diff. Unattended (`SESSION_KIND: unattended` uses `gstack-autoplan next --kind feature`), `--ceo-only`, and `--full` or explicit full-pipeline runs skip this gate. Otherwise, if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, or multi-subsystem boundaries): **STOP** and ask once naming the count:
+- A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
 - B) Run the full `/autoplan` pipeline
 
 {{SECTION_INDEX:autoplan}}

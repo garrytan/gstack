@@ -37,6 +37,7 @@
         "lib/doctor-components.ts",
         "lib/dom-dump-script.ts",
         "lib/context-bill.ts",
+        "lib/context-bill-markdown.ts",
         "bin/gstack-context-bill",
         "docs/context-bill-measured.json",
         "packs/skill-packs.json",

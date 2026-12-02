@@ -1207,7 +1207,8 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       }
       // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
       // roots, so the committed context-bill doc always describes the source tree.
-      if (host === 'claude') {
+      // Skip per-user --install-root renders so ./setup does not write a stray doc.
+      if (host === 'claude' && !options.installRoot) {
         emit(
           path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
           generateContextBillDoc(ROOT),

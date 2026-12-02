@@ -300,7 +300,7 @@
       "status": "no-effect",
       "grandfathered": true,
       "sources": [
-        "gstack-evals #402 (09d7a8f7) wiki/board/2026-11-08-geva-402-ceo-stage-2-results"
+        "gstack-evals #273 (b64c5709) wiki/board/2026-11-08-geva-402-ceo-stage-2-results"
       ],
       "models": [
         "claude-opus-5-5",
@@ -308,11 +308,11 @@
         "particle-1"
       ],
       "prompt": "preset",
-      "scope": "CEO plan review counted head-to-head (stage 2): Claude Opus 5.5 +0.0pp [-7.3, +7.2] (34.3% vs 34.3%, MDD 9pp); GPT-6.1 Sol +0.0pp [-6.0, +6.0]; no gain detected",
+      "scope": "CEO plan review counted head-to-head (stage 2, 84 real plans): Opus 5.5 standalone +0.0pp [-7.3, +7.2] (34.3% vs 34.3%), enforced +0.0pp [-6.0, +6.0] (34.1% vs 34.1%, MDD 9pp); GPT-6.1 Sol standalone +0.0pp [-6.0, +6.0] (15.5% vs 15.5%), enforced +3.6pp [-1.2, +8.3] (19.0% vs 15.5%, MDD 13pp); no gain distinguished under Holm",
       "masked": true,
       "r48": {
         "verdict": "FIX-METHOD",
-        "ref": "gstack-evals #402, wiki/board/2026-11-08-geva-402-ceo-stage-2-results (registry narrowed to FIX-METHOD on task fit)"
+        "ref": "gstack-evals #273, wiki/board/2026-11-08-geva-402-ceo-stage-2-results (registry narrowed to FIX-METHOD on task fit)"
       },
       "caveats": [
         "Checked against model labels only (not human labels).",
