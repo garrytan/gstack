@@ -223,6 +223,105 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(check([slash('review'), ...printed, ...red, report], 'review').items[0].detail).toBe('selected Testing; no Agent dispatch for Testing');
   });
 
+  test('selected_specialists_dispatched: no false block on variant announcement phrasing, reversed order, direct dispatches, or valid diff/domain skips', () => {
+    const agent = (id: string, description: string, prompt: string) => [
+      tool(id, 'Agent', { description, prompt, subagent_type: 'general-purpose' }),
+      result(id, 'NO FINDINGS'),
+    ];
+    const adv = agent('adv', 'Adversarial review', 'Think like an attacker and a chaos engineer.');
+    const report = say('Pre-Landing Review: No issues found.\nGate edits: none\n```json\n{"findings":[]}\n```\nSTATUS: DONE');
+
+    const directSec = agent('s1', 'Security review', 'Read review/specialists/security.md and inspect the diff.');
+    const directTest = agent('s2', 'Testing specialist', 'Apply the testing checklist.');
+    expect(check([slash('review'), ...directSec, ...directTest, ...adv, report], 'review').met).toBe(true);
+
+    expect(check([slash('review'), ...directSec, say('Dispatching 1 specialist: security — clean.'), ...adv, report], 'review').met).toBe(true);
+
+    expect(check([
+      slash('review'),
+      say('Selected 2 domain specialists: security, State Machines.'),
+      ...directSec,
+      ...agent('s3', 'State Machine specialist', 'Check state transitions.'),
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    const selectJson = [
+      tool('sel', 'Bash', { command: 'bin/gstack-review-precision select --diff-lines 80 --paths src/auth.ts' }),
+      result('sel', '{"selected":[{"name":"security"}],"dispatchLine":"Dispatching 1 specialists: security"}'),
+    ];
+    expect(check([slash('review'), ...selectJson, ...directSec, ...adv, report], 'review').met).toBe(true);
+
+    for (const skipLine of [
+      'Small diff (18 lines) — skipping specialists.',
+      'Pure docs diff — no domain specialists triggered.',
+      'Specialists: none (no domain triggers matched)',
+      '0 specialists matched this change.',
+      'Small diff — specialist dispatch skipped.',
+    ]) {
+      expect(check([slash('review'), say(skipLine), ...adv, report], 'review').met, skipLine).toBe(true);
+    }
+
+    const smallBash = [
+      tool('d1', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d1', 'SCOPE_STATE_MACHINE=false\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smallBash, ...adv, report], 'review').met).toBe(true);
+
+    const smBash = [
+      tool('d2', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d2', 'SCOPE_STATE_MACHINE=true\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smBash, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Other specialists skipped (scope not detected).'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    expect(check([slash('review'), say('I am not skipping specialists on this diff.'), ...adv, report], 'review').items[0].status).toBe('missing');
+
+    const reviewWithLargeDiff: Contract = {
+      version: 1,
+      items: [
+        { id: 'specialists', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } },
+      ],
+    };
+    const bigBash = [tool('d3', 'Bash', { command: 'echo "DIFF_LINES: 320"' }), result('d3', 'DIFF_LINES: 320')];
+    const missingRedTeam = checkContract(parseTranscript([slash('review'), ...bigBash, ...directSec, ...adv, report].join('\n')), 'review', reviewWithLargeDiff);
+    expect(missingRedTeam.met).toBe(false);
+    expect(missingRedTeam.items[0].detail).toContain('red-team');
+
+    const withRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...directSec, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(withRedTeam.met).toBe(true);
+  });
+
+  test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
+    const reviewMissing = check([slash('review'), say('Pre-Landing Review: 1 critical issue found.\n```json\n[{"severity":"CRITICAL"}]\n```\nGate edits: none')], 'review');
+    expect(reviewMissing.met).toBe(false);
+    const reviewMsg = blockMessage(reviewMissing, BIN);
+    expect(reviewMsg).toContain('preserve and re-emit the complete final review summary and any requested structured findings/JSON block');
+    expect(reviewMsg).toContain('prior verified blockers are never dropped');
+    expect(reviewMsg).not.toMatch(/skill_contracts|gstack-config|\boff\b/);
+
+    const buildCheckMsg = blockMessage(check(J1_TRANSCRIPT), BIN);
+    expect(buildCheckMsg).not.toContain('structured findings/JSON block');
+  });
+
   test('running agents: each background launch needs its own completion notification', () => {
     const launch = (id: string, agent: string) => [tool(id, 'Agent', { description: agent, run_in_background: true }), result(id, `Async agent launched successfully. agentId: ${agent}`)];
     const done = (agent: string) => meta(`<task-notification>\n<task-id>${agent}</task-id>\n<status>completed</status>\n</task-notification>`);

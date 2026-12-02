@@ -6,6 +6,17 @@ export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
+export const LARGE_DIFF_CAP_THRESHOLD = 300;
+export const LARGE_DIFF_MAX_DOMAIN_SPECIALISTS = 4;
+
+export const ALWAYS_BLOCKING_VERIFIED_CLASSES = [
+  'data_loss',
+  'trust_boundary_bypass',
+  'uncapped_spend',
+  'silent_safety_or_upgrade_gate_bypass',
+  'broken_cli_contract',
+] as const;
+export type AlwaysBlockingVerifiedClass = (typeof ALWAYS_BLOCKING_VERIFIED_CLASSES)[number];
 
 export type ReviewSeverity = 'CRITICAL' | 'INFORMATIONAL';
 
@@ -104,7 +115,7 @@ const INVENTED_RESTRICTION_RE =
   /\b(?:policy not yet confirmed|not yet approved|should not send internal|prohibit sending internal|restrict endpoint access|security policy unclear|unapproved ai endpoint|restrict tool access)\b/i;
 
 const CONCRETE_HARM_RE =
-  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public exposure|unauthorized third party|data loss|corrupt|bypass|opt[- ]out|disable flag|denial of service|dos|exhaust|crash|exception|throw|sql injection|xss|rce|command injection|privilege escalation|broken contract|wrong result|mismatch|deadlock|race condition|truncate|leak)\b/i;
+  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public exposure|unauthorized third party|data loss|corrupt|bypass|safety[- ]gate|upgrade[- ]gate|gate bypass|guard bypass|fail[- ]open|silent(?:ly)?\s+(?:bypass|skip|ignore|swallow|drop)\w*|skips?\s+(?:a\s+|the\s+)?(?:safety|upgrade|verification|preflight|integrity)\s+(?:gate|check|guard)|exit[- ]code|exit\s+0\s+on\s+(?:error|fail\w*)|non-zero\s+exit|wrong\s+exit\s+(?:code|status)|broken\s+cli|cli\s+(?:flag|option|arg(?:ument)?|contract)|(?:flag|option|arg(?:ument)?)\s+(?:contract|ignored|dropped|misparsed|broken)|opt[- ]out|disable flag|denial of service|dos|exhaust|crash|exception|throw|sql injection|xss|rce|command injection|privilege escalation|broken contract|wrong result|mismatch|deadlock|race condition|truncate|leak)\b/i;
 
 const STOP_WORDS = new Set([
   'this', 'that', 'with', 'from', 'into', 'when', 'where', 'does', 'will',
@@ -714,6 +725,9 @@ export function selectDiffTriggeredSpecialists(
     input.scope?.SCOPE_STATE_MACHINE === 'unknown' ||
     paths.some((p) => STATE_MACHINE_PATH.test(p));
 
+  const hasDomainTrigger =
+    hasAuth || hasLargeBackend || hasMigrations || hasApi || hasFrontend || hasPerf || hasStateMachine;
+
   const rules: Array<{
     name: FocusedSpecialist;
     triggered: boolean;
@@ -734,7 +748,7 @@ export function selectDiffTriggeredSpecialists(
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
     { name: 'testing', triggered: !pureDocs && !smallDiff && paths.length > 0, reason: 'non-doc code diff >= 50 lines', advisoryOnly: false },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
-    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100, reason: 'code diff > 100 lines (advisory only)', advisoryOnly: true },
+    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100 && hasDomainTrigger, reason: 'code diff > 100 lines with matched domain (advisory only)', advisoryOnly: true },
     {
       name: 'red-team',
       triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
@@ -743,6 +757,7 @@ export function selectDiffTriggeredSpecialists(
     },
   ];
 
+  const candidates: Array<{ item: SpecialistSelection; isForced: boolean }> = [];
   for (const rule of rules) {
     const isForced = all || forced.has(rule.name);
     if (!isForced && smallDiff && !rule.allowOnSmallDiff) {
@@ -757,12 +772,48 @@ export function selectDiffTriggeredSpecialists(
       gated.push(rule.name);
       continue;
     }
-    selected.push({
-      name: rule.name,
-      checklistPath: CHECKLIST_PATHS[rule.name],
-      reason: isForced && !rule.triggered ? 'forced by flag' : rule.reason,
-      advisoryOnly: rule.advisoryOnly,
+    candidates.push({
+      item: {
+        name: rule.name,
+        checklistPath: CHECKLIST_PATHS[rule.name],
+        reason: isForced && !rule.triggered ? 'forced by flag' : rule.reason,
+        advisoryOnly: rule.advisoryOnly,
+      },
+      isForced,
     });
+  }
+
+  const domainPriority: FocusedSpecialist[] = [
+    'security',
+    'data-migration',
+    'state-machines',
+    'api-contract',
+    'performance',
+    'design',
+    'testing',
+    'simplification',
+    'maintainability',
+  ];
+  const cappedOut = new Set<FocusedSpecialist>();
+  if (input.diffLines > LARGE_DIFF_CAP_THRESHOLD && !all) {
+    const nonRedTeam = candidates.filter((c) => c.item.name !== 'red-team');
+    if (nonRedTeam.length > LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) {
+      const forcedCount = nonRedTeam.filter((c) => c.isForced).length;
+      const autoBudget = Math.max(0, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS - forcedCount);
+      const autoSorted = nonRedTeam
+        .filter((c) => !c.isForced)
+        .sort((a, b) => domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name));
+      for (const drop of autoSorted.slice(autoBudget)) {
+        cappedOut.add(drop.item.name);
+        skipped.push({
+          name: drop.item.name,
+          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team)',
+        });
+      }
+    }
+  }
+  for (const cand of candidates) {
+    if (!cappedOut.has(cand.item.name)) selected.push(cand.item);
   }
 
   const names = selected.map((s) => s.name).join(', ') || 'none';

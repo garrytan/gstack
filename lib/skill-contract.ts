@@ -347,10 +347,101 @@ export function isPlaceholder(value: string): boolean {
     /^(?:tbd|tba|todo|xxx|fixme|placeholder|\.{2,}|…|-+|—|\?+)$/i.test(v);
 }
 
+const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)$/i;
+const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|red-team)|design-checklist)\.md\b/i;
+const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|red[- ]team)\s+specialist\b/i;
+const SPECIALIST_VARIANT_COUNTED = /(?:Dispatching|Selected|Dispatched|Launching|Running)\s+(?<count>\d+)\s+(?:(?:domain|focused|matched|applicable|parallel)\s+)?specialists?\s*:\s*(?<names>[^\n]*)/i;
+const SPECIALIST_VARIANT_NAMED = [
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?(?:Dispatching|Selected|Dispatched|Running)\s+(?:(?:domain|focused|matched|applicable)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?Specialists?\s+(?:dispatched|selected|run)(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
+];
+const SUBSET_SKIP_PREFIX = /\b(?:other|remaining|unmatched|non-matching|additional|extra)$/i;
+const NEGATED_SKIP_PREFIX = /\b(?:not|never|don't|do\s+not)$/i;
+const SPECIALIST_SKIP_VARIANTS = [
+  /\b(?:skipping|skipped)\s+(?:all\s+|domain\s+|review[- ]army\s+)?specialists?\b/i,
+  /\bspecialists?\s+(?:dispatch|fan[- ]out|review|selection)\s+skipped\b/i,
+  /\b(?:no|0|zero)\s+(?:domain\s+|matched\s+|applicable\s+|review[- ]army\s+)?specialists?\s+(?:selected|dispatched|triggered|matched|needed|applicable|required|run|launched)\b/i,
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?specialists?(?:\*\*|__)?\s*:\s*(?:none|0|skipped|n\/a)\b/i,
+];
+
 function parseNames(raw: string): string[] {
-  const end = raw.search(/\.\s|\.$|\s(?:Skipped|Gated)\s*:/i);
+  const end = raw.search(/\.\s|\.$|\s+[-–—]\s+|;\s*(?:Skipped|Gated|Capped|Excluded|Filtered)\s*:|\s(?:Skipped|Gated|Capped|Excluded|Filtered)\s*:|"(?=\s*\}|\s*,\s*"[a-z_]+":)|\}/i);
   return (end < 0 ? raw : raw.slice(0, end)).replace(/\([^)]*\)/g, ' ').split(/,|;|\band\b/)
-    .map(n => n.replace(/[[\]()"'`*]/g, '').trim()).filter(n => n && !/^none$/i.test(n));
+    .map(n => n.replace(/[\[\]()"'`*]/g, '').trim()).filter(n => n && !/^none$/i.test(n));
+}
+
+function extractSelectedSpecialists(src: string, marker: RegExp, allowVariants: boolean): string[] | null {
+  const m = marker.exec(src);
+  if (m) {
+    const parsed = m.groups?.count === '0' ? [] : parseNames(m.groups?.names ?? '');
+    if (parsed.every(n => SAFE_SPECIALIST.test(n))) return parsed;
+  }
+  if (!allowVariants) return null;
+  const counted = SPECIALIST_VARIANT_COUNTED.exec(src);
+  if (counted) {
+    const parsed = counted.groups?.count === '0' ? [] : parseNames(counted.groups?.names ?? '');
+    if (parsed.every(n => SAFE_SPECIALIST.test(n))) return parsed;
+  }
+  for (const re of SPECIALIST_VARIANT_NAMED) {
+    const named = re.exec(src);
+    if (!named) continue;
+    const raw = (named.groups?.names ?? '').trim();
+    if (/^(?:none|0|skipped|n\/a)\b/i.test(raw)) return [];
+    const parsed = parseNames(raw);
+    if (parsed.length > 0 && parsed.every(n => SAFE_SPECIALIST.test(n) && KNOWN_SPECIALIST_NAME.test(n))) return parsed;
+  }
+  return null;
+}
+
+function isFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean): boolean {
+  const m = empty.exec(src);
+  if (m) {
+    const before = src.slice(Math.max(0, m.index - 24), m.index).trimEnd();
+    if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before))) return true;
+  }
+  if (!allowVariants) return false;
+  for (const re of SPECIALIST_SKIP_VARIANTS) {
+    const hit = re.exec(src);
+    if (!hit) continue;
+    const before = src.slice(Math.max(0, hit.index - 24), hit.index).trimEnd();
+    if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before)) return true;
+  }
+  return false;
+}
+
+function inferredSpecialistDispatches(agents: ToolUse[]): string[] {
+  const found: string[] = [];
+  for (const a of agents) {
+    const text = agentText(a);
+    const checklist = SPECIALIST_CHECKLIST_RE.exec(text);
+    if (checklist) {
+      const name = checklist[1] ? checklist[1].toLowerCase() : 'design';
+      if (!found.includes(name)) found.push(name);
+      continue;
+    }
+    const role = SPECIALIST_ROLE_RE.exec(text);
+    if (role) {
+      const name = role[1].toLowerCase().replace(/\s+/g, '-');
+      if (!found.includes(name)) found.push(name);
+      continue;
+    }
+    if (/\bspecialist\s+(?:code\s+)?reviewer\b/i.test(text) && !found.includes('specialist')) {
+      found.push('specialist');
+    }
+  }
+  return found;
+}
+
+function bashScopeValue(run: TranscriptEvent[], key: string): string | null {
+  const re = new RegExp(`^\\s*${escapeRe(key)}=(\\S+)`, 'i');
+  let last: string | null = null;
+  for (const r of bashResults(run)) {
+    for (const line of r.text.split('\n')) {
+      const m = re.exec(line);
+      if (m) last = m[1];
+    }
+  }
+  return last;
 }
 
 interface ItemCheck { met: boolean; detail: string; fix: string }
@@ -398,23 +489,50 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
         : { met: true, detail: `${heading} has all ${labels.length} labels`, fix: '' };
     }
     case 'selected_specialists_dispatched': {
-      const marker = markerPattern(item.marker ?? DEFAULT_MATCHERS.specialistSelection);
+      const markerText = item.marker ?? DEFAULT_MATCHERS.specialistSelection;
+      const marker = markerPattern(markerText);
       const empty = markerPattern(item.empty_marker ?? DEFAULT_MATCHERS.specialistsSkipped);
+      const allowSelectionVariants = !item.marker || /\bspecialists\b/i.test(markerText);
+      const allowSkipVariants = !item.empty_marker;
       const bashIds = new Set(run.filter(e => bashCommand(e) !== null).map(e => (e as ToolUse).id));
       const sources = run.filter(e => e.kind === 'text' || (e.kind === 'tool_result' && bashIds.has(e.id))).map(e => (e as { text: string }).text).reverse();
-      let names: string[] | null = null;
+      let explicitSelection: string[] | null = null;
+      let explicitSkip = false;
       for (const src of sources) {
-        const m = marker.exec(src);
-        const parsed = m ? (m.groups?.count === '0' ? [] : parseNames(m.groups?.names ?? '')) : null;
-        if (parsed && parsed.every(n => SAFE_SPECIALIST.test(n))) { names = parsed; break; }
-        if (empty.test(src)) { names = []; break; }
+        if (explicitSelection === null) {
+          const parsed = extractSelectedSpecialists(src, marker, allowSelectionVariants);
+          if (parsed !== null) { explicitSelection = parsed; break; }
+        }
+        if (!explicitSkip && isFullSpecialistSkip(src, empty, allowSkipVariants)) explicitSkip = true;
+      }
+      const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
+      const size = bashCount(run, sizeMarker);
+      const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
+      let names: string[] | null = explicitSelection !== null ? explicitSelection : explicitSkip ? [] : null;
+      let directDispatched: string[] = [];
+      if (names === null) {
+        directDispatched = inferredSpecialistDispatches(agents);
+        if (directDispatched.length > 0) {
+          names = [];
+        } else if (size !== null && size < 50) {
+          const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase();
+          names = sm === 'true' || sm === 'unknown' ? ['state-machines'] : [];
+        }
       }
       if (names === null) return { met: false, detail: 'no specialist selection line found', fix: item.fix ?? 'print the specialist selection line, then dispatch one Agent per selected specialist' };
-      const forms = (n: string) => [n, n.replace(/\s+/g, '-'), n.replace(/\s+/g, '_'), n.replace(/[-_]+/g, ' ')].map(f => f.toLowerCase());
-      const size = item.large_diff ? bashCount(run, item.large_diff.marker) : null;
-      const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
+      const forms = (n: string) => {
+        const base = [n, n.replace(/\s+/g, '-'), n.replace(/\s+/g, '_'), n.replace(/[-_]+/g, ' ')].map(f => f.toLowerCase());
+        const singular = base.flatMap(f => (f.length > 4 && f.endsWith('s') ? [f.slice(0, -1)] : []));
+        return [...new Set([...base, ...singular])];
+      };
       const required = [...names, ...(large?.names ?? []).filter(x => !names!.some(n => forms(n).includes(x.toLowerCase())))];
-      if (!required.length) return { met: true, detail: 'no specialists selected', fix: '' };
+      if (!required.length) {
+        return {
+          met: true,
+          detail: directDispatched.length ? `dispatched specialists directly (${directDispatched.join(', ')})` : 'no specialists selected',
+          fix: '',
+        };
+      }
       const why = large ? `; ${large.marker.replace(/\bN\b/, String(size))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
       const missing = required.filter(n => !agents.some(a => forms(n).some(f => agentText(a).toLowerCase().includes(f))));
       return missing.length
@@ -577,7 +695,10 @@ export function agentsRunningMessage(skill: string, agents: string[]): string {
 /** The one agent-facing block text (gate rev 2, E1). It never names the off switch: that is for humans, in the docs and setup. */
 export function blockMessage(result: CheckResult, bin: string): string {
   const fixes = result.items.filter(i => i.status === 'missing').map(i => `${i.id}: ${i.fix}`).join('; ');
-  return `SKILL_CONTRACT_UNMET ${result.skill} (contract v1): missing ${result.missing.join(', ')}. Fix: ${fixes}. ` +
+  const preserve = sameSkill(result.skill, 'review')
+    ? ' In your follow-up response, preserve and re-emit the complete final review summary and any requested structured findings/JSON block so prior verified blockers are never dropped.'
+    : '';
+  return `SKILL_CONTRACT_UNMET ${result.skill} (contract v1): missing ${result.missing.join(', ')}. Fix: ${fixes}.${preserve} ` +
     `If an item truly does not apply, run '${bin.replaceAll("'", "'\\''")}' waive <item> --reason "<why>" (this session only; counted as a miss for follow). This blocks once.`;
 }
 

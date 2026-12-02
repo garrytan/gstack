@@ -129,7 +129,7 @@ claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No co
 
 # Pre-Landing PR Review
 
-Load lazy sections/`references/` only when triggered; read-only/stripped bundles skip missing helpers and `full-workflow.md` (note skipped coverage).
+Load lazy sections/`references/` only when triggered; read-only/stripped bundles skip missing helpers/`full-workflow.md` (note gaps).
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -151,7 +151,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 ## Step 1: Check branch
 1. On base with no diff, print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (skip git without `.git/`).
 2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. Run `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked; skip if absent). On `CONTRIBUTOR_MODE: on`, follow it in Steps 4–5 and log mode/source/author in Step 5.8.
+3. Run `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 and log in 5.8.
 
 ## Step 1.5: Scope Drift Detection
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
@@ -161,27 +161,27 @@ sections. Read a section in full before doing its step; do not work from memory.
 Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
 
 ## Step 2.5: Check for review bot comments
-Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md` if present.
+Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md` if found.
 
 ## Step 3: Get the diff
-Read the diff and callers/guards. Interactive: load `full-workflow.md`; read-only/stripped: skip.
+Read diff, callers, and guards. Interactive: load `full-workflow.md`; read-only/stripped: skip.
 > **STOP.** Before interactive scans, QA, edits, or persistence, Read `~/.claude/skills/gstack/review/sections/full-workflow.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 4: Critical pass (core review)
-A finding blocks only if it would fail a test, break production, or lose data or secrets (CRITICAL, `blocking: yes`; forced-CRITICAL: data loss, trust-boundary bypass, uncapped spend); else INFORMATIONAL (`blocking: no`). `NO FINDINGS` is complete.
+Block (`CRITICAL`, `blocking: yes`) only on test failures, prod breaks, data/secret loss, trust-boundary or silent safety/upgrade-gate bypass, uncapped spend, or broken CLI flag/arg/exit-code contracts (all 4 gates required); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is complete.
 
 **Evidence-Backed Blocker Gate (ALL 4 required for `blocking: yes`):**
-1. Exact `path:line` on primary AND every secondary path — never file-only.
-2. Verbatim live source quote from disk.
-3. Reachable trigger + trace proving failure, data loss, exploit, or broken contract.
+1. Exact `path:line` on primary and secondary paths (never file-only).
+2. Verbatim live quote from disk.
+3. Reachable trigger + trace proving defect or broken contract.
 4. Callers, validators, types, and framework metadata checked.
 
-**Never block on:** speculative "what if", style/naming nits, defensive-null paranoia without a reachable path, invented restrictions without harm, duplicates, or already-fixed issues.
+**Never block on:** speculative "what if", style/naming nits, unreached defensive-null paranoia, invented restrictions without harm, duplicates, or already-fixed issues.
 
-**Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** when tests cannot run; downgrade/drop only unverified hypotheses.
+**Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** without running tests; downgrade/drop only unverified hypotheses.
 
-**Focused Specialists:** match domain (`references/specialist-dispatch.md`; `review-army.md` handles interactive/`DIFF_LINES > 200` `red-team`), keep `maintainability`/`simplification` advisory-only.
+**Focused Specialists:** domain-matched (`references/specialist-dispatch.md`, `review-army.md`; `>300L` cap `<=4` + `red-team` on `>200L`), `maintainability`/`simplification` advisory-only.
 
 ## Step 4.5: Review Army & Adversarial
 > **STOP.** Before dispatching the Review Army specialists and merging their findings after the critical pass (Step 4.5), Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
@@ -190,17 +190,17 @@ A finding blocks only if it would fail a test, break production, or lose data or
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-read every primary/secondary `path:line` on disk and drop failed premises; merge duplicate root causes into ONE finding with primary + inline secondary `path:line`s.
+**Pre-Report Self-Verify & Dedup:** re-read every `path:line` on disk, drop failed premises, merge duplicate root causes into ONE finding (`primary:line (also: secondary:line)`). Pipe candidate JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` when present (stripped bundles: verify inline).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
-Format: `Pre-Landing Review: N issues (X critical, Y informational)` (or `No issues found.`), `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`, `Gate edits: <summary>` (or `UNAVAILABLE — <why>` / `none: <why>`).
+Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE — why|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only/stripped: emit report and stop. Interactive: settle Step 4.7 QA and Step 4.8 adversarial first.
+Read-only/stripped: report and stop. Interactive: finish Step 4.7 QA & 4.8 adversarial first.
 > **STOP.** Before reusing explicitly skipped shared-code advice (Step 5.0), Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 5.8: Persist Eng Review result
-Interactive runs persist via `full-workflow.md`; read-only skips persistence.
+Interactive: persist via `full-workflow.md`; read-only skips.
 
 ## Important Rules
-- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit, push, or open PRs (`/gstack-ship`).
+- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit/push/open PRs (`/gstack-ship`).
