@@ -107,6 +107,48 @@ describe('office-hours prepared reviewer input', () => {
     expect(prompt).toContain("'The Assignment'");
     expectMentions(prompt, [['not', 'confirmation', 'findings']], 'prompt');
   });
+  test('Clarity dimension checks cold-reader self-containment and preserves the 5-dimension schema', () => {
+    const round1Prompt = renderOfficeHoursReviewerPrompt({ document: '/tmp/design.md', verdictPath: '/tmp/reviews/round-1.json' });
+    const round2Prompt = renderOfficeHoursReviewerPrompt({
+      document: '/tmp/design.md',
+      verdictPath: '/tmp/reviews/round-2.json',
+      previous: review(1, 1),
+      changes: '+Clarified retry behavior.',
+    });
+    for (const prompt of [round1Prompt, round2Prompt]) {
+      const clarityLine = prompt.split('\n').find(line => line.startsWith('3. **Clarity**'));
+      expect(clarityLine).toBeDefined();
+      expect(clarityLine).toContain('decisions and rationale clear enough for user approval and the next engineering review');
+      expect(clarityLine).toContain('open discovery questions distinguished from committed behavior');
+      expect(clarityLine).toContain('Flag ambiguous or missing behavior in the chosen approach.');
+      expect(clarityLine).toContain('zero chat history');
+      expect(clarityLine).toContain('session-history leakage');
+      expect(clarityLine).toContain('"as discussed"');
+      expect(clarityLine).toContain('"the previous approach"');
+      expect(clarityLine).toContain('unexplained shorthand or acronyms');
+      expect(clarityLine).toContain('narration of how the chat evolved instead of the current target design');
+      expect(clarityLine).toContain('missing context a reader with only this document needs to understand or implement the design');
+    }
+
+    expect([...OFFICE_HOURS_DIMENSIONS]).toEqual(['completeness', 'consistency', 'clarity', 'scope', 'feasibility']);
+    const clarityVerdict: OfficeHoursReview = {
+      version: 2,
+      round: 1,
+      document: '/tmp/design.md',
+      quality_score: 7,
+      dimensions: { completeness: 'PASS', consistency: 'PASS', clarity: 'ISSUES', scope: 'PASS', feasibility: 'PASS' },
+      findings: [{
+        id: 'R1-1',
+        dimension: 'clarity',
+        severity: 'blocking',
+        changed_text: null,
+        problem: 'The Recommended Approach refers to "the previous approach" without stating the chosen behavior.',
+        remedy: 'State the selected sync behavior directly so a cold reader needs no chat history.',
+      }],
+      prior: [],
+    };
+    expect(validateOfficeHoursReview(clarityVerdict)).toEqual(clarityVerdict);
+  });
   test('first review has explicit absent prior evidence; terminal outcomes cannot prepare another review', () => {
     const options = { document: '/tmp/design.md', verdictPath: '/tmp/reviews/round-1.json' };
     expect(preceding(renderOfficeHoursReviewerPrompt(options))).toBe(null);
