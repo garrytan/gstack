@@ -221,4 +221,23 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
       }
     });
   }
+
+  test('qa worst-case mode routes to Phase 7 instead of falling through into exploratory baseline', () => {
+    const qaSkill = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf8');
+    expect(qaSkill).toContain('in place of the baseline below; its clear breaks enter Phase 7');
+    expect(qaSkill).toContain('**Other runs:**');
+  });
+
+  test('self-contained external autoplan plan-eng-review copy has no unresolved sections/review-sections.md read', () => {
+    const autoplanEng = fs.readFileSync(
+      path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'),
+      'utf8',
+    );
+    const startupLine = autoplanEng.split('\n').find((l) => l.startsWith('**Startup sequence**'));
+    expect(startupLine).toBeDefined();
+    expect(startupLine).not.toContain('sections/review-sections.md');
+    expect(startupLine).not.toContain('{{');
+    expect(startupLine).toContain('the `review-sections` section inlined in this SKILL.md');
+    expect(autoplanEng).not.toContain('Read `sections/review-sections.md`');
+  });
 });

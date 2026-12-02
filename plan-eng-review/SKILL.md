@@ -47,7 +47,7 @@ Recommendation: A when a branch diff exists, otherwise B. Reply with A, B, or C.
 
 After target selection: decision brief, transport, continuous D-numbering; setup approves no remedies.
 **Format precedence:** Copy required command, output and question formats exactly, em dashes included. Apply Voice to newly composed prose.
-**Startup sequence** (after target selection): 1) Preamble + Context Recovery → 2) Read `sections/review-sections.md` Preflight (Brain Context, web-research readiness) → 3) Design Doc Check → 4) Prerequisite Skill Offer (in section) → 5) **Engineering review → Step 0** (full section Read → **Review preparation** → **Scope Challenge**). Keep the reviewed target fixed.
+**Startup sequence** (after target selection): 1) Preamble + Context Recovery → 2) Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` Preflight (Brain Context, web-research readiness) → 3) Design Doc Check → 4) Prerequisite Skill Offer (in section) → 5) **Engineering review → Step 0** (full section Read → **Review preparation** → **Scope Challenge**). Keep the reviewed target fixed.
 
 ## Shared preamble (load first)
 

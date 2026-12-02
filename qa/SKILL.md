@@ -85,10 +85,10 @@ Target: URL/API/CLI/job/worker/webhook. Auth: synthetic only for functional prob
 |---|---|---|
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
 | Tier | Standard | `--quick` (Quick exploration + Quick tier), `--exhaustive` |
-- **Quick:** Fix critical + high severity only · **Standard:** + medium severity (default) · **Exhaustive:** + low/cosmetic severity (`--exhaustive` changes only the fix tier). Special: worst-case data. Ask if both `--quick` & `--regression`.
+- **Quick:** critical+high only · **Standard:** +medium (default) · **Exhaustive:** +low/cosmetic (`--exhaustive`: fix tier only). Special: worst-case data. Ask if both `--quick` & `--regression`.
 - **Test Plan Context:** Prefer project/chat test plans over `git diff` (on-disk: `sections/fix-loop-and-report.md`).
 - Clean tree (`git status --porcelain`): If dirty, **STOP** and use AskUserQuestion: A) Commit all current changes with a descriptive message (recommended), B) Stash changes, run QA, then pop the stash, C) Abort for manual cleanup. Execute only the user's choice before continuing.
-- Preserve prior report/baseline paths before writing: only create a fresh `run-YYYYMMDDTHHMMSSZ` subdirectory under `.gstack/qa-reports` otherwise (never overwrite prior screenshots or exploration evidence; if impossible, report an output blocker rather than expanding write authority). Use the directory as `REPORT_DIR` (caller paths win).
+- Preserve prior report/baseline paths: create a fresh `.gstack/qa-reports/run-YYYYMMDDTHHMMSSZ` subdir only otherwise (never overwrite prior screenshots/evidence; if impossible, report an output blocker, never expand write authority). Use as `REPORT_DIR` (caller paths win).
 Browser only:
 > **STOP.** Before setup, Read `sections/browser-setup.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
@@ -96,11 +96,11 @@ Browser only:
 No test framework (browser): Read `sections/test-bootstrap.md`.
 
 ## Phases 1-6: QA Baseline
-**Worst-case mode only** (other runs skip this pointer):
+**Worst-case mode only** (other runs skip this pointer): run in place of the baseline below; its clear breaks enter Phase 7 (skip exploratory below).
 > **STOP.** Before running a worst-case data pass, Read `sections/worst-case.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
-Follow the shared section's ordered preparation. Keep browser scores and functional outcomes separate; report baseline before fixing.
+**Other runs:** follow the shared section's ordered preparation, keep browser scores and functional outcomes separate, and report baseline before fixing.
 > **STOP.** Before probes, Read `sections/exploratory.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
