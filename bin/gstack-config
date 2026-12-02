@@ -88,6 +88,10 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # ─── Skill naming ────────────────────────────────────────────────────
 # skill_prefix: false       # true = namespace skills as /gstack-qa, /gstack-ship
 #                           # false = short names /qa, /gstack-ship
+# skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
+#                           # core (default 10 skills), design, ios, browser, release, ops,
+#                           # dev-tools, gbrain, or full (all skills).
+# skill_includes:           # comma-separated individual opt-in skills on top of skill_packs
 # disabled_skills:          # comma-separated skills to leave unregistered,
 #                           # e.g. make-pdf,pair-agent ("" = all enabled)
 #
@@ -334,9 +338,11 @@ lookup_default() {
     update_check) echo "true" ;;
     update_channel) echo "auto" ;; # auto | stable | main — bin/gstack-update-channel.sh resolves auto (docs/releases.md)
     skill_prefix) echo "false" ;;
+    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 10 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
+    skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)
-    claude_loadout) echo "full" ;; # a modules/loadouts.json name — written by ./setup --loadout (docs/loadouts.md)
+    claude_loadout) echo "lean" ;; # a modules/loadouts.json name — written by ./setup --loadout (docs/loadouts.md)
     codex_reviews) echo "enabled" ;;
     autoplan_shadow) echo "off" ;; # on | off — autoplan shadow mode, fixed at each run's first next (lib/autoplan-shadow.ts)
     autoplan_shadow_model) echo "claude-opus-5-5" ;; # the shadow decider's model; needs a lib/pricing.ts row and its family's API key
@@ -781,7 +787,7 @@ $_gstack_legacy_root"
     # A config value is one non-empty line (disabled_skills may be empty: it
     # clears the list). Reject rather than truncate, so a bad value never
     # replaces the stored one.
-    if [ -z "$VALUE" ] && [ "$KEY" != "disabled_skills" ] && [ "$KEY" != "browse_extension_id" ]; then
+    if [ -z "$VALUE" ] && [ "$KEY" != "disabled_skills" ] && [ "$KEY" != "skill_includes" ] && [ "$KEY" != "browse_extension_id" ]; then
       echo "Error: $KEY value is empty. Existing value left unchanged." >&2
       exit 1
     fi
@@ -823,8 +829,32 @@ $_gstack_legacy_root"
       esac
     fi
     if [ "$KEY" = "claude_loadout" ] && ! printf '%s' "$VALUE" | grep -Eq '^[a-z0-9-]{1,40}$'; then
-      echo "Warning: claude_loadout must be a loadout name such as lite or full. Using full." >&2
-      VALUE="full"
+      echo "Warning: claude_loadout must be a loadout name such as lean, lite, or full. Using lean." >&2
+      VALUE="lean"
+    fi
+    if [ "$KEY" = "skill_packs" ]; then
+      _GSTACK_ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+      if [ -f "$(dirname "$0")/gstack-skill-packs.sh" ] && [ -f "$_GSTACK_ROOT_DIR/packs/skill-packs.json" ]; then
+        . "$(dirname "$0")/gstack-skill-packs.sh"
+        if ! gstack_packs_validate_packs "$_GSTACK_ROOT_DIR/packs/skill-packs.json" "$VALUE"; then
+          echo "Existing value left unchanged." >&2
+          exit 1
+        fi
+        gstack_packs_resolve "$_GSTACK_ROOT_DIR/packs/skill-packs.json" "$VALUE" "" || exit 1
+        VALUE="$GSTACK_SELECTED_PACKS"
+      fi
+    fi
+    if [ "$KEY" = "skill_includes" ] && [ -n "$VALUE" ]; then
+      _GSTACK_ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+      if [ -f "$(dirname "$0")/gstack-skill-packs.sh" ] && [ -f "$_GSTACK_ROOT_DIR/packs/skill-packs.json" ]; then
+        . "$(dirname "$0")/gstack-skill-packs.sh"
+        if ! gstack_packs_validate_includes "$_GSTACK_ROOT_DIR/packs/skill-packs.json" "$VALUE"; then
+          echo "Existing value left unchanged." >&2
+          exit 1
+        fi
+        gstack_packs_resolve "$_GSTACK_ROOT_DIR/packs/skill-packs.json" "core" "$VALUE" || exit 1
+        VALUE="$GSTACK_SELECTED_INCLUDES"
+      fi
     fi
     if [ "$KEY" = "plan_mode_preamble" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
       echo "Warning: plan_mode_preamble '$VALUE' not recognized. Valid values: on, off. Using on." >&2
@@ -1120,15 +1150,15 @@ $_gstack_legacy_root"
       echo "gstack-config: set $KEY in $CONFIG_FILE, but $KEY is still '$_gstack_cfg_value': $_gstack_cfg_root/config.yaml sets that more restrictive value, and for privacy keys the most restrictive value across state roots wins." >&2
       printf 'fix: GSTACK_STATE_ROOT=%q %q set %q %q (%s)\n' "$_gstack_cfg_root" "$_SELF" "$KEY" "$SAFE_VALUE" "$_STATE_DOC" >&2
     fi
-    # Auto-relink skills when prefix setting changes (skip during setup to avoid recursive call)
-    if { [ "$KEY" = "skill_prefix" ] || [ "$KEY" = "disabled_skills" ]; } && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
+    # Auto-relink skills when prefix, disabled_skills, or skill_packs/skill_includes changes (skip during setup)
+    if { [ "$KEY" = "skill_prefix" ] || [ "$KEY" = "disabled_skills" ] || [ "$KEY" = "skill_packs" ] || [ "$KEY" = "skill_includes" ]; } && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
       GSTACK_RELINK="$(dirname "$0")/gstack-relink"
       if [ -x "$GSTACK_RELINK" ] && ! "$GSTACK_RELINK"; then
         echo "gstack-config: $KEY saved, but relinking the installed skills failed (see above), so skill names may not match yet. Retry: $GSTACK_RELINK" >&2
       fi
       # gstack-relink covers Claude installs; every other registered host
       # applies the change on its next setup run.
-      if [ "$KEY" = "disabled_skills" ] && [ -f "$(dirname "$0")/gstack-install-registry.sh" ]; then
+      if { [ "$KEY" = "disabled_skills" ] || [ "$KEY" = "skill_packs" ] || [ "$KEY" = "skill_includes" ]; } && [ -f "$(dirname "$0")/gstack-install-registry.sh" ]; then
         ( GSTACK_STATE_ROOT="$STATE_DIR"; . "$(dirname "$0")/gstack-install-registry.sh"
           gstack_install_registry_rows | awk -F '\t' '$1 != "claude" { print "  apply to " $1 " (" $4 "): cd " $6 " && ./setup --host " $1 }' )
       fi
@@ -1162,7 +1192,7 @@ $_gstack_legacy_root"
     echo "# ─── Active values (including defaults for unset keys) ───"
     report_root_disagreement
     for KEY in proactive telemetry auto_upgrade update_check update_channel \
-               skill_prefix explain_level plan_mode_preamble claude_loadout \
+               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
                timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
@@ -1188,7 +1218,7 @@ $_gstack_legacy_root"
   defaults)
     echo "# gstack-config defaults"
     for KEY in proactive telemetry auto_upgrade update_check update_channel \
-               skill_prefix explain_level plan_mode_preamble claude_loadout \
+               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
                timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
