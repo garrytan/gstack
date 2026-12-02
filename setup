@@ -71,6 +71,10 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
   --skill-routing / --no-skill-routing
                     Name the gstack skill a prompt fits, in one line of
                     context (UserPromptSubmit). Saved as skill_routing.
+  --bug-discipline / --no-bug-discipline
+                    Add a concise minimal-diff, sibling-check and test-protection
+                    nudge on plain bug reports (UserPromptSubmit). Saved as
+                    bug_discipline.
   --skill-contracts / --no-skill-contracts
                     Block once when a contract skill ends without its
                     required outputs (Stop). Saved as skill_contracts.
@@ -233,6 +237,7 @@ NO_TEAM_MODE=0
 PLAN_TUNE_HOOKS_MODE=""   # "" = resolve from env/config/prompt; "yes"/"no" = explicit
 TIMELINE_STOP_HOOK_MODE=""  # "" = resolve from env/config; "yes"/"no" = explicit (#2677)
 SKILL_ROUTING_MODE=""       # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
+BUG_DISCIPLINE_MODE=""      # "" = resolve from env/config; "on"/"off" = explicit
 SKILL_CONTRACTS_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
 DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "on"/"off" = explicit (GST-3110)
 CEO_REVIEW_GATE_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1461)
@@ -255,7 +260,7 @@ _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
   for flag in --host --model --claude-model --loadout --pack --include --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
-    --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
+    --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard --bug-discipline --no-bug-discipline \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
     --refresh-registered --status --no-browser --no-harness-auto --yes --quiet --help; do
     d="$(awk -v a="${bad%%=*}" -v b="$flag" 'BEGIN {
@@ -306,6 +311,9 @@ while [ $# -gt 0 ]; do
     --skill-routing)      SKILL_ROUTING_MODE="on"; shift ;;
     --no-skill-routing)   SKILL_ROUTING_MODE="off"; shift ;;
     --skill-routing=*)    SKILL_ROUTING_MODE="${1#--skill-routing=}"; shift ;;
+    --bug-discipline)     BUG_DISCIPLINE_MODE="on"; shift ;;
+    --no-bug-discipline)  BUG_DISCIPLINE_MODE="off"; shift ;;
+    --bug-discipline=*)   BUG_DISCIPLINE_MODE="${1#--bug-discipline=}"; shift ;;
     --skill-contracts)    SKILL_CONTRACTS_MODE="on"; shift ;;
     --no-skill-contracts) SKILL_CONTRACTS_MODE="off"; shift ;;
     --skill-contracts=*)  SKILL_CONTRACTS_MODE="${1#--skill-contracts=}"; shift ;;
@@ -5747,6 +5755,7 @@ if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_S
   fi
 fi
 CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"
+CODEX_BUG_DISCIPLINE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-bug-discipline-hook "$CODEX_GSTACK" || true)"
 CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"
 CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"
 CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"
@@ -5757,6 +5766,7 @@ _codex_hook_gate() {
   local key="$1" decision="$2" src="$3" event cmd source timeout matcher out
   case "$key" in
     skill_routing) event=UserPromptSubmit; cmd="$CODEX_ROUTE_HOOK"; source=gstack-skill-route; timeout=5; matcher="" ;;
+    bug_discipline) event=UserPromptSubmit; cmd="$CODEX_BUG_DISCIPLINE_HOOK"; source=gstack-bug-discipline; timeout=5; matcher="" ;;
     destructive_guard) event=PreToolUse; cmd="$CODEX_GUARD_HOOK"; source=gstack-destructive-guard; timeout=10; matcher=Bash ;;
     freeze) event=PreToolUse; cmd="$CODEX_FREEZE_HOOK"; source=gstack-freeze; timeout=10; matcher=apply_patch ;;
     skill_contracts) event=Stop; cmd="$CODEX_CONTRACT_HOOK"; source=gstack-skill-contract; timeout=10; matcher="" ;;
@@ -5792,10 +5802,14 @@ _codex_hook_gate() {
 _HOOKS_ON_BY_DEFAULT=""
 SKILL_ROUTE_BIN="$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-skill-route")"
 SKILL_ROUTE_HOOK="$(_hook_command_path hosts/claude/hooks/skill-route-hook || true)"
+BUG_DISCIPLINE_HOOK="$(_hook_command_path hosts/claude/hooks/bug-discipline-hook || true)"
 SKILL_CONTRACT_HOOK="$(_hook_command_path hosts/claude/hooks/skill-contract-stop-hook || true)"
 _skill_hook_gate skill_routing "$SKILL_ROUTING_MODE" GSTACK_SKILL_ROUTING UserPromptSubmit \
   "$SKILL_ROUTE_HOOK" gstack-skill-route 5 \
   "prompts that fit a gstack skill get a one-line routing hint"
+_skill_hook_gate bug_discipline "$BUG_DISCIPLINE_MODE" GSTACK_BUG_DISCIPLINE UserPromptSubmit \
+  "$BUG_DISCIPLINE_HOOK" gstack-bug-discipline 5 \
+  "plain bug reports get a one-line minimal-diff and test-protection discipline nudge"
 _skill_hook_gate skill_contracts "$SKILL_CONTRACTS_MODE" GSTACK_SKILL_CONTRACTS Stop \
   "$SKILL_CONTRACT_HOOK" gstack-skill-contract 10 \
   "a contract skill that ends without its required outputs is blocked once"
@@ -5828,9 +5842,10 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
+  log "  bug_discipline: plain bug reports get a concise minimal-diff, sibling-check and test-protection nudge"
   log "  skill_contracts: a skill with required steps (/review's specialist reviewers) is held once if it stops without them"
   log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
-  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-contracts, --no-destructive-guard."
+  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-bug-discipline, --no-skill-contracts, --no-destructive-guard."
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_HOOKS_NOTICE_MARKER" 2>/dev/null || true
 fi

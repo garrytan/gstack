@@ -37,14 +37,15 @@ const run = (script: string, env: Record<string, string> = {}) => {
 };
 
 describe('setup: Codex hook registration', () => {
-  test('all four Codex hooks resolve through _hook_command_path against the Codex runtime root, which links hosts/codex/hooks', () => {
+  test('all five Codex hooks resolve through _hook_command_path against the Codex runtime root, which links hosts/codex/hooks', () => {
     expect(setupSrc).toContain('CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"');
+    expect(setupSrc).toContain('CODEX_BUG_DISCIPLINE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-bug-discipline-hook "$CODEX_GSTACK" || true)"');
     expect(setupSrc).toContain('CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"');
     expect(setupSrc).toContain('CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"');
     expect(setupSrc).toContain('CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"');
     expect(fnBody('create_codex_runtime_root')).toContain('_link_or_copy "$gstack_dir/hosts/codex/hooks" "$codex_gstack/hosts/codex/hooks"');
     expect(fnBody('_skill_hook_gate')).toContain('if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi');
-    for (const f of ['codex-skill-route-hook', 'codex-destructive-guard-hook', 'codex-freeze-hook', 'codex-skill-contract-stop-hook']) {
+    for (const f of ['codex-skill-route-hook', 'codex-bug-discipline-hook', 'codex-destructive-guard-hook', 'codex-freeze-hook', 'codex-skill-contract-stop-hook']) {
       expect(fs.statSync(path.join(ROOT, 'hosts', 'codex', 'hooks', f)).mode & 0o111).toBeTruthy();
     }
   });
@@ -71,14 +72,14 @@ describe('setup: Codex hook registration', () => {
     const freeze = shim('codex-freeze-hook', { ...payloads.PreToolUseApplyPatch, cwd: dir });
     expect(freeze.status, freeze.stderr).toBe(0);
     expect(JSON.parse(freeze.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
-    for (const [name, payload] of [['codex-skill-route-hook', payloads.UserPromptSubmit], ['codex-skill-contract-stop-hook', { hook_event_name: 'Stop', stop_hook_active: false }]] as const) {
+    for (const [name, payload] of [['codex-skill-route-hook', payloads.UserPromptSubmit], ['codex-bug-discipline-hook', payloads.UserPromptSubmit], ['codex-skill-contract-stop-hook', { hook_event_name: 'Stop', stop_hook_active: false }]] as const) {
       const r = shim(name, payload);
       expect({ name, status: r.status, stderr: r.stderr }).toEqual({ name, status: 0, stderr: expect.not.stringMatching(/Cannot find|ResolveMessage|error:/i) });
     }
   });
 
   /** One gate run with Codex selected and Claude not: SETTINGS_HOOK is empty, as setup leaves it for --host codex. */
-  function gate(key: 'skill_routing' | 'destructive_guard' | 'skill_contracts' | 'freeze', mode: string, env: Record<string, string> = {}, noTeam = 0) {
+  function gate(key: 'skill_routing' | 'bug_discipline' | 'destructive_guard' | 'skill_contracts' | 'freeze', mode: string, env: Record<string, string> = {}, noTeam = 0) {
     const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
     const script = [
       'set -e',
@@ -90,6 +91,7 @@ describe('setup: Codex hook registration', () => {
       'CODEX_HOOKS_FILE="' + hooksFile() + '"; CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=0',
       'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"; CODEX_GSTACK="' + runtimeRoot + '"',
       'CODEX_ROUTE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-skill-route-hook"',
+      'CODEX_BUG_DISCIPLINE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-bug-discipline-hook"',
       'CODEX_GUARD_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-destructive-guard-hook"',
       'CODEX_FREEZE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-freeze-hook"',
       'CODEX_CONTRACT_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-skill-contract-stop-hook"',
@@ -193,6 +195,14 @@ describe('setup: Codex hook registration', () => {
     expect(cfgOn.code).toBe(0);
     expect(cfgOn.out).toContain('on via config skill_routing');
     expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-skill-route-hook')))).toBe(true);
+
+    // bug_discipline is default on for Codex independently of skill_routing, and turns off cleanly.
+    const bugDefault = gate('bug_discipline', '');
+    expect(bugDefault.code).toBe(0);
+    expect(bugDefault.out).toContain('registered Codex UserPromptSubmit hook');
+    expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-bug-discipline-hook')))).toBe(true);
+    expect(gate('bug_discipline', 'off').code).toBe(0);
+    expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-bug-discipline-hook')))).toBe(false);
   });
 
   test('the version floor: no codex, or one older than 0.170, registers nothing and says why', () => {

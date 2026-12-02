@@ -33,13 +33,13 @@ const MAX_TRIGGER_CHARS = 200;
 const TRACE_MAX_BYTES = 1024 * 1024;
 const FAILURE_SESSIONS_KEPT = 64;
 
-export type SwitchName = 'skill_routing' | 'skill_contracts' | 'destructive_guard' | 'ceo_review_gate' | 'autoplan_gate';
+export type SwitchName = 'skill_routing' | 'skill_contracts' | 'destructive_guard' | 'ceo_review_gate' | 'autoplan_gate' | 'bug_discipline';
 export const SWITCH_ENV: Record<SwitchName, string> = {
   skill_routing: 'GSTACK_SKILL_ROUTING',
   skill_contracts: 'GSTACK_SKILL_CONTRACTS',
   destructive_guard: 'GSTACK_DESTRUCTIVE_GUARD',
   ceo_review_gate: 'GSTACK_CEO_REVIEW_GATE',
-  autoplan_gate: 'GSTACK_AUTOPLAN_GATE',
+  autoplan_gate: 'GSTACK_AUTOPLAN_GATE', bug_discipline: 'GSTACK_BUG_DISCIPLINE',
 };
 
 /** Each switch's one default. setup, gstack-config and gstack-skill-route read it through `gstack-skill-route --default <switch>`; the hooks read it here. */
@@ -49,6 +49,7 @@ export const SWITCH_DEFAULT: Record<SwitchName, 'on' | 'off'> = {
   destructive_guard: 'on',
   ceo_review_gate: 'off',
   autoplan_gate: 'off',
+  bug_discipline: 'on',
 };
 
 export function normalizeSwitch(raw: string | null | undefined): 'on' | 'off' | null {
@@ -1038,7 +1039,9 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
  * another agent or session sent (promptKind): it reports work, and asks the person's session for nothing. Another installed
  * skill's trigger that claims bug reports (claimsBugReports) routes nothing. A report of a defect is not a request to find bugs, so /review and /qa are not named for it unless it holds one of their triggers'
  * words in order and never asks for a fix (holdsWords: "review my PR, the login page is broken") (GSTA-759: three long reports
- * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. Any
+ * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. A
+ * bug report (isBugPrompt) is not routed to /build-check either, so test-passing phrases in a bug report do not hijack it
+ * away from the bug-fix discipline nudge while standalone check requests still route to /build-check. Any
  * other prompt goes to the skills whose triggers reach the threshold. All of this reads the prompt's prose, never its Markdown
  * code (splitCode), except that an exception name in code reports a bug.
  */
@@ -1057,7 +1060,12 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
   const asks = () => !userAsksFix
     && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
   const defect = reportSigns(parts.request, parts).defect || (userAsksFix && reportSigns(unwrapped).defect);
-  const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
+  const isBug = isBugPrompt(parts.request) || (userAsksFix && isBugPrompt(unwrapped));
+  const findsOnly = (c: RouteCandidate) =>
+    c.gstack && (
+      (!asks() && defect && ['review', 'qa'].includes(baseName(c.skill)))
+      || (isBug && baseName(c.skill) === 'build-check')
+    );
   const reported = bugReport(parts.request);
   const longPrompt = parts.prose.length > PROMPT_HEAD_CHARS;
   const clauses = window.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
@@ -1114,6 +1122,64 @@ function codexHintLine(route: RouteCandidate, extra: string, also?: RouteCandida
   return head + ask + (extra.trim() ? ` ${extra.replace(/\s+/g, ' ').trim()}` : '');
 }
 
+const WORKFLOW_SLASH_NAMES = new Set([
+  'office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review',
+  'design-consultation', 'review', 'design-review', 'devex-review', 'qa', 'qa-only', 'ship', 'gstack-ship',
+  'land-and-deploy', 'document-release', 'build-check', 'codex', 'claude-code', 'retro', 'canary',
+]);
+
+const EXTRA_BUG_SIGNAL = new RegExp(
+  String.raw`\b(?:returns|returning|returned|gives|giving|gave|throws|throwing|threw|(?:responds|responded|responding) with)\s+(?:an?\s+)?(?:http\s+)?[45]\d\d\b`
+  + String.raw`|\b(?:sql injection|path traversal|command injection|xss|ssrf|csrf|race condition|deadlock|off-by-one`
+  + String.raw`|infinite loop|stack overflow|null pointer|segfault|segmentation fault|use-after-free|buffer overflow`
+  + String.raw`|out of bounds|index out of range|(?:does not|doesn't|won't|failed to) compile`
+  + String.raw`|(?:compile|compilation|build|syntax|runtime|type) error|null reference)\b|\bpanic:|\b(?:cs|ts)\d{4}\b`,
+);
+
+const CODE_BUG_SIGNAL = /\b(?:CS|TS)\d{4}\b|\bpanic:\s/;
+
+export const BUG_DISCIPLINE_HINT =
+  'gstack bug-fix discipline (UserPromptSubmit hook; off: gstack-config set bug_discipline off): '
+  + '(1) Minimal diff: fix the root cause with the smallest change in the fewest files; skip new abstractions, classes, or drive-by refactors when a targeted edit solves it. '
+  + '(2) Protect existing tests: never edit, weaken, skip, or overwrite a passing test or verified snapshot; if one fails after your edit, treat it as a bug in your patch. '
+  + '(3) Check siblings: before finishing, check symmetric sibling paths (encode/decode, read/write, parser/validator, paired handlers) for the same defect. '
+  + '(4) Verify: leave a focused regression test or runnable check matching the file\'s existing harness and conventions, passing with neighboring tests.';
+
+function hasExplicitWorkflowInvoke(prompt: string, host: HookHost = 'claude'): boolean {
+  const prose = promptWindow(splitCode(prompt).prose);
+  const re = host === 'codex'
+    ? /(?:^|[\s(])[/$]([a-z][a-z0-9-]*)(?=$|[\s.,;:!?)\]])/gi
+    : /(?:^|[\s(])\/([a-z][a-z0-9-]*)(?=$|[\s.,;:!?)\]])/gi;
+  for (const m of prose.matchAll(re)) {
+    const raw = m[1].toLowerCase();
+    if (WORKFLOW_SLASH_NAMES.has(raw) || WORKFLOW_SLASH_NAMES.has(raw.replace(/^gstack-/, ''))) return true;
+  }
+  return false;
+}
+
+function isBugPrompt(prompt: string): boolean {
+  const unwrapped = stripSystemWrappers(prompt);
+  if (bugReport(unwrapped)) return true;
+  if (featureTitled(promptWindow(splitCode(unwrapped, EXCEPTION_NAME).prose))) return false;
+  const { prose, code } = splitCode(unwrapped);
+  return EXTRA_BUG_SIGNAL.test(lowered(promptWindow(prose))) || CODE_BUG_SIGNAL.test(promptWindow(code));
+}
+
+export function shouldEmitBugDiscipline(prompt: string, decision?: RouteDecision | null, host: HookHost = 'claude'): boolean {
+  if (decision?.route) return false;
+  if (decision && decision.reason !== 'below-threshold' && decision.reason !== 'mention') return false;
+  const unwrapped = stripSystemWrappers(prompt);
+  const trimmed = unwrapped.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return false;
+  if (host === 'codex' && trimmed.startsWith('$')) return false;
+  if (promptKind(trimmed) !== 'typed') return false;
+  if (hasExplicitWorkflowInvoke(unwrapped, host)) return false;
+  const parts = requestParts(unwrapped);
+  const userAsksFix = words(promptWindow(parts.prose).replace(DESCRIPTIVE_FIX, ' ')).some(w => FIX_WORD.test(w));
+  return isBugPrompt(parts.request) || (userAsksFix && isBugPrompt(unwrapped));
+}
+
 /** First sentence under a skill body's first "Step 1", "Phase 1" or "How to work" heading, plain text, at most 200 chars; '' without one. */
 export function firstStep(skillMd: string): string {
   const m = /^#{2,3}\s+(?:Step\s*0*1\b|Phase\s*0*1\b|How to work\b).*$/im.exec(skillMd);
@@ -1155,7 +1221,7 @@ export function readStdinBounded(capBytes: number, ms: number, stream: NodeJS.Re
   });
 }
 
-export type TraceHook = 'skill-route' | 'skill-contract' | 'ceo-review-gate' | 'autoplan-gate';
+export type TraceHook = 'skill-route' | 'bug-discipline' | 'skill-contract' | 'ceo-review-gate' | 'autoplan-gate';
 
 export function traceLogPath(hook: TraceHook, env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateRoot(env), 'hooks', `${hook}.log`);

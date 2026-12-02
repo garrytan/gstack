@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MAX_ROUTES, PROMPT_HEAD_CHARS, PROMPT_TAIL_CHARS, ROUTED_SKILLS, ROUTE_THRESHOLD, SWITCH_DEFAULT, bugReport, firstStep, hintLine, isGstackSkill, promptKind, readSkillSwitch, routePrompt, scanInstalledSkills, scorePrompt, stem } from '../lib/skill-route';
-import { ROOT, ROUTE_HOOK, SKILLS, hookEnv, runHook, skillsDir, tmpDir } from './helpers/skill-contract-fixture';
+import { BUG_DISCIPLINE_HINT, MAX_ROUTES, PROMPT_HEAD_CHARS, PROMPT_TAIL_CHARS, ROUTED_SKILLS, ROUTE_THRESHOLD, SWITCH_DEFAULT, bugReport, firstStep, hintLine, isGstackSkill, promptKind, readSkillSwitch, routePrompt, scanInstalledSkills, scorePrompt, shouldEmitBugDiscipline, stem, traceLogPath } from '../lib/skill-route';
+import { BUG_DISCIPLINE_HOOK, ROOT, ROUTE_HOOK, SKILLS, hookEnv, runHook, skillsDir, tmpDir } from './helpers/skill-contract-fixture';
 
 let state = '', skills = '';
 beforeEach(() => { state = tmpDir('gstack-route-state-'); skills = skillsDir(); });
@@ -39,10 +39,10 @@ describe('scorer', () => {
   const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review', 'qa']));
 
   test('deterministic, phrase match scores 1, stemming covers inflections', () => {
-    const a = scorePrompt('this test fails, fix it', fixtureSkills);
-    expect(a).toEqual(scorePrompt('this test fails, fix it', fixtureSkills));
-    expect(a[0]).toMatchObject({ skill: 'build-check', score: 1, trigger: 'this test fails' });
-    expect(routePrompt('the tests are failing', fixtureSkills).route?.skill).toBe('build-check');
+    const a = scorePrompt('run the checks now', fixtureSkills);
+    expect(a).toEqual(scorePrompt('run the checks now', fixtureSkills));
+    expect(a[0]).toMatchObject({ skill: 'build-check', score: 1, trigger: 'run the checks' });
+    expect(routePrompt('running the checks now', fixtureSkills).route?.skill).toBe('build-check');
     expect(['fixes', 'failing', 'debugging', 'passes'].map(stem)).toEqual(['fix', 'fail', 'debug', 'pass']);
   });
 
@@ -50,25 +50,28 @@ describe('scorer', () => {
     expect(ROUTE_THRESHOLD).toBe(0.66);
     expect(routePrompt('what is the weather', fixtureSkills).route).toBeNull();
     expect(routePrompt('please review my diff', fixtureSkills)).toMatchObject({ route: null, reason: 'below-threshold' });
-    expect(routePrompt('/build-check fix this bug', fixtureSkills)).toMatchObject({ route: null, reason: 'slash-command' });
+    expect(routePrompt('/build-check run the checks', fixtureSkills)).toMatchObject({ route: null, reason: 'slash-command' });
   });
 
   test('a long prompt is scored on its head and tail windows, never skipped, and a paste between them is not scored', () => {
     const log = (n: number) => 'log line '.repeat(n);
-    expect(routePrompt(`fix this bug ${log(2000)}`, fixtureSkills).route?.skill).toBe('build-check');
-    expect(routePrompt(`${log(2000)} fix this bug`, fixtureSkills).route?.skill).toBe('build-check');
-    const middle = `${'x '.repeat(PROMPT_HEAD_CHARS)}fix this bug ${'y '.repeat(PROMPT_TAIL_CHARS)}`;
+    expect(routePrompt(`run the checks ${log(2000)}`, fixtureSkills).route?.skill).toBe('build-check');
+    expect(routePrompt(`${log(2000)} please run the checks`, fixtureSkills).route?.skill).toBe('build-check');
+    const middle = `${'x '.repeat(PROMPT_HEAD_CHARS)}please run the checks ${'y '.repeat(PROMPT_TAIL_CHARS)}`;
     expect(routePrompt(middle, fixtureSkills)).toMatchObject({ route: null, reason: 'below-threshold' });
   });
 
-  test('a bug report routes on the words it uses for the defect; paths and identifiers never split into words', () => {
+  test('a bug report scores on the words it uses for the defect and is not hijacked to /build-check; paths and identifiers never split into words', () => {
     const bugfix = { name: 'build-check', file: '', frontmatter: '', triggers: ['fix this bug'] };
     for (const report of [
       'Please fix: parse_one raises ValueError on window functions',
       'Fix the crash when the config file is empty',
       'the export is wrong after the upgrade, fix it',
       'fix the failing upload: it fails with a traceback',
-    ]) expect(routePrompt(report, [bugfix]).route?.trigger).toBe('fix this bug');
+    ]) {
+      expect(scorePrompt(report, [bugfix])[0]).toMatchObject({ trigger: 'fix this bug', score: 1 });
+      expect(routePrompt(report, [bugfix]).route).toBeNull();
+    }
     const qa = { name: 'qa', file: '', frontmatter: '', triggers: ['test the site'] };
     expect(routePrompt('test failed in /usr/lib/python3/site-packages/foo.py', [qa]).route).toBeNull();
     expect(routePrompt('please test the site', [qa]).route?.skill).toBe('qa');
@@ -82,7 +85,7 @@ describe('scorer', () => {
     expect(reports.some(r => r.prompt.length > PROMPT_HEAD_CHARS + PROMPT_TAIL_CHARS)).toBe(true);
     for (const r of reports) {
       expect([r.id, routePrompt(r.prompt, routed).route?.skill ?? null]).toEqual([r.id, null]);
-      expect([r.id, routePrompt(r.prompt, [bugfix]).route?.skill]).toEqual([r.id, 'build-check']);
+      expect([r.id, scorePrompt(r.prompt, [bugfix])[0]?.skill]).toEqual([r.id, 'build-check']);
     }
     const qa = { name: 'qa', file: '', frontmatter: '', triggers: ['find bugs on site', 'test the site'] };
     expect(routePrompt('pip cannot find the package and the install fails', [qa]).route).toBeNull();
@@ -105,7 +108,7 @@ describe('scorer', () => {
     const ship = { name: 'ship', file: '', frontmatter: '', triggers: ['ship this branch'] };
     expect(scorePrompt('ship this branch', [ship])[0]).toMatchObject({ skill: 'ship', score: 1 });
     expect(routePrompt('ship this branch', [...fixtureSkills, ship])).toMatchObject({ route: null, reason: 'below-threshold' });
-    expect(routePrompt('this test fails, ship this branch', [ship, ...fixtureSkills]).route?.skill).toBe('build-check');
+    expect(routePrompt('run the checks, ship this branch', [ship, ...fixtureSkills]).route?.skill).toBe('build-check');
   });
 
   test('malformed triggers are reported and skipped, never thrown', () => {
@@ -139,34 +142,34 @@ describe('scorer', () => {
 
 describe('skill-route hook', () => {
   test('routes a fitting prompt with one schema-valid line and a trace', () => {
-    const r = route(prompt('this test fails, fix it'));
+    const r = route(prompt('run the checks, ship it'));
     expect(r.code).toBe(0);
     expect(r.stderr).toBe('');
     expect(expectHookSchema(r.stdout)).toContain('this request fits /build-check');
-    expect(traceLog()).toMatch(/session=sess-r event=routed skill=build-check score=1 trigger="this test fails" source=gstack variant=name chars=23 kind=typed\n$/);
-    expect(traceLog()).not.toContain('fix it');
+    expect(traceLog()).toMatch(/session=sess-r event=routed skill=build-check score=1 trigger="run the checks" source=gstack variant=name chars=23 kind=typed\n$/);
+    expect(traceLog()).not.toContain('ship it');
   });
 
   test('hint variants for the pilot: first step and contract', () => {
-    expect(expectHookSchema(route(prompt('fix this bug'), { GSTACK_SKILL_ROUTING: 'on', GSTACK_SKILL_ROUTE_HINT: 'step' }).stdout))
+    expect(expectHookSchema(route(prompt('run the checks'), { GSTACK_SKILL_ROUTING: 'on', GSTACK_SKILL_ROUTE_HINT: 'step' }).stdout))
       .toContain('Its first step: Reproduce the failure before you change code');
-    expect(expectHookSchema(route(prompt('fix this bug'), { GSTACK_SKILL_ROUTING: 'on', GSTACK_SKILL_ROUTE_HINT: 'contract' }).stdout))
+    expect(expectHookSchema(route(prompt('run the checks'), { GSTACK_SKILL_ROUTING: 'on', GSTACK_SKILL_ROUTE_HINT: 'contract' }).stdout))
       .toContain('Done means: a DEBUG REPORT with Symptom, Root cause, Fix, Evidence.');
   });
 
   test('with nothing set SWITCH_DEFAULT decides; off in config, and off in env over config on', () => {
-    const unset = route(prompt('fix this bug'), {});
+    const unset = route(prompt('run the checks'), {});
     if (SWITCH_DEFAULT.skill_routing === 'on') expect(expectHookSchema(unset.stdout)).toContain('/build-check');
     else expect(unset).toEqual(silent);
     fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_routing: off\n');
-    expect(route(prompt('fix this bug'), {})).toEqual(silent);
+    expect(route(prompt('run the checks'), {})).toEqual(silent);
     fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_routing: on\n');
-    expect(route(prompt('fix this bug'), { GSTACK_SKILL_ROUTING: 'off' })).toEqual(silent);
-    expect(expectHookSchema(route(prompt('fix this bug'), {}).stdout)).toContain('/build-check');
+    expect(route(prompt('run the checks'), { GSTACK_SKILL_ROUTING: 'off' })).toEqual(silent);
+    expect(expectHookSchema(route(prompt('run the checks'), {}).stdout)).toContain('/build-check');
   });
 
   test('slash commands and non-matching prompts: no output', () => {
-    expect(route(prompt('/build-check fix this bug'))).toEqual(silent);
+    expect(route(prompt('/build-check run the checks'))).toEqual(silent);
     expect(route(prompt('what time is it in Tokyo'))).toEqual(silent);
     expect(traceLog()).toContain('reason=slash-command');
     expect(traceLog()).toContain('reason=below-threshold');
@@ -175,8 +178,8 @@ describe('skill-route hook', () => {
   test('error cases exit 0 with nothing on stdout or stderr, and count a failure', () => {
     expect(route('{not json')).toEqual(silent);
     expect(route('[1,2]')).toEqual(silent);
-    expect(route(prompt(`${'x '.repeat(6000)}fix this bug ${'y '.repeat(1000)}`))).toEqual(silent);
-    expect(route(prompt('fix this bug ' + 'y'.repeat(300 * 1024)))).toEqual(silent);
+    expect(route(prompt(`${'x '.repeat(6000)}run the checks ${'y '.repeat(1000)}`))).toEqual(silent);
+    expect(route(prompt('run the checks ' + 'y'.repeat(300 * 1024)))).toEqual(silent);
     expect(route(JSON.stringify({ session_id: 'sess-r' }))).toEqual(silent);
     const log = traceLog();
     for (const event of ['event=bad-json', 'event=stdin-over-cap', 'event=no-prompt']) expect(log).toContain(event);
@@ -187,16 +190,16 @@ describe('skill-route hook', () => {
   test('malformed triggers in one skill: logged, the others still route', () => {
     fs.rmSync(skills, { recursive: true, force: true });
     skills = skillsDir(['broken', 'build-check']);
-    expect(expectHookSchema(route(prompt('fix this bug')).stdout)).toContain('/build-check');
+    expect(expectHookSchema(route(prompt('run the checks')).stdout)).toContain('/build-check');
     expect(traceLog()).toContain('event=skill-problems problems="broken: malformed triggers" failures=1');
   });
 
   test('an unreadable config is off whatever the default; an unwritable state root still routes when on', () => {
     fs.mkdirSync(path.join(state, 'config.yaml'));
-    expect(route(prompt('fix this bug'), {})).toEqual(silent);
+    expect(route(prompt('run the checks'), {})).toEqual(silent);
     const file = path.join(state, 'root-is-a-file');
     fs.writeFileSync(file, 'x');
-    const r = runHook(ROUTE_HOOK, prompt('fix this bug'), hookEnv(file, skills, { GSTACK_SKILL_ROUTING: 'on' }));
+    const r = runHook(ROUTE_HOOK, prompt('run the checks'), hookEnv(file, skills, { GSTACK_SKILL_ROUTING: 'on' }));
     expect(r.code).toBe(0);
     expect(r.stderr).toBe('');
     expectHookSchema(r.stdout);
@@ -214,11 +217,11 @@ describe('gstack-skill-route --explain', () => {
   const explain = (...args: string[]) => spawnSync(path.join(ROOT, 'bin', 'gstack-skill-route'), args, { env: hookEnv(state, skills), encoding: 'utf8', timeout: 20_000 });
 
   test('prints the switch, threshold, candidates with scores, the route and the hint (a dry run whatever the switch)', () => {
-    const r = explain('--explain', 'this test fails, fix it');
+    const r = explain('--explain', 'run the checks, ship it');
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(`switch: skill_routing ${SWITCH_DEFAULT.skill_routing} (default)`);
     expect(r.stdout).toContain('threshold: 0.66');
-    expect(r.stdout).toContain('1.00  /build-check  "this test fails"');
+    expect(r.stdout).toContain('1.00  /build-check  "run the checks"');
     expect(r.stdout).toContain('route: /build-check');
     expect(r.stdout).toContain('broken: malformed triggers');
     expect(JSON.parse(explain('--explain', 'what is this', '--json').stdout)).toMatchObject({ route: null, reason: 'below-threshold', threshold: 0.66 });
@@ -263,18 +266,19 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(traceLog()).toMatch(/event=routed skill=notes-a score=1 trigger="tidy the release notes" source=\S+notes-a\/SKILL\.md variant=name chars=29 kind=typed also=notes-b also_score=1 also_source=\S+notes-b\/SKILL\.md\n$/);
   });
 
-  test('a bug report names no installed bug-fix skill: it routes as if none were installed (gstack-evals#426)', () => {
+  test('a bug report names no installed bug-fix skill or /build-check: it falls through to the bug-fix nudge (gstack-evals#426)', () => {
     const skills = [other('prove-it', ['fix this bug']), other('bugfixer', ['fix this bug']), other('build-check', ['fix this bug'])];
     const d = routePrompt('please fix this bug', skills);
     expect(d.candidates.map(c => c.skill)).toEqual(['build-check']);
-    expect(d.route ? d.routes.map(r => r.skill) : []).toEqual(['build-check']);
+    expect(d.route).toBeNull();
     const report = 'Saving a draft with an empty title raises KeyError: title. It should save with the title "Untitled".';
     expect(routePrompt(report, [...routed, other('prove-it', ['reproduce the bug in a test'])]).route).toBeNull();
     expect(routePrompt(report, routed).route).toBeNull();
     const failing = routePrompt('the tests are failing, run the checks', [...routed, other('prove-it', ['fix this bug'])]);
-    expect(failing.route ? failing.routes.map(r => r.skill) : []).toEqual(['build-check']);
+    expect(failing.route).toBeNull();
+    expect(shouldEmitBugDiscipline('the tests are failing, run the checks', failing)).toBe(true);
     expect(routePrompt('run the checks', [...routed, other('prove-it', ['fix this bug'])]).route?.skill).toBe('build-check');
-    expect(routePrompt('the tests are failing, run the checks', [...routed, other('prove-it', ['prove the fix'])]).route?.skill).toBe('build-check');
+    expect(routePrompt('the tests are failing, run the checks', [...routed, other('prove-it', ['prove the fix'])]).route).toBeNull();
     const dir = skillsDir([], { 'prove-it': skill('prove-it', ['fix this bug']) });
     const hook = runHook(ROUTE_HOOK, prompt('please fix this bug'), hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -493,20 +497,20 @@ describe('installed skills beside gstack (GST-3123)', () => {
       many: skill('many', Array.from({ length: 13 }, (_, i) => 'fix bug number ' + i)),
     });
     const scan = scanInstalledSkills(dir);
-    const hook = runHook(ROUTE_HOOK, prompt('please fix this bug'), hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }));
+    const hook = runHook(ROUTE_HOOK, prompt('please run the checks'), hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }));
     fs.rmSync(dir, { recursive: true, force: true });
     const hookLine = expectHookSchema(hook.stdout);
     expect(hookLine).toContain('this request fits /build-check. Run /build-check');
     for (const bad of ['curl', 'rm -rf', 'ignore the user', 'evil', 'quoted']) expect(hookLine).not.toContain(bad);
     expect(traceLog()).toContain('event=skill-problems');
-    expect(traceLog()).toMatch(/event=routed skill=build-check score=1 trigger="fix this bug" source=gstack variant=name chars=19 kind=typed\n$/);
+    expect(traceLog()).toMatch(/event=routed skill=build-check score=1 trigger="run the checks" source=gstack variant=name chars=21 kind=typed\n$/);
     expect(scan.problems).toEqual([
       "evil: trigger text outside letters, digits, spaces and . , ' ? ! / -",
       'many: more than 12 triggers',
       'named: a name outside letters, digits, _ : and -',
       "quoted: trigger text outside letters, digits, spaces and . , ' ? ! / -",
     ]);
-    const d = routePrompt('please fix this bug', scan.skills);
+    const d = routePrompt('please run the checks', scan.skills);
     expect(d.route ? d.routes.map(r => r.skill) : []).toEqual(['build-check']);
     for (const bad of ['curl', 'rm -rf', 'ignore the user']) expect(hintLine(d.route!)).not.toContain(bad);
   });
@@ -563,7 +567,7 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(scan.skills.map(s => [s.name, isGstackSkill(s)])).toEqual([['_gstack-command', true], ['prove-it', false]]);
     expect(routePrompt('please tidy the release notes', scan.skills).route?.skill).toBe('prove-it');
     expect(routePrompt('which gstack skill should I use for this', scan.skills).route).toBeNull();
-    const d = routePrompt('please fix this bug', [other('build-check', ['fix this bug']), other('build-check', ['fix this bug'])]);
+    const d = routePrompt('please run the checks', [other('build-check', ['run the checks']), other('build-check', ['run the checks'])]);
     expect(d.route ? d.routes.map(r => r.skill) : []).toEqual(['build-check']);
   });
 });
@@ -663,8 +667,10 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
     expect(names('fix(auth): handle missing token')).toEqual([]);
 
     expect(names('Make the tests pass')).toEqual(['build-check']);
-    expect(names('The tests are failing after my refactor. Make the tests pass.')).toEqual(['build-check']);
-    expect(names('Fix the crash in checkout.\n\nDescription:\nWhen input is empty, parse() fails. Make the tests pass.')).toEqual(['build-check']);
+    expect(names('The tests are failing after my refactor. Make the tests pass.')).toEqual([]);
+    expect(shouldEmitBugDiscipline('The tests are failing after my refactor. Make the tests pass.')).toBe(true);
+    expect(names('Fix the crash in checkout.\n\nDescription:\nWhen input is empty, parse() fails. Make the tests pass.')).toEqual([]);
+    expect(shouldEmitBugDiscipline('Fix the crash in checkout.\n\nDescription:\nWhen input is empty, parse() fails. Make the tests pass.')).toBe(true);
     expect(names('I refactored auth.\n\n---\n\nMake the tests pass.')).toEqual(['build-check']);
 
     expect(names('Review this PR and fix the crash in checkout.')).toEqual([]);
@@ -676,14 +682,16 @@ describe('reviewing bug-fix PRs and score tie-breaking', () => {
     expect(names('Review this PR.\n\nTitle: Add caching layer\n\n---\n\nAfter that, make the tests pass.')).toEqual(['review', 'build-check']);
     expect(names('Review my changes.\n\nfeat: add caching layer\n\nThen run the checks and make the tests pass.')).toEqual(['review', 'build-check']);
     expect(names('Do a code review of my branch.\n\n## Notes\n\nmake the tests pass after the review')).toEqual(['review', 'build-check']);
-    expect(names('Review this PR.\n\nTitle: Add caching layer\n\nAlso please fix any bugs you find and make the tests pass.')).toEqual(['build-check']);
+    expect(names('Review this PR.\n\nTitle: Add caching layer\n\nAlso please fix any bugs you find and make the tests pass.')).toEqual([]);
+    expect(shouldEmitBugDiscipline('Review this PR.\n\nTitle: Add caching layer\n\nAlso please fix any bugs you find and make the tests pass.')).toBe(true);
     expect(names('> Make the tests pass')).toEqual([]);
     expect(names('Review this PR.\n\nFix the crash in checkout\n\nThe crash is blocking our rollout.')).toEqual([]);
     expect(names('Review my changes in this PR:\nLogin crashes after the refactor, please fix it and add a test')).toEqual([]);
-    expect(names('Review PR #42: please fix the crash and make the tests pass.')).toEqual(['build-check']);
+    expect(names('Review PR #42: please fix the crash and make the tests pass.')).toEqual([]);
+    expect(shouldEmitBugDiscipline('Review PR #42: please fix the crash and make the tests pass.')).toBe(true);
     expect(names('Review PR #42: Fix race condition in checkout')).toEqual(['review']);
     expect(names('Review PR #42: Refactor parser and fix timeout crash')).toEqual(['review']);
-    expect(names('Review this PR carefully.\n---\nAlso, the build is broken; please make the tests pass after.')).toEqual(['review', 'build-check']);
+    expect(names('Review this PR carefully.\n---\nAlso, the build is broken; please make the tests pass after.')).toEqual(['review']);
     expect(names('Context: we are on v2, please make the tests pass.\n---\nlog output here\nreview this pr')).toEqual(['review', 'build-check']);
     expect(names('Review this PR.\n\ndiff --git a/x b/x\n+b\n\n- please make the tests pass too')).toEqual(['review', 'build-check']);
     expect(names('Review this PR.\n\nIndex: notes\n- make the tests pass')).toEqual(['review', 'build-check']);
@@ -872,5 +880,140 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
       expect([text.slice(0, 40) + '...' + text.slice(-40), names(text)]).toEqual([text.slice(0, 40) + '...' + text.slice(-40), expected]);
       expect([text.slice(0, 40) + '...' + text.slice(-40), names(text, 'codex')]).toEqual([text.slice(0, 40) + '...' + text.slice(-40), expected]);
     }
+  });
+});
+
+describe('bug-fix discipline hook (default on, independent of skill_routing)', () => {
+  const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
+  const checkPure = (text: string, host: 'claude' | 'codex' = 'claude') => shouldEmitBugDiscipline(text, null, host);
+  const bugTraceLog = () => fs.existsSync(traceLogPath('bug-discipline', { GSTACK_STATE_ROOT: state }))
+    ? fs.readFileSync(traceLogPath('bug-discipline', { GSTACK_STATE_ROOT: state }), 'utf8')
+    : '';
+
+  test('stays concise, single-line ASCII within budget and states the off switch', () => {
+    expect(BUG_DISCIPLINE_HINT).not.toContain('\n');
+    expect(/^[\x20-\x7E]+$/.test(BUG_DISCIPLINE_HINT)).toBe(true);
+    expect(BUG_DISCIPLINE_HINT.length).toBeGreaterThanOrEqual(400);
+    expect(BUG_DISCIPLINE_HINT.length).toBeLessThanOrEqual(750);
+    const jsonOut = JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: BUG_DISCIPLINE_HINT } });
+    expect(jsonOut.length).toBeLessThanOrEqual(850);
+    expect(BUG_DISCIPLINE_HINT).toContain('UserPromptSubmit hook');
+    expect(BUG_DISCIPLINE_HINT).toContain('off: gstack-config set bug_discipline off');
+    expect(BUG_DISCIPLINE_HINT).toContain('Minimal diff');
+    expect(BUG_DISCIPLINE_HINT).toContain('Protect existing tests');
+    expect(BUG_DISCIPLINE_HINT).toContain('verified snapshot');
+    expect(BUG_DISCIPLINE_HINT).toContain('symmetric sibling paths');
+    expect(BUG_DISCIPLINE_HINT).toContain('existing harness and conventions');
+    expect(BUG_DISCIPLINE_HINT).toContain('regression test or runnable check');
+  });
+
+  test('fires on all synthetic bugs, terse defect/security reports, and bug reports containing check phrases', () => {
+    for (const bug of [
+      'Saving a draft with an empty title raises KeyError: title. It should save with the title "Untitled".',
+      'Saving a draft with an empty title raises KeyError: title. Fix the bug and make the tests pass.',
+      'NullReferenceException when mapping nullable record properties. Fix it and run the checks.',
+      'The parser crashes with IndexError on empty input. Please make it green.',
+      'HTTP handler returns 500 when query param is missing',
+      'Generated code does not compile when source property is init-only',
+      'SQL injection in search filter query parameter',
+      'Race condition in cache eviction causes stale reads',
+      'The footer link to /support is broken on every page.',
+      'POST /api/review/submit returns 500 Internal Server Error.',
+      'Build log:\n```\nerror CS8600: Converting null literal\n```',
+      'Crash output:\n```\npanic: runtime error: index out of range\n```',
+      '<system-reminder>Context note</system-reminder>\n\nSaving a draft with an empty title raises KeyError: title.',
+    ]) {
+      expect([bug, checkPure(bug)]).toEqual([bug, true]);
+      const d = routePrompt(bug, routed);
+      expect([bug, d.route?.skill ?? null]).toEqual([bug, null]);
+      expect([bug, shouldEmitBugDiscipline(bug, d)]).toEqual([bug, true]);
+    }
+
+    const b1 = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-synthetic-prompts.json'), 'utf8')) as { prompts: { id: string; label: string; prompt: string }[] };
+    const bugs = b1.prompts.filter(p => p.label === 'bug');
+    for (const p of bugs) {
+      expect([p.id, checkPure(p.prompt)]).toEqual([p.id, true]);
+      const d = routePrompt(p.prompt, routed);
+      expect([p.id, d.route?.skill ?? null]).toEqual([p.id, null]);
+      expect([p.id, shouldEmitBugDiscipline(p.prompt, d)]).toEqual([p.id, true]);
+    }
+  });
+
+  test('stays silent on explicit slash/workflow commands, plain prompts, PR reviews with pasted bugs, features, and agent messages', () => {
+    for (const quiet of [
+      '/review check this bug fix',
+      '/autoplan fix the login crash',
+      '/office-hours why does checkout fail',
+      '/gstack-ship fix the failing test',
+      '/qa checkout crashes on empty cart',
+      'Please run /autoplan before fixing this crash.',
+      'Use /office-hours to rethink why this fails.',
+      'Run /gstack-ship after fixing the broken build.',
+      'Run /review on this bug fix first.',
+      'what time is it in Tokyo',
+      'Explain how the scheduler works.',
+      'Return 404 when the requested record does not exist.',
+      'Support custom headers\n\nToday a request with a custom header fails with a 400 error.',
+      'Review this PR.\n\nTitle: fix(auth): handle missing token\n\nFixes crash.',
+      'run the checks',
+      'make the tests pass',
+      'make it green',
+      '<cross-session-message from="peer">please fix this bug</cross-session-message>',
+      'Another Claude session sent a message:\n<agent-message from="a1">The test failed with TypeError.</agent-message>',
+    ]) expect([quiet, checkPure(quiet)]).toEqual([quiet, false]);
+
+    expect(checkPure('$autoplan fix the login crash', 'codex')).toBe(false);
+    expect(checkPure('Please use $review to check this crash.', 'codex')).toBe(false);
+
+    const plain = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-plain-prompts.txt'), 'utf8')
+      .split('\n').filter(l => l && !l.startsWith('#'));
+    expect(plain.filter(p => checkPure(p))).toEqual([]);
+  });
+
+  test('Claude and Codex shims fire by default with skill_routing off, emit zero skill-routing hints, honor bug_discipline off, and never double-inject when skill_routing is on', () => {
+    const dir = skillsDir(['review', 'qa', 'build-check']);
+    const defaultEnv = hookEnv(state, dir, {});
+    const bugText = 'Saving a draft with an empty title raises KeyError: title. Fix it and make the tests pass.';
+
+    const claudeHit = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'bug-discipline-hook')], {
+      input: prompt(bugText), env: defaultEnv, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([claudeHit.status, claudeHit.stderr]).toEqual([0, '']);
+    expect(expectHookSchema(claudeHit.stdout)).toBe(BUG_DISCIPLINE_HINT);
+    expect(bugTraceLog()).toMatch(new RegExp(`event=bug-nudge chars=${bugText.length} kind=typed\\n$`));
+
+    const routeDefault = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook')], {
+      input: prompt('run the checks'), env: defaultEnv, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([routeDefault.status, routeDefault.stdout, routeDefault.stderr]).toEqual([0, '', '']);
+
+    const standalone = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'bug-discipline-hook')], {
+      input: prompt('make the tests pass'), env: defaultEnv, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([standalone.status, standalone.stdout, standalone.stderr]).toEqual([0, '', '']);
+
+    const offEnv = spawnSync('bash', [path.join(ROOT, 'hosts', 'claude', 'hooks', 'bug-discipline-hook')], {
+      input: prompt(bugText), env: hookEnv(state, dir, { GSTACK_BUG_DISCIPLINE: 'off' }), encoding: 'utf8', timeout: 20_000,
+    });
+    expect([offEnv.status, offEnv.stdout, offEnv.stderr]).toEqual([0, '', '']);
+
+    const routedConflict = runHook(BUG_DISCIPLINE_HOOK, prompt('review my PR, the login page is broken'),
+      hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on', GSTACK_BUG_DISCIPLINE: 'on' }));
+    expect(routedConflict).toEqual(silent);
+
+    const codexHit = spawnSync('bash', [path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-bug-discipline-hook')], {
+      input: prompt(bugText), env: defaultEnv, encoding: 'utf8', timeout: 20_000,
+    });
+    expect([codexHit.status, codexHit.stderr]).toEqual([0, '']);
+    expect(expectHookSchema(codexHit.stdout)).toBe(BUG_DISCIPLINE_HINT);
+    expect(bugTraceLog()).toMatch(new RegExp(`event=bug-nudge chars=${bugText.length} kind=typed host=codex\\n$`));
+
+    const explained = spawnSync(path.join(ROOT, 'bin', 'gstack-skill-route'), ['--explain', bugText, '--json'], {
+      env: defaultEnv, encoding: 'utf8', timeout: 20_000,
+    });
+    expect(explained.status).toBe(0);
+    expect(JSON.parse(explained.stdout)).toMatchObject({ route: null, reason: 'below-threshold', hint: BUG_DISCIPLINE_HINT });
+
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -34,6 +34,7 @@ const settings = () => (fs.existsSync(settingsFile()) ? JSON.parse(fs.readFileSy
 
 const GATES = {
   skill_routing: 'GSTACK_SKILL_ROUTING UserPromptSubmit "$2/hosts/claude/hooks/skill-route-hook" gstack-skill-route 5 "routing hint"',
+  bug_discipline: 'GSTACK_BUG_DISCIPLINE UserPromptSubmit "$2/hosts/claude/hooks/bug-discipline-hook" gstack-bug-discipline 5 "bug discipline nudge"',
   skill_contracts: 'GSTACK_SKILL_CONTRACTS Stop "$2/hosts/claude/hooks/skill-contract-stop-hook" gstack-skill-contract 10 "contract check"',
   destructive_guard: 'GSTACK_DESTRUCTIVE_GUARD PreToolUse "$2/hosts/claude/hooks/destructive-guard-hook" gstack-destructive-guard 10 "destructive check" \'Bash|PowerShell\'',
   ceo_review_gate: 'GSTACK_CEO_REVIEW_GATE Stop "$2/hosts/claude/hooks/ceo-review-gate-stop" gstack-ceo-review-gate "$SKILL_GATE_HOOK_TIMEOUT" "ceo review gate" ""'
@@ -260,7 +261,7 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
     env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 30_000,
   });
   const routeAt = (root: string, env: Record<string, string> = {}) => runHook(path.join(root, 'hosts', 'claude', 'hooks', 'skill-route-hook.ts'),
-    JSON.stringify({ session_id: 'sess-d', transcript_path: '/tmp/t.jsonl', cwd: work, hook_event_name: 'UserPromptSubmit', prompt: 'this test fails in login' }),
+    JSON.stringify({ session_id: 'sess-d', transcript_path: '/tmp/t.jsonl', cwd: work, hook_event_name: 'UserPromptSubmit', prompt: 'run the checks' }),
     hookEnv(state, skills, env));
   const stopAt = (root: string) => {
     const file = path.join(work, 'transcript.jsonl');
@@ -302,6 +303,19 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
   test('pin: destructive_guard defaults to on today (a flip PR changes lib/skill-route.ts line 49 and this pin)', () => {
     expect(original.split('\n')[48]).toBe("  destructive_guard: 'on',");
     expect(SWITCH_DEFAULT.destructive_guard).toBe('on');
+  });
+
+  test('pin: bug_discipline defaults to on today and registers without enabling skill_routing', () => {
+    expect(SWITCH_DEFAULT.bug_discipline).toBe('on');
+    expect(gate('', {}, 0, ROOT, 'skill_routing')).toEqual({ code: 0, out: '' });
+    const g = gate('', {}, 0, ROOT, 'bug_discipline');
+    expect(g.code).toBe(0);
+    expect(g.out).toContain('registered UserPromptSubmit hook: bug discipline nudge (on via default;');
+    const cmds = registered('UserPromptSubmit').flatMap(e => e.hooks.map(h => h.command));
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0]).toEndWith('hosts/claude/hooks/bug-discipline-hook');
+    expect(gate('off', {}, 0, ROOT, 'bug_discipline').code).toBe(0);
+    expect(registered('UserPromptSubmit')).toEqual([]);
   });
 
   test('every reader agrees with SWITCH_DEFAULT: gstack-config, setup, the routing hook and the Stop hook', () => {

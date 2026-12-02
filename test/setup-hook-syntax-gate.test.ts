@@ -444,6 +444,7 @@ describe('setup: registers the hooks that parse, refuses the rest, exits non-zer
       GSTACK_SETTINGS_FILE: fx.settings,
       GSTACK_PLAN_TUNE_HOOKS: 'yes',
       GSTACK_SKILL_ROUTING: 'off',
+      GSTACK_BUG_DISCIPLINE: 'off',
       GSTACK_SKILL_CONTRACTS: 'off',
       GSTACK_DESTRUCTIVE_GUARD: 'off',
       TMPDIR: fx.base,

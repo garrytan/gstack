@@ -12,6 +12,7 @@ import { bunIsolationArgs } from '../../lib/bun-isolation';
 
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const ROUTE_HOOK = path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook.ts');
+export const BUG_DISCIPLINE_HOOK = path.join(ROOT, 'hosts', 'claude', 'hooks', 'bug-discipline-hook.ts');
 export const CONTRACT_HOOK = path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-contract-stop-hook.ts');
 
 export const SKILLS: Record<string, string> = {
@@ -19,9 +20,9 @@ export const SKILLS: Record<string, string> = {
 name: build-check
 description: Fixture copy for the contract tests. (gstack)
 triggers:
-  - debug this
-  - fix this bug
-  - this test fails
+  - run the checks
+  - make the tests pass
+  - make it green
 contract:
   version: 1
   items:
