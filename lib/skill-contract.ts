@@ -808,9 +808,9 @@ function flagReasonFromOptionTokens(tokens: readonly string[]): string | undefin
 
 function flagReasonFromUserText(text: string, skill: string): string | undefined {
   const cmdArgs = COMMAND_ARGS_RE.exec(text);
-  if (cmdArgs) {
+  if (cmdArgs && /^\s*<command-(?:message|name)>/i.test(text)) {
     const cmdName = COMMAND_NAME_RE.exec(text);
-    if (cmdName && !sameSkill(cmdName[1], skill)) return undefined;
+    if (!cmdName || !sameSkill(cmdName[1], skill)) return undefined;
     return flagReasonFromOptionTokens(parseLeadingOptionTokens(cmdArgs[1]));
   }
   const baseSkill = canonicalSkill(skill).replace(/^gstack-/, '');

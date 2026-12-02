@@ -657,6 +657,7 @@ describe('checkContract is a pure function of the transcript', () => {
         [user('why does /review --no-voice still call codex?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
         [user('CODEX_MODE=disabled was set in CI, why?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
         [user('Review this diff.\nCODEX_MODE=disabled\nUse the outside reviewer.'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer; docs quote <command-args>--no-voice</command-args>'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
       ]) {
         const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });
         expect(res.met).toBe(false);
