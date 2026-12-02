@@ -1,3 +1,0 @@
-### Changed
-
-- **`/review` blocker precision gate and lean core entrypoint:** `/review` now requires every blocking finding to carry exact `path:line` anchors (for both primary and secondary affected files), a verbatim live source quote, a concrete trigger and execution trace, and verified caller/framework guards, while keeping mechanically code-traced blockers active in read-only sandboxes and collapsing duplicate root causes before reporting. Secondary interactive workflows (scans, exploratory QA, Fix-First edits, and review-log persistence) now load on demand from `review/sections/full-workflow.md` across all agent runtimes, shrinking `review/SKILL.md` from 60.8 KB to under 8 KB excluding the shared preamble and dropping all nine 100k-char external-host size pins.
