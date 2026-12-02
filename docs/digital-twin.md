@@ -178,8 +178,10 @@ Repos without `.gstack/e2e.json` incur zero overhead. Commit `.gstack/e2e.json` 
 ```
 
 - `enforce: "advisory"` (default): `/gstack-ship` Step 5 runs `gstack-e2e-receipt run --suite e2e-twins --advisory` and attaches the verified `summarize` block under `## Test Coverage` in Step 19 without blocking ship.
-- `enforce: "fail-closed"`: `/gstack-ship` Step 5 runs the suite as a blocking test check (`--lane e2e-twins="~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins"`). To carry CI runs across clean workers, map that exact command in `origin/<base>` `.gstack/pregate.json` under `ship_lanes_from`.
+- `enforce: "fail-closed"`: `/gstack-ship` runs the suite as a blocking test check via `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins`. To carry CI runs across clean workers, map that exact command in `origin/<base>` `.gstack/pregate.json` under `ship_lanes_from`.
 - `enforce: "off"`: disables the integration.
+
+**Trust boundary & consistency digest:** `artifact_sha256` is a deterministic consistency digest over the receipt's non-volatile fields (excluding ephemeral ports, timestamps, `run_id`, and durations) so repeated clean runs produce identical `sha=` values and hand-edited receipts fail `verify`. Execution authenticity comes from running `bin/gstack-e2e-receipt run` inside CI or a trusted blocking `/gstack-ship` check. The CLI strips common live provider API keys from the child environment by default and verifies that reported twin URLs stay on `http://` loopback, while runner-scoped network controls enforce outbound egress isolation.
 
 ## Exit codes & troubleshooting
 

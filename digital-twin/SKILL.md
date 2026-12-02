@@ -2,8 +2,7 @@
 name: digital-twin
 preamble-tier: 1
 version: 0.1.0
-description: "Headless end-to-end tests with local, contract-checked fakes of Stripe, Slack, GitHub and other APIs. Use for: mock stripe, test webhooks. (gstack)"
-
+description: "Headless end-to-end tests with local, contract-checked fakes of external APIs (Stripe, Slack, GitHub, OAuth). Use for: mock stripe, test webhooks. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -112,10 +111,10 @@ Read on demand when needed (do not preload both up front):
 ## 5. Run, Verify & Ship Integration
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-e2e-receipt demo                                 # <3 min offline pass -> drift -> pass
-~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- <command>   # observed execution + chunked secret scan
-~/.claude/skills/gstack/bin/gstack-e2e-receipt verify <receipt.json> --head HEAD    # deterministic digest + contract check
-~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize <receipt.json> --head HEAD # safe PR Markdown summary
+~/.claude/skills/gstack/bin/gstack-e2e-receipt demo                                        # offline pass -> drift -> pass
+~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- bun test tests/e2e # observed run + chunked secret scan
+~/.claude/skills/gstack/bin/gstack-e2e-receipt verify "$RECEIPT_PATH" --head HEAD          # consistency digest + contract check
+~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD       # safe PR Markdown summary
 ```
 
-Opt into `/gstack-ship` Step 5 by committing `.gstack/e2e.json` (`enforce: "advisory"` default, or `"fail-closed"` as a blocking `--lane` mapped in `.gstack/pregate.json` `ship_lanes_from`). Track per-service `contract_parity` (sandbox-refresh/Pact/spec-diff) separately from app-level `live_smoke`; `self-reported` imports never pass.
+Opt into `/gstack-ship` test verification by committing `.gstack/e2e.json` (`enforce: "advisory"` default, or `"fail-closed"` as a blocking `--lane` mapped in `.gstack/pregate.json` `ship_lanes_from`). Track per-service `contract_parity` (sandbox-refresh/Pact/spec-diff) separately from app-level `live_smoke`; `self-reported` imports never pass.

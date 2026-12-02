@@ -261,7 +261,7 @@
       "name": "digital-twin",
       "dir": "digital-twin",
       "pack": "dev-tools",
-      "description": "Headless end-to-end tests with local, contract-checked fakes of Stripe, Slack, GitHub and other APIs. Use for: mock stripe, test webhooks. (gstack)",
+      "description": "Headless end-to-end tests with local, contract-checked fakes of external APIs (Stripe, Slack, GitHub, OAuth). Use for: mock stripe, test webhooks. (gstack)",
       "path": "digital-twin/SKILL.md",
       "template_path": "digital-twin/SKILL.md.tmpl"
     },

@@ -181,29 +181,30 @@ export function scanTextChunked(
 ): ChunkScanResult {
   const maxTotalBytes = opts.maxTotalBytes ?? DEFAULT_SCAN_MAX_TOTAL_BYTES;
   const totalBytes = Buffer.byteLength(text, 'utf8');
-  if (totalBytes > maxTotalBytes) return { status: 'oversize', bytes: totalBytes };
-  if (!text) return { status: 'clean' };
+  const isOversize = totalBytes > maxTotalBytes;
+  const sample = isOversize ? Buffer.from(text, 'utf8').subarray(0, maxTotalBytes).toString('utf8') : text;
+  if (!sample) return isOversize ? { status: 'oversize', bytes: totalBytes } : { status: 'clean' };
 
   const chunkChars = Math.max(1024, opts.chunkChars ?? SCAN_CHUNK_CHARS);
   const overlapChars = Math.min(Math.floor(chunkChars / 4), opts.overlapChars ?? SCAN_OVERLAP_CHARS);
   const step = Math.max(1, chunkChars - overlapChars);
   let offset = 0;
   let lineBeforeOffset = 0;
-  while (offset < text.length) {
-    const end = Math.min(text.length, offset + chunkChars);
-    const res = scan(text.slice(offset, end), {
+  while (offset < sample.length) {
+    const end = Math.min(sample.length, offset + chunkChars);
+    const res = scan(sample.slice(offset, end), {
       maxBytes: REDACT_MAX_BYTES,
       ...(opts.processEnv !== undefined ? { processEnv: opts.processEnv } : {}),
     });
     if (res.oversize) return { status: 'oversize', bytes: totalBytes };
     const high = res.findings.find(f => f.tier === 'HIGH');
     if (high) return { status: 'secret', rule: high.id, location: `${label}:${lineBeforeOffset + high.line}` };
-    if (end >= text.length) break;
+    if (end >= sample.length) break;
     const nextOffset = offset + step;
-    for (let i = offset; i < nextOffset && i < text.length; i++) if (text.charCodeAt(i) === 10) lineBeforeOffset++;
+    for (let i = offset; i < nextOffset && i < sample.length; i++) if (sample.charCodeAt(i) === 10) lineBeforeOffset++;
     offset = nextOffset;
   }
-  return { status: 'clean' };
+  return isOversize ? { status: 'oversize', bytes: totalBytes } : { status: 'clean' };
 }
 
 /** Deterministic JCS-style canonical JSON serialization with sorted object keys. */
@@ -323,6 +324,9 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
   }
   const parityState = aggregateParityState(receipt.twins, nowMs, maxAgeDays);
   const inc = (reason: E2eResultCode, detail: string, exit: 3 | 4 = 4): E2eVerdict => ({ status: 'inconclusive', reason, exit_code: exit, parity_state: parityState, detail });
+
+  // Fail closed ahead of runtime details when output exceeded bounded secret-scan capacity.
+  if (receipt.command.log_oversize) return inc('E2E_LOG_OVERSIZE', 'captured suite output exceeded bounded secret-scan limit');
 
   // Precedence 3: runtime / twin / scenario failures (exit 1)
   const runtime = checkRuntimeFailures(receipt, parityState);

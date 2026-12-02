@@ -90,7 +90,7 @@ export const E2E_RESULT_CODES = {
   },
   E2E_STALE_RECEIPT: {
     anchor: 'e2e-stale-receipt',
-    summary: 'the receipt tree_sha does not match the target tree or its canonical artifact_sha256 failed integrity verification',
+    summary: 'the receipt tree_sha does not match the target tree or its consistency digest (artifact_sha256) failed verification',
     fix: 'rerun gstack-e2e-receipt run on the current target commit; never edit a receipt by hand',
   },
   E2E_CONTRACT_PIN_CHANGED: {

@@ -478,4 +478,80 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain('E2E_NON_LOOPBACK_TWIN');
   });
+
+  test('oversize obs/metadata fails closed without leaking unscanned violation secrets to stderr or disk', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-oversize-sec-');
+    const outDir = path.join(stateRoot, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const secret = ['sk', 'live', '72M8qW3xK9pV5nR1tZ4bC6dF8hJ2k'].join('_');
+    const script = [
+      "const fs=require('node:fs'),p=require('node:path');",
+      "const recs=[",
+      "  {type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',strict_contract_validation:true,contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},",
+      "  {type:'twin_request',service:'stripe',base_url:'http://127.0.0.1:4123'},",
+      "  ...Array.from({length:60},(_,i)=>({type:'scenario',id:'s-'+i,status:'pass',detail:'x'.repeat(120)})),",
+      "  {type:'twin_violation',service:'stripe',route:'/v1/checkout',method:'POST',detail:'body had '+process.env.TEST_LEAK},",
+      "  {type:'run_meta',no_claim:'local only'},",
+      "];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'a.ndjson'),recs.map(r=>JSON.stringify(r)).join(String.fromCharCode(10))+String.fromCharCode(10));",
+    ].join('');
+    const r = runCli(
+      ['run', '--suite', 'pad', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', script],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot, GSTACK_E2E_MAX_SCAN_BYTES: '4096', TEST_LEAK: secret } },
+    );
+    expect([1, 4]).toContain(r.status);
+    expect(r.stderr).not.toContain(secret);
+    expect(r.stdout).not.toContain(secret);
+    const payload = JSON.parse(r.stdout);
+    expect(['E2E_LOG_OVERSIZE', 'E2E_SECRET_DETECTED']).toContain(payload.verdict.reason);
+    if (payload.receipt_path) {
+      expect(fs.readFileSync(payload.receipt_path, 'utf8')).not.toContain(secret);
+      expect(fs.existsSync(path.join(path.dirname(payload.receipt_path), 'obs'))).toBe(false);
+    }
+  });
+
+  test('prune --keep 0 preserves unrelated subdirectories and cmdRun strips live secret env vars + latches non-loopback URLs', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-hardening-');
+    const outDir = path.join(stateRoot, 'out');
+    const unrelated = path.join(outDir, 'unrelated-keep');
+    fs.mkdirSync(unrelated, { recursive: true });
+    fs.writeFileSync(path.join(unrelated, 'note.txt'), 'keep me');
+
+    const pruned = runCli(['prune', '--out', outDir, '--keep', '0', '--json'], { cwd: repoDir });
+    expect(pruned.status, pruned.stderr).toBe(0);
+    expect(fs.existsSync(path.join(unrelated, 'note.txt'))).toBe(true);
+
+    // Child process does not inherit live provider secret env vars; later loopback twin_meta cannot clear a non-loopback request URL.
+    const checkEnvScript = [
+      "const fs=require('node:fs'),p=require('node:path');",
+      "if (process.env.STRIPE_SECRET_KEY || process.env.OPENAI_API_KEY) process.exit(9);",
+      "const recs=[",
+      "  {type:'twin_request',service:'stripe',base_url:'https://api.stripe.com'},",
+      "  {type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',strict_contract_validation:true,contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},",
+      "  {type:'scenario',id:'s1',status:'pass'},",
+      "  {type:'run_meta',no_claim:'local only'},",
+      "];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(String.fromCharCode(10))+String.fromCharCode(10));",
+    ].join('');
+    const r = runCli(
+      ['run', '--suite', 'envcheck', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', checkEnvScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot, STRIPE_SECRET_KEY: 'dummy-stripped', OPENAI_API_KEY: 'dummy-stripped' } },
+    );
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout).verdict.reason).toBe('E2E_NON_LOOPBACK_TWIN');
+  });
+
+  test.skipIf(process.platform === 'win32')('run times out cleanly with E2E_TIMEOUT even when a descendant keeps stdout open', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-timeout-');
+    const outDir = path.join(stateRoot, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const t0 = Date.now();
+    const r = runCli(
+      ['run', '--suite', 'leak', '--timeout-ms', '800', '--out', outDir, '--json', '--', 'sh', '-c', 'sleep 30 & echo started; sleep 30'],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot }, timeout: 10_000 },
+    );
+    expect(Date.now() - t0).toBeLessThan(8_000);
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout).verdict.reason).toBe('E2E_TIMEOUT');
+  });
 });

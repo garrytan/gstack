@@ -118,11 +118,11 @@ import { skillCensus } from './helpers/skill-census';
  *           because Claude Code keeps the name ship for its own built-in
  *           (#4775); measured 2,292 (9,165 bytes), was 2,290.
  * digital-twin (2026-12-02): new opt-in /digital-twin skill in dev-tools pack
- *           adds 161 bytes (name 12 + trimmed description 149); measured
- *           9,232 bytes = 2,308 token-equivalents across 62 authored skills.
- * New ceiling: 2,308 token-equivalents (9,232 bytes), leaving 0 bytes.
+ *           adds 169 bytes (name 12 + trimmed description 157); measured
+ *           9,240 bytes = 2,310 token-equivalents across 62 authored skills.
+ * New ceiling: 2,310 token-equivalents (9,240 bytes), leaving 0 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_308;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_310;
 
 // Largest today: design-consultation at 229 bytes. A description that needs
 // more than 260 bytes is a body paragraph, not a catalog entry.

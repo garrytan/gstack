@@ -1,6 +1,6 @@
 {
   "_comment": "Context-budget ratchet ceilings (~tokens). Regenerate: bun test/helpers/capture-context-budget.ts. Headroom: alwaysOnTotal x1.05, eagerPerInvocation x1.1. Graded by test/context-budget-ratchet.test.ts via lib/context-bill.ts checkBudget.",
-  "alwaysOnTotal": 9596,
+  "alwaysOnTotal": 9598,
   "eagerPerInvocation": {
     "autoplan": 2622,
     "benchmark": 6839,
@@ -23,7 +23,7 @@
     "deslop-shared-libs": 3420,
     "devex-review": 14081,
     "diagram": 2906,
-    "digital-twin": 2291,
+    "digital-twin": 2299,
     "document-generate": 5122,
     "document-release": 3566,
     "eval-plan": 7101,

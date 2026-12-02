@@ -130,6 +130,35 @@ function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean)
   return assertSafeReportRoot(fs.realpathSync(dir));
 }
 
+const STRIPPED_LIVE_SECRET_ENVS = new Set([
+  'STRIPE_SECRET_KEY', 'STRIPE_API_KEY', 'SLACK_BOT_TOKEN', 'SLACK_TOKEN',
+  'GITHUB_TOKEN', 'GH_TOKEN', 'LINEAR_API_KEY', 'SENDGRID_API_KEY',
+  'TWILIO_AUTH_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+  'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
+]);
+
+function buildChildEnv(obsDir: string, runId: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!STRIPPED_LIVE_SECRET_ENVS.has(k)) env[k] = v;
+  }
+  env.GSTACK_E2E_OBS_DIR = obsDir;
+  env.GSTACK_E2E_RUN_ID = runId;
+  return env;
+}
+
+function killProcessTree(pid: number | undefined, sig: 'SIGTERM' | 'SIGKILL'): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    if (sig === 'SIGKILL') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5000 });
+    else try { process.kill(pid, sig); } catch {}
+    return;
+  }
+  try { process.kill(-pid, sig); } catch {
+    try { process.kill(pid, sig); } catch {}
+  }
+}
+
 async function runProcessBounded(
   argv: string[],
   cwd: string,
@@ -139,31 +168,26 @@ async function runProcessBounded(
 ): Promise<{ exitCode: number; signal: string | null; timedOut: boolean; durationMs: number; stdout: string; stderr: string; stdoutBytes: number; stderrBytes: number; oversize: boolean }> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd, env, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let oversize = false;
     let timedOut = false;
+    let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      try { child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2000);
-    }, timeoutMs);
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdoutBytes += chunk.length;
-      if (stdoutBytes <= maxBytes) outChunks.push(chunk); else oversize = true;
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderrBytes += chunk.length;
-      if (stderrBytes <= maxBytes) errChunks.push(chunk); else oversize = true;
-    });
-    child.on('error', err => { clearTimeout(deadline); if (killTimer) clearTimeout(killTimer); reject(err); });
-    child.on('close', (code, signal) => {
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(deadline);
       if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       resolve({
         exitCode: code ?? (signal ? 1 : 0),
         signal: signal ?? null,
@@ -173,7 +197,36 @@ async function runProcessBounded(
         stderr: Buffer.concat(errChunks).toString('utf8'),
         stdoutBytes, stderrBytes, oversize,
       });
+    };
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        killProcessTree(child.pid, 'SIGKILL');
+        drainTimer = setTimeout(() => finish(1, 'SIGKILL'), 250);
+      }, 1000);
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes <= maxBytes) outChunks.push(chunk); else oversize = true;
     });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes <= maxBytes) errChunks.push(chunk); else oversize = true;
+    });
+    child.on('error', err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
+      reject(err);
+    });
+    child.on('exit', (code, signal) => {
+      if (timedOut) killProcessTree(child.pid, 'SIGKILL');
+      drainTimer = setTimeout(() => finish(code, signal), 250);
+    });
+    child.on('close', (code, signal) => finish(code, signal));
   });
 }
 
@@ -216,7 +269,7 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
           const t = getTwin(rec.service);
           if (typeof rec.engine === 'string') t.engine = rec.engine as TwinRecord['engine'];
           if (typeof rec.base_url_env === 'string') t.base_url_env = rec.base_url_env;
-          if (typeof rec.base_url === 'string') t.base_url = rec.base_url;
+          if (typeof rec.base_url === 'string' && (!t.base_url || validateLoopbackTwinUrl(t.base_url).ok)) t.base_url = rec.base_url;
           if (rec.expected_requests !== undefined) t.expected_requests = rec.expected_requests as TwinRecord['expected_requests'];
           if (typeof rec.strict_contract_validation === 'boolean') t.strict_contract_validation = rec.strict_contract_validation;
           if (Array.isArray(rec.contract_manifest)) t.contract_manifest = rec.contract_manifest as TwinRecord['contract_manifest'];
@@ -333,7 +386,7 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   const obsDir = ensurePrivateDirectory(runDir, 'obs', true);
   const maxScanBytes = Number(process.env.GSTACK_E2E_MAX_SCAN_BYTES) || DEFAULT_SCAN_MAX_TOTAL_BYTES;
 
-  const proc = await runProcessBounded(argv, runCwd, { ...process.env, GSTACK_E2E_OBS_DIR: obsDir, GSTACK_E2E_RUN_ID: runId }, timeoutMs, maxScanBytes);
+  const proc = await runProcessBounded(argv, runCwd, buildChildEnv(obsDir, runId), timeoutMs, maxScanBytes);
   const obs = parseObsDir(runDir, repo.repoRoot, parityOverride);
   const scenarios = obs.scenarios.length > 0 ? obs.scenarios : parseFallbackScenarios(proc.stdout + '\n' + proc.stderr);
 
@@ -351,7 +404,7 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   }
 
   const mode = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true' ? 'ci' : 'observed';
-  const body: Omit<E2eReceipt, 'artifact_sha256' | 'verdict'> = {
+  let body: Omit<E2eReceipt, 'artifact_sha256' | 'verdict'> = {
     schema_version: 1, kind: 'e2e-receipt', run_id: runId, suite, execution_mode: mode, recorded_at: new Date().toISOString(),
     repo: { tree_sha: repo.treeSha, ...(repo.headSha ? { head_sha: repo.headSha } : {}), tree_dirty: repo.treeDirty },
     command: { argv, cwd: path.relative(repo.repoRoot, runCwd) || '.', exit_code: proc.exitCode, signal: proc.signal, timed_out: proc.timedOut, duration_ms: proc.durationMs, stdout_bytes: proc.stdoutBytes, stderr_bytes: proc.stderrBytes, ...(logOversize ? { log_oversize: true } : {}) },
@@ -365,6 +418,17 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
     const detail = `rule=${metaScan.rule} at ${metaScan.location}`;
     emitOutput(asJson, { verdict: { status: 'fail', reason: 'E2E_SECRET_DETECTED', exit_code: 1, detail } }, '', 'E2E_SECRET_DETECTED', detail);
     return { exit: 1 };
+  }
+  if (metaScan.status === 'oversize') logOversize = true;
+  if (logOversize) {
+    fs.rmSync(obsDir, { recursive: true, force: true });
+    body = {
+      ...body,
+      command: { ...body.command, argv: [argv[0] ?? 'command', '<redacted-oversize>'], log_oversize: true },
+      scenarios: body.scenarios.map(({ detail: _d, ...rest }) => rest),
+      twins: body.twins.map(({ violation_details: _v, base_url: _u, ...rest }) => rest),
+      no_claim: '',
+    };
   }
 
   const artifactSha = computeArtifactSha256(body);
@@ -479,9 +543,8 @@ async function cmdDemo(args: string[]): Promise<number> {
   const keepOut = typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined;
   const workBase = keepOut ? path.resolve(keepOut) : fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-'));
   fs.mkdirSync(workBase, { recursive: true, mode: 0o700 });
-  const demoRepo = path.join(workBase, 'workspace');
+  const demoRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-repo-'));
   const outDir = path.join(workBase, 'receipts');
-  fs.rmSync(demoRepo, { recursive: true, force: true });
   fs.cpSync(fixtureSrc, demoRepo, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
 
@@ -531,6 +594,7 @@ async function cmdDemo(args: string[]): Promise<number> {
     emitOutput(asJson, { ok, phases, out_dir: keepOut ? outDir : undefined }, text, ok ? undefined : 'E2E_INTERNAL', ok ? undefined : 'demo phases did not match pass -> E2E_CONTRACT_VIOLATION -> pass');
     return ok ? 0 : 1;
   } finally {
+    fs.rmSync(demoRepo, { recursive: true, force: true });
     if (!keepOut) fs.rmSync(workBase, { recursive: true, force: true });
   }
 }
@@ -547,8 +611,11 @@ function cmdPrune(args: string[]): number {
   const groups = new Map<string, Array<{ name: string; mtimeMs: number }>>();
   for (const entry of fs.readdirSync(safeParent, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const match = /^(.+)-\d{8}T\d{6}Z-/.exec(entry.name);
-    const suiteName = match ? match[1]! : entry.name;
+    const match = /^(.+)-\d{8}T\d{6}Z-[a-f0-9]{6,}$/.exec(entry.name);
+    if (!match) continue;
+    const receiptMarker = path.join(safeParent, entry.name, 'e2e-receipt.json');
+    if (!fs.existsSync(receiptMarker) || fs.lstatSync(receiptMarker).isSymbolicLink()) continue;
+    const suiteName = match[1]!;
     if (suiteFilter && suiteName !== suiteFilter) continue;
     const stat = fs.lstatSync(path.join(safeParent, entry.name));
     const list = groups.get(suiteName) ?? [];
