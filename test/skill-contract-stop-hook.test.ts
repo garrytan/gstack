@@ -313,6 +313,64 @@ describe('never blocks the wrong turn', () => {
     expect(stop(transcript(domainSkipped, 'review-skip.jsonl'), {}, { session_id: 'sess-skip' })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 
+  test('/review Stop hook auto-waives outside-voice on codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice without blocking', () => {
+    const ovSkills = skillsDir([], {
+      review: [
+        '---',
+        'name: review',
+        'contract:',
+        '  version: 1',
+        '  items:',
+        '    - { id: outside-voice, kind: outside_voice, pass: adversarial }',
+        '    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits] }',
+        '---',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const doneText = say('Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      // 1. codex_reviews: disabled in state root config.yaml -> no block
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: disabled\n');
+      const rDisabled = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-disabled.jsonl'), { session_id: 'sess-ov-disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+      );
+      expect(rDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 2. codex_reviews: enabled + --no-voice in slash <command-args> -> no block
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: enabled\n');
+      const rNoVoice = runHook(
+        CONTRACT_HOOK,
+        payload(
+          transcript([slash('review', '--no-voice'), doneText], 'review-ov-novoice.jsonl'),
+          { session_id: 'sess-ov-novoice' },
+        ),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rNoVoice).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 2b. codex_reviews: enabled + CODEX_MODE=disabled in env -> no block
+      const rCodexModeDisabled = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-codex-disabled.jsonl'), { session_id: 'sess-ov-codex-disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: 'disabled', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rCodexModeDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 3. codex_reviews: enabled without --no-voice -> still blocks on missing outside-voice
+      const rMissing = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-missing.jsonl'), { session_id: 'sess-ov-missing' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: '', GSTACK_NO_VOICE: '' }),
+      );
+      expect(rMissing.code).toBe(0);
+      expect(JSON.parse(rMissing.stdout)).toMatchObject({ decision: 'block' });
+    } finally {
+      fs.rmSync(ovSkills, { recursive: true, force: true });
+    }
+  });
+
   test('/review legitimate Stop block explicitly instructs preserving and re-emitting structured final findings', () => {
     const incompleteReview = [
       slash('review'),

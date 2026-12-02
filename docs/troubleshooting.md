@@ -617,6 +617,15 @@ name (`/codex`, `/claude-code`) passes `--user-invoked` and still runs. This is
 phase's outside outcome (`status: disabled`, `outcome: not_run`,
 `reason: consent_missing`).
 
+Two environment variables turn outside reviews off for one session without
+changing `config.yaml`, and they win over a stored `enabled`:
+`GSTACK_NO_VOICE=1` (or `true`, any case) and
+`CODEX_MODE=disabled`. Automatic sends (`run-with-timeout`,
+`gstack-outside-voice`, `gstack-claude-code`) and automatic plan-review probes
+(`role-ready`) refuse with `OUTSIDE_CONSENT: consent_missing` (exit 3) and tell
+you to unset the variable. A review you ask for by name (`/codex`,
+`/claude-code`) still runs.
+
 **Fix.** To allow outside reviews again:
 
 ```bash
