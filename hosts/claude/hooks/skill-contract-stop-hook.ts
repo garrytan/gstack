@@ -112,7 +112,7 @@ async function main(): Promise<void> {
   if (transcript.subagent) return trace({ event: 'codex-subagent' });
   const t = target(transcript);
   if (!t) return trace({ event: 'no-contract-skill' });
-  const result = checkContract(transcript, t.skill, t.contract);
+  const result = checkContract(transcript, t.skill, t.contract, { env: process.env });
   if (!result.load) return trace({ event: 'no-contract-skill' });
   const file = recordPath(sessionId);
   const record = readRecord(file) ?? { version: 1 as const, session_id: sessionId, transcript_path: transcriptPath, runs: {} };

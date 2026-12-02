@@ -6,8 +6,6 @@ export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
-export const LARGE_DIFF_CAP_THRESHOLD = 300;
-export const LARGE_DIFF_MAX_DOMAIN_SPECIALISTS = 4;
 
 export const ALWAYS_BLOCKING_VERIFIED_CLASSES = [
   'data_loss',
@@ -741,9 +739,6 @@ export function selectDiffTriggeredSpecialists(
     input.scope?.SCOPE_STATE_MACHINE === 'unknown' ||
     paths.some((p) => STATE_MACHINE_PATH.test(p));
 
-  const hasDomainTrigger =
-    hasAuth || hasLargeBackend || hasMigrations || hasApi || hasFrontend || hasPerf || hasStateMachine;
-
   const rules: Array<{
     name: FocusedSpecialist;
     triggered: boolean;
@@ -764,7 +759,7 @@ export function selectDiffTriggeredSpecialists(
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
     { name: 'testing', triggered: !pureDocs && !smallDiff && paths.length > 0, reason: 'non-doc code diff >= 50 lines', advisoryOnly: false },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
-    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100 && hasDomainTrigger, reason: 'code diff > 100 lines with matched domain (advisory only)', advisoryOnly: true },
+    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100, reason: 'code diff > 100 lines (advisory only)', advisoryOnly: true },
     {
       name: 'red-team',
       triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
@@ -773,7 +768,6 @@ export function selectDiffTriggeredSpecialists(
     },
   ];
 
-  const candidates: Array<{ item: SpecialistSelection; isForced: boolean }> = [];
   for (const rule of rules) {
     const isForced = all || forced.has(rule.name);
     if (!isForced && smallDiff && !rule.allowOnSmallDiff) {
@@ -788,47 +782,12 @@ export function selectDiffTriggeredSpecialists(
       gated.push(rule.name);
       continue;
     }
-    candidates.push({
-      item: {
-        name: rule.name,
-        checklistPath: CHECKLIST_PATHS[rule.name],
-        reason: isForced && !rule.triggered ? 'forced by flag' : rule.reason,
-        advisoryOnly: rule.advisoryOnly,
-      },
-      isForced,
+    selected.push({
+      name: rule.name,
+      checklistPath: CHECKLIST_PATHS[rule.name],
+      reason: isForced && !rule.triggered ? 'forced by flag' : rule.reason,
+      advisoryOnly: rule.advisoryOnly,
     });
-  }
-
-  const domainPriority: FocusedSpecialist[] = [
-    'security',
-    'data-migration',
-    'state-machines',
-    'api-contract',
-    'performance',
-    'design',
-    'testing',
-    'simplification',
-    'maintainability',
-  ];
-  const cappedOut = new Set<FocusedSpecialist>();
-  if (input.diffLines > LARGE_DIFF_CAP_THRESHOLD && !all) {
-    const nonRedTeam = candidates.filter((c) => c.item.name !== 'red-team');
-    if (nonRedTeam.length > LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) {
-      const prioritized = [...nonRedTeam].sort((a, b) => {
-        if (a.item.advisoryOnly !== b.item.advisoryOnly) return a.item.advisoryOnly ? 1 : -1;
-        return domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name);
-      });
-      for (const drop of prioritized.slice(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS)) {
-        cappedOut.add(drop.item.name);
-        skipped.push({
-          name: drop.item.name,
-          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team' + (drop.isForced ? '; pass --all-specialists to override' : '') + ')',
-        });
-      }
-    }
-  }
-  for (const cand of candidates) {
-    if (!cappedOut.has(cand.item.name)) selected.push(cand.item);
   }
 
   const names = selected.map((s) => s.name).join(', ') || 'none';
