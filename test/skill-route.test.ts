@@ -993,6 +993,42 @@ describe('side-sessions-event stripping and past-tense result-report guard (#499
       'The CI pipeline runs a check on every PR.',
       'You are not reviewing this PR.',
       'Can this PR not be reviewed?',
+      // Subordinate clauses after that/why/how never promote into position 0 or inherit adjacent please.
+      'I noticed that code review for this repo takes 10 minutes.',
+      'I heard that code review on this branch is slow.',
+      'She said that code review of this module is done.',
+      'I know how code review for this project works.',
+      'The doc explains why code review before merge matters.',
+      'He noted that code review.',
+      'I noticed that get a code review is on the checklist.',
+      'They noted that worst-case data for this test is huge.',
+      'Please explain why code review on this branch took so long?',
+      'Please explain why make the tests pass takes forever.',
+      'Please, note that the tests pass on main.',
+      'Remember that code review is optional, please.',
+      // Adjacent thanks/thank-you never turns a declarative statement into a request.
+      'Thanks, the code review was super helpful.',
+      'Thank you, the code review looks great.',
+      'Got the code review feedback, thanks!',
+      'I read the code review comments, thanks.',
+      'Thanks, the PR review is finished.',
+      'That explains the PR review, thanks.',
+      'Thanks, we already saw the worst-case data.',
+      'All 65 tests pass now, thanks!',
+      'Thanks, CI runs the checks now.',
+      // Active-voice past-tense questions and negated passive causatives stay filtered.
+      'I have reviewed my changes.',
+      'We have already reviewed my code.',
+      "Please don't get my code reviewed.",
+      'Please check if this PR reviewed the new schema.',
+      'Can you tell me which PR reviewed this?',
+      'Please confirm if the diff checked out.',
+      'Would you know if the site tested cleanly?',
+      // Stopword-led imperatives unrelated to the trigger do not bypass leading-stopword checks.
+      'Make a chart of test pass rates.',
+      'Make a doc explaining the test pass criteria.',
+      'Do you know what a security audit costs?',
+      'Get rid of the old deploy logs.',
       '<side-sessions-event>Next step for you: run the checks.</side-sessions-event>\n\n'
         + "Please explain why a helper's load test (65 of 65) passed against the wrong list.",
     ];
@@ -1043,11 +1079,30 @@ describe('side-sessions-event stripping and past-tense result-report guard (#499
       ['I need this PR reviewed.', ['review']],
       ['Please have my changes reviewed.', ['review']],
       ['Can this PR be reviewed?', ['review']],
+      ['Can you get my code reviewed?', ['review']],
+      ['Please get my code reviewed.', ['review']],
+      ['I need my code reviewed.', ['review']],
+      ['We want our code reviewed.', ['review']],
+      ["Let's get my code reviewed.", ['review']],
+      ['Can my code be reviewed?', ['review']],
+      ["I'd like my code reviewed.", ['review']],
+      ['Code review, thanks!', ['review']],
+      ['Code review, please.', ['review']],
+      ['Please get the build checked before ship.', ['build-check']],
+      ['Make all 65 load tests pass.', ['build-check']],
       ['We tested the site yesterday. Now please test the site again.', ['qa']],
     ];
     for (const [text, expected] of positiveControls) {
       expect([text, names(text)]).toEqual([text, expected]);
       expect([text, names(text, 'codex')]).toEqual([text, expected]);
+    }
+    // Passive-causative triggers whose complement follows the past participle still route.
+    const deploySkills = [
+      ...routed,
+      { ...routed[0], name: 'deploy', triggers: ['deploy to staging'], gstack: false },
+    ];
+    for (const text of ['Please get it deployed to staging.', 'Can it be deployed to staging?']) {
+      expect([text, routePrompt(text, deploySkills).route?.skill]).toEqual([text, 'deploy']);
     }
     // Defect-trigger positive controls on fixtureSkills ("this test fails" / "fix this bug") keep routing identically.
     for (const text of ['fix failing tests', 'fix the failing test', 'the tests are failing', 'this test fails, fix it']) {

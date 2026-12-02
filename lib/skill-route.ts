@@ -980,15 +980,15 @@ const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with
   'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after', 'yet']);
 const STOPWORD_PAST: Record<string, string> = { make: 'made', get: 'got', do: 'did', is: 'was', are: 'were' };
 const PAST_OR_STATE_AUX = new Set(['was', 'were', 'been', 'has', 'had', 'got', 'is', 'are', 'already', 'never', 'just', 'previously', 'recently', 'earlier']);
-const PAST_STOP_AUX = new Set(['was', 'were', 'had', 'got', 'did']);
-const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want', 'can', 'could', 'would', 'please']);
+const PASSIVE_SCAN_STOP = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though', 'if', 'which', 'what', 'that', 'who', 'when', 'where', 'was', 'were', 'had', 'got', 'did']);
+const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want']);
+const PASSIVE_ADVERBS = new Set(['also', 'already', 'just', 'never', 'really', 'definitely', 'still', 'actually', 'probably', 'quickly', 'soon', 'now', 'only', 'even', 'always', 'often']);
 const MODAL_BE_GOV = new Set(['can', 'could', 'would', 'should', 'need', 'to']);
-const SUBORDINATE_WORDS = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though']);
 const NEGATION_BEFORE_PHRASE = new Set(["don't", "didn't", 'never', 'not', 'cannot', "can't", "won't", "wouldn't", "shouldn't"]);
 const PAST_INF_BEFORE_PHRASE = new Set(['had', 'used', 'needed', 'wanted', 'tried', 'managed', 'decided']);
 const DECLARATIVE_BEFORE_LEAD = new Set(['i', 'we', 'they', 'he', 'she', 'it', 'this', 'that', 'these', 'those', 'which', 'who', 'will', 'would', 'should', 'could', 'might', 'may', 'must']);
 const SUBORDINATE_BREAK = /[\s:,]+(?:why|how|whether|because|since|although|though|now\s+that)\b|\b(?:explain(?:ing|ed)?|not(?:e|ed|ing)|remember(?:ed|ing)?|mention(?:ed|ing)?|summariz(?:e|ed|ing)|understand(?:ing)?|know(?:ing)?|knew|hear(?:d|ing)?|notic(?:e|ed|ing)|saw|found|say(?:s|ing)?|said|stat(?:e|ed|ing)|report(?:s|ed|ing)?)\s+that\b/i;
-const TRAILING_PLEASE = /^(?:please|pls|plz|thanks|thank\s+you|thx)[.!?]*$/i;
+const ADJACENT_PLEASE = /^(?:please|pls|plz)[.!?]*$/i;
 const PAST_NARRATIVE_FRAME = /\b(?:had|used|needed|wanted|tried|managed|decided)\s+to\b/i;
 
 /** Like holdsWords, anchored at index 0 of said; returns the token index right after the match, or -1. */
@@ -1015,35 +1015,33 @@ function holdsWordsAtStart(said: string[], phrase: string): number {
   return j;
 }
 
-/** True when an -ed verb at verbIdx is a live passive causative request ("get this PR reviewed", "can this PR be reviewed"), not past tense. */
-function isPassiveCausative(
-  rawWords: string[],
-  toks: string[],
-  start: number,
-  end: number,
-  verbIdx: number,
-  verbStem: string,
-  wantSet: Set<string>,
-): boolean {
-  let firstObjIdx = -1;
-  for (let k = start; k < end; k++) {
-    if (toks[k] !== verbStem && wantSet.has(toks[k])) { firstObjIdx = k; break; }
-  }
-  if (firstObjIdx < 0 || firstObjIdx >= verbIdx || verbIdx === 0) return false;
+/** True when an -ed verb at verbIdx is a live passive causative request ("get my code reviewed", "can it be deployed"), not past tense. */
+function isPassiveCausative(rawWords: string[], verbIdx: number): boolean {
+  if (verbIdx === 0) return false;
   const prev = rawWords[verbIdx - 1];
   if (PAST_OR_STATE_AUX.has(prev)) return false;
   const needModalBe = prev === 'be';
-  if (needModalBe && verbIdx >= 2 && (rawWords[verbIdx - 2] === 'not' || rawWords[verbIdx - 2] === 'never')) return false;
-  for (let k = firstObjIdx - 1; k >= 0; k--) {
+  const objEnd = needModalBe ? verbIdx - 1 : verbIdx;
+  if (objEnd < 2) return false;
+  if (needModalBe && (rawWords[objEnd - 1] === 'not' || rawWords[objEnd - 1] === 'never')) return false;
+  for (let k = objEnd - 1; k >= 0; k--) {
     const w = rawWords[k];
-    if (SUBORDINATE_WORDS.has(w) || PAST_STOP_AUX.has(w)) return false;
-    if (needModalBe ? MODAL_BE_GOV.has(w) : PASSIVE_CAUSATIVE_GOV.has(w)) {
-      if (k > 0 && NEGATION_BEFORE_PHRASE.has(rawWords[k - 1])) return false;
-      for (let m = k + 1; m < verbIdx; m++) {
-        if (NEGATION_BEFORE_PHRASE.has(rawWords[m])) return false;
-      }
-      return true;
+    if (PASSIVE_SCAN_STOP.has(w)) return false;
+    const isWouldLike = !needModalBe && w === 'like' && k > 0 && (rawWords[k - 1] === 'would' || rawWords[k - 1].endsWith("'d"));
+    const isGov = needModalBe ? MODAL_BE_GOV.has(w) : (PASSIVE_CAUSATIVE_GOV.has(w) || isWouldLike);
+    if (!isGov) continue;
+    if (k >= objEnd - 1) continue;
+    let hasObject = false;
+    for (let m = k + 1; m < objEnd; m++) {
+      if (!PASSIVE_ADVERBS.has(rawWords[m])) { hasObject = true; break; }
     }
+    if (!hasObject) continue;
+    const negCheckIdx = isWouldLike ? k - 1 : k;
+    if (negCheckIdx > 0 && NEGATION_BEFORE_PHRASE.has(rawWords[negCheckIdx - 1])) return false;
+    for (let m = k + 1; m < verbIdx; m++) {
+      if (NEGATION_BEFORE_PHRASE.has(rawWords[m])) return false;
+    }
+    return true;
   }
   return false;
 }
@@ -1065,7 +1063,8 @@ function holdsLiveTriggerMatch(text: string, trigger: string, want: string[], le
     return false;
   }
   const wantSet = new Set(want);
-  const leadVerbStem = !stopwordLed && !nounPhrase(trigger) && firstTrigger ? concept(stem(firstTrigger)) : '';
+  const isNoun = nounPhrase(trigger);
+  const leadVerbStem = !stopwordLed && !isNoun && firstTrigger ? concept(stem(firstTrigger)) : '';
   const baseForToken = new Map<string, string>();
   for (const w of tw) {
     if (!STOPWORDS.has(w)) baseForToken.set(concept(stem(w)), w);
@@ -1090,7 +1089,7 @@ function holdsLiveTriggerMatch(text: string, trigger: string, want: string[], le
       for (let j = i; j < end; j++) {
         if (toks[j] !== tok) continue;
         if (!isPastEd(rawWords[j], base)
-          || (!stopwordLed && tok === leadVerbStem && isPassiveCausative(rawWords, toks, i, end, j, leadVerbStem, wantSet))) {
+          || (!stopwordLed && (isNoun || tok === leadVerbStem) && isPassiveCausative(rawWords, j))) {
           hasLive = true;
           break;
         }
@@ -1152,7 +1151,17 @@ function startsWithCommand(clause: string, trigger: string, lead: string[]): boo
     if (head !== firstTrigger && /(?:ing|ed|s)$/.test(head) && !/ss$/.test(head)) return false;
     if (lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)) return true;
     if (holdsWordsAtStart(said, trigger) > 0) return true;
-    return head === firstTrigger && STOPWORDS.has(firstTrigger);
+    if (head === firstTrigger && STOPWORDS.has(firstTrigger)) {
+      const firstContent = contentTokens(trigger)[0];
+      if (!firstContent) return false;
+      let idx = 1;
+      while (idx < said.length && STOPWORDS.has(said[idx])) idx++;
+      for (let mods = 0; idx < said.length && mods <= 2; idx++, mods++) {
+        if (STOPWORDS.has(said[idx])) break;
+        if (concept(stem(said[idx])) === firstContent) return true;
+      }
+    }
+    return false;
   }
   return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
     && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
@@ -1169,21 +1178,17 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
     return rw.length > 0 && rw.every(w => wantSet.has(concept(stem(w))) || THANKS.has(w));
   };
   const asksInSegment = (seg: string, adjacentPlease: boolean): boolean => {
-    const subParts = seg.split(SUBORDINATE_BREAK).map(s => s.trim()).filter(Boolean);
-    let target = seg;
-    let hasPlease = adjacentPlease;
+    const subParts = seg.split(SUBORDINATE_BREAK).map(s => s.trim());
     if (subParts.length > 1) {
-      const subMatch = subParts.slice(1).find(p => holdsLiveTriggerMatch(p, trigger, want, lead, threshold));
-      if (subMatch && !holdsLiveTriggerMatch(subParts[0], trigger, want, lead, threshold)) {
-        target = subMatch;
-        hasPlease = false;
-      }
+      const mainHas = !!subParts[0] && holdsLiveTriggerMatch(subParts[0], trigger, want, lead, threshold);
+      const subOnly = !mainHas && subParts.slice(1).some(p => !!p && holdsLiveTriggerMatch(p, trigger, want, lead, threshold));
+      if (subOnly) return false;
     }
-    if (isBareShorthand(target)) return true;
-    if (ASK_CUE.test(target) || hasPlease) return true;
-    if (startsWithCommand(target, trigger, lead)) return true;
-    if (!PAST_NARRATIVE_FRAME.test(target)) {
-      const coordinated = target.split(/\s+and\s+/).slice(1);
+    if (isBareShorthand(seg)) return true;
+    if (ASK_CUE.test(seg) || adjacentPlease) return true;
+    if (startsWithCommand(seg, trigger, lead)) return true;
+    if (!PAST_NARRATIVE_FRAME.test(seg)) {
+      const coordinated = seg.split(/\s+and\s+/).slice(1);
       if (coordinated.some(part =>
         holdsLiveTriggerMatch(part, trigger, want, lead, threshold)
         && (ASK_CUE.test(part) || startsWithCommand(part, trigger, lead)))) return true;
@@ -1199,8 +1204,8 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
       for (let i = 0; i < segs.length; i++) {
         if (!holdsLiveTriggerMatch(segs[i], trigger, want, lead, threshold)) continue;
         anySegMatched = true;
-        const adjPlease = (i > 0 && TRAILING_PLEASE.test(segs[i - 1]))
-          || (i + 1 < segs.length && TRAILING_PLEASE.test(segs[i + 1]));
+        const adjPlease = (i > 0 && ADJACENT_PLEASE.test(segs[i - 1]))
+          || (i + 1 < segs.length && ADJACENT_PLEASE.test(segs[i + 1]));
         if (asksInSegment(segs[i], adjPlease)) return true;
       }
       if (anySegMatched) return false;
