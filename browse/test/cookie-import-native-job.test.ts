@@ -26,18 +26,31 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
   enumerate: (file: string) => readdirSync(file),
   unlink: (file: string, _identity: FixtureIdentity, _verify: () => void) => unlinkSync(file),
   rmdir: (file: string) => rmdirSync(file),
-}): void {
+}, requireFileId128 = false): void {
   let primitive = 'identity';
   let object = directory;
   let objectIdentityMatched = false;
   let rootIdentityMatched = false;
   let objectIdentity: { dev: bigint; ino: bigint; mode: bigint } | undefined;
-  const ancestors: { file: string; dev: bigint; ino: bigint; fileId128?: string }[] = [{ file: root, dev: initialRootState.dev, ino: initialRootState.ino, fileId128: initialRootState.fileId128 }];
+  const requireId = requireFileId128 || identity.fileId128 !== undefined;
+  if (requireFileId128 && (!initialRootState.fileId128 || !identity.fileId128)) {
+    throw new Error('Native fixture 128-bit file ID unavailable');
+  }
+  const ancestors: { file: string; dev: bigint; ino: bigint; fileId128?: string }[] = [{
+    file: root,
+    dev: initialRootState.dev,
+    ino: initialRootState.ino,
+    fileId128: requireId ? initialRootState.fileId128 : undefined,
+  }];
   const inspect = (file: string) => {
     primitive = 'lstat'; object = file; objectIdentityMatched = false;
     objectIdentity = undefined;
     const state = operations.lstat(file);
     objectIdentity = { dev: state.dev, ino: state.ino, mode: state.mode };
+    if (requireId && !state.fileId128) {
+      primitive = 'identity';
+      throw new Error('Native fixture 128-bit file ID unavailable');
+    }
     return state;
   };
   const verifyAncestors = (stopBefore?: string) => {
@@ -46,7 +59,7 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
       if (ancestor.file === root) rootIdentityMatched = false;
       const state = inspect(ancestor.file);
       const matches = state.isDirectory() && !state.isSymbolicLink() && state.dev === ancestor.dev && state.ino === ancestor.ino
-        && (!ancestor.fileId128 || !state.fileId128 || state.fileId128 === ancestor.fileId128);
+        && (ancestor.fileId128 === undefined || state.fileId128 === ancestor.fileId128);
       if (ancestor.file === root) rootIdentityMatched = matches;
       if (!matches) { primitive = 'identity'; throw new Error('Native fixture ancestor identity changed'); }
       objectIdentityMatched = true;
@@ -57,7 +70,7 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
     try {
       verifyAncestors();
       const state = inspect(file);
-      if (expected && (state.dev !== expected.dev || state.ino !== expected.ino || (expected.fileId128 && state.fileId128 && state.fileId128 !== expected.fileId128) || !state.isDirectory() || state.isSymbolicLink())) {
+      if (expected && (state.dev !== expected.dev || state.ino !== expected.ino || (expected.fileId128 !== undefined && state.fileId128 !== expected.fileId128) || !state.isDirectory() || state.isSymbolicLink())) {
         primitive = 'identity'; throw new Error('Native fixture directory identity changed');
       }
       if (state.isDirectory() && !state.isSymbolicLink()) {
@@ -114,7 +127,7 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
       parent = path.join(parent, part);
       const state = inspect(parent);
       if (!state.isDirectory() || state.isSymbolicLink()) { primitive = 'identity'; throw new Error('Native fixture ancestor is not an owned directory'); }
-      ancestors.push({ file: parent, dev: state.dev, ino: state.ino });
+      ancestors.push({ file: parent, dev: state.dev, ino: state.ino, fileId128: state.fileId128 });
     }
     remove(directory, identity);
     verifyAncestors();
@@ -140,7 +153,7 @@ function resetOwnedProfileDirectory(directory: string, identity: { dev: bigint; 
     removeOwnedFixtureDirectory(directory, identity, {
       lstat: file => readFixtureIdentity(file), enumerate: file => readdirSync(file),
       unlink: lease.unlink, rmdir: file => rmdirSync(file),
-    });
+    }, process.platform === 'win32');
   } finally { lease.close(); }
 }
 
@@ -527,6 +540,38 @@ describe('owned native-cookie lifecycle', () => {
     expect(actions.filter(action => action.startsWith('rmdir:'))).toHaveLength(2);
     expect(actions.indexOf(`unlink:${path.join('nested', 'file')}`)).toBeLessThan(actions.indexOf('rmdir:nested'));
     expect(actions.at(-1)).toBe('rmdir:');
+  });
+
+  test('single-pass removal preserves 128-bit file IDs across ancestors and fails closed when unavailable or changed', () => {
+    const fixture = mkdtempSync(path.join(root, 'fileid128-'));
+    const parent = path.join(fixture, 'parent');
+    const target = path.join(parent, 'target');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(path.join(target, 'keep'), 'fixture-only');
+    const rootId = initialRootState.fileId128 ?? 'a'.repeat(48);
+    const parentId = 'b'.repeat(48);
+    const targetId = 'c'.repeat(48);
+    const identity = Object.assign(lstatSync(target, { bigint: true }), { fileId128: targetId });
+    for (const mode of ['missing', 'changed'] as const) {
+      const actions: string[] = [];
+      let parentReads = 0;
+      expect(() => removeOwnedFixtureDirectory(target, identity, {
+        lstat: file => {
+          const st = lstatSync(file, { bigint: true }) as ReturnType<typeof readFixtureIdentity>;
+          if (file === root) st.fileId128 = rootId;
+          else if (file === fixture) st.fileId128 = 'd'.repeat(48);
+          else if (file === parent) st.fileId128 = ++parentReads === 1 ? parentId : (mode === 'missing' ? undefined : 'e'.repeat(48));
+          else st.fileId128 = targetId;
+          return st;
+        },
+        enumerate: file => { actions.push('enumerate:' + file); return readdirSync(file); },
+        unlink: file => { actions.push('unlink:' + file); unlinkSync(file); },
+        rmdir: file => { actions.push('rmdir:' + file); rmdirSync(file); },
+      })).toThrow(mode === 'missing' ? 'Native fixture 128-bit file ID unavailable' : 'Native fixture ancestor identity changed');
+      expect(parentReads).toBe(2);
+      expect(actions).toEqual([]);
+      expect(readFileSync(path.join(target, 'keep'), 'utf8')).toBe('fixture-only');
+    }
   });
 
   test('single-pass removal preserves the first original primitive error and stops', () => {

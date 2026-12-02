@@ -16,6 +16,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { dlopen, FFIType, ptr } from 'bun:ffi';
 
 export interface Reservation { attempt: string; estimate_usd: number; at: string; label?: string }
 export interface Settlement { attempt: string; usd: number | 'unknown'; reserved_usd: number; at: string; label?: string }
@@ -60,6 +61,77 @@ function writeLedger(file: string, ledger: SpendLedger): void {
 }
 
 interface LockOwner { pid?: number; host?: string; at?: string; token?: string }
+type LockSnapshot =
+  | { kind: 'readable'; dev: bigint; ino: bigint; mtimeMs: number; raw: string; owner: LockOwner | null }
+  | { kind: 'unreadable'; dev: bigint; ino: bigint; mtimeMs: number };
+
+let posixFlockLib: { symbols: { flock: (fd: number, op: number) => number } } | undefined;
+let winGuardLib: {
+  symbols: {
+    CreateFileW: (name: ReturnType<typeof ptr>, access: number, share: number, sec: null, disp: number, flags: number, tmpl: number) => bigint | number;
+    CloseHandle: (handle: bigint | number) => number;
+  };
+} | undefined;
+
+function getPosixFlock() {
+  if (!posixFlockLib) {
+    const libName = process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6';
+    posixFlockLib = dlopen(libName, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+  }
+  return posixFlockLib.symbols.flock;
+}
+
+function getWinGuard() {
+  if (!winGuardLib) {
+    winGuardLib = dlopen('kernel32.dll', {
+      CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
+      CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+    });
+  }
+  return winGuardLib.symbols;
+}
+
+function withReclaimGuard(lock: string, fn: () => boolean): boolean {
+  const guard = `${lock}.guard`;
+  if (process.platform === 'win32') {
+    const win = getWinGuard();
+    const name = Buffer.from(path.toNamespacedPath(guard) + '\0', 'utf16le');
+    // GENERIC_READ | GENERIC_WRITE | DELETE (0xC0010000), exclusive share (0),
+    // OPEN_ALWAYS (4), FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE (0x04000080).
+    const handle = win.CreateFileW(ptr(name), 0xc0010000, 0, null, 4, 0x04000080, 0);
+    if (BigInt(handle) === 0xffffffffffffffffn || BigInt(handle) === 0n) return false;
+    try { return fn(); } finally { win.CloseHandle(handle); }
+  }
+  const flock = getPosixFlock();
+  let fd: number;
+  try {
+    fd = fs.openSync(guard, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o600);
+  } catch {
+    return false;
+  }
+  if (flock(fd, 6 /* LOCK_EX | LOCK_NB */) !== 0) {
+    try { fs.closeSync(fd); } catch {}
+    return false;
+  }
+  let liveInode = false;
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    const lst = fs.lstatSync(guard, { bigint: true });
+    liveInode = fst.dev === lst.dev && fst.ino === lst.ino;
+  } catch {
+    liveInode = false;
+  }
+  if (!liveInode) {
+    try { fs.closeSync(fd); } catch {}
+    return false;
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(guard); } catch {}
+    try { fs.closeSync(fd); } catch {}
+  }
+}
 
 function tryAcquireLink(lockPath: string, payload: string): boolean {
   const tmp = `${lockPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`;
@@ -75,95 +147,88 @@ function tryAcquireLink(lockPath: string, payload: string): boolean {
   }
 }
 
-function readLockRecord(lockPath: string): { raw: string; owner: LockOwner | null } | null {
+function inspectLock(lockPath: string): LockSnapshot | null {
+  let st: fs.BigIntStats;
   try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    try { return { raw, owner: JSON.parse(raw) as LockOwner }; } catch { return { raw, owner: null }; }
+    st = fs.lstatSync(lockPath, { bigint: true });
   } catch (e: any) {
     if (e.code === 'ENOENT') return null;
     throw e;
   }
+  const mtimeMs = Number(st.mtimeNs / 1_000_000n);
+  if (!st.isFile()) return { kind: 'unreadable', dev: st.dev, ino: st.ino, mtimeMs };
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    let owner: LockOwner | null = null;
+    try { owner = JSON.parse(raw) as LockOwner; } catch {}
+    return { kind: 'readable', dev: st.dev, ino: st.ino, mtimeMs, raw, owner };
+  } catch (e: any) {
+    if (e.code === 'ENOENT') return null;
+    return { kind: 'unreadable', dev: st.dev, ino: st.ino, mtimeMs };
+  }
 }
 
-function isLockStale(lockPath: string, record: { raw: string; owner: LockOwner | null }, staleMs: number): boolean {
-  if (record.owner) {
-    const age = Date.now() - Date.parse(record.owner.at ?? '');
-    const sameHost = record.owner.host === os.hostname();
-    let alive = true;
-    if (sameHost && typeof record.owner.pid === 'number') {
-      try { process.kill(record.owner.pid, 0); } catch (k: any) { alive = k.code === 'EPERM'; }
+function isLockStale(snap: LockSnapshot, staleMs: number): boolean {
+  if (snap.kind === 'readable' && snap.owner) {
+    const sameHost = snap.owner.host === os.hostname();
+    if (sameHost && typeof snap.owner.pid === 'number') {
+      try {
+        process.kill(snap.owner.pid, 0);
+        return false;
+      } catch (k: any) {
+        return k.code !== 'EPERM';
+      }
     }
-    return (sameHost && !alive) || (Number.isFinite(age) && age > staleMs);
+    const age = Date.now() - Date.parse(snap.owner.at ?? '');
+    return Number.isFinite(age) && age > staleMs;
   }
-  try { return Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch { return false; }
+  return Date.now() - snap.mtimeMs > staleMs;
+}
+
+function sameLockSnapshot(a: LockSnapshot, b: LockSnapshot): boolean {
+  if (a.kind !== b.kind || a.dev !== b.dev || a.ino !== b.ino) return false;
+  return a.kind === 'readable' && b.kind === 'readable' ? a.raw === b.raw : a.mtimeMs === b.mtimeMs;
 }
 
 function reclaimStaleLock(lock: string, staleMs: number): boolean {
-  const reclaim = `${lock}.reclaim`;
-  const reclaimToken = randomBytes(16).toString('hex');
-  const reclaimPayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: reclaimToken });
-  if (!tryAcquireLink(reclaim, reclaimPayload)) {
-    try {
-      const r1 = readLockRecord(reclaim);
-      if (r1 && isLockStale(reclaim, r1, staleMs)) {
-        const r2 = readLockRecord(reclaim);
-        if (r2 && r2.raw === r1.raw) try { fs.unlinkSync(reclaim); } catch {}
-      }
-    } catch {}
-    return false;
-  }
-  try {
-    const first = readLockRecord(lock);
+  return withReclaimGuard(lock, () => {
+    const first = inspectLock(lock);
     if (!first) return true;
-    if (!isLockStale(lock, first, staleMs)) return false;
-    // Double-read after observing the owner dead or expired while holding the
-    // reclaim lock: a dead holder cannot replace the lock, so an unchanged raw
-    // payload proves we are not unlinking a live successor's lock.
-    const second = readLockRecord(lock);
-    if (!second || second.raw !== first.raw) return false;
-    try { fs.unlinkSync(lock); } catch {}
-    return true;
-  } finally {
+    if (!isLockStale(first, staleMs)) return false;
+    const second = inspectLock(lock);
+    if (!second || !sameLockSnapshot(first, second)) return false;
     try {
-      const current = readLockRecord(reclaim);
-      if (current?.owner?.token === reclaimToken) fs.unlinkSync(reclaim);
-    } catch {}
-  }
+      fs.unlinkSync(lock);
+      return true;
+    } catch (e: any) {
+      return e.code === 'ENOENT';
+    }
+  });
 }
 
-/** Exclusive-create lock with a stale-owner check; the lock holds for one mutation only. */
+/** Exclusive-create lock with OS-serialized stale-owner reclamation; holds for one mutation only. */
 export function withFileLock<T>(file: string, fn: () => T, opts: { timeoutMs?: number; staleMs?: number } = {}): T {
   const lock = `${file}.lock`;
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const staleMs = opts.staleMs ?? 60_000;
   const deadline = Date.now() + timeoutMs;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // The lock appears with its owner record already written (link of a complete
-  // temp file), so a contender never reads a half-written lock and mistakes a
-  // live owner for a stale one.
   const token = randomBytes(16).toString('hex');
   for (;;) {
     const payload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token });
     if (tryAcquireLink(lock, payload)) break;
-    let mayBeStale = false;
-    try {
-      const observed = readLockRecord(lock);
-      if (!observed) continue;
-      mayBeStale = isLockStale(lock, observed, staleMs);
-    } catch (read: any) {
-      if (read.code === 'ENOENT') continue;
-      try { mayBeStale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch {}
-    }
-    if (mayBeStale && reclaimStaleLock(lock, staleMs)) continue;
+    const observed = inspectLock(lock);
+    const reclaimed = observed !== null && isLockStale(observed, staleMs) && reclaimStaleLock(lock, staleMs);
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
+    if (reclaimed) continue;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
   }
   try {
     return fn();
   } finally {
     try {
-      const current = readLockRecord(lock);
-      if (current?.owner?.token === token) fs.unlinkSync(lock);
+      const current = inspectLock(lock);
+      if (current?.kind === 'readable' && current.owner?.token === token) fs.unlinkSync(lock);
     } catch {}
   }
 }

@@ -103,9 +103,76 @@ describe('spend ledger admission', () => {
       expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 80 })).toThrow('timed out waiting for');
       expect(fs.existsSync(lock)).toBe(true);
       expect(realRead(lock, 'utf8')).toBe(livePayload);
-      expect(fs.existsSync(`${lock}.reclaim`)).toBe(false);
+      expect(fs.existsSync(`${lock}.guard`)).toBe(false);
     } finally {
       readSpy.mockRestore();
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test('confirmed-live local owner is never evicted by age alone', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const oldAt = new Date(Date.now() - 120_000).toISOString();
+    const payload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: oldAt, token: 'live-slow' });
+    fs.writeFileSync(lock, payload);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 10 })).toThrow('timed out waiting for');
+      expect(fs.readFileSync(lock, 'utf8')).toBe(payload);
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test('dangling symlink lock respects timeout instead of spinning indefinitely', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.symlinkSync(path.join(path.dirname(file), 'nonexistent-target'), lock);
+    try {
+      expect(() => withFileLock(file, () => 'acquired', { timeoutMs: 60, staleMs: 60_000 })).toThrow('timed out waiting for');
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable expired lock is reclaimed by mtime instead of throwing EACCES', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lock, 'unreadable');
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(lock, old, old);
+    fs.chmodSync(lock, 0o000);
+    try {
+      expect(withFileLock(file, () => 'reclaimed', { timeoutMs: 200, staleMs: 1000 })).toBe('reclaimed');
+      expect(fs.existsSync(lock)).toBe(false);
+    } finally {
+      try { fs.chmodSync(lock, 0o600); } catch {}
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test('failed stale-lock unlink respects timeout instead of looping forever', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, host: os.hostname(), at: new Date().toISOString(), token: 'dead-held' }));
+    const realUnlink = fs.unlinkSync;
+    const unlinkSpy = spyOn(fs, 'unlinkSync').mockImplementation(((p: any) => {
+      if (String(p) === lock) {
+        const err: any = new Error('EBUSY');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return (realUnlink as any).call(fs, p);
+    }) as typeof fs.unlinkSync);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
       fs.rmSync(lock, { force: true });
     }
   });
