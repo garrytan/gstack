@@ -83,6 +83,7 @@ describe('spend ledger admission', () => {
     reserve(file, 'after-stale', 0.1, { cap: 1 });
     expect(readLedger(file).reserved).toHaveLength(1);
     expect(fs.existsSync(`${file}.lock`)).toBe(false);
+    expect(fs.existsSync(`${file}.lock.guard`)).toBe(false);
   });
 
   test('stale-owner check never unlinks a live successor lock after a holder exits', () => {
@@ -110,44 +111,56 @@ describe('spend ledger admission', () => {
     }
   });
 
-  test('confirmed-live local owner is never evicted by age alone', () => {
+  test('confirmed-live local owner is not prematurely evicted at staleMs while a reused PID recovers', () => {
     const file = ledgerFile();
     const lock = `${file}.lock`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const oldAt = new Date(Date.now() - 120_000).toISOString();
-    const payload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: oldAt, token: 'live-slow' });
-    fs.writeFileSync(lock, payload);
+    // Live owner older than staleMs (2x) without foreign-token PID reuse stays held.
+    const agedAt = new Date(Date.now() - 120_000).toISOString();
+    const livePayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: agedAt });
+    fs.writeFileSync(lock, livePayload);
     try {
-      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 10 })).toThrow('timed out waiting for');
-      expect(fs.readFileSync(lock, 'utf8')).toBe(payload);
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 60_000 })).toThrow('timed out waiting for');
+      expect(fs.readFileSync(lock, 'utf8')).toBe(livePayload);
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+
+    // Reused PID (foreign token owned by an exited earlier incarnation) recovers cleanly.
+    const reusedPayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: agedAt, token: 'crashed-reused-pid', incarnation: 'prior-boot:1' });
+    fs.writeFileSync(lock, reusedPayload);
+    try {
+      expect(withFileLock(file, () => 'recovered', { timeoutMs: 200, staleMs: 10 })).toBe('recovered');
+      expect(fs.existsSync(lock)).toBe(false);
     } finally {
       fs.rmSync(lock, { force: true });
     }
   });
 
-  test('dangling symlink lock respects timeout instead of spinning indefinitely', () => {
+  test.skipIf(process.platform === 'win32')('dangling symlink lock fails closed at timeout without spinning or following link', () => {
     const file = ledgerFile();
     const lock = `${file}.lock`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.symlinkSync(path.join(path.dirname(file), 'nonexistent-target'), lock);
     try {
       expect(() => withFileLock(file, () => 'acquired', { timeoutMs: 60, staleMs: 60_000 })).toThrow('timed out waiting for');
+      expect(fs.lstatSync(lock).isSymbolicLink()).toBe(true);
     } finally {
       fs.rmSync(lock, { force: true });
     }
   });
 
-  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable expired lock is reclaimed by mtime instead of throwing EACCES', () => {
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable lock fails closed at timeout without deleting a private lock', () => {
     const file = ledgerFile();
     const lock = `${file}.lock`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(lock, 'unreadable');
+    fs.writeFileSync(lock, 'private-lock');
     const old = new Date(Date.now() - 120_000);
     fs.utimesSync(lock, old, old);
     fs.chmodSync(lock, 0o000);
     try {
-      expect(withFileLock(file, () => 'reclaimed', { timeoutMs: 200, staleMs: 1000 })).toBe('reclaimed');
-      expect(fs.existsSync(lock)).toBe(false);
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 1000 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
     } finally {
       try { fs.chmodSync(lock, 0o600); } catch {}
       fs.rmSync(lock, { force: true });
