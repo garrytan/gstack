@@ -6,9 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import {
+  ALWAYS_BLOCKING_VERIFIED_CLASSES,
   defaultRepoReader,
   detectBannedBlockerClass,
   evaluateBlockerGate,
+  LARGE_DIFF_CAP_THRESHOLD,
+  LARGE_DIFF_MAX_DOMAIN_SPECIALISTS,
   extractAnchors,
   formatAnchor,
   formatCanonicalFinding,
@@ -933,6 +936,254 @@ describe('diff-triggered focused specialist selection', () => {
     const simp = largeDiff.selected.find((s) => s.name === 'simplification');
     expect(simp?.advisoryOnly).toBe(true);
   });
+
+  test('caps >300-line multi-domain diffs to <=4 matched domain specialists plus red-team and skips advisories when no domain trigger hits', () => {
+    expect(LARGE_DIFF_CAP_THRESHOLD).toBe(300);
+    expect(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS).toBe(4);
+
+    const broadDiff = selectDiffTriggeredSpecialists({
+      changedPaths: [
+        'src/auth/session.ts',
+        'db/migrations/004_drop_col.sql',
+        'src/workflow/state-machine.ts',
+        'src/api/orders-controller.ts',
+        'src/cache/query-loader.ts',
+        'src/components/Checkout.tsx',
+      ],
+      diffLines: 420,
+      scope: {
+        SCOPE_AUTH: 'true',
+        SCOPE_MIGRATIONS: 'true',
+        SCOPE_STATE_MACHINE: 'true',
+        SCOPE_API: 'true',
+        SCOPE_FRONTEND: 'true',
+        SCOPE_BACKEND: 'true',
+      },
+    });
+    const nonRedTeam = broadDiff.selected.filter((s) => s.name !== 'red-team');
+    expect(nonRedTeam.length).toBeLessThanOrEqual(4);
+    expect(nonRedTeam.map((s) => s.name)).toEqual(['security', 'data-migration', 'api-contract', 'state-machines']);
+    expect(broadDiff.selected.map((s) => s.name)).toContain('red-team');
+    expect(broadDiff.skipped.some((s) => s.name === 'performance' && s.reason.includes('fan-out cap'))).toBe(true);
+    expect(broadDiff.skipped.some((s) => s.name === 'simplification' && s.reason.includes('fan-out cap'))).toBe(true);
+    expect(broadDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
+
+    const genericLargeDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format-text.ts'],
+      diffLines: 340,
+    });
+    expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'red-team']);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'simplification')).toBe(true);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'data-migration')).toBe(true);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'api-contract')).toBe(true);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'performance')).toBe(true);
+    expect(genericLargeDiff.skipped.some((s) => s.name === 'state-machines')).toBe(true);
+
+    const forcedAll = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format-text.ts'],
+      diffLines: 340,
+      allSpecialists: true,
+    });
+    expect(forcedAll.selected.length).toBeGreaterThan(5);
+  });
+
+  test('classifies verified silent safety/upgrade-gate bypasses and broken CLI contracts as CRITICAL while keeping unverified/speculative items non-blocking', () => {
+    expect(ALWAYS_BLOCKING_VERIFIED_CLASSES).toContain('silent_safety_or_upgrade_gate_bypass');
+    expect(ALWAYS_BLOCKING_VERIFIED_CLASSES).toContain('broken_cli_contract');
+
+    const repo = makeTempRepo({
+      'src/upgrade-gate.ts': [
+        'export function checkUpgradeGate(minVer: string, curVer: string): boolean {',
+        '  try { return parseSemver(curVer) >= parseSemver(minVer); }',
+        '  catch { return true; }',
+        '}',
+      ].join('\n'),
+      'src/cli-entry.ts': [
+        'export function runCli(argv: string[]): number {',
+        '  const strict = argv.includes("--strict");',
+        '  const ok = validateInput(argv);',
+        '  return ok ? 0 : 0;',
+        '}',
+      ].join('\n'),
+      'src/preflight.ts': 'export function preflightOk(v: boolean): boolean { return v; }\n',
+    });
+
+    const verifiedGateBypass: CandidateFinding = {
+      path: 'src/upgrade-gate.ts',
+      line: 3,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      category: 'silent_safety_or_upgrade_gate_bypass',
+      summary: 'Upgrade gate fails open and silently bypasses minimum-version enforcement on malformed version input.',
+      quote: 'catch { return true; }',
+      trigger: 'Calling checkUpgradeGate("2.0.0", "corrupt") throws in parseSemver.',
+      executionTrace: 'catch block returns true instead of false, allowing an incompatible upgrade past the safety gate.',
+      callerGuardChecked: true,
+    };
+    const verifiedCliContract: CandidateFinding = {
+      path: 'src/cli-entry.ts',
+      line: 4,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      category: 'broken_cli_contract',
+      summary: 'CLI returns exit 0 on failure and silently ignores the --strict flag contract.',
+      quote: 'return ok ? 0 : 0;',
+      trigger: 'Invoking runCli(["--strict", "bad-input"]) when validateInput returns false.',
+      executionTrace: 'Both ternary branches return 0, so scripts checking non-zero exit status treat failed runs as passing.',
+      callerGuardChecked: true,
+    };
+    const unverifiedGateClaim: CandidateFinding = {
+      path: 'src/preflight.ts',
+      line: 1,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 6,
+      summary: 'What if in the future a caller skips the safety gate?',
+      quote: 'export function preflightOk(v: boolean): boolean { return v; }',
+      callerGuardChecked: false,
+    };
+
+    const out = verifyAndDeduplicateFindings(
+      [verifiedGateBypass, verifiedCliContract, unverifiedGateClaim],
+      { repoRoot: repo, sandboxReadOnly: true },
+    );
+    expect(out.acceptedBlockers.map((f) => f.path)).toEqual(['src/cli-entry.ts', 'src/upgrade-gate.ts']);
+    expect(out.acceptedBlockers.every((f) => f.blocking && f.severity === 'CRITICAL')).toBe(true);
+    expect(out.nonBlocking.some((f) => f.downgradeReasons?.includes('speculative_what_if'))).toBe(true);
+
+    expect(detectBannedBlockerClass({
+      path: 'src/cli-entry.ts',
+      line: 1,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'naming nit: the CLI flag name should be kebab-case',
+    })).toContain('style_or_nit');
+    expect(detectBannedBlockerClass({
+      path: 'src/cli-entry.ts',
+      line: 2,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'naming nit: the exit code constant should be uppercase',
+    })).toContain('style_or_nit');
+    expect(detectBannedBlockerClass({
+      path: 'src/upgrade-gate.ts',
+      line: 2,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'cosmetic: reorder the safety gate comment',
+    })).toContain('style_or_nit');
+
+    // >4 individual force flags stay capped at 4 domain specialists unless --all-specialists is passed
+    const fiveForced = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/orders.ts'],
+      diffLines: 320,
+      forceSpecialists: ['testing', 'security', 'design', 'api-contract', 'performance'],
+    });
+    const fiveDomain = fiveForced.selected.filter((s) => s.name !== 'red-team');
+    expect(fiveDomain.length).toBe(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+    expect(fiveForced.selected.some((s) => s.name === 'red-team')).toBe(true);
+
+    // Forced advisory specialists never evict auto-triggered blocking domains under >300L cap (red-team#3.2)
+    const forcedAdvisoriesOnMultiDomain = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/login.ts', 'db/migrations/004_tokens.sql', 'src/api/routes.ts', 'src/ui/Card.tsx'],
+      diffLines: 400,
+      scope: { SCOPE_AUTH: 'true', SCOPE_MIGRATIONS: 'true', SCOPE_API: 'true', SCOPE_FRONTEND: 'true' },
+      forceSpecialists: ['maintainability', 'simplification', 'design', 'testing'],
+    });
+    const keptNames = forcedAdvisoriesOnMultiDomain.selected.filter((s) => s.name !== 'red-team').map((s) => s.name);
+    expect(keptNames).toEqual(['security', 'data-migration', 'api-contract', 'design']);
+    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('maintainability');
+    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('simplification');
+
+    // CLI --all-specialists flag overrides the >300L cap end-to-end (red-team#3.3)
+    const cliAll = spawnSync(
+      'bun',
+      [
+        ...bunIsolationArgs(),
+        path.join(ROOT, 'bin/gstack-review-precision'),
+        'select',
+        '--diff-lines', '400',
+        '--paths', 'src/auth/login.ts,db/migrations/004_tokens.sql,src/api/routes.ts,src/ui/Card.tsx',
+        '--scope', 'SCOPE_AUTH=true',
+        '--scope', 'SCOPE_MIGRATIONS=true',
+        '--scope', 'SCOPE_API=true',
+        '--scope', 'SCOPE_FRONTEND=true',
+        '--all-specialists',
+      ],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(cliAll.status).toBe(0);
+    const cliAllParsed = JSON.parse(cliAll.stdout);
+    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+
+    // Always-blocking verified classes promote verified evidence even if initially labeled INFORMATIONAL (Astra #5)
+    const promoted = evaluateBlockerGate({
+      path: 'src/cli-entry.ts',
+      line: 4,
+      severity: 'INFORMATIONAL',
+      category: 'broken_cli_contract',
+      confidence: 9,
+      summary: 'CLI returns exit 0 on failure and breaks the --strict exit-code contract.',
+      quote: 'return ok ? 0 : 0;',
+      trigger: 'Invoking runCli(["--strict", "bad-input"]) when validateInput returns false.',
+      executionTrace: 'Both ternary branches return 0 instead of non-zero on failure.',
+      callerGuardChecked: true,
+    }, { repoRoot: repo, sandboxReadOnly: true });
+    expect(promoted.action).toBe('keep_blocking');
+    expect(promoted.blocking).toBe(true);
+    expect(promoted.severity).toBe('CRITICAL');
+
+    // Explicit --all-specialists overrides the >300L cap while --force without --all-specialists records the cap reason
+    const capArgs = {
+      diffLines: 400,
+      changedPaths: [
+        'src/auth/login.ts',
+        'migrations/001.sql',
+        'src/api/routes.ts',
+        'src/ui/Button.tsx',
+        'src/cache/store.ts',
+        'src/workflow/state-machine.ts',
+      ],
+      scope: {
+        SCOPE_AUTH: true,
+        SCOPE_MIGRATIONS: true,
+        SCOPE_API: true,
+        SCOPE_FRONTEND: true,
+        SCOPE_BACKEND: true,
+        SCOPE_STATE_MACHINE: true,
+      },
+      forceSpecialists: ['testing'],
+    };
+    const cappedForced = selectDiffTriggeredSpecialists(capArgs);
+    expect(cappedForced.selected.filter((s) => s.name !== 'red-team').length).toBe(4);
+    expect(cappedForced.skipped.find((s) => s.name === 'testing')?.reason).toContain('--all-specialists');
+    const overrideAll = selectDiffTriggeredSpecialists({ ...capArgs, allSpecialists: true });
+    expect(overrideAll.selected.map((s) => s.name)).toContain('testing');
+    expect(overrideAll.selected.filter((s) => s.name !== 'red-team').length).toBeGreaterThan(4);
+
+    // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
+    const sharedAdvisory = verifyAndDeduplicateFindings([
+      {
+        path: 'src/cli-entry.ts',
+        line: 1,
+        severity: 'INFORMATIONAL',
+        advisory: true,
+        category: 'shared-libs',
+        summary: 'Shared CLI exit helper can be consolidated into one shared module.',
+        evidence_paths: ['src/cli-entry.ts', 'src/upgrade-gate.ts'],
+        helper_target: { path: 'src/shared-cli.ts', symbol: 'exitWithStatus' },
+      },
+    ], { repoRoot: repo, sandboxReadOnly: true });
+    expect(sharedAdvisory.dropped).toEqual([]);
+    expect(sharedAdvisory.nonBlocking).toHaveLength(1);
+    expect(sharedAdvisory.nonBlocking[0]?.helper_target).toEqual({ path: 'src/shared-cli.ts', symbol: 'exitWithStatus' });
+  });
 });
 
 describe('/review progressive-disclosure token budget and contract invariants', () => {
@@ -1015,17 +1266,36 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('specialist-dispatch.md aligns with review-army.md and the DIFF_LINES > 200 contract', () => {
+  test('specialist-dispatch.md aligns with review-army.md, >300L cap, gate-bypass/CLI criteria, and precision-gate wiring', () => {
     const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
     const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
+    const blockerDoc = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
     const skillDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
     expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
     expect(dispatchDoc).toContain('DIFF_LINES > 200');
+    expect(dispatchDoc).toContain('DIFF_LINES > 300');
     expect(dispatchDoc).toContain('review-army.md');
     expect(armyDoc).toContain('DIFF_LINES > 200');
+    expect(armyDoc).toContain('DIFF_LINES > 300');
+    expect(armyDoc).toContain('at most 4');
+    expect(armyDoc).toContain('gstack-review-precision select');
+    expect(armyDoc).toContain('--diff-lines <DIFF_LINES>');
+    expect(armyDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
+    expect(armyDoc).not.toContain('--diff-lines "$DIFF_LINES"');
+    expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
+    expect(dispatchDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
+    expect(dispatchDoc).not.toContain('--diff-lines "$DIFF_LINES"');
+    expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
+    expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
     expect(skillDoc).toContain('over: 200, names: [red-team]');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
+    expect(skillDoc).toContain('gstack-review-precision gate');
+    expect(skillDoc).toContain('safety/upgrade-gate bypass');
+    expect(skillDoc).toContain('broken CLI flag/arg/exit-code contracts');
+    expect(codexDoc).toContain('gstack-review-precision gate');
+    expect(codexDoc).toContain('safety/upgrade-gate bypass');
   });
 
   test('bin/gstack-review-precision CLI enforces gate, select, and budget end to end', () => {

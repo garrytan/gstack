@@ -223,6 +223,335 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(check([slash('review'), ...printed, ...red, report], 'review').items[0].detail).toBe('selected Testing; no Agent dispatch for Testing');
   });
 
+  test('selected_specialists_dispatched: no false block on variant announcement phrasing, reversed order, direct dispatches, or valid diff/domain skips', () => {
+    const agent = (id: string, description: string, prompt: string) => [
+      tool(id, 'Agent', { description, prompt, subagent_type: 'general-purpose' }),
+      result(id, 'NO FINDINGS'),
+    ];
+    const adv = agent('adv', 'Adversarial review', 'Think like an attacker and a chaos engineer.');
+    const report = say('Pre-Landing Review: No issues found.\nGate edits: none\n```json\n{"findings":[]}\n```\nSTATUS: DONE');
+
+    const directSec = agent('s1', 'Security review', 'Read review/specialists/security.md and inspect the diff.');
+    const directTest = agent('s2', 'Testing specialist', 'Apply the testing checklist.');
+    expect(check([slash('review'), ...directSec, ...directTest, ...adv, report], 'review').met).toBe(true);
+
+    expect(check([slash('review'), ...directSec, say('Dispatching 1 specialist: security — clean.'), ...adv, report], 'review').met).toBe(true);
+
+    expect(check([
+      slash('review'),
+      say('Selected 2 domain specialists: security, State Machines.'),
+      ...directSec,
+      ...agent('s3', 'State Machine specialist', 'Check state transitions.'),
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    const selectJson = [
+      tool('sel', 'Bash', { command: 'bin/gstack-review-precision select --diff-lines 80 --paths src/auth.ts' }),
+      result('sel', '{"selected":[{"name":"security"}],"dispatchLine":"Dispatching 1 specialists: security"}'),
+    ];
+    expect(check([slash('review'), ...selectJson, ...directSec, ...adv, report], 'review').met).toBe(true);
+
+    for (const skipLine of [
+      'Small diff (18 lines) — skipping specialists.',
+      'Pure docs diff — no domain specialists triggered.',
+      'Specialists: none (no domain triggers matched)',
+      '0 specialists matched this change.',
+      'Small diff — specialist dispatch skipped.',
+    ]) {
+      expect(check([slash('review'), say(skipLine), ...adv, report], 'review').met, skipLine).toBe(true);
+    }
+
+    const smallBash = [
+      tool('d1', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d1', 'SCOPE_STATE_MACHINE=false\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smallBash, ...adv, report], 'review').met).toBe(true);
+
+    const smBash = [
+      tool('d2', 'Bash', { command: 'echo "DIFF_LINES: 24"' }),
+      result('d2', 'SCOPE_STATE_MACHINE=true\nDIFF_LINES: 24'),
+    ];
+    expect(check([slash('review'), ...smBash, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Other specialists skipped (scope not detected).'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    expect(check([slash('review'), say('I am not skipping specialists on this diff.'), ...adv, report], 'review').items[0].status).toBe('missing');
+    expect(check([slash('review'), say('Earlier I said no specialists needed, but the diff touches auth.'), ...adv, report], 'review').items[0].status).toBe('missing');
+
+    const midDiff = [tool('d120', 'Bash', { command: 'echo "DIFF_LINES: 120"' }), result('d120', 'DIFF_LINES: 120')];
+    expect(check([slash('review'), ...midDiff, ...directSec, ...adv, report], 'review').items[0].status).toBe('met');
+
+    const reviewWithLargeDiff: Contract = {
+      version: 1,
+      items: [
+        { id: 'specialists', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } },
+      ],
+    };
+    const bigBash = [tool('d3', 'Bash', { command: 'echo "DIFF_LINES: 320"' }), result('d3', 'DIFF_LINES: 320')];
+    const onlyRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(onlyRedTeam.met).toBe(false);
+    expect(onlyRedTeam.items[0].detail).toBe('no specialist selection line found');
+
+    const missingRedTeam = checkContract(parseTranscript([slash('review'), ...bigBash, ...directSec, ...adv, report].join('\n')), 'review', reviewWithLargeDiff);
+    expect(missingRedTeam.met).toBe(false);
+    expect(missingRedTeam.items[0].detail).toContain('red-team');
+
+    const withRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...directSec, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(withRedTeam.met).toBe(true);
+
+    // Unrelated direct dispatch must not cancel SCOPE_STATE_MACHINE=true requirement
+    expect(check([slash('review'), ...smBash, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    // Small diff without SCOPE_STATE_MACHINE fails closed when no selection or skip line exists
+    const noScopeSmall = [tool('d30', 'Bash', { command: 'echo "DIFF_LINES: 30"' }), result('d30', 'DIFF_LINES: 30')];
+    expect(check([slash('review'), ...noScopeSmall, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+
+    // Failed Agent launch (isError: true) never counts as dispatch coverage
+    const failedTest = [tool('sf', 'Agent', { description: 'Testing specialist', prompt: 'Apply testing checklist.' }), result('sf', 'Failed to start agent', true)];
+    expect(check([slash('review'), ...failedTest, ...adv, report], 'review').items[0].status).toBe('missing');
+
+    // Dashed per-item rationales keep every promised specialist and never silently truncate
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    // Git diff output containing example selection text never overrides a newer explicit skip
+    const diffWithExample = [
+      tool('gd', 'Bash', { command: 'git diff origin/main' }),
+      result('gd', 'diff --git a/test.ts b/test.ts\n@@ -1,2 +1,3 @@\n+Dispatching 1 specialists: security.'),
+    ];
+    expect(check([slash('review'), ...diffWithExample, say('Small diff (18 lines) — specialists skipped.'), ...adv, report], 'review').met).toBe(true);
+
+    // Partial skip lines naming specialists or a colon list must NEVER override an earlier selection (red-team#3.1)
+    for (const partialSkip of [
+      'Skipped specialists: Maintainability (opt-in), Simplification',
+      'Skipping specialist Maintainability (opt-in only).',
+      'Specialists skipped: Maintainability',
+    ]) {
+      expect(check([
+        slash('review'),
+        say('Dispatching 2 specialists: Security, Testing'),
+        ...directTest,
+        say(partialSkip),
+        ...adv,
+        report,
+      ], 'review').items[0], partialSkip).toMatchObject({
+        status: 'missing',
+        detail: 'selected Security, Testing; no Agent dispatch for Security',
+      });
+    }
+
+    // Count mismatch in an explicit selection line must fail closed rather than falling back to direct-dispatch inference
+    expect(check([
+      slash('review'),
+      say('Dispatching 3 specialists: Security, Testing'),
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').items[0].status).toBe('missing');
+
+    // A later skip-like summary line must NEVER override an earlier explicit selection or pass alone (red-team#1)
+    for (const reportLine of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists: none.',
+      'Small diff (12 lines) — specialists skipped.',
+    ]) {
+      const selBash = [tool('sel1', 'Bash', { command: 'gstack-review-precision select' }), result('sel1', 'Dispatching 2 specialists: security, testing.')];
+      const summary = say(reportLine + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...selBash, ...adv, summary], 'review').items[0], reportLine).toMatchObject({
+        status: 'missing',
+        detail: 'selected security, testing; no Agent dispatch for security, testing',
+      });
+    }
+    for (const ambiguousReport of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists run: 0 findings',
+    ]) {
+      const summary = say(ambiguousReport + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...adv, summary], 'review').items[0], ambiguousReport).toMatchObject({
+        status: 'missing',
+        detail: 'no specialist selection line found',
+      });
+    }
+
+    // Quoted instruction prose and unchanged git diff context lines must NEVER count as a zero-specialist selection
+    const selfReviewDiff = [
+      tool('gd2', 'Bash', { command: 'git diff origin/main' }),
+      result('gd2', 'diff --git a/review/sections/review-army.md b/review/sections/review-army.md\n@@ -40,4 +40,4 @@\n **Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\n Dispatching 0 specialists: none.\n+unrelated line'),
+    ];
+    expect(check([slash('review'), ...selfReviewDiff, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selfReviewCat = [
+      tool('cat1', 'Bash', { command: 'cat review/SKILL.md' }),
+      result('cat1', '**Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\nPrint: "Small diff ($DIFF_LINES lines) — specialists skipped."'),
+    ];
+    expect(check([slash('review'), ...selfReviewCat, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selThenCat = [
+      tool('sel2', 'Bash', { command: 'gstack-review-precision select' }),
+      result('sel2', 'Dispatching 2 specialists: security, testing.'),
+      ...selfReviewCat,
+    ];
+    expect(check([slash('review'), ...selThenCat, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
+
+    // Non-selector Bash cat output with a sample report must NEVER override an earlier selection (Astra #1)
+    const catSampleReport = [
+      tool('cat2', 'Bash', { command: 'cat sample-report.md' }),
+      result('cat2', 'Specialists dispatched: none.\nSelected specialists: none.'),
+    ];
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...catSampleReport,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
+
+    // Assistant past-tense recap ("Specialists dispatched: security.") must NEVER overwrite an earlier commitment (Astra #2)
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Specialists dispatched: security.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    // Direct-dispatch fallback enforces required SCOPE_* domains and never fires on custom non-/review contracts (Astra #3)
+    const authScope120 = [
+      tool('sc1', 'Bash', { command: 'echo scope' }),
+      result('sc1', 'SCOPE_AUTH=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 120'),
+    ];
+    expect(check([slash('review'), ...authScope120, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security; no Agent dispatch for security',
+    });
+    const customContract: Contract = {
+      version: 1,
+      items: [{ id: 'reviewers', kind: 'selected_specialists_dispatched', marker: 'Assigned N reviewers:' }],
+    };
+    expect(checkContract(
+      parseTranscript([slash('review'), ...directSec, ...adv, report].join('\n')),
+      'review',
+      customContract,
+    ).items[0].detail).toBe('no specialist selection line found');
+
+    // Small-diff skip still enforces SCOPE_STATE_MACHINE=true (Astra #4), and scoped >=50L diffs reject variant skips (red-team#2)
+    expect(check([
+      slash('review'),
+      ...smBash,
+      say('Small diff (24 lines) — skipping specialists.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+    const scoped150 = [
+      tool('sc2', 'Bash', { command: 'echo scope' }),
+      result('sc2', 'SCOPE_AUTH=true\nSCOPE_BACKEND=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 150'),
+    ];
+    expect(check([slash('review'), ...scoped150, say('No specialists needed for this diff.'), ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'no specialist selection line found',
+    });
+
+    // Mid-line counted selection requires every listed dispatch (specialist-batched#1)
+    expect(check([
+      slash('review'),
+      say('Step 4.5 — Dispatching 3 specialists: security, testing, performance.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing, performance; no Agent dispatch for testing, performance',
+    });
+
+    // Parenthesized red-team counts toward declared N and stays required (red-team#3 / adversarial-native#1)
+    const big400 = [tool('d400', 'Bash', { command: 'echo scope' }), result('d400', 'DIFF_LINES: 400')];
+    const perf = agent('p1', 'Performance specialist', 'Read review/specialists/performance.md');
+    const rt = agent('rt2', 'Red Team', 'Read review/specialists/red-team.md');
+    expect(checkContract(
+      parseTranscript([
+        slash('review'),
+        ...big400,
+        say('Dispatching 4 specialists: security, testing, performance (red-team runs after the batch).'),
+        ...directSec,
+        ...directTest,
+        ...perf,
+        ...rt,
+        ...adv,
+        report,
+      ].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    ).met).toBe(true);
+  });
+
+  test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
+    const reviewMissing = check([slash('review'), say('Pre-Landing Review: 1 critical issue found.\n```json\n[{"severity":"CRITICAL"}]\n```\nGate edits: none')], 'review');
+    expect(reviewMissing.met).toBe(false);
+    const reviewMsg = blockMessage(reviewMissing, BIN);
+    expect(reviewMsg).toContain('preserve and re-emit the complete final review summary and any requested structured findings/JSON block');
+    expect(reviewMsg).toContain('prior verified blockers are never dropped');
+    expect(reviewMsg).not.toMatch(/skill_contracts|gstack-config|\boff\b/);
+
+    const buildCheckMsg = blockMessage(check(J1_TRANSCRIPT), BIN);
+    expect(buildCheckMsg).not.toContain('structured findings/JSON block');
+  });
+
   test('running agents: each background launch needs its own completion notification', () => {
     const launch = (id: string, agent: string) => [tool(id, 'Agent', { description: agent, run_in_background: true }), result(id, `Async agent launched successfully. agentId: ${agent}`)];
     const done = (agent: string) => meta(`<task-notification>\n<task-id>${agent}</task-id>\n<status>completed</status>\n</task-notification>`);

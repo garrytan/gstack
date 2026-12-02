@@ -12,7 +12,7 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 260.8 KB (~63,628 tok) | ~6,223 tok | ~13,917 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 260.8 KB (~63,628 tok) | ~6,223 tok | ~13,916 tok (`/gstack-ship` (`ship`)) |
 | **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,951 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
 | **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.4 MB (~340,579 tok) | ~4,812 tok | ~18,832 tok (`/design-review`) |
 
@@ -25,7 +25,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 
 | Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | 10-turn re-read | 25-turn re-read |
 |---:|---|---|---:|---:|---:|---:|---:|
 | 1 | `/design-review` | opt-in | 76.0 KB (~18,476 tok) | 1.4 KB (~356 tok) | 77.3 KB (~18,832 tok) | ~188,320 tok | ~470,800 tok |
-| 2 | `/gstack-ship` (`ship`) | core | 55.8 KB (~13,561 tok) | 1.4 KB (~356 tok) | 57.1 KB (~13,917 tok) | ~139,170 tok | ~347,925 tok |
+| 2 | `/gstack-ship` (`ship`) | core | 55.7 KB (~13,560 tok) | 1.4 KB (~356 tok) | 57.1 KB (~13,916 tok) | ~139,160 tok | ~347,900 tok |
 | 3 | `/plan-ceo-review` | core | 52.9 KB (~12,861 tok) | 1.4 KB (~356 tok) | 54.2 KB (~13,217 tok) | ~132,170 tok | ~330,425 tok |
 | 4 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~356 tok) | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok |
 | 5 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~356 tok) | 48.8 KB (~11,896 tok) | ~118,960 tok | ~297,400 tok |
@@ -42,7 +42,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | Skill | Pack | Passive frontmatter | Invoked body | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |
 |---|---|---:|---:|---:|---:|---|
 | `/design-review` | opt-in | 570 B (~143 tok) | 77.3 KB (~18,832 tok); +1.4 KB preamble | ~188,320 tok | ~470,800 tok | pending counted run |
-| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 57.1 KB (~13,917 tok); +1.4 KB preamble | ~139,170 tok | ~347,925 tok | pending counted run |
+| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 57.1 KB (~13,916 tok); +1.4 KB preamble | ~139,160 tok | ~347,900 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 54.2 KB (~13,217 tok); +1.4 KB preamble | ~132,170 tok | ~330,425 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#402](https://github.com/garrytan/gstack-evals/pull/402); [note 1](#measured-eval-notes)) |
 | `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,157 tok); +1.4 KB preamble | ~131,570 tok | ~328,925 tok | pending counted run |
 | `/plan-design-review` | opt-in | 420 B (~105 tok) | 48.8 KB (~11,896 tok); +1.4 KB preamble | ~118,960 tok | ~297,400 tok | pending counted run |
@@ -85,7 +85,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,176 tok) | ~31,760 tok | ~79,400 tok | pending counted run |
 | `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,072 tok); +1.4 KB preamble | ~30,720 tok | ~76,800 tok | pending counted run |
-| `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,743 tok); +1.4 KB preamble | ~27,430 tok | ~68,575 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 4](#measured-eval-notes)) |
+| `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,744 tok); +1.4 KB preamble | ~27,440 tok | ~68,600 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 4](#measured-eval-notes)) |
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,665 tok) | ~26,650 tok | ~66,625 tok | pending counted run |
 | `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,642 tok) | ~26,420 tok | ~66,050 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
