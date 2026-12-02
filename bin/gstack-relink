@@ -383,7 +383,7 @@ _serve_rendered_assets() {
       _target_is_ours "$(_link_target_abs "$t")" || continue
     elif [ -d "$t" ]; then
       _dir_only_links "$t" || continue
-    else
+    elif [ -e "$t" ]; then
       continue
     fi
     if [ -n "$render" ] && [ -d "$asset" ] && [ -d "$render/$skill/$name" ]; then
@@ -400,7 +400,7 @@ _serve_rendered_assets() {
     elif [ -n "$render" ] && [ -f "$asset" ] && [ -f "$render/$skill/$name" ]; then
       rm -rf "$t"
       ln -snf "$render/$skill/$name" "$t"
-    elif [ -d "$t" ] && [ ! -L "$t" ] || [ "$(_link_target_abs "$t")" != "$asset" ]; then
+    elif { [ ! -e "$t" ] && [ ! -L "$t" ]; } || { [ -d "$t" ] && [ ! -L "$t" ]; } || [ "$(_link_target_abs "$t")" != "$asset" ]; then
       rm -rf "$t"
       ln -snf "$asset" "$t"
     fi

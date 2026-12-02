@@ -480,8 +480,10 @@ fi
 if [ "$CHECK_ONLY" -eq 0 ] && [ "$SKIPPED" -eq 0 ] && [ "$PROFILE" -eq 0 ]; then
   T1=$(now)
   [ -n "$CODEX_MODEL" ] || [ ! -f lib/model-families.ts ] || setup_failed "could not read the astra model from $ROOT/lib/model-families.ts"
-  ./setup --host claude --no-prefix --pack full $BROWSER_FLAG </dev/null || setup_failed "./setup --host claude failed (exit $?)"
-  ./setup --host codex --pack full ${CODEX_MODEL:+--model "$CODEX_MODEL"} $BROWSER_FLAG </dev/null || setup_failed "./setup --host codex failed (exit $?)"
+  _PACK_FLAG=""
+  grep -q -- '--pack' ./setup 2>/dev/null && _PACK_FLAG="--pack full"
+  ./setup --host claude --no-prefix $_PACK_FLAG $BROWSER_FLAG </dev/null || setup_failed "./setup --host claude failed (exit $?)"
+  ./setup --host codex $_PACK_FLAG ${CODEX_MODEL:+--model "$CODEX_MODEL"} $BROWSER_FLAG </dev/null || setup_failed "./setup --host codex failed (exit $?)"
   echo "gstack ready (claude, codex)"
   T2=$(now)
   [ -n "$HEAD_SHA" ] && printf '%s\n' "$SETUP_RECORD" > "$SETUP_STATE" 2>/dev/null

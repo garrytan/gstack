@@ -1,7 +1,7 @@
 {
   "$schema": "./loadouts.schema.json",
   "version": 1,
-  "note": "Per-model loadouts (GSTA-140; updated GST-4723 / scale-v2 B1.2a). Every rung defaults to lean (<=350-token / <=1,400-byte hot-path preamble stub with essential pinned ground rules; full coaching/AUQ/telemetry/sync prose lives in opt-in references/preamble-full.md). Explicit --loadout full restores the legacy full preamble. Module ids: bin/gstack-modules list. Guide: docs/loadouts.md.",
+  "note": "Per-model loadouts (GSTA-140; updated GST-4723 / scale-v2 B1.2a). Every rung defaults to lean (<=1,400-byte Claude / <=1,800-byte external-host hot-path preamble stub with essential pinned ground rules; full coaching/AUQ/telemetry/sync prose lives in opt-in references/preamble-full.md). Explicit --loadout full restores the legacy full preamble. Module ids: bin/gstack-modules list. Guide: docs/loadouts.md.",
   "aliases": {
     "opus": "strong",
     "sonnet": "strong",
@@ -54,7 +54,7 @@
     "lean": {
       "include": "*",
       "preamble_mode": "lean",
-      "note": "Default across all model rungs (GST-4723 / scale-v2 B1.2a). Pulls the 23.3 KB sections/preamble.md off the hot path into a <=350-token (<=1,400-byte) stub containing only essential pinned ground rules (Claims Need Evidence, Ground Rules + state-root pointer, Completion Status, AskUserQuestion contract pointer). Full coaching/telemetry/sync/AUQ prose lives in opt-in references/preamble-full.md."
+      "note": "Default across all model rungs (GST-4723 / scale-v2 B1.2a). Pulls the 23.3 KB sections/preamble.md off the hot path into a lean stub (<=1,400 bytes on Claude, <=1,800 bytes on fresh-shell external hosts) containing only essential pinned ground rules (Claims Need Evidence, Ground Rules + state-root pointer, Completion Status, AskUserQuestion contract pointer). Full coaching/telemetry/sync/AUQ prose lives in opt-in references/preamble-full.md."
     },
     "full": {
       "include": "*",

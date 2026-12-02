@@ -5,9 +5,10 @@ import { generateModelOverlay } from '../model-overlay';
 /**
  * Lean hot-path preamble stub (GST-4723 / scale-v2 B1.2a).
  *
- * Replaces the 23.3 KB eager sections/preamble.md with a <= 350-token
- * (<= 1,400-byte on concrete-path hosts; + runtime-root prelude on fresh-shell
- * env-var hosts) stub carrying ONLY essential pinned ground rules:
+ * Replaces the 23.3 KB eager sections/preamble.md with a lean startup stub
+ * (<= 1,400 bytes / ~350-360 estimated tokens on Claude; <= 1,800 bytes on
+ * fresh-shell env-var hosts including the runtime-root prelude) carrying ONLY
+ * essential pinned ground rules:
  *   - Claims Need Evidence
  *   - Ground Rules (full banned secret-dump list + safe state-root pointer)
  *   - Completion Status (self-contained fenced gstack-skill-end command)
@@ -29,12 +30,12 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const stub = [
     '## Claims Need Evidence',
     '',
-    '- Limits: verbatim error/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1 datum.',
+    '- Limits: verbatim err/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1.',
     '',
     '## Ground Rules',
     '',
-    '- No env/git/proc dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); by name (`git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`).',
-    '- State `bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.',
+    '- No dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); use `git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`.',
+    `- State \`${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT\`; CI \`gstack-pr-wait <n> --until green\`; no placeholders.`,
     '',
     '## Completion Status & Questions',
     '',
@@ -48,7 +49,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const bytes = Buffer.byteLength(stub, 'utf8');
   if (bytes > HOT_PATH_PREAMBLE_MAX_BYTES) {
     throw new Error(
-      `Hot-path preamble stub exceeded ${HOT_PATH_PREAMBLE_MAX_BYTES}-byte cap (${bytes} bytes for host=${ctx.host}). Keep the hot-path stub <= 350 tokens.`,
+      `Hot-path preamble stub exceeded ${HOT_PATH_PREAMBLE_MAX_BYTES}-byte cap (${bytes} bytes for host=${ctx.host}). Keep the hot-path stub within the byte budget.`,
     );
   }
 

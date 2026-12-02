@@ -279,6 +279,10 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     expect(reviewPreamble).toContain('gstack-skill-end');
     expect(reviewPreamble).toContain('--outcome success|error|abort|unknown');
     expect(reviewPreamble).toContain('--used-browse yes|no');
+    expect(reviewPreamble).toContain('~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT');
+    expect(reviewPreamble).not.toContain('`bin/gstack-paths');
+    const codexPreamble = fs.readFileSync(path.join(ROOT, '.agents', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
+    expect(codexPreamble).toContain('$GSTACK_BIN/gstack-paths --get GSTACK_STATE_ROOT');
     expect(reviewPreamble).not.toContain('--outcome <status>');
     expect(reviewPreamble).toContain('CONDUCTOR_SESSION: true');
     expect(reviewPreamble).toContain('QUESTION_TUNING: true');

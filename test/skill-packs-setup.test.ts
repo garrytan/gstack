@@ -512,4 +512,87 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.readFileSync(checklist, 'utf-8')).toBe('never delete user checklist\n');
   }, 120_000);
 
+  test('gstack-config set skill_includes qa-only links sections/ runtime assets onto a fresh Core install', () => {
+    const f = makeSetupFixture();
+    fs.cpSync(path.join(ROOT, 'qa-only', 'sections'), path.join(f.installDir, 'qa-only', 'sections'), { recursive: true });
+    expect(f.runSetup(['--no-prefix']).status).toBe(0);
+    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only'))).toBe(false);
+
+    const r = f.runConfig(['set', 'skill_includes', 'qa-only']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'sections', 'exploratory.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'sections', 'reporting.md'))).toBe(true);
+  }, 120_000);
+
+  test('_link_runtime_dists copies scripts/external-skill-names.ts so copied host runtimes can run gstack-harness', () => {
+    const tmp = mktemp('gstack-runtime-copy-');
+    const dst = path.join(tmp, 'copied-runtime');
+    fs.mkdirSync(dst, { recursive: true });
+    fs.cpSync(path.join(ROOT, 'bin'), path.join(dst, 'bin'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'lib'), path.join(dst, 'lib'), { recursive: true });
+    const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
+    const extractFn = (name: string) => {
+      const start = setupSrc.indexOf(`\n${name}() {`);
+      const end = setupSrc.indexOf('\n}\n', start);
+      if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
+      return setupSrc.slice(start + 1, end + 2);
+    };
+    const script = [
+      'set -euo pipefail',
+      'IS_WINDOWS=1',
+      '_link_or_copy() { rm -rf "$2"; cp -R "$1" "$2"; }',
+      extractFn('_link_runtime_dists'),
+      `_link_runtime_dists "${ROOT}" "${dst}"`,
+    ].join('\n');
+    const copyRes = spawnSync('bash', ['-c', script], { encoding: 'utf-8', timeout: 30_000 });
+    expect(copyRes.status, copyRes.stdout + copyRes.stderr).toBe(0);
+    expect(fs.existsSync(path.join(dst, 'scripts', 'external-skill-names.ts'))).toBe(true);
+
+    const runHarness = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dst, 'bin', 'gstack-harness'), 'status', '--no-check'], {
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home'), GSTACK_STATE_ROOT: path.join(tmp, 'state') },
+    });
+    expect(runHarness.status, runHarness.stdout + runHarness.stderr).toBe(0);
+  }, 60_000);
+
+  test('create_agents_sidecar never unlinks tracked references/preamble-full.md on self-hosted layout', () => {
+    const tmp = mktemp('gstack-self-sidecar-');
+    const src = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(src, 'references'), { recursive: true });
+    const trackedRef = path.join(src, 'references', 'preamble-full.md');
+    const original = '# full preamble\nUses ~/.claude/skills/gstack/bin/gstack-paths\nlocal note\n';
+    fs.writeFileSync(trackedRef, original);
+
+    const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
+    const extractFn = (name: string) => {
+      const start = setupSrc.indexOf(`\n${name}() {`);
+      const end = setupSrc.indexOf('\n}\n', start);
+      if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
+      return setupSrc.slice(start + 1, end + 2);
+    };
+    const script = [
+      'set -euo pipefail',
+      `source "${path.join(ROOT, 'bin', 'gstack-path-spelling.sh')}"`,
+      `SOURCE_GSTACK_DIR="${src}"`,
+      'IS_WINDOWS=0',
+      '_sidecar_root_user_owned() { return 1; }',
+      '_link_or_copy() { :; }',
+      '_link_runtime_dists() { :; }',
+      extractFn('create_agents_sidecar'),
+      `create_agents_sidecar "${src}"`,
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf-8', timeout: 30_000 });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(trackedRef)).toBe(true);
+    expect(fs.readFileSync(trackedRef, 'utf-8')).toBe(original);
+  }, 30_000);
+
+  test('bin/gstack-capy-install gates --pack full on ./setup supporting --pack', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-capy-install'), 'utf-8');
+    expect(src).toContain(`grep -q -- '--pack' ./setup`);
+    expect(src).not.toMatch(/^\s*\.\/setup --host claude --no-prefix --pack full\b/m);
+  });
+
 });

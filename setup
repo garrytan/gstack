@@ -1483,7 +1483,7 @@ _link_runtime_dists() {
     fi
   done
   for f in VERSION scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/lib/ci-history.ts \
+    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
@@ -3732,7 +3732,7 @@ create_agents_sidecar() {
     _pf_dst="$agents_gstack/references/preamble-full.md"
     if [ "$(cd "$(dirname "$_pf")" 2>/dev/null && pwd -P)/$(basename "$_pf")" != "$(cd "$agents_gstack/references" 2>/dev/null && pwd -P)/preamble-full.md" ]; then
       rm -f "$_pf_dst" && cp -f "$_pf" "$_pf_dst"
-    elif [ -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" ] && { [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
+    elif [ -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" ] && ! gstack_path_same "$_pf_dst" "$SOURCE_GSTACK_DIR/references/preamble-full.md" && { [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
       rm -f "$_pf_dst" && cp -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" "$_pf_dst"
     fi
   fi
@@ -4143,7 +4143,7 @@ create_cursor_sidecar() {
   if [ -f "$repo_root/references/preamble-full.md" ]; then
     mkdir -p "$cursor_gstack/references"
     _pf_dst="$cursor_gstack/references/preamble-full.md"
-    if [ ! -f "$_pf_dst" ] || [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; then
+    if ! gstack_path_same "$_pf_dst" "$repo_root/references/preamble-full.md" && { [ ! -f "$_pf_dst" ] || [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
       rm -f "$_pf_dst" && cp -f "$repo_root/references/preamble-full.md" "$_pf_dst"
     fi
   fi
