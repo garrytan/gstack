@@ -66,10 +66,19 @@ function sanitize(value: string): string {
 
 type Parsed = { kind: 'host' } | { kind: 'model'; provider: string; model: string; family: string | null };
 
+const AUDIT_ONLY_FAMILIES = MODEL_FAMILIES.filter(f => f.readOnlyAuditOnly);
+const AGENT_MODEL_FAMILY_NAMES = MODEL_FAMILIES.filter(f => !f.readOnlyAuditOnly).map(f => f.family);
+
+function isAuditOnlyAgentValue(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return AUDIT_ONLY_FAMILIES.some(f => f.family === lower || `${f.provider}/${f.model}` === lower);
+}
+
 /** host | a family name | <provider>/<model>. Syntax only; bin/gstack-config holds the same grammar. */
 export function parseAgentModel(raw: string): Parsed | null {
   const value = raw.trim();
   if (value.toLowerCase() === 'host') return { kind: 'host' };
+  if (isAuditOnlyAgentValue(value)) return null;
   const family = MODEL_FAMILIES.find(f => f.family === value.toLowerCase());
   if (family) return { kind: 'model', provider: family.provider, model: family.model, family: family.family };
   const slash = value.indexOf('/');
@@ -81,9 +90,16 @@ export function parseAgentModel(raw: string): Parsed | null {
 }
 
 function invalid(value: string, where: string, repair: string[]): AgentModelError {
+  if (isAuditOnlyAgentValue(value)) {
+    return new AgentModelError(
+      `agent_model '${sanitize(value)}' in ${where} is restricted to read-only audits`,
+      `carbon (google/${newestModel('carbon')}) cannot run in coding loops; use host, a family (${AGENT_MODEL_FAMILY_NAMES.join(', ')}) or a provider-qualified coding model`,
+      repair,
+    );
+  }
   return new AgentModelError(
     `agent_model '${sanitize(value)}' in ${where} is not a model gstack can use`,
-    `use host, a family (${MODEL_FAMILIES.map(f => f.family).join(', ')}) or a provider-qualified id such as anthropic/${newestModel('opus')}`,
+    `use host, a family (${AGENT_MODEL_FAMILY_NAMES.join(', ')}) or a provider-qualified id such as anthropic/${newestModel('opus')}`,
     repair,
   );
 }

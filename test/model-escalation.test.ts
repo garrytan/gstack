@@ -4,10 +4,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ESCALATION_CATALOG, ESCALATION_PROVIDERS, type EscalationProvider } from '../lib/model-catalog';
+import { AgentModelError, parseAgentModel, resolveAgentModel } from '../lib/agent-model';
 import { MODEL_FAMILIES, newestModel } from '../lib/model-families';
-import { parseAgentModel } from '../lib/agent-model';
 import {
   classifyEscalation,
+  detectAvailableProviders,
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
@@ -79,9 +80,9 @@ describe('Google families and escalation catalog', () => {
     expect(newestModel('astra')).toBe('gpt-6.2-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
-    expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon' });
+    expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
     expect(parseAgentModel('neon')).toEqual({ kind: 'model', provider: 'google', model: 'gemini-4-neon', family: 'neon' });
-    expect(parseAgentModel('carbon')).toEqual({ kind: 'model', provider: 'google', model: 'gemini-4-carbon', family: 'carbon' });
+    expect(parseAgentModel('carbon')).toBeNull();
   });
 
   test('ESCALATION_CATALOG marks gemini-4-carbon strictly readOnlyAuditOnly', () => {
@@ -246,6 +247,18 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
 
     const openaiOnly = fixture(undefined, { OPENAI_API_KEY: 'placeholder' });
     expect(classifyEscalation({ tags: ['hard'] }, { env: openaiOnly.env }).provider_mode).toBe('codex_only');
+
+    expect(detectAvailableProviders({ CLAUDECODE: '1', OPENAI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'openai']);
+    expect(detectAvailableProviders({ CLAUDECODE: '1', GEMINI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'google']);
+    expect(detectAvailableProviders({ CLAUDE_CODE_ENTRYPOINT: 'cli', GEMINI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'google']);
+    expect(detectAvailableProviders({ GSTACK_ACTIVE_HOST: 'claude', GEMINI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'google']);
+    expect(detectAvailableProviders({ CODEX_THREAD_ID: 't1', GEMINI_API_KEY: 'placeholder' })).toEqual(['openai', 'google']);
+    const claudeSubWithGemini = fixture(undefined, { CLAUDECODE: '1', GEMINI_API_KEY: 'placeholder' });
+    expect(classifyEscalation({ tags: ['p0'] }, { env: claudeSubWithGemini.env })).toMatchObject({
+      provider_mode: 'anthropic_google',
+      build_model: 'claude-fable-5-2',
+      review_model: 'gemini-4-carbon',
+    });
   });
 
   test('gemini-4-carbon NEVER enters build_model or parallel_slice_model for any provider subset', () => {
@@ -340,7 +353,7 @@ describe('zero false escalation on routine low-risk and docs diffs', () => {
   test.each([
     ['docs mentioning auth/billing', ['README.md', 'docs/auth.md', 'docs/billing.md', 'docs/model-policy.md', 'CHANGELOG.md', 'changelog.d/fix-typo.md']],
     ['test-only changes', ['test/auth.test.ts', 'test/billing.spec.ts', 'test/fixtures/migrations.sql']],
-    ['tricky substring false-positive controls', ['src/author.ts', 'src/walker.ts', 'src/occur.ts', 'src/products/item.ts', 'lib/spawn-sync.ts', 'lib/spawnSync.ts', 'styles/design-tokens.css', 'src/ui/recharge.ts']],
+    ['tricky substring false-positive controls', ['src/author.ts', 'src/walker.ts', 'src/occur.ts', 'src/products/item.ts', 'lib/spawn-sync.ts', 'lib/spawnSync.ts', 'lib/claude-code-migration.ts', 'styles/design-tokens.css', 'src/ui/recharge.ts']],
     ['routine UI and lint workflow', ['src/components/Button.tsx', 'src/utils/format.ts', '.github/workflows/lint.yml']],
     ['12 files inside one single subsystem', Array.from({ length: 12 }, (_, i) => `src/components/Card${i}.tsx`)],
     ['15 documentation files across directories', Array.from({ length: 15 }, (_, i) => `docs/guides/page-${i}.md`)],
@@ -462,6 +475,48 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'on' });
 
     expect(runConfigCli(['set', 'agent_model', 'neon'], env).code).toBe(0);
-    expect(runConfigCli(['set', 'agent_model', 'carbon'], env).code).toBe(0);
+    const badCarbon = runConfigCli(['set', 'agent_model', 'carbon'], env);
+    expect(badCarbon.code).toBe(1);
+    expect(badCarbon.stderr).toContain('read-only audits');
+    const badCarbonFull = runConfigCli(['set', 'agent_model', 'google/gemini-4-carbon'], env);
+    expect(badCarbonFull.code).toBe(1);
+    expect(badCarbonFull.stderr).toContain('read-only audits');
+  });
+
+  test('agent_model resolver refuses audit-only carbon family and model id', () => {
+    expect(parseAgentModel('carbon')).toBeNull();
+    expect(parseAgentModel('google/gemini-4-carbon')).toBeNull();
+    expect(parseAgentModel('neon')).toMatchObject({ kind: 'model', provider: 'google', model: 'gemini-4-neon', family: 'neon' });
+    const { env } = fixture('agent_model: carbon\n');
+    expect(() => resolveAgentModel({ env })).toThrow(AgentModelError);
+    expect(() => resolveAgentModel({ env })).toThrow(/read-only audits/);
+  });
+
+  test('bare classify with no inputs returns reason no_inputs instead of no_escalation_trigger', () => {
+    const { env } = fixture();
+    const res = classifyCli([], env);
+    expect(res.code).toBe(0);
+    expect(res.out).toMatchObject({ escalate: false, tier: 'none', trigger: null, reason: 'no_inputs' });
+  });
+
+  test('--git-diff handles paths with spaces and non-ASCII characters without quoting corruption', () => {
+    const { root, env } = fixture();
+    const repo = path.join(root, 'repo-utf8');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(0);
+    };
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'README.md'), '# utf8\n');
+    git(['add', 'README.md']);
+    git(['commit', '-m', 'seed']);
+    fs.mkdirSync(path.join(repo, 'src', 'auth'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'auth', 'jwt caf\u00e9.ts'), 'export const x = 1;\n');
+    const { code, out } = classifyCli(['--git-diff', '--base', 'main', '--providers', 'anthropic,openai,google'], env, repo);
+    expect(code).toBe(0);
+    expect(out).toMatchObject({ tier: 'tier1_preflight', trigger: 'risk_surface:auth_security', escalate: true });
   });
 });

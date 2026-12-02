@@ -68,3 +68,13 @@ export const ESCALATION_CATALOG: readonly EscalationCatalogEntry[] = Object.free
   { provider: 'google', family: 'neon', modelId: newestModel('neon'), readOnlyAuditOnly: false, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },
   { provider: 'google', family: 'carbon', modelId: newestModel('carbon'), readOnlyAuditOnly: true, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },
 ].map(entry => Object.freeze(entry as EscalationCatalogEntry)));
+
+export function escalationCatalogEntry(family: EscalationCatalogEntry['family']): EscalationCatalogEntry {
+  const entry = ESCALATION_CATALOG.find(e => e.family === family);
+  if (!entry) throw new Error(`escalation catalog has no entry for ${family}`);
+  return entry;
+}
+
+export function isReadOnlyAuditOnlyModel(modelId: string): boolean {
+  return ESCALATION_CATALOG.some(e => e.readOnlyAuditOnly && e.modelId === modelId);
+}

@@ -148,7 +148,7 @@ a subagent or a reviewer. When it is unset, every agent keeps its own model.
 | Value | Meaning |
 | --- | --- |
 | `host` (the default) | keep the running agent's own model and leave the model field out |
-| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `carbon` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves |
+| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
 | `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-5` |
 
 The first match wins: a request for one job (`resolve --role agent --request sol`,
@@ -268,7 +268,8 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 
 `classify` emits deterministic JSON containing `tier` (`none | tier1_preflight | tier2_midflight`),
 `trigger`, `escalate`, `audit_models`, `build_model`, `review_model`, `cap_usd`, `max_hops`,
-`tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`.
+`tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`
+(`no_inputs` when invoked with no paths, tags, or mid-flight signals).
 
 ### Guardrails
 

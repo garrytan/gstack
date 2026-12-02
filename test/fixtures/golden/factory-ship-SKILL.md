@@ -131,10 +131,10 @@ raises it). Pass 1 reads the diff, later passes the range; the cap is two rounds
 is the knob.
 
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `$GSTACK_ROOT/bin/gstack-models classify --git-diff --base <base>`
-with mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops`, `--eval-subject`).
-When `escalate: true`, run the `<$5` blind read-only audit across `audit_models` (preflight) or escalate in place to bounded `build_model` + `review_model`
-carrying the prior failure log (mid-flight), keeping `gemini-4-carbon` in read-only audits only, within `cap_usd` (`$25-$100`/leg) and `max_hops: 2`,
-tagged with `tag` (`escalated:hard|broken|mission-critical`). Opt out: `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off`.
+with any mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops`, `--eval-subject`).
+When `escalate: true`, use `review_model` for the review plan's cross-family voice without adding unrequested rounds (or on Tier 2 mid-flight
+stalls/bounces, escalate in place to bounded `build_model` + `review_model` with the prior failure log, keeping `gemini-4-carbon` audit-only),
+within `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged with `tag`. Opt out: `gstack-config set auto_escalate off`.
 
 ### Ship control flow
 

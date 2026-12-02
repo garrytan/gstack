@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { ESCALATION_PROVIDERS, type EscalationProvider } from './model-catalog';
-import { newestModel } from './model-families';
+import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
+import { spawnSync } from './spawn-sync';
 import { readModelPolicyConfig, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
 import type { StateRootEnv } from './state-root';
 
@@ -110,7 +109,7 @@ const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures
 const AUTH_SECURITY_PATH = /(?:^|\/|[_.-])(?:authn?|authz|oauth\d*|oidc|sso|jwt|saml|rbac|acl|login|logout|signup|passwd|password|credentials?|secrets?|crypto|encrypt|decrypt|hmac|signing|kms|tls|ssl|security|redact(?:ion)?|csrf|cors|csp|xss|sqli|waf|firewall|careful|freeze|sealed(?:[-_]?guard)?|destructive[-_]?guard|policy[-_]?guard|auth[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token)(?:$|\/|[_.-])/i;
 
 const NON_DATA_SYNC_PATH = /(?:^|\/|[_.-])(?:spawn|exec|fs|read|write|file)[-_]?sync(?:$|\/|[_.-])/i;
-const STORAGE_SYNC_MERGE_PATH = /(?:^|\/|[_.-])(?:migrations?|migrate|wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
+const STORAGE_SYNC_MERGE_PATH = /(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)migrations?(?:\/|$)|(?:^|\/)[^/]*(?:migrations?|migrate)[^/]*\.(?:sql|prisma)$|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
 
 const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|checkout|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
 
@@ -145,10 +144,11 @@ export function detectAvailableProviders(env: StateRootEnv = process.env): Escal
   if (isTruthy(env.GSTACK_CAPY)) return ['anthropic', 'openai', 'google'];
   const found: EscalationProvider[] = [];
   const hasAny = (keys: readonly string[]) => keys.some(k => Boolean(env[k]?.trim()));
-  if (hasAny(['ANTHROPIC_API_KEY', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'])) {
+  const activeHost = env.GSTACK_ACTIVE_HOST?.trim().toLowerCase();
+  if (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'])) {
     found.push('anthropic');
   }
-  if (hasAny(['OPENAI_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
+  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
     found.push('openai');
   }
   if (hasAny(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'VERTEX_API_KEY'])) {
@@ -172,10 +172,10 @@ export function selectEscalationModels(providersInput: readonly EscalationProvid
   const hasOpenAI = effective.includes('openai');
   const hasGoogle = effective.includes('google');
 
-  const fable = newestModel('fable');
-  const astra = newestModel('astra');
-  const neon = newestModel('neon');
-  const carbon = newestModel('carbon');
+  const fable = escalationCatalogEntry('fable').modelId;
+  const astra = escalationCatalogEntry('astra').modelId;
+  const neon = escalationCatalogEntry('neon').modelId;
+  const carbon = escalationCatalogEntry('carbon').modelId;
 
   let plan: EscalationRolePlan;
   if (hasAnthropic && hasOpenAI && hasGoogle) {
@@ -257,7 +257,7 @@ export function selectEscalationModels(providersInput: readonly EscalationProvid
     };
   }
 
-  if (plan.build_model === carbon || plan.parallel_slice_model === carbon) {
+  if (isReadOnlyAuditOnlyModel(plan.build_model) || (plan.parallel_slice_model !== null && isReadOnlyAuditOnlyModel(plan.parallel_slice_model))) {
     throw new Error(`invariant violation: ${carbon} is restricted to read-only audits`);
   }
   return plan;
@@ -422,6 +422,23 @@ export function classifyEscalation(
     return noEscalation('max_hops_reached', hops, rolePlan);
   }
 
+  const hasInputs = Boolean(
+    (input.paths && input.paths.some(p => p.trim().length > 0))
+    || (input.tags && input.tags.some(t => t.trim().length > 0))
+    || input.redMain
+    || input.prod
+    || input.p0
+    || (input.ciFailures ?? 0) > 0
+    || (input.reviewBounces ?? 0) > 0
+    || (input.firstUseFailures ?? 0) > 0
+    || (input.ownTokens ?? 0) > 0
+    || (input.workingHours ?? 0) > 0
+    || input.greenRepro !== undefined,
+  );
+  if (!hasInputs) {
+    return noEscalation('no_inputs', hops, rolePlan);
+  }
+
   const matches = collectTriggers(input);
   if (matches.length === 0) {
     return noEscalation('no_escalation_trigger', hops, rolePlan);
@@ -464,17 +481,29 @@ export function classifyEscalation(
   };
 }
 
+function readOnlyGit(cwd: string, args: string[]) {
+  return spawnSync('git', ['--no-optional-locks', ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+}
+
 function readWorkingTreePaths(cwd: string): string[] {
-  const status = spawnSync('git', ['status', '--porcelain=v1', '-uall'], { cwd, encoding: 'utf8', timeout: 10_000 });
+  const status = readOnlyGit(cwd, ['status', '--porcelain=v1', '-uall', '-z']);
   if (status.status !== 0) {
     throw new Error((status.stderr || 'git status failed').trim());
   }
+  const entries = (status.stdout ?? '').split('\0');
   const paths: string[] = [];
-  for (const line of (status.stdout ?? '').split('\n')) {
-    if (!line || line.length < 4) continue;
-    const raw = line.slice(3).trim();
-    const arrow = raw.lastIndexOf(' -> ');
-    paths.push(arrow >= 0 ? raw.slice(arrow + 4) : raw);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    paths.push(entry.slice(3));
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
   }
   return paths;
 }
@@ -482,16 +511,16 @@ function readWorkingTreePaths(cwd: string): string[] {
 export function readGitDiffPaths(cwd: string, base?: string): string[] {
   const working = readWorkingTreePaths(cwd);
   if (!base) return working;
-  const committed = spawnSync('git', ['diff', '--name-only', `${base}...HEAD`], { cwd, encoding: 'utf8', timeout: 10_000 });
+  const committed = readOnlyGit(cwd, ['diff', '--name-only', '-z', `${base}...HEAD`]);
   let basePaths: string[];
   if (committed.status === 0) {
-    basePaths = (committed.stdout ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+    basePaths = (committed.stdout ?? '').split('\0').filter(Boolean);
   } else {
-    const fallback = spawnSync('git', ['diff', '--name-only', base], { cwd, encoding: 'utf8', timeout: 10_000 });
+    const fallback = readOnlyGit(cwd, ['diff', '--name-only', '-z', base]);
     if (fallback.status !== 0) {
       throw new Error((fallback.stderr || committed.stderr || `git diff failed for ${base}`).trim());
     }
-    basePaths = (fallback.stdout ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+    basePaths = (fallback.stdout ?? '').split('\0').filter(Boolean);
   }
   return [...new Set([...basePaths, ...working])];
 }

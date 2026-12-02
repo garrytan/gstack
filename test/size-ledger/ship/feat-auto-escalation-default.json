@@ -1,4 +1,4 @@
 {
-  "bytes": 727,
-  "why": "Add concise auto-escalation hook calling bin/gstack-models classify in ship/SKILL.md.tmpl"
+  "bytes": 709,
+  "why": "Add 5-line auto-escalation hook in ship/SKILL.md.tmpl (review-plan composition, no dollar-N tokens)"
 }

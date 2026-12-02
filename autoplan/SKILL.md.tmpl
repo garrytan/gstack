@@ -142,7 +142,7 @@ completion; report accurately. Never read raw agent transcripts.
 ## What "Auto-Decide" Means
 
 Auto-decide replaces the USER'S answer, not ANALYSIS. Run each loaded section at
-full depth using the 6 principles.
+full interactive depth; answer each question using the 6 principles.
 
 **Default: recommended option.** Take `(recommended)` or mode default; use the 6
 principles on ties, and surface principle disagreements as Taste at the final gate.
@@ -238,7 +238,8 @@ repair; never substitute a harness or claim completion.
 Read skills/sections only at their triggers, never prefetch future phases. Load
 the tasks aggregator at Phase 4. Run every applicable skill and lazy section fully.
 
-**Skip these sections in loaded skills (/autoplan handles them):**
+**Section skip list — when following a loaded skill file, SKIP these sections
+(/autoplan handles them):**
 - Preamble (run first)
 - Scope gate (the plan under review is already the target)
 - AskUserQuestion Format
@@ -270,8 +271,8 @@ only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
 
 ### Auto-escalation preflight
 
-Run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base <base>` (pass `--tag` for `hard`/`p0`/`mission-critical`, `--hops <n>`, or `--eval-subject` in evals).
-When `escalate: true`: run a `<$5` blind read-only audit across `audit_models` before coding, route the core/risky slice to `build_model` and parallel slices to `parallel_slice_model` (never `gemini-4-carbon` in coding loops), review with `review_model`, enforce `cap_usd` (`$25-$100`/leg) and `max_hops: 2`, and apply `tag`. Opt out via `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off`.
+Run `~/.claude/skills/gstack/bin/gstack-models classify --paths <files>` (plus `--tag`, `--git-diff --base <base>`, `--hops`, `--eval-subject`).
+If `escalate: true`: audit (`audit_models`, under 5 USD), build on `build_model`, slices on `parallel_slice_model` (`carbon` audit-only), review on `review_model`, cap `cap_usd` (`max_hops: 2`), apply `tag`. Opt out: `auto_escalate off`.
 
 
 ## Phase 1: CEO Review (Strategy & Scope)
@@ -282,7 +283,9 @@ When `escalate: true`: run a `<$5` blind read-only audit across `audit_models` b
 
 ## Phase 2: Design Review (conditional — skip if no UI scope)
 
-**Skip:** No UI scope in Phase 0 -> skip without reading its section, send "Phase 2 skipped — no UI scope detected.", and record the skip in ACTIVE_PLAN.
+**Skip condition:** No UI scope detected in Phase 0: skip this phase
+entirely — do NOT read its section. Send: "Phase 2 skipped — no UI scope detected."
+Record the skip in ACTIVE_PLAN; it is not a completed review.
 
 {{SECTION:design-phase}}
 
@@ -290,7 +293,9 @@ When `escalate: true`: run a `<$5` blind read-only audit across `audit_models` b
 
 ## Phase 2.5: DX Review (conditional — skip if no developer-facing scope)
 
-**Skip:** No DX scope in Phase 0 -> skip without reading its section, send "Phase 2.5 skipped — no developer-facing scope detected.", and record the skip in ACTIVE_PLAN.
+**Skip condition:** No DX scope detected in Phase 0: skip this phase
+entirely — do NOT read its section. Send: "Phase 2.5 skipped — no developer-facing scope detected."
+Record the skip in ACTIVE_PLAN; it is not a completed review.
 
 {{SECTION:dx-phase}}
 
