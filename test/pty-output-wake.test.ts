@@ -241,6 +241,34 @@ process.stdout.write('BOOTING, NOT READY');
   }
 }, 10_000);
 
+test('close uses cleanupDeadlineAt to wait for child exit after work timeout expires', async () => {
+  const originalBinary = process.env.BROWSE_TERMINAL_BINARY;
+  const signals: string[] = [];
+  let resolveExit!: (code: number) => void;
+  const spawn = Bun.spawn;
+  const spawnSpy = spyOn(Bun, 'spawn').mockImplementation(((...args: any[]) => args[1]?.terminal ? {
+    exited: new Promise<number>(resolve => { resolveExit = resolve; }),
+    kill: (signal: string) => {
+      signals.push(signal);
+      if (signal === 'SIGINT') setTimeout(() => resolveExit(0), 60);
+    },
+    terminal: { write() {} },
+  } : (spawn as any)(...args)) as typeof Bun.spawn);
+  try {
+    process.env.BROWSE_TERMINAL_BINARY = process.execPath;
+    const session = await launchClaudePty({ timeoutMs: 40, cleanupDeadlineAt: performance.now() + 2_000 });
+    await Bun.sleep(60);
+    await session.close();
+    expect(session.exited()).toBe(true);
+    expect(session.exitCode()).toBe(0);
+    expect(signals).toContain('SIGINT');
+  } finally {
+    spawnSpy.mockRestore();
+    if (originalBinary === undefined) delete process.env.BROWSE_TERMINAL_BINARY;
+    else process.env.BROWSE_TERMINAL_BINARY = originalBinary;
+  }
+}, 5_000);
+
 test('close releases observers even when the child never reports exit', async () => {
   const originalBinary = process.env.BROWSE_TERMINAL_BINARY;
   const signals: string[] = [];

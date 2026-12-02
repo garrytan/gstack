@@ -182,7 +182,7 @@ test('fixture input is the exact generated guard and does not link to live regis
   try {
     expect(fs.lstatSync(path.join(fixture.home, '.claude/skills/gstack')).isSymbolicLink()).toBe(false);
     const workflow = fs.readFileSync(path.join(fixture.repo, 'workflow.md'), 'utf8');
-    const generated = fs.readFileSync(path.resolve(import.meta.dir, '../ship/SKILL.md'), 'utf8');
+    const generated = fs.readFileSync(path.resolve(import.meta.dir, '../ship/sections/verify-and-push.md'), 'utf8');
     expect(generated).toContain(workflow);
     expect(fixture.prompt).not.toContain('requires manual integration');
     expect(fixture.snapshot().workflowSha256).toMatch(/^[a-f0-9]{64}$/);

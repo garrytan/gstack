@@ -41,12 +41,12 @@ describe('content-binding template drift', () => {
   });
 
   test('ship historical readiness does not replace the current pre-landing gate', () => {
-    const text = rendered('ship/SKILL.md');
+    const text = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md');
     expectMentions(text, [['never', 'convergence', 'approval']], 'text');
   });
 
   test('ship Step 16 carries the evidence check (mechanized IRON LAW)', () => {
-    const ship = rendered('ship/SKILL.md');
+    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(ship).toMatch(/gstack-evidence check --label tests --expect-cmd '[^']+' --label vitest --expect-cmd '[^']+' --max-age 24 --allow-paths CHANGELOG\.md,VERSION,package\.json/);
     expect(ship.replace(/\s+/g, ' ')).toContain("| STALE/MISSING: changed content, command or age, or no proven run | Run `~/.claude/skills/gstack/bin/gstack-evidence run --label <lane> -- '<command>'`, read the result and recheck once");
     expect(ship.replace(/\s+/g, ' ')).toContain("**New, changed or unwaived test failure:** STOP publication. Run Steps 5–15, starting with Step 5's triage, then return to Step 16 stage 1");
@@ -74,7 +74,7 @@ describe('content-binding template drift', () => {
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
     // {{REVIEW_DASHBOARD}}; ship is the canonical carrier.
-    const ship = rendered('ship/SKILL.md');
+    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(ship).toContain('---WTREE---');
     expect(ship).toContain('Content-first rule');
     expect(ship).toContain('A failed command means UNKNOWN, treated as stale');
@@ -86,14 +86,14 @@ describe('content-binding template drift', () => {
     // Rendered dashboards escape backticks (template-literal origin), so match
     // structurally: the three row names in order inside the rule sentence.
     const rowList = /Content-first rule[\s\S]{0,80}?`review`[\s\S]{0,80}?`adversarial-review`[\s\S]{0,80}?`codex-review`[\s\S]{0,80}?ship-stage (?:entries|reviews)[\s\S]{0,80}?`design-review-lite`/;
-    expect(rendered('ship/SKILL.md')).toMatch(rowList);
+    expect(rendered('ship/sections/preflight.md')).toMatch(rowList);
     // land-and-deploy's copy of the row list lives in the carved readiness-gate
     // section (Step 3.5a), not the skeleton.
     expect(rendered('land-and-deploy/sections/readiness-gate.md')).toMatch(rowList);
   });
 
   test('both grading surfaces reject missing capture instead of falling back to HEAD', () => {
-    for (const file of ['ship/SKILL.md', 'land-and-deploy/sections/readiness-gate.md']) {
+    for (const file of ['ship/sections/preflight.md', 'land-and-deploy/sections/readiness-gate.md']) {
       const text = rendered(file);
       expect(text).toContain('review_freshness');
       expect(text).toContain('UNVERIFIED');
@@ -113,7 +113,7 @@ describe('content-binding template drift', () => {
     expect(army).toContain('--finish REVIEW_START');
     expect(army.replace(/\s+/g, ' ')).toContain('Complete items 5–6 exactly once with the original REVIEW_START');
     expect(army).toContain('fixes also require `converged:false`');
-    const ship = rendered('ship/SKILL.md');
+    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(army.replace(/\s+/g, ' ')).toContain('**Third fixing cycle reached (`CYCLES >= 3`):** STOP and report recurring findings with `converged:false`; do not run a fourth fixing cycle');
     expectMentions(ship.replace(/\s+/g, ' '), [['never', 'approvals', 'expands']], 'ship.replace(/\s+/g,  )');
     expect(army).toContain('--start design-review-lite');

@@ -1776,6 +1776,25 @@ export interface MainOptions {
   stateRoot?: string;
 }
 
+/** Render deterministic docs/context-bill.md content for a gstack checkout (offline estimate). */
+export function generateContextBillDoc(root: string): string {
+  const tree = path.resolve(root);
+  const selection = resolveMarkdownDirs(tree);
+  if (selection.selectedDirs.length === 0 || selection.allCanonicalIds.length === 0) {
+    throw new Error(`No top-level skills found under ${tree}`);
+  }
+  const packs = loadSkillPackCatalog(tree);
+  const { ledger, source: measuredSource } = loadMeasuredLedger(tree);
+  const bill = buildMarkdownBill(tree, { selectedDirs: selection.selectedDirs });
+  const tableData = buildContextBillTableData(bill, {
+    dedupedAliases: selection.dedupedAliases,
+    packs,
+    measured: ledger,
+    measuredSource,
+  });
+  return renderContextBillMarkdownFromData(tableData);
+}
+
 export async function contextBillMain(argv: string[], options: MainOptions = {}): Promise<number> {
   const cwd = options.cwd ?? process.cwd();
   const stdout = options.stdout ?? process.stdout;

@@ -159,10 +159,35 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     }
   });
 
-  for (const { skill, skillMd } of interactive) {
-    test(`${skill}: hot-path AUQ contract pointer present in always-loaded SKILL.md startup`, () => {
+  const HOT_PATH_AUQ_MARKERS: Array<{ name: string; re: RegExp }> = [
+    { name: 'ELI10:', re: /ELI10\s*:/i },
+    { name: 'Recommendation: ... because ...', re: /Recommendation:\s*\S[^,;]*\bbecause\b\s+\S[^,;]*/i },
+    { name: 'Pros / cons:', re: /Pros\s*\/\s*cons\s*:/i },
+    { name: '✅', re: /✅/ },
+    { name: '❌', re: /❌/ },
+    { name: 'Net:', re: /Net\s*:/i },
+    { name: 'option label: (recommended)', re: /option label:\s*\(recommended\)/i },
+    { name: 'options differ in kind', re: /options differ in kind/i },
+    { name: 'question-tuning pointer and marker separated', re: /QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`/ },
+  ];
+
+  // Select every skill that ships the shared sections/preamble.md (tier >= 2) from
+  // filesystem layout, independent of the AUQ text being asserted.
+  const sharedPreambleSkills = skills.filter(s =>
+    fs.existsSync(path.join(ROOT, s.skill, 'sections', SHARED_PREAMBLE_FILE)),
+  );
+  test('every tier-2+ skill shipping shared sections/preamble.md is covered', () => {
+    expect(sharedPreambleSkills.length).toBeGreaterThanOrEqual(EXPECTED_INTERACTIVE.length);
+  });
+
+  for (const { skill, skillMd } of sharedPreambleSkills) {
+    test(`${skill}: hot-path AUQ contract pointer and compact format markers present in always-loaded SKILL.md startup`, () => {
       const body = readSkillStartup(skillMd);
       expect(body).toMatch(HOT_PATH_AUQ_POINTER);
+      const auqLine = body.split('\n').find(s => s.startsWith('- Ask one decision per')) ?? '';
+      for (const m of HOT_PATH_AUQ_MARKERS) {
+        expect(auqLine, `${skill} missing hot-path AUQ marker ${m.name} on AskUserQuestion line`).toMatch(m.re);
+      }
     });
   }
 

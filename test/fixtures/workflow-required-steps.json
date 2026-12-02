@@ -117,17 +117,22 @@
       ]
     },
     "ship": {
-      "SKILL.md": [
+      "SKILL.md": [],
+      "sections/preflight.md": [
         "## Step 0: Detect platform and base branch",
         "## Step 0.9: Apple target detection",
         "## Step 1: Pre-flight",
         "## Step 2: Distribution Pipeline Check",
-        "## Step 3: Merge the base branch (BEFORE tests)",
+        "## Step 3: Merge the base branch (BEFORE tests)"
+      ],
+      "sections/release-prep.md": [
         "## Step 11.5: Bind the reviews",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
-        "## Step 15: Commit (bisectable chunks)",
+        "## Step 15: Commit (bisectable chunks)"
+      ],
+      "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
         "### 2. Choose the change route",

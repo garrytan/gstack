@@ -449,16 +449,24 @@ describe('GST-110: OpenClaw serves every registered skill file whole', () => {
 
   test('hybrid and all: every registered SKILL.md is within the limit; a larger skill is an entry naming its full SKILL.md in an unregistered tree of every skill, whose sibling paths resolve; uninstall removes both', () => {
     const d = tmp();
-    for (const mode of ['hybrid', 'all'] as const) {
-      const skills = path.join(d, mode, 'skills');
-      const plain = mode === 'all' ? path.join(skills, OPENCLAW_ALL_TEXTS) : path.join(skills, 'gstack', 'skills');
-      const r = register(opts(d, 'openclaw', { mode, env: { OPENCLAW_STATE_DIR: path.join(d, mode) }, stateRoot: path.join(d, mode, 'state') }));
+    const cases = [
+      { label: 'hybrid', mode: 'hybrid' as const, limit: OPENCLAW_INSTRUCTION_MAX, envExtra: {}, expectEntry: null as string | null },
+      { label: 'hybrid-capped', mode: 'hybrid' as const, limit: 4_000, envExtra: {}, expectEntry: 'gstack-ship' },
+      { label: 'all', mode: 'all' as const, limit: OPENCLAW_INSTRUCTION_MAX, envExtra: { GSTACK_SKILL_PACKS: 'full' }, expectEntry: 'gstack-design-review' },
+    ];
+    for (const c of cases) {
+      const skills = path.join(d, c.label, 'skills');
+      const plain = c.mode === 'all' ? path.join(skills, OPENCLAW_ALL_TEXTS) : path.join(skills, 'gstack', 'skills');
+      const target = c.limit === OPENCLAW_INSTRUCTION_MAX ? TARGETS.openclaw : { ...TARGETS.openclaw, instructionMax: c.limit };
+      const r = register(opts(d, 'openclaw', { mode: c.mode, target, env: { OPENCLAW_STATE_DIR: path.join(d, c.label), ...c.envExtra }, stateRoot: path.join(d, c.label, 'state') }));
       const mds = registered(skills);
-      expect(mds.length, mode).toBe(mode === 'all' ? r.skills : 1 + HYBRID_SKILLS.length);
+      expect(mds.length, c.label).toBe(c.mode === 'all' ? r.skills : 1 + HYBRID_SKILLS.length);
       const entries = mds.filter(md => fs.readFileSync(md, 'utf8').includes(' in full now (every page'));
-      if (mode === 'hybrid') expect(entries.map(md => path.basename(path.dirname(md)))).toContain('gstack-ship');
-      expect(entries.length, mode).toBeGreaterThan(0);
-      for (const md of mds) expect(fs.statSync(md).size, md).toBeLessThanOrEqual(OPENCLAW_INSTRUCTION_MAX);
+      if (c.expectEntry) {
+        expect(entries.map(md => path.basename(path.dirname(md))), c.label).toContain(c.expectEntry);
+        expect(entries.length, c.label).toBeGreaterThan(0);
+      }
+      for (const md of mds) expect(fs.statSync(md).size, md).toBeLessThanOrEqual(c.limit);
       const ledger = readLedger(r.ledger)!.files.map(x => x.path);
       for (const md of entries) {
         const entry = fs.readFileSync(md, 'utf8');
@@ -467,7 +475,7 @@ describe('GST-110: OpenClaw serves every registered skill file whole', () => {
         expect(mds).not.toContain(full);
         expect(files(path.dirname(md))).toEqual(['SKILL.md']);
         const text = fs.readFileSync(full, 'utf8');
-        expect(Buffer.byteLength(text)).toBeGreaterThan(OPENCLAW_INSTRUCTION_MAX);
+        expect(Buffer.byteLength(text)).toBeGreaterThan(c.limit);
         expect(frontmatter(entry)).toBe(frontmatter(text));
         expect(ledger).toContain(full);
       }
@@ -477,19 +485,19 @@ describe('GST-110: OpenClaw serves every registered skill file whole', () => {
           expect(fs.readFileSync(path.join(plain, ref), 'utf8'), ref).not.toContain(' in full now (every page');
         }
       }
-      unregister(path.join(d, mode, 'state'), ROOT, r.id);
-      expect(files(skills), mode).toEqual([]);
+      unregister(path.join(d, c.label, 'state'), ROOT, r.id);
+      expect(files(skills), c.label).toEqual([]);
     }
   }, 180_000);
 
   test('re-registering over a #3555 registration turns each large skill into an entry, removes its old files, and keeps nothing as an edit', () => {
     const d = tmp();
-    const env = { OPENCLAW_STATE_DIR: path.join(d, 'oc') };
-    const old = register(opts(d, 'openclaw', { env, target: { ...TARGETS.openclaw, instructionMax: undefined } }));
-    expect(fs.statSync(path.join(old.dest, 'gstack-ship', 'SKILL.md')).size).toBeGreaterThan(OPENCLAW_INSTRUCTION_MAX);
-    const r = register(opts(d, 'openclaw', { env }));
+    const env = { OPENCLAW_STATE_DIR: path.join(d, 'oc'), GSTACK_SKILL_PACKS: 'full' };
+    const old = register(opts(d, 'openclaw', { mode: 'all', env, target: { ...TARGETS.openclaw, instructionMax: undefined } }));
+    expect(fs.statSync(path.join(old.dest, 'gstack-design-review', 'SKILL.md')).size).toBeGreaterThan(OPENCLAW_INSTRUCTION_MAX);
+    const r = register(opts(d, 'openclaw', { mode: 'all', env }));
     expect([r.id, r.status, r.kept]).toEqual([old.id, 'updated', []]);
-    expect(files(path.join(r.dest, 'gstack-ship'))).toEqual(['SKILL.md']);
+    expect(files(path.join(r.dest, 'gstack-design-review'))).toEqual(['SKILL.md']);
     for (const md of registered(r.dest)) expect(fs.statSync(md).size, md).toBeLessThanOrEqual(OPENCLAW_INSTRUCTION_MAX);
   }, 120_000);
 

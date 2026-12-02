@@ -129,7 +129,7 @@ export async function runShipDocsFault(testName: string, scenario: DocsFault, co
   const seed = docsActorSeeded(scenario) ? seedDocsFirstAttempt(fixture, stateFile) : undefined;
   const report = path.join(fixture.home, 'ship-report.md');
   const phase = path.join(fixture.home, 'phase.md');
-  const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/SKILL.md'), 'utf8');
+  const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/sections/release-prep.md'), 'utf8');
   const start = skeleton.indexOf('## Step 14.5: Documentation audit (every ship)');
   const end = skeleton.indexOf('## Step 15: Commit');
   if (start < 0 || end <= start) throw Error('native parent documentation phase markers moved');

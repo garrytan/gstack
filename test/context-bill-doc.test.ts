@@ -160,7 +160,7 @@ describe("docs/context-bill-measured.json counted-only ledger", () => {
     expect(ceo?.status).toBe("counted");
     if (ceo?.status === "counted") {
       expect(ceo.delta).toContain("+0.0pp");
-      expect(ceo.source_label).toBe("gstack-evals#402");
+      expect(ceo.source_label).toBe("gstack-evals#273");
     }
 
     expect(ledger!.skills["plan-eng-review"]?.status).toBe("pending");

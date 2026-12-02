@@ -14,7 +14,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 // Repo-relative segment runs, so the pre-gate's import graph sees that this
@@ -104,10 +105,24 @@ describe("diagram-render bundle drift", () => {
     "deep: fresh build reproduces committed dist",
     async () => {
       const before = await Bun.file(BUILD_INFO).json();
-      const proc = Bun.spawnSync(["bun", "run", "scripts/build.ts"], { cwd: ROOT, timeout: 120_000 });
-      expect(proc.exitCode).toBe(0);
-      const after = await Bun.file(BUILD_INFO).json();
-      expect(after.sha256).toBe(before.sha256);
+      const stage = mkdtempSync(path.join(os.tmpdir(), "diagram-render-drift-"));
+      try {
+        cpSync(path.join(ROOT, "package.json"), path.join(stage, "package.json"));
+        cpSync(path.join(ROOT, "src"), path.join(stage, "src"), { recursive: true });
+        cpSync(path.join(ROOT, "scripts"), path.join(stage, "scripts"), { recursive: true });
+        mkdirSync(path.join(stage, "dist"), { recursive: true });
+        symlinkSync(nodeModules, path.join(stage, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+        const proc = Bun.spawnSync([process.execPath, "run", "scripts/build.ts"], { cwd: stage, timeout: 120_000 });
+        expect(proc.exitCode).toBe(0);
+        const after = await Bun.file(path.join(stage, "dist", "BUILD_INFO.json")).json();
+        const builtHtml = await Bun.file(path.join(stage, "dist", "diagram-render.html")).bytes();
+        const builtSha = createHash("sha256").update(builtHtml).digest("hex");
+        expect(after.sha256).toBe(before.sha256);
+        expect(after.srcSha256).toBe(before.srcSha256);
+        expect(builtSha).toBe(before.sha256);
+      } finally {
+        rmSync(stage, { recursive: true, force: true });
+      }
     },
     60000,
   );

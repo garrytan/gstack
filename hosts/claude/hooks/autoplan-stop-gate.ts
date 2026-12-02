@@ -35,7 +35,7 @@
  * docs/skill-gates.md.
  */
 import { sessionKind } from './spawn-bin';
-import { PUBLISHED, SKILL, checkRun, missingStep, publishCheck, type Phase } from '../../../lib/autoplan-stop-gate';
+import { PUBLISHED, SKILL, checkRun, isPendingProseDecision, missingStep, publishCheck, type Phase } from '../../../lib/autoplan-stop-gate';
 import { isFinalTurn, sameSkill, skillLoads, turnEnd, type SkillLoad } from '../../../lib/skill-contract';
 import { readSkillSwitch } from '../../../lib/skill-route';
 import {
@@ -75,7 +75,7 @@ function onPublish(p: GatePayload): HookOutput | undefined {
   if (!t) return systemMessage([note(HOOK, 'skipped', p.sessionId, { skill: SKILL, reason: 'unsettled', phase })]);
   const load = skillLoads(t).filter(l => sameSkill(l.skill, SKILL)).pop();
   if (!load) return undefined;
-  const check = checkRun(t, load);
+  const check = checkRun(t, load, { sessionKind: () => sessionKind(Math.min(SESSION_KIND_TIMEOUT_MS, remainingMs())) });
   const refusal = publishCheck(check, phase);
   if (!refusal) return undefined;
   return withRun(p, load, (existing, open, save) => {
@@ -97,8 +97,11 @@ function handle(p: GatePayload): HookOutput | undefined {
   const { t } = settledTranscript(p.transcriptPath, p.raw.last_assistant_message);
   const load = skillLoads(t).filter(l => sameSkill(l.skill, SKILL)).pop();
   if (!load) return undefined;
-  if (!isFinalTurn(turnEnd(t), () => sessionKind(Math.min(SESSION_KIND_TIMEOUT_MS, remainingMs())))) return undefined;
-  const check = checkRun(t, load);
+  let cachedKind: string | undefined;
+  const getKind = () => (cachedKind ??= sessionKind(Math.min(SESSION_KIND_TIMEOUT_MS, remainingMs())));
+  const end = turnEnd(t);
+  if (!isFinalTurn(end, getKind) || isPendingProseDecision(t, load, end.statusLine, getKind)) return undefined;
+  const check = checkRun(t, load, { sessionKind: getKind });
   if (check.pendingAgents.length) return undefined;
   return withRun(p, load, (existing, open, save, h, key) => {
     if (check.mode === 'runner') {

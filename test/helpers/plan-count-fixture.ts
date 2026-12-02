@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { dlopen, FFIType, ptr } from 'bun:ffi';
 import { getHermeticDirs } from './hermetic-env';
 
 export interface NativeReviewState {
@@ -9,17 +10,52 @@ export interface NativeReviewState {
   cleanup(): void;
 }
 const ownedNativeReviewStates = new WeakMap<NativeReviewState, {
-  root: string; realRoot: string; dev: number; ino: number;
+  root: string; realRoot: string; dev: bigint; ino: bigint; winFileId?: string;
 }>();
+
+function readWindowsDirectoryFileId(dir: string): string {
+  const kernel = dlopen('kernel32.dll', {
+    CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
+    GetFileInformationByHandle: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+    GetFileInformationByHandleEx: { args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+    GetLastError: { args: [], returns: FFIType.u32 },
+  });
+  try {
+    const name = Buffer.from(path.toNamespacedPath(dir) + '\0', 'utf16le');
+    // FILE_READ_ATTRIBUTES (0x80), share all (7), OPEN_EXISTING (3),
+    // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT (0x02200000).
+    const handle = kernel.symbols.CreateFileW(ptr(name), 0x80, 7, null, 3, 0x02200000, 0);
+    if (BigInt(handle) === 0xffffffffffffffffn || BigInt(handle) === 0n) {
+      throw new Error(`Autoplan native review state could not be opened (${kernel.symbols.GetLastError()})`);
+    }
+    try {
+      const basic = Buffer.alloc(52);
+      if (!kernel.symbols.GetFileInformationByHandle(handle, ptr(basic))) {
+        throw new Error(`Autoplan native review state could not be inspected (${kernel.symbols.GetLastError()})`);
+      }
+      const attributes = basic.readUInt32LE(0);
+      if ((attributes & 0x10) === 0 || (attributes & 0x400) !== 0) {
+        throw new Error('Autoplan native review state was replaced');
+      }
+      const idInfo = Buffer.alloc(24);
+      if (!kernel.symbols.GetFileInformationByHandleEx(handle, 18, ptr(idInfo), 24)) {
+        throw new Error(`Autoplan native review state file ID unavailable (${kernel.symbols.GetLastError()})`);
+      }
+      return idInfo.toString('hex');
+    } finally { kernel.symbols.CloseHandle(handle); }
+  } finally { kernel.close(); }
+}
 
 /** Only an explicit live constructor-owned state can grant Autoplan artifacts. */
 export function ownedNativeReviewStateRoot(state: NativeReviewState, env: Record<string, string | undefined>): string {
   const owned = ownedNativeReviewStates.get(state);
   if (!owned || env.GSTACK_HOME !== owned.root || env.GSTACK_STATE_ROOT !== owned.root)
     throw new Error('Autoplan artifacts require the matching owned native review state');
-  const stat = fs.lstatSync(owned.root);
+  const stat = fs.lstatSync(owned.root, { bigint: true });
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== owned.dev || stat.ino !== owned.ino ||
-      fs.realpathSync(owned.root) !== owned.realRoot)
+      fs.realpathSync(owned.root) !== owned.realRoot ||
+      (owned.winFileId !== undefined && readWindowsDirectoryFileId(owned.root) !== owned.winFileId))
     throw new Error('Autoplan native review state was replaced');
   return owned.root;
 }
@@ -53,8 +89,9 @@ export function createNativeReviewState(opts: { preconfiguredReviewActor?: boole
     fs.writeFileSync(path.join(stateRoot, 'config.yaml'), config + '\ncodex_reviews: disabled\n');
     // Readers and onboarding writers must agree on the owned state.
     state = { env: { GSTACK_HOME: stateRoot, GSTACK_STATE_ROOT: stateRoot }, cleanup };
-    const stat = fs.lstatSync(stateRoot);
-    ownedNativeReviewStates.set(state, { root: stateRoot, realRoot: fs.realpathSync(stateRoot), dev: stat.dev, ino: stat.ino });
+    const stat = fs.lstatSync(stateRoot, { bigint: true });
+    const winFileId = process.platform === 'win32' ? readWindowsDirectoryFileId(stateRoot) : undefined;
+    ownedNativeReviewStates.set(state, { root: stateRoot, realRoot: fs.realpathSync(stateRoot), dev: stat.dev, ino: stat.ino, winFileId });
     return state;
   } catch (error) {
     cleanup();

@@ -81,13 +81,13 @@ test('/ship passes a lane on its runner summary with three never-merged tests_ra
   const step5 = between(read('ship/sections/tests.md.tmpl'), '## Step 5: Run tests', '## Step 6:');
   expectOrdered(step5, ['`tests_ran: N`', '`tests_ran: 0`', 'ZERO-RUN', '`tests_ran: unknown`', '`count unavailable`', '{{TEST_FAILURE_TRIAGE}}'], 'Step 5 count states');
   expectMentions(compact(step5), [['runner summary', 'not', 'exit 0 alone'], ['zero-run', 'failed lane'], ['never', 'merge']], 'Step 5 count states');
-  const stage4 = compact(between(read('ship/SKILL.md.tmpl'), '### 4. Verify the frozen candidate', '### 5. Report, then push'));
+  const stage4 = compact(between(read('ship/sections/verify-and-push.md.tmpl'), '### 4. Verify the frozen candidate', '### 5. Report, then push'));
   expect(stage4).toMatch(/\| ZERO-RUN[^|]*\|[^|]*STALE-equivalent[^|]*never FRESH/);
   expect(stage4).toMatch(/\| `tests_ran: unknown` \|[^|]*`count unavailable`/);
 });
 
 test('/ship Step 16 stage 5 reports each gate finding with disposition, reason and actor in the auditor posture', () => {
-  const stage5 = compact(between(read('ship/SKILL.md.tmpl'), '### 5. Report, then push', '## Step 17: Push'));
+  const stage5 = compact(between(read('ship/sections/verify-and-push.md.tmpl'), '### 5. Report, then push', '## Step 17: Push'));
   expectTokens(stage5, ['`gate`', '`kept`', '`restored`', '`open`', '`reason`', '`actor`', '`tests_ran`', 'none detected (', 'partial (', 'UNAVAILABLE'], 'Step 16 stage 5');
   expectMentions(stage5, [['evidence', 'examine', 'not', 'defend']], 'Step 16 stage 5');
 });
@@ -112,7 +112,7 @@ test('/ship PR body carries the Gate edits line and per-lane counts, and an open
 });
 
 test('/ship Step 17 stops a spawned or headless session before pushing open gate findings to a ready PR and asks an interactive one once', () => {
-  const step17 = compact(between(read('ship/SKILL.md.tmpl'), '## Step 17: Push', '**Idempotency check:**'));
+  const step17 = compact(between(read('ship/sections/verify-and-push.md.tmpl'), '## Step 17: Push', '**Idempotency check:**'));
   expectOrdered(step17, ['**Open gate findings against an existing ready PR/MR:**', 'gh pr list --head <branch-name> --state open --json number,isDraft',
     '`SESSION_KIND: spawned` or `headless`', '**STOP before pushing.**', 'A) Resolve the open items now', 'B) Publish ready with the `Gate edits: N open` banner'], 'Step 17 ready-PR gate');
   expectMentions(step17, [['record', 'b', 'human-authorised'], ['never', 'convert', 'ready', 'draft'], ['new pr', 'draft', 'no question']], 'Step 17 ready-PR gate');
