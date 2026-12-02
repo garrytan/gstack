@@ -13,12 +13,12 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 89.1 KB (~21,843 tok) | ~2,733 tok | ~2,746 tok (`/office-hours`) |
-| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,951 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.3 KB (~8,562 tok) | 1.2 MB (~298,794 tok) | ~3,807 tok | ~18,832 tok (`/design-review`) |
+| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,948 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.3 KB (~8,562 tok) | 1.2 MB (~298,791 tok) | ~3,807 tok | ~18,832 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 50 opt-in skills omitted), cutting passive session-start frontmatter by ~6,306 tok (74%) vs all 61 shipped top-level skills (pack membership alone: 10 core vs 61 total is ~6,377 tok, 74%).
 
-Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 tok) passive, 14.1 KB (~3,436 tok) body (tracked separately from the 61 top-level skills).
+Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 tok) passive, 14.1 KB (~3,435 tok) body (tracked separately from the 61 top-level skills).
 
 ## Top 10 heaviest invoked bodies
 
@@ -61,7 +61,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/captain` | opt-in | 589 B (~148 tok) | 26.7 KB (~6,528 tok); +1.4 KB preamble | ~65,280 tok | ~163,200 tok | pending counted run |
 | `/benchmark` | opt-in | 402 B (~101 tok) | 25.6 KB (~6,217 tok) | ~62,170 tok | ~155,425 tok | pending counted run |
 | `/gstack-upgrade` | opt-in | 285 B (~71 tok) | 23.5 KB (~5,726 tok) | ~57,260 tok | ~143,150 tok | pending counted run |
-| `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,434 tok) | ~54,340 tok | ~135,850 tok | pending counted run |
+| `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,433 tok) | ~54,330 tok | ~135,825 tok | pending counted run |
 | `/context-restore` | opt-in | 458 B (~115 tok) | 21.5 KB (~5,265 tok); +1.4 KB preamble | ~52,650 tok | ~131,625 tok | pending counted run |
 | `/document-generate` | opt-in | 554 B (~139 tok) | 20.5 KB (~5,012 tok); +1.4 KB preamble | ~50,120 tok | ~125,300 tok | pending counted run |
 | `/skillify` | opt-in | 435 B (~109 tok) | 19.9 KB (~4,864 tok); +1.4 KB preamble | ~48,640 tok | ~121,600 tok | pending counted run |
@@ -87,14 +87,14 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 11.1 KB (~2,726 tok); +1.4 KB preamble | ~27,260 tok | ~68,150 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.1 KB (~2,714 tok); +1.4 KB preamble | ~27,140 tok | ~67,850 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#273](https://github.com/garrytan/gstack-evals/pull/273); [note 4](#measured-eval-notes)) |
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,665 tok) | ~26,650 tok | ~66,625 tok | pending counted run |
-| `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,642 tok) | ~26,420 tok | ~66,050 tok | pending counted run |
+| `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,641 tok) | ~26,410 tok | ~66,025 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 10.3 KB (~2,526 tok); +1.4 KB preamble | ~25,260 tok | ~63,150 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 7.8 KB (~1,916 tok); +1.4 KB preamble | ~19,160 tok | ~47,900 tok | pending counted run |
 | `/ios-sync` | opt-in | 482 B (~121 tok) | 7.2 KB (~1,789 tok); +1.4 KB preamble | ~17,890 tok | ~44,725 tok | pending counted run |
 | `/ios-clean` | opt-in | 457 B (~115 tok) | 7.1 KB (~1,762 tok); +1.4 KB preamble | ~17,620 tok | ~44,050 tok | pending counted run |
-| `/build-check` | opt-in | 472 B (~118 tok) | 7.0 KB (~1,712 tok) | ~17,120 tok | ~42,800 tok | pending counted run |
+| `/build-check` | opt-in | 472 B (~118 tok) | 7.0 KB (~1,711 tok) | ~17,110 tok | ~42,775 tok | pending counted run |
 | `/learn` | opt-in | 384 B (~96 tok) | 6.9 KB (~1,709 tok); +1.4 KB preamble | ~17,090 tok | ~42,725 tok | pending counted run |
 | `/write-skill` | opt-in | 501 B (~126 tok) | 6.9 KB (~1,702 tok); +1.4 KB preamble | ~17,020 tok | ~42,550 tok | pending counted run |
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,635 tok); +1.4 KB preamble | ~16,350 tok | ~40,875 tok | pending counted run |
