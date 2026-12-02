@@ -55,7 +55,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   // Explicit model pins (--model gpt, --model gpt-6.2-astra, --claude-model claude-opus-5-5)
   // still append their requested model-specific overlay so opted-in model tuning works.
   const hostDefault = getHostConfig(ctx.host).defaultModel;
-  if (ctx.model && (ctx.explicitModel || ctx.model !== hostDefault)) {
+  if (ctx.model && (ctx.model !== hostDefault || (ctx.explicitModel && ctx.model !== 'claude'))) {
     const overlay = generateModelOverlay(ctx);
     if (overlay) return `${stub}\n\n${overlay}`;
   }

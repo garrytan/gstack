@@ -1086,10 +1086,12 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(result.outputPath, result.content, 'skill', host);
         if (result.autoplanSibling) {
           const siblingDir = path.basename(path.dirname(result.outputPath));
-          const siblingContent = result.content.replaceAll(
-            `installed \`${siblingDir}\` SKILL.md directory`,
-            'installed `gstack-autoplan` SKILL.md directory',
-          );
+          const siblingContent = skillDir === 'plan-eng-review'
+            ? result.content
+            : result.content.replaceAll(
+                `installed \`${siblingDir}\` SKILL.md directory`,
+                'installed `gstack-autoplan` SKILL.md directory',
+              );
           emit(result.autoplanSibling, siblingContent, 'skill', host);
         }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
