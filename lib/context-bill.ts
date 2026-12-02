@@ -523,6 +523,7 @@ export function parseSkill(
   tokensOf: TokensOf = estimateTokensOf,
   billedRoot: string = skillDir,
   unpricedTokensOf: TokensOf = tokensOf,
+  skipTotalMd: boolean = false,
 ): SkillBill {
   const skillMdPath = path.join(skillDir, "SKILL.md");
   const text = fs.readFileSync(skillMdPath, "utf8");
@@ -550,7 +551,9 @@ export function parseSkill(
   }
 
   const forcedPreamble = detectForcedPreamble(skillDir, text, tokensOf);
-  const total = totalMd(skillDir, unpricedTokensOf, billedRoot);
+  const total = skipTotalMd
+    ? { bytes: skillMdBytes, tokens: skillMdTokens }
+    : totalMd(skillDir, unpricedTokensOf, billedRoot);
   const eagerBytes = skillMdBytes + sumBytes(forcedRefs);
   const eagerTokens = skillMdTokens + sumTokens(forcedRefs);
   const invokedBytes = eagerBytes + (forcedPreamble ? forcedPreamble.bytes : 0);
@@ -1066,6 +1069,7 @@ interface MarkdownDirSelection {
   allCanonicalIds: string[];
   rootRouterDir: string | null;
   rootRouterRequested: boolean;
+  ambiguousMatches: string[];
   skillNotFound: boolean;
 }
 
@@ -1137,11 +1141,13 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
   }
 
   const canonical = [...byReal.values()];
+  const rawAliasToCanonical = new Map<string, (typeof topLevel)[number]>();
   const aliasToCanonical = new Map<string, (typeof topLevel)[number]>();
   const dedupedAliases: string[] = [];
   for (const entry of topLevel) {
     const target = byReal.get(entry.real);
     if (target && target.dir !== entry.dir) {
+      rawAliasToCanonical.set(entry.id, target);
       aliasToCanonical.set(normalizeSkillKey(entry.id), target);
       dedupedAliases.push(`${entry.id} -> ${target.id}`);
     }
@@ -1157,11 +1163,13 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
       allCanonicalIds,
       rootRouterDir,
       rootRouterRequested: false,
+      ambiguousMatches: [],
       skillNotFound: false,
     };
   }
 
   const trimmed = skillFilter.trim();
+  const stripped = trimmed.replace(/^\/+/, "");
   const normalized = normalizeSkillKey(trimmed);
   const matchesRouter =
     rootRouterDir !== null &&
@@ -1170,26 +1178,53 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
       trimmed === "/gstack" ||
       (rootRouterName !== null && (trimmed === rootRouterName || trimmed === `/${rootRouterName}`)));
 
-  const aliasMatch = aliasToCanonical.get(normalized);
-  const matched = canonical.filter(
-    (c) =>
-      c.id === trimmed ||
-      c.fmName === trimmed ||
-      normalizeSkillKey(c.id) === normalized ||
-      (c.fmName !== null && normalizeSkillKey(c.fmName) === normalized) ||
-      (aliasMatch !== undefined && c.dir === aliasMatch.dir),
-  );
-  if (matched.length > 0) {
+  const pick = (items: typeof canonical): MarkdownDirSelection => {
+    if (items.length === 1) {
+      return {
+        selectedDirs: [items[0].dir],
+        selectedCanonicalIds: [items[0].id],
+        dedupedAliases,
+        allCanonicalIds,
+        rootRouterDir,
+        rootRouterRequested: false,
+        ambiguousMatches: [],
+        skillNotFound: false,
+      };
+    }
     return {
-      selectedDirs: matched.map((m) => m.dir),
-      selectedCanonicalIds: matched.map((m) => m.id),
+      selectedDirs: [],
+      selectedCanonicalIds: [],
       dedupedAliases,
       allCanonicalIds,
       rootRouterDir,
       rootRouterRequested: false,
+      ambiguousMatches: items.map((m) => m.id).sort(),
       skillNotFound: false,
     };
-  }
+  };
+
+  // 1. Exact directory name match (prevents personal "review" + "gstack-review" collision).
+  const exactDir = canonical.filter((c) => c.id === trimmed || c.id === stripped);
+  if (exactDir.length > 0) return pick(exactDir);
+
+  // 2. Exact symlink alias directory match.
+  const exactAlias = rawAliasToCanonical.get(trimmed) ?? rawAliasToCanonical.get(stripped);
+  if (exactAlias) return pick([exactAlias]);
+
+  // 3. Exact frontmatter name match.
+  const exactFm = canonical.filter((c) => c.fmName === trimmed || c.fmName === stripped);
+  if (exactFm.length > 0) return pick(exactFm);
+
+  // 4. Normalized fallback (prefix-stripped) — refuses ambiguous multi-skill matches.
+  const aliasMatch = aliasToCanonical.get(normalized);
+  const normMatches = canonical.filter(
+    (c) =>
+      normalizeSkillKey(c.id) === normalized ||
+      (c.fmName !== null && normalizeSkillKey(c.fmName) === normalized) ||
+      (aliasMatch !== undefined && c.dir === aliasMatch.dir),
+  );
+  if (normMatches.length > 0) return pick(normMatches);
+
   return {
     selectedDirs: [],
     selectedCanonicalIds: [],
@@ -1197,6 +1232,7 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
     allCanonicalIds,
     rootRouterDir,
     rootRouterRequested: matchesRouter,
+    ambiguousMatches: [],
     skillNotFound: !matchesRouter,
   };
 }
@@ -1224,20 +1260,48 @@ export function exactSendSetForMarkdown(
   const render = realDirectory(path.join(stateRoot, "render"));
   const globalApproved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
 
+  const isSafeSkillDirName = (n: string): boolean =>
+    n.length > 0 && n !== "." && n !== ".." && !n.includes("/") && !n.includes("\\") && !n.startsWith(".");
+
+  const safeChildDir = (base: string, name: string): string | undefined => {
+    if (!isSafeSkillDirName(name)) return undefined;
+    const candidate = path.join(base, name);
+    if (path.dirname(candidate) !== base) return undefined;
+    return realDirectory(candidate);
+  };
+
   const renderHostDirs: string[] = [];
   if (render) {
     renderHostDirs.push(render);
     try {
       for (const entry of fs.readdirSync(render, { withFileTypes: true })) {
-        if (entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith(".")) {
-          const hostDir = realDirectory(path.join(render, entry.name));
-          if (hostDir) renderHostDirs.push(hostDir);
+        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+        const hostDir = realDirectory(path.join(render, entry.name));
+        if (!hostDir) continue;
+        if (entry.name === "installs") {
+          try {
+            for (const inst of fs.readdirSync(hostDir, { withFileTypes: true })) {
+              if (!inst.isDirectory() || inst.isSymbolicLink() || inst.name.startsWith(".")) continue;
+              const instDir = realDirectory(path.join(hostDir, inst.name));
+              if (!instDir) continue;
+              renderHostDirs.push(instDir);
+              const codexSkills = realDirectory(path.join(instDir, ".agents", "skills"));
+              if (codexSkills) renderHostDirs.push(codexSkills);
+            }
+          } catch {
+            // Unreadable installs directory leaves per-install roots empty.
+          }
+          continue;
         }
+        renderHostDirs.push(hostDir);
+        const hostCodexSkills = realDirectory(path.join(hostDir, ".agents", "skills"));
+        if (hostCodexSkills) renderHostDirs.push(hostCodexSkills);
       }
     } catch {
       // Unreadable render directory leaves host subdirs empty.
     }
   }
+  const devRenderedDir = checkout ? realDirectory(path.join(checkout, ".claude", "gstack-rendered")) : undefined;
 
   const considerFile = (
     lexicalPath: string,
@@ -1253,10 +1317,6 @@ export function exactSendSetForMarkdown(
       return null;
     }
     if (!st.isFile() || !real.endsWith(".md")) return null;
-    if (approvedReal.has(real)) {
-      if (isFrontmatterSource) frontmatter.add(real);
-      return real;
-    }
     const permitted = globalApproved.some((d) => encloses(d, real)) && isPermitted(real);
     if (!permitted) {
       if (!refusedReal.has(real)) {
@@ -1271,6 +1331,10 @@ export function exactSendSetForMarkdown(
         });
       }
       return null;
+    }
+    if (approvedReal.has(real)) {
+      if (isFrontmatterSource) frontmatter.add(real);
+      return real;
     }
     approvedReal.add(real);
     if (isFrontmatterSource) frontmatter.add(real);
@@ -1295,14 +1359,17 @@ export function exactSendSetForMarkdown(
     }
     const relSkill = path.relative(resolved, dir).split(path.sep).join("/");
     const isRootRouter = relSkill === "" || relSkill === "_gstack-command";
-    const skillNames = isRootRouter ? [] : [...new Set([relSkill, normalizeSkillKey(relSkill)])];
+    const skillNames = isRootRouter
+      ? []
+      : [...new Set([relSkill, normalizeSkillKey(relSkill)])].filter(isSafeSkillDirName);
     const skillSourceRoots = [
       skillDirReal,
       ...(isRootRouter
-        ? [checkout, ...renderHostDirs]
+        ? [checkout, devRenderedDir, ...renderHostDirs]
         : [
-            ...skillNames.map((n) => (checkout ? realDirectory(path.join(checkout, n)) : undefined)),
-            ...renderHostDirs.flatMap((h) => skillNames.map((n) => realDirectory(path.join(h, n)))),
+            ...skillNames.map((n) => (checkout ? safeChildDir(checkout, n) : undefined)),
+            ...skillNames.map((n) => (devRenderedDir ? safeChildDir(devRenderedDir, n) : undefined)),
+            ...renderHostDirs.flatMap((h) => skillNames.map((n) => safeChildDir(h, n))),
           ]),
     ].filter((d): d is string => d !== undefined);
     const uniqueSourceRoots = [...new Set(skillSourceRoots)];
@@ -1376,6 +1443,7 @@ function buildMarkdownBill(
       tokensOf,
       resolved,
       estimateTokensOf,
+      true,
     ),
   );
   const total = skills.reduce((n, s) => n + s.totalMdBytes, 0);
@@ -1924,6 +1992,12 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
       const selection = resolveMarkdownDirs(tree, flags.skill);
       if (selection.rootRouterRequested) {
         stderr.write(`Skill "${flags.skill}" is the root router SKILL.md, not a top-level skill.\n`);
+        return 2;
+      }
+      if (selection.ambiguousMatches.length > 0) {
+        stderr.write(
+          `Ambiguous skill "${flags.skill}" matches multiple directories (${selection.ambiguousMatches.join(", ")}); pass the exact folder name.\n`,
+        );
         return 2;
       }
       if (selection.skillNotFound) {

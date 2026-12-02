@@ -22,6 +22,7 @@ import {
   RE_READ_TURNS,
   renderContextBillMarkdown,
   validateMeasuredLedger,
+  writeFileAtomic,
   type MeasuredLedger,
 } from "../lib/context-bill";
 import { skillCensus } from "./helpers/skill-census";
@@ -536,9 +537,9 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       ).toBe(1);
       expect(cErr.text()).toContain("refused to check offline or mixed estimates");
 
-      // Missing forced preamble/ref is surfaced in rendered Markdown.
+      // Missing forced preamble/ref is surfaced as code spans in rendered Markdown.
       const rendered = fs.readFileSync(target, "utf8");
-      expect(rendered).toContain("missing: sections/preamble.md, references/missing.md");
+      expect(rendered).toContain("missing: `sections/preamble.md`, `references/missing.md`");
 
       // Root router --skill gives a clear error instead of empty-tree error.
       const rErr = capture();
@@ -735,6 +736,96 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const routerSend = exactSendSetForMarkdown(routerRepo, { stateRoot });
       expect(routerSend.files.some((f) => f.real.endsWith("README.md"))).toBe(false);
       expect(routerSend.refused.some((f) => f.real.endsWith("README.md"))).toBe(true);
+    });
+  });
+
+  it("blocks gstack-./gstack-.. traversal, supports per-install and dev-setup renders, prefers exact --skill match, and preserves file mode", async () => {
+    await withTempDirAsync("context-bill-option-a-", async (tmp) => {
+      const stateRoot = path.join(tmp, "state");
+      const claudeInst = path.join(stateRoot, "render", "installs", "claude-12345", "review");
+      const codexInst = path.join(stateRoot, "render", "installs", "codex-99999", ".agents", "skills", "qa");
+      fs.mkdirSync(claudeInst, { recursive: true });
+      fs.mkdirSync(codexInst, { recursive: true });
+      fs.writeFileSync(path.join(claudeInst, "SKILL.md"), "---\nname: review\ndescription: Review\n---\nBody.\n");
+      fs.writeFileSync(path.join(codexInst, "SKILL.md"), "---\nname: qa\ndescription: QA\n---\nBody.\n");
+
+      const tree = path.join(tmp, "skills");
+      const checkout = path.join(tree, "gstack");
+      fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, ".claude", "gstack-rendered", "ship"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "other"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(checkout, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(checkout, "SKILL.md"), "---\nname: gstack\ndescription: Router\n---\nRouter.\n");
+      fs.writeFileSync(path.join(checkout, "other", "SKILL.md"), "---\nname: other\ndescription: Other\n---\nSecret.\n");
+      fs.writeFileSync(
+        path.join(checkout, ".claude", "gstack-rendered", "ship", "SKILL.md"),
+        "---\nname: gstack-ship\ndescription: Ship\n---\nBrain-aware body.\n",
+      );
+
+      // 1. Per-install claude/codex renders + dev-setup gstack-rendered are all accepted.
+      fs.mkdirSync(path.join(tree, "review"), { recursive: true });
+      fs.mkdirSync(path.join(tree, "qa"), { recursive: true });
+      fs.mkdirSync(path.join(tree, "ship"), { recursive: true });
+      fs.symlinkSync(path.join(claudeInst, "SKILL.md"), path.join(tree, "review", "SKILL.md"));
+      fs.symlinkSync(path.join(codexInst, "SKILL.md"), path.join(tree, "qa", "SKILL.md"));
+      fs.symlinkSync(path.join(checkout, ".claude", "gstack-rendered", "ship", "SKILL.md"), path.join(tree, "ship", "SKILL.md"));
+
+      const goodSend = exactSendSetForMarkdown(tree, { stateRoot });
+      expect(goodSend.refused).toEqual([]);
+      expect(goodSend.files.map((f) => f.real).sort()).toEqual(
+        [
+          fs.realpathSync(path.join(claudeInst, "SKILL.md")),
+          fs.realpathSync(path.join(codexInst, "SKILL.md")),
+          fs.realpathSync(path.join(checkout, ".claude", "gstack-rendered", "ship", "SKILL.md")),
+        ].sort(),
+      );
+
+      // 2. gstack-. and gstack-.. must NOT expand source roots to checkout or render parents.
+      fs.mkdirSync(path.join(tree, "gstack-."), { recursive: true });
+      fs.mkdirSync(path.join(tree, "gstack-.."), { recursive: true });
+      fs.symlinkSync(path.join(checkout, "other", "SKILL.md"), path.join(tree, "gstack-.", "SKILL.md"));
+      fs.symlinkSync(path.join(claudeInst, "SKILL.md"), path.join(tree, "gstack-..", "SKILL.md"));
+      const dotSend = exactSendSetForMarkdown(tree, { skill: "gstack-.", stateRoot });
+      expect(dotSend.files).toEqual([]);
+      expect(dotSend.refused.length).toBe(1);
+      const dotDotSend = exactSendSetForMarkdown(tree, { skill: "gstack-..", stateRoot });
+      expect(dotDotSend.files).toEqual([]);
+      expect(dotDotSend.refused.length).toBe(1);
+
+      // 3. Coexisting personal "review" and prefixed "gstack-review": exact folder match sends only that one skill.
+      const collisionTree = path.join(tmp, "collision");
+      writeSkill(collisionTree, "review", "Personal review skill.\n");
+      writeSkill(collisionTree, "gstack-review", "Prefixed gstack review skill.\n");
+      const onlyPrefixed = exactSendSetForMarkdown(collisionTree, { skill: "gstack-review", stateRoot });
+      expect(onlyPrefixed.files.map((f) => path.relative(collisionTree, f.path).split(path.sep).join("/"))).toEqual([
+        "gstack-review/SKILL.md",
+      ]);
+      const onlyPersonal = exactSendSetForMarkdown(collisionTree, { skill: "review", stateRoot });
+      expect(onlyPersonal.files.map((f) => path.relative(collisionTree, f.path).split(path.sep).join("/"))).toEqual([
+        "review/SKILL.md",
+      ]);
+
+      // 4. Disallowed symlink to an already-approved reference stays refused (order-independent).
+      const orderTree = path.join(tmp, "order");
+      writeSkill(orderTree, "alpha", "Load `references/shared.md` for every invocation.\n", {
+        refFile: { name: "shared.md", content: "Shared ref.\n" },
+      });
+      fs.mkdirSync(path.join(orderTree, "beta"), { recursive: true });
+      fs.symlinkSync(path.join(orderTree, "alpha", "references", "shared.md"), path.join(orderTree, "beta", "SKILL.md"));
+      const orderSend = exactSendSetForMarkdown(orderTree, { stateRoot });
+      const sharedReal = fs.realpathSync(path.join(orderTree, "alpha", "references", "shared.md"));
+      expect(orderSend.frontmatter.has(sharedReal)).toBe(false);
+      expect(orderSend.refused.some((f) => f.real === sharedReal)).toBe(true);
+
+      // 5. writeFileAtomic preserves 0600 permissions on an existing private file.
+      const privFile = path.join(tmp, "private.md");
+      fs.writeFileSync(privFile, "old\n", { mode: 0o600 });
+      fs.chmodSync(privFile, 0o600);
+      writeFileAtomic(privFile, "new\n");
+      if (process.platform !== "win32") {
+        expect(fs.statSync(privFile).mode & 0o777).toBe(0o600);
+      }
     });
   });
 });

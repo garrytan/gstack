@@ -609,7 +609,7 @@ function sanitizeInline(text: string): string {
 }
 
 function escapePipe(text: string): string {
-  return sanitizeInline(text).replaceAll("|", "\\|");
+  return sanitizeInline(text).replaceAll("\\", "\\\\").replaceAll("|", "\\|");
 }
 
 function escapeLinkLabel(text: string): string {
@@ -638,7 +638,7 @@ function formatInvokedBreakdown(row: MarkdownSkillRow, exact: boolean): string {
   if (row.preambleBytes > 0) parts.push(`+${fmtBytesCompact(row.preambleBytes)} preamble`);
   if (row.forcedRefsBytes > 0) parts.push(`+${fmtBytesCompact(row.forcedRefsBytes)} refs`);
   if (row.missingForced.length > 0) {
-    parts.push(`missing: ${row.missingForced.map(escapePipe).join(", ")}`);
+    parts.push(`missing: ${row.missingForced.map(formatCodeCell).join(", ")}`);
   }
   const base = fmtSizeCell(row.invokedBytes, row.invokedTokens, exact);
   return parts.length ? `${base}; ${parts.join(", ")}` : base;
@@ -891,9 +891,23 @@ export function firstDiffLine(
 export function writeFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  let existingMode: number | undefined;
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isFile()) existingMode = st.mode & 0o777;
+  } catch {
+    existingMode = undefined;
+  }
   const tmp = path.join(dir, `.context-bill.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`);
   try {
-    fs.writeFileSync(tmp, content, { encoding: "utf8", flag: "wx" });
+    fs.writeFileSync(tmp, content, { encoding: "utf8", flag: "wx", ...(existingMode !== undefined ? { mode: existingMode } : {}) });
+    if (existingMode !== undefined) {
+      try {
+        fs.chmodSync(tmp, existingMode);
+      } catch {
+        // Ignore chmod failures on filesystems that do not support POSIX modes.
+      }
+    }
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try {
