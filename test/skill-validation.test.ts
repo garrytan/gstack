@@ -787,6 +787,31 @@ describe('office-hours skill structure', () => {
     expect(content).toContain('What I noticed about how you think');
   });
 
+  test('includes Theory of Mind cold-consumer checks across Phase 5 and Phase 2 without adding a 7th forcing question', () => {
+    const sections = path.join(ROOT, 'office-hours', 'sections');
+    const handoff = fs.readFileSync(path.join(sections, 'design-and-handoff.md'), 'utf-8');
+    const startup = fs.readFileSync(path.join(sections, 'phase-2a-startup-diagnostic.md'), 'utf-8');
+    const builder = fs.readFileSync(path.join(sections, 'phase-2b-builder-brainstorm.md'), 'utf-8');
+
+    const concisionIdx = handoff.indexOf('**Decision-record concision.**');
+    const tomIdx = handoff.indexOf('**Theory of Mind (cold-consumer check).**');
+    const templateIdx = handoff.indexOf('### Startup mode design doc template:');
+    expect(concisionIdx).toBeGreaterThan(-1);
+    expect(tomIdx).toBeGreaterThan(concisionIdx);
+    expect(templateIdx).toBeGreaterThan(tomIdx);
+    expect(handoff).toContain('zero chat history');
+    expect(handoff).toContain('not session chronology');
+    expect(handoff).toContain('After drafting (before spec review)');
+
+    const forcingHeaders = startup.match(/^#### Q\d+:/gm) ?? [];
+    expect(forcingHeaders).toEqual(['#### Q1:', '#### Q2:', '#### Q3:', '#### Q4:', '#### Q5:', '#### Q6:']);
+    expect(startup).toContain('**Cold-user push:**');
+    expect(startup).toContain('without a walkthrough');
+
+    expect(builder).toContain('Cold-reader follow-up:');
+    expect(builder).toContain('open it cold with none of your backstory');
+  });
+
   test('contains golden age framing', () => {
     expect(content).toContain('golden age');
   });

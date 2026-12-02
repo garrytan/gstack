@@ -106,6 +106,21 @@ resurrected full section that re-argues the case; omit template sections that
 are empty or that restate what's already settled. No page cap — extra length
 must come from genuinely open questions, not template completeness.
 
+**Theory of Mind (cold-consumer check).** Before drafting, model the next
+consumer who will open this design doc cold — `/plan-eng-review`, a teammate,
+or a fresh agent session with zero chat history:
+1. Who is this for, and when will they see it?
+2. What context ships with the doc, and what stayed trapped in this conversation?
+3. How do we make sure the doc makes complete sense on its own?
+
+**Write for the target system's current state, not session chronology:** put
+the settled design, invariants, and concrete decisions up front; do not narrate
+how the conversation wandered, earlier pivots, or why deleted draft ideas used
+to exist. **After drafting (before spec review):** re-read the finished doc as
+a cold consumer and cut anything that only makes sense to someone who watched
+the chat — dangling references ("as we discussed", "the earlier option"),
+unexplained shorthand or acronyms, or chat-history artifacts.
+
 After writing, tell the user:
 **"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /plan-eng-review) will find it automatically."**
 
