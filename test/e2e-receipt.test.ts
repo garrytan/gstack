@@ -703,7 +703,7 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
     expect(alive).toBe(false);
   });
 
-  test('bundled Stripe twin enforces schema-required success_url', async () => {
+  test('bundled Stripe twin enforces schema-required success_url and scalar currency', async () => {
     const { startStripeTwin } = await import('./fixtures/digital-twin/stripe-webhook/stripe-twin');
     const twin = startStripeTwin(5_000);
     try {
@@ -718,10 +718,118 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
         }),
       });
       expect(res.status).toBe(422);
-      const data = await res.json() as { pointer?: string };
-      expect(data.pointer).toBe('/success_url');
+      expect(((await res.json()) as { pointer?: string }).pointer).toBe('/success_url');
+
+      const arrCur = await fetch(`${twin.url}/v1/checkout/sessions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer sk_test_demo_001', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'payment',
+          customer_email: 'alex@example.test',
+          success_url: 'http://127.0.0.1/ok',
+          cancel_url: 'http://127.0.0.1/cancel',
+          line_items: [{ quantity: 1, price_data: { currency: ['usd'], unit_amount: 1999, product_data: { name: 'Credits' } } }],
+        }),
+      });
+      expect(arrCur.status).toBe(422);
+      expect(((await arrCur.json()) as { pointer?: string }).pointer).toBe('/line_items/0/price_data/currency');
     } finally {
       twin.stop();
     }
+  });
+
+  test('Pass 3 hardening: obs cleanup, verify/summarize secret scan, bun .env isolation, missing URL/zero-expected/unknown-kind, untracked dirty, symlinked state root, credential-safe loopback error', () => {
+    // 1. Verdict invariants: missing base_url, expected_requests=0, unknown contract kind, argv hash binding.
+    const base = makeBaseReceipt();
+    const noUrl = makeBaseReceipt({ twins: [{ ...base.twins[0]!, base_url: undefined }] });
+    expect(evaluateE2eVerdict(noUrl)).toMatchObject({ status: 'inconclusive', reason: 'E2E_CONTRACT_UNVERIFIED', exit_code: 4 });
+    const zeroExpected = makeBaseReceipt({ twins: [{ ...base.twins[0]!, expected_requests: 0, requests_observed: 0 }] });
+    expect(evaluateE2eVerdict(zeroExpected)).toMatchObject({ status: 'fail', reason: 'E2E_TWIN_UNUSED', exit_code: 1 });
+    const badKind = makeBaseReceipt({ twins: [{ ...base.twins[0]!, contract_manifest: [{ path: 'a.json', sha256: 'c'.repeat(64), kind: 'custom' as any }] }] });
+    expect(evaluateE2eVerdict(badKind)).toMatchObject({ status: 'inconclusive', reason: 'E2E_CONTRACT_UNVERIFIED', exit_code: 4 });
+    const alteredArgv = { ...base, command: { ...base.command, argv: ['echo', 'forged'] } };
+    expect(evaluateE2eVerdict(alteredArgv, { checkArtifactHash: true })).toMatchObject({ status: 'inconclusive', reason: 'E2E_STALE_RECEIPT', exit_code: 4 });
+
+    // 2. CLI: obs dir deleted on normal pass (unscanned trace.json removed) + verify/summarize secret scan + bun .env isolation.
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-p3-');
+    const outDir = path.join(stateRoot, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const leakedEnvSecret = ['sk', 'live', '99X8yZ7wV6uT5sR4qP3oN2mL1kJ0'].join('_');
+    fs.writeFileSync(path.join(repoDir, '.env'), `STRIPE_SECRET_KEY=${leakedEnvSecret}\n`);
+    const envGit = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+    expect(spawnSync('git', ['add', '.env'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000, env: envGit }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-q', '-m', 'add synthetic .env'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000, env: envGit }).status).toBe(0);
+    const traceScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "if (process.env.STRIPE_SECRET_KEY) process.exit(8);",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'trace.json'),'{\"raw\":true}');",
+      "const recs=[{type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',strict_contract_validation:true,contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},{type:'twin_request',service:'stripe',base_url:'http://127.0.0.1:4123'},{type:'scenario',id:'s1',status:'pass'},{type:'run_meta',no_claim:'local only'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(nl)+nl);",
+    ].join('');
+    const rPass = runCli(
+      ['run', '--suite', 'clean', '--out', outDir, '--json', '--', process.execPath, '-e', traceScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rPass.status, rPass.stderr).toBe(0);
+    const passJson = JSON.parse(rPass.stdout);
+    expect(fs.existsSync(path.join(path.dirname(passJson.receipt_path), 'obs'))).toBe(false);
+
+    // 3. verify & summarize refuse a receipt file containing a secret without echoing it.
+    const badReceiptPath = path.join(stateRoot, 'leaky-receipt.json');
+    fs.writeFileSync(badReceiptPath, JSON.stringify({ ...passJson.receipt, no_claim: `leaked ${leakedEnvSecret}` }));
+    const rSecSum = runCli(['summarize', badReceiptPath, '--json'], { cwd: repoDir });
+    expect(rSecSum.status).toBe(1);
+    expect(rSecSum.stdout).not.toContain(leakedEnvSecret);
+    expect(rSecSum.stderr).not.toContain(leakedEnvSecret);
+    expect(JSON.parse(rSecSum.stdout).verdict.reason).toBe('E2E_SECRET_DETECTED');
+
+    // 4. Malformed twin_violation missing service fails closed as E2E_CONTRACT_UNVERIFIED.
+    const badViolScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "const recs=[{type:'twin_violation',detail:'missing service'},{type:'scenario',id:'s1',status:'pass'},{type:'run_meta',no_claim:'local'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(nl)+nl);",
+    ].join('');
+    const rBadViol = runCli(
+      ['run', '--suite', 'badviol', '--out', outDir, '--json', '--', process.execPath, '-e', badViolScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rBadViol.status).toBe(4);
+    expect(JSON.parse(rBadViol.stdout).verdict.reason).toBe('E2E_CONTRACT_UNVERIFIED');
+
+    // 5. Untracked file inside repo triggers E2E_TREE_DIRTY.
+    fs.writeFileSync(path.join(repoDir, 'untracked-feature.txt'), 'not committed');
+    const rUntracked = runCli(
+      ['run', '--suite', 'untracked', '--out', outDir, '--json', '--', process.execPath, '-e', traceScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rUntracked.status).toBe(4);
+    expect(JSON.parse(rUntracked.stdout).verdict.reason).toBe('E2E_TREE_DIRTY');
+    fs.rmSync(path.join(repoDir, 'untracked-feature.txt'));
+
+    // 6. Symlinked GSTACK_STATE_ROOT works on default run.
+    if (process.platform !== 'win32') {
+      const symState = path.join(stateRoot, 'sym-state');
+      const realState = path.join(stateRoot, 'real-state');
+      fs.mkdirSync(realState, { recursive: true });
+      fs.symlinkSync(realState, symState);
+      const rSym = runCli(
+        ['run', '--suite', 'symstate', '--json', '--', process.execPath, '-e', traceScript],
+        { cwd: repoDir, env: { GSTACK_STATE_ROOT: symState } },
+      );
+      expect(rSym.status, rSym.stderr).toBe(0);
+    }
+
+    // 7. app-driver loopback error does not leak embedded URL credentials.
+    const fakeCred = 'superSecretPass987';
+    const credUrl = ['http://', 'user', ':', fakeCred, '@127.0.0.1:41234'].join('');
+    const refused = spawnSync(process.execPath, [...bunIsolationArgs(), APP_DRIVER_PATH], {
+      cwd: path.dirname(APP_DRIVER_PATH),
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, STRIPE_API_BASE: credUrl },
+    });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('E2E_NON_LOOPBACK_TWIN');
+    expect(refused.stderr).not.toContain(fakeCred);
   });
 });

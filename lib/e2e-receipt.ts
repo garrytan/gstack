@@ -225,6 +225,7 @@ export function computeArtifactSha256(receipt: Omit<E2eReceipt, 'artifact_sha256
     schema_version: receipt.schema_version, kind: receipt.kind, suite: receipt.suite, execution_mode: receipt.execution_mode,
     repo: { tree_sha: receipt.repo.tree_sha, tree_dirty: receipt.repo.tree_dirty },
     command: {
+      argv: [...(receipt.command.argv ?? [])], cwd: receipt.command.cwd,
       exit_code: receipt.command.exit_code, signal: receipt.command.signal, timed_out: receipt.command.timed_out,
       log_oversize: Boolean(receipt.command.log_oversize), obs_malformed: Boolean(receipt.command.obs_malformed),
     },
@@ -270,6 +271,7 @@ export function evaluateContractParity(
 }
 
 export const VALID_SCENARIO_STATUSES = new Set<string>(['pass', 'fail', 'error', 'skip']);
+export const VALID_CONTRACT_KINDS = new Set<string>(['openapi', 'json-schema', 'synthetic-cassette', 'pact']);
 
 export interface EvaluateOptions {
   expectedTreeSha?: string; repoRoot?: string; maxParityAgeDays?: number;
@@ -312,7 +314,7 @@ function checkRuntimeFailures(
   for (const req of reqTwins) {
     if (!twinByService.has(req)) return { verdict: fail('E2E_TWIN_UNUSED', `required twin "${req}" was not recorded`), seenIds };
   }
-  const unused = receipt.twins.find(t => (typeof t.expected_requests === 'number' ? t.requests_observed < t.expected_requests : t.requests_observed === 0));
+  const unused = receipt.twins.find(t => t.requests_observed < (typeof t.expected_requests === 'number' && Number.isFinite(t.expected_requests) ? Math.max(1, t.expected_requests) : 1));
   if (unused) return { verdict: fail('E2E_TWIN_UNUSED', `twin ${unused.service} observed ${unused.requests_observed} request(s) (expected ${unused.expected_requests})`), seenIds };
   for (const s of receipt.scenarios) {
     if (seenIds.has(s.id)) return { verdict: fail('E2E_SCENARIO_FAILED', `duplicate scenario id "${s.id}"`), seenIds };
@@ -379,8 +381,9 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
   }
   if (!receipt.no_claim || !receipt.no_claim.trim()) return inc('E2E_CONTRACT_UNVERIFIED', 'no_claim scope statement must be non-empty');
   for (const t of receipt.twins) {
+    if (!t.base_url) return inc('E2E_CONTRACT_UNVERIFIED', `twin ${t.service} omitted loopback base_url`);
     if (!t.strict_contract_validation) return inc('E2E_CONTRACT_UNVERIFIED', `twin ${t.service} has strict_contract_validation=false`);
-    if (t.contract_manifest.length === 0 || t.contract_manifest.some(m => m.kind === 'unverified')) {
+    if (t.contract_manifest.length === 0 || t.contract_manifest.some(m => !m || typeof m.path !== 'string' || !VALID_CONTRACT_KINDS.has(m.kind))) {
       return inc('E2E_CONTRACT_UNVERIFIED', `twin ${t.service} lacks verified contract_manifest entries`);
     }
   }

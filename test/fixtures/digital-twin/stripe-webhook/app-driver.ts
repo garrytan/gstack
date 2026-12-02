@@ -16,7 +16,7 @@ export function resolveLoopbackBaseUrl(raw: string | undefined): string {
   const parsed = new URL(raw);
   const host = parsed.hostname.toLowerCase();
   if (parsed.protocol !== 'http:' || parsed.username || parsed.password || !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host)) {
-    throw new Error(`E2E_NON_LOOPBACK_TWIN: Refused non-loopback STRIPE_API_BASE: ${raw}`);
+    throw new Error(`E2E_NON_LOOPBACK_TWIN: Refused non-loopback STRIPE_API_BASE (protocol=${parsed.protocol} host=${host || 'empty'} creds=${parsed.username || parsed.password ? 'present' : 'none'})`);
   }
   return parsed.origin;
 }

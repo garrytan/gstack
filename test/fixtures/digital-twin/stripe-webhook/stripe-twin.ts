@@ -81,7 +81,7 @@ function validateCheckoutPayload(body: unknown): { pointer: string; detail: stri
         fix: 'pass integer cents for unit_amount (for example 1999, never a string)',
       };
     }
-    if (!['usd', 'eur', 'gbp'].includes(String(priceData.currency))) {
+    if (typeof priceData.currency !== 'string' || !['usd', 'eur', 'gbp'].includes(priceData.currency)) {
       return { pointer: `/line_items/${i}/price_data/currency`, detail: 'currency must be usd, eur, or gbp', fix: 'set lowercase ISO currency code (e.g. "usd")' };
     }
     const prod = priceData.product_data as Record<string, unknown> | undefined;

@@ -61,7 +61,7 @@ export function resolveLoopbackBaseUrl(raw: string | undefined, fallback: string
   const url = new URL(raw);
   const host = url.hostname.toLowerCase();
   if (url.protocol !== "http:" || url.username || url.password || !["127.0.0.1", "localhost", "[::1]", "::1"].includes(host)) {
-    throw new Error(`Refused non-loopback BASE_URL override: ${raw}`);
+    throw new Error(`Refused non-loopback BASE_URL override (protocol=${url.protocol} host=${host || 'empty'})`);
   }
   return url.origin;
 }
@@ -105,7 +105,7 @@ def resolve_loopback_base_url(raw: str | None, default_url: str) -> str:
         return default_url
     parsed = urlparse(raw)
     if parsed.scheme != "http" or parsed.username or parsed.password or (parsed.hostname or "").lower() not in {"127.0.0.1", "localhost", "::1"}:
-        raise ValueError(f"Refused non-loopback BASE_URL override: {raw}")
+        raise ValueError(f"Refused non-loopback BASE_URL override (scheme={parsed.scheme!r} host={(parsed.hostname or '')!r})")
     return f"{parsed.scheme}://{parsed.netloc}"
 
 app = FastAPI()
@@ -133,7 +133,7 @@ func ResolveLoopbackBaseURL(raw, fallback string) (string, error) {
     }
     u, err := url.Parse(raw)
     if err != nil || u.Scheme != "http" || u.User != nil {
-        return "", fmt.Errorf("refused non-loopback BASE_URL override: %s", raw)
+        return "", fmt.Errorf("refused non-loopback BASE_URL override (scheme=%s host=%s)", u.Scheme, u.Hostname())
     }
     host := strings.ToLower(u.Hostname())
     if host != "127.0.0.1" && host != "localhost" && host != "::1" {
@@ -181,7 +181,7 @@ Repos without `.gstack/e2e.json` incur zero overhead. Commit `.gstack/e2e.json` 
 - `enforce: "fail-closed"`: `/gstack-ship` runs the suite as a blocking test check via `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins`. To carry CI runs across clean workers, map that exact command in `origin/<base>` `.gstack/pregate.json` under `ship_lanes_from`.
 - `enforce: "off"`: disables the integration.
 
-**Trust boundary & consistency digest:** `artifact_sha256` is a deterministic consistency digest over the receipt's non-volatile fields (excluding ephemeral ports, timestamps, `run_id`, and durations) so repeated clean runs produce identical `sha=` values and hand-edited receipts fail `verify`. Execution authenticity comes from running `bin/gstack-e2e-receipt run` inside CI or a trusted blocking `/gstack-ship` check. The CLI strips common live provider API keys from the child environment by default and verifies that reported twin URLs stay on `http://` loopback, while runner-scoped network controls enforce outbound egress isolation.
+**Trust boundary & consistency digest:** `artifact_sha256` is an unkeyed deterministic consistency digest over the receipt's non-volatile fields (including `command.argv`, `command.cwd`, and loopback-validity state, while excluding ephemeral ports, timestamps, `run_id`, and durations) so repeated clean runs produce identical `sha=` values and accidental edits or corruption fail `verify`. Execution authenticity comes from running `bin/gstack-e2e-receipt run` inside CI or a trusted blocking `/gstack-ship` check. The CLI strips common live provider API keys from the child environment by default and verifies that reported twin URLs stay on `http://` loopback, while runner-scoped network controls enforce outbound egress isolation.
 
 ## Exit codes & troubleshooting
 

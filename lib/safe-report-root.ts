@@ -83,7 +83,57 @@ export function readOwnedRegularFile(root: string, relPath: string): Buffer {
   }
 }
 
-/** Open and read a regular single-link file up to maxBytes without loading oversize files into memory. */
+function readFdBounded(fd: number, maxBytes: number): { oversize: true; bytes: number } | { oversize: false; data: Buffer } {
+  const stat = fs.fstatSync(fd);
+  if (stat.size > maxBytes) return { oversize: true, bytes: stat.size };
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(Math.min(65536, Math.max(1024, maxBytes + 1)));
+  while (true) {
+    const n = fs.readSync(fd, buf, 0, buf.length, null);
+    if (n <= 0) break;
+    total += n;
+    if (total > maxBytes) return { oversize: true, bytes: total };
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return { oversize: false, data: Buffer.concat(chunks, total) };
+}
+
+/** Reject user-controlled symlinks along an output path (allowing macOS /tmp and /var system links for ancestors only). */
+export function assertNoUserSymlinks(rawPath: string): string {
+  if (!rawPath || rawPath.includes('\0') || rawPath.split(/[\\/]/).includes('..')) {
+    throw new SafeReportRootError('Invalid report root');
+  }
+  const resolved = path.resolve(rawPath);
+  const rootDir = path.parse(resolved).root;
+  if (resolved === rootDir) throw new SafeReportRootError('Invalid report root');
+  let cur = resolved;
+  while (cur !== rootDir) {
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) {
+      const allowDarwinSys = process.platform === 'darwin' && cur !== resolved && (cur === '/tmp' || cur === '/var');
+      if (!allowDarwinSys) throw new SafeReportRootError('Linked report root');
+    }
+    cur = path.dirname(cur);
+  }
+  return resolved;
+}
+
+/** Open and read a regular file up to maxBytes without loading oversize files into memory. */
+export function readRegularFileBounded(
+  filePath: string,
+  maxBytes: number,
+): { oversize: true; bytes: number } | { oversize: false; data: Buffer } {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new SafeReportRootError(`Not a regular file: ${filePath}`);
+    return readFdBounded(fd, maxBytes);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Open and read a regular single-link file under root up to maxBytes without following symlinks. */
 export function readOwnedRegularFileBounded(
   root: string,
   relPath: string,
@@ -98,18 +148,7 @@ export function readOwnedRegularFileBounded(
     if (!stat.isFile() || stat.nlink !== 1 || stat.ino !== current.ino || stat.dev !== current.dev) {
       throw new SafeReportRootError('Changed evidence source');
     }
-    if (stat.size > maxBytes) return { oversize: true, bytes: stat.size };
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const buf = Buffer.allocUnsafe(Math.min(65536, Math.max(1024, maxBytes + 1)));
-    while (true) {
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
-      if (n <= 0) break;
-      total += n;
-      if (total > maxBytes) return { oversize: true, bytes: total };
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-    }
-    return { oversize: false, data: Buffer.concat(chunks, total) };
+    return readFdBounded(fd, maxBytes);
   } finally {
     fs.closeSync(fd);
   }

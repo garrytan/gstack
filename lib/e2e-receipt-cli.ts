@@ -14,8 +14,8 @@ import { bunIsolationArgs } from './bun-isolation';
 import { resolveSlug, sanitizeSlug } from './bin-context';
 import { resolveStateRoot } from './state-root';
 import {
-  SafeReportRootError, allocateExclusiveRunDir, assertOwnedPath, assertSafeReportRoot,
-  ensureGitExcludedTmpSubdir, ensurePrivateDirectory, readOwnedRegularFileBounded,
+  SafeReportRootError, allocateExclusiveRunDir, assertNoUserSymlinks, assertOwnedPath, assertSafeReportRoot,
+  ensureGitExcludedTmpSubdir, ensurePrivateDirectory, readOwnedRegularFileBounded, readRegularFileBounded,
 } from './safe-report-root';
 import {
   DEFAULT_MAX_PARITY_AGE_DAYS, DEFAULT_SCAN_MAX_TOTAL_BYTES, E2E_RECEIPT_SCHEMA,
@@ -48,18 +48,32 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string } {
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 }
 
-function repoState(cwd: string): { repoRoot: string; treeSha: string; headSha?: string; treeDirty: boolean } {
+function repoState(cwd: string, ignoreDir?: string): { repoRoot: string; treeSha: string; headSha?: string; treeDirty: boolean } {
   const top = git(cwd, ['rev-parse', '--show-toplevel']);
   if (!top.ok || !top.out) return { repoRoot: fs.realpathSync(cwd), treeSha: '0'.repeat(40), treeDirty: false };
   const repoRoot = fs.realpathSync(top.out);
   const tree = git(repoRoot, ['rev-parse', 'HEAD^{tree}']);
   const head = git(repoRoot, ['rev-parse', 'HEAD']);
-  const dirty = git(repoRoot, ['status', '--porcelain', '-uno']);
+  const dirty = git(repoRoot, ['status', '--porcelain', '-unormal']);
+  let relIgnore = '';
+  if (ignoreDir) {
+    const absIgnore = path.resolve(cwd, ignoreDir);
+    if (absIgnore === repoRoot || absIgnore.startsWith(repoRoot + path.sep)) {
+      relIgnore = path.relative(repoRoot, absIgnore).replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+    }
+  }
+  const dirtyLines = dirty.ok
+    ? dirty.out.split(/\r?\n/).filter(l => {
+      if (!l.trim()) return false;
+      const p = l.slice(3).replace(/^"|"$/g, '').replace(/\\/g, '/');
+      return !(relIgnore && (p === relIgnore.slice(0, -1) || p.startsWith(relIgnore)));
+    })
+    : ['dirty'];
   return {
     repoRoot,
     treeSha: tree.ok && tree.out ? tree.out : '0'.repeat(40),
     ...(head.ok && head.out ? { headSha: head.out } : {}),
-    treeDirty: dirty.ok ? dirty.out !== '' : true,
+    treeDirty: dirtyLines.length > 0,
   };
 }
 
@@ -116,23 +130,27 @@ export function loadE2eConfig(configPath: string): E2eConfig {
   };
 }
 
-function assertNoUserSymlinks(rawPath: string): string {
-  if (!rawPath || rawPath.includes('\0') || rawPath.split(/[\\/]/).includes('..')) {
-    throw new SafeReportRootError('Invalid report root');
+function readAndScanFile(filePath: string, label: string, asJson: boolean): { ok: true; text: string } | { ok: false; exit: number } {
+  const maxBytes = Number(process.env.GSTACK_E2E_MAX_SCAN_BYTES) || DEFAULT_SCAN_MAX_TOTAL_BYTES;
+  const readRes = readRegularFileBounded(filePath, maxBytes);
+  if (readRes.oversize) {
+    const detail = `${label} exceeded max scan bytes (${readRes.bytes})`;
+    emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
+    return { ok: false, exit: 4 };
   }
-  const resolved = path.resolve(rawPath);
-  const rootDir = path.parse(resolved).root;
-  if (resolved === rootDir) throw new SafeReportRootError('Invalid report root');
-  let cur = resolved;
-  while (cur !== rootDir) {
-    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-    if (st && st.isSymbolicLink()) {
-      const allowDarwinSys = process.platform === 'darwin' && cur !== resolved && (cur === '/tmp' || cur === '/var');
-      if (!allowDarwinSys) throw new SafeReportRootError('Linked report root');
-    }
-    cur = path.dirname(cur);
+  const text = readRes.data.toString('utf8');
+  const scanRes = scanTextChunked(text, label, { maxTotalBytes: maxBytes });
+  if (scanRes.status === 'secret') {
+    const detail = `rule=${scanRes.rule} at ${scanRes.location}`;
+    emitOutput(asJson, { verdict: { status: 'fail', reason: 'E2E_SECRET_DETECTED', exit_code: 1, detail } }, '', 'E2E_SECRET_DETECTED', detail);
+    return { ok: false, exit: 1 };
   }
-  return resolved;
+  if (scanRes.status === 'oversize') {
+    const detail = `${label} exceeded max scan bytes (${scanRes.bytes})`;
+    emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
+    return { ok: false, exit: 4 };
+  }
+  return { ok: true, text };
 }
 
 function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean, create = true): string {
@@ -144,9 +162,16 @@ function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean,
   }
   // --repo-tmp allocates under git-excluded .gstack/tmp/e2e-receipts
   if (repoTmp) return ensureGitExcludedTmpSubdir('e2e-receipts', repoRoot).parent;
-  const stateRoot = resolveStateRoot();
+  const rawStateRoot = resolveStateRoot();
+  if (create) fs.mkdirSync(rawStateRoot, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(rawStateRoot)) return '';
+  const stateRoot = fs.realpathSync(rawStateRoot);
   const slug = sanitizeSlug(resolveSlug(path.join(GSTACK_ROOT, 'bin', 'gstack-slug')) || path.basename(repoRoot) || 'project');
-  const dir = assertNoUserSymlinks(path.join(stateRoot, 'projects', slug, 'e2e-receipts'));
+  const dir = path.join(stateRoot, 'projects', slug, 'e2e-receipts');
+  for (const sub of [path.join(stateRoot, 'projects'), path.join(stateRoot, 'projects', slug), dir]) {
+    const st = fs.lstatSync(sub, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) throw new SafeReportRootError('Linked report root');
+  }
   if (!create && !fs.existsSync(dir)) return '';
   if (create) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return assertSafeReportRoot(fs.realpathSync(dir));
@@ -176,9 +201,15 @@ function killProcessTree(pid: number | undefined, sig: 'SIGTERM' | 'SIGKILL'): v
     else try { process.kill(pid, sig); } catch {}
     return;
   }
-  try { process.kill(-pid, sig); } catch {
-    try { process.kill(pid, sig); } catch {}
+  try { process.kill(-pid, sig); } catch {}
+}
+
+function prepareSpawnArgv(argv: string[]): string[] {
+  const base = path.basename(argv[0]!).toLowerCase();
+  if ((base === 'bun' || base === 'bun.exe') && !argv.includes('--no-env-file')) {
+    return [argv[0]!, ...bunIsolationArgs(), ...argv.slice(1)];
   }
+  return argv;
 }
 
 async function runProcessBounded(
@@ -189,8 +220,9 @@ async function runProcessBounded(
   maxBytes: number,
 ): Promise<{ exitCode: number; signal: string | null; timedOut: boolean; durationMs: number; stdout: string; stderr: string; stdoutBytes: number; stderrBytes: number; oversize: boolean }> {
   const started = Date.now();
+  const spawnArgv = prepareSpawnArgv(argv);
   return new Promise((resolve, reject) => {
-    const child = spawn(argv[0]!, argv.slice(1), {
+    const child = spawn(spawnArgv[0]!, spawnArgv.slice(1), {
       cwd, env, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
     });
     const outChunks: Buffer[] = [];
@@ -306,21 +338,29 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { malformed = true; continue; }
         const rec = parsed as Record<string, unknown>;
         const kind = rec.type;
-        if (kind === 'twin_meta' && typeof rec.service === 'string') {
+        if (kind === 'twin_meta') {
+          if (typeof rec.service !== 'string' || !rec.service) { malformed = true; continue; }
           const t = getTwin(rec.service);
           if (typeof rec.engine === 'string') t.engine = rec.engine as TwinRecord['engine'];
           if (typeof rec.base_url_env === 'string') t.base_url_env = rec.base_url_env;
           if (typeof rec.base_url === 'string' && (!t.base_url || validateLoopbackTwinUrl(t.base_url).ok)) t.base_url = rec.base_url;
           if (rec.expected_requests !== undefined) t.expected_requests = rec.expected_requests as TwinRecord['expected_requests'];
           if (typeof rec.strict_contract_validation === 'boolean') t.strict_contract_validation = rec.strict_contract_validation;
-          if (Array.isArray(rec.contract_manifest)) t.contract_manifest = rec.contract_manifest as TwinRecord['contract_manifest'];
+          if (rec.contract_manifest !== undefined) {
+            if (!Array.isArray(rec.contract_manifest) || rec.contract_manifest.some(m => !m || typeof m !== 'object' || typeof (m as Record<string, unknown>).path !== 'string' || typeof (m as Record<string, unknown>).kind !== 'string')) {
+              malformed = true; continue;
+            }
+            t.contract_manifest = rec.contract_manifest as TwinRecord['contract_manifest'];
+          }
           if (rec.contract_parity && typeof rec.contract_parity === 'object') t.contract_parity = rec.contract_parity as ContractParity;
-        } else if (kind === 'twin_request' && typeof rec.service === 'string') {
+        } else if (kind === 'twin_request') {
+          if (typeof rec.service !== 'string' || !rec.service) { malformed = true; continue; }
           const t = getTwin(rec.service);
           t.requests_observed += 1;
           const reqUrl = typeof rec.base_url === 'string' ? rec.base_url : typeof rec.url === 'string' ? rec.url : undefined;
           if (reqUrl && (!t.base_url || !validateLoopbackTwinUrl(reqUrl).ok)) t.base_url = reqUrl;
-        } else if (kind === 'twin_violation' && typeof rec.service === 'string') {
+        } else if (kind === 'twin_violation') {
+          if (typeof rec.service !== 'string' || !rec.service) { malformed = true; continue; }
           const t = getTwin(rec.service);
           t.contract_violations += 1;
           t.violation_details = t.violation_details ?? [];
@@ -330,9 +370,11 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
             detail: String(rec.detail ?? 'contract violation'),
             ...(typeof rec.status === 'number' ? { status: rec.status } : {}),
           });
-        } else if (kind === 'twin_unmatched' && typeof rec.service === 'string') {
+        } else if (kind === 'twin_unmatched') {
+          if (typeof rec.service !== 'string' || !rec.service) { malformed = true; continue; }
           getTwin(rec.service).unmatched_routes += 1;
-        } else if (kind === 'scenario' && typeof rec.id === 'string' && typeof rec.status === 'string') {
+        } else if (kind === 'scenario') {
+          if (typeof rec.id !== 'string' || !rec.id || typeof rec.status !== 'string') { malformed = true; continue; }
           scenarios.push({
             id: rec.id, status: rec.status as ScenarioRecord['status'],
             ...(typeof rec.assertions_passed === 'number' ? { assertions_passed: rec.assertions_passed } : {}),
@@ -341,6 +383,7 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
             ...(typeof rec.detail === 'string' ? { detail: rec.detail } : {}),
           });
         } else if (kind === 'run_meta') {
+          if (rec.no_claim !== undefined && typeof rec.no_claim !== 'string') { malformed = true; continue; }
           if (typeof rec.no_claim === 'string') noClaim = rec.no_claim;
           if (rec.live_smoke && typeof rec.live_smoke === 'object') liveSmoke = rec.live_smoke as E2eReceipt['live_smoke'];
         }
@@ -407,7 +450,8 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   const suite = typeof flags.get('--suite') === 'string' ? (flags.get('--suite') as string) : '';
   if (!suite) throw { code: 'E2E_USAGE' as E2eResultCode, msg: 'run requires --suite <name>' };
   const baseCwd = cwdOverride ?? process.cwd();
-  const repo = repoState(baseCwd);
+  const outFlag = typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined;
+  const repo = repoState(baseCwd, outFlag);
   const cfgPath = typeof flags.get('--config') === 'string' ? path.resolve(baseCwd, flags.get('--config') as string) : path.join(repo.repoRoot, '.gstack', 'e2e.json');
   const config = fs.existsSync(cfgPath) ? loadE2eConfig(cfgPath) : null;
   const suiteCfg = config?.suites[suite];
@@ -427,9 +471,9 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   }
 
   const runId = randomBytes(6).toString('hex');
-  const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true);
+  const parent = resolveRunParent(repo.repoRoot, outFlag, flags.get('--repo-tmp') === true);
   const runDir = allocateExclusiveRunDir(parent, suite, runId);
-  let obsDir: string;
+  let obsDir = '';
   let proc: Awaited<ReturnType<typeof runProcessBounded>>;
   let obs: ReturnType<typeof parseObsDir>;
   let repoAfter: ReturnType<typeof repoState>;
@@ -437,11 +481,13 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   try {
     obsDir = ensurePrivateDirectory(runDir, 'obs', true);
     proc = await runProcessBounded(argv, runCwd, buildChildEnv(obsDir, runId), timeoutMs, maxScanBytes);
-    repoAfter = repoState(baseCwd);
+    repoAfter = repoState(baseCwd, outFlag);
     obs = parseObsDir(runDir, repo.repoRoot, parityOverride, maxScanBytes);
   } catch (err) {
     fs.rmSync(runDir, { recursive: true, force: true });
     throw err;
+  } finally {
+    if (obsDir) fs.rmSync(obsDir, { recursive: true, force: true });
   }
   const treeDirty = repo.treeDirty || repoAfter.treeDirty || repoAfter.treeSha !== repo.treeSha || repoAfter.headSha !== repo.headSha;
   const scenarios = obs.scenarios.length > 0 ? obs.scenarios : parseFallbackScenarios(proc.stdout + '\n' + proc.stderr);
@@ -517,8 +563,10 @@ function cmdVerifyOrSummarize(args: string[], summarize: boolean): number {
   const file = positionals[0];
   if (!file) throw { code: 'E2E_USAGE' as E2eResultCode, msg: `${summarize ? 'summarize' : 'verify'} requires <receipt.json>` };
   if (!fs.existsSync(file)) throw { code: 'E2E_MISSING_RUN' as E2eResultCode, msg: `receipt not found: ${file}` };
+  const loaded = readAndScanFile(file, 'receipt', asJson);
+  if (!loaded.ok) return loaded.exit;
   let receipt: E2eReceipt;
-  try { receipt = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+  try { receipt = JSON.parse(loaded.text); } catch (e) {
     throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON in ${file}: ${(e as Error).message}` };
   }
   if ((receipt as unknown as Record<string, unknown>).schema_version !== 1 || receipt.kind !== 'e2e-receipt') {
@@ -561,20 +609,10 @@ function cmdImport(args: string[]): number {
   const asJson = flags.get('--json') === true;
   const input = typeof flags.get('--input') === 'string' ? (flags.get('--input') as string) : '';
   if (!input) throw { code: 'E2E_USAGE' as E2eResultCode, msg: 'import requires --input <file>' };
-  const rawText = fs.readFileSync(input, 'utf8');
-  const scanRes = scanTextChunked(rawText, 'import');
-  if (scanRes.status === 'secret') {
-    const detail = `rule=${scanRes.rule} at ${scanRes.location}`;
-    emitOutput(asJson, { verdict: { status: 'fail', reason: 'E2E_SECRET_DETECTED', exit_code: 1, detail } }, '', 'E2E_SECRET_DETECTED', detail);
-    return 1;
-  }
-  if (scanRes.status === 'oversize') {
-    const detail = `import payload exceeded max scan bytes (${scanRes.bytes})`;
-    emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
-    return 4;
-  }
+  const loaded = readAndScanFile(input, 'import', asJson);
+  if (!loaded.ok) return loaded.exit;
   let parsed: Record<string, unknown>;
-  try { parsed = JSON.parse(rawText); } catch (e) { throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON: ${(e as Error).message}` }; }
+  try { parsed = JSON.parse(loaded.text); } catch (e) { throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON: ${(e as Error).message}` }; }
   if (parsed.schema_version !== undefined && parsed.schema_version !== 1) throw { code: 'E2E_INPUT_VERSION' as E2eResultCode, msg: 'unsupported schema_version' };
   const repo = repoState(process.cwd());
   const runId = randomBytes(6).toString('hex');
