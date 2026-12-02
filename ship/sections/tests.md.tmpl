@@ -19,6 +19,11 @@ after the final stamp (`gstack-ship-release finish` does); Step 18 refuses a sta
 
 Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/AGENTS.md. Run every applicable suite; do not assume Rails or Vitest. Pass each as `--lane <label>=<command>`; use the same lane labels and exact commands again in Step 16.
 
+**Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
+- `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
+- `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
+
 <a id="ci-carry"></a>
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
 command in `ship_lanes_from` (gstack maps `bun run test`), that lane is carried from a verified CI run

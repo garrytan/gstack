@@ -168,6 +168,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'context-save': CLAUDE_ONLY,
   'design-shotgun': CLAUDE_ONLY,
   'deslop-shared-libs': CLAUDE_ONLY,
+  'digital-twin': CLAUDE_ONLY,
   'document-generate': CLAUDE_ONLY,
   'document-release': CLAUDE_ONLY,
   'eval-plan': CLAUDE_ONLY,

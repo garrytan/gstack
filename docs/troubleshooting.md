@@ -9146,3 +9146,92 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 commit, or `origin/<base>` was never fetched. It exits 2, writes `docs_only=false`, and every caller runs
 the full suites. **Fix.** Fetch both commits (`actions/checkout` with `fetch-depth: 2` on the merge ref, or
 `git fetch origin <base>`), then rerun. See [pregate.md](pregate.md#docs-only).
+
+## E2E digital twin receipt codes
+
+These codes come from `bin/gstack-e2e-receipt` (`lib/e2e-receipt.ts`, `lib/e2e-receipt-cli.ts`). See [docs/digital-twin.md](digital-twin.md) for the full guide.
+
+<a id="e2e-usage"></a>
+### `E2E_USAGE`
+**Meaning.** Invalid CLI arguments or missing required flags (exit 2). **Fix.** Run `gstack-e2e-receipt --help` to see supported subcommands and required flags.
+
+<a id="e2e-input-version"></a>
+### `E2E_INPUT_VERSION`
+**Meaning.** Unsupported `schema_version` in `.gstack/e2e.json` or a receipt file (exit 2). **Fix.** Use `schema_version: 1` and regenerate the receipt with `gstack-e2e-receipt run`.
+
+<a id="e2e-secret-detected"></a>
+### `E2E_SECRET_DETECTED`
+**Meaning.** A high-severity secret or live credential appeared in captured logs, twin observations, or metadata before persistence; no logs were written (exit 1). **Fix.** Replace live credentials with synthetic test tokens (`sk_test_*`), strip secret logging, and rerun.
+
+<a id="e2e-internal"></a>
+### `E2E_INTERNAL`
+**Meaning.** Unexpected internal CLI, process spawn, or filesystem error (exit 1). **Fix.** Inspect stderr for the underlying system error, confirm the suite command exists, and rerun.
+
+<a id="e2e-scenario-failed"></a>
+### `E2E_SCENARIO_FAILED`
+**Meaning.** The E2E driver exited non-zero, reported a failed or errored scenario, or emitted contradictory or duplicate scenario rows (exit 1). **Fix.** Inspect the failing scenario output in the run directory, fix the defect, and rerun.
+
+<a id="e2e-timeout"></a>
+### `E2E_TIMEOUT`
+**Meaning.** The suite hit its hard deadline and was terminated (exit 1). **Fix.** Fix hanging twin or driver processes (bind ephemeral `127.0.0.1:0` ports and add idle-exit timers) or raise `timeout_ms` in `.gstack/e2e.json`.
+
+<a id="e2e-zero-run"></a>
+### `E2E_ZERO_RUN`
+**Meaning.** The suite exited cleanly without recording any executed scenario (exit 1). **Fix.** Verify test selectors and emit scenario records into `$GSTACK_E2E_OBS_DIR` so at least one scenario executes.
+
+<a id="e2e-contract-violation"></a>
+### `E2E_CONTRACT_VIOLATION`
+**Meaning.** One or more digital twins recorded wire-contract validation violations during the run (exit 1). **Fix.** Inspect the RFC 9457 JSON pointer and detail on the failing request, align the client payload or pinned contract, and rerun.
+
+<a id="e2e-unmatched-route"></a>
+### `E2E_UNMATCHED_ROUTE`
+**Meaning.** A digital twin received an HTTP request for an undeclared route (exit 1). **Fix.** Add the missing operation to the pinned contract and twin router, or fix the client endpoint path, then rerun.
+
+<a id="e2e-twin-unused"></a>
+### `E2E_TWIN_UNUSED`
+**Meaning.** A required or declared digital twin observed zero requests without explicit `expected_requests: 0` (exit 1). **Fix.** Confirm the app routes external calls through the twin `BASE_URL` environment variable and exercises that service.
+
+<a id="e2e-non-loopback-twin"></a>
+### `E2E_NON_LOOPBACK_TWIN`
+**Meaning.** A digital twin URL is not an `http://` loopback origin (`127.0.0.1`, `localhost`, or `[::1]`) (exit 1). **Fix.** Bind the local twin to `http://127.0.0.1:0` and fail closed on any non-loopback `BASE_URL` override before sending requests.
+
+<a id="e2e-live-parity-stale"></a>
+### `E2E_LIVE_PARITY_STALE`
+**Meaning.** Per-service `contract_parity.checked_at` is older than `max_parity_age_days` or set in the future (exit 3 when `--require-live-parity` is active; advisory warning otherwise). **Fix.** Run the sandbox contract-refresh or Pact provider verification check and pass the fresh parity file via `--parity`.
+
+<a id="e2e-live-parity-unverified"></a>
+### `E2E_LIVE_PARITY_UNVERIFIED`
+**Meaning.** Required live contract parity is `local-only` or lacks verified operations, source, and `evidence_sha256` (exit 3). **Fix.** Verify the pinned contract against a real sandbox, Pact broker, or spec diff and record its `contract_parity` evidence.
+
+<a id="e2e-missing-run"></a>
+### `E2E_MISSING_RUN`
+**Meaning.** A declared E2E suite has no verified observed or CI receipt for the current tree (exit 4). **Fix.** Run `gstack-e2e-receipt run --suite <name>` on the clean target tree before verifying or shipping.
+
+<a id="e2e-self-reported"></a>
+### `E2E_SELF_REPORTED`
+**Meaning.** The receipt was created via `import` (`execution_mode: "self-reported"`) and can never pass as verified execution (exit 4). **Fix.** Run the suite directly under `gstack-e2e-receipt run --suite <name> -- <cmd>` to record observed execution.
+
+<a id="e2e-tree-dirty"></a>
+### `E2E_TREE_DIRTY`
+**Meaning.** The git working tree had uncommitted tracked changes during the run (exit 4). **Fix.** Commit or discard tracked edits and rerun `gstack-e2e-receipt run` on the clean tree.
+
+<a id="e2e-stale-receipt"></a>
+### `E2E_STALE_RECEIPT`
+**Meaning.** The receipt `tree_sha` does not match the target tree or its canonical `artifact_sha256` failed integrity verification (exit 4). **Fix.** Rerun `gstack-e2e-receipt run` on the current target commit; never edit a receipt by hand.
+
+<a id="e2e-contract-pin-changed"></a>
+### `E2E_CONTRACT_PIN_CHANGED`
+**Meaning.** A pinned contract file on disk changed, went missing, or escaped the repository root after the receipt was recorded (exit 4). **Fix.** Keep contract files repo-relative without symlinks and rerun `gstack-e2e-receipt run` after updating any pinned contract.
+
+<a id="e2e-contract-unverified"></a>
+### `E2E_CONTRACT_UNVERIFIED`
+**Meaning.** A twin has an empty or `unverified` `contract_manifest`, `strict_contract_validation: false`, or an empty `no_claim` statement (exit 4). **Fix.** Pin bundled contract files with `strict_contract_validation: true` and document uncovered provider behavior in `no_claim`.
+
+<a id="e2e-partial-skip"></a>
+### `E2E_PARTIAL_SKIP`
+**Meaning.** One or more scenarios were skipped or expected scenarios from `.gstack/e2e.json` did not execute (exit 4). **Fix.** Remove unplanned skips and ensure every scenario declared in `expected_scenarios` runs and passes.
+
+<a id="e2e-log-oversize"></a>
+### `E2E_LOG_OVERSIZE`
+**Meaning.** Captured suite output exceeded the bounded secret-scan byte limit and could not be safely verified (exit 4). **Fix.** Reduce verbose debug logging in the E2E suite so stdout/stderr stays within the bounded scan limit, then rerun.
+

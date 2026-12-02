@@ -572,6 +572,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes the production helper through Bun argv and exercises native Windows job cleanup, private file captures and backpressured receipt output',
   },
   {
+    file: 'test/e2e-receipt.test.ts',
+    reason: 'invokes bin/gstack-e2e-receipt and the offline Stripe twin demo through Bun argv (never as a shebang) with os.tmpdir fixtures only',
+  },
+  {
     file: 'test/qa-evidence-selection.test.ts',
     reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
   },

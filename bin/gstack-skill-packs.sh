@@ -195,6 +195,26 @@ EOF
   return 0
 }
 
+# gstack_packs_merge_includes REGISTRY BASE_CSV ADD_CSV — prints deduplicated normalized CSV.
+gstack_packs_merge_includes() {
+  local file="$1" base_csv="$2" add_csv="$3" all tok norm out=""
+  [ -f "$file" ] || { echo "Error: skill packs registry not found at $file" >&2; return 1; }
+  all=" $(gstack_packs_list_skills "$file") "
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    norm="$(gstack_packs_normalize_skill "$tok")"
+    case "$all" in
+      *" $norm "*) ;;
+      *) echo "Error: unknown skill '$tok' in --add-include / skill_includes. Check packs/skill-packs.json for valid skill names." >&2; return 1 ;;
+    esac
+    case ",$out," in *",$norm,"*) ;; *) out="${out:+$out,}$norm" ;; esac
+  done <<EOF
+$(printf '%s\n%s\n' "$base_csv" "$add_csv" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
+  printf '%s' "$out"
+  return 0
+}
+
 # gstack_skill_is_enabled SKILL_OR_DIR — returns 0 iff enabled by GSTACK_ENABLED_SKILLS.
 # If GSTACK_ENABLED_SKILLS is unset (e.g. a linker extracted standalone in a unit
 # test), returns 0 so standalone unit tests of linking mechanics stay isolated.

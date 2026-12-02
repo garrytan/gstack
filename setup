@@ -111,12 +111,17 @@ Skill packs (packs/skill-packs.json):
                     skill_packs; override for one run with GSTACK_SKILL_PACKS.
   --include <skill[,skill...]>
                     Additional individual opt-in skills to install on top of the
-                    selected packs (saved as skill_includes; pass "" to clear).
+                    selected packs (replaces saved skill_includes; pass "" to clear).
+  --add-include <skill[,skill...]>
+                    Add individual opt-in skills on top of existing saved packs
+                    and skill_includes without replacing them.
 
 Examples:
   ./setup                          # install Core pack (10 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
+  ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
+  ./setup --host codex --add-include digital-twin
   ./setup --host codex             # install Core pack for OpenAI Codex CLI only
   ./setup --host auto              # install for every detected agent
   ./setup --host codex --model gpt-5.6-sol
@@ -246,6 +251,8 @@ PACK_ARG=""
 PACK_SET=0
 INCLUDE_ARG=""
 INCLUDE_SET=0
+ADD_INCLUDE_ARG=""
+ADD_INCLUDE_SET=0
 REFRESH_REGISTERED=0
 HOST_FLAG_SET=0
 YES_INSTALL_BUN=0
@@ -253,7 +260,7 @@ HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
-  for flag in --host --model --claude-model --loadout --pack --include --global --local --prefix --no-prefix --team --no-team \
+  for flag in --host --model --claude-model --loadout --pack --include --add-include --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
@@ -271,7 +278,7 @@ _setup_unknown_option() {
     if [ "$d" -lt "$best_d" ]; then best_d="$d"; best="$flag"; fi
   done
   echo "Unknown option: $bad — nothing was installed or changed." >&2
-  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
+  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
   if [ "$best_d" -le 3 ]; then
     echo "Did you mean: ./setup $best$value" >&2
   fi
@@ -291,6 +298,8 @@ while [ $# -gt 0 ]; do
     --pack=*) _p="${1#--pack=}"; [ -z "$_p" ] && echo "Missing value for --pack (for example: core, design, ios, browser, release, ops, dev-tools, gbrain, or full)" >&2 && exit 1; PACK_ARG="${PACK_ARG:+$PACK_ARG,}$_p"; PACK_SET=1; shift ;;
     --include) [ "$#" -lt 2 ] && echo "Missing value for --include (comma-separated skill names, or '' to clear)" >&2 && exit 1; INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$2"; INCLUDE_SET=1; shift 2 ;;
     --include=*) _inc="${1#--include=}"; if [ -z "$_inc" ]; then INCLUDE_ARG=""; else INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$_inc"; fi; INCLUDE_SET=1; shift ;;
+    --add-include) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --add-include (comma-separated skill names to add to saved skill_includes)" >&2 && exit 1; ADD_INCLUDE_ARG="${ADD_INCLUDE_ARG:+$ADD_INCLUDE_ARG,}$2"; ADD_INCLUDE_SET=1; shift 2 ;;
+    --add-include=*) _ainc="${1#--add-include=}"; [ -z "$_ainc" ] && echo "Missing value for --add-include (comma-separated skill names to add to saved skill_includes)" >&2 && exit 1; ADD_INCLUDE_ARG="${ADD_INCLUDE_ARG:+$ADD_INCLUDE_ARG,}$_ainc"; ADD_INCLUDE_SET=1; shift ;;
     --local) LOCAL_INSTALL=1; shift ;;
     --global) GLOBAL_INSTALL=1; shift ;;
     --prefix)    SKILL_PREFIX=1; SKILL_PREFIX_FLAG=1; shift ;;
@@ -1055,18 +1064,35 @@ if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_
     echo "  Nothing was installed or changed." >&2
     exit 1
   fi
-  if [ "$INCLUDE_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_INCLUDES:-}" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_INCLUDES"; then
+  if [ "$ADD_INCLUDE_SET" -eq 1 ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$ADD_INCLUDE_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$INCLUDE_SET" -eq 0 ] && [ "$ADD_INCLUDE_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_INCLUDES:-}" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_INCLUDES"; then
     echo "  Nothing was installed or changed. Fix GSTACK_SKILL_INCLUDES or pass --include <skill>." >&2
     exit 1
   fi
 fi
-# _persist_skill_packs — save explicit --pack / --include choices to gstack-config.
+# _persist_skill_packs — save explicit --pack / --include / --add-include choices to gstack-config.
 _persist_skill_packs() {
   if [ "$PACK_SET" -eq 1 ]; then
     if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_packs "$PACK_ARG" >/dev/null; then
       echo "Error: could not save skill_packs. Nothing was installed or changed." >&2
       exit 1
     fi
+  fi
+  if [ "$ADD_INCLUDE_SET" -eq 1 ]; then
+    local _base_includes=""
+    if [ "$INCLUDE_SET" -eq 1 ]; then
+      _base_includes="$INCLUDE_ARG"
+    else
+      _base_includes="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_includes 2>/dev/null || true)"
+    fi
+    if ! INCLUDE_ARG="$(gstack_packs_merge_includes "$_SKILL_PACKS_REGISTRY" "$_base_includes" "$ADD_INCLUDE_ARG")"; then
+      echo "  Nothing was installed or changed." >&2
+      exit 1
+    fi
+    INCLUDE_SET=1
   fi
   if [ "$INCLUDE_SET" -eq 1 ]; then
     if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_includes "$INCLUDE_ARG" >/dev/null; then
@@ -1475,7 +1501,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor crew/lib; do
+  for d in design/dist make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       mkdir -p "$2/${d%/*}"

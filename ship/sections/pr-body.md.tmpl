@@ -108,6 +108,9 @@ details for cards whose file type has no known comment syntax.>
 <One line per Step 5 lane: "Tests ran: <lane> N" from its receipt's `tests_ran`, or
 "Tests ran: <lane> count unavailable" when the runner summary was not recognised. A
 ZERO-RUN lane never reaches this body unresolved.>
+<If a `.gstack/e2e.json` suite ran in Step 5, append the output of
+`~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize <verified-receipt.json> --head HEAD`
+bound to the verified Step 5 receipt path and digest (never re-resolved from a mutable pointer).>
 
 ## Pre-Landing Review
 <findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>

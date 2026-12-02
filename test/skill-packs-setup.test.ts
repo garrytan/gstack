@@ -169,6 +169,16 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-packs.sh parity 
     expect(badInclude.status).not.toBe(0);
     expect(badInclude.stderr).toContain('unknown skill');
   });
+
+  test('gstack_packs_merge_includes deduplicates, normalizes leading slashes, and preserves order', () => {
+    const merged = runShTwin('gstack_packs_merge_includes "$2" "codex,retro" "/digital-twin,codex, qa-only"');
+    expect(merged.status, merged.stderr).toBe(0);
+    expect(merged.stdout.trim()).toBe('codex,retro,digital-twin,qa-only');
+
+    const emptyBase = runShTwin('gstack_packs_merge_includes "$2" "" "digital-twin"');
+    expect(emptyBase.status, emptyBase.stderr).toBe(0);
+    expect(emptyBase.stdout.trim()).toBe('digital-twin');
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('./setup skill pack installation, pruning, and persistence', () => {
@@ -594,5 +604,115 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(src).toContain(`grep -q -- '--pack' ./setup`);
     expect(src).not.toMatch(/^\s*\.\/setup --host claude --no-prefix --pack full\b/m);
   });
+
+  test('./setup --add-include merges into saved skill_includes without clobbering saved skill_packs or prior includes', () => {
+    const f = makeSetupFixture();
+    // Copy digital-twin references/ so we also prove opt-in install links skill assets.
+    fs.cpSync(path.join(ROOT, 'digital-twin', 'references'), path.join(f.installDir, 'digital-twin', 'references'), { recursive: true });
+
+    const r1 = f.runSetup(['--pack', 'design', '--include', 'codex']);
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_packs']).stdout.trim()).toBe('design');
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('codex');
+    expect(fs.existsSync(path.join(f.skillsDir, 'digital-twin'))).toBe(false);
+
+    // Unknown --add-include fails before mutating config or links.
+    const bad = f.runSetup(['--add-include', 'not-a-real-skill']);
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain('unknown skill');
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('codex');
+
+    // Additive --add-include keeps pack=design and prior include=codex while adding digital-twin.
+    const r2 = f.runSetup(['--add-include', 'digital-twin']);
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_packs']).stdout.trim()).toBe('design');
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('codex,digital-twin');
+    const expected = toInstalledNames(resolveSkillPacks({ packs: 'design', includes: 'codex,digital-twin' }).enabledSkills);
+    expect(f.linkedSkills()).toEqual(expected);
+    expect(fs.existsSync(path.join(f.skillsDir, 'digital-twin', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'design-review', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'codex', 'SKILL.md'))).toBe(true);
+
+    // Re-running with duplicate --add-include stays deduplicated and idempotent.
+    const r3 = f.runSetup(['--add-include', 'digital-twin,retro']);
+    expect(r3.status, r3.stdout + r3.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('codex,digital-twin,retro');
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'SKILL.md'))).toBe(true);
+  }, 120_000);
+
+  test('./setup --host codex --add-include digital-twin preserves saved packs and installs gstack-digital-twin', () => {
+    const f = makeSetupFixture();
+    // Copy SKILL.md.tmpl markers so _prune_stale_generated recognizes active skills.
+    for (const skill of f.allSkills) {
+      const tmplSrc = path.join(ROOT, skill, 'SKILL.md.tmpl');
+      if (fs.existsSync(tmplSrc)) {
+        const dst = path.join(f.installDir, skill, 'SKILL.md.tmpl');
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(tmplSrc, dst);
+      }
+    }
+    const codexAgents = path.join(f.installDir, '.agents', 'skills');
+    const gen = spawnSync(
+      process.execPath,
+      ['--no-env-file', '--config=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
+      { cwd: ROOT, encoding: 'utf-8', timeout: 120_000 },
+    );
+    expect(gen.status, gen.stderr || gen.stdout).toBe(0);
+    expect(fs.existsSync(path.join(codexAgents, 'gstack-digital-twin', 'SKILL.md'))).toBe(true);
+
+    const fakeBin = path.join(f.base, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const fakeBun = path.join(fakeBin, 'bun');
+    fs.writeFileSync(
+      fakeBun,
+      [
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        '  *install*) exit 0 ;;',
+        '  *gen:skill-docs*) exit 0 ;;',
+        '  *) exec "' + process.execPath + '" "$@" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const envCodex: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      PATH: fakeBin + ':' + (process.env.PATH ?? '/usr/bin:/bin'),
+      HOME: f.home,
+      GSTACK_HOME: f.stateRoot,
+      GSTACK_STATE_ROOT: f.stateRoot,
+      GSTACK_NO_ANALYTICS: '1',
+      GSTACK_SKIP_GBRAIN_DETECT: '1',
+      GSTACK_SKIP_PLAYWRIGHT: '1',
+    };
+    delete envCodex.GSTACK_SKILL_PACKS;
+    delete envCodex.GSTACK_SKILL_INCLUDES;
+    delete envCodex.GSTACK_CAPY;
+    delete envCodex.CLAUDE_PLUGIN_ROOT;
+    delete envCodex.CLAUDE_PLUGIN_DATA;
+    delete envCodex.CODEX_HOME;
+
+    const runCodex = (args: string[]) =>
+      spawnSync('bash', [path.join(f.installDir, 'setup'), '--host', 'codex', ...args], {
+        cwd: f.installDir,
+        encoding: 'utf-8',
+        env: envCodex,
+        timeout: 60_000,
+      });
+
+    const c1 = runCodex(['--pack', 'core', '--include', 'retro']);
+    expect(c1.status, c1.stdout + c1.stderr).toBe(0);
+    const codexSkillsDir = path.join(f.home, '.codex', 'skills');
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-retro', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-digital-twin', 'SKILL.md'))).toBe(false);
+
+    const c2 = runCodex(['--add-include', 'digital-twin']);
+    expect(c2.status, c2.stdout + c2.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('retro,digital-twin');
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-retro', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-digital-twin', 'SKILL.md'))).toBe(true);
+  }, 120_000);
 
 });

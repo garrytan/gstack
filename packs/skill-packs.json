@@ -88,6 +88,7 @@
         "deslop-shared-libs",
         "devex-review",
         "diagram",
+        "digital-twin",
         "document-generate",
         "guard",
         "make-pdf",

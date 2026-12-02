@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stripe Checkout Session Create Request (Synthetic Contract Subset)",
+  "type": "object",
+  "required": ["mode", "customer_email", "line_items", "success_url", "cancel_url"],
+  "properties": {
+    "mode": { "enum": ["payment", "subscription"] },
+    "customer_email": { "type": "string", "minLength": 3 },
+    "success_url": { "type": "string", "minLength": 1 },
+    "cancel_url": { "type": "string", "minLength": 1 },
+    "line_items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["quantity", "price_data"],
+        "properties": {
+          "quantity": { "type": "integer", "minimum": 1 },
+          "price_data": {
+            "type": "object",
+            "required": ["currency", "unit_amount", "product_data"],
+            "properties": {
+              "currency": { "enum": ["usd", "eur", "gbp"] },
+              "unit_amount": { "type": "integer", "minimum": 1 },
+              "product_data": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
