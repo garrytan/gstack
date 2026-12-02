@@ -660,4 +660,169 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(badBase.code).toBe(2);
     expect(JSON.parse(badBase.stdout).ok).toBe(false);
   });
+
+  test('high-risk spend/budget/pricing/preflight/lease/containment/crypto/archive paths escalate while routine/test paths stay quiet', () => {
+    const { env } = fixture();
+    const cases: Array<[string, string]> = [
+      ['lib/ship-budget.ts', 'risk_surface:money_billing'],
+      ['lib/ship-preflight.ts', 'risk_surface:storage_sync_merge_gate'],
+      ['crew/lib/crew-local-spend.ts', 'risk_surface:money_billing'],
+      ['lib/pricing.ts', 'risk_surface:money_billing'],
+      ['src/model-prices.ts', 'risk_surface:money_billing'],
+      ['lib/path-containment.ts', 'risk_surface:auth_security'],
+      ['src/eval-contamination.ts', 'risk_surface:auth_security'],
+      ['browse/src/pty-session-lease.ts', 'risk_surface:storage_sync_merge_gate'],
+      ['src/crypto/x25519.ts', 'risk_surface:auth_security'],
+      ['src/keys/ed25519.ts', 'risk_surface:auth_security'],
+      ['src/aead-cipher.ts', 'risk_surface:auth_security'],
+      ['src/s3/upload.ts', 'risk_surface:storage_sync_merge_gate'],
+      ['src/archive/archive.ts', 'risk_surface:storage_sync_merge_gate'],
+    ];
+    for (const [p, expectedTrigger] of cases) {
+      const out = classifyEscalation({ paths: [p], providers: ['anthropic', 'openai', 'google'] }, { env });
+      expect(out, p).toMatchObject({
+        escalate: true,
+        tier: 'tier1_preflight',
+        trigger: expectedTrigger,
+        tag: 'escalated:mission-critical',
+      });
+    }
+
+    const routineControls = [
+      ['test/ship-budget.test.ts', 'tests/ledger/spend.test.ts', 'docs/ship-budget.md', 'archive/README.md', 'wiki/pricing.md'],
+      ['src/ui/ArchiveButton.tsx', 'src/utils/release-notes.ts', 'src/components/Card.tsx'],
+    ];
+    for (const paths of routineControls) {
+      expect(classifyEscalation({ paths, providers: ['anthropic', 'openai', 'google'] }, { env }).escalate, paths.join(',')).toBe(false);
+    }
+  });
+
+  test('domain risk tags escalate as mission-critical', () => {
+    const { env } = fixture();
+    for (const tag of ['security', 'auth', 'billing', 'money', 'storage', 'migration', 'migrations', 'critical']) {
+      const out = classifyEscalation({ tags: [tag], paths: ['src/trial/env.ts'] }, { env });
+      expect(out, tag).toMatchObject({
+        escalate: true,
+        tier: 'tier1_preflight',
+        trigger: `explicit_tag:${tag}`,
+        tag: 'escalated:mission-critical',
+      });
+    }
+  });
+
+  test('agent-loaded skill/prompt Markdown counts as code while human docs and wiki stay excluded', () => {
+    const { env } = fixture();
+    const spendTemplates = classifyEscalation({
+      paths: [
+        'captain/templates/CREW.md',
+        'captain/templates/spend-audit.md',
+        'captain/templates/spend-ceiling.md',
+        'capy/skill/gstack/captain.md',
+        'capy/skill/gstack/factory.md',
+      ],
+      providers: ['anthropic', 'openai', 'google'],
+    }, { env });
+    expect(spendTemplates).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'risk_surface:money_billing',
+      tag: 'escalated:mission-critical',
+    });
+
+    const carefulSkill = classifyEscalation({
+      paths: ['careful/SKILL.md'],
+      providers: ['anthropic', 'openai', 'google'],
+    }, { env });
+    expect(carefulSkill).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'risk_surface:auth_security',
+      tag: 'escalated:mission-critical',
+    });
+
+    const crossSystemSkills = classifyEscalation({
+      paths: [
+        'autoplan/SKILL.md', 'autoplan/DRIVER.md', 'autoplan/sections/preamble.md',
+        'ship/SKILL.md', 'ship/DRIVER.md', 'ship/sections/review.md',
+        'capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'capy/skill/gstack/factory.md',
+        'prompts/system.md', 'AGENTS.md',
+      ],
+      providers: ['anthropic', 'openai', 'google'],
+    }, { env });
+    expect(crossSystemSkills).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'cross_system_refactor',
+      tag: 'escalated:hard',
+    });
+
+    const humanDocs = classifyEscalation({
+      paths: [
+        'docs/SKILL.md', 'docs/spend.md', 'wiki/auth.md', 'README.md', 'CHANGELOG.md',
+        'test/fixtures/SKILL.md', 'reports/spend-audit.md',
+      ],
+      providers: ['anthropic', 'openai', 'google'],
+    }, { env });
+    expect(humanDocs.escalate).toBe(false);
+  });
+
+  test('2-provider anthropic,google and openai,google with --builder-provider google never route review to google', () => {
+    const { env } = fixture();
+
+    const agGoogle = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['anthropic', 'google'],
+      builderProvider: 'google',
+    }, { env });
+    expect(agGoogle).toMatchObject({
+      escalate: true,
+      provider_mode: 'anthropic_google',
+      build_model_id: 'anthropic/claude-fable-5-2',
+      review_model_id: 'anthropic/claude-fable-5-2',
+      review_cross_family: false,
+    });
+
+    const ogGoogle = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['openai', 'google'],
+      builderProvider: 'google',
+    }, { env });
+    expect(ogGoogle).toMatchObject({
+      escalate: true,
+      provider_mode: 'openai_google',
+      build_model_id: 'openai/gpt-6.2-astra',
+      review_model_id: 'openai/gpt-6.2-astra',
+      review_cross_family: false,
+    });
+
+    const agAnthropic = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['anthropic', 'google'],
+      builderProvider: 'anthropic',
+    }, { env });
+    expect(agAnthropic).toMatchObject({
+      review_model_id: 'google/gemini-4-carbon',
+      review_cross_family: true,
+    });
+
+    const ogOpenai = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['openai', 'google'],
+      builderProvider: 'openai',
+    }, { env });
+    expect(ogOpenai).toMatchObject({
+      review_model_id: 'google/gemini-4-carbon',
+      review_cross_family: true,
+    });
+
+    for (const providers of [
+      ['anthropic', 'openai', 'google'],
+      ['anthropic', 'google'],
+      ['openai', 'google'],
+      ['google'],
+    ] as EscalationProvider[][]) {
+      const plan = selectEscalationModels(providers, 'google');
+      expect(plan.review_model_id?.startsWith('google/'), providers.join(',')).not.toBe(true);
+    }
+  });
 });
