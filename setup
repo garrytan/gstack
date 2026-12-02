@@ -5472,8 +5472,10 @@ _skill_hook_gate() {
   if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi
   [ -x "$SETTINGS_HOOK" ] || return 0
   if [ "$decision" = "off" ] || [ "$NO_TEAM_MODE" -eq 1 ]; then
-    if ! out=$("$SETTINGS_HOOK" remove-source --source "$source" 2>&1); then
-      log "  warning: could not remove gstack's $event hook ($source): $(printf '%s\n' "$out" | head -1) — rerun ./setup or $SETTINGS_HOOK remove-source --source $source"
+    local rc=0
+    "$SETTINGS_HOOK" remove-source --source "$source" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      log "  warning: could not remove gstack's $event hook ($source) (exit $rc) — rerun: $SETTINGS_HOOK remove-source --source $source"
     fi
     return 0
   fi

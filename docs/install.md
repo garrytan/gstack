@@ -61,8 +61,8 @@ or `--no-destructive-guard`, or `gstack-config set <name> off`. Skill routing
 (a `UserPromptSubmit` hook that names the gstack skill, or an installed skill
 with its own `triggers:`, that a prompt fits) is off by default; turn it on with
 `./setup --skill-routing` (or `./setup --host codex --skill-routing` on Codex),
-`gstack-config set skill_routing on` followed by `./setup`, or
-`GSTACK_SKILL_ROUTING=on` in both `./setup` and the host session. See
+`gstack-config set skill_routing on` followed by `./setup` (or `./setup --host codex`),
+or `GSTACK_SKILL_ROUTING=on` in both setup (`./setup` or `./setup --host codex`) and the host session. See
 [skill-routing-and-contracts.md](skill-routing-and-contracts.md). The
 opt-in skill gates (`./setup --ceo-review-gate`, `./setup --autoplan-gate`)
 register their own hooks the same way; see [skill-gates.md](skill-gates.md).

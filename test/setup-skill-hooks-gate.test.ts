@@ -207,13 +207,14 @@ describe('setup: skill hook gates', () => {
     }
   });
 
-  test('failed removal of a Claude hook warns with the retry command instead of failing silently', () => {
-    fs.writeFileSync(settingsFile(), '{not-json');
+  test('failed removal of a Claude hook warns with exit code and retry command without echoing raw settings text', () => {
+    fs.writeFileSync(settingsFile(), '{"env":{"API_KEY":unquoted_secret_sentinel}}');
     const g = gate('', {}, 0, ROOT, 'skill_routing');
     expect(g.code).toBe(0);
-    expect(g.out).toContain("warning: could not remove gstack's UserPromptSubmit hook (gstack-skill-route):");
-    expect(g.out).toContain('rerun ./setup or');
+    expect(g.out).toContain("warning: could not remove gstack's UserPromptSubmit hook (gstack-skill-route) (exit 3) — rerun:");
     expect(g.out).toContain('remove-source --source gstack-skill-route');
+    expect(g.out).not.toContain('unquoted_secret_sentinel');
+    expect(g.out).not.toContain('rerun ./setup');
   });
 
   test('explicit opt-in via config registers skill-route-hook without a flag', () => {
