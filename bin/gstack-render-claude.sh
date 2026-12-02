@@ -64,19 +64,19 @@ gstack_claude_overlay() {
 }
 
 # gstack_claude_loadout_arg CONFIG_BIN — set _LOADOUT_ARG to --loadout=<name>
-# for a saved non-full claude_loadout, else empty. A malformed value is
-# ignored with a note, so the full skills are served.
+# for a saved non-default (non-lean) claude_loadout, else empty. A malformed
+# value is ignored with a note, so the default lean skills are served.
 gstack_claude_loadout_arg() {
   local CONFIG_BIN="$1" value
   _LOADOUT_ARG=""
   value="$("$CONFIG_BIN" get claude_loadout 2>/dev/null || true)"
   case "$value" in
-    ''|full) return 0 ;;
+    ''|lean) return 0 ;;
   esac
   if printf '%s' "$value" | grep -Eq '^[a-z0-9-]{1,40}$'; then
     _LOADOUT_ARG="--loadout=$value"
   else
-    _gstack_render_say "  note: claude_loadout is not a loadout name; serving the full skills. Fix: ./setup --loadout full"
+    _gstack_render_say "  note: claude_loadout is not a loadout name; serving the default lean skills. Fix: ./setup --loadout lean"
   fi
 }
 

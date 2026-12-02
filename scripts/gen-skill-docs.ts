@@ -27,7 +27,9 @@ import { applySectionGuards, rewriteCarvedSectionRefs, SKILL_BYTE_CEILING, usesL
 import { ModuleError, excludedSkillDirs, selectModules } from './modules';
 import type { ModuleFilter } from './resolvers/types';
 import { insertRuntimePreludes } from './resolvers/runtime-root';
-import { generateSharedPreambleFile, hoistsPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { FULL_PREAMBLE_REFERENCE_PATH } from './resolvers/preamble/generate-hot-path-stub';
+import { OPT_IN_MANIFEST_FILE, renderOptInManifestJson } from '../lib/skill-packs';
 import { addLoadGrant } from './resolvers/load-injection';
 import { extractVoiceTriggers } from './resolvers/voice-triggers';
 import { cutWords, frontmatterList, triggerList, triggerSentence, withTriggerLead } from '../lib/skill-triggers';
@@ -155,7 +157,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   if (badDisabled) throw new Error(`--disabled-skills takes skill names (got ${JSON.stringify(badDisabled)})`);
   const modules = selectModules({ loadout: value('--loadout'), modules: value('--modules') });
   if (modules && (outDir === undefined || path.resolve(outDir) === ROOT)) {
-    throw new ModuleError('MODULE_SPEC_INVALID', `--${value('--modules') === undefined ? 'loadout' : 'modules'} with exclusions needs an --out-dir outside the checkout root; the committed tree is always the full render`, 'bin/gstack-modules render --host <host> --modules <spec> --out-dir <dir>');
+    throw new ModuleError('MODULE_SPEC_INVALID', `--${value('--modules') === undefined ? 'loadout' : 'modules'} with a non-default loadout needs an --out-dir outside the checkout root; the committed tree is always the default lean render`, 'bin/gstack-modules render --host <host> --modules <spec> --out-dir <dir>');
   }
   const installRoot = value('--install-root');
   if (installRoot !== undefined && !INSTALL_ROOT_PATTERN.test(installRoot)) {
@@ -1129,6 +1131,36 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       }
       if (host === 'claude' && includesSkill(hostConfig, 'ship') && templates.some(t => t.tmpl === 'ship/SKILL.md.tmpl')) {
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
+      }
+
+      if (host === 'claude') {
+        const refCtx: TemplateContext = {
+          skillName: 'gstack-shared-preamble',
+          tmplPath: 'SKILL.md.tmpl',
+          host: 'claude',
+          paths: HOST_PATHS.claude,
+          preambleTier: 3,
+          model: options.model ?? hostConfig.defaultModel,
+          explainLevel: options.explainLevel,
+          installRoot: options.installRoot,
+          planMode: options.planMode,
+        };
+        let refContent = generateFullPreambleReference(refCtx);
+        refContent = rewriteInstallRoot(insertRuntimePreludes(refContent, refCtx), hostConfig, options.installRoot);
+        emit(
+          path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH),
+          GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + refContent,
+          'asset',
+          host,
+        );
+        if (fs.existsSync(path.join(ROOT, 'packs', 'skill-packs.json'))) {
+          emit(
+            path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
+            renderOptInManifestJson(ROOT),
+            'asset',
+            host,
+          );
+        }
       }
 
       if (host === 'openclaw') {
