@@ -1,3 +1,59 @@
+## Phase 4.5: Founder Signal Synthesis
+
+Before writing the design doc, synthesize the founder signals you observed during the session. These will appear in the design doc ("What I noticed") and in the closing conversation (Phase 6).
+
+Track which of these signals appeared during the session:
+- Articulated a **real problem** someone actually has (not hypothetical)
+- Named **specific users** (people, not categories — "Sarah at Acme Corp" not "enterprises")
+- **Pushed back** on premises (conviction, not compliance)
+- Their project solves a problem **other people need**
+- Has **domain expertise** — knows this space from the inside
+- Showed **taste** — cared about getting the details right
+- Showed **agency** — actually building, not just planning
+- **Defended premise with reasoning** against cross-model challenge (kept original premise when Codex disagreed AND articulated specific reasoning for why — dismissal without reasoning does not count)
+
+Count the signals; Phase 6 uses the count to pick the closing tier.
+
+### Builder Profile Read (before this session is logged)
+
+Read the profile before the append below: a read after it counts this session as history, so a
+first-timer gets the welcome-back closing about an assignment they haven't been given yet.
+
+```bash
+~/.claude/skills/gstack/bin/gstack-builder-profile 2>/dev/null || echo "PROFILE_READ: failed"
+```
+
+Write this line in your reply (it must survive context compaction until Phase 6):
+`Builder profile before this session: PROFILE_READ=ok SESSION_TIER=<TIER> PRIOR_SESSION_COUNT=<SESSION_COUNT> LAST_PROJECT=<LAST_PROJECT> LAST_ASSIGNMENT=<LAST_ASSIGNMENT> CROSS_PROJECT=<true|false>`
+CROSS_PROJECT is true only when LAST_PROJECT is non-empty and differs from this session's SLUG
+(the output's own CROSS_PROJECT compares the two previous sessions). If the output says
+`PROFILE_READ: failed` or has no `TIER:` line, write `PROFILE_READ=failed SESSION_TIER=introduction
+PRIOR_SESSION_COUNT=0` with the rest empty or false.
+
+### Builder Profile Append
+
+After the read above, append a session entry to the builder profile. This is the single
+source of truth for all closing state (tier, resource dedup, journey tracking).
+
+Append one JSON line with these fields (substitute actual values from this session):
+- `date`: current ISO 8601 timestamp
+- `mode`: "startup" or "builder" (from Phase 1 mode selection)
+- `project_slug`: the SLUG value from the preamble
+- `signal_count`: number of signals counted above
+- `signals`: array of signal names observed (e.g., `["named_users", "pushback", "taste"]`)
+- `design_doc`: path to the design doc that will be written in Phase 5 (construct it now); in a memo session leave it empty and put the memo path in `memo`
+- `assignment`: the assignment you will give in the design doc's "The Assignment" section
+- `resources_shown`: empty array `[]` for now (populated after resource selection in Phase 6)
+- `topics`: array of 2-3 topic keywords that describe what this session was about
+
+```bash
+~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"MODE","project_slug":"SLUG","signal_count":N,"signals":SIGNALS_ARRAY,"design_doc":"DOC_PATH","assignment":"ASSIGNMENT_TEXT","resources_shown":[],"topics":TOPICS_ARRAY}' 2>/dev/null || true
+```
+
+Phase 6 (Founder Resources) appends a second `mode: "resources"` entry.
+
+---
+
 ## Phase 5: Design Doc
 
 Write the design document to the project directory.
@@ -553,3 +609,28 @@ On D, log declined and stop:
 
 The design doc at `~/.gstack/projects/` is automatically discoverable by downstream skills — they will read it during their pre-review system audit.
 
+---
+
+## Before telemetry: confirm this run's design doc
+
+Check the `~/.gstack` copy this run wrote in Phase 5, by its exact path (never the newest file in
+the folder; another session may have written it):
+
+```bash
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+DOC="DESIGN_DOC_PATH"
+case "$DOC" in "$GSTACK_STATE_ROOT"/projects/*-design-*.md|"$GSTACK_STATE_ROOT"/projects/*-memo-*.md) [ -s "$DOC" ] && echo "DESIGN_DOC: ok" || echo "DESIGN_DOC: missing" ;; *) echo "DESIGN_DOC: missing" ;; esac
+P="HOST_PLAN_PATH"
+if [ -s "$DOC" ] && [ -f "$P" ]; then
+  [ "$P" -nt "$DOC" ] && ! cmp -s "$P" "$DOC" && cp "$P" "$DOC" && echo "PLAN_COPY: written through"
+  echo "$P" > "$DOC.plan-copy"
+fi
+```
+
+Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
+with FAILED_STEP `design_doc`.
+
+---
+
+{{LEARNINGS_LOG}}

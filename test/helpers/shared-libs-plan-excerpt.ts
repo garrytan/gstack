@@ -18,6 +18,6 @@ export function sharedLibsPlanExcerpt(entrypoint: string, review: string, fullPr
     sliceBetween(review, '**Plan-review evidence:**', '## Decision procedure'),
     sliceBetween(review, '## Decision procedure', '## Scope Challenge'),
     sliceBetween(review, '### 2. Code quality review', '### 3. Test review'),
-    sliceBetween(entrypoint, '**Blocked outcome:**', '## EXIT PLAN MODE GATE'),
+    sliceBetween(review, '**Blocked outcome:**', '## EXIT PLAN MODE GATE'),
   ].join('\n\n');
 }

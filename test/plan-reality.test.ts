@@ -199,7 +199,7 @@ describe('captured tier 1 n/a (plan-mode-no-op, paid run 39004466422)', () => {
     for (const phase of ['plan-eng-review', 'plan-ceo-review', 'plan-devex-review']) {
       expect(generatePlanRealityRows({ skillName: phase, host: 'claude', paths: {} } as unknown as TemplateContext).replace(/\s+/g, ' ')).toContain(rule);
     }
-    for (const rel of ['plan-eng-review/sections/review-sections.md', 'plan-ceo-review/SKILL.md']) {
+    for (const rel of ['plan-eng-review/sections/review-sections.md', 'plan-ceo-review/sections/review-sections.md']) {
       expect(fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ')).toContain(rule);
     }
   });
@@ -240,11 +240,11 @@ describe('rendered templates carry the contract', () => {
     expect(sections).toContain('- Reality rows: ___/___ applicable rows emitted (`PLAN_REALITY` line), ___ unverified premises');
     expect(read('plan-eng-review/sections/checklist.md')).toContain('| Reality rows (`REALITY:` lines, `PLAN_REALITY` check) | Reality rows (why each exists) | always |');
   });
-  test('plan-ceo-review: 0A/0B block in the skeleton, Completion Summary row and checklist row', () => {
-    const skeleton = read('plan-ceo-review/SKILL.md');
-    const at = skeleton.indexOf('gstack-plan-reality rows --phase ceo');
-    expect(at).toBeGreaterThan(skeleton.indexOf('### 0B. Existing Code Leverage'));
-    expect(at).toBeLessThan(skeleton.indexOf('### 0C. Dream State Mapping'));
+  test('plan-ceo-review: 0A/0B block in the review section, Completion Summary row and checklist row', () => {
+    const sections = read('plan-ceo-review/sections/review-sections.md');
+    const at = sections.indexOf('gstack-plan-reality rows --phase ceo');
+    expect(at).toBeGreaterThan(sections.indexOf('### 0B. Existing Code Leverage'));
+    expect(at).toBeLessThan(sections.indexOf('### 0C. Dream State Mapping'));
     expect(read('plan-ceo-review/sections/review-sections.md')).toContain('| Reality rows         | ___/___ rows (PLAN_REALITY), ___ unverified |');
     expect(read('plan-ceo-review/sections/review-sections.md')).toContain('### Reality rows\n');
     expect(read('plan-ceo-review/sections/checklist.md')).toContain('| Reality rows (`REALITY:` lines, `PLAN_REALITY` check) | Reality rows | always |');

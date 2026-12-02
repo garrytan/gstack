@@ -1022,7 +1022,7 @@ describe('Planted-bug fixture validation', () => {
 // --- CEO review mode validation ---
 
 describe('CEO review mode validation', () => {
-  const content = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'), 'utf-8');
+  const content = readSkillUnion('plan-ceo-review');
 
   test('has all four CEO review modes defined', () => {
     const modes = ['SCOPE EXPANSION', 'SELECTIVE EXPANSION', 'HOLD SCOPE', 'SCOPE REDUCTION'];
@@ -1251,14 +1251,14 @@ describe('Phase 8e.5 regression test generation', () => {
   });
 
   test('regression test includes full attribution comment format', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('qa');
     expect(content).toContain('// Regression: ISSUE-NNN');
     expect(content).toContain('// Found by /qa on');
     expect(content).toContain('// Report: .gstack/qa-reports/');
   });
 
   test('regression test uses auto-incrementing names', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('qa');
     expect(content).toContain('auto-incrementing');
     expect(content).toContain('max number + 1');
   });

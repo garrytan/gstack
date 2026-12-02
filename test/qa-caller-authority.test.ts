@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { RESOLVERS } from '../scripts/resolvers';
+import { applySectionGuards } from '../scripts/resolvers/sections';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { qaProbeNames } from './helpers/qa-probe-names';
 
@@ -16,6 +17,7 @@ function context(host: string, skillName: string): TemplateContext {
 function render(file: string, ctx: TemplateContext): string {
   let body = readFileSync(join(root, file), 'utf8');
   for (let pass = 0; pass < 10; pass++) {
+    body = applySectionGuards(body, ctx);
     const next = body.replace(/\{\{([A-Z_]+)(?::([^}]+))?\}\}/g, (_match, name, args) => {
       if (!RESOLVERS[name]) throw new Error(`Unknown resolver ${name}`);
       return RESOLVERS[name](ctx, args?.split(':'));
