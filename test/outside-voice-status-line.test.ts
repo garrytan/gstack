@@ -178,8 +178,11 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
       const r = voice(fixture({ FAKE_MODE: 'clean', ARGS_SINK: sink, ...extra }), ['--effort', 'high']);
       return { r, args: fs.existsSync(sink) ? fs.readFileSync(sink, 'utf8').split('\n') : [] };
     };
-    expect(effortOf({}).args).toContain('model_reasoning_effort="high"');
-    expect(effortOf({ GSTACK_CODEX_EFFORT: 'medium' }).args).toContain('model_reasoning_effort="medium"');
+    const highArgs = effortOf({}).args;
+    expect(highArgs).toContain('model_reasoning_effort=high');
+    expect(highArgs).toContain('web_search=cached');
+    expect(highArgs.some(a => a.includes('"'))).toBe(false);
+    expect(effortOf({ GSTACK_CODEX_EFFORT: 'medium' }).args).toContain('model_reasoning_effort=medium');
     const bad = effortOf({ GSTACK_CODEX_EFFORT: 'bogus' });
     expect(bad.args).toEqual([]);
     expect(bad.r.status).toBe(1);

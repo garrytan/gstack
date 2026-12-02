@@ -240,6 +240,36 @@ describe('#3024: sourced helpers work under bash and zsh', () => {
       } finally { fs.rmSync(state, { recursive: true, force: true }); }
     });
 
+    test.skipIf(skipShell(shell))(`Windows drive-letter paths (C:/...) resolve as absolute under Windows shells and relative on POSIX (${shell})`, () => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zsh-helpers-drive-')));
+      const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zsh-helpers-other-')));
+      try {
+        const upperBin = path.join(root, 'C:', 'gstack', 'bin');
+        const lowerBin = path.join(root, 'd:', 'gstack', 'bin');
+        fs.mkdirSync(upperBin, { recursive: true });
+        fs.mkdirSync(lowerBin, { recursive: true });
+        fs.copyFileSync(PROBE, path.join(upperBin, 'gstack-codex-probe'));
+        fs.copyFileSync(EGRESS, path.join(lowerBin, 'gstack-egress-lib.sh'));
+        const probeWin = run(shell, ". 'C:/gstack/bin/gstack-codex-probe' && printf '%s' \"$_GSTACK_CODEX_BIN\"", { GSTACK_ROOT: '', OS: 'Windows_NT' }, root);
+        expect(probeWin.code).toBe(0);
+        expect(probeWin.stdout).toBe('C:/gstack/bin');
+        expect(withoutDeprecation(probeWin.stderr)).toBe('');
+        const egressWin = run(shell, ". 'd:/gstack/bin/gstack-egress-lib.sh' && printf '%s' \"$_gstack_egress_lib_dir\"", { GSTACK_ROOT: '', OS: 'Windows_NT' }, root);
+        expect(egressWin.code).toBe(0);
+        expect(egressWin.stdout).toBe('d:/gstack/bin');
+        expect(egressWin.stderr).toBe('');
+        const probePosix = run(shell, `. 'C:/gstack/bin/gstack-codex-probe' && cd "${other}" && [ -f "$_GSTACK_CODEX_BIN/gstack-codex-probe" ] && printf '%s' "$_GSTACK_CODEX_BIN"`, { GSTACK_ROOT: '', OS: '' }, root);
+        expect(probePosix.code).toBe(0);
+        expect(probePosix.stdout).toBe(upperBin);
+        const egressPosix = run(shell, `. 'd:/gstack/bin/gstack-egress-lib.sh' && cd "${other}" && [ -f "$_gstack_egress_lib_dir/gstack-egress-lib.sh" ] && printf '%s' "$_gstack_egress_lib_dir"`, { GSTACK_ROOT: '', OS: '' }, root);
+        expect(egressPosix.code).toBe(0);
+        expect(egressPosix.stdout).toBe(lowerBin);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    });
+
     test.skipIf(skipShell(shell))(`the full generated Codex preflight reaches CODEX_MODE: ready (${shell})`, () => {
       const { home, env } = preflightHome();
       try {

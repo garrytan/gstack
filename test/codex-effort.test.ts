@@ -90,7 +90,7 @@ describe('gstack outside reviews use the same precedence', () => {
       expect(line).toContain('--effort high ');
       expect(line).not.toContain('model_reasoning_effort');
     }
-    expect(read('lib/outside-voice-runner.ts')).toContain("[probe, 'check-effort', req.effort]");
+    expect(read('lib/outside-voice-runner.ts')).toContain("runScriptSync(probe, ['check-effort', req.effort]");
   });
 
   const fakeBin = path.join(TMP, 'bin');

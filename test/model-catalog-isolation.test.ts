@@ -10,7 +10,7 @@ test('replacing the shipped catalog changes role choices, not eval rulers, overl
   try {
     const files = [
       'lib/model-catalog.ts', 'lib/model-families.ts', 'lib/model-policy.ts', 'lib/model-policy-notice.ts', 'lib/state-root.ts',
-      'lib/eval-model.ts', 'lib/claude-code.ts', 'lib/claude-bin.ts', 'lib/claude-code-windows-job.ts',
+      'lib/eval-model.ts', 'lib/claude-code.ts', 'lib/claude-bin.ts', 'lib/claude-code-windows-job.ts', 'lib/process-tree.ts',
       'lib/outside-review-result.ts', 'lib/autoplan-reconcile.ts', 'lib/gate-outcomes.ts',
       'lib/design-catalog.ts', 'scripts/resolve-codex-generation-model.ts', 'scripts/models.ts',
       'scripts/resolvers/constants.ts', 'scripts/resolvers/model-overlay.ts',
