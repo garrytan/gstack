@@ -1089,6 +1089,39 @@ describe('diff-triggered focused specialist selection', () => {
     expect(fiveDomain.length).toBe(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
     expect(fiveForced.selected.some((s) => s.name === 'red-team')).toBe(true);
 
+    // Forced advisory specialists never evict auto-triggered blocking domains under >300L cap (red-team#3.2)
+    const forcedAdvisoriesOnMultiDomain = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/login.ts', 'db/migrations/004_tokens.sql', 'src/api/routes.ts', 'src/ui/Card.tsx'],
+      diffLines: 400,
+      scope: { SCOPE_AUTH: 'true', SCOPE_MIGRATIONS: 'true', SCOPE_API: 'true', SCOPE_FRONTEND: 'true' },
+      forceSpecialists: ['maintainability', 'simplification', 'design', 'testing'],
+    });
+    const keptNames = forcedAdvisoriesOnMultiDomain.selected.filter((s) => s.name !== 'red-team').map((s) => s.name);
+    expect(keptNames).toEqual(['security', 'data-migration', 'api-contract', 'design']);
+    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('maintainability');
+    expect(forcedAdvisoriesOnMultiDomain.skipped.map((s) => s.name)).toContain('simplification');
+
+    // CLI --all-specialists flag overrides the >300L cap end-to-end (red-team#3.3)
+    const cliAll = spawnSync(
+      'bun',
+      [
+        ...bunIsolationArgs(),
+        path.join(ROOT, 'bin/gstack-review-precision'),
+        'select',
+        '--diff-lines', '400',
+        '--paths', 'src/auth/login.ts,db/migrations/004_tokens.sql,src/api/routes.ts,src/ui/Card.tsx',
+        '--scope', 'SCOPE_AUTH=true',
+        '--scope', 'SCOPE_MIGRATIONS=true',
+        '--scope', 'SCOPE_API=true',
+        '--scope', 'SCOPE_FRONTEND=true',
+        '--all-specialists',
+      ],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(cliAll.status).toBe(0);
+    const cliAllParsed = JSON.parse(cliAll.stdout);
+    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+
     // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
     const sharedAdvisory = verifyAndDeduplicateFindings([
       {

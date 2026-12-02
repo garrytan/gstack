@@ -348,6 +348,7 @@ export function isPlaceholder(value: string): boolean {
 }
 
 const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)$/i;
+const NAMED_SPECIALIST_IN_LINE = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/i;
 const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|red-team)|design-checklist)\.md\b/i;
 const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|red[- ]team)\s+specialist\b/i;
 const SPECIALIST_VARIANT_COUNTED = /(?:Dispatching|Selected|Dispatched|Launching|Running)\s+(?<count>\d+)\s+(?:(?:domain|focused|matched|applicable|parallel)\s+)?specialists?\s*:\s*(?<names>[^\n]*)/i;
@@ -413,18 +414,32 @@ function extractSelectedSpecialists(src: string, marker: RegExp, allowVariants: 
   return null;
 }
 
+function hasUnparseableCountedSelection(src: string, marker: RegExp, allowVariants: boolean): boolean {
+  const m = marker.exec(src);
+  if (m && parseCountedSelection(m.groups?.count, m.groups?.names ?? '') === null) return true;
+  if (!allowVariants) return false;
+  const counted = SPECIALIST_VARIANT_COUNTED.exec(src);
+  return Boolean(counted && parseCountedSelection(counted.groups?.count, counted.groups?.names ?? '') === null);
+}
+
+function isNamedOrListSkipRest(src: string, endIdx: number): boolean {
+  const nl = src.indexOf('\n', endIdx);
+  const rest = src.slice(endIdx, nl < 0 ? src.length : nl);
+  return /^\s*:/.test(rest) || NAMED_SPECIALIST_IN_LINE.test(rest);
+}
+
 function isFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean): boolean {
   const m = empty.exec(src);
   if (m) {
     const before = src.slice(Math.max(0, m.index - 24), m.index).trimEnd();
-    if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before))) return true;
+    if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(m.groups?.names ?? '', 0))) return true;
   }
   if (!allowVariants) return false;
   for (const re of SPECIALIST_SKIP_VARIANTS) {
     const hit = re.exec(src);
     if (!hit) continue;
     const before = src.slice(Math.max(0, hit.index - 24), hit.index).trimEnd();
-    if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before)) return true;
+    if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(src, hit.index + hit[0].length)) return true;
   }
   return false;
 }
@@ -524,10 +539,12 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
         .reverse();
       let explicitSelection: string[] | null = null;
       let explicitSkip = false;
+      let invalidSelection = false;
       for (const { text, fromBash } of sources) {
         const src = fromBash ? text.split('\n').filter(l => !/^[+-]/.test(l) && !/^@@\s/.test(l)).join('\n') : text;
         const parsed = extractSelectedSpecialists(src, marker, allowSelectionVariants);
         if (parsed !== null) { explicitSelection = parsed; break; }
+        if (hasUnparseableCountedSelection(src, marker, allowSelectionVariants)) { invalidSelection = true; break; }
         if (isFullSpecialistSkip(src, empty, allowSkipVariants)) { explicitSkip = true; break; }
       }
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
@@ -536,7 +553,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
       let names: string[] | null = explicitSelection !== null ? explicitSelection : explicitSkip ? [] : null;
       let directDispatched: string[] = [];
-      if (names === null) {
+      if (names === null && !invalidSelection) {
         directDispatched = inferredSpecialistDispatches(successfulAgents, item.large_diff?.names ?? []);
         if (directDispatched.length > 0) {
           names = sm === 'true' || sm === 'unknown' ? ['state-machines'] : [];

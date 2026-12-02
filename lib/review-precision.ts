@@ -812,26 +812,15 @@ export function selectDiffTriggeredSpecialists(
   if (input.diffLines > LARGE_DIFF_CAP_THRESHOLD && !all) {
     const nonRedTeam = candidates.filter((c) => c.item.name !== 'red-team');
     if (nonRedTeam.length > LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) {
-      const forcedSorted = nonRedTeam
-        .filter((c) => c.isForced)
-        .sort((a, b) => domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name));
-      const keptForcedCount = Math.min(forcedSorted.length, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
-      for (const drop of forcedSorted.slice(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS)) {
+      const prioritized = [...nonRedTeam].sort((a, b) => {
+        if (a.item.advisoryOnly !== b.item.advisoryOnly) return a.item.advisoryOnly ? 1 : -1;
+        return domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name);
+      });
+      for (const drop of prioritized.slice(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS)) {
         cappedOut.add(drop.item.name);
         skipped.push({
           name: drop.item.name,
-          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team; pass --all-specialists to override)',
-        });
-      }
-      const autoBudget = Math.max(0, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS - keptForcedCount);
-      const autoSorted = nonRedTeam
-        .filter((c) => !c.isForced)
-        .sort((a, b) => domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name));
-      for (const drop of autoSorted.slice(autoBudget)) {
-        cappedOut.add(drop.item.name);
-        skipped.push({
-          name: drop.item.name,
-          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team)',
+          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team' + (drop.isForced ? '; pass --all-specialists to override' : '') + ')',
         });
       }
     }

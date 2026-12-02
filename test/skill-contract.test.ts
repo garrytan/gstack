@@ -361,6 +361,34 @@ describe('checkContract is a pure function of the transcript', () => {
       result('gd', 'diff --git a/test.ts b/test.ts\n@@ -1,2 +1,3 @@\n+Dispatching 1 specialists: security.'),
     ];
     expect(check([slash('review'), ...diffWithExample, say('Small diff (18 lines) — specialists skipped.'), ...adv, report], 'review').met).toBe(true);
+
+    // Partial skip lines naming specialists or a colon list must NEVER override an earlier selection (red-team#3.1)
+    for (const partialSkip of [
+      'Skipped specialists: Maintainability (opt-in), Simplification',
+      'Skipping specialist Maintainability (opt-in only).',
+      'Specialists skipped: Maintainability',
+    ]) {
+      expect(check([
+        slash('review'),
+        say('Dispatching 2 specialists: Security, Testing'),
+        ...directTest,
+        say(partialSkip),
+        ...adv,
+        report,
+      ], 'review').items[0], partialSkip).toMatchObject({
+        status: 'missing',
+        detail: 'selected Security, Testing; no Agent dispatch for Security',
+      });
+    }
+
+    // Count mismatch in an explicit selection line must fail closed rather than falling back to direct-dispatch inference
+    expect(check([
+      slash('review'),
+      say('Dispatching 3 specialists: Security, Testing'),
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').items[0].status).toBe('missing');
   });
 
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
