@@ -136,6 +136,8 @@ export interface ContextBillTableData {
 
 export interface RenderMarkdownOptions {
   skill?: string;
+  resolvedSkillIds?: readonly string[];
+  dedupedAliases?: readonly string[];
   packs?: SkillPackCatalog;
   measured?: MeasuredLedger | null;
   measuredSource?: string | null;
@@ -222,7 +224,7 @@ function isNonEmptyString(v: unknown): v is string {
 
 function isHttpsUrl(v: unknown): v is string {
   if (typeof v !== "string" || v.length === 0 || v !== v.trim()) return false;
-  if (/[\x00-\x20\x7f<>()[\]`\\]/.test(v)) return false;
+  if (/[\x00-\x20\x7f<>()[\]`\\|]/.test(v)) return false;
   try {
     const parsed = new URL(v);
     return parsed.protocol === "https:" && parsed.hostname.length > 0;
@@ -282,6 +284,11 @@ export function validateMeasuredLedger(raw: unknown): string[] {
     const seenCanonical = new Map<string, string>();
     for (const [key, entry] of Object.entries(obj.skills as Record<string, unknown>)) {
       const canonical = normalizeSkillKey(key);
+      if (!canonical) {
+        errors.push(`skills.${key}: skill key must not be empty`);
+        validateSkillEntry(key, entry, errors);
+        continue;
+      }
       const prev = seenCanonical.get(canonical);
       if (prev !== undefined) {
         errors.push(`skills.${key}: duplicates canonical skill "${canonical}" already defined under "${prev}"`);
@@ -404,16 +411,25 @@ function preferCanonicalEntry(current: SkillBill, candidate: SkillBill, realDir:
   return cmpPosix(candidate.name, current.name) < 0;
 }
 
+function buildMeasuredIndex(ledger: MeasuredLedger | null): Map<string, MeasuredSkillEntry> {
+  const index = new Map<string, MeasuredSkillEntry>();
+  if (!ledger) return index;
+  for (const [key, entry] of Object.entries(ledger.skills)) {
+    index.set(key, entry);
+    const canonical = normalizeSkillKey(key);
+    if (canonical && !index.has(canonical)) index.set(canonical, entry);
+  }
+  return index;
+}
+
 function lookupMeasured(
-  ledger: MeasuredLedger | null,
+  index: ReadonlyMap<string, MeasuredSkillEntry>,
   id: string,
   skillName: string,
 ): MeasuredSkillEntry | null {
-  if (!ledger) return null;
   for (const key of [id, skillName, normalizeSkillKey(id), normalizeSkillKey(skillName)]) {
-    if (Object.prototype.hasOwnProperty.call(ledger.skills, key)) {
-      return ledger.skills[key];
-    }
+    const hit = index.get(key);
+    if (hit !== undefined) return hit;
   }
   return null;
 }
@@ -457,7 +473,7 @@ export function buildContextBillTableData(
 
   const keptIds = new Set([...canonicalByReal.values()].map((e) => e.id));
   const aliasToCanonicalId = new Map<string, string>();
-  const dedupedAliases = topLevelCandidates
+  const computedAliases = topLevelCandidates
     .filter((e) => !keptIds.has(e.id))
     .map((e) => {
       let target = "";
@@ -472,6 +488,11 @@ export function buildContextBillTableData(
       return target ? `${e.id} -> ${target}` : e.id;
     })
     .sort(cmpPosix);
+  const dedupedAliases =
+    options.dedupedAliases && options.dedupedAliases.length > 0
+      ? [...options.dedupedAliases].sort(cmpPosix)
+      : computedAliases;
+  const measuredIndex = buildMeasuredIndex(loadedMeasured.ledger);
 
   let rows: MarkdownSkillRow[] = [...canonicalByReal.values()].map(({ skill, id }) => {
     const skillName = skill.frontmatterName ?? id;
@@ -509,12 +530,15 @@ export function buildContextBillTableData(
       invokedTokens,
       reRead10Tokens: invokedTokens * RE_READ_TURNS[0],
       reRead25Tokens: invokedTokens * RE_READ_TURNS[1],
-      measured: lookupMeasured(loadedMeasured.ledger, id, skillName),
+      measured: lookupMeasured(measuredIndex, id, skillName),
     };
   });
 
   const filteredSkill = options.skill ? options.skill.trim() : null;
-  if (filteredSkill) {
+  if (options.resolvedSkillIds) {
+    const allowed = new Set(options.resolvedSkillIds);
+    rows = rows.filter((r) => allowed.has(r.id));
+  } else if (filteredSkill) {
     const target = normalizeSkillKey(filteredSkill);
     const aliasCanonical = aliasToCanonicalId.get(target);
     rows = rows.filter(
@@ -625,7 +649,7 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   const lines: string[] = [
     "# Per-skill context bill",
     "",
-    "Per-skill token cost for every shipped top-level gstack skill: passive frontmatter loaded at session start, " +
+    "Per-skill token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, " +
       "eager invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), cumulative cached " +
       "re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
     "",
@@ -815,7 +839,7 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     `- **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (${divisorList}, fallback /${TOKEN_DIVISOR}; binary units \`1 KB = 1,024 B\`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±${data.tokenEstimateErrorPct || 40}% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing \`--exact\` replaces estimates with live Anthropic \`count_tokens\` counts and drops the \`~\` prefix.`,
     `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded invoked token count). Once a skill loads into conversation context, every later turn re-sends that body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. Real session spend varies with cache hit rates, compaction timing, and conditional section reads.`,
     `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the Core-10 list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,
-    `- **Measured delta vs plain Opus:** sourced exclusively from ${measuredLink}, which records only counted public head-to-head runs against plain Claude Opus with public links and full caveats. Exploratory and development-only runs are excluded. Every unmeasured active skill defaults to \`${PENDING_DELTA_TEXT}\`. Safety guardrails (\`/careful\`, \`/freeze\`, \`/unfreeze\`, \`/guard\`) are kept as safety guards per [inventory.md](inventory.md) and have no counted head-to-head Opus delta.`,
+    `- **Measured delta vs plain Opus:** sourced exclusively from ${measuredLink}, which records only counted public head-to-head runs against plain Claude Opus with public links and full suite caveats (exploratory quick-looks and uncounted runs are excluded). Every unmeasured active skill defaults to \`${PENDING_DELTA_TEXT}\`. Safety guardrails (\`/careful\`, \`/freeze\`, \`/unfreeze\`, \`/guard\`) are kept as safety guards per [inventory.md](inventory.md) and have no counted head-to-head Opus delta.`,
     "",
     "### Regenerating and checking",
     "",

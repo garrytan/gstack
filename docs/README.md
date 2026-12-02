@@ -25,7 +25,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Proactive skill suggestions](proactive.md) | explanation | How gstack detects workflow stages and suggests matching skills, and how the `proactive` setting controls it. |
 | [Voice input aliases](voice-input.md) | reference | Speech-to-text aliases (`voice-triggers:`) across skills and how Claude Code vs other hosts match them. |
 | [Skill gates](skill-gates.md) | how-to | Enable opt-in Claude Code enforcement hooks for `/plan-ceo-review` and `/autoplan`, and inspect their markers. |
-| [Skill routing and contracts](skill-routing-and-contracts.md) | reference | How default skill-routing, contract-check, and destructive-command hooks work on Claude Code and Codex. |
+| [Skill routing and contracts](skill-routing-and-contracts.md) | reference | How opt-in skill-routing hooks and default skill-contract and destructive-command hooks work on Claude Code and Codex. |
 | [Where gstack keeps its state](state-root.md) | reference | State-root precedence (`GSTACK_HOME`, `~/.gstack`), what files live there, and how to move state safely. |
 | [Privacy and telemetry](privacy.md) | reference | What network traffic gstack sends (telemetry, update checks, outside reviews), how each switch works, and what stays local. |
 | [Model policy](model-policy.md) | reference | Recommended model tiers by workflow role, reasoning effort settings, and configuration precedence. |

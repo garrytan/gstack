@@ -22,6 +22,7 @@ import {
   RE_READ_TURNS,
   renderContextBillMarkdown,
   validateMeasuredLedger,
+  type MeasuredLedger,
 } from "../lib/context-bill";
 import { skillCensus } from "./helpers/skill-census";
 
@@ -523,7 +524,7 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
         await contextBillMain([tmp, "--exact", "--write", target], { stdout: capture().stream, stderr: wErr.stream, apiKey: "" }),
       ).toBe(1);
       expect(fs.existsSync(target)).toBe(false);
-      expect(wErr.text()).toContain("refused to write offline estimates");
+      expect(wErr.text()).toContain("refused to write offline or mixed estimates");
 
       // --exact --check fails closed too.
       expect(
@@ -533,7 +534,7 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(
         await contextBillMain([tmp, "--exact", "--check", target], { stdout: capture().stream, stderr: cErr.stream, apiKey: "" }),
       ).toBe(1);
-      expect(cErr.text()).toContain("refused to check offline estimates");
+      expect(cErr.text()).toContain("refused to check offline or mixed estimates");
 
       // Missing forced preamble/ref is surfaced in rendered Markdown.
       const rendered = fs.readFileSync(target, "utf8");
@@ -551,6 +552,114 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(await contextBillMain([tmp, "--markdown", "--measured", ""], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
       expect(await contextBillMain([tmp, "--markdown", "--packs", "   "], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
       expect(await contextBillMain([tmp, "--markdown", "--skill", ""], { stdout: capture().stream, stderr: capture().stream })).toBe(2);
+    });
+  });
+
+  it("blocks forced-ref path traversal and cross-skill symlinks under --exact --markdown and preserves frontmatter/refused separation", async () => {
+    await withTempDirAsync("context-bill-traversal-", async (tmp) => {
+      const repo = path.join(tmp, "repo");
+      fs.mkdirSync(path.join(repo, ".context"), { recursive: true });
+      fs.mkdirSync(path.join(repo, "docs"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".context", "secret.md"), "TOP SECRET\n");
+      fs.writeFileSync(path.join(repo, "docs", "private.md"), "PRIVATE DOC\n");
+      writeSkill(repo, "other-skill", "Other skill body.\n");
+      writeSkill(
+        repo,
+        "skill-a",
+        "Load `references/../../.context/secret.md` and `references/../../docs/private.md` and `references/../../other-skill/SKILL.md` for every invocation.\nLoad `references/escape.md` for every invocation.\n",
+      );
+      fs.mkdirSync(path.join(repo, "skill-a", "references"), { recursive: true });
+      fs.symlinkSync(path.join(repo, "other-skill", "SKILL.md"), path.join(repo, "skill-a", "references", "escape.md"));
+
+      const send = exactSendSetForMarkdown(repo, { skill: "skill-a" });
+      const rels = send.files.map((f) => path.relative(repo, f.path).split(path.sep).join("/"));
+      expect(rels).toEqual(["skill-a/SKILL.md"]);
+      expect(send.refused.some((f) => f.path.endsWith("escape.md"))).toBe(true);
+
+      // Second encounter of a refused external SKILL.md stays refused and is never read.
+      const outside = path.join(tmp, "outside.md");
+      fs.writeFileSync(outside, "---\nname: ext\n---\nLoad `references/ok.md` for every invocation.\n");
+      for (const s of ["ext-a", "ext-b"]) {
+        fs.mkdirSync(path.join(repo, s, "references"), { recursive: true });
+        fs.symlinkSync(outside, path.join(repo, s, "SKILL.md"));
+        fs.writeFileSync(path.join(repo, s, "references", "ok.md"), "Should not be followed\n");
+      }
+      const sendExt = exactSendSetForMarkdown(repo);
+      expect(sendExt.files.some((f) => f.path.includes("ext-b/references/ok.md"))).toBe(false);
+    });
+  });
+
+  it("resolves --markdown --skill connect-chrome alias, normalized ledger keys, pipe URL rejection, and mixed --exact --write refusal", async () => {
+    for (const arg of ["connect-chrome", "gstack-connect-chrome"]) {
+      const out = capture();
+      const err = capture();
+      const code = await contextBillMain([ROOT, "--markdown", "--skill", arg], { stdout: out.stream, stderr: err.stream });
+      expect(code).toBe(0);
+      expect(out.text()).toContain("`/open-gstack-browser`");
+      expect(out.text()).toContain("Selection summary (filtered to `" + arg + "`)");
+    }
+
+    expect(
+      validateMeasuredLedger({
+        schema_version: 1,
+        note: "n",
+        baseline_model: "m",
+        skills: { "/": { status: "pending", reason: "r", source_label: "s", source_url: "https://example.com" } },
+      }).some((e) => e.includes("must not be empty")),
+    ).toBe(true);
+    expect(
+      validateMeasuredLedger({
+        schema_version: 1,
+        note: "n",
+        baseline_model: "m",
+        skills: { review: { status: "pending", reason: "r", source_label: "s", source_url: "https://example.com/a|b" } },
+      }).some((e) => e.includes("source_url")),
+    ).toBe(true);
+
+    await withTempDirAsync("context-bill-norm-mixed-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      fs.mkdirSync(egressHome, { recursive: true });
+      writeSkill(tmp, "review", "Load `references/blank.md` for every invocation.\n", {
+        refFile: { name: "blank.md", content: "   \n\t\n" },
+      });
+      const ledger: MeasuredLedger = {
+        schema_version: 1,
+        note: "ok",
+        baseline_model: "claude-opus-5-5",
+        skills: {
+          "gstack-review": {
+            status: "counted",
+            delta: "+10pp",
+            model: "claude-opus-5-5",
+            suite: "suite",
+            source_label: "eval#1",
+            source_url: "https://github.com/garrytan/gstack-evals/pull/1",
+            caveat: "sample caveat",
+          },
+        },
+      };
+      expect(validateMeasuredLedger(ledger)).toEqual([]);
+      const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
+      expect(data.rows[0]?.measured?.status).toBe("counted");
+
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const target = path.join(tmp, "out.md");
+      const wErr = capture();
+      expect(
+        await contextBillMain([tmp, "--exact", "--write", target], {
+          stdout: capture().stream,
+          stderr: wErr.stream,
+          apiKey: "test-key",
+          fetchImpl: fakeFetch,
+          egressHome,
+        }),
+      ).toBe(1);
+      expect(fs.existsSync(target)).toBe(false);
+      expect(wErr.text()).toContain("offline or mixed estimates");
     });
   });
 });

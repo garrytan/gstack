@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "note": "Counted public head-to-head eval deltas vs plain Claude Opus only. Never add exploratory or development-only runs here. Every unlisted active skill renders as 'pending counted run'.",
+  "note": "Counted public head-to-head eval deltas vs plain Claude Opus only (exploratory and uncounted runs are excluded). Every unlisted active skill renders as 'pending counted run'.",
   "baseline_model": "claude-opus-5-5",
   "skills": {
     "review": {
       "status": "counted",
       "delta": "+22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost",
       "model": "claude-opus-5-5",
-      "suite": "full procedure, R2 home-field (42 known bugs, 2 passes)",
+      "suite": "full procedure, R2 home-field (stacks-r1; 42 known bugs, 2 passes)",
       "source_label": "gstack-evals#211",
       "source_url": "https://github.com/garrytan/gstack-evals/pull/211",
-      "caveat": "41/42 bugs are home-field; measured with the contract Stop hook as one unit; new/false-blocker rows withdrawn in gstack-evals#458; judge checked against Gemini 4 Neon, not people."
+      "caveat": "41/42 bugs are home-field (stacks-r1 development suite, so no release claim and +22.6pp may run high); 42/66 sessions ran readers only after the contract Stop hook blocked them; new/false-blocker rows withdrawn in gstack-evals#458; judge checked against Gemini 4 Neon, not people."
     },
     "plan-ceo-review": {
       "status": "counted",

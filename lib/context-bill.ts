@@ -266,6 +266,18 @@ function parseFrontmatter(text: string): { bytes: number; keys: string[]; block:
   return { bytes: Buffer.byteLength(block, "utf8"), keys, block, name };
 }
 
+function isSafeForcedRefPath(rel: string): boolean {
+  if (!rel.startsWith("references/") || rel.includes("\\")) return false;
+  const segments = rel.split("/");
+  if (segments.length < 2) return false;
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === ".." || seg === "node_modules" || seg.startsWith(".")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function extractForcedRefPaths(text: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -275,7 +287,7 @@ function extractForcedRefPaths(text: string): string[] {
       if (!clause.includes(FORCED_PHRASE)) continue;
       for (const m of clause.matchAll(PROSE_REF)) {
         const p = m[1];
-        if (seen.has(p)) continue;
+        if (!isSafeForcedRefPath(p) || seen.has(p)) continue;
         seen.add(p);
         out.push(p);
       }
@@ -1045,6 +1057,8 @@ export function exactSendSet(root: string, stateRoot: string = resolveStateRoot(
 
 interface MarkdownDirSelection {
   selectedDirs: string[];
+  selectedCanonicalIds: string[];
+  dedupedAliases: string[];
   allCanonicalIds: string[];
   rootRouterDir: string | null;
   rootRouterRequested: boolean;
@@ -1120,17 +1134,22 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
 
   const canonical = [...byReal.values()];
   const aliasToCanonical = new Map<string, (typeof topLevel)[number]>();
+  const dedupedAliases: string[] = [];
   for (const entry of topLevel) {
     const target = byReal.get(entry.real);
     if (target && target.dir !== entry.dir) {
       aliasToCanonical.set(normalizeSkillKey(entry.id), target);
+      dedupedAliases.push(`${entry.id} -> ${target.id}`);
     }
   }
+  dedupedAliases.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const allCanonicalIds = canonical.map((c) => c.id).sort();
   if (!skillFilter) {
     return {
       selectedDirs: [...(rootRouterDir ? [rootRouterDir] : []), ...canonical.map((c) => c.dir)],
+      selectedCanonicalIds: allCanonicalIds,
+      dedupedAliases,
       allCanonicalIds,
       rootRouterDir,
       rootRouterRequested: false,
@@ -1159,6 +1178,8 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
   if (matched.length > 0) {
     return {
       selectedDirs: matched.map((m) => m.dir),
+      selectedCanonicalIds: matched.map((m) => m.id),
+      dedupedAliases,
       allCanonicalIds,
       rootRouterDir,
       rootRouterRequested: false,
@@ -1167,6 +1188,8 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
   }
   return {
     selectedDirs: [],
+    selectedCanonicalIds: [],
+    dedupedAliases,
     allCanonicalIds,
     rootRouterDir,
     rootRouterRequested: matchesRouter,
@@ -1189,14 +1212,19 @@ export function exactSendSetForMarkdown(
   const files: WalkedFile[] = [];
   const refused: WalkedFile[] = [];
   const frontmatter = new Set<string>();
-  const seen = new Set<string>();
+  const approvedReal = new Set<string>();
+  const refusedReal = new Set<string>();
   const rootReal = fs.realpathSync(resolved);
   const gstackEntry = path.join(resolved, "gstack");
   const checkout = isGstackCheckout(gstackEntry) ? fs.realpathSync(gstackEntry) : undefined;
   const render = realDirectory(path.join(stateRoot, "render"));
-  const approved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
+  const globalApproved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
 
-  const considerFile = (lexicalPath: string, isFrontmatterSource: boolean): string | null => {
+  const considerFile = (
+    lexicalPath: string,
+    isFrontmatterSource: boolean,
+    allowedRoots: readonly string[],
+  ): string | null => {
     let real: string;
     let st: fs.Stats;
     try {
@@ -1206,29 +1234,61 @@ export function exactSendSetForMarkdown(
       return null;
     }
     if (!st.isFile() || !real.endsWith(".md")) return null;
-    if (seen.has(real)) return real;
-    seen.add(real);
-    const walked: WalkedFile = {
+    if (approvedReal.has(real)) {
+      if (isFrontmatterSource) frontmatter.add(real);
+      return real;
+    }
+    const permitted =
+      globalApproved.some((d) => encloses(d, real)) && allowedRoots.some((d) => encloses(d, real));
+    if (!permitted) {
+      if (!refusedReal.has(real)) {
+        refusedReal.add(real);
+        refused.push({
+          path: lexicalPath,
+          real,
+          dev: st.dev,
+          ino: st.ino,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+        });
+      }
+      return null;
+    }
+    approvedReal.add(real);
+    if (isFrontmatterSource) frontmatter.add(real);
+    files.push({
       path: lexicalPath,
       real,
       dev: st.dev,
       ino: st.ino,
       size: st.size,
       mtimeMs: st.mtimeMs,
-    };
-    if (!approved.some((d) => encloses(d, real))) {
-      refused.push(walked);
-      return null;
-    }
-    if (isFrontmatterSource) frontmatter.add(real);
-    files.push(walked);
+    });
     return real;
   };
 
   const { selectedDirs } = resolveMarkdownDirs(resolved, skill);
   for (const dir of selectedDirs) {
+    let skillDirReal: string;
+    try {
+      skillDirReal = realpathStepwise(dir);
+    } catch {
+      skillDirReal = path.resolve(dir);
+    }
+    const relSkill = path.relative(resolved, dir);
+    const skillScopedRoots = [
+      skillDirReal,
+      checkout ? realDirectory(path.join(checkout, relSkill)) : undefined,
+      render ? realDirectory(path.join(render, relSkill)) : undefined,
+    ].filter((d): d is string => d !== undefined);
+    const preambleRoots = [
+      ...skillScopedRoots,
+      realDirectory(path.join(rootReal, "sections")),
+      checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
+    ].filter((d): d is string => d !== undefined);
+
     const skillMd = path.join(dir, "SKILL.md");
-    const skillMdReal = considerFile(skillMd, true);
+    const skillMdReal = considerFile(skillMd, true, skillScopedRoots);
     if (!skillMdReal) continue;
     let text: string;
     try {
@@ -1236,12 +1296,17 @@ export function exactSendSetForMarkdown(
     } catch {
       continue;
     }
+    const refsRoot = path.resolve(dir, "references");
+    const refAllowedRoots = skillScopedRoots
+      .map((r) => realDirectory(path.join(r, "references")) ?? path.join(r, "references"));
     for (const relRef of extractForcedRefPaths(text)) {
-      considerFile(path.join(dir, relRef), false);
+      const lexicalRef = path.resolve(dir, relRef);
+      if (!encloses(refsRoot, lexicalRef)) continue;
+      considerFile(lexicalRef, false, refAllowedRoots);
     }
     const preamble = detectForcedPreamble(dir, text, estimateTokensOf);
     if (preamble && !preamble.missing) {
-      considerFile(path.join(dir, preamble.path), false);
+      considerFile(path.join(dir, preamble.path), false, preambleRoots);
     }
   }
   return { files, refused, frontmatter, checkout, render };
@@ -1840,16 +1905,18 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
         ? exactSendSetForMarkdown(tree, { skill: flags.skill, stateRoot: options.stateRoot })
         : undefined;
       const exactOpts = await exactFor(tree, mdSendSet);
-      if (flags.exact && !exactOpts.tokenSource && (flags.write !== undefined || flags.check !== undefined)) {
+      const bill = buildMarkdownBill(tree, { ...exactOpts, selectedDirs: selection.selectedDirs });
+      exactOpts.onDone?.();
+      if (flags.exact && bill.tokenEstimateErrorPct !== 0 && (flags.write !== undefined || flags.check !== undefined)) {
         stderr.write(
-          `--exact refused to ${flags.write !== undefined ? "write" : "check"} offline estimates; fix the --exact error above or omit --exact.\n`,
+          `--exact refused to ${flags.write !== undefined ? "write" : "check"} offline or mixed estimates (${bill.tokenSource}); fix the --exact error above or omit --exact.\n`,
         );
         return 1;
       }
-      const bill = buildMarkdownBill(tree, { ...exactOpts, selectedDirs: selection.selectedDirs });
-      exactOpts.onDone?.();
       const tableData = buildContextBillTableData(bill, {
         skill: flags.skill,
+        resolvedSkillIds: flags.skill ? selection.selectedCanonicalIds : undefined,
+        dedupedAliases: selection.dedupedAliases,
         packs,
         measured: ledger,
         measuredSource,
