@@ -540,7 +540,7 @@ describe('checkContract is a pure function of the transcript', () => {
     ).met).toBe(true);
   });
 
-  test('outside_voice auto-waives when codex_reviews=disabled or --no-voice is passed, and accepts parenthetical CODEX_MODE skip (GST-4817)', () => {
+  test('outside_voice auto-waives when codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice is set, and accepts parenthetical CODEX_MODE skip', () => {
     const ovContract = {
       version: 1 as const,
       items: [{ id: 'outside-voice', kind: 'outside_voice' as const, pass: 'adversarial' }],
@@ -605,6 +605,27 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(envFlagRes.met).toBe(true);
       expect(envFlagRes.waived).toEqual(['outside-voice']);
       expect(envFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // CODEX_MODE=disabled in env or prompt auto-waives
+      const envCodexModeRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, CODEX_MODE: 'disabled' } },
+      );
+      expect(envCodexModeRes.met).toBe(true);
+      expect(envCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(envCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
+
+      const promptCodexModeRes = checkContract(
+        parseTranscript([user('Run /review with CODEX_MODE=disabled'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptCodexModeRes.met).toBe(true);
+      expect(promptCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(promptCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
 
       // Parenthetical CODEX_MODE skip (e.g. CODEX_MODE: disabled (consent_missing)) counts as met
       const parenSkipRes = checkContract(

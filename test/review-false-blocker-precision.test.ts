@@ -936,7 +936,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(simp?.advisoryOnly).toBe(true);
   });
 
-  test('restores full >300-line multi-domain specialist dispatch without fan-out cap (GST-4817)', () => {
+  test('dispatches all matched domain specialists on >300-line multi-domain diffs without a fan-out cap', () => {
     const broadDiff = selectDiffTriggeredSpecialists({
       changedPaths: [
         'src/auth/session.ts',
@@ -1247,7 +1247,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('specialist-dispatch.md restores 02c2f7ac dispatch and review/SKILL.md inlines Step-4 blocker & dedup rules (GST-4817)', () => {
+  test('specialist-dispatch.md aligns with full >300-line dispatch and review/SKILL.md inlines Step-4 blocker and dedup rules', () => {
     const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
     const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
     const blockerDoc = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
@@ -1262,10 +1262,12 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(armyDoc).not.toContain('at most 4');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
+    expect(dispatchDoc).toContain('--force <name>');
+    expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
-      expect(doc).toContain('Silent safety/upgrade-gate bypass = `CRITICAL`');
-      expect(doc).toContain('Broken CLI flag/arg/exit-code contracts = `CRITICAL`');
-      expect(doc).toContain('One finding per root cause');
+      expect(doc).toContain('Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`');
+      expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
+      expect(doc).toContain('One root cause = one `CRITICAL`');
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('over: 200, names: [red-team]');

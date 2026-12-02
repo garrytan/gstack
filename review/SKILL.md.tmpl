@@ -41,7 +41,7 @@ contract:
 
 # Pre-Landing PR Review
 
-Load sections/`references/` on trigger; read-only/stripped bundles skip missing helpers/`full-workflow.md` (note gaps).
+Load sections/`references/` on trigger; read-only/stripped bundles skip missing helpers (note gaps).
 
 ## Step 0: Base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -68,9 +68,9 @@ Read diff/callers/guards. Interactive: `full-workflow.md`; read-only/stripped: s
 
 ## Step 4: Critical pass
 Block (`CRITICAL`, `blocking: yes`) only if it fails a test, breaks prod, or loses data/secrets (all 4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is fine.
-- **Silent safety/upgrade-gate bypass = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, uncapped spend (all 4 gates) never downgrade.
-- **Broken CLI flag/arg/exit-code contracts = `CRITICAL`:** ignored/misparsed flags, wrong precedence, exit `0` on failure (all 4 gates) stay blocking.
-- **One finding per root cause:** merge duplicate/overlapping/cause-symptom hits into ONE finding (`primary:line (also: secondary:line)`); never split `CRITICAL`s.
+- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, or uncapped spend (4 gates) never downgrade to `INFORMATIONAL`.
+- **Broken CLI/API contract = `CRITICAL`:** ignored/misparsed flag/arg, wrong precedence, or exit `0` on failure on a shipped path (4 gates) stays blocking.
+- **One root cause = one `CRITICAL`:** merge duplicate/overlapping hits or findings sharing one fix into ONE canonical `CRITICAL` (`primary:line (also: secondary:line)`).
 
 **Evidence-Backed Blocker Gate (ALL 4 required):**
 1. Exact `path:line` on primary & secondary paths (no file-only).
@@ -78,16 +78,16 @@ Block (`CRITICAL`, `blocking: yes`) only if it fails a test, breaks prod, or los
 3. Reachable trigger + trace proving bug/broken contract.
 4. Callers, validators, types, framework metadata checked.
 
-**Never block on:** speculation, style/naming nits, unreached null paranoia, invented restrictions, duplicates, already-fixed bugs.
+**Never block on:** speculation, style nits, unreached null paranoia, invented restrictions, duplicates, already-fixed bugs.
 **Read-Only Sandbox Calibration:** code-traced bugs (all 4 gates) **stay `blocking: yes` (`CRITICAL`)** without tests; drop unverified guesses.
-**Focused Specialists:** `review-army.md` (`references/specialist-dispatch.md`; `red-team` `>200L`), `maintainability`/`simplification` advisory-only.
+**Focused Specialists:** `review-army.md` (`red-team` `>200L`); `maintainability`/`simplification` advisory-only.
 
 ## Step 4.5: Review Army & Adversarial
 {{SECTION:review-army}}
 {{SECTION:adversarial}}
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-read each `path:line` on disk, drop failed premises, merge duplicate root causes. Pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` if present (stripped bundles: inline).
+**Pre-Report Self-Verify & Dedup:** re-read each `path:line` on disk, drop bad premises, merge duplicates. Optional: `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only]` (stripped bundles: inline).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE — why|none: why>`.
 

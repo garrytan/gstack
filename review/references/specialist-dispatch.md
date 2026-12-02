@@ -2,7 +2,7 @@
 
 When `sections/review-army.md` is loaded, its scope predicates and `DIFF_LINES > 200` Red Team contract are authoritative. Use this matrix to focus direct or read-only reviews and keep advisory specialists non-blocking without conflicting with `review-army.md`.
 
-Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <N> --paths <csv>` (skip if absent in stripped bundles).
+Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <DIFF_LINES> --paths "<csv>" [--scope KEY=VAL ...] [--force <name>] [--all-specialists]` (skip if absent in stripped bundles).
 
 ## Activation matrix
 

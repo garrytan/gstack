@@ -313,7 +313,7 @@ describe('never blocks the wrong turn', () => {
     expect(stop(transcript(domainSkipped, 'review-skip.jsonl'), {}, { session_id: 'sess-skip' })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 
-  test('/review Stop hook auto-waives outside-voice on codex_reviews=disabled or --no-voice without blocking (GST-4817)', () => {
+  test('/review Stop hook auto-waives outside-voice on codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice without blocking', () => {
     const ovSkills = skillsDir([], {
       review: [
         '---',
@@ -349,6 +349,14 @@ describe('never blocks the wrong turn', () => {
         hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
       );
       expect(rNoVoice).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // 2b. codex_reviews: enabled + CODEX_MODE=disabled in env -> no block
+      const rCodexModeDisabled = runHook(
+        CONTRACT_HOOK,
+        payload(transcript([slash('review'), doneText], 'review-ov-codex-disabled.jsonl'), { session_id: 'sess-ov-codex-disabled' }),
+        hookEnv(state, ovSkills, { GSTACK_SKILL_CONTRACTS: 'on', CODEX_MODE: 'disabled' }),
+      );
+      expect(rCodexModeDisabled).toEqual({ code: 0, stdout: '', stderr: '' });
 
       // 3. codex_reviews: enabled without --no-voice -> still blocks on missing outside-voice
       const rMissing = runHook(

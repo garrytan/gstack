@@ -761,21 +761,25 @@ export interface CheckResult {
 }
 
 const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(])--no-voice(?=$|[\s"'`),.:;])/i;
+const CODEX_MODE_DISABLED_RE = /(?:^|[\s"'`(])CODEX_MODE\s*[=:]\s*disabled(?=$|[\s"'`),.:;])/i;
 
 function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env: NodeJS.ProcessEnv): string | undefined {
   const loadEvent = events[load.at];
-  if (loadEvent && isToolUse(loadEvent) && typeof loadEvent.input.args === 'string' && NO_VOICE_FLAG_RE.test(loadEvent.input.args)) {
-    return '--no-voice';
+  if (loadEvent && isToolUse(loadEvent) && typeof loadEvent.input.args === 'string') {
+    if (NO_VOICE_FLAG_RE.test(loadEvent.input.args)) return '--no-voice';
+    if (CODEX_MODE_DISABLED_RE.test(loadEvent.input.args)) return 'CODEX_MODE=disabled';
   }
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
     if (e.kind === 'prompt') {
       if (NO_VOICE_FLAG_RE.test(e.text)) return '--no-voice';
+      if (CODEX_MODE_DISABLED_RE.test(e.text)) return 'CODEX_MODE=disabled';
       break;
     }
   }
   const envNoVoice = (env.GSTACK_NO_VOICE ?? '').trim().toLowerCase();
   if (envNoVoice === '1' || envNoVoice === 'true') return '--no-voice';
+  if ((env.CODEX_MODE ?? '').trim().toLowerCase() === 'disabled') return 'CODEX_MODE=disabled';
   if (readStoredCodexReviews(env).value === 'disabled') return 'codex_reviews=disabled';
   return undefined;
 }
