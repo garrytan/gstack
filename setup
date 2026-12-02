@@ -78,8 +78,8 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     Run /careful's destructive-command check before every
                     Bash and PowerShell call (PreToolUse). Saved as
                     destructive_guard.
-                    These three are on by default; the flag, env var or
-                    gstack-config set <name> off turns one off.
+                    skill_contracts and destructive_guard are on by default;
+                    skill_routing is off by default (flag, env, or config).
   --ceo-review-gate / --no-ceo-review-gate
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
@@ -5602,11 +5602,10 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
-  log "  skill_routing: a one-line hint naming the gstack skill a prompt fits"
   log "  skill_contracts: a skill with required steps (/review's specialist reviewers) is held once if it stops without them"
   log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
-  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-routing,"
-  log "  --no-skill-contracts, --no-destructive-guard. Docs: docs/skill-routing-and-contracts.md"
+  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-contracts, --no-destructive-guard."
+  log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_HOOKS_NOTICE_MARKER" 2>/dev/null || true
 fi
 # Both skill gates register HOOK_TIMEOUT_S from lib/skill-gates.ts, the longest
