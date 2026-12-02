@@ -57,7 +57,7 @@ function fixture(opts: { bun?: string; jq?: boolean } = {}) {
     fs.chmodSync(path.join(root, rel), fs.statSync(path.join(REPO, rel)).mode);
   }
   write(path.join(root, 'VERSION'), '1.2.3\n');
-  script(path.join(root, 'setup'), ['echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'echo "env GSTACK_SKIP_PLAYWRIGHT=${GSTACK_SKIP_PLAYWRIGHT:-} GSTACK_SKIP_FONTS=${GSTACK_SKIP_FONTS:-} bun=$(bun --version)" >> "$CAPY_LOG"', 'exit "${STUB_SETUP_EXIT:-0}"']);
+  script(path.join(root, 'setup'), ['# supports --pack', 'echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'echo "env GSTACK_SKIP_PLAYWRIGHT=${GSTACK_SKIP_PLAYWRIGHT:-} GSTACK_SKIP_FONTS=${GSTACK_SKIP_FONTS:-} bun=$(bun --version)" >> "$CAPY_LOG"', 'exit "${STUB_SETUP_EXIT:-0}"']);
   script(path.join(root, 'bin/gstack-doctor'), [
     'echo "doctor $* GSTACK_EPHEMERAL=${GSTACK_EPHEMERAL:-}" >> "$CAPY_LOG"', 'echo "doctor-cwd $(pwd -P)" >> "$CAPY_LOG"', 'echo "doctor-node $(node --version 2>/dev/null)" >> "$CAPY_LOG"',
     'echo "required: ${STUB_REQUIRED:-claude codex patch}"', 'echo "PASS claude ok"', 'echo "SKIP browser (lazy)"', '[ -n "${STUB_PINS_SKIP:-}" ] && echo "SKIP pins ($STUB_PINS_SKIP)"', '[ -n "${STUB_DOCTOR_EXTRA:-}" ] && echo "$STUB_DOCTOR_EXTRA"',
@@ -1482,6 +1482,17 @@ describe.skipIf(process.platform !== 'linux')('gstack-capy-install: the project 
     const calls = f.calls().filter(l => l.startsWith('curl ')).length;
     expect(run(f, ['--for', 'review'], { STUB_CURL_DIR: dist }, project).status).toBe(0);
     expect(f.calls().filter(l => l.startsWith('curl ')).length).toBe(calls);
+  });
+
+  test('omits --pack full when the checked-out ./setup predates --pack support', () => {
+    const f = fixture();
+    script(path.join(f.root, 'setup'), ['echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'exit 0']);
+    const r = run(f);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.calls().filter(l => l.startsWith('setup '))).toEqual([
+      'setup --host claude --no-prefix --no-browser',
+      `setup --host codex --model ${newestModel('astra')} --no-browser`,
+    ]);
   });
 });
 
