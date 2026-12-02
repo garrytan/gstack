@@ -209,3 +209,15 @@ step and every notice he'll see, and names the known defects in the build he hol
 `gstack-first-use message` prints, unchanged; when it refuses, fix the build or the step and replay instead of asking.
 Any report of a passing test on a build he doesn't hold yet names the build he does hold and its known defects. Record
 the owner's score and words with `gstack-first-use score`, never in a PR or the repository.
+
+## 6. Auto-escalation for hard or stuck lanes
+
+Before coding on high-risk or cross-system diffs (or mid-flight after 2+ consecutive CI/test fix failures, 2+ blocking
+review bounces, 2+ failed `gstack-first-use` checks, or >=150M own tokens / >2h working without a green repro), run
+`gstack-models classify` with `--paths`/`--tags`/`--git-diff --base origin/<base>`, `--builder-provider <p>`, `--hops <next_hops>`, or mid-flight counters (zero LLM tokens, deterministic JSON on stdout). When `escalate: true`:
+- **Tier 1 (preflight):** run a `<$5` blind read-only audit across `audit_models` (respecting `--no-outside` / `codex_reviews: disabled`), then assign the core/risky slice to
+  `build_model` and scoped parallel slices to `parallel_slice_model` (never put `gemini-4-carbon` in coding loops).
+- **Tier 2 (mid-flight):** escalate in place to bounded `build_model` (plus `review_model` when `review_cross_family: true`) carrying the prior failure log and passing `--hops <next_hops>` on each re-check.
+- **Guardrails:** `$25-$100` per escalated leg (`cap_usd`), max 2 hops (`hops >= 2` refuses), eval subjects are always
+  immune (`GSTACK_EVAL_SUBJECT=1` or `--eval-subject`), tag PRs `escalated:hard|broken|mission-critical`, and opt out
+  with `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off` (`docs/model-policy.md#auto-escalation`).

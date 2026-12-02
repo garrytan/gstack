@@ -45,3 +45,36 @@ export function modelCatalogCanonicalJson(): string {
 export function modelCatalogSha256(): string {
   return createHash('sha256').update(modelCatalogCanonicalJson()).digest('hex');
 }
+
+export type EscalationProvider = ModelProvider | 'google';
+export const ESCALATION_PROVIDERS: readonly EscalationProvider[] = Object.freeze(['anthropic', 'openai', 'google'] as const);
+
+export interface EscalationCatalogEntry {
+  readonly provider: EscalationProvider;
+  readonly family: 'fable' | 'opus' | 'astra' | 'sol' | 'neon' | 'carbon';
+  readonly modelId: string;
+  readonly readOnlyAuditOnly: boolean;
+  readonly sourceUrl: string;
+  readonly verifiedAt: string;
+}
+
+const GOOGLE_SOURCE = 'https://ai.google.dev/gemini-api/docs/models';
+
+export const ESCALATION_CATALOG: readonly EscalationCatalogEntry[] = Object.freeze([
+  { provider: 'anthropic', family: 'fable', modelId: newestModel('fable'), readOnlyAuditOnly: false, sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'anthropic', family: 'opus', modelId: newestModel('opus'), readOnlyAuditOnly: false, sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'openai', family: 'astra', modelId: newestModel('astra'), readOnlyAuditOnly: false, sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'openai', family: 'sol', modelId: newestModel('sol'), readOnlyAuditOnly: false, sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'google', family: 'neon', modelId: newestModel('neon'), readOnlyAuditOnly: false, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'google', family: 'carbon', modelId: newestModel('carbon'), readOnlyAuditOnly: true, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },
+].map(entry => Object.freeze(entry as EscalationCatalogEntry)));
+
+export function escalationCatalogEntry(family: EscalationCatalogEntry['family']): EscalationCatalogEntry {
+  const entry = ESCALATION_CATALOG.find(e => e.family === family);
+  if (!entry) throw new Error(`escalation catalog has no entry for ${family}`);
+  return entry;
+}
+
+export function isReadOnlyAuditOnlyModel(modelId: string): boolean {
+  return ESCALATION_CATALOG.some(e => e.readOnlyAuditOnly && e.modelId === modelId);
+}
