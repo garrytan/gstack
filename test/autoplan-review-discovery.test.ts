@@ -71,7 +71,7 @@ describe('autoplan reads installed host methodology', () => {
       const generatedRoot = host.name === 'claude' ? rendered : path.join(rendered, host.hostSubdir, 'skills');
       const entryName = host.name === 'claude' ? 'autoplan' : 'gstack-autoplan';
       const generatedEntry = path.join(generatedRoot, entryName, 'SKILL.md');
-      const body = fs.readFileSync(generatedEntry, 'utf8');
+      const body = fs.readFileSync(generatedEntry, 'utf8') + '\n' + fs.readFileSync(path.join(generatedRoot, entryName, 'sections', 'intake-and-preflight.md'), 'utf8');
       if (host.name === 'claude') {
         for (const review of REVIEWS) expect(body).toContain(`~/.claude/skills/gstack/${review}/SKILL.md`);
       } else {
@@ -111,9 +111,7 @@ describe('autoplan reads installed host methodology', () => {
           const carved = fs.existsSync(sectionSource);
           if (host.name === 'codex') expect(loaded + (carved ? fs.readFileSync(sectionSource, 'utf8') : '')).toContain('"outside_provider":"claude-code"');
           const phase = review === 'plan-devex-review' ? 'dx' : review.split('-')[1]!;
-          const phaseBody = host.name === 'claude'
-            ? fs.readFileSync(path.join(generatedRoot, 'autoplan', 'sections', `${phase}-phase.md`), 'utf8')
-            : body;
+          const phaseBody = fs.readFileSync(path.join(generatedRoot, entryName, 'sections', `${phase}-phase.md`), 'utf8');
           const directive = phaseBody.split('\n').find(line => line.startsWith('Before dispatch, Read ')
             && (line.includes(`methodology ${phase} `) || line.includes(`/${review}/SKILL.md`) || line.includes(`/gstack-${review}/SKILL.md`)));
           expect(directive).toBeDefined();

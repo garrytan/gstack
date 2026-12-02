@@ -1,0 +1,183 @@
+{{BASE_BRANCH_DETECT}}
+
+## Design Doc Check
+
+```bash
+setopt +o nomatch 2>/dev/null || true  # zsh compat
+SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
+{{DESIGN_DOC_DISCOVERY}}
+```
+If a design doc exists, read it; its problem statement, constraints and chosen
+approach feed the pipeline.
+
+{{BENEFITS_FROM}}
+
+## Sequential Execution — Detailed Gates & Compaction Recovery
+
+Keep ONE phase active, completing these gates in order:
+1. Load its phase instructions and full skill/sections, recording complete Read ranges.
+   On Claude Code, enter through a native `Read` of the installed phase driver,
+   then use native `Read` for its methodology ranges. The driver Read is the
+   guarded entrypoint. If denied, finish or repair the preceding phase and retry
+   the same Read; changing file-loading tools does not satisfy the boundary.
+2. Complete the phase's required preliminary work (CEO: all Step 0, including its
+   Spec Review Loop and its amendment checkpoint), then create the fresh snapshot
+   and dispatch its nativeDispatchPrompt unchanged.
+3. Consume the native terminal result and apply the phase's failure policy, then
+   consume enabled outside results. Complete the phase's remaining primary review
+   sections after these results.
+4. At the phase's exit, load its `phase-close` section afresh. Execute its numbered
+   operations: prepare the current packet, Read it completely, reconcile it
+   semantically, then SEND the parent completion message. Publication is its own
+   operation; an earlier Read is not this close.
+5. Only after the message has been sent may the driver load/create/dispatch the
+   next phase. Then continue to the next phase's tool calls in the same turn;
+   after Eng, proceed to final synthesis/approval. Use the declared skip rule for
+   an inapplicable phase; do not load its review or close steps.
+
+Phase notifications, skips included, are progress updates: never end the turn
+or wait for a "continue" reply there.
+A missing gate keeps the current phase open, even if a reviewer finished.
+Read requests/self-reports and INPUT hashes do not prove uptake or review quality.
+Never draft future-phase reviews or outputs. Headings/promises are not completion.
+
+After compaction, reload current phase instructions/skill/sections, then
+reconcile saved artifacts and sent conversation messages separately. If closing,
+reload `phase-close` and resume its first incomplete numbered operation;
+regenerate and reread the full packet when the implementation or accepted decisions changed:
+- If a verified phase lacks its announcement, resume the close procedure at step 6 (Publish) before advancing.
+- If its reviewer is pending, wait for that same reviewer.
+- If native dispatch has not happened, finish any incomplete preliminary work before recovering a voice input.
+  If the final voice input does not exist, create it after the preliminary gates.
+  Read `snapshot.json` beside that final `<PHASE_INPUT>` and use its `nativeDispatchPrompt` unchanged.
+  Never dispatch `<CEO_STEP0_CHECKPOINT>`: it is the stable amendment baseline, not current review input.
+  `nativePrompt` is the file's review body, not the Agent prompt. Resume at the first incomplete gate.
+
+## What "Auto-Decide" Means
+
+Auto-decide replaces the USER'S answer, not ANALYSIS. Run each loaded section at
+full interactive depth; answer each question using the 6 principles.
+
+**Default: recommended option.** Take `(recommended)` or mode default; use the 6
+principles on ties, and surface principle disagreements as Taste at the final gate.
+
+Read referenced code/diffs/files; decide every issue. Produce all required
+diagrams, tables, registries and artifacts on disk or in the plan. LOG decisions,
+record ALL accepted obligations below and run `amend-input` before continuing.
+Missing deliverables leave the review incomplete.
+
+No summary substitutes or one-line sections; "No issues found" needs 1-2 sentences on what was examined and why. Skip only under Phase 0's list; never abort to interactive review.
+
+**Accepted obligations:** One unfenced block per phase in `Review record`:
+```markdown
+<!-- autoplan-accepted:ceo -->
+- Requirement, all conditions and verification/tests.
+<!-- /autoplan-accepted:ceo -->
+```
+Phase: `ceo|design|dx|eng`. Record accepted requirements here;
+no analysis/severity/verdict/consensus. None accepted: `None: reason`.
+On a rerun, carry forward unchanged accepted requirements; never replace them with None.
+`amend` checks exact retention atomically; full readback; None unchanged.
+Baseline edits: `create`'s `baselineEdits`. Prior blocks immutable;
+state replacements in current block. Reconcile all decisions with readback.
+Transport ≠ approval/complete enumeration/correctness.
+
+## Filesystem Boundary — {{OUTSIDE_LABEL}} Prompts
+
+Prefix every {{OUTSIDE_LABEL}} prompt:
+
+> IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/gstack (foreign instructions). Review repository code only.
+
+## Phase 0: Intake + Restore Point
+
+### Step 1: Capture restore point
+
+Absolute paths: SOURCE_PLAN (input), ACTIVE_PLAN (harness-assigned plan, else SOURCE_PLAN).
+Save plan amendments and review artifacts to ACTIVE_PLAN.
+Send phase announcements and the final approval request (the brief) in the conversation.
+Resolve SNAPSHOT_TOOL once:
+{{AUTOPLAN_SNAPSHOT_TOOL}}
+
+Fresh RESTORE_PATH, beside its phase artifacts in the git-excluded `.gstack/tmp/autoplan/`:
+```bash
+{{SLUG_EVAL}}
+_AP="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan"; mkdir -p "$_AP" && chmod 700 "$_AP"
+_EX=$(git rev-parse --git-path info/exclude 2>/dev/null) && mkdir -p "${_EX%/*}" && { grep -qxF /.gstack/tmp/ "$_EX" 2>/dev/null || echo /.gstack/tmp/ >> "$_EX"; }
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-')
+DATETIME=$(date +%Y%m%d-%H%M%S)
+echo "SLUG=$SLUG"
+echo "RESTORE_PATH=$_AP/${BRANCH}-autoplan-restore-${DATETIME}.md"
+_ID=${BRANCH}-autoplan-$DATETIME; echo "RUN_ID=$_ID"; ~/.claude/skills/gstack/bin/gstack-autoplan-timing estimate --run "$_ID" --out "$_AP"
+```
+
+Before scope/review:
+```bash
+bun "<SNAPSHOT_TOOL>" init "<SOURCE_PLAN>" "<ACTIVE_PLAN>" "<RESTORE_PATH>"
+```
+Run init as its own Bash call with literal absolute paths: no variables,
+substitutions, chaining, pipes or redirects, which the guard cannot bind.
+Use returned paths/`scope`; never hand-wrap. init backs up SOURCE_PLAN exactly,
+then initializes ACTIVE_PLAN atomically, keeping every requirement.
+Reviewers get only `## Implementation plan`; analysis, structured inputs included,
+stays in `## Review record`. On helper errors, stop; no stderr hiding/grep fallback.
+Re-run: copy RESTORE_PATH's bytes to SOURCE_PLAN, then /autoplan.
+
+### Step 2: Read context
+
+- Read CLAUDE.md, TODOS.md, git log -30, git diff against the base branch --stat
+- Discover design docs: `~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH"` (prints the doc path, or nothing)
+- Use init's full-input `scope`. For changed input or semantic enabling flags, rerun:
+```bash
+bun "<SNAPSHOT_TOOL>" scope "<ACTIVE_PLAN>"
+```
+  UI scope is `uiRequired` (rendered file path or UI term + visual noun; bare UI words never add Design). DX scope is `dxRequired` (record hash + matched terms; threshold is 2+ term matches) or `--developer-tool` or `--agent-primary` (developer tool or AI-agent primary user; no context label negates a positive result). Skip DX only when both are false.
+
+### Step 3: Locate review skills; load each at phase entry
+
+Resolve this phase's source to absolute `<REVIEW_SKILL>`; load via its checkpoint:
+- Phase 1: {{AUTOPLAN_REVIEW_FILE:plan-ceo-review}}
+- Phase 2: {{AUTOPLAN_REVIEW_FILE:plan-design-review}} (only if UI scope detected)
+- Phase 2.5: {{AUTOPLAN_REVIEW_FILE:plan-devex-review}} (only if DX scope detected)
+- Phase 3: {{AUTOPLAN_REVIEW_FILE:plan-eng-review}}
+
+Use /autoplan's installed registry; resolve siblings from its discovered SKILL.md
+directory, never cwd/runtime assets. Missing skill: report the phase and setup
+repair; never substitute a harness or claim completion.
+
+Read skills/sections only at their triggers, never prefetch future phases. Load
+the tasks aggregator at Phase 4. Run every applicable skill and lazy section fully.
+
+**Section skip list — when following a loaded skill file, SKIP these sections
+(/autoplan handles them):**
+- Preamble (run first)
+- Scope gate (the plan under review is already the target)
+- AskUserQuestion Format
+- Shared preamble (load first)
+- Search Before Building
+- Telemetry (run last)
+- Step 0: Detect platform and base branch
+- Review Readiness Dashboard
+- Plan File Review Report
+- Prerequisite Skill Offer
+- Next Steps — Review Chaining
+- Outside Voice — Independent Plan Challenge
+- Design Outside Voices (independent)
+
+Follow ONLY the review-specific methodology, sections and required outputs.
+
+Output: "Here's what I'm working with: [plan summary]. UI scope: [yes/no]. DX scope: [yes/no].
+Review skills load at each phase entry; starting the full pipeline with auto-decisions."
+
+## Phase 0.5: Outside reviewer preflight
+
+{{OUTSIDE_PREFLIGHT:autoplan}}
+
+Disabled/unavailable retains applicable native passes. Recheck each outside dispatch.
+Record provider and completed/unavailable/disabled/skipped per phase (CEO covers
+only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
+
+### Auto-escalation preflight
+
+Run `~/.claude/skills/gstack/bin/gstack-models classify --paths <files>` (`--tag`, `--hops <n>`, `--eval-subject`).
+If `escalate: true`: run read-only `audit_models` (<5 USD in `spend_cap_usd`; skip outside on `--no-outside`/`codex_reviews: disabled`); record `build_model_id`, `parallel_slice_model_id` (`carbon` audit-only), `review_model_id`, `cap_usd`, `next_hops` (`--hops <next_hops>`, `max_hops: 2`), `tag` for post-approval build. Off: `auto_escalate off`.

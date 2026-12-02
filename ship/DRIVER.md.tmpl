@@ -1,37 +1,23 @@
 # /gstack-ship driver
 
-Read this, not `ship/SKILL.md`, to run /gstack-ship (`SESSION_KIND: unattended`) in the PR's
-own thread, never in a subagent. Commands live in `<root>/bin/` (`<root>` holds `ship/`); run each with
-the `GSTACK_LAUNCH` assignments your installer printed (`. <its GSTACK_LAUNCH_FILE>`), never
-`export $(...)`, `env`, `printenv` or a bare `set` in a tool fence.
+Read this (not `ship/SKILL.md`) for `/gstack-ship` (`SESSION_KIND: unattended`) in the PR thread, never a subagent. Bins `<root>/bin/`; source `. <GSTACK_LAUNCH_FILE>` (no `export $(...)`/`env`/`printenv`/bare `set`).
 
 **Rules.** Each phase below is one call: `gstack-ship-phase run --dir <run dir> --phase <n> --record <rec> -- <cmds>`
 runs its bins, reads, dispatches and waits, returning only result lines and reader
 outputs verbatim. Model keeps judgment, fixes, CHANGELOG, PR prose, gates, report.
 `STOP:` (exit 3) stops the call; `NEXT:` names the next act. Read sections only when sent, never
-up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, return. Unattended: take recommended options (log them); gates/approvals stay pending and end the run, except `gstack-no-stop`. Keep a record (`--record`): write its six headings at Phase 1, fill per phase: **Checks**
-(Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any phase: verbatim Q&A),
-**Reviews** (Phases 3-5: plan line, start tokens, `Pre-Landing Review:`, `Gate edits:`, reviewed tree),
-**Release** (Phases 5-7: version, CHANGELOG, commits), **Documentation** (Step 14.5) and **Next steps** (every phase: next act).
+up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at that step, return. Unattended: take recommended options (log them); gates/approvals stay pending and end the run, except `gstack-no-stop`. Record (`--record`, write its six headings at Phase 1): **Checks** (Phases 2-4: lanes, pregate, evals, `Coverage:` and Step 8's `--audit` line), **Decisions** (any phase: Q&A), **Reviews** (Phases 3-5: plan, tokens, `Pre-Landing Review:`, `Gate edits:`, tree), **Release** (Phases 5-7: version, CHANGELOG, commits), **Documentation** (Step 14.5), **Next steps** (every phase).
 
-**Reviewers are the sections' own.** Every reviewer brief, its severity and confidence rules
-and gates come from its section verbatim; this file
-never shortens a reviewer's brief. A blocking reader's prompt is its `gstack-review-dispatch render`
-file, unchanged; its findings reach `merged.jsonl` only via `collect`; `judge` refuses a drop or downgrade. Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`,
-14.5 once; findings go to the PR body.
+**Reviewers are the sections' own.** Every reviewer brief, severity/confidence rule and gate comes verbatim from its section; this file never shortens a reviewer's brief. A blocking reader's prompt is its `gstack-review-dispatch render` file, unchanged; findings reach `merged.jsonl` only via `collect`; `judge` refuses a drop or downgrade. Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`, 14.5 once; findings go to the PR body.
 
-**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with a STOP's
-section read or a repeat pass, plus a keep-alive per 200 s waited under ~80 min (longer: end the turn on one wait; no 10-15 min polls).
+**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
 
-**Budget: start and close only.** `gstack-ship-budget start --mode observe` records the first reading and Step 22's
-`close` the last (R and C from the host; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step,
-no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
+**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
 --dispatched-credits <C> --readers <n>`) and, under `--token-cap`, `verdict=stop`: the one stop check on spend.
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
-readers run. A small waiting child saves nothing. Past 100 minutes the run stops:
-`STOP: past 100 minutes`, state in `stop.json`. Returns:
+readers run. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
 ≤32 KB per program; split longer reads at headings, each byte once, before first use: phase programs
 end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on
 `NEXT: parts` run it alone.

@@ -14,8 +14,8 @@ const readShip = () => readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Impor
 const readTemplate = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 const reviewTemplate = readTemplate('ship/sections/review-army.md.tmpl');
 const coverageTemplate = readTemplate('ship/sections/test-coverage.md.tmpl');
-const entryTemplate = readTemplate('ship/SKILL.md.tmpl');
-const controlTemplate = between(entryTemplate, '### Ship control flow', '{{SECTION_INDEX:ship}}');
+const entryTemplate = readTemplate('ship/SKILL.md.tmpl') + '\n' + readTemplate('ship/sections/preflight.md.tmpl') + '\n' + readTemplate('ship/sections/release-prep.md.tmpl') + '\n' + readTemplate('ship/sections/verify-and-push.md.tmpl');
+const controlTemplate = between(readTemplate('ship/sections/preflight.md.tmpl'), '### Ship control flow', '{{BASE_BRANCH_DETECT}}');
 const entry = compact(entryTemplate);
 const reviewFlow = compact(reviewTemplate);
 const finalGate = compact(controlTemplate + between(entryTemplate, '## Step 16:', '## Step 17:'));
@@ -39,7 +39,7 @@ test('ship reports QA in the PR template headings, not a second combined report'
 
 test('the invocation record keeps state tokens and scoped start markers', () => {
   expectTokens(entry, ['**invocation record**', '`BUMP_LEVEL`', 'Steps 1–21', '11.5', '14.5'], 'ship entry');
-  const state = compact(between(entryTemplate, '### Keep state', '{{SECTION_INDEX:ship}}'));
+  const state = compact(between(entryTemplate, '### Keep state', '{{BASE_BRANCH_DETECT}}'));
   expectTokens(state, ['`gstack-review-log --start`', '`REVIEW_START`', '`PASS_START`', '`DESIGN_START`', '`gstack-wtree`'], 'ship state');
   expectMentions(entry, [['never', 'token']], 'ship entry');
 });
@@ -124,7 +124,7 @@ test('distribution setup detects new targets and never invents credentials', () 
 test('ambiguous Apple targets and merge conflicts stop for AskUserQuestion', () => {
   const apple = compact(between(entryTemplate, '## Step 0.9:', '## Step 1:'));
   expectTokens(apple, ['`Package.swift`', 'AskUserQuestion'], 'ship Step 0.9');
-  const merge = compact(between(entryTemplate, '## Step 3:', '{{SECTION:tests}}'));
+  const merge = compact(readTemplate('ship/sections/preflight.md.tmpl').split('## Step 3:')[1]!);
   expectTokens(merge, ['AskUserQuestion'], 'ship Step 3');
   expectMentions(merge, [['conflict', 'stop']], 'ship Step 3');
 });

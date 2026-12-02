@@ -63,7 +63,7 @@ export function fixtureDocs(scenario: DocsScenario, generatedRoot = process.env.
   for (const skill of ['document-release', 'ship']) {
     fs.mkdirSync(path.join(skills, skill, 'sections'), { recursive: true });
     const required = skill === 'ship'
-      ? ['SKILL.md', 'sections/documentation.md', 'sections/pr-body.md']
+      ? ['SKILL.md', 'sections/release-prep.md', 'sections/documentation.md', 'sections/pr-body.md']
       : ['SKILL.md', 'sections/audit-scope.md', 'sections/release-body.md'];
     // A generated skill that loads a shared preamble names sections/preamble.md as a
     // required asset before skill start; a spawned child blocks on its absence.

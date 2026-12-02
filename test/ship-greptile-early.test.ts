@@ -20,7 +20,7 @@ describe("/ship Step 6.5 early Greptile PR", () => {
     const at = (m: string) => skeleton.indexOf(m);
     expect(at("{{SECTION:tests}}")).toBeLessThan(at("{{SECTION:greptile-early}}"));
     expect(at("{{SECTION:greptile-early}}")).toBeLessThan(at("{{SECTION:test-coverage}}"));
-    expect(skeleton).toContain("including 6.5, 11.5 and 14.5");
+    expect(read("ship/sections/preflight.md.tmpl")).toContain("including 6.5, 11.5 and 14.5");
     expect(read("ship/SKILL.md")).toContain("| opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5) | `sections/greptile-early.md` |");
   });
 

@@ -297,9 +297,27 @@
       "seed": "GEVA-2, 2026-11-02: pair-agent: untested (never measured)"
     },
     "plan-ceo-review": {
-      "status": "untested",
+      "status": "no-effect",
       "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-5 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
+      "sources": [
+        "gstack-evals #273 (b64c5709) wiki/board/2026-11-08-geva-402-ceo-stage-2-results"
+      ],
+      "models": [
+        "claude-opus-5-5",
+        "gpt-6.1-sol",
+        "particle-1"
+      ],
+      "prompt": "preset",
+      "scope": "CEO plan review counted head-to-head (stage 2, 84 real plans): Opus 5.5 standalone +0.0pp [-7.3, +7.2] (34.3% vs 34.3%), enforced +0.0pp [-6.0, +6.0] (34.1% vs 34.1%, MDD 9pp); GPT-6.1 Sol standalone +0.0pp [-6.0, +6.0] (15.5% vs 15.5%), enforced +3.6pp [-1.2, +8.3] (19.0% vs 15.5%, MDD 13pp); no gain distinguished under Holm",
+      "masked": true,
+      "r48": {
+        "verdict": "FIX-METHOD",
+        "ref": "gstack-evals #273, wiki/board/2026-11-08-geva-402-ceo-stage-2-results (registry narrowed to FIX-METHOD on task fit)"
+      },
+      "caveats": [
+        "Checked against model labels only (not human labels).",
+        "Upper confidence bounds allow up to +7.2pp (Opus) and +6.0pp (Sol); particle-1 standalone unadjusted 95% CI [-17.9, -1.2] (Holm p=0.114, not distinguished under preregistered Holm test)."
+      ],
       "prior": [
         {
           "ref": "CEO panel v2 admission (GEVA-142), wiki/board/2026-11-02-geva-142-ceo-panel-v2-admission-results (open PR #131)",
@@ -319,10 +337,6 @@
           "note": "none-opus 8/8; gstack-opus read the sections file in 0 of 4"
         }
       ],
-      "r48": {
-        "verdict": "FIX-METHOD",
-        "ref": "CEO panel v2 admission (GEVA-142, open PR #131): FIX-METHOD on the panel, a harder panel is planned"
-      },
       "seed": "GEVA-2, 2026-11-02: plan-ceo-review: untested (unfair test: ceiling, control 12 of 12 so no MDD; plain invocation ran the procedure in 0 of 16)"
     },
     "plan-design-review": {

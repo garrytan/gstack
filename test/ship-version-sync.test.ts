@@ -116,7 +116,7 @@ const pkgVersion = () =>
   JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
 
 test("rendered drift repair rejoins the existing-version queue check", () => {
-  const ship = readFileSync(join(import.meta.dir, '../ship/SKILL.md'), 'utf8');
+  const ship = readFileSync(join(import.meta.dir, '../ship/sections/release-prep.md'), 'utf8');
   const version = ship.slice(ship.indexOf('## Step 12:'), ship.indexOf('## Step 14:')).replace(/\s+/g, ' ');
   expect(version).toMatch(/DRIFT_STALE_PKG[^\n]+repair[^\n]+reclassify[^\n]+ALREADY_BUMPED[^\n]+queue/);
   expect(version).toContain('--current-version "$BASE_VERSION"');
@@ -125,7 +125,7 @@ test("rendered drift repair rejoins the existing-version queue check", () => {
 });
 
 test("rendered queue dispatch preserves offline git candidates without empty fallback fallthrough", () => {
-  const ship = readFileSync(join(import.meta.dir, '../ship/SKILL.md'), 'utf8');
+  const ship = readFileSync(join(import.meta.dir, '../ship/sections/release-prep.md'), 'utf8');
   const qualifyAt = ship.indexOf('**Qualify first:**');
   const usableAt = ship.indexOf('**Usable candidate:**');
   const missingAt = ship.indexOf('**No usable candidate:**');
@@ -259,7 +259,7 @@ test("DRIFT REPAIR: sync path syncs pkg to VERSION without re-bumping", () => {
 // broken pin. Every state the CLI emits must have a dispatch arm, and the
 // NO_VERSION arm must carry through to the CHANGELOG and title steps.
 test("rendered /ship handles every version-source outcome the classifier emits", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const changelog = readFileSync(join(import.meta.dir, "../ship/sections/changelog.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:")).replace(/\s+/g, " ");
   const prBody = readFileSync(join(import.meta.dir, "../ship/sections/pr-body.md"), "utf8");
@@ -313,7 +313,7 @@ test("rendered /ship handles every version-source outcome the classifier emits",
 // open PRs' VERSION claims could not be read. Step 12 used to print the
 // warning and write the pick as if it were a verified slot.
 test("rendered Step 12 reruns, then asks, on an incomplete queue instead of treating it as verified", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const nextVersion = readFileSync(join(import.meta.dir, "../bin/gstack-next-version"), "utf8");
   expect(nextVersion).toMatch(/unknown_claims: unknownClaims,\s+complete,/);
   const qualifyAt = ship.indexOf("**Qualify first:**");
@@ -331,7 +331,7 @@ test("rendered Step 12 reruns, then asks, on an incomplete queue instead of trea
 // GSTA-70: the rendered Step 12 write command, run verbatim against the real
 // CLI, re-heads the branch's [Unreleased] entry under NEW_VERSION.
 test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves released entries alone", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:"));
   const cmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
   expect(cmd).toContain("--changelog CHANGELOG.md");
@@ -502,7 +502,7 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
   });
 
   test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
-    const block = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING)}`;
+    const block = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
     const res = runQueueFenceWithoutJq(block, queueOutput);
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
@@ -592,7 +592,7 @@ esac
     expect(res.stdout).not.toContain("secret-sibling-branch-4410");
     expect(res.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
 
-    const shipBlock = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING)}`;
+    const shipBlock = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
     const shipScript = shipBlock
       .replaceAll("<base>", "main")
       .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
@@ -646,17 +646,23 @@ test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
 });
 
 test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {
-  const ship = readFileSync(join(REPO_ROOT, "ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(REPO_ROOT, "ship/sections/release-prep.md"), "utf8");
   const qualify = between(ship, "**Qualify first:**", "**Incomplete**").replace(/\s+/g, " ");
   expectTokens(qualify, ["CANDIDATE_VERSION", "`version`"], "ship Qualify first");
 });
 
 test("no /review or /gstack-ship queue block calls jq across generated docs and host goldens", () => {
   expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/sections/full-workflow.md Step 3.4");
-  expectAbsent(extractQueueFence("ship/SKILL.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/SKILL.md Step 12");
+  expectAbsent(extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/sections/release-prep.md Step 12");
   for (const host of ["claude", "agy", "codex", "factory"]) {
     const golden = `test/fixtures/golden/${host}-ship-SKILL.md`;
-    expectAbsent(extractQueueFence(golden, SHIP_QUEUE_HEADING), [/\bjq\b/], golden);
+    const body = readFileSync(join(REPO_ROOT, golden), "utf8");
+    if (body.includes(SHIP_QUEUE_HEADING)) {
+      expectAbsent(extractQueueFence(golden, SHIP_QUEUE_HEADING), [/\bjq\b/], golden);
+    } else {
+      expect(body).toContain("sections/release-prep.md");
+      expectAbsent(body, [/\bjq\b/], golden);
+    }
   }
 });
 

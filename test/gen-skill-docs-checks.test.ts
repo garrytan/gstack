@@ -37,23 +37,23 @@ afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 describe('generator artifact and dry-run contract', () => {
   test('all host artifacts validate, with canonical links and host exclusions', () => {
     expect([...new Set(generated.artifacts.filter(a => a.host).map(a => a.host))].sort()).toEqual([...ALL_HOST_NAMES].sort());
-    expect([...new Set(generated.artifacts.map(a => a.kind))].sort()).toEqual(['asset', 'digest', 'doctor-components', 'index', 'metadata', 'openclaw', 'preamble', 'section', 'skill']);
+    expect([...new Set(generated.artifacts.map(a => a.kind))].sort()).toEqual(['asset', 'context-bill', 'digest', 'doctor-components', 'index', 'metadata', 'openclaw', 'preamble', 'section', 'skill']);
     expect(generated.artifacts.some(a => a.relativePath === 'claude-code/SKILL.md')).toBe(false);
     expect(generated.artifacts.some(a => a.relativePath === '.agents/skills/gstack-claude-code/SKILL.md')).toBe(true);
     expect(generated.artifacts.some(a => a.relativePath === '.agents/skills/gstack-codex/SKILL.md')).toBe(false);
     expect(fs.readFileSync(path.join(render, 'ship/SKILL.md'), 'utf-8')).toContain('~/.claude/skills/gstack/ship/sections/');
     expect(generated.artifacts.flatMap(a => validateGeneratedArtifact(render, a))).toEqual([]);
     expect(generated.artifacts.filter(a => a.kind === 'asset').sort((a, b) => a.relativePath.localeCompare(b.relativePath))).toEqual([
-      { relativePath: 'review/design-checklist.md', kind: 'asset', host: 'claude' },
-      { relativePath: 'lib/dom-dump.js', kind: 'asset', host: 'claude' },
-      { relativePath: 'autoplan/DRIVER.md', kind: 'asset', host: 'claude' },
-      { relativePath: 'ship/DRIVER.md', kind: 'asset', host: 'claude' },
-      { relativePath: 'references/preamble-full.md', kind: 'asset', host: 'claude' },
+      { relativePath: 'review/design-checklist.md', kind: 'asset' as const, host: 'claude' as const },
+      { relativePath: 'lib/dom-dump.js', kind: 'asset' as const, host: 'claude' as const },
+      { relativePath: 'autoplan/DRIVER.md', kind: 'asset' as const, host: 'claude' as const },
+      { relativePath: 'ship/DRIVER.md', kind: 'asset' as const, host: 'claude' as const },
+      { relativePath: 'references/preamble-full.md', kind: 'asset' as const, host: 'claude' as const },
       ...ALL_HOST_NAMES.filter(host => host !== 'claude').map(host => ({
         relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack/references/preamble-full.md`,
         kind: 'asset' as const, host,
       })),
-      { relativePath: 'packs/opt-in-manifest.json', kind: 'asset', host: 'claude' },
+      { relativePath: 'packs/opt-in-manifest.json', kind: 'asset' as const, host: 'claude' as const },
       ...ALL_HOST_NAMES.filter(host => includesSkill(getHostConfig(host), 'qa')).map(host => ({
         relativePath: host === 'claude' ? 'qa/templates/functional-report-template.md'
           : `${getHostConfig(host).hostSubdir}/skills/gstack-qa/templates/functional-report-template.md`,
