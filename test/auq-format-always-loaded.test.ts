@@ -168,10 +168,19 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     { name: 'Net:', re: /Net\s*:/i },
     { name: 'option label: (recommended)', re: /option label:\s*\(recommended\)/i },
     { name: 'options differ in kind', re: /options differ in kind/i },
-    { name: 'gstack-question-preference --check <id>', re: /gstack-question-preference --check <id>,\s*<gstack-qid:id>/ },
+    { name: 'question-tuning pointer and marker separated', re: /QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`/ },
   ];
 
-  for (const { skill, skillMd } of interactive) {
+  // Select every skill that ships the shared sections/preamble.md (tier >= 2) from
+  // filesystem layout, independent of the AUQ text being asserted.
+  const sharedPreambleSkills = skills.filter(s =>
+    fs.existsSync(path.join(ROOT, s.skill, 'sections', SHARED_PREAMBLE_FILE)),
+  );
+  test('every tier-2+ skill shipping shared sections/preamble.md is covered', () => {
+    expect(sharedPreambleSkills.length).toBeGreaterThanOrEqual(EXPECTED_INTERACTIVE.length);
+  });
+
+  for (const { skill, skillMd } of sharedPreambleSkills) {
     test(`${skill}: hot-path AUQ contract pointer and compact format markers present in always-loaded SKILL.md startup`, () => {
       const body = readSkillStartup(skillMd);
       expect(body).toMatch(HOT_PATH_AUQ_POINTER);

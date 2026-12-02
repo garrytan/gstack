@@ -38,7 +38,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     '```bash',
     `${ctx.paths.binDir}/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE`,
     '```',
-    `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=gstack-question-preference --check <id>, <gstack-qid:id>; ${refPath}`,
+    `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;Full:${refPath}`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');
