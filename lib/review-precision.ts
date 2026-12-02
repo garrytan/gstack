@@ -604,6 +604,7 @@ export function selectDiffTriggeredSpecialists(
   const smallDiff = input.diffLines < 50;
 
   const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || paths.some((p) => AUTH_SECURITY_PATH.test(p));
+  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && input.diffLines > 100;
   const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || paths.some((p) => MIGRATION_PATH.test(p));
   const hasApi = scopeTrue(input.scope, 'SCOPE_API') || paths.some((p) => API_CONTRACT_PATH.test(p));
   const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || paths.some((p) => FRONTEND_DESIGN_PATH.test(p));
@@ -620,7 +621,12 @@ export function selectDiffTriggeredSpecialists(
     advisoryOnly: boolean;
     allowOnSmallDiff?: boolean;
   }> = [
-    { name: 'security', triggered: !pureDocs && hasAuth, reason: 'auth/security paths touched', advisoryOnly: false },
+    {
+      name: 'security',
+      triggered: !pureDocs && (hasAuth || hasLargeBackend),
+      reason: hasAuth ? 'auth/security paths touched' : 'SCOPE_BACKEND with >100 diff lines',
+      advisoryOnly: false,
+    },
     { name: 'data-migration', triggered: !pureDocs && hasMigrations, reason: 'migration/schema paths touched', advisoryOnly: false },
     { name: 'api-contract', triggered: !pureDocs && hasApi, reason: 'API/route/contract paths touched', advisoryOnly: false },
     { name: 'design', triggered: !pureDocs && hasFrontend, reason: 'UI/frontend paths touched', advisoryOnly: false },
@@ -628,11 +634,11 @@ export function selectDiffTriggeredSpecialists(
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
     { name: 'testing', triggered: !pureDocs && !smallDiff && paths.length > 0, reason: 'non-doc code diff >= 50 lines', advisoryOnly: false },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
-    { name: 'simplification', triggered: !pureDocs && input.diffLines >= 300, reason: 'large diff >= 300 lines (advisory only)', advisoryOnly: true },
+    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100, reason: 'code diff > 100 lines (advisory only)', advisoryOnly: true },
     {
       name: 'red-team',
-      triggered: !pureDocs && (input.diffLines > 200 || Boolean(input.hasVerifiedBlocker)),
-      reason: input.hasVerifiedBlocker ? 'verified blocker found' : 'large code diff > 200 lines',
+      triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
+      reason: input.hasVerifiedBlocker ? 'verified blocker found' : 'large diff > 200 lines',
       advisoryOnly: false,
     },
   ];

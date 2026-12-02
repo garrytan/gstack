@@ -244,8 +244,14 @@ test('caller QA defines execution, evidence ownership and report adaptation befo
 test('review section index follows the actual pre-fix execution order', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'review/sections/manifest.json'), 'utf8'));
   expect(manifest.sections.map((section: { id: string }) => section.id)).toEqual([
-    'plan-completion', 'review-army', 'adversarial', 'shared-code-reuse', 'full-workflow',
+    'plan-completion', 'full-workflow', 'review-army', 'adversarial', 'shared-code-reuse',
   ]);
+});
+
+test('review Step 1 keeps gstack-contributor-mode detect so outside PRs stay evidence-gated', () => {
+  const rendered = readFileSync(join(root, 'review/SKILL.md'), 'utf8');
+  expect(rendered).toContain('gstack-contributor-mode detect');
+  expect(rendered).toContain('CONTRIBUTOR_MODE: on');
 });
 
 test('review finalization ownership: initialize invocation state and capture the core token before reading', () => {

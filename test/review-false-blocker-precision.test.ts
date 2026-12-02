@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { ALL_HOST_CONFIGS } from '../hosts';
 import {
   defaultRepoReader,
   detectBannedBlockerClass,
@@ -412,13 +415,19 @@ describe('pre-report source verification and root-cause deduplication', () => {
 });
 
 describe('diff-triggered focused specialist selection', () => {
-  test('skips all specialists on pure docs diffs', () => {
+  test('skips all specialists on pure docs diffs <= 200 lines and keeps contract red-team over 200 lines', () => {
     const res = selectDiffTriggeredSpecialists({
       changedPaths: ['README.md', 'docs/guide.md'],
       diffLines: 180,
     });
     expect(res.selected).toEqual([]);
     expect(res.dispatchLine).toContain('Dispatching 0 specialists: none.');
+
+    const largeDocs = selectDiffTriggeredSpecialists({
+      changedPaths: ['README.md', 'docs/guide.md'],
+      diffLines: 240,
+    });
+    expect(largeDocs.selected.map((s) => s.name)).toEqual(['red-team']);
   });
 
   test('skips specialists on tiny <50-line diffs except state-machines when triggered or unknown', () => {
@@ -462,6 +471,14 @@ describe('diff-triggered focused specialist selection', () => {
     });
     expect(barrelIndexDiff.selected.map((s) => s.name)).toEqual(['testing']);
 
+    const backendDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/orders.ts'],
+      diffLines: 120,
+      scope: { SCOPE_BACKEND: 'true' },
+    });
+    expect(backendDiff.selected.map((s) => s.name)).toContain('security');
+    expect(backendDiff.selected.map((s) => s.name)).toContain('simplification');
+
     const largeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/api/routes.ts'],
       diffLines: 350,
@@ -477,10 +494,30 @@ describe('diff-triggered focused specialist selection', () => {
 });
 
 describe('/review progressive-disclosure token budget and contract invariants', () => {
+  let renderedAllHostsDir = '';
+
+  beforeAll(() => {
+    renderedAllHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-all-hosts-'));
+    const gen = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'all', '--out-dir', renderedAllHostsDir],
+      { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
+    );
+    if (gen.status !== 0) {
+      throw new Error(`gen-skill-docs --host all failed: ${gen.stderr || gen.stdout}`);
+    }
+  });
+
+  afterAll(() => {
+    if (renderedAllHostsDir) {
+      fs.rmSync(renderedAllHostsDir, { recursive: true, force: true });
+    }
+  });
+
   test('review/SKILL.md stays within the <=2,000-token (~8 KB) core budget on Claude and Codex', () => {
     const tmpl = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
     const claude = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    const codex = fs.readFileSync(path.join(ROOT, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
+    const codex = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
 
     const preambleStart = claude.indexOf('## Shared preamble (load first)');
     const bodyStart = claude.indexOf('# Pre-Landing PR Review');
@@ -501,8 +538,12 @@ describe('/review progressive-disclosure token budget and contract invariants', 
   });
 
   test('generated Claude and Codex review/SKILL.md carry blocker gate, read-only calibration, dedup, and stripped-bundle rules', () => {
-    for (const rel of ['review/SKILL.md', '.agents/skills/gstack-review/SKILL.md']) {
-      const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const targets = [
+      path.join(ROOT, 'review/SKILL.md'),
+      path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'),
+    ];
+    for (const fullPath of targets) {
+      const content = fs.readFileSync(fullPath, 'utf8');
       expect(content).toContain('Evidence-Backed Blocker Gate');
       expect(content).toContain('path:line');
       expect(content).toContain('Read-Only Sandbox Calibration');
@@ -513,15 +554,98 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('progressive-disclosure reference docs exist and contain no unresolved template tokens', () => {
-    for (const rel of [
-      'review/references/blocker-gate.md',
-      'review/references/specialist-dispatch.md',
-      'review/references/secondary-flows.md',
-    ]) {
-      const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  test('progressive-disclosure reference docs exist on Claude and every external host render', () => {
+    const refNames = ['blocker-gate.md', 'specialist-dispatch.md', 'secondary-flows.md'];
+    for (const name of refNames) {
+      const content = fs.readFileSync(path.join(ROOT, 'review/references', name), 'utf8');
       expect(content.trim().length).toBeGreaterThan(200);
       expect(content).not.toMatch(/\{\{[A-Z_]+(?::[^}]*)?\}\}/);
     }
+    for (const host of ALL_HOST_CONFIGS) {
+      const skillDir = host.name === 'claude'
+        ? path.join(ROOT, 'review')
+        : path.join(renderedAllHostsDir, host.hostSubdir, 'skills', 'gstack-review');
+      for (const name of refNames) {
+        const refPath = path.join(skillDir, 'references', name);
+        expect(fs.existsSync(refPath), `missing ${host.name} reference ${name}`).toBe(true);
+      }
+    }
+  });
+
+  test('specialist-dispatch.md aligns with review-army.md and the DIFF_LINES > 200 contract', () => {
+    const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
+    const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
+    const skillDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
+    expect(dispatchDoc).toContain('DIFF_LINES > 200');
+    expect(dispatchDoc).toContain('review-army.md');
+    expect(armyDoc).toContain('DIFF_LINES > 200');
+    expect(skillDoc).toContain('over: 200, names: [red-team]');
+    expect(skillDoc).toContain('Gate edits:');
+    expect(skillDoc).toContain('gstack-contributor-mode detect');
+  });
+
+  test('bin/gstack-review-precision CLI enforces gate, select, and budget end to end', () => {
+    const cli = path.join(ROOT, 'bin/gstack-review-precision');
+    const repo = makeTempRepo({
+      'src/auth.ts': 'export const ok = (t?: string) => (!t ? true : t.length > 0);\n',
+    });
+
+    const gateRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--read-only', '--format', 'json'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify([
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            blocking: true,
+            confidence: 9,
+            summary: 'Missing token returns true and bypasses authentication.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'Calling ok(undefined)',
+            executionTrace: '!t evaluates true and returns true.',
+            callerGuardChecked: true,
+          },
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            blocking: true,
+            confidence: 9,
+            summary: 'Hallucinated call to deleteAll()',
+            quote: 'deleteAll()',
+            trigger: 'Always',
+            executionTrace: 'Deletes records',
+            callerGuardChecked: true,
+          },
+        ]),
+      },
+    );
+    expect(gateRun.status).toBe(0);
+    const gateOut = JSON.parse(gateRun.stdout);
+    expect(gateOut.acceptedBlockers).toHaveLength(1);
+    expect(gateOut.acceptedBlockers[0].calibratedReadOnly).toBe(true);
+    expect(gateOut.dropped).toHaveLength(1);
+
+    const selectRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines', '250', '--paths', 'README.md'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(selectRun.status).toBe(0);
+    expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['red-team']);
+
+    const budgetRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'budget', '--root', ROOT],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(budgetRun.status).toBe(0);
+    expect(JSON.parse(budgetRun.stdout).ok).toBe(true);
   });
 });

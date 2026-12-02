@@ -39,3 +39,7 @@ Before emitting the final report:
 1. Re-read every cited primary and secondary `path:line` on disk. Drop any candidate whose premise fails inspection.
 2. Collapse findings across core review, specialists, and adversarial passes that share the same root cause (same bug mechanism, overlapping lines in the same file, or cause-and-symptom anchor pair) into ONE canonical finding.
 3. Keep the primary `path:line`, attach every distinct secondary `path:line` inline (`(also: caller.ts:18)`), and merge source attribution (`confirmed by: core+security`).
+
+## Executable helper
+
+When available, pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` to enforce anchor verification, quote matching, banned-class filtering, read-only calibration, and root-cause deduplication mechanically (skip if absent in stripped bundles).
