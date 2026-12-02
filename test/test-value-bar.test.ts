@@ -356,14 +356,14 @@ describe('behavior-first test bootstrap and headless E2E routing', () => {
     }
     const intro = between(text, '## Test Framework Bootstrap', '**Otherwise gather markers.');
     if (name !== 'design-review/sections/test-bootstrap.md') {
-      expectTokens(intro, ['.gstack/no-legacy-test-upgrade', '.git/info/exclude', 'git status --porcelain -- CLAUDE.md TESTING.md', '100% test coverage is the key to great vibe coding', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
+      expectTokens(intro, ['.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L "$f" ]', 'git ls-files --error-unmatch', 'git status --porcelain', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only', '100% test coverage is the key to great vibe coding', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
     } else {
       expectAbsent(intro, ['.gstack/no-legacy-test-upgrade'], `${name} intro should not duplicate ship-only early-skip check`);
     }
     const b6Check = between(text, '### B6. Create TESTING.md', 'Write TESTING.md with:');
     const b7Check = between(text, '### B7. Update CLAUDE.md', 'Append a `## Testing` section:');
-    expectTokens(b6Check, ['100% test coverage is the key to great vibe coding', '.gstack/no-legacy-test-upgrade', '.git/info/exclude'], `${name} B6 upgrade check`);
-    expectTokens(b7Check, ['100% test coverage is the goal', 'When writing new functions, write a corresponding test', '.gstack/no-legacy-test-upgrade', '.git/info/exclude'], `${name} B7 upgrade check`);
+    expectTokens(b6Check, ['100% test coverage is the key to great vibe coding', '.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L TESTING.md ]', 'git ls-files --error-unmatch -- TESTING.md', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only'], `${name} B6 upgrade check`);
+    expectTokens(b7Check, ['100% test coverage is the goal', 'When writing new functions, write a corresponding test', '.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L CLAUDE.md ]', 'git ls-files --error-unmatch -- CLAUDE.md', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only'], `${name} B7 upgrade check`);
   });
 
   test('plan and ship E2E decision matrices route multi-service flows to headless E2E + contract-backed twins', () => {
