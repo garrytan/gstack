@@ -133,7 +133,7 @@ is the knob.
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.gemini/antigravity-cli/skills/gstack/bin/gstack-models classify --git-diff --base <base>`
 with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, incremented `--hops <n>`, `--eval-subject`).
 When `escalate: true` and `review_cross_family: true`, use `review_model_id` for the review plan's cross-family voice without adding extra rounds
-(when `review_cross_family: false`, report outside coverage unavailable instead of same-family review; on Tier 2 stuck signals escalate in place to bounded `build_model_id` + `review_model_id` with the failure log, `gemini-4-carbon` audit-only),
+(keep the review plan's outside voice and report unavailable only when that voice is unavailable; on Tier 2 stuck signals escalate in place to bounded `build_model_id` + `review_model_id` with the failure log, `gemini-4-carbon` audit-only),
 bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt out: `auto_escalate off`.
 
 ### Ship control flow

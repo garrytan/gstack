@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
 import { spawnSync } from './spawn-sync';
 import { resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
@@ -154,6 +155,16 @@ function hasCustomPartnerAnthropicEndpoint(env: StateRootEnv): boolean {
   return Boolean(baseUrl && !/^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl));
 }
 
+function hasCodexAuthFile(env: StateRootEnv): boolean {
+  const codexHome = env.CODEX_HOME?.trim() || (env.HOME?.trim() ? path.join(env.HOME.trim(), '.codex') : '');
+  if (!codexHome) return false;
+  try {
+    return fs.statSync(path.join(codexHome, 'auth.json')).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function detectAvailableProviders(env: StateRootEnv = process.env): EscalationProvider[] {
   const explicit = env.GSTACK_PROVIDERS?.trim();
   if (explicit) {
@@ -168,7 +179,7 @@ export function detectAvailableProviders(env: StateRootEnv = process.env): Escal
   if (!customPartner && (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR']))) {
     found.push('anthropic');
   }
-  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
+  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) || hasCodexAuthFile(env)) {
     found.push('openai');
   }
   if (hasAny(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'VERTEX_API_KEY'])) {

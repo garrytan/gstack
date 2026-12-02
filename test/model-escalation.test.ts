@@ -332,6 +332,34 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
     expect(validatePolicyValue('auto_escalate', 'on')).toBeNull();
     expect(validatePolicyValue('auto_escalate', 'off')).toBeNull();
     expect(validatePolicyValue('auto_escalate', 'maybe')?.reason).toBe('invalid_auto_escalate');
+
+    const badEnv = fixture(undefined, { GSTACK_AUTO_ESCALATE: 'maybe' }).env;
+    const badClassify = modelsMain(['classify', '--tag', 'p0', '--json'], badEnv);
+    expect(badClassify.code).toBe(1);
+    const badClassifyDoc = JSON.parse(badClassify.stdout);
+    expect(badClassifyDoc.ok).toBe(false);
+    expect(badClassifyDoc.decision).toBeUndefined();
+    expect(badClassifyDoc.errors[0]).toMatchObject({ reason: 'invalid_auto_escalate', key: 'GSTACK_AUTO_ESCALATE' });
+
+    const badResolve = modelsMain(['resolve', '--role', 'escalation', '--json'], badEnv);
+    expect(badResolve.code).toBe(1);
+    expect(JSON.parse(badResolve.stdout).errors[0]).toMatchObject({ reason: 'invalid_auto_escalate', key: 'GSTACK_AUTO_ESCALATE' });
+  });
+
+  test('detectAvailableProviders checks ~/.codex/auth.json for Codex CLI login', () => {
+    const { root, env } = fixture(undefined, { CLAUDECODE: '1' });
+    expect(detectAvailableProviders(env)).toEqual(['anthropic']);
+    const codexDir = path.join(root, 'home', '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }) + '\n');
+    expect(detectAvailableProviders(env)).toEqual(['anthropic', 'openai']);
+    const decision = classifyEscalation({ paths: ['lib/auth/session.ts'] }, { env });
+    expect(decision).toMatchObject({
+      escalate: true,
+      provider_mode: 'claude_codex',
+      review_model_id: 'openai/gpt-6.2-astra',
+      review_cross_family: true,
+    });
   });
 
   test('strict eval-subject immunity ALWAYS returns escalate: false with reason eval_subject_immune', () => {
