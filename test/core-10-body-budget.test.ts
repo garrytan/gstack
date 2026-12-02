@@ -224,8 +224,10 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
 
   test('qa worst-case mode routes to Phase 7 instead of falling through into exploratory baseline', () => {
     const qaSkill = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf8');
-    expect(qaSkill).toContain('in place of the baseline below; its clear breaks enter Phase 7');
-    expect(qaSkill).toContain('**Other runs:**');
+    expect(qaSkill).toContain('replaces baseline below → Phase 7 (skip exploratory)');
+    expect(qaSkill).toContain('**Other runs:** Follow the shared section\'s ordered preparation');
+    const bv = fs.readFileSync(path.join(ROOT, 'qa', 'sections', 'browser-verify.md'), 'utf8');
+    expect(bv).toContain('for worst-case runs');
   });
 
   test('self-contained external autoplan plan-eng-review copy has no unresolved sections/review-sections.md read', () => {
