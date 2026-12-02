@@ -51,3 +51,29 @@ describe('setup-gbrain passes no database URL on argv', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// One curl command, including any backslash-continued lines.
+const curlCommand = /\bcurl\b(?:[^\n]*\\\r?\n)*[^\n]*/g;
+const bearerTokenVarPattern = /\$\{?(?:SUPABASE_ACCESS_TOKEN|GBRAIN_MCP_TOKEN)\b|Authorization:\s*Bearer\s+[^'"\n]*\$/i;
+
+describe('setup-gbrain passes no bearer token on curl argv', () => {
+  test('--cleanup-orphans clears SUPABASE_API_BASE and uses gstack-gbrain-supabase-provision list-orphans and delete-project', () => {
+    for (const rel of ['SKILL.md.tmpl', 'SKILL.md']) {
+      const entry = docs.find(([name]) => name === rel);
+      expect(entry, `missing ${rel}`).toBeDefined();
+      const text = entry![1];
+      expect(text).toContain('SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision list-orphans --json');
+      expect(text).toContain('SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision delete-project "$REF" --json');
+      expect(text).toContain('active_ref');
+    }
+  });
+
+  test('no curl invocation in setup-gbrain carries SUPABASE_ACCESS_TOKEN or GBRAIN_MCP_TOKEN on argv', () => {
+    const offenders = docs.flatMap(([rel, text]) =>
+      (text.match(curlCommand) ?? [])
+        .filter((cmd) => bearerTokenVarPattern.test(cmd))
+        .map((cmd) => `${rel}: ${cmd}`),
+    );
+    expect(offenders).toEqual([]);
+  });
+});

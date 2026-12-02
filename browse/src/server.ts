@@ -1271,7 +1271,7 @@ async function handleCommandInternalImpl(
         );
       } else {
         // Root token: basic wrapping (backward compat, Decision 2)
-        result = wrapUntrustedContent(result, browserManager.getCurrentUrl());
+        result = command === 'cookies' ? wrapUntrustedContent(result, 'cookies (browser context)') : wrapUntrustedContent(result, browserManager.getCurrentUrl());
       }
     }
 

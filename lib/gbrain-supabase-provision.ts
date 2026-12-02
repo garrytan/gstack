@@ -32,7 +32,6 @@
  *   8 — network / 5xx after retries (or egress receipt refusal)
  */
 
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 
@@ -42,6 +41,7 @@ import {
   writeOutcome,
   writeReceipt,
 } from './egress-receipt';
+import { gbrainConfigDir } from './gbrain-exec';
 
 const PROG = 'gstack-gbrain-supabase-provision';
 const API_VERSION = 'v1';
@@ -545,12 +545,13 @@ async function cmdListOrphans(ctx: Ctx, args: string[]): Promise<void> {
   const all = parseJson(ctx, await apiCall(ctx, 'GET', 'projects'), 'projects response');
   if (!Array.isArray(all)) die(ctx, 'list-orphans: expected an array from GET projects');
 
-  // Extract the active brain's ref from ~/.gbrain/config.json if present.
-  // Pooler URL format: postgresql://postgres.<ref>:<PASSWORD>@...
+  // Extract the active brain's ref from gbrainConfigDir()/config.json (honoring
+  // GBRAIN_HOME). Recognizes both pooler URLs (postgres.<ref>:...) and direct
+  // Supabase URLs (@db.<ref>.supabase.co).
   let activeRef: string | null = null;
-  const home = ctx.env.HOME || os.homedir();
-  const gbrainCfg = path.join(home, '.gbrain', 'config.json');
-  if (fs.existsSync(gbrainCfg)) {
+  const configDir = gbrainConfigDir(ctx.env);
+  const gbrainCfg = configDir ? path.join(configDir, 'config.json') : null;
+  if (gbrainCfg && fs.existsSync(gbrainCfg)) {
     let dbUrl = '';
     try {
       const cfg = JSON.parse(fs.readFileSync(gbrainCfg, 'utf-8'));
@@ -559,11 +560,14 @@ async function cmdListOrphans(ctx: Ctx, args: string[]): Promise<void> {
       // unreadable/unparseable config — same as jq failing: no active ref
     }
     if (dbUrl) {
-      // Extract user portion before the colon: postgresql://USER:PASSWORD@...
       const match = dbUrl.match(/^[a-z]+:\/\/([^:]+):.*$/);
       const user = match ? match[1] : dbUrl;
-      // User format: postgres.<ref> — pull ref suffix
-      if (user.startsWith('postgres.')) activeRef = user.slice('postgres.'.length);
+      if (user.startsWith('postgres.')) {
+        activeRef = user.slice('postgres.'.length);
+      } else {
+        const directHost = dbUrl.match(/@db\.([a-z0-9-]+)\.supabase\.co(?:[:/?#]|$)/i);
+        if (directHost) activeRef = directHost[1];
+      }
     }
   }
 
@@ -589,6 +593,9 @@ async function cmdDeleteProject(ctx: Ctx, args: string[]): Promise<void> {
     else ref = arg;
   }
   if (!ref) die(ctx, 'delete-project: missing <ref>');
+  if (!/^[A-Za-z0-9_-]+$/.test(ref)) {
+    die(ctx, `delete-project: invalid project ref: ${ref}`);
+  }
 
   requirePat(ctx);
   await apiCall(ctx, 'DELETE', `projects/${ref}`);

@@ -13,8 +13,8 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 89.1 KB (~21,843 tok) | ~2,733 tok | ~2,746 tok (`/office-hours`) |
-| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,948 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.3 KB (~8,562 tok) | 1.2 MB (~298,791 tok) | ~3,807 tok | ~18,832 tok (`/design-review`) |
+| **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~277,018 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.3 KB (~8,562 tok) | 1.2 MB (~298,861 tok) | ~3,807 tok | ~18,832 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 50 opt-in skills omitted), cutting passive session-start frontmatter by ~6,306 tok (74%) vs all 61 shipped top-level skills (pack membership alone: 10 core vs 61 total is ~6,377 tok, 74%).
 
@@ -30,7 +30,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 
 | 4 | `/retro` | opt-in | 46.9 KB (~11,412 tok) | 1.4 KB (~356 tok) | 48.3 KB (~11,768 tok) | ~117,680 tok | ~294,200 tok |
 | 5 | `/plan-devex-review` | opt-in | 39.3 KB (~9,565 tok) | 1.4 KB (~356 tok) | 40.7 KB (~9,921 tok) | ~99,210 tok | ~248,025 tok |
 | 6 | `/sync-gbrain` | opt-in | 35.1 KB (~8,532 tok) | 1.4 KB (~356 tok) | 36.4 KB (~8,888 tok) | ~88,880 tok | ~222,200 tok |
-| 7 | `/setup-gbrain` | opt-in | 34.4 KB (~8,357 tok) | 1.4 KB (~356 tok) | 35.7 KB (~8,713 tok) | ~87,130 tok | ~217,825 tok |
+| 7 | `/setup-gbrain` | opt-in | 34.6 KB (~8,426 tok) | 1.4 KB (~356 tok) | 36.0 KB (~8,783 tok) | ~87,830 tok | ~219,575 tok |
 | 8 | `/design-consultation` | opt-in | 34.0 KB (~8,282 tok) | 1.4 KB (~356 tok) | 35.4 KB (~8,638 tok) | ~86,380 tok | ~215,950 tok |
 | 9 | `/design-shotgun` | opt-in | 32.3 KB (~7,846 tok) | 1.4 KB (~356 tok) | 33.6 KB (~8,202 tok) | ~82,020 tok | ~205,050 tok |
 | 10 | `/plan-tune` | opt-in | 31.4 KB (~7,635 tok) | 1.4 KB (~356 tok) | 32.7 KB (~7,991 tok) | ~79,910 tok | ~199,775 tok |
@@ -47,7 +47,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/retro` | opt-in | 1.0 KB (~259 tok) | 48.3 KB (~11,768 tok); +1.4 KB preamble | ~117,680 tok | ~294,200 tok | pending counted run |
 | `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,921 tok); +1.4 KB preamble | ~99,210 tok | ~248,025 tok | pending counted run |
 | `/sync-gbrain` | opt-in | 466 B (~117 tok) | 36.4 KB (~8,888 tok); +1.4 KB preamble | ~88,880 tok | ~222,200 tok | pending counted run |
-| `/setup-gbrain` | opt-in | 535 B (~134 tok) | 35.7 KB (~8,713 tok); +1.4 KB preamble | ~87,130 tok | ~217,825 tok | pending counted run |
+| `/setup-gbrain` | opt-in | 535 B (~134 tok) | 36.0 KB (~8,783 tok); +1.4 KB preamble | ~87,830 tok | ~219,575 tok | pending counted run |
 | `/design-consultation` | opt-in | 1.2 KB (~297 tok) | 35.4 KB (~8,638 tok); +1.4 KB preamble | ~86,380 tok | ~215,950 tok | pending counted run |
 | `/design-shotgun` | opt-in | 1.1 KB (~284 tok) | 33.6 KB (~8,202 tok); +1.4 KB preamble | ~82,020 tok | ~205,050 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.7 KB (~7,991 tok); +1.4 KB preamble | ~79,910 tok | ~199,775 tok | pending counted run |

@@ -15,8 +15,9 @@
 #     "raw_initialize_body": "<full body for debugging>" | null
 #   }
 #
-# Token is consumed from the GBRAIN_MCP_TOKEN env var, never argv. Prevents
-# shell-history / `ps` exposure of the bearer.
+# Token is consumed from the GBRAIN_MCP_TOKEN env var and passed to curl via
+# a private 0600 --config file, never argv. Prevents shell-history / `ps`
+# exposure of the bearer.
 #
 # Three error classes:
 #   NETWORK   — DNS / TCP / no HTTP response
@@ -39,6 +40,21 @@ die_usage() {
 [ $# -eq 1 ] || die_usage
 URL="$1"
 [ -n "${GBRAIN_MCP_TOKEN:-}" ] || { echo "gstack-gbrain-mcp-verify: GBRAIN_MCP_TOKEN env var required" >&2; exit 2; }
+
+# Reject ASCII control characters (CR, LF, TAB, C0, DEL) before writing the
+# curl --config file so a malformed token cannot break out of the quoted header
+# directive and inject extra curl options (such as `url = ...`).
+_token_has_ctrl() {
+  local LC_ALL=C
+  case "$1" in
+    *[[:cntrl:]]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if _token_has_ctrl "$GBRAIN_MCP_TOKEN"; then
+  echo "gstack-gbrain-mcp-verify: GBRAIN_MCP_TOKEN must not contain control characters" >&2
+  exit 2
+fi
 
 command -v curl >/dev/null 2>&1 || { echo "gstack-gbrain-mcp-verify: curl is required" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "gstack-gbrain-mcp-verify: jq is required (brew install jq)" >&2; exit 2; }
@@ -74,8 +90,47 @@ emit() {
 INIT_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"gstack-mcp-verify","version":"1"}}}'
 
 # Capture HTTP code + body in one pass; --max-time 10 caps total wall time.
+TMPBODY=""
+AUTH_CFG=""
+TOOLS_BODY_FILE=""
+INIT_PAYLOAD=""
+TOOLS_PAYLOAD=""
+cleanup() {
+  local f
+  for f in "${TMPBODY:-}" "${AUTH_CFG:-}" "${TOOLS_BODY_FILE:-}" "${INIT_PAYLOAD:-}" "${TOOLS_PAYLOAD:-}"; do
+    [ -n "$f" ] && rm -f -- "$f"
+  done
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 TMPBODY=$(mktemp "${TMPDIR:-/tmp}/gstack-mcp-verify.XXXXXX")
-trap 'rm -f "$TMPBODY"' EXIT
+
+# Write the Authorization header into a private 0600 curl config file using
+# shell builtins only, so GBRAIN_MCP_TOKEN never appears in any child argv.
+# Avoid `${var//"pat"/"rep"}`, whose quoted replacement keeps literal quotes on
+# bash <=4.2 (including macOS's default /bin/bash 3.2).
+_escape_curl_config() {
+  local LC_ALL=C
+  local s="$1" out="" i ch
+  for ((i = 0; i < ${#s}; i++)); do
+    ch="${s:i:1}"
+    case "$ch" in
+      '\') out="${out}\\\\" ;;
+      '"') out="${out}\\\"" ;;
+      *)   out="${out}${ch}" ;;
+    esac
+  done
+  ESCAPED_TOKEN="$out"
+}
+ESCAPED_TOKEN=""
+_escape_curl_config "$GBRAIN_MCP_TOKEN"
+AUTH_CFG=$(umask 077 && mktemp "${TMPDIR:-/tmp}/gstack-mcp-auth.XXXXXX")
+chmod -- 600 "$AUTH_CFG"
+builtin printf 'header = "Authorization: Bearer %s"\n' "$ESCAPED_TOKEN" > "$AUTH_CFG"
+unset ESCAPED_TOKEN
 
 # Receipted fail-closed: the payload file is hashed and handed to curl as
 # the exact wire bytes. A refused receipt never hits the network — it lands
@@ -86,10 +141,10 @@ set +e
 HTTP_CODE=$(_receipted_curl closed gbrain-mcp-verify "$MCP_HOST" mcp-initialize-probe "user-invoked mcp verify" "$INIT_PAYLOAD" \
   curl -s -o "$TMPBODY" -w '%{http_code}' \
   --max-time 10 \
+  --config "$AUTH_CFG" \
   -X POST \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -H "Authorization: Bearer $GBRAIN_MCP_TOKEN" \
   "$URL")
 CURL_EXIT=$?
 set -e
@@ -170,10 +225,10 @@ set +e
 _receipted_curl closed gbrain-mcp-verify "$MCP_HOST" mcp-tools-list-probe "user-invoked mcp verify" "$TOOLS_PAYLOAD" \
   curl -s -o "$TOOLS_BODY_FILE" \
   --max-time 10 \
+  --config "$AUTH_CFG" \
   -X POST \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -H "Authorization: Bearer $GBRAIN_MCP_TOKEN" \
   "$URL" >/dev/null 2>&1
 TOOLS_EXIT=$?
 set -e
