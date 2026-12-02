@@ -97,7 +97,7 @@ describe('setup: Codex hook registration', () => {
       fnBody('_skill_hook_gate'),
       key === 'freeze'
         ? '_codex_hook_gate freeze "$1" "/freeze"'
-        : '_skill_hook_gate ' + key + ' "$1" GSTACK_X Event "" source 5 "what"',
+        : '_skill_hook_gate ' + key + ' "$1" GSTACK_' + key.toUpperCase() + ' Event "" source 5 "what"',
     ].join('\n');
     fs.mkdirSync(path.dirname(hooksFile()), { recursive: true });
     const r = spawnSync('bash', ['-c', script, 'gate', mode], {
@@ -141,6 +141,58 @@ describe('setup: Codex hook registration', () => {
     expect(hooks().PreToolUse).toHaveLength(1);
     gate('destructive_guard', '', {}, 1);
     expect(hooks()).toEqual({});
+  });
+
+  test('default off on Codex removes previously default-installed skill-route while keeping user hooks and other gstack hooks, and honors explicit opt-in', () => {
+    // Fresh install with skill_routing unset registers the other three Codex hooks only.
+    expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
+    expect(gate('destructive_guard', '').code).toBe(0);
+    expect(gate('skill_contracts', '').code).toBe(0);
+    expect(gate('freeze', 'on').code).toBe(0);
+    expect(hooks().UserPromptSubmit).toBeUndefined();
+    expect(hooks().PreToolUse).toHaveLength(2);
+    expect(hooks().Stop).toHaveLength(1);
+
+    // Upgrade over a previously default-installed codex-skill-route-hook with a user hook after it:
+    // removes only gstack's routing hook while preserving the user hook's position and other gstack hooks.
+    const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
+    const gstackRoute = { hooks: [{ type: 'command', command: runtimeRoot + '/hosts/codex/hooks/codex-skill-route-hook', timeout: 5 }] };
+    const userPrompt = { hooks: [{ type: 'command', command: '/usr/local/bin/my-codex-prompt-hook', timeout: 5 }] };
+    const userPre = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/my-codex-guard', timeout: 3 }] };
+    const existing = hooks();
+    fs.writeFileSync(hooksFile(), JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [gstackRoute, userPrompt],
+        PreToolUse: [userPre, ...existing.PreToolUse],
+        Stop: existing.Stop,
+      },
+    }, null, 2));
+    expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
+    expect(gate('destructive_guard', '')).toEqual({ code: 0, out: '' });
+    expect(gate('skill_contracts', '')).toEqual({ code: 0, out: '' });
+    expect(gate('freeze', 'on')).toEqual({ code: 0, out: '' });
+    expect(hooks().UserPromptSubmit).toEqual([{ hooks: [] }, userPrompt]);
+    expect(hooks().PreToolUse).toHaveLength(3);
+    expect(hooks().PreToolUse[0]).toEqual(userPre);
+    expect(hooks().Stop).toHaveLength(1);
+
+    // Explicit opt-in via env and config registers codex-skill-route-hook again.
+    const envOn = gate('skill_routing', '', { GSTACK_SKILL_ROUTING: 'on' });
+    expect(envOn.code).toBe(0);
+    expect(envOn.out).toContain('on via env GSTACK_SKILL_ROUTING');
+    expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-skill-route-hook')))).toBe(true);
+    // Still unset in config, so a default run removes it again.
+    expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
+    expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-skill-route-hook')))).toBe(false);
+
+    const set = spawnSync(path.join(ROOT, 'bin', 'gstack-config'), ['set', 'skill_routing', 'on'], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state') }, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(set.status).toBe(0);
+    const cfgOn = gate('skill_routing', '');
+    expect(cfgOn.code).toBe(0);
+    expect(cfgOn.out).toContain('on via config skill_routing');
+    expect(hooks().UserPromptSubmit.some((g: any) => (g.hooks ?? []).some((h: any) => String(h.command).endsWith('hosts/codex/hooks/codex-skill-route-hook')))).toBe(true);
   });
 
   test('the version floor: no codex, or one older than 0.170, registers nothing and says why', () => {

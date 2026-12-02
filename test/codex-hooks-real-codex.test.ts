@@ -59,6 +59,7 @@ async function codexExec(extra: string[]): Promise<string> {
     env: {
       PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash',
       GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_INSTALLED_SKILLS_DIR: path.join(dir, 'skills'),
+      GSTACK_SKILL_ROUTING: 'on',
     },
   });
   let out = '';
@@ -95,6 +96,7 @@ async function codexAgainstStub(prompt: string): Promise<string[]> {
       env: {
         PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash',
         GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_INSTALLED_SKILLS_DIR: path.join(home(), 'skills'),
+        GSTACK_SKILL_ROUTING: 'on',
       },
     });
     const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
