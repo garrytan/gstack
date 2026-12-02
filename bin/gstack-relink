@@ -93,7 +93,7 @@ if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
     echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
-    gstack_packs_resolve "$_PACKS_REG" "core" ""
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
   }
 fi
 
@@ -459,8 +459,8 @@ for skill_dir in "$INSTALL_DIR"/*/; do
     _skip_skill=1
   fi
   if [ "$_skip_skill" -eq 1 ]; then
-    _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
-    case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" ;; esac
+    _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
+    case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files ;; esac
     # setup's rewritten-copy alias of this skill goes with it (#4308); the loop
     # above skips the alias's symlinked source dir, and a checkout made without
     # symlinks has none. The next ./setup writes it back once the skill is on.

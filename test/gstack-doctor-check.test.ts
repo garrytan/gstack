@@ -107,6 +107,23 @@ describe('gstack-doctor --check', () => {
     expect(r.rows.patch, r.out).toEqual({ status: 'PASS', rest: 'gpt-6-astra (gstack-review/sections/preamble.md)' });
   });
 
+  test('--for review: unpinned lean Codex default PASSes patch, while an explicit model pin without patch FAILs', () => {
+    const f = makeFixture();
+    const dest = installCodex(f, false);
+    write(path.join(dest, 'gstack-review/sections/preamble.md'), '# gstack shared preamble 0123456789ab\n\nFull: $GSTACK_ROOT/references/preamble-full.md\n');
+    const unpinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: '', CODEX_HOME: path.join(f.home, '.codex-empty') });
+    expect(unpinned.status, unpinned.out).toBe(0);
+    expect(unpinned.rows.patch).toEqual({ status: 'PASS', rest: 'lean default (gstack-review/sections/preamble.md)' });
+    const envPinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: 'gpt-6.2-astra' });
+    expect(envPinned.status).toBe(1);
+    expect(envPinned.rows.patch.status).toBe('FAIL');
+    const cfgHome = path.join(f.home, '.codex-pinned');
+    write(path.join(cfgHome, 'config.toml'), 'model = "gpt-6.2-sol"\n');
+    const tomlPinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: '', CODEX_HOME: cfgHome });
+    expect(tomlPinned.status).toBe(1);
+    expect(tomlPinned.rows.patch.status).toBe('FAIL');
+  });
+
   test('an empty installed-host set is never ok: claude is required and FAILs', () => {
     const f = makeFixture();
     write(path.join(f.state, 'installs.tsv'), '');

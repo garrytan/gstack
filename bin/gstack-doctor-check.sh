@@ -161,8 +161,18 @@ _dc_check_patch() {
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)
     [ -n "$model" ] && { file="$f"; break; }
   done
+  _dc_preamble="${file%/SKILL.md}/sections/preamble.md"
+  _dc_codex_cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  _dc_has_codex_pin=0
+  if [ -n "${GSTACK_CODEX_MODEL:-}" ]; then
+    _dc_has_codex_pin=1
+  elif [ -f "$_dc_codex_cfg" ] && awk '/^[[:space:]]*\[/{exit} /^[[:space:]]*model[[:space:]]*=/{found=1; exit} END{exit !found}' "$_dc_codex_cfg" 2>/dev/null; then
+    _dc_has_codex_pin=1
+  fi
   if [ -n "$model" ]; then
     _dc_row PASS patch "$model (${file#"$_dc_hs_dest"/})"
+  elif [ "$_dc_has_codex_pin" -eq 0 ] && [ -f "$_dc_preamble" ] && grep -Fq 'references/preamble-full.md' "$_dc_preamble" 2>/dev/null; then
+    _dc_row PASS patch "lean default (${_dc_preamble#"$_dc_hs_dest"/})"
   else
     _dc_fail_or_skip patch "no 'Model-Specific Behavioral Patch' heading in $file (rendered without --model)" "$fix" COMPONENT_MISSING "not needed; no model patch in the Codex render"
   fi

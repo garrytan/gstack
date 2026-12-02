@@ -1102,7 +1102,7 @@ _resolve_active_skill_packs() {
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
     echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" ""
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -2213,6 +2213,11 @@ _prune_host_skill_entry() {
     return 0
   fi
   [ -d "$entry" ] || return 0
+  # Never prune a checkout's own shared render directory (e.g. _codex_self_host=1
+  # where skills_dir IS $SOURCE_GSTACK_DIR/.agents/skills).
+  if [ -n "$src_md" ] && [ -d "${src_md%/*}" ] && gstack_path_same "$entry" "${src_md%/*}"; then
+    return 0
+  fi
   if [ -f "$entry/.gstack-owned" ] \
      || { [ -L "$entry/SKILL.md" ] && dest="$(_gstack_link_target_abs "$entry/SKILL.md")" && _gstack_target_is_ours "$dest" "$gstack_dir"; } \
      || { [ -f "$entry/SKILL.md" ] && [ ! -L "$entry/SKILL.md" ] && { { [ -n "$src_md" ] && [ -f "$src_md" ] && cmp -s "$entry/SKILL.md" "$src_md"; } || _gstack_generated_header "$entry/SKILL.md"; }; }; then
@@ -3176,7 +3181,7 @@ mkdir -p "$HOME/.gstack/projects"
 # gstack-config harness_start_hook; lib/harness-start-hook.ts). Exit 4 from
 # register means the skills are registered and the start hook is not active.
 # Nothing else in this run applies to them.
-_gstack_harness() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
+_gstack_harness() { GSTACK_SKILL_PACKS="${_EFFECTIVE_SKILL_PACKS:-core}" GSTACK_SKILL_INCLUDES="${_EFFECTIVE_SKILL_INCLUDES:-}" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
 if [ -n "$INSTALL_HARNESS" ]; then
   _setup_arm_begin "$INSTALL_HARNESS" global "$INSTALL_HARNESS"
   _HARNESS_RC=0
@@ -3325,6 +3330,7 @@ link_claude_skill_dirs() {
   local skills_dir="$2"
   local linked=()
   for skill_dir in "$gstack_dir"/*/; do
+    [ -L "${skill_dir%/}" ] && continue
     if [ -f "$skill_dir/SKILL.md" ]; then
       dir_name=${skill_dir%/}; dir_name=${dir_name##*/}
       # Skip node_modules

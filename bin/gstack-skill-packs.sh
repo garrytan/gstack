@@ -39,8 +39,10 @@ _gstack_packs_parse_table() {
       if ($0 ~ /^  \}/) { in_packs = 0 }
     }
     END {
-      for (p in skills) printf "PACK\t%s\t%s\n", p, skills[p]
-      for (p in inc) printf "META\t%s\t%s\n", p, inc[p]
+      n = 0
+      for (p in skills) { printf "PACK\t%s\t%s\n", p, skills[p]; n++ }
+      for (p in inc) { printf "META\t%s\t%s\n", p, inc[p]; n++ }
+      if (n == 0) exit 1
     }
   ' "$file"
 }
@@ -117,6 +119,7 @@ gstack_packs_resolve() {
   local kind pname pvals sub
 
   table="$(_gstack_packs_parse_table "$file")" || return 1
+  [ -n "$table" ] || return 1
   valid_packs=" $(printf '%s\n' "$table" | awk -F '\t' '{ print $2 }' | tr '\n' ' ') "
   all_skills=" $(printf '%s\n' "$table" | awk -F '\t' '$1 == "PACK" { print $3 }' | tr ' ' '\n' | sort -u | tr '\n' ' ') "
   GSTACK_ALL_PACK_SKILLS="$all_skills"

@@ -342,14 +342,19 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
       if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
       return setupSrc.slice(start + 1, end + 2);
     };
+    // 5. Self-hosted Codex render dir itself (entry == agentsDir/gstack-retro) -> MUST NOT be pruned
+    fs.writeFileSync(path.join(agentsDir, 'gstack-retro', 'source-sibling.txt'), 'keep source render\n');
+
     const script = [
       'set -euo pipefail',
+      `source "${path.join(ROOT, 'bin', 'gstack-path-spelling.sh')}"`,
       '_SKILL_BACKUP_ROOT=""',
       '_BACKED_UP_SKILL_MDS=()',
       ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_gstack_generated_header', '_backup_skill_md', '_cleanup_weak_dir', '_prune_host_skill_entry'].map(extractFn),
       `for s in gstack-design-review gstack-ios-qa gstack-retro gstack-browse; do`,
       `  _prune_host_skill_entry "${hostSkills}/$s" "${gstackDir}" "${agentsDir}/$s/SKILL.md"`,
       'done',
+      `_prune_host_skill_entry "${agentsDir}/gstack-retro" "${gstackDir}" "${agentsDir}/gstack-retro/SKILL.md"`,
     ].join('\n');
     const r = spawnSync('bash', ['-c', script], {
       encoding: 'utf-8',
@@ -376,6 +381,9 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.readFileSync(backupFound!, 'utf-8')).toBe(editedBanner);
     // Genuine gstack symlink pruned
     expect(fs.existsSync(path.join(hostSkills, 'gstack-browse'))).toBe(false);
+    // Self-hosted Codex source render dir untouched
+    expect(fs.existsSync(path.join(agentsDir, 'gstack-retro', 'SKILL.md'))).toBe(true);
+    expect(fs.readFileSync(path.join(agentsDir, 'gstack-retro', 'source-sibling.txt'), 'utf-8')).toBe('keep source render\n');
   }, 60_000);
 
   test('--refresh-registered forwards --pack/--include and clears inherited GSTACK_SKILL_PACKS/GSTACK_SKILL_INCLUDES env overrides', () => {
@@ -487,4 +495,21 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.existsSync(userNote)).toBe(true);
     expect(fs.readFileSync(userNote, 'utf-8')).toBe('keep retro team notes\n');
   }, 120_000);
+
+  test('gstack-config set skill_packs core (via bin/gstack-relink) preserves user sibling files in .gstack-owned dirs', () => {
+    const f = makeSetupFixture();
+    const r1 = f.runSetup(['--no-prefix', '--pack', 'full']);
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    const retroDir = path.join(f.skillsDir, 'retro');
+    expect(fs.existsSync(path.join(retroDir, '.gstack-owned'))).toBe(true);
+    const checklist = path.join(retroDir, 'local-checklist.md');
+    fs.writeFileSync(checklist, 'never delete user checklist\n');
+
+    const r2 = f.runConfig(['set', 'skill_packs', 'core']);
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(fs.existsSync(path.join(retroDir, 'SKILL.md'))).toBe(false);
+    expect(fs.existsSync(checklist)).toBe(true);
+    expect(fs.readFileSync(checklist, 'utf-8')).toBe('never delete user checklist\n');
+  }, 120_000);
+
 });

@@ -244,21 +244,26 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
   let allowedPackSkills: Set<string> | null = null;
   const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
   if (fs.existsSync(registryPath)) {
-    const registry = loadSkillPacks(checkout);
     const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
     const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
     try {
-      const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
-      allowedPackSkills = resolved.enabledSkills;
+      const registry = loadSkillPacks(checkout);
+      try {
+        const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
+        allowedPackSkills = resolved.enabledSkills;
+      } catch (err) {
+        process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
+        allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
+      }
     } catch (err) {
-      process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
-      allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
+      process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to Core-10.\n`);
+      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'qa', 'ship', 'careful', 'freeze', 'unfreeze']);
     }
   }
   const registered = (s: SkillEntry) => {
     const canonical = s.name === 'gstack-upgrade' ? 'gstack-upgrade' : s.name.replace(/^gstack-/, '');
     if (off.includes(s.name.replace(/^gstack-/, ''))) return false;
-    if (allowedPackSkills && canonical !== 'gstack-upgrade' && !allowedPackSkills.has(canonical)) return false;
+    if (allowedPackSkills && canonical !== 'gstack' && canonical !== 'gstack-upgrade' && !allowedPackSkills.has(canonical)) return false;
     return true;
   };
   if (target.render === 'claude') return skillDirs(checkout).filter(s => s.name !== 'gstack' && registered(s));
