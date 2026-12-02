@@ -233,12 +233,16 @@ stored setting.
 
 ### Triggers
 
-- **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths,
-  storage/migrations/WAL/OCC/sync/merge gates (including tracked `.gstack/ship-policy.json`
-  and `.gstack/pregate.json`), money/billing paths, production/P0/red-`main` surfaces,
-  `>10`-file cross-system refactors across two or more subsystems, or explicit `hard` /
-  `p0` / `mission-critical` tags. Pure documentation and test-only diffs do not trigger
-  Tier 1 risk surfaces.
+- **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths (including
+  containment, contamination, and crypto modules), storage/migrations/WAL/OCC/sync/merge
+  gates (including leases, S3/archive modules, `ship-preflight`, and tracked
+  `.gstack/ship-policy.json` / `.gstack/pregate.json`), money/billing/spend/budget/pricing
+  paths, production/P0/red-`main` surfaces, `>10`-file cross-system refactors across two or
+  more subsystems, or explicit `hard` / `p0` / `mission-critical` / `security` / `auth` /
+  `billing` / `money` / `storage` / `migration` / `critical` tags. Pure human documentation
+  and test-only diffs do not trigger Tier 1 risk surfaces; agent-loaded skill, driver, and
+  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`, `captain/templates/*.md`,
+  `capy/skill/**/*.md`, `prompts/*.md`, `sections/*.md`) counts as code.
 - **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
   `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at
   `>=150M` own session tokens or `>2h` working without a green reproduction.
@@ -277,7 +281,10 @@ custom Codex `model_provider` endpoint is detected without `--providers`).
 Pass `--builder-provider <anthropic|openai|google>` when classifying an already-built diff so
 `review_model_id` is selected from a provider family different from both `build_model_id` and,
 when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
-multi-provider mode for an OpenAI builder).
+multi-provider mode for an OpenAI builder). Google never reviews a Google builder: in
+2-provider `anthropic,google` or `openai,google` mode with `--builder-provider google`,
+review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.2-astra`) with
+`review_cross_family: false`.
 
 ### Guardrails
 
