@@ -103,6 +103,7 @@ const SUBSYSTEM_CONTAINERS = new Set([
 const MISSION_CRITICAL_TAGS = new Set([
   'p0', 'sev0', 'sev1', 's0', 's1', 'mission-critical', 'mission_critical',
   'prod', 'production', 'red-main', 'red_main', 'incident', 'outage', 'hotfix',
+  'security', 'auth', 'billing', 'money', 'storage', 'migration', 'migrations', 'critical',
   'escalated:mission-critical',
 ]);
 
@@ -116,15 +117,16 @@ const BROKEN_TAGS = new Set([
 
 const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|\.context\/|\.gstack\/(?:tmp|plans|runs|logs|cache|work)\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
 const DOC_OR_ASSET_EXT = /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|pdf|lock)$/i;
+const AGENT_LOADED_MARKDOWN_PATH = /(?:^|\/)(?:SKILL|DRIVER|AGENTS|CLAUDE|CREW|SOUL)\.md$|^(?:captain\/templates|capy\/skill)\/.*\.md$|(?:^|\/)(?:prompts|sections)\/.*\.mdx?$/i;
 const LOCKFILE_NAME = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|gemfile\.lock)$/i;
 const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures|mocks|e2e)\/|\.(?:test|spec)\.[^/]+$/i;
 
-const AUTH_SECURITY_PATH = /(?:^|\/|[_.-])(?:authn?|authz|oauth\d*|oidc|sso|jwt|saml|rbac|acl|login|logout|signup|passwd|password|credentials?|secrets?|crypto|encrypt|decrypt|hmac|signing|kms|tls|ssl|security|redact(?:ion)?|csrf|cors|csp|xss|sqli|waf|firewall|careful|freeze|sealed(?:[-_]?guard)?|destructive[-_]?guard|policy[-_]?guard|auth[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token)(?:$|\/|[_.-])/i;
+const AUTH_SECURITY_PATH = /(?:^|\/|[_.-])(?:authn?|authz|oauth\d*|oidc|sso|jwt|saml|rbac|acl|login|logout|signup|passwd|password|credentials?|secrets?|crypto|encrypt|decrypt|hmac|signing|kms|tls|ssl|security|redact(?:ion)?|csrf|cors|csp|xss|sqli|waf|firewall|careful|freeze|sealed(?:[-_]?guard)?|destructive[-_]?guard|policy[-_]?guard|auth[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token|contamination|containment|x25519|ed25519|aead|cipher)(?:$|\/|[_.-])/i;
 
 const NON_DATA_SYNC_PATH = /(?:^|\/|[_.-])(?:spawn|exec|fs|read|write|file)[-_]?sync(?:$|\/|[_.-])/i;
-const STORAGE_SYNC_MERGE_PATH = /(?:^|\/)\.gstack\/(?:ship-policy|pregate|approval-classes|generated)\.json$|(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release|policy)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)migrations?(?:\/|$)|(?:^|\/)[^/]*(?:migrations?|migrate)[^/]*\.(?:sql|prisma)$|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
+const STORAGE_SYNC_MERGE_PATH = /(?:^|\/)\.gstack\/(?:ship-policy|pregate|approval-classes|generated)\.json$|(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release|policy|preflight)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy|leases?|s3)(?:$|\/|[_.-])|(?:^|\/)archives?\/|(?:^|\/)migrations?(?:\/|$)|(?:^|\/)[^/]*(?:migrations?|migrate)[^/]*\.(?:sql|prisma)$|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
 
-const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|(?:billing|payment|stripe|cart|order|shop|store)[-_]?checkout|checkout[-_]?(?:session|payment|billing|stripe|flow|api|webhook|handler)|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
+const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|(?:billing|payment|stripe|cart|order|shop|store)[-_]?checkout|checkout[-_]?(?:session|payment|billing|stripe|flow|api|webhook|handler)|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|ship[-_]budget|spend[-_]cap|budget[-_]cap|spend|budget|pricing|prices|metering)(?:$|\/|[_.-])/i;
 
 const PROD_INFRA_PATH = /(?:^|\/)(?:deploy(?:ment|ments)?|infra(?:structure)?|k8s|kubernetes|helm|terraform|tf|pulumi|ansible|ops|releases?|\.github\/workflows)\/(?:.*(?:\/|[_.-]))?(?:prod(?:uction)?|deploy(?:ment)?|release|rollback)(?:$|\/|[_.-])|(?:^|\/)(?:prod|production)\/|(?:^|\/)(?:dockerfile|docker-compose)\.prod(?:\.ya?ml)?$/i;
 
@@ -240,7 +242,7 @@ export function selectEscalationModels(
     if (!excluded.has('google') && hasGoogle) return { entry: carbon, cross: true };
     if (escalatedBuilder !== 'openai' && hasOpenAI) return { entry: astra, cross: true };
     if (escalatedBuilder !== 'anthropic' && hasAnthropic) return { entry: fable, cross: true };
-    if (escalatedBuilder !== 'google' && hasGoogle) return { entry: carbon, cross: true };
+    if (escalatedBuilder !== 'google' && originalBuilder !== 'google' && hasGoogle) return { entry: carbon, cross: true };
     if (hasAnthropic) return { entry: fable, cross: false };
     if (hasOpenAI) return { entry: astra, cross: false };
     return { entry: null, cross: false };
@@ -310,6 +312,9 @@ export function selectEscalationModels(
   if (plan.review_cross_family && plan.review_model_id?.startsWith(`${buildEntry.provider}/`)) {
     throw new Error(`invariant violation: cross-family review_model ${plan.review_model_id} collides with build_model ${plan.build_model_id}`);
   }
+  if (builderProvider === 'google' && plan.review_model_id?.startsWith('google/')) {
+    throw new Error(`invariant violation: google review_model ${plan.review_model_id} cannot review a google builder`);
+  }
   return plan;
 }
 
@@ -322,6 +327,7 @@ function isProductionCodePath(normalized: string): boolean {
   if (DOC_ONLY_PATH.test(normalized)) return false;
   if (LOCKFILE_NAME.test(normalized)) return false;
   if (TEST_OR_FIXTURE_PATH.test(normalized)) return false;
+  if (AGENT_LOADED_MARKDOWN_PATH.test(normalized)) return true;
   if (DOC_OR_ASSET_EXT.test(normalized)) return false;
   return true;
 }
