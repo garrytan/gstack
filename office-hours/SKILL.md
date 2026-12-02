@@ -111,7 +111,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | entering Phase 2A (Startup mode diagnostic) | `sections/phase-2a-startup-diagnostic.md` |
 | running Phase 2C (Pivot & memo route) | `sections/phase-2c-pivot-discovery.md` |
 | entering Phase 2B (Builder mode brainstorm) | `sections/phase-2b-builder-brainstorm.md` |
-| running Phase 2.5 related design discovery and Phase 3 Premise Challenge | `sections/premises.md` |
+| running Phase 3 Premise Challenge (after Phase 2.75) | `sections/premises.md` |
 | running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate) | `sections/landscape.md` |
 | running the Phase 3.5 second opinion | `sections/second-opinion.md` |
 | running Phase 4 Alternatives Generation and approval gate | `sections/alternatives.md` |
@@ -134,10 +134,11 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
-> **STOP.** Before running Phase 2.5 related design discovery and Phase 3 Premise Challenge, Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
+- **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
 - **2.75 Privacy gate:** Before landscape search or third-party web action, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private).
 > **STOP.** Before running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate), Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+> **STOP.** Before running Phase 3 Premise Challenge (after Phase 2.75), Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 3.5: Second Opinion (optional)

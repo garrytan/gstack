@@ -108,10 +108,10 @@ Follow the shared section's ordered preparation (browser: `qa-patterns.md`; func
 > If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.
 
 ## Output Structure
-Write `$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md` (+ `baseline.json` & `screenshots/`, or functional evidence).
+Write `$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md` (+ `baseline.json`/`screenshots/` or functional evidence).
 
 ## Phase 7: Triage
-Sort by severity, apply tier, mark lower-tier/external "deferred", refresh learnings (`sections/fix-loop-and-report.md`).
+Sort by severity, apply tier, mark lower-tier/external "deferred", refresh learnings (`fix-loop-and-report.md`).
 
 ## Phase 8: Fix Loop
 Details in `sections/fix-loop-and-report.md`. Per fixable issue:
@@ -129,7 +129,7 @@ Minimal fix only — no unrelated refactors/features.
 Re-run regression, failing probe, adjacent happy path; verify durable state. Failed → one revised fix, else reverted. Browser: `sections/browser-verify.md`.
 
 ### 8d. Commit verified work
-Commit verified fix + regression (`fix(qa): ISSUE-NNN — ...`), never unrelated fixes; leave unresolved uncommitted. No test-only commits.
+Commit verified fix + regression (`fix(qa): ISSUE-NNN — ...`), never unrelated fixes or a defect's test split from its fix (healthy-contract tests commit standalone); leave unresolved uncommitted.
 
 ### 8e. Classify
 - **verified**: passed 8c (disclose missing test coverage) · **best-effort**: fix applied, partial verify
@@ -139,7 +139,7 @@ Commit verified fix + regression (`fix(qa): ISSUE-NNN — ...`), never unrelated
 Records 8a.5 test + 8c results; does not create another test. Healthy-contract commits: `test(qa): regression test for {contract}` (excluded from 8f).
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
-Every 5 fixes, and after any revert, check loop health. **STOP immediately** after two reverts or an unrelated file edit; stop and ask whether to continue if fixes sprawl or only Low issues remain. **Hard cap: 50 fixes.**
+Check loop health every 5 fixes and after any revert. **STOP immediately** after two reverts or an unrelated edit; stop and ask if fixes sprawl or only Low issues remain. **Hard cap: 50 fixes.**
 
 ## Phase 9: Final QA
 Re-run affected contracts/happy paths; caller-required rechecks cannot be skipped as unaffected and blocked/inconclusive rechecks never verify repairs. Recheck browser score; warn on regressions.

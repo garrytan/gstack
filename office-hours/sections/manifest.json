@@ -29,8 +29,8 @@
     {
       "id": "premises",
       "file": "premises.md",
-      "trigger": "running Phase 2.5 related design discovery and Phase 3 Premise Challenge",
-      "when": "Phases 2.5–3 — Related designs & premise challenge"
+      "trigger": "running Phase 3 Premise Challenge (after Phase 2.75)",
+      "when": "Phase 3 — Premise challenge"
     },
     {
       "id": "landscape",

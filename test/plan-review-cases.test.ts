@@ -599,6 +599,8 @@ describe('Eng approved-work decision gate', () => {
     ordered(skeleton, ['{{SECTION:review-sections}}', '## Recovery routing', '## Section self-check']);
     expect(skeleton).not.toContain('{{BRAIN_CACHE_REFRESH}}');
     expect(skeleton).not.toContain('run approval check 0 below');
+    expect(template).not.toContain("Run the preamble's **Telemetry");
+    expect(skeleton).not.toContain("Run the preamble's **Telemetry");
     ordered(template, ['## Recovery routing', '**Paused question:**', '**Blocked outcome:**', '{{EXIT_PLAN_MODE_GATE}}',
       /after the gate passes: \*\*Telemetry/i, '{{BRAIN_CACHE_REFRESH}}', /call ExitPlanMode for the selected next step only when the host is in plan mode/i]);
     const pause = compactProse(template.split('**Paused question:**')[1]!.split('**Blocked outcome:**')[0]!);

@@ -90,9 +90,10 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 {{SECTION:phase-2b-builder-brainstorm}}
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
-{{SECTION:premises}}
+- **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
 - **2.75 Privacy gate:** Before landscape search or third-party web action, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private).
 {{SECTION:landscape}}
+{{SECTION:premises}}
 
 {{IF_SECTION:second-opinion}}## Phase 3.5: Second Opinion (optional)
 Offer cross-model second opinion via AskUserQuestion; if accepted:
