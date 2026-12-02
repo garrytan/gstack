@@ -376,8 +376,8 @@ describe('gen-skill-docs', () => {
   });
 
   test('generated SKILL.md with LEARNINGS_LOG contains operational type', () => {
-    // Check a skill that has LEARNINGS_LOG (e.g., review)
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    // Check a skill that has LEARNINGS_LOG (e.g., review; carved to sections/full-workflow.md)
+    const content = readSkillUnion('review');
     expect(content).toContain('operational');
   });
 
@@ -3465,7 +3465,9 @@ describe('Factory generation (--host factory)', () => {
   });
 
   test('Factory preamble uses .factory paths', () => {
-    const content = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-review', 'SKILL.md'), 'utf-8');
+    const skillDir = path.join(FACTORY_DIR, 'gstack-review');
+    const content = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf-8')
+      + '\n' + fs.readFileSync(path.join(skillDir, 'sections', 'full-workflow.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
     expect(content).toContain('_r=$(git rev-parse --show-toplevel 2>/dev/null)/.factory/skills/gstack');
     expect(content).toContain('$GSTACK_BIN/gstack-config');
@@ -4325,13 +4327,13 @@ describe('LEARNINGS_SEARCH resolver', () => {
   }
 
   test('learnings search includes cross-project config check', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('cross_project_learnings');
     expect(content).toContain('--cross-project');
   });
 
   test('learnings search includes AskUserQuestion for first-time cross-project opt-in', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('Enable cross-project learnings');
     expect(content).toContain('project-scoped only');
   });
@@ -4361,7 +4363,7 @@ describe('LEARNINGS_SEARCH resolver', () => {
   });
 
   test('learnings search mentions prior learning applied display format', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('Prior learning applied');
   });
 });
@@ -4371,28 +4373,28 @@ describe('LEARNINGS_LOG resolver', () => {
 
   for (const skill of LOG_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings log`, () => {
-      const content = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+      const content = readSkillUnion(skill);
       expect(content).toContain('Capture Learnings');
       expect(content).toContain('gstack-learnings-log');
     });
   }
 
   test('learnings log documents all type values', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     for (const type of ['pattern', 'pitfall', 'preference', 'architecture', 'tool']) {
       expect(content).toContain(type);
     }
   });
 
   test('learnings log documents all source values', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     for (const source of ['observed', 'user-stated', 'inferred', 'cross-model']) {
       expect(content).toContain(source);
     }
   });
 
   test('learnings log includes files field for staleness detection', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('"files"');
     expect(content).toContain('staleness detection');
   });
@@ -4403,14 +4405,14 @@ describe('CONFIDENCE_CALIBRATION resolver', () => {
 
   for (const skill of CONFIDENCE_SKILLS) {
     test(`${skill} generated SKILL.md contains confidence calibration`, () => {
-      const content = readSkillUnion(skill); // ship: moved to sections/review-army.md
+      const content = readSkillUnion(skill); // ship: sections/review-army.md; review: sections/full-workflow.md
       expect(content).toContain('Confidence Calibration');
       expect(content).toContain(skill === 'review' ? 'score every finding (1-10)' : 'confidence score');
     });
   }
 
   test('confidence calibration includes scoring rubric with all tiers', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('9-10');
     expect(content).toContain('7-8');
     expect(content).toContain('5-6');
@@ -4419,19 +4421,19 @@ describe('CONFIDENCE_CALIBRATION resolver', () => {
   });
 
   test('confidence calibration includes display rules', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('Show normally');
     expect(content).toContain('Suppress from main report');
   });
 
   test('confidence calibration includes finding format example', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     expect(content).toContain('[CRITICAL] (confidence:');
     expect(content).toContain('SQL injection');
   });
 
   test('confidence calibration includes calibration learning feedback loop', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    const content = readSkillUnion('review');
     const flat = content.replace(/\s+/g, ' ');
     expect(flat).toContain('Calibration learning');
     expect(flat).toContain('log it per Operational Self-Improvement');

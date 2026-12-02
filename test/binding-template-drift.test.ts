@@ -104,7 +104,7 @@ describe('content-binding template drift', () => {
   });
 
   test('diff callers capture before reading and consume the original token', () => {
-    const review = rendered('review/SKILL.md');
+    const review = rendered('review/sections/full-workflow.md');
     expect(review).toContain('gstack-review-log --start review\ngit diff "$DIFF_BASE"');
     expect(review).toContain('--finish REVIEW_START');
     expect(review).toContain('"completed":COMPLETED,"converged":CONVERGED,"cycles":CYCLES');
