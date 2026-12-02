@@ -166,7 +166,7 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     { name: '✅', re: /✅/ },
     { name: '❌', re: /❌/ },
     { name: 'Net:', re: /Net\s*:/i },
-    { name: '(recommended)', re: /\(recommended\)/i },
+    { name: 'option label: (recommended)', re: /option label:\s*\(recommended\)/i },
     { name: 'options differ in kind', re: /options differ in kind/i },
   ];
 
