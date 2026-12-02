@@ -1,4 +1,4 @@
 {
-  "bytes": 2591,
+  "bytes": 3451,
   "why": "Replace legacy test bootstrap boilerplate with behavior-first rules and headless E2E routing"
 }

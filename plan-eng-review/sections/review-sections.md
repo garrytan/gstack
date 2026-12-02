@@ -868,7 +868,7 @@ When checking each branch, also determine whether a unit test or E2E/integration
 **RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
 - Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
 - Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
-- Drive the app programmatically against contract-backed local twins (official simulators, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; Core-only installs can add `/digital-twin` via `./setup --add-include digital-twin`)
+- Drive the app programmatically against contract-backed local twins (official simulators, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; use `/digital-twin` if installed, or check `./setup --help` for opt-in `--add-include digital-twin` on Core-only installs when available — otherwise stand up the local twin directly)
 
 **RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
 - Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys

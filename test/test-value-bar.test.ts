@@ -354,10 +354,12 @@ describe('behavior-first test bootstrap and headless E2E routing', () => {
         ['at-most-once stripe debit', 'zero messages sent without consent'],
       ], `${name} ${label}`);
     }
+    const intro = between(text, '## Test Framework Bootstrap', '**Otherwise gather markers.');
+    expectTokens(intro, ['.gstack/no-legacy-test-upgrade', '100% test coverage', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
     const b6Check = between(text, '### B6. Create TESTING.md', 'Write TESTING.md with:');
     const b7Check = between(text, '### B7. Update CLAUDE.md', 'Append a `## Testing` section:');
-    expectTokens(b6Check, ['100% test coverage is the key to great vibe coding'], `${name} B6 upgrade check`);
-    expectTokens(b7Check, ['100% test coverage is the goal', 'When writing new functions, write a corresponding test'], `${name} B7 upgrade check`);
+    expectTokens(b6Check, ['100% test coverage is the key to great vibe coding', '.gstack/no-legacy-test-upgrade'], `${name} B6 upgrade check`);
+    expectTokens(b7Check, ['100% test coverage is the goal', 'When writing new functions, write a corresponding test', '.gstack/no-legacy-test-upgrade'], `${name} B7 upgrade check`);
   });
 
   test('plan and ship E2E decision matrices route multi-service flows to headless E2E + contract-backed twins', () => {
@@ -366,23 +368,28 @@ describe('behavior-first test bootstrap and headless E2E routing', () => {
       ['ship/sections/test-coverage.md', shipSection],
     ] as const) {
       const matrix = between(text, 'E2E Test Decision Matrix', 'REGRESSION RULE (mandatory)');
-      expectTokens(matrix, ['[→E2E] (headless)', '[→E2E] (browser)', './setup --add-include digital-twin'], `${name} matrix`);
+      expectTokens(matrix, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin', './setup --help'], `${name} matrix`);
       expectMentions(matrix, [
         ['api', 'webhook', 'cli', 'worker'],
         ['contract-backed local twins'],
+        ['when available', 'otherwise', 'directly'],
         ['parsers', 'pure functions'],
         ['auth/privacy', 'state machines', 'concurrency/races', 'storage invariants'],
         ['mock choreography', 'private helper'],
       ], `${name} matrix`);
     }
     const shipGen = between(shipSection, '**5. Generate tests for uncovered paths:**', '**6. After-count');
-    expectTokens(shipGen, ['[→E2E] (headless)', '[→E2E] (browser)', './setup --add-include digital-twin'], 'ship Step 5 generation');
-    expectMentions(shipGen, [['headless programmatic e2e', 'contract-backed local twins'], ['browser frameworks', 'ui']], 'ship Step 5 generation');
+    expectTokens(shipGen, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin', './setup --help'], 'ship Step 5 generation');
+    expectMentions(shipGen, [
+      ['headless programmatic e2e', 'contract-backed local twins'],
+      ['when available', 'otherwise', 'directly'],
+      ['browser frameworks', 'ui'],
+    ], 'ship Step 5 generation');
   });
 
   test('docs/test-value-bar.md aligns with behavior-first rules, fast invariant unit tests, and external-boundary guards', () => {
     const docs = read('docs/test-value-bar.md');
-    expectTokens(docs, ['[→E2E] (headless)', '[→E2E] (browser)', './setup --add-include digital-twin'], 'docs/test-value-bar.md');
+    expectTokens(docs, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin', './setup --help'], 'docs/test-value-bar.md');
     expectMentions(docs, [
       ['mock choreography', 'private helper'],
       ['parsers', 'state machines', 'storage invariants'],

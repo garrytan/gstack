@@ -85,8 +85,10 @@ all test layers:
   For API, webhook, CLI, RPC, and worker integrations where mocking hides real
   failures, drive the app programmatically against contract-backed local twins
   (official simulators like `stripe-mock`/Stripe CLI, spec-backed stubs like
-  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; Core-only installs
-  can opt in to `/digital-twin` with `./setup --add-include digital-twin`).
+  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; use `/digital-twin`
+  if installed, or check `./setup --help` for opt-in `--add-include digital-twin`
+  on Core-only installs when available — otherwise stand up the local twin
+  directly).
 - **Reserve browser E2E (`[→E2E] (browser)`) for UI behavior.** Use Playwright,
   Cypress, or Capybara when browser rendering, DOM interaction, or navigation is
   the contract being verified — not as the default for non-UI backend flows.

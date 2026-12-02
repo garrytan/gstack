@@ -4,7 +4,7 @@
 
 ## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Before skipping to Step 5, run the B6/B7 legacy boilerplate check if either file still carries the old 100%-coverage lines; otherwise skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Unless `.gstack/no-legacy-test-upgrade` exists, check whether either file still carries the legacy B6/B7 lines (`"100% test coverage..."` or `"When writing new functions, write a corresponding test"`): if so, offer the B6/B7 replacement once (on accept, commit only those updated doc files per B8 so the working tree stays clean; on decline, write `.gstack/no-legacy-test-upgrade`). Then skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -172,7 +172,7 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
-Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line, offer to replace it with the behavior-first philosophy below.
+Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below (commit only the updated doc files per B8 on accept, or write `.gstack/no-legacy-test-upgrade` on decline).
 
 Write TESTING.md with:
 - Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
@@ -183,7 +183,7 @@ Write TESTING.md with:
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines (if so, offer to replace them with the expectations below).
+First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist (offer to replace them with the expectations below; commit only the updated doc files per B8 on accept, or write `.gstack/no-legacy-test-upgrade` on decline).
 
 Append a `## Testing` section:
 - Run command and test directory
@@ -204,7 +204,7 @@ git status --porcelain
 ```
 
 Only commit if there are changes. Stage the bootstrap's own files by name (config, test directory, TESTING.md, CLAUDE.md, .github/workflows/test.yml if created); if unrelated edits are already staged, stop and ask before committing:
-`git commit -m "chore: bootstrap test framework ({framework name})"`
+`git commit -m "chore: bootstrap test framework ({framework name})"` (or `"chore: update test guidance"` for a B6/B7 legacy-line upgrade)
 
 ---
 

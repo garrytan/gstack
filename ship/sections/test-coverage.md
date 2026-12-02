@@ -167,7 +167,7 @@ When checking each branch, also determine whether a unit test or E2E/integration
 **RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
 - Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
 - Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
-- Drive the app programmatically against contract-backed local twins (official simulators, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; Core-only installs can add `/digital-twin` via `./setup --add-include digital-twin`)
+- Drive the app programmatically against contract-backed local twins (official simulators, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; use `/digital-twin` if installed, or check `./setup --help` for opt-in `--add-include digital-twin` on Core-only installs when available — otherwise stand up the local twin directly)
 
 **RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
 - Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
@@ -266,7 +266,7 @@ If test framework detected (or bootstrapped in Step 4):
 - Prioritize error handlers and edge cases first (happy paths are more likely already tested)
 - Read 2-3 existing test files to match conventions exactly
 - Generate the smallest native test for each path: fast behavior/invariant/security unit tests for logic (no post-hoc internal white-box mock choreography), mocking only unrelated services; integration points where mocking hides real failures go to [→E2E].
-- For paths marked [→E2E]: route API/webhook/CLI/RPC/worker flows (`[→E2E] (headless)`) to headless programmatic E2E with contract-backed local twins (Core-only installs: `./setup --add-include digital-twin`), and use browser frameworks (Playwright, Cypress, Capybara) only for UI journeys (`[→E2E] (browser)`).
+- For paths marked [→E2E]: route API/webhook/CLI/RPC/worker flows (`[→E2E] (headless)`) to headless programmatic E2E with contract-backed local twins (use `/digital-twin` if installed, or check `./setup --help` for opt-in `--add-include digital-twin` on Core-only installs when available — otherwise stand up the local twin directly), and use browser frameworks (Playwright, Cypress, Capybara) only for UI journeys (`[→E2E] (browser)`).
 - For paths marked [→EVAL]: generate eval tests using the project's eval framework, or flag for manual eval if none exists
 - Write tests that exercise the specific uncovered path with real assertions
 - Run each test. Passes → keep the change and report its path; the parent commits in Step 15.
