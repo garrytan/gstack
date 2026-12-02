@@ -540,6 +540,179 @@ describe('checkContract is a pure function of the transcript', () => {
     ).met).toBe(true);
   });
 
+  test('outside_voice auto-waives when codex_reviews=disabled, CODEX_MODE=disabled, or --no-voice is set, and accepts parenthetical CODEX_MODE skip', () => {
+    const ovContract = {
+      version: 1 as const,
+      items: [{ id: 'outside-voice', kind: 'outside_voice' as const, pass: 'adversarial' }],
+    };
+    const disabledState = tmpDir('gstack-ov-disabled-');
+    const enabledState = tmpDir('gstack-ov-enabled-');
+    try {
+      fs.writeFileSync(path.join(disabledState, 'config.yaml'), 'codex_reviews: disabled\n');
+      fs.writeFileSync(path.join(enabledState, 'config.yaml'), 'codex_reviews: enabled\n');
+
+      // Enabled config with no probe/voice still reports missing
+      const missingRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(missingRes.met).toBe(false);
+      expect(missingRes.missing).toEqual(['outside-voice']);
+
+      // Disabled config auto-waives outside-voice so contract is met without blocking
+      const disabledRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: disabledState } },
+      );
+      expect(disabledRes.met).toBe(true);
+      expect(disabledRes.missing).toEqual([]);
+      expect(disabledRes.waived).toEqual(['outside-voice']);
+      expect(disabledRes.items[0]).toMatchObject({ id: 'outside-voice', status: 'waived', reason: 'codex_reviews=disabled' });
+
+      // --no-voice in user prompt auto-waives even when codex_reviews=enabled
+      const promptFlagRes = checkContract(
+        parseTranscript([user('Run /review --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptFlagRes.met).toBe(true);
+      expect(promptFlagRes.waived).toEqual(['outside-voice']);
+      expect(promptFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // Model-only --no-voice in Skill tool args without user prompt intent does NOT self-waive
+      const modelOnlyArgsRes = checkContract(
+        parseTranscript([user('Review my branch'), tool('sk1', 'Skill', { skill: 'review', args: '--no-voice' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(modelOnlyArgsRes.met).toBe(false);
+      expect(modelOnlyArgsRes.missing).toEqual(['outside-voice']);
+
+      // GSTACK_NO_VOICE=1 env auto-waives
+      const envFlagRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, GSTACK_NO_VOICE: '1' } },
+      );
+      expect(envFlagRes.met).toBe(true);
+      expect(envFlagRes.waived).toEqual(['outside-voice']);
+      expect(envFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+
+      // CODEX_MODE=disabled in env or prompt auto-waives
+      const envCodexModeRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState, CODEX_MODE: 'disabled' } },
+      );
+      expect(envCodexModeRes.met).toBe(true);
+      expect(envCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(envCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
+
+      const promptCodexModeRes = checkContract(
+        parseTranscript([user('CODEX_MODE=disabled /review'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(promptCodexModeRes.met).toBe(true);
+      expect(promptCodexModeRes.waived).toEqual(['outside-voice']);
+      expect(promptCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
+
+      // Native slash <command-args>--no-voice</command-args> and chained CLI options auto-waive
+      for (const lines of [
+        [slash('review', '--no-voice'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', '--force security --no-voice'), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review --force security --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const slashArgsRes = checkContract(
+          parseTranscript(lines.join('\n')),
+          'review',
+          ovContract,
+          { env: { GSTACK_STATE_ROOT: enabledState } },
+        );
+        expect(slashArgsRes.met).toBe(true);
+        expect(slashArgsRes.waived).toEqual(['outside-voice']);
+        expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+      }
+
+      // Prose mentions, quoted tokens, or negated mentions never auto-waive
+      for (const lines of [
+        [user('Run /review on the documentation for --no-voice; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the documentation for `--no-voice`; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the docs for CODEX_MODE=disabled; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'do not use --no-voice; run the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'on the documentation for --no-voice; use the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [user('the bug is that --no-voice is ignored on this branch'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer. What does /codex --no-voice mean?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('check /docs --no-voice is ignored'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('why does /review --no-voice still call codex?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('CODEX_MODE=disabled was set in CI, why?'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Review this diff.\nCODEX_MODE=disabled\nUse the outside reviewer.'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review with the outside reviewer; docs quote <command-args>--no-voice</command-args>'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });
+        expect(res.met).toBe(false);
+        expect(res.missing).toEqual(['outside-voice']);
+      }
+
+      // Pure checkContract without opts.env ignores ambient config/env (preserves historical report replay)
+      const pureRes = checkContract(
+        parseTranscript([slash('review'), say('Pre-Landing Review: No issues found.')].join('\n')),
+        'review',
+        ovContract,
+      );
+      expect(pureRes.met).toBe(false);
+      expect(pureRes.missing).toEqual(['outside-voice']);
+
+      // Parenthetical CODEX_MODE skip (e.g. CODEX_MODE: disabled (consent_missing)) counts as met
+      const parenSkipRes = checkContract(
+        parseTranscript([
+          slash('review'),
+          tool('p1', 'Bash', { command: 'gstack-codex-probe' }),
+          result('p1', 'CODEX_MODE: disabled (consent_missing)\n'),
+          say('Pre-Landing Review: No issues found.'),
+        ].join('\n')),
+        'review',
+        ovContract,
+        { env: { GSTACK_STATE_ROOT: enabledState } },
+      );
+      expect(parenSkipRes.met).toBe(true);
+      expect(parenSkipRes.waived).toEqual([]);
+      expect(parenSkipRes.items[0]).toMatchObject({ status: 'met' });
+
+      // >300-line multi-scope diff enforces all 5 scope specialists without a 4-specialist cap
+      const fiveScopeContract = {
+        version: 1 as const,
+        items: [{ id: 'specialists-dispatched', kind: 'selected_specialists_dispatched' as const, marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['red-team'] } }],
+      };
+      const fiveScopeLines = [
+        slash('review'),
+        tool('s1', 'Bash', { command: 'gstack-diff-scope' }),
+        result('s1', 'DIFF_LINES: 380\nSCOPE_AUTH=true\nSCOPE_MIGRATIONS=true\nSCOPE_STATE_MACHINE=true\nSCOPE_API=true\nSCOPE_FRONTEND=true\n'),
+        tool('a1', 'Agent', { description: 'Security specialist', prompt: 'Read review/specialists/security.md' }), result('a1', 'NO FINDINGS'),
+        tool('a2', 'Agent', { description: 'Data migration specialist', prompt: 'Read review/specialists/data-migration.md' }), result('a2', 'NO FINDINGS'),
+        tool('a3', 'Agent', { description: 'State machines specialist', prompt: 'Read review/specialists/state-machines.md' }), result('a3', 'NO FINDINGS'),
+        tool('a4', 'Agent', { description: 'API contract specialist', prompt: 'Read review/specialists/api-contract.md' }), result('a4', 'NO FINDINGS'),
+        tool('a5', 'Agent', { description: 'Red team', prompt: 'Read review/specialists/red-team.md' }), result('a5', 'NO FINDINGS'),
+      ];
+      const fiveScopeRes = checkContract(parseTranscript(fiveScopeLines.join('\n')), 'review', fiveScopeContract);
+      expect(fiveScopeRes.met).toBe(false);
+      expect(fiveScopeRes.items[0].detail).toContain('design');
+    } finally {
+      fs.rmSync(disabledState, { recursive: true, force: true });
+      fs.rmSync(enabledState, { recursive: true, force: true });
+    }
+  });
+
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
     const reviewMissing = check([slash('review'), say('Pre-Landing Review: 1 critical issue found.\n```json\n[{"severity":"CRITICAL"}]\n```\nGate edits: none')], 'review');
     expect(reviewMissing.met).toBe(false);
