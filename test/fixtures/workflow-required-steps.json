@@ -76,6 +76,7 @@
         "## Step 2.5: Check for review bot comments",
         "## Step 3: Get the diff",
         "## Step 4: Critical pass (core review)",
+        "## Step 4.5: Review Army & Adversarial",
         "## Step 5: Fix-First Review",
         "## Step 5.8: Persist Eng Review result"
       ],
