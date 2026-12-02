@@ -73,7 +73,7 @@ const SKILL_ROOT = path.resolve(import.meta.dir, '..');
 
 const STEP_SLICED_SECTIONS = new Set(['release-prep', 'verify-and-push']);
 
-/** The exact line ranges a child of Steps from..to reads (GSTA-167): ship/SKILL.md's contract (never its preamble or section index), preflight.md's Ship control flow, its own steps (slicing multi-step sections to only the assigned ## Step headings), the self-check and Important Rules; each review section whole, so every reviewer brief is the section's own text. */
+/** The exact line ranges a child of Steps from..to reads (GSTA-167): ship/SKILL.md's contract (never its preamble or section index), preflight.md's Keep state between steps and Ship control flow, its own steps (slicing multi-step sections to only the assigned ## Step headings), the self-check and Important Rules; each review section whole, so every reviewer brief is the section's own text. */
 export function readRanges(from: string, to: string, root = SKILL_ROOT): string[] {
   const read = (rel: string) => { try { const l = fs.readFileSync(path.join(root, rel), 'utf8').split('\n'); return l.at(-1) === '' ? l.slice(0, -1) : l; } catch { return null; } };
   const steps = new Set<string>(SHIP_STEPS.slice(SHIP_STEPS.indexOf(from as any), SHIP_STEPS.indexOf(to as any) + 1));
@@ -111,7 +111,8 @@ export function readRanges(from: string, to: string, root = SKILL_ROOT): string[
   if (!sections.includes('preflight')) {
     const preflight = read('ship/sections/preflight.md');
     if (preflight) {
-      const start = preflight.findIndex(l => /^#{2,3}\s+Ship control flow\b/.test(l));
+      const keep = preflight.findIndex(l => /^#{2,3}\s+Keep state between steps\b/.test(l));
+      const start = keep >= 0 ? keep : preflight.findIndex(l => /^#{2,3}\s+Ship control flow\b/.test(l));
       if (start >= 0) {
         const stop = preflight.findIndex((l, i) => i > start && /^##\s/.test(l));
         out.push(`READ: ship/sections/preflight.md:${line([[start + 1, stop < 0 ? preflight.length : stop]])}`);

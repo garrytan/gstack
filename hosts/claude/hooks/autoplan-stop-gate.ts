@@ -35,7 +35,7 @@
  * docs/skill-gates.md.
  */
 import { sessionKind } from './spawn-bin';
-import { PUBLISHED, SKILL, checkRun, missingStep, publishCheck, type Phase } from '../../../lib/autoplan-stop-gate';
+import { PUBLISHED, SKILL, checkRun, isPendingProseDecision, missingStep, publishCheck, type Phase } from '../../../lib/autoplan-stop-gate';
 import { isFinalTurn, sameSkill, skillLoads, turnEnd, type SkillLoad } from '../../../lib/skill-contract';
 import { readSkillSwitch } from '../../../lib/skill-route';
 import {
@@ -99,7 +99,8 @@ function handle(p: GatePayload): HookOutput | undefined {
   if (!load) return undefined;
   let cachedKind: string | undefined;
   const getKind = () => (cachedKind ??= sessionKind(Math.min(SESSION_KIND_TIMEOUT_MS, remainingMs())));
-  if (!isFinalTurn(turnEnd(t), getKind)) return undefined;
+  const end = turnEnd(t);
+  if (!isFinalTurn(end, getKind) || isPendingProseDecision(t, load, end.statusLine, getKind)) return undefined;
   const check = checkRun(t, load, { sessionKind: getKind });
   if (check.pendingAgents.length) return undefined;
   return withRun(p, load, (existing, open, save, h, key) => {

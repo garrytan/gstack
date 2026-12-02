@@ -398,6 +398,121 @@ describe('small-feature fast-path (<=3 files scope gate)', () => {
       say('Remember to end with `GSTACK_RESULT: skill=autoplan status=complete run=-` when done.'),
     ];
     expect(check([...LOADED, ...ASK, ...NOOP, ...inlineQuotedOnly])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+    const footerFollowedByBlocked = [
+      say('Example footer:\nGSTACK_RESULT: skill=autoplan status=complete run=-\nI have not finished; the review is blocked.'),
+    ];
+    expect(check([...LOADED, ...ASK, ...NOOP, ...footerFollowedByBlocked])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+  });
+
+  test('multi-question AskUserQuestion binds consent strictly to the scope question and honors later withdrawal', () => {
+    const twoQText = [
+      tool('q1', 'AskUserQuestion', {
+        questions: [
+          { header: 'Scope', question: '2 files — fast-path or full autoplan?' },
+          { header: 'Layout', question: 'Report layout?' },
+        ],
+      }),
+      result('q1', 'User has answered your questions: "2 files — fast-path or full autoplan?"="I need more information", "Report layout?"="A) Compact".'),
+    ];
+    expect(check([...LOADED, ...twoQText, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+
+    const twoQJson = [
+      tool('q1', 'mcp__client__AskUserQuestion', {
+        questions: [
+          { header: 'Scope', question: '2 files — fast-path or full autoplan?' },
+          { header: 'Layout', question: 'Report layout?' },
+        ],
+      }),
+      result('q1', JSON.stringify({ answers: { Scope: 'I need more information', Layout: 'A) Compact' } })),
+    ];
+    expect(check([...LOADED, ...twoQJson, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+
+    const twoQScopeYesLayoutB = [
+      tool('q1', 'mcp__client__AskUserQuestion', {
+        questions: [
+          { header: 'Scope', question: '2 files — fast-path or full autoplan?' },
+          { header: 'Layout', question: 'Report layout?' },
+        ],
+      }),
+      result('q1', JSON.stringify({ answers: { Scope: 'A) Fast-path', Layout: 'B) Detailed' } })),
+    ];
+    expect(check([...LOADED, ...twoQScopeYesLayoutB, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+
+    expect(check([...LOADED, ...ASK, user('Actually B, run the full pipeline instead.'), ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+
+    const q = say('D1 — Scope gate (<=3 files, low-risk).\nA) Fast-path to /plan-eng-review\nB) Run full /autoplan');
+    expect(check([...LOADED, q, user('D1: A'), user('Actually B, run the full pipeline instead.'), ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+
+    const twoBriefs = say('D1 — Scope gate (<=3 files, low-risk).\nA) Fast-path\nB) Full /autoplan\n\nD2 — Report layout\nA) Compact\nB) Detailed');
+    expect(check([...LOADED, twoBriefs, user('D1: I need more information, D2: A'), ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    expect(check([...LOADED, twoBriefs, user('D1: A, D2: B'), ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    expect(check([...LOADED, twoBriefs, user('A'), ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+  });
+
+  test('option-letter matching is case-sensitive, supports D1: A labels, and allows contrasted full-pipeline labels', () => {
+    const q = say('2 files touched (<=3 files, low-risk). A) Fast-path to /plan-eng-review B) Run full /autoplan');
+    for (const bad of [
+      'pick a smaller scope first and show me the files',
+      'select a reviewer for me',
+      'choose a different plan',
+      'A quick question before I decide',
+      'D1: B',
+      'D1: A, actually B',
+      'B) Run full /autoplan instead of fast-path',
+      'Not A, run B',
+      'Should I pick A or B?',
+    ]) {
+      expect(check([...LOADED, q, user(bad), ...NOOP, SF_END]), `reject:${bad}`).toMatchObject({ mode: 'full', missing: 'scope' });
+    }
+    for (const good of [
+      'D1: A',
+      'D1: A) Fast-path',
+      'D1.2: A',
+      '1: A',
+      'A) Fast path — skip the full /autoplan pipeline (recommended)',
+      'Fast path (no full review)',
+      'Direct fix, not the full pipeline',
+      'Go with A. Not B.',
+    ]) {
+      expect(check([...LOADED, q, user(good), ...NOOP, SF_END]), `accept:${good}`).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    }
+  });
+
+  test('current non-interactive sessionKind overrides an earlier interactive transcript start line', () => {
+    const earlierInteractive = [
+      tool('st1', 'Bash', { command: `${SKILLS}/bin/gstack-skill-start --skill autoplan` }),
+      result('st1', 'SKILL_START_PROTO: 1\nSESSION_KIND: interactive'),
+    ];
+    const tr = parseTranscript([...LOADED, ...earlierInteractive, ...ASK, ...NOOP, SF_END].join('\n'));
+    const load = skillLoads(tr).pop()!;
+    for (const kind of ['headless', 'unattended', 'spawned'] as const) {
+      expect(checkRun(tr, load, { sessionKind: () => kind }), `checkRun:${kind}`).toMatchObject({ mode: 'full', missing: 'scope' });
+    }
+    const hookOut = json(stop([...LOADED, ...earlierInteractive, ...ASK, ...NOOP, SF_END], { session_id: 'sess-resumed-headless' }, { GSTACK_HEADLESS: '1' }).stdout);
+    expect(hookOut.decision).toBe('block');
+    expect(hookOut.reason).toContain('missing=scope');
+  });
+
+  test('Conductor prose decision brief closing with Net: is allowed to wait for the user in interactive sessions, not headless', () => {
+    const conductorBrief = say([
+      'D1 — Small-feature scope gate (2 files touched)',
+      'Project/branch/task: gstack on feature branch.',
+      'ELI10: Only 2 low-risk files change, so we can skip the full 4-phase review.',
+      'Recommendation: A because 2 low-risk files fit a focused eng review.',
+      'A) Fast-path to focused /plan-eng-review or direct fix (recommended)',
+      'B) Run the full /autoplan pipeline',
+      'Net: Fast-path trades multi-phase breadth for speed on a 2-file change.',
+    ].join('\n'));
+    expect(stop([...LOADED, conductorBrief], { session_id: 'sess-conductor-wait' }).stdout.trim()).toBe('');
+    const headlessOut = json(stop([...LOADED, conductorBrief], { session_id: 'sess-conductor-headless' }, { GSTACK_HEADLESS: '1' }).stdout);
+    expect(headlessOut.decision).toBe('block');
+    expect(headlessOut.reason).toContain('missing=scope');
+    const spawnedOut = json(stop([...LOADED, conductorBrief], { session_id: 'sess-conductor-spawned' }, { GSTACK_SESSION_KIND: 'spawned' }).stdout);
+    expect(spawnedOut.decision).toBe('block');
+    expect(spawnedOut.reason).toContain('missing=scope');
+    const answeredOut = json(stop([...LOADED, conductorBrief, user('D1: A'), ...NOOP, SF_END], { session_id: 'sess-conductor-done' }).stdout);
+    expect(answeredOut.decision).toBeUndefined();
+    expect(answeredOut.systemMessage).toMatch(/^GSTACK_GATE autoplan-gate released session=sess-conductor-done skill=autoplan /m);
   });
 });
 

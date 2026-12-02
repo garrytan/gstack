@@ -71,14 +71,16 @@ describe('the handoff brief names only the segment\'s sections', () => {
     for (const h of ['# Ship:', '## Section self-check', '## Important Rules']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(true);
     for (const h of ['## Preamble (run first)', '## Section index']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(false);
     for (const s of ['review-army', 'adversarial', 'budget-handoff']) expect(r[`ship/sections/${s}.md`]).toEqual([[1, total(`ship/sections/${s}.md`)]]);
+    expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
     expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
-    for (const h of ['## Step 0:', '## Step 0.9:', '## Step 1:', '## Step 2:', '## Step 3:']) expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', h)), h).toBe(false);
+    for (const h of ['## Third-Party Web Actions', '## Step 0:', '## Step 0.9:', '## Step 1:', '## Step 2:', '## Step 3:']) expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', h)), h).toBe(false);
     expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', '## Step 11.5:'))).toBe(true);
     for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(false);
     for (const s of ['test-coverage', 'plan-completion', 'verify-and-push']) expect(r[`ship/sections/${s}.md`]).toBeUndefined();
     expect(Object.keys(r).filter(k => k.includes('audit-') || k.includes('changelog'))).toEqual([]);
     const lateAll = ranges(briefFor('12', '22'));
     expect(inside(lateAll['ship/SKILL.md']!, lineOf('ship/SKILL.md', '## Important Rules'))).toBe(true);
+    expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
     expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
     expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '## Step 3:'))).toBe(false);
     for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(lateAll['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(true);
@@ -86,6 +88,7 @@ describe('the handoff brief names only the segment\'s sections', () => {
     for (const h of ['## Step 16:', '## Step 17:', '## Step 18:', '## Step 20:', '## Step 21:', '## Step 22:']) expect(inside(lateAll['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(true);
     for (const s of ['changelog', 'documentation', 'pr-body', 'capy-pr']) expect(lateAll[`ship/sections/${s}.md`]).toEqual([[1, total(`ship/sections/${s}.md`)]]);
     const tailOnly = ranges(briefFor('19', '22'));
+    expect(inside(tailOnly['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
     expect(inside(tailOnly['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
     for (const h of ['## Step 20:', '## Step 21:', '## Step 22:']) expect(inside(tailOnly['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(true);
     for (const h of ['## Step 16:', '## Step 17:', '## Step 18:']) expect(inside(tailOnly['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(false);

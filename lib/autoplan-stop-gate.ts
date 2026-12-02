@@ -46,11 +46,23 @@ const SKILL_START_PROTO = /^SKILL_START_PROTO:\s*\d+\b/m;
 const SKILL_START_CMD = /gstack-(?:skill-start|session-kind)\b/;
 const SESSION_KIND_LINE = /^SESSION_KIND:\s*(interactive|spawned|headless|unattended)\b/m;
 const NON_INTERACTIVE_KINDS = new Set(['spawned', 'headless', 'unattended']);
-const CHOSE_FULL = /\b(?:run\s+(?:the\s+)?full|full\s+(?:\/?autoplan|pipeline|review)|(?:option|choose|pick|select)\s*B)\b|(?:^|[:="\s(\[])B(?:\s*\)|\s*$)/im;
-const NEGATED_FAST = /\b(?:don'?t|do\s+not|never|not)\b(?:\s+\w+){0,3}\s+(?:skip(?:\s+(?:the\s+)?(?:\/?autoplan|pipeline|review))?\b|fast[- ]path\b|small[- ]feature\b|direct\s+fix\b|(?:option|choose|pick|select)\s*A\b|A\s*\))|\bskip\s+(?:the\s+)?(?:fast[- ]path|small[- ]feature)\b/i;
-const NEGATED_LETTER_A = /\b(?:don'?t|do\s+not|never|not)\s+A(?=$|[\s.,;!)])/m;
-const LEADING_NO = /^\s*(?:no|nope|nah|don'?t|do\s+not|never)\b/i;
-const CHOSE_FAST = /\b(?:fast[- ]path|small[- ]feature|direct\s+fix|(?:option|choose|pick|select)\s*A)\b|(?:^|[:="\s(\[])A\s*\)|^\s*A\s*$/im;
+const CONTRASTED_FULL = /\b(?:skip|no|not|without|avoid|instead\s+of|rather\s+than)\s+(?:(?:run(?:ning)?|do(?:ing)?)\s+)?(?:the\s+)?(?:full\s+(?:\/?autoplan|pipeline|review)|\/?autoplan\s+pipeline)\b/gi;
+const CONTRASTED_B = /\b(?:[Nn]ot|[Nn]o|[Ss]kip|[Ii]nstead\s+of|[Rr]ather\s+than)\s+(?:[Oo]ption\s+)?B(?=$|[\s.,;!)])/g;
+const CHOSE_FULL_PHRASE = /\b(?:run\s+(?:the\s+)?full|full\s+(?:\/?autoplan|pipeline|review))\b/i;
+const CHOSE_FULL_LETTER = /(?:^|[:="\s(\[])B\s*\)|(?:^|[:="—–-]\s*)B(?=$|[\s.,;!])|\b(?:[Oo]ption|[Cc]hoose|[Pp]ick|[Ss]elect|[Gg]o\s+with|[Tt]ake|[Aa]ctually|[Rr]un|[Dd]o|[Uu]se|[Ss]witch\s+to|[Cc]hange\s+to)\s+B(?=$|[\s.,;!)])/;
+const NEGATED_FAST = /\b(?:don'?t|do\s+not|never|not)\b(?:\s+\w+){0,3}\s+(?:skip(?:\s+(?:the\s+)?(?:\/?autoplan|pipeline|review))?\b|fast[- ]path\b|small[- ]feature\b|direct\s+fix\b)|\b(?:skip|instead\s+of|rather\s+than)\s+(?:the\s+)?(?:fast[- ]path|small[- ]feature|direct\s+fix)\b/i;
+const NEGATED_LETTER_A = /\b(?:[Dd]on'?t|[Dd]o\s+not|[Nn]ever|[Nn]ot|[Ii]nstead\s+of|[Rr]ather\s+than)(?:\s+(?:[Oo]ption|[Cc]hoose|[Pp]ick|[Ss]elect|[Gg]o\s+with|[Tt]ake|[Dd]o|[Uu]se))?\s+A(?=$|[\s.,;!)])/;
+const LEADING_NO = /^\s*(?:no|nope|nah|don'?t|do\s+not|never|wait\s*,?\s*(?:no|don'?t|never\s*mind)|never\s*mind)\b/i;
+const AMBIGUOUS_CHOICE = /\bA\s+or\s+B\b/;
+const CHOSE_FAST_PHRASE = /\b(?:fast[- ]path|small[- ]feature|direct\s+fix)\b/i;
+const CHOSE_FAST_LETTER = /(?:^|[:="\s(\[])A\s*\)|^A(?:[.!]\s*$|\s*[,:—–-](?:\s|$)|$)|\b(?:[Oo]ption|[Cc]hoose|[Pp]ick|[Ss]elect|[Gg]o\s+with|[Tt]ake|[Dd]o|[Uu]se)\s+A(?=$|[\s.,;!)])/;
+const PROSE_SCOPE_OFFER = /(?:^|[\s(*-])A\)|\?\s*$/;
+const DECISION_LABEL_LINE = /^#{0,6}\s*(?:\*\*)?(D\d+(?:\.\d+)?)\b/gm;
+const DECISION_REPLY_CLAUSE = /(?:^|[\n,;]\s*)(D?\d+(?:\.\d+)?)(?:\s*[:=]\s*|\s+[-—–]\s+)([\s\S]*?)(?=[\n,;]\s*D?\d+(?:\.\d+)?(?:\s*[:=]\s*|\s+[-—–]\s+)|$)/gi;
+const PROSE_OPT_A = /^\s*(?:[-*#]+\s+)?(?:\*\*)?(?:Option\s+)?A\)/m;
+const PROSE_OPT_B = /^\s*(?:[-*#]+\s+)?(?:\*\*)?(?:Option\s+)?B\)/m;
+const PROSE_NET_LINE = /^\s*(?:\*\*)?Net:(?:\*\*)?\s+\S/m;
+const PROSE_BRIEF_CUE = /\bD\d+(?:\.\d+)?\b|^\s*(?:\*\*)?Recommendation:/mi;
 const AGENT_TOOLS = /^(?:Agent|Task)$/;
 
 export interface RunCheck {
@@ -93,47 +105,133 @@ function scopePhases(scope: unknown): Phase[] | null {
   return PHASE_ORDER.filter(p => p === 'ceo' || p === 'eng' || (p === 'design' && uiRequired) || (p === 'dx' && dxRequired));
 }
 
-function extractAnswerText(raw: string): string {
+const normLabel = (raw: string) => raw.trim().toUpperCase().replace(/^D?/, 'D');
+
+function parseAnswerEntries(raw: string): Array<[string, string]> | null {
   const parsed = jsonObject(raw);
-  if (parsed && parsed.answers && typeof parsed.answers === 'object') {
-    return Object.values(parsed.answers as Record<string, unknown>).map(v => String(v ?? '')).join('\n');
+  if (parsed && parsed.answers && typeof parsed.answers === 'object' && !Array.isArray(parsed.answers)) {
+    return Object.entries(parsed.answers as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]);
   }
-  const pairs = [...raw.matchAll(/="([^"]*)"/g)].map(m => m[1]!).filter(Boolean);
-  return pairs.length > 0 ? pairs.join('\n') : raw;
+  const unesc = (s: string) => s.replace(/\\(["\\])/g, '$1');
+  const pairs = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)].map(m => [unesc(m[1]!), unesc(m[2]!)] as [string, string]);
+  return pairs.length > 0 ? pairs : null;
+}
+
+function extractScopeAskAnswer(input: Record<string, any> | undefined, rawResult: string): { isScope: boolean; answer: string | null } {
+  const qs = Array.isArray(input?.questions) ? input.questions : null;
+  const entries = parseAnswerEntries(rawResult);
+  if (!qs || qs.length === 0) {
+    if (!SMALL_FEATURE_Q.test(JSON.stringify(input ?? {}))) return { isScope: false, answer: null };
+    return { isScope: true, answer: entries ? entries.map(([, v]) => v).join('\n') : rawResult };
+  }
+  const scopeIdxs = qs.flatMap((q, idx) => (SMALL_FEATURE_Q.test(JSON.stringify(q ?? {})) ? [idx] : []));
+  if (scopeIdxs.length === 0) return { isScope: false, answer: null };
+  if (!entries) return { isScope: true, answer: qs.length === 1 ? rawResult : null };
+  if (qs.length === 1) return { isScope: true, answer: entries.map(([, v]) => v).join('\n') };
+  const headerCounts = new Map<string, number>();
+  for (const q of qs) {
+    const h = typeof q?.header === 'string' ? q.header.trim() : '';
+    if (h) headerCounts.set(h, (headerCounts.get(h) ?? 0) + 1);
+  }
+  const keys = new Set<string>();
+  for (const idx of scopeIdxs) {
+    const q = qs[idx];
+    if (typeof q?.question === 'string' && q.question.trim()) keys.add(q.question.trim());
+    const h = typeof q?.header === 'string' ? q.header.trim() : '';
+    if (h && headerCounts.get(h) === 1) keys.add(h);
+    keys.add(String(idx));
+  }
+  const matched = entries.filter(([k]) => keys.has(k.trim()) || SMALL_FEATURE_Q.test(k)).map(([, v]) => v);
+  return { isScope: true, answer: matched.length > 0 ? matched.join('\n') : null };
+}
+
+function extractProseScopeOffer(text: string): { open: boolean; label: string | null; multi: boolean } {
+  if (!SMALL_FEATURE_Q.test(text) || !PROSE_SCOPE_OFFER.test(text)) return { open: false, label: null, multi: false };
+  const matches = [...text.matchAll(DECISION_LABEL_LINE)];
+  if (matches.length === 0) return { open: true, label: null, multi: false };
+  const sections = matches.map((m, idx) => ({
+    label: normLabel(m[1]!),
+    body: text.slice(m.index!, idx + 1 < matches.length ? matches[idx + 1]!.index! : text.length),
+  }));
+  const scope = sections.find(s => SMALL_FEATURE_Q.test(s.body));
+  if (!scope) return { open: false, label: null, multi: false };
+  return { open: true, label: scope.label, multi: sections.length > 1 };
+}
+
+function selectReplyClause(reply: string, scopeLabel: string | null, multi: boolean): string | null {
+  const trimmed = reply.trim();
+  if (!trimmed) return null;
+  const clauses = [...trimmed.matchAll(DECISION_REPLY_CLAUSE)].map(m => ({ label: normLabel(m[1]!), body: m[2]!.trim() }));
+  if (clauses.length > 0) {
+    if (scopeLabel) {
+      const hit = clauses.findLast(c => c.label === scopeLabel);
+      return hit ? hit.body : null;
+    }
+    return clauses.length === 1 ? clauses[0]!.body : null;
+  }
+  return multi ? null : trimmed;
+}
+
+function stripContrasts(text: string): string {
+  return text.replace(CONTRASTED_FULL, ' ').replace(CONTRASTED_B, ' ');
+}
+
+function isWithdrawal(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (NEGATED_FAST.test(trimmed) || NEGATED_LETTER_A.test(trimmed) || LEADING_NO.test(trimmed)) return true;
+  const cleaned = stripContrasts(trimmed);
+  return CHOSE_FULL_PHRASE.test(cleaned) || CHOSE_FULL_LETTER.test(cleaned);
 }
 
 function isFastPathAnswer(answer: string): boolean {
-  const trimmed = answer.trim();
-  if (!trimmed) return false;
-  if (CHOSE_FULL.test(trimmed) || NEGATED_FAST.test(trimmed) || NEGATED_LETTER_A.test(trimmed) || LEADING_NO.test(trimmed)) return false;
-  return CHOSE_FAST.test(trimmed);
+  const trimmed = answer.trim().replace(/^(?:D?\d+(?:\.\d+)?)(?:\s*[:=]\s*|\s+[-—–]\s+)/i, '');
+  if (!trimmed || AMBIGUOUS_CHOICE.test(trimmed)) return false;
+  if (NEGATED_FAST.test(trimmed) || NEGATED_LETTER_A.test(trimmed) || LEADING_NO.test(trimmed)) return false;
+  const cleaned = stripContrasts(trimmed);
+  if (CHOSE_FULL_PHRASE.test(cleaned) || CHOSE_FULL_LETTER.test(cleaned)) return false;
+  return CHOSE_FAST_PHRASE.test(cleaned) || CHOSE_FAST_LETTER.test(cleaned);
 }
 
 function smallFeatureConfirmedAt(
   run: TranscriptEvent[],
   uses: ToolUse[],
-  results: Map<string, ToolResult>,
   ok: (u: ToolUse) => boolean,
 ): number {
-  for (const u of uses) {
-    if (!ASK_TOOL.test(u.name) || !ok(u)) continue;
-    const qText = JSON.stringify(u.input ?? {});
-    const res = results.get(u.id);
-    if (!res) continue;
-    const aText = extractAnswerText(res.text);
-    if (SMALL_FEATURE_Q.test(qText) && isFastPathAnswer(aText)) {
-      return run.indexOf(res);
-    }
-  }
+  const askById = new Map<string, ToolUse>();
+  for (const u of uses) if (ASK_TOOL.test(u.name) && ok(u)) askById.set(u.id, u);
+  let confirmedAt = -1;
+  let proseOpen = false;
+  let proseLabel: string | null = null;
+  let proseMulti = false;
   for (let i = 0; i < run.length; i++) {
     const e = run[i]!;
-    if (e.kind !== 'text' || !SMALL_FEATURE_Q.test(e.text)) continue;
-    const reply = run.slice(i + 1).find(x => x.kind === 'prompt');
-    if (reply?.kind === 'prompt' && isFastPathAnswer(reply.text)) {
-      return run.indexOf(reply);
+    if (e.kind === 'tool_result') {
+      const ask = askById.get(e.id);
+      if (!ask) continue;
+      const { isScope, answer } = extractScopeAskAnswer(ask.input, e.text);
+      if (!isScope) continue;
+      confirmedAt = answer !== null && isFastPathAnswer(answer) ? i : -1;
+      proseOpen = false;
+      proseLabel = null;
+      proseMulti = false;
+    } else if (e.kind === 'text') {
+      const offer = extractProseScopeOffer(e.text);
+      if (offer.open) { proseOpen = true; proseLabel = offer.label; proseMulti = offer.multi; }
+    } else if (e.kind === 'prompt') {
+      const clause = selectReplyClause(e.text, proseLabel, proseMulti);
+      if (proseOpen) {
+        if (clause !== null) {
+          confirmedAt = isFastPathAnswer(clause) ? i : -1;
+          proseOpen = false;
+        }
+      } else if (confirmedAt >= 0) {
+        const checkText = clause ?? (proseLabel && [...e.text.matchAll(DECISION_REPLY_CLAUSE)].length > 0 ? null : e.text);
+        if (checkText !== null && isWithdrawal(checkText)) confirmedAt = -1;
+      }
     }
   }
-  return -1;
+  return confirmedAt;
 }
 
 function hasLoadFlag(load: SkillLoad, events: TranscriptEvent[], flag: string): boolean {
@@ -173,17 +271,49 @@ function isNonInteractive(
   results: Map<string, ToolResult>,
   sessionKind?: string | (() => string),
 ): boolean {
+  const resolved = (typeof sessionKind === 'function' ? sessionKind() : sessionKind)?.trim();
+  if (resolved && NON_INTERACTIVE_KINDS.has(resolved)) return true;
   const fromRun = sessionKindInRun(run, bash, results);
-  if (fromRun) return NON_INTERACTIVE_KINDS.has(fromRun);
-  const resolved = typeof sessionKind === 'function' ? sessionKind() : sessionKind;
-  return !!resolved && NON_INTERACTIVE_KINDS.has(resolved.trim());
+  return !!fromRun && NON_INTERACTIVE_KINDS.has(fromRun);
 }
 
 function hasSmallFeatureResult(run: TranscriptEvent[], afterIndex: number): boolean {
-  const lastText = run.slice(afterIndex + 1).findLast(e => e.kind === 'text');
+  const lastText = run.slice(afterIndex + 1).findLast(e => e.kind === 'text' && e.text.trim().length > 0);
   if (!lastText || lastText.kind !== 'text') return false;
-  const parsed = parseResult(lastText.text);
+  const lastLine = lastText.text.split('\n').map(l => l.trimEnd()).filter(l => l.trim().length > 0).at(-1);
+  if (!lastLine || !lastLine.startsWith('GSTACK_RESULT: ')) return false;
+  const parsed = parseResult(lastLine);
   return parsed?.skill === SKILL && parsed.status === 'complete' && parsed.run.trim() === '-';
+}
+
+/** True when the current interactive turn ended with a documented Conductor prose decision brief closing in `Net:`. */
+export function isPendingProseDecision(
+  t: Transcript,
+  load: SkillLoad,
+  statusLine: string | null,
+  sessionKind?: string | (() => string),
+): boolean {
+  if (statusLine !== null) return false;
+  const next = skillLoads(t).find(l => l.at > load.at && sameSkill(l.skill, SKILL));
+  const run = t.events.slice(load.at + 1, next?.at);
+  const lastPromptInRun = run.map(e => e.kind).lastIndexOf('prompt');
+  const turn = run.slice(lastPromptInRun + 1).filter(e => e.kind === 'text' || e.kind === 'tool_use');
+  const final = turn.at(-1);
+  if (!final || final.kind !== 'text') return false;
+  const text = final.text.trim();
+  if (!text || /^GSTACK_RESULT:\s/m.test(text)) return false;
+  const lastLine = text.split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? '';
+  if (!PROSE_NET_LINE.test(lastLine)) return false;
+  if (!PROSE_OPT_A.test(text) || !PROSE_OPT_B.test(text)) return false;
+  if (!PROSE_BRIEF_CUE.test(text) && !SMALL_FEATURE_Q.test(text)) return false;
+  const results = new Map<string, ToolResult>();
+  for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
+  const bash = run.filter((e): e is ToolUse => {
+    if (e.kind !== 'tool_use' || e.name !== 'Bash' || typeof e.input.command !== 'string') return false;
+    const r = results.get(e.id);
+    return !!r && !r.isError && !r.text.includes('<tool_use_error>');
+  });
+  return !isNonInteractive(run, bash, results, sessionKind);
 }
 
 /** Check one /autoplan run: what it did, and the first step it is missing. */
@@ -205,7 +335,7 @@ export function checkRun(t: Transcript, load: SkillLoad, opts?: { sessionKind?: 
   }
   const ceoOnly = isCeoOnly(load, t.events);
   const explicitFull = isFull(load, t.events);
-  const askEventAt = (!ceoOnly && !explicitFull && !phases) ? smallFeatureConfirmedAt(run, uses, results, ok) : -1;
+  const askEventAt = (!ceoOnly && !explicitFull && !phases) ? smallFeatureConfirmedAt(run, uses, ok) : -1;
   const smallNoop = askEventAt >= 0 ? bash.find(u => SMALL_FEATURE_NOOP.test(u.input.command) && run.indexOf(u) > askEventAt) : undefined;
   const nonInteractive = smallNoop ? isNonInteractive(run, bash, results, opts?.sessionKind) : false;
   const mode: RunCheck['mode'] = bash.some(u => RUNNER.test(u.input.command))
