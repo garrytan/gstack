@@ -167,7 +167,8 @@ function trackedShippedShellFiles(): string[] {
     .filter(rel => {
       if (
         rel.startsWith('node_modules/') ||
-        /^CHANGELOG\.md$|^TODOS\.md$|^changelog\.d\//.test(rel) ||
+        /\.md$/i.test(rel) ||
+        /^changelog\.d\//.test(rel) ||
         /^test\/.*\.test\.ts$/.test(rel)
       ) {
         return false;
