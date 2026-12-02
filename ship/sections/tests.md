@@ -4,7 +4,7 @@
 
 ## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Unless `.gstack/no-legacy-test-upgrade` exists, check whether either file still carries the legacy B6/B7 lines (`"100% test coverage..."` or `"When writing new functions, write a corresponding test"`): if so, offer the B6/B7 replacement once (on accept, commit only those updated doc files per B8 so the working tree stays clean; on decline, write `.gstack/no-legacy-test-upgrade`). Then skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Unless `.gstack/no-legacy-test-upgrade` exists, check whether either file still carries the exact legacy B6/B7 lines (`"100% test coverage is the key to great vibe coding"`, `"100% test coverage is the goal"`, or `"When writing new functions, write a corresponding test"`): if so, offer the B6/B7 replacement once (first check `git status --porcelain -- CLAUDE.md TESTING.md`; if a target has unrelated uncommitted edits, show the replacement as a suggestion instead of editing it; otherwise on accept commit only the updated doc files per B8; on decline add `/.gstack/no-legacy-test-upgrade` to `.git/info/exclude` before writing `.gstack/no-legacy-test-upgrade`). Skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -172,7 +172,7 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
-Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below (commit only the updated doc files per B8 on accept, or write `.gstack/no-legacy-test-upgrade` on decline).
+Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below (check `git status --porcelain -- TESTING.md` first and suggest without editing if dirty; commit only the updated doc files per B8 on accept, or add `/.gstack/no-legacy-test-upgrade` to `.git/info/exclude` before writing the decline marker).
 
 Write TESTING.md with:
 - Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
@@ -183,7 +183,7 @@ Write TESTING.md with:
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist (offer to replace them with the expectations below; commit only the updated doc files per B8 on accept, or write `.gstack/no-legacy-test-upgrade` on decline).
+First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist (offer to replace them with the expectations below; check `git status --porcelain -- CLAUDE.md` first and suggest without editing if dirty; commit only the updated doc files per B8 on accept, or add `/.gstack/no-legacy-test-upgrade` to `.git/info/exclude` before writing the decline marker).
 
 Append a `## Testing` section:
 - Run command and test directory

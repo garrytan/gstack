@@ -84,11 +84,12 @@ all test layers:
 - **Route multi-service flows to headless programmatic E2E (`[→E2E] (headless)`).**
   For API, webhook, CLI, RPC, and worker integrations where mocking hides real
   failures, drive the app programmatically against contract-backed local twins
-  (official simulators like `stripe-mock`/Stripe CLI, spec-backed stubs like
-  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; use `/digital-twin`
-  if installed, or check `./setup --help` for opt-in `--add-include digital-twin`
-  on Core-only installs when available — otherwise stand up the local twin
-  directly).
+  (official local simulators like `stripe-mock`, spec-backed stubs like
+  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; keep remote sandbox
+  tools like Stripe CLI for separate, explicitly authorized integration checks).
+  If the optional `/digital-twin` skill is installed in your gstack setup, use it
+  (Core-only installs can opt in with `--add-include digital-twin` when supported
+  by gstack's installer); otherwise stand up the local twin directly.
 - **Reserve browser E2E (`[→E2E] (browser)`) for UI behavior.** Use Playwright,
   Cypress, or Capybara when browser rendering, DOM interaction, or navigation is
   the contract being verified — not as the default for non-UI backend flows.

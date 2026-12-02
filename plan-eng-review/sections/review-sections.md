@@ -868,7 +868,7 @@ When checking each branch, also determine whether a unit test or E2E/integration
 **RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
 - Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
 - Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
-- Drive the app programmatically against contract-backed local twins (official simulators, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; use `/digital-twin` if installed, or check `./setup --help` for opt-in `--add-include digital-twin` on Core-only installs when available — otherwise stand up the local twin directly)
+- Drive the app programmatically against contract-backed local twins (official local simulators like `stripe-mock`, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; if the optional `/digital-twin` skill is installed in your gstack setup, follow it — Core-only installs can opt in with `--add-include digital-twin` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts)
 
 **RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
 - Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
@@ -909,8 +909,8 @@ CODE PATHS                                            USER FLOWS
 
 LLM integration: [GAP] [→EVAL] Prompt template change — needs eval test
 
-COVERAGE: 5/14 paths tested (36%)  |  Code paths: 3/5 (60%)  |  User flows: 2/9 (22%)
-QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 9 (2 E2E, 1 eval)
+COVERAGE: 5/12 paths tested (42%)  |  Code paths: 3/5 (60%)  |  User flows: 2/6 (33%)
+QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 7 (2 E2E, 1 eval)
 ```
 
 Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke check
