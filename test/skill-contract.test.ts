@@ -290,6 +290,10 @@ describe('checkContract is a pure function of the transcript', () => {
     });
 
     expect(check([slash('review'), say('I am not skipping specialists on this diff.'), ...adv, report], 'review').items[0].status).toBe('missing');
+    expect(check([slash('review'), say('Earlier I said no specialists needed, but the diff touches auth.'), ...adv, report], 'review').items[0].status).toBe('missing');
+
+    const midDiff = [tool('d120', 'Bash', { command: 'echo "DIFF_LINES: 120"' }), result('d120', 'DIFF_LINES: 120')];
+    expect(check([slash('review'), ...midDiff, ...directSec, ...adv, report], 'review').items[0].status).toBe('met');
 
     const reviewWithLargeDiff: Contract = {
       version: 1,
@@ -298,6 +302,14 @@ describe('checkContract is a pure function of the transcript', () => {
       ],
     };
     const bigBash = [tool('d3', 'Bash', { command: 'echo "DIFF_LINES: 320"' }), result('d3', 'DIFF_LINES: 320')];
+    const onlyRedTeam = checkContract(
+      parseTranscript([slash('review'), ...bigBash, ...agent('rt', 'Red Team', 'Read review/specialists/red-team.md'), ...adv, report].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    );
+    expect(onlyRedTeam.met).toBe(false);
+    expect(onlyRedTeam.items[0].detail).toBe('no specialist selection line found');
+
     const missingRedTeam = checkContract(parseTranscript([slash('review'), ...bigBash, ...directSec, ...adv, report].join('\n')), 'review', reviewWithLargeDiff);
     expect(missingRedTeam.met).toBe(false);
     expect(missingRedTeam.items[0].detail).toContain('red-team');

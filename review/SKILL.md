@@ -129,7 +129,7 @@ claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No co
 
 # Pre-Landing PR Review
 
-Load lazy sections/`references/` only when triggered; read-only/stripped bundles skip missing helpers/`full-workflow.md` (note gaps).
+Load lazy sections/`references/` on trigger; read-only/stripped bundles skip missing helpers/`full-workflow.md` (note gaps).
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -169,7 +169,7 @@ Read diff, callers, and guards. Interactive: load `full-workflow.md`; read-only/
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 4: Critical pass (core review)
-Block (`CRITICAL`, `blocking: yes`) only on test failures, prod breaks, data/secret loss, trust-boundary or silent safety/upgrade-gate bypass, uncapped spend, or broken CLI flag/arg/exit-code contracts (all 4 gates required); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is complete.
+Block (`CRITICAL`, `blocking: yes`) only if it would fail a test, break production, or lose data or secrets (incl. trust-boundary/silent safety/upgrade-gate bypass, uncapped spend, broken CLI flag/arg/exit-code contracts; all 4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is complete.
 
 **Evidence-Backed Blocker Gate (ALL 4 required for `blocking: yes`):**
 1. Exact `path:line` on primary and secondary paths (never file-only).
@@ -177,9 +177,9 @@ Block (`CRITICAL`, `blocking: yes`) only on test failures, prod breaks, data/sec
 3. Reachable trigger + trace proving defect or broken contract.
 4. Callers, validators, types, and framework metadata checked.
 
-**Never block on:** speculative "what if", style/naming nits, unreached defensive-null paranoia, invented restrictions without harm, duplicates, or already-fixed issues.
+**Never block on:** speculative "what if", style/naming nits, unreached defensive-null paranoia, invented restrictions, duplicates, or already-fixed issues.
 
-**Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** without running tests; downgrade/drop only unverified hypotheses.
+**Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** without running tests; drop unverified hypotheses.
 
 **Focused Specialists:** domain-matched (`references/specialist-dispatch.md`, `review-army.md`; `>300L` cap `<=4` + `red-team` on `>200L`), `maintainability`/`simplification` advisory-only.
 
@@ -195,7 +195,7 @@ Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE — why|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only/stripped: report and stop. Interactive: finish Step 4.7 QA & 4.8 adversarial first.
+Read-only/stripped: report and stop. Interactive: finish Step 4.7 QA & Step 4.8 adversarial first.
 > **STOP.** Before reusing explicitly skipped shared-code advice (Step 5.0), Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

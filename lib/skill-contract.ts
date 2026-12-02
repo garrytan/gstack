@@ -357,10 +357,11 @@ const SPECIALIST_VARIANT_NAMED = [
 ];
 const SUBSET_SKIP_PREFIX = /\b(?:other|remaining|unmatched|non-matching|additional|extra)$/i;
 const NEGATED_SKIP_PREFIX = /\b(?:not|never|don't|do\s+not)$/i;
+const LINE_SKIP_LEAD = '(?:^|\\n)[ \\t>*_-]*(?:\\*\\*|__)?(?:(?:Review(?:[ \\t]+Army)?|Specialists?|Dispatch|Step[ \\t]+4\\.5)[ \\t]*:[ \\t]*|(?:Small|Tiny|Pure|Docs?|Config|Diff|Test|Single)[^\\n.:;!?]{0,40}(?:[ \\t]*[—–:][ \\t]*|[ \\t]+-[ \\t]+))?(?:\\*\\*|__)?';
 const SPECIALIST_SKIP_VARIANTS = [
-  /\b(?:skipping|skipped)\s+(?:all\s+|domain\s+|review[- ]army\s+)?specialists?\b/i,
-  /\bspecialists?\s+(?:dispatch|fan[- ]out|review|selection)\s+skipped\b/i,
-  /\b(?:no|0|zero)\s+(?:domain\s+|matched\s+|applicable\s+|review[- ]army\s+)?specialists?\s+(?:selected|dispatched|triggered|matched|needed|applicable|required|run|launched)\b/i,
+  new RegExp(`${LINE_SKIP_LEAD}(?:skipping|skipped)\\s+(?:all\\s+|domain\\s+|review[- ]army\\s+)?specialists?\\b`, 'i'),
+  new RegExp(`${LINE_SKIP_LEAD}specialists?\\s+(?:dispatch|fan[- ]out|review|selection)\\s+skipped\\b`, 'i'),
+  new RegExp(`${LINE_SKIP_LEAD}(?:no|0|zero)\\s+(?:domain\\s+|matched\\s+|applicable\\s+|review[- ]army\\s+)?specialists?\\s+(?:selected|dispatched|triggered|matched|needed|applicable|required|run|launched)\\b`, 'i'),
   /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?specialists?(?:\*\*|__)?\s*:\s*(?:none|0|skipped|n\/a)\b/i,
 ];
 
@@ -409,20 +410,21 @@ function isFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean
   return false;
 }
 
-function inferredSpecialistDispatches(agents: ToolUse[]): string[] {
+function inferredSpecialistDispatches(agents: ToolUse[], excluded: string[] = []): string[] {
+  const skip = new Set(excluded.map(n => n.toLowerCase().replace(/[\s_]+/g, '-')));
   const found: string[] = [];
   for (const a of agents) {
     const text = agentText(a);
     const checklist = SPECIALIST_CHECKLIST_RE.exec(text);
     if (checklist) {
-      const name = checklist[1] ? checklist[1].toLowerCase() : 'design';
-      if (!found.includes(name)) found.push(name);
+      const name = (checklist[1] ? checklist[1].toLowerCase() : 'design').replace(/[\s_]+/g, '-');
+      if (!skip.has(name) && !found.includes(name)) found.push(name);
       continue;
     }
     const role = SPECIALIST_ROLE_RE.exec(text);
     if (role) {
-      const name = role[1].toLowerCase().replace(/\s+/g, '-');
-      if (!found.includes(name)) found.push(name);
+      const name = role[1].toLowerCase().replace(/[\s_]+/g, '-');
+      if (!skip.has(name) && !found.includes(name)) found.push(name);
       continue;
     }
     if (/\bspecialist\s+(?:code\s+)?reviewer\b/i.test(text) && !found.includes('specialist')) {
@@ -511,7 +513,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       let names: string[] | null = explicitSelection !== null ? explicitSelection : explicitSkip ? [] : null;
       let directDispatched: string[] = [];
       if (names === null) {
-        directDispatched = inferredSpecialistDispatches(agents);
+        directDispatched = inferredSpecialistDispatches(agents, item.large_diff?.names ?? []);
         if (directDispatched.length > 0) {
           names = [];
         } else if (size !== null && size < 50) {

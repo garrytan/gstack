@@ -1053,6 +1053,31 @@ describe('diff-triggered focused specialist selection', () => {
     expect(out.acceptedBlockers.map((f) => f.path)).toEqual(['src/cli-entry.ts', 'src/upgrade-gate.ts']);
     expect(out.acceptedBlockers.every((f) => f.blocking && f.severity === 'CRITICAL')).toBe(true);
     expect(out.nonBlocking.some((f) => f.downgradeReasons?.includes('speculative_what_if'))).toBe(true);
+
+    expect(detectBannedBlockerClass({
+      path: 'src/cli-entry.ts',
+      line: 1,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'naming nit: the CLI flag name should be kebab-case',
+    })).toContain('style_or_nit');
+    expect(detectBannedBlockerClass({
+      path: 'src/cli-entry.ts',
+      line: 2,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'naming nit: the exit code constant should be uppercase',
+    })).toContain('style_or_nit');
+    expect(detectBannedBlockerClass({
+      path: 'src/upgrade-gate.ts',
+      line: 2,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      summary: 'cosmetic: reorder the safety gate comment',
+    })).toContain('style_or_nit');
   });
 });
 
