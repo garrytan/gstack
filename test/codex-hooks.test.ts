@@ -435,19 +435,23 @@ describe('skill routing on Codex', () => {
     expect(hintLine(route('gstack-review', 'review my changes'), '', route('gstack-qa', 'test the site'), 'codex')).toContain('fits the gstack-review or gstack-qa skill. Read and follow the one that fits better before you start (gstack-review if both fit)');
   });
 
-  test('the Codex shim answers a Codex payload with the Codex line, and prints nothing with skill_routing off', () => {
+  test('the Codex shim is off by default, answers a Codex payload when skill_routing is on, and prints nothing with skill_routing off', () => {
     const skills = codexSkills();
     const run = (env: Record<string, string> = {}) => spawnSync('bash', [path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook')], {
       input: JSON.stringify(PAYLOADS.UserPromptSubmit),
       env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_INSTALLED_SKILLS_DIR: skills, ...env },
       encoding: 'utf8', timeout: 30_000,
     });
-    const r = run();
+    expect(run().stdout).toBe('');
+    const r = run({ GSTACK_SKILL_ROUTING: 'on' });
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout).hookSpecificOutput;
     expect(out.hookEventName).toBe('UserPromptSubmit');
     expect(out.additionalContext).toContain('this request fits the review skill. Read and follow the review skill');
     expect(fs.readFileSync(path.join(dir, 'state', 'hooks', 'skill-route.log'), 'utf8')).toMatch(/event=routed skill=review .*host=codex/);
+    fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state', 'config.yaml'), 'skill_routing: on\n');
+    expect(JSON.parse(run().stdout).hookSpecificOutput.additionalContext).toContain('this request fits the review skill.');
     expect(run({ GSTACK_SKILL_ROUTING: 'off' }).stdout).toBe('');
   });
 });

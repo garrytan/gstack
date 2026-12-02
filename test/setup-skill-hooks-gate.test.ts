@@ -168,12 +168,65 @@ describe('setup: skill hook gates', () => {
       env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 10_000,
     });
     expect(run('').stdout).toBe('');
-    const first = run(' skill_routing destructive_guard');
+    const first = run(' skill_contracts destructive_guard');
     expect(first.status).toBe(0);
-    expect(first.stdout).toContain("gstack's helper hooks are now on by default. This run turned on: skill_routing destructive_guard");
+    expect(first.stdout).toContain("gstack's helper hooks are now on by default. This run turned on: skill_contracts destructive_guard");
     expect(first.stdout).toContain('Turn one off: gstack-config set <name> off');
     expect(first.stdout).toContain('--no-skill-contracts, --no-destructive-guard');
+    expect(first.stdout).not.toContain('skill_routing');
+    expect(first.stdout).not.toContain('--no-skill-routing');
     expect(run(' skill_contracts').stdout).toBe('');
+  });
+
+  test('upgrade with skill_routing unset removes previously default-installed tagged and untagged entries without touching user hooks or other gstack hooks', () => {
+    const userPrompt = { hooks: [{ type: 'command', command: '/usr/local/bin/my-prompt-hook', timeout: 5 }] };
+    const userPre = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/my-pre-hook', timeout: 5 }] };
+    for (const tagged of [true, false]) {
+      const routeEntry: Record<string, unknown> = {
+        hooks: [{ type: 'command', command: path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook'), timeout: 5 }],
+      };
+      if (tagged) routeEntry._gstack_source = 'gstack-skill-route';
+      fs.writeFileSync(settingsFile(), JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [userPrompt, routeEntry],
+          PreToolUse: [userPre],
+        },
+      }, null, 2));
+      expect(gate('', {}, 0, ROOT, 'skill_contracts').code).toBe(0);
+      expect(gate('', {}, 0, ROOT, 'destructive_guard').code).toBe(0);
+      expect(gate('', {}, 0, ROOT, 'skill_routing')).toEqual({ code: 0, out: '' });
+      expect(registered('UserPromptSubmit')).toEqual([userPrompt]);
+      const pre = settings().hooks?.PreToolUse ?? [];
+      expect(pre).toHaveLength(2);
+      expect(pre[0]).toEqual(userPre);
+      expect(pre[1].hooks[0].command).toEndWith('hosts/claude/hooks/destructive-guard-hook');
+      const stop = settings().hooks?.Stop ?? [];
+      expect(stop).toHaveLength(1);
+      expect(stop[0].hooks[0].command).toEndWith('hosts/claude/hooks/skill-contract-stop-hook');
+      expect(config()).not.toContain('skill_routing');
+    }
+  });
+
+  test('failed removal of a Claude hook warns with exit code and retry command without echoing raw settings text', () => {
+    fs.writeFileSync(settingsFile(), '{"env":{"API_KEY":unquoted_secret_sentinel}}');
+    const g = gate('', {}, 0, ROOT, 'skill_routing');
+    expect(g.code).toBe(0);
+    expect(g.out).toContain("warning: could not remove gstack's UserPromptSubmit hook (gstack-skill-route) (exit 3) — rerun:");
+    expect(g.out).toContain('remove-source --source gstack-skill-route');
+    expect(g.out).not.toContain('unquoted_secret_sentinel');
+    expect(g.out).not.toContain('rerun ./setup');
+  });
+
+  test('explicit opt-in via config registers skill-route-hook without a flag', () => {
+    const set = spawnSync(path.join(ROOT, 'bin', 'gstack-config'), ['set', 'skill_routing', 'on'], {
+      env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(set.status).toBe(0);
+    const g = gate('');
+    expect(g.code).toBe(0);
+    expect(g.out).toContain('on via config skill_routing');
+    expect(registered()).toHaveLength(1);
+    expect(registered()[0].hooks[0].command).toEndWith('hosts/claude/hooks/skill-route-hook');
   });
 });
 
@@ -236,9 +289,9 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
     expect(config()).toBe('');
   }
 
-  test('pin: skill_routing defaults to on today (a flip PR changes lib/skill-route.ts line 47 and this pin)', () => {
-    expect(original.split('\n')[46]).toBe("  skill_routing: 'on',");
-    expect(SWITCH_DEFAULT.skill_routing).toBe('on');
+  test('pin: skill_routing defaults to off today (a flip PR changes lib/skill-route.ts line 47 and this pin)', () => {
+    expect(original.split('\n')[46]).toBe("  skill_routing: 'off',");
+    expect(SWITCH_DEFAULT.skill_routing).toBe('off');
   });
 
   test('pin: skill_contracts defaults to on today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {

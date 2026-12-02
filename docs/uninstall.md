@@ -126,15 +126,16 @@ Manual removal leaves gstack's hook entries behind in `~/.claude/settings.json`
 `_gstack_source` tag was stripped). Edit that file and delete every hook whose
 command path points into `.claude/skills/gstack/`: the SessionStart auto-update
 hook, the AskUserQuestion PreToolUse/PostToolUse hooks, the Stop hooks
-(session timeline, skill contracts, which is on by default, and verify-gate if you opted in), and
-the skill-routing UserPromptSubmit hook and the destructive-command PreToolUse hook (both on by default), and the
+(session timeline, skill contracts, which is on by default, and verify-gate if you opted in),
+the destructive-command PreToolUse hook (on by default), the skill-routing UserPromptSubmit hook
+if you opted in, and the
 /plan-ceo-review and /autoplan skill-gate hooks if you turned those on. Left in place, they error
 on every matching event once the install directory is gone.
 
 On Codex, manual removal also leaves gstack's hooks in
-`${CODEX_HOME:-~/.codex}/hooks.json`: the skill-routing `UserPromptSubmit`
-hook, the destructive-command `PreToolUse` hook and the skill-contract `Stop`
-hook. Delete only gstack's handlers, the entries in a group's `hooks` list
+`${CODEX_HOME:-~/.codex}/hooks.json`: the destructive-command `PreToolUse`
+hook, the `/freeze` `PreToolUse` hook, the skill-contract `Stop` hook, and the
+skill-routing `UserPromptSubmit` hook if you opted in. Delete only gstack's handlers, the entries in a group's `hooks` list
 whose `command` points into `skills/gstack/hosts/codex/hooks/`, and keep your
 own handlers and the rest of the file as they are. Codex remembers which hooks
 you trusted by their position, so:
