@@ -31,12 +31,17 @@ export function callerExcerpt(source: string, start: string, end: string): strin
 
 export function qaCallerInstructions(caller: QaCaller, root = QA_CALLER_ROOT): string {
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
-  const source = read(`${caller}/SKILL.md`);
-  const excerpt = caller === 'review'
+  const source = read(caller === 'review' ? 'review/sections/full-workflow.md' : 'ship/SKILL.md');
+  let excerpt = caller === 'review'
     ? callerExcerpt(source, '## Step 4: Critical pass (core review)', '## Step 5.8: Persist Eng Review result')
     : callerExcerpt(source,
       '> **STOP.** Before auditing plan completion, verification, and scope drift (Step 8),',
       '> **STOP.** Before addressing review bot comments');
+  if (caller === 'review') {
+    const skel = read('review/SKILL.md');
+    const advLine = skel.match(/^> \*\*STOP\.\*\*[^\n]*\/review\/sections\/adversarial\.md[^\n]*(?:\n>[^\n]*)*/m)?.[0];
+    if (advLine) excerpt = excerpt.replace('## Step 5: Fix-First Review', `${advLine}\n\n## Step 5: Fix-First Review`);
+  }
   const review = caller === 'review' ? excerpt : read('ship/sections/review-army.md');
   if (!review.includes(`### Step ${caller === 'review' ? '4.7' : '9.2.1'}: Exploratory QA (before Fix-First)`) || !review.includes('sections/exploratory.md')) {
     throw new Error(`Generated /${caller} parent is missing the exploratory QA integration`);
@@ -661,7 +666,7 @@ Recommendation: Fix the \`!n\` guard at scale.ts:3 because it rejects the docume
     const sources = [instructions, ...[
       `${caller}/sections/review-army.md`, 'ship/sections/plan-completion.md',
       'qa/sections/scope.md', 'qa/sections/exploratory.md', 'qa/sections/system-functional.md',
-      ...(caller === 'review' ? ['review/sections/adversarial.md'] : []),
+      ...(caller === 'review' ? ['review/sections/adversarial.md', 'review/sections/full-workflow.md'] : []),
     ].map(file => fs.readFileSync(path.join(QA_CALLER_ROOT, file), 'utf8'))];
     const workflowCommands = sources.flatMap(source => [...source.matchAll(/```bash\n([\s\S]*?)\n```/g)]
       .map(match => match[1].replaceAll('~/.claude/skills/gstack', runtime).replaceAll('<base>', 'main').replaceAll('<plan-path>', 'PLAN.md').trim()));
@@ -711,7 +716,7 @@ Recommendation: Fix the \`!n\` guard at scale.ts:3 because it rejects the docume
 }
 
 export function callerReviewRecordTemplate(fixture: Pick<QaCallerFixture, 'caller' | 'runtime'>): string {
-  const source = fs.readFileSync(path.join(QA_CALLER_ROOT, fixture.caller === 'review' ? 'review/SKILL.md' : 'ship/sections/review-army.md'), 'utf8');
+  const source = fs.readFileSync(path.join(QA_CALLER_ROOT, fixture.caller === 'review' ? 'review/sections/full-workflow.md' : 'ship/sections/review-army.md'), 'utf8');
   const templates = source.match(/^~\/\.claude\/skills\/gstack\/bin\/gstack-review-log '\{"skill":"review",.*$/gm) ?? [];
   if (templates.length !== 1) throw new Error(`Expected one installed /${fixture.caller} review record template, found ${templates.length}`);
   return templates[0].replace('~/.claude/skills/gstack', fixture.runtime);

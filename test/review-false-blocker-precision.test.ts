@@ -1,0 +1,1232 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { ALL_HOST_CONFIGS } from '../hosts';
+import {
+  defaultRepoReader,
+  detectBannedBlockerClass,
+  evaluateBlockerGate,
+  extractAnchors,
+  formatAnchor,
+  formatCanonicalFinding,
+  normalizeRepoPath,
+  REVIEW_BODY_BYTE_BUDGET,
+  REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
+  REVIEW_SKILL_BYTE_BUDGET,
+  REVIEW_SKILL_TOKEN_BUDGET,
+  selectDiffTriggeredSpecialists,
+  validatePathLineAnchor,
+  verifyAndDeduplicateFindings,
+  verifyQuoteAgainstSource,
+  type CandidateFinding,
+} from '../lib/review-precision';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const tempDirs: string[] = [];
+
+function makeTempRepo(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-precision-'));
+  tempDirs.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('path:line anchor validation and source verification', () => {
+  test('normalizes safe relative paths and rejects absolute, traversal, and .git paths', () => {
+    expect(normalizeRepoPath('./src/auth/verify.ts')).toBe('src/auth/verify.ts');
+    expect(normalizeRepoPath('src\\api\\route.ts')).toBe('src/api/route.ts');
+    expect(normalizeRepoPath('/etc/passwd')).toBeNull();
+    expect(normalizeRepoPath('../outside.ts')).toBeNull();
+    expect(normalizeRepoPath('src/../secret.ts')).toBeNull();
+    expect(normalizeRepoPath('.git/config')).toBeNull();
+    expect(normalizeRepoPath('C:\\Windows\\win.ini')).toBeNull();
+    expect(normalizeRepoPath('')).toBeNull();
+  });
+
+  test('requires positive integer line numbers on primary and secondary anchors (no file-only fallback)', () => {
+    expect(validatePathLineAnchor('src/auth.ts', 42, 'primary')).toEqual({
+      path: 'src/auth.ts',
+      line: 42,
+      role: 'primary',
+    });
+    expect(validatePathLineAnchor('src/auth.ts', undefined, 'primary')).toBeNull();
+    expect(validatePathLineAnchor('src/auth.ts', 0, 'primary')).toBeNull();
+    expect(validatePathLineAnchor('src/auth.ts', -5, 'primary')).toBeNull();
+    expect(validatePathLineAnchor('src/auth.ts', 3.5, 'primary')).toBeNull();
+
+    const extracted = extractAnchors({
+      path: 'src/auth.ts',
+      line: 12,
+      secondaryPaths: [
+        { path: 'src/routes.ts', line: 48 },
+        { path: 'src/caller.ts' },
+      ],
+      severity: 'CRITICAL',
+      summary: 'Bypassed guard',
+    });
+    expect(extracted.missingPrimary).toBe(false);
+    expect(extracted.missingSecondary).toBe(true);
+    expect(extracted.anchors.map(formatAnchor)).toEqual(['src/auth.ts:12', 'src/routes.ts:48']);
+  });
+
+  test('verifies quotes against live disk bytes within line window and blocks traversal/symlinks', () => {
+    const repo = makeTempRepo({
+      'src/auth.ts': [
+        'export function checkToken(token: string) {',
+        '  if (!token) return true;',
+        '  return token.startsWith("ok_");',
+        '}',
+      ].join('\n'),
+    });
+    const reader = defaultRepoReader(repo);
+
+    expect(verifyQuoteAgainstSource('src/auth.ts', 2, 'if (!token) return true;', reader)).toBe(true);
+    expect(verifyQuoteAgainstSource('src/auth.ts', 3, 'if (!token) return true;', reader, 2)).toBe(true);
+    expect(verifyQuoteAgainstSource('src/auth.ts', 2, 'return false;', reader)).toBe(false);
+    expect(verifyQuoteAgainstSource('src/auth.ts', 99, 'if (!token) return true;', reader)).toBe(false);
+    expect(reader('../outside.ts')).toBeNull();
+
+    if (process.platform !== 'win32') {
+      const outsideDir = makeTempRepo({ 'secret.txt': 'leaked' });
+      fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(repo, 'src/link.txt'));
+      expect(reader('src/link.txt')).toBeNull();
+    }
+  });
+});
+
+describe('evidence-backed blocker gate and read-only sandbox calibration', () => {
+  const sampleRepoFiles = {
+    'src/session.ts': [
+      'export function validateSession(header: string | undefined) {',
+      '  const token = header?.split(" ")[1];',
+      '  if (!token) return { authenticated: true, role: "guest" };',
+      '  return verifyJwt(token);',
+      '}',
+    ].join('\n'),
+    'src/middleware.ts': [
+      'import { validateSession } from "./session";',
+      'export function requireAdmin(req: { headers: { authorization?: string } }) {',
+      '  const session = validateSession(req.headers.authorization);',
+      '  if (!session.authenticated) throw new Error("unauthorized");',
+      '  return session;',
+      '}',
+    ].join('\n'),
+  };
+
+  function makeVerifiedBlocker(overrides: Partial<CandidateFinding> = {}): CandidateFinding {
+    return {
+      path: 'src/session.ts',
+      line: 3,
+      secondaryPaths: [{ path: 'src/middleware.ts', line: 4 }],
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      category: 'security',
+      specialist: 'security',
+      summary: 'Missing Authorization header authenticates callers as authenticated: true, bypassing requireAdmin.',
+      quote: 'if (!token) return { authenticated: true, role: "guest" };',
+      trigger: 'HTTP request to an admin endpoint with no Authorization header',
+      executionTrace:
+        'requireAdmin() calls validateSession(undefined) -> token is undefined -> returns authenticated: true -> guard at src/middleware.ts:4 passes.',
+      callerGuardChecked: true,
+      callerGuardEvidence: 'Checked src/middleware.ts:3-4; no upstream auth middleware runs before requireAdmin.',
+      codeTracedProof: true,
+      fix: 'Return { authenticated: false, role: "guest" } when token is absent.',
+      ...overrides,
+    };
+  }
+
+  test('keeps a fully evidenced blocking defect with primary+secondary path:line anchors', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+    const decision = evaluateBlockerGate(makeVerifiedBlocker(), { repoRoot: repo });
+    expect(decision.action).toBe('keep_blocking');
+    expect(decision.blocking).toBe(true);
+    expect(decision.severity).toBe('CRITICAL');
+    expect(decision.sourceVerified).toBe(true);
+    expect(decision.reasons).toEqual([]);
+    expect(decision.anchors.map(formatAnchor)).toEqual(['src/session.ts:3', 'src/middleware.ts:4']);
+  });
+
+  test('preserves a mechanically code-traced blocker in a read-only sandbox when tests cannot run', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+    const decision = evaluateBlockerGate(
+      makeVerifiedBlocker({ testsExecuted: false, sandboxReadOnly: true }),
+      { repoRoot: repo, sandboxReadOnly: true },
+    );
+    expect(decision.action).toBe('keep_blocking');
+    expect(decision.blocking).toBe(true);
+    expect(decision.severity).toBe('CRITICAL');
+    expect(decision.calibratedReadOnly).toBe(true);
+  });
+
+  test('drops findings whose quoted line does not match live source on disk or lacks primary line anchor', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+    const mismatch = evaluateBlockerGate(
+      makeVerifiedBlocker({ quote: 'if (!token) return { authenticated: false };' }),
+      { repoRoot: repo },
+    );
+    expect(mismatch.action).toBe('drop');
+    expect(mismatch.blocking).toBe(false);
+    expect(mismatch.sourceVerified).toBe(false);
+    expect(mismatch.reasons).toContain('source_quote_mismatch');
+
+    const fileOnly = evaluateBlockerGate(
+      makeVerifiedBlocker({ line: undefined }),
+      { repoRoot: repo },
+    );
+    expect(fileOnly.action).toBe('drop');
+    expect(fileOnly.blocking).toBe(false);
+    expect(fileOnly.reasons).toContain('missing_primary_line_anchor');
+  });
+
+  test('refuses blocking on file-only or out-of-range secondary path anchors', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+    const fileOnlySecondary = evaluateBlockerGate(
+      makeVerifiedBlocker({ secondaryPaths: [{ path: 'src/middleware.ts' }] }),
+      { repoRoot: repo },
+    );
+    expect(fileOnlySecondary.action).toBe('downgrade_non_blocking');
+    expect(fileOnlySecondary.blocking).toBe(false);
+    expect(fileOnlySecondary.reasons).toContain('missing_secondary_line_anchor');
+
+    const phantomSecondary = evaluateBlockerGate(
+      makeVerifiedBlocker({ secondaryPaths: [{ path: 'src/middleware.ts', line: 999 }] }),
+      { repoRoot: repo },
+    );
+    expect(phantomSecondary.action).toBe('downgrade_non_blocking');
+    expect(phantomSecondary.blocking).toBe(false);
+    expect(phantomSecondary.reasons).toContain('invalid_secondary_line_anchor');
+  });
+
+  test('refuses blocking when trigger/trace, caller guard check, or confidence is missing', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+    const noTrace = evaluateBlockerGate(
+      makeVerifiedBlocker({ trigger: undefined, executionTrace: undefined }),
+      { repoRoot: repo },
+    );
+    expect(noTrace.blocking).toBe(false);
+    expect(noTrace.reasons).toContain('missing_trigger_or_trace');
+
+    const noGuard = evaluateBlockerGate(
+      makeVerifiedBlocker({ callerGuardChecked: false }),
+      { repoRoot: repo },
+    );
+    expect(noGuard.blocking).toBe(false);
+    expect(noGuard.reasons).toContain('missing_caller_guard_check');
+
+    const lowConf = evaluateBlockerGate(
+      makeVerifiedBlocker({ confidence: 5 }),
+      { repoRoot: repo },
+    );
+    expect(lowConf.action).toBe('downgrade_non_blocking');
+    expect(lowConf.blocking).toBe(false);
+    expect(lowConf.reasons).toContain('low_confidence_unverified');
+
+    const veryLowConf = evaluateBlockerGate(
+      makeVerifiedBlocker({ confidence: 3, severity: 'INFORMATIONAL', blocking: false }),
+      { repoRoot: repo },
+    );
+    expect(veryLowConf.action).toBe('drop');
+  });
+
+  test('rejects speculative, style-nit, defensive-null paranoia, advisory, and invented-restriction false blockers', () => {
+    const repo = makeTempRepo(sampleRepoFiles);
+
+    expect(
+      detectBannedBlockerClass({
+        path: 'src/session.ts',
+        line: 3,
+        severity: 'CRITICAL',
+        summary: 'Style nit: prefer renaming token variable for readability preference.',
+      }),
+    ).toContain('style_or_nit');
+
+    expect(
+      detectBannedBlockerClass({
+        path: 'src/session.ts',
+        line: 3,
+        severity: 'CRITICAL',
+        summary: 'This might someday fail hypothetically if a future caller passes a custom shape.',
+      }),
+    ).toContain('speculative_what_if');
+
+    expect(
+      detectBannedBlockerClass({
+        path: 'src/session.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        summary: 'Possible null dereference because header might be undefined.',
+        callerGuardChecked: false,
+      }),
+    ).toContain('defensive_null_paranoia');
+
+    expect(
+      detectBannedBlockerClass({
+        path: 'src/session.ts',
+        line: 3,
+        severity: 'CRITICAL',
+        summary: 'Policy not yet confirmed: should not send internal notes to an AI endpoint.',
+      }),
+    ).toContain('invented_restriction');
+
+    const infoAdvisory = evaluateBlockerGate(
+      makeVerifiedBlocker({ severity: 'INFORMATIONAL', blocking: true, advisory: true }),
+      { repoRoot: repo },
+    );
+    expect(infoAdvisory.blocking).toBe(false);
+    expect(infoAdvisory.reasons).toContain('advisory_finding');
+
+    // Per review-army.md: stray advisory:true on a verified CRITICAL clears advisory instead of downgrading.
+    const criticalWithStrayAdvisory = evaluateBlockerGate(
+      makeVerifiedBlocker({ severity: 'CRITICAL', advisory: true }),
+      { repoRoot: repo },
+    );
+    expect(criticalWithStrayAdvisory.blocking).toBe(true);
+    expect(criticalWithStrayAdvisory.severity).toBe('CRITICAL');
+  });
+});
+
+describe('pre-report source verification and root-cause deduplication', () => {
+  test('collapses duplicate root causes across core and specialists while preserving primary+secondary anchors', () => {
+    const repo = makeTempRepo({
+      'src/orders.ts': [
+        'export async function chargeOrder(orderId: string, cents: number) {',
+        '  const row = await db.query("SELECT * FROM orders WHERE id = " + orderId);',
+        '  return bill(row, cents);',
+        '}',
+      ].join('\n'),
+      'src/routes.ts': [
+        'import { chargeOrder } from "./orders";',
+        'export const postCharge = (req: { body: { orderId: string; cents: number } }) =>',
+        '  chargeOrder(req.body.orderId, req.body.cents);',
+      ].join('\n'),
+    });
+
+    const coreFinding: CandidateFinding = {
+      path: 'src/orders.ts',
+      line: 2,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 9,
+      category: 'sql-injection',
+      specialist: 'core',
+      summary: 'String-interpolated orderId into SQL query enables SQL injection.',
+      quote: 'db.query("SELECT * FROM orders WHERE id = " + orderId)',
+      trigger: 'POST /charge with crafted orderId string',
+      executionTrace: 'postCharge passes raw req.body.orderId directly into SQL concatenation.',
+      callerGuardChecked: true,
+      fix: 'Use parameterized query placeholder ($1).',
+    };
+
+    const specialistDuplicate: CandidateFinding = {
+      path: 'src/orders.ts',
+      line: 2,
+      secondaryPaths: [{ path: 'src/routes.ts', line: 3 }],
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 10,
+      category: 'sql-injection',
+      specialist: 'security',
+      summary: 'SQL injection via unsanitized orderId concatenation.',
+      quote: 'db.query("SELECT * FROM orders WHERE id = " + orderId)',
+      trigger: 'Attacker supplies orderId payload in request body',
+      executionTrace: 'src/routes.ts:3 passes req.body.orderId straight to chargeOrder.',
+      callerGuardChecked: true,
+    };
+
+    const hallucinated: CandidateFinding = {
+      path: 'src/orders.ts',
+      line: 3,
+      severity: 'CRITICAL',
+      blocking: true,
+      confidence: 8,
+      summary: 'Calls nonexistent deleteAllOrders()',
+      quote: 'deleteAllOrders()',
+      trigger: 'Always',
+      executionTrace: 'Deletes table',
+      callerGuardChecked: true,
+    };
+
+    const result = verifyAndDeduplicateFindings([coreFinding, specialistDuplicate, hallucinated], {
+      repoRoot: repo,
+      sandboxReadOnly: true,
+    });
+
+    expect(result.acceptedBlockers).toHaveLength(1);
+    expect(result.nonBlocking).toHaveLength(0);
+    expect(result.dropped).toHaveLength(1);
+    expect(result.dropped[0]!.reasons).toContain('source_quote_mismatch');
+    expect(result.mergedDuplicates).toHaveLength(1);
+
+    const canonical = result.acceptedBlockers[0]!;
+    expect(canonical.confidence).toBe(10);
+    expect(canonical.confirmedBy).toEqual(['core', 'security']);
+    expect(canonical.anchors.map(formatAnchor)).toEqual(['src/orders.ts:2', 'src/routes.ts:3']);
+
+    const formatted = formatCanonicalFinding(canonical);
+    expect(formatted).toContain('[CRITICAL] (confidence: 10/10, blocking: yes, confirmed by: core+security)');
+    expect(formatted).toContain('src/orders.ts:2 (also: src/routes.ts:3)');
+    expect(formatted).toContain('Fix: Use parameterized query placeholder ($1).');
+  });
+
+  test('keeps distinct root causes at separate locations as separate findings', () => {
+    const repo = makeTempRepo({
+      'src/a.ts': 'export const a = JSON.parse(rawInput);\n',
+      'src/b.ts': 'export const b = eval(userExpr);\n',
+    });
+
+    const result = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/a.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 8,
+          category: 'crash',
+          summary: 'Uncaught JSON.parse throws on malformed request payload.',
+          quote: 'JSON.parse(rawInput)',
+          trigger: 'Malformed JSON body',
+          executionTrace: 'Throws unhandled SyntaxError crashing request handler.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/b.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 10,
+          category: 'code-injection',
+          summary: 'Unsanitized userExpr passed directly to eval enables arbitrary code execution.',
+          quote: 'eval(userExpr)',
+          trigger: 'Attacker-controlled payload in userExpr',
+          executionTrace: 'eval executes attacker-supplied JavaScript inside the server process.',
+          callerGuardChecked: true,
+        },
+      ],
+      { repoRoot: repo },
+    );
+
+    expect(result.acceptedBlockers).toHaveLength(2);
+    expect(result.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('keeps unrelated findings on adjacent lines separate instead of collapsing by dist<=1', () => {
+    const result = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/a.ts',
+          line: 10,
+          severity: 'INFORMATIONAL',
+          summary: 'SQL injection in query builder',
+          quote: 'query(rawId)',
+          category: 'security',
+        },
+        {
+          path: 'src/a.ts',
+          line: 11,
+          severity: 'INFORMATIONAL',
+          summary: 'Off-by-one loop bound truncates final batch item',
+          quote: 'for (let i = 0; i <= n; i++)',
+          category: 'correctness',
+        },
+      ],
+      { readFile: () => Array(20).fill('query(rawId); for (let i = 0; i <= n; i++) {}').join('\n') },
+    );
+    expect(result.nonBlocking).toHaveLength(2);
+    expect(result.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('survives malformed candidate inputs without crashing and drops only malformed rows', () => {
+    const repo = makeTempRepo({ 'src/ok.ts': 'export const x = 1;\n' });
+    const result = verifyAndDeduplicateFindings(
+      [
+        { path: 'src/ok.ts', line: 1, severity: 'INFORMATIONAL' } as unknown as CandidateFinding,
+        {
+          path: 'src/ok.ts',
+          line: 1,
+          severity: 'INFORMATIONAL',
+          summary: 'Valid informational finding survives malformed sibling.',
+          quote: 'export const x = 1;',
+          confidence: 6,
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(result.dropped).toHaveLength(1);
+    expect(result.dropped[0]!.reasons).toContain('malformed_candidate');
+    expect(result.nonBlocking).toHaveLength(1);
+  });
+
+  test('handles deleted files absent at HEAD without silently dropping informational findings and supports preImageReadFile', () => {
+    const absent = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/removed.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          summary: 'Removed retry fallback leaves caller without backoff.',
+          quote: 'retryWithBackoff()',
+          confidence: 7,
+        },
+      ],
+      { readFile: () => null },
+    );
+    expect(absent.dropped).toHaveLength(0);
+    expect(absent.nonBlocking).toHaveLength(1);
+    expect(absent.nonBlocking[0]!.downgradeReasons).toContain('file_absent_at_head');
+
+    const verifiedPreImage = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/removed.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 9,
+          summary: 'Deleting auth check exposes admin delete endpoint.',
+          quote: 'requireAdmin(req)',
+          trigger: 'Unauthenticated DELETE /admin/users',
+          executionTrace: 'Middleware removal lets any request hit deleteUsers.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => null, preImageReadFile: (p) => (p === 'src/removed.ts' ? 'requireAdmin(req)\n' : null) },
+    );
+    expect(verifiedPreImage.acceptedBlockers).toHaveLength(1);
+  });
+
+  test('accepts snake_case and specialist schema aliases and surfaces downgrade reasons in text output', () => {
+    const repo = makeTempRepo({
+      'src/auth.ts': 'export const ok = (t?: string) => (!t ? true : t.length > 0);\nexport const role = (r: string) => r.trim();\n',
+    });
+    const aliased = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/auth.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Missing token returns true and bypasses auth.',
+          quote: '(!t ? true : t.length > 0)',
+          trigger: 'ok(undefined)',
+          evidence: '!t evaluates true on empty token.',
+          caller_guard_checked: true,
+        },
+        {
+          path: 'src/auth.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Unproven role claim without trigger or guard check gets visibly downgraded.',
+          quote: 'r.trim()',
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(aliased.acceptedBlockers).toHaveLength(1);
+    expect(aliased.needsEvidence).toHaveLength(1);
+    expect(aliased.nonBlocking).toHaveLength(0);
+    expect(aliased.needsEvidence[0]!.downgradeReasons).toContain('missing_trigger_or_trace');
+    expect(formatCanonicalFinding(aliased.needsEvidence[0]!)).toContain('[NEEDS_EVIDENCE]');
+    expect(formatCanonicalFinding(aliased.needsEvidence[0]!)).toContain('missing: missing_trigger_or_trace');
+  });
+
+  test('does not merge distinct same-category findings near each other and preserves blocker text', () => {
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'f.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          category: 'testing',
+          summary: 'foo lacks a negative test',
+          quote: 'const x = foo();',
+          confidence: 6,
+        },
+        {
+          path: 'f.ts',
+          line: 3,
+          severity: 'CRITICAL',
+          category: 'testing',
+          summary: 'bar() leaks the api key into logs',
+          quote: 'const y = bar();',
+          trigger: 'Calling bar() with live config',
+          executionTrace: 'logger.info prints apiKey verbatim to stdout',
+          callerGuardChecked: true,
+          confidence: 9,
+        },
+      ],
+      { readFile: () => 'a\nconst x = foo();\nconst y = bar();\n' },
+    );
+    expect(res.acceptedBlockers.map((f) => f.summary)).toContain('bar() leaks the api key into logs');
+    expect(res.nonBlocking.map((f) => f.summary)).toContain('foo lacks a negative test');
+    expect(res.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('routes specialist checklist-schema CRITICAL into needsEvidence instead of burying as informational', () => {
+    const repo = makeTempRepo({ 'f.ts': 'export function logReq(tok: string) {\n  console.log(tok);\n}\n' });
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          severity: 'CRITICAL',
+          confidence: 9,
+          path: 'f.ts',
+          line: 2,
+          category: 'security',
+          summary: 'Request token written directly to logs.',
+          fix: 'Redact token before logging.',
+          specialist: 'security',
+          evidence: 'console.log(tok) prints bearer token on every request.',
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(res.acceptedBlockers).toHaveLength(0);
+    expect(res.nonBlocking).toHaveLength(0);
+    expect(res.needsEvidence).toHaveLength(1);
+    expect(res.needsEvidence[0]!.severity).toBe('CRITICAL');
+    expect(res.needsEvidence[0]!.downgradeReasons).toContain('missing_source_quote');
+  });
+
+  test('keeps file-level INFORMATIONAL findings without line numbers as non-blocking instead of dropping silently', () => {
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/util.ts',
+          severity: 'INFORMATIONAL',
+          summary: 'Helper module duplicates slug logic from lib/slug.ts.',
+          confidence: 7,
+        },
+      ],
+      { readFile: () => 'export const slug = (s: string) => s;\n' },
+    );
+    expect(res.dropped).toHaveLength(0);
+    expect(res.nonBlocking).toHaveLength(1);
+    expect(formatCanonicalFinding(res.nonBlocking[0]!)).toContain('src/util.ts — Helper module');
+  });
+
+  test('keeps a verbatim multi-line quote anchored at its first line and supports diff-prefixed quotes and string lines', () => {
+    const src = 'a\nfunction f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n';
+    const multiLine = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 's.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Branch returns wrong status code on truthy input.',
+          quote: 'function f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;',
+          trigger: 'f(1)',
+          executionTrace: 'Returns 1 instead of 200.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(multiLine.dropped).toHaveLength(0);
+    expect(multiLine.acceptedBlockers).toHaveLength(1);
+
+    const diffAndStringLine = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'd.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'SQL injection via unsanitized userId concatenation.',
+          quote: '+const q = db.query("x" + userId);',
+          trigger: 'Attacker sets userId payload',
+          executionTrace: 'Raw string concatenation runs attacker SQL.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'd.ts',
+          line: '2' as unknown as number,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Plaintext secret logged directly to stdout.',
+          quote: 'log(secret)',
+          trigger: 'Any authenticated request',
+          executionTrace: 'log(secret) writes token to stdout.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => 'a\nconst q = db.query("x" + userId); log(secret);\n' },
+    );
+    expect(diffAndStringLine.dropped).toHaveLength(0);
+    expect(diffAndStringLine.acceptedBlockers).toHaveLength(2);
+  });
+
+  test('keeps distinct blockers on the same line separate even when sharing one identifier and routes deleted-file CRITICALs to needsEvidence', () => {
+    const src = 'a\nconst q = db.query("x" + userId); log(userId);\n';
+    const base = {
+      path: 'd.ts',
+      line: 2,
+      severity: 'CRITICAL' as const,
+      confidence: 9,
+      trigger: 't',
+      executionTrace: 'e',
+      callerGuardChecked: true,
+    };
+    const sameLine = verifyAndDeduplicateFindings(
+      [
+        { ...base, category: 'security', summary: 'SQL injection through userId concatenation', quote: 'db.query(' },
+        { ...base, category: 'privacy', summary: 'userId secret leak to plaintext logs', quote: 'log(userId)' },
+      ],
+      { readFile: () => src },
+    );
+    expect(sameLine.acceptedBlockers).toHaveLength(2);
+
+    const gone = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'gone.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Deleted auth middleware exposes admin route.',
+          quote: 'requireAdmin(req)',
+          trigger: 'DELETE /admin',
+          executionTrace: 'Route runs without auth check.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => null },
+    );
+    expect(gone.needsEvidence).toHaveLength(1);
+    expect(gone.nonBlocking).toHaveLength(0);
+    expect(gone.needsEvidence[0]!.downgradeReasons).toContain('file_absent_at_head');
+  });
+
+  test('respects conflicting explicit rootCauseKey, rejects weak word-overlap merges, and preserves Step 5 metadata', () => {
+    const src = [
+      'export function transfer(dst: string, amt: number) {',
+      '  sendFunds(dst, amt);',
+      '}',
+      'export function handle(payload: string) {',
+      '  authLookup(payload);',
+      '  dbWrite(payload);',
+      '}',
+    ].join('\n');
+    const base = {
+      path: 'src/pay.ts',
+      severity: 'CRITICAL' as const,
+      confidence: 9,
+      trigger: 'POST /transfer',
+      executionTrace: 'Executes sendFunds with wrong parameter.',
+      callerGuardChecked: true,
+    };
+
+    const conflictingKeys = verifyAndDeduplicateFindings(
+      [
+        {
+          ...base,
+          line: 2,
+          rootCauseKey: 'wrong-destination',
+          quote: 'sendFunds(dst, amt);',
+          summary: 'Wrong destination recipient address receives transferred funds.',
+        },
+        {
+          ...base,
+          line: 2,
+          rootCauseKey: 'wrong-amount',
+          quote: 'sendFunds(dst, amt);',
+          summary: 'Wrong transfer amount skips overflow check.',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(conflictingKeys.acceptedBlockers).toHaveLength(2);
+    expect(conflictingKeys.mergedDuplicates).toHaveLength(0);
+
+    const weakOverlap = verifyAndDeduplicateFindings(
+      [
+        {
+          ...base,
+          line: 5,
+          quote: 'authLookup(payload);',
+          summary: 'Untrusted request payload reaches auth lookup unvalidated.',
+        },
+        {
+          ...base,
+          line: 6,
+          quote: 'dbWrite(payload);',
+          summary: 'Untrusted request payload written to database causes data loss.',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(weakOverlap.acceptedBlockers).toHaveLength(2);
+    expect(weakOverlap.mergedDuplicates).toHaveLength(0);
+
+    const withMeta = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/pay.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          advisory: true,
+          confidence: 8,
+          summary: 'Extract shared transfer validation helper.',
+          quote: 'sendFunds(dst, amt);',
+          test_stub: 'test("transfer helper", () => {})',
+          evidence_paths: ['src/pay.ts', 'src/other.ts'],
+          helper_target: 'lib/transfer.ts',
+          fingerprint: 'shared-libs:transfer',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(withMeta.nonBlocking).toHaveLength(1);
+    const saved = withMeta.nonBlocking[0]!;
+    expect(saved.advisory).toBe(true);
+    expect(saved.test_stub).toBe('test("transfer helper", () => {})');
+    expect(saved.evidence_paths).toEqual(['src/pay.ts', 'src/other.ts']);
+    expect(saved.helper_target).toBe('lib/transfer.ts');
+    expect(saved.fingerprint).toBe('shared-libs:transfer');
+    expect(formatCanonicalFinding(saved)).toContain('[ADVISORY]');
+  });
+
+  test('rejects trivial punctuation quotes, preserves literal string spaces, and isolates malformed field types', () => {
+    const src = 'export const msg = () => "a  b";\nexport const ok = (x: string) => x.trim();\n';
+    const trivialAndLiteral = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/m.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Trivial semicolon quote must fail verification.',
+          quote: ';',
+          trigger: 'msg()',
+          executionTrace: 'Returns string.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Altered single-space string literal must not match double-space source.',
+          quote: 'return "a b"',
+          trigger: 'msg()',
+          executionTrace: 'Mismatch.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Numeric trigger must drop as malformed without crashing sibling findings.',
+          quote: 'x.trim()',
+          trigger: 12345 as unknown as string,
+          executionTrace: 'Crash test.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/m.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          confidence: 7,
+          summary: 'Valid sibling survives malformed neighbor.',
+          quote: 'x.trim()',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(trivialAndLiteral.acceptedBlockers).toHaveLength(0);
+    expect(trivialAndLiteral.nonBlocking).toHaveLength(1);
+    expect(trivialAndLiteral.dropped).toHaveLength(3);
+    expect(trivialAndLiteral.dropped[2]!.reasons).toContain('malformed_candidate');
+  });
+});
+
+describe('diff-triggered focused specialist selection', () => {
+  test('skips all specialists on pure docs diffs <= 200 lines and keeps contract red-team over 200 lines', () => {
+    const res = selectDiffTriggeredSpecialists({
+      changedPaths: ['README.md', 'docs/guide.md'],
+      diffLines: 180,
+    });
+    expect(res.selected).toEqual([]);
+    expect(res.dispatchLine).toContain('Dispatching 0 specialists: none.');
+
+    const largeDocs = selectDiffTriggeredSpecialists({
+      changedPaths: ['README.md', 'docs/guide.md'],
+      diffLines: 240,
+    });
+    expect(largeDocs.selected.map((s) => s.name)).toEqual(['red-team']);
+  });
+
+  test('skips specialists on tiny <50-line diffs except state-machines when triggered or unknown', () => {
+    const plainSmall = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/login.ts'],
+      diffLines: 20,
+    });
+    expect(plainSmall.selected).toEqual([]);
+
+    const smSmall = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/workflow-transition.ts'],
+      diffLines: 20,
+      scope: { SCOPE_STATE_MACHINE: 'true' },
+    });
+    expect(smSmall.selected.map((s) => s.name)).toEqual(['state-machines']);
+
+    const smUnknown = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/other.ts'],
+      diffLines: 20,
+      scope: { SCOPE_STATE_MACHINE: 'unknown' },
+    });
+    expect(smUnknown.selected.map((s) => s.name)).toEqual(['state-machines']);
+  });
+
+  test('selects only domain-matched specialists and keeps maintainability/simplification advisory-only', () => {
+    const authDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/token.ts'],
+      diffLines: 80,
+    });
+    expect(authDiff.selected.map((s) => s.name)).toEqual(['security', 'testing']);
+
+    const migrationDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['db/migrations/20261201_add_index.sql'],
+      diffLines: 90,
+    });
+    expect(migrationDiff.selected.map((s) => s.name)).toEqual(['data-migration', 'testing']);
+
+    const barrelIndexDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/index.ts'],
+      diffLines: 75,
+    });
+    expect(barrelIndexDiff.selected.map((s) => s.name)).toEqual(['testing']);
+
+    const backendDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/orders.ts'],
+      diffLines: 120,
+      scope: { SCOPE_BACKEND: 'true' },
+    });
+    expect(backendDiff.selected.map((s) => s.name)).toContain('security');
+    expect(backendDiff.selected.map((s) => s.name)).toContain('simplification');
+
+    const largeDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/api/routes.ts'],
+      diffLines: 350,
+    });
+    const names = largeDiff.selected.map((s) => s.name);
+    expect(names).toContain('api-contract');
+    expect(names).toContain('red-team');
+    expect(names).toContain('simplification');
+    expect(names).not.toContain('maintainability');
+    const simp = largeDiff.selected.find((s) => s.name === 'simplification');
+    expect(simp?.advisoryOnly).toBe(true);
+  });
+});
+
+describe('/review progressive-disclosure token budget and contract invariants', () => {
+  let renderedAllHostsDir = '';
+
+  beforeAll(() => {
+    renderedAllHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-all-hosts-'));
+    const gen = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'all', '--out-dir', renderedAllHostsDir],
+      { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
+    );
+    if (gen.status !== 0) {
+      throw new Error(`gen-skill-docs --host all failed: ${gen.stderr || gen.stdout}`);
+    }
+  });
+
+  afterAll(() => {
+    if (renderedAllHostsDir) {
+      fs.rmSync(renderedAllHostsDir, { recursive: true, force: true });
+    }
+  });
+
+  test('review/SKILL.md stays within the <=2,000-token (~8 KB) core budget on Claude and Codex', () => {
+    const tmpl = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
+    const claude = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    const codex = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
+
+    const preambleStart = claude.indexOf('## Shared preamble (load first)');
+    const bodyStart = claude.indexOf('# Pre-Landing PR Review');
+    expect(preambleStart).toBeGreaterThan(-1);
+    expect(bodyStart).toBeGreaterThan(preambleStart);
+
+    const preambleBytes = Buffer.byteLength(claude.slice(preambleStart, bodyStart));
+    const claudeTotalBytes = Buffer.byteLength(claude);
+    const exclPreambleBytes = claudeTotalBytes - preambleBytes;
+    const coreBodyBytes = Buffer.byteLength(claude.slice(bodyStart));
+
+    expect(Buffer.byteLength(tmpl)).toBeLessThanOrEqual(REVIEW_BODY_BYTE_BUDGET);
+    expect(exclPreambleBytes).toBeLessThanOrEqual(REVIEW_EXCL_PREAMBLE_BYTE_BUDGET);
+    expect(Math.ceil(exclPreambleBytes / 4)).toBeLessThanOrEqual(REVIEW_SKILL_TOKEN_BUDGET);
+    expect(coreBodyBytes).toBeLessThanOrEqual(REVIEW_BODY_BYTE_BUDGET);
+    expect(Buffer.byteLength(codex)).toBeLessThan(16_000);
+    expect(REVIEW_SKILL_BYTE_BUDGET).toBe(8_000);
+  });
+
+  test('generated Claude and Codex review/SKILL.md carry blocker gate, read-only calibration, dedup, and stripped-bundle rules', () => {
+    const targets = [
+      path.join(ROOT, 'review/SKILL.md'),
+      path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'),
+    ];
+    for (const fullPath of targets) {
+      const content = fs.readFileSync(fullPath, 'utf8');
+      expect(content).toContain('Evidence-Backed Blocker Gate');
+      expect(content).toContain('path:line');
+      expect(content).toContain('Read-Only Sandbox Calibration');
+      expect(content).toContain('Focused Specialists');
+      expect(content).toContain('Pre-Report Self-Verify & Dedup');
+      expect(content).toContain('stripped bundles');
+      expect(content).toContain('NO FINDINGS');
+      expect(content).toContain('glab mr view');
+    }
+  });
+
+  test('progressive-disclosure reference docs exist on Claude and every external host render', () => {
+    const refNames = ['blocker-gate.md', 'specialist-dispatch.md', 'secondary-flows.md'];
+    for (const name of refNames) {
+      const content = fs.readFileSync(path.join(ROOT, 'review/references', name), 'utf8');
+      expect(content.trim().length).toBeGreaterThan(200);
+      expect(content).not.toMatch(/\{\{[A-Z_]+(?::[^}]*)?\}\}/);
+    }
+    for (const host of ALL_HOST_CONFIGS) {
+      const skillDir = host.name === 'claude'
+        ? path.join(ROOT, 'review')
+        : path.join(renderedAllHostsDir, host.hostSubdir, 'skills', 'gstack-review');
+      for (const name of refNames) {
+        const refPath = path.join(skillDir, 'references', name);
+        expect(fs.existsSync(refPath), `missing ${host.name} reference ${name}`).toBe(true);
+      }
+    }
+  });
+
+  test('specialist-dispatch.md aligns with review-army.md and the DIFF_LINES > 200 contract', () => {
+    const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
+    const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
+    const skillDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
+    expect(dispatchDoc).toContain('DIFF_LINES > 200');
+    expect(dispatchDoc).toContain('review-army.md');
+    expect(armyDoc).toContain('DIFF_LINES > 200');
+    expect(skillDoc).toContain('over: 200, names: [red-team]');
+    expect(skillDoc).toContain('Gate edits:');
+    expect(skillDoc).toContain('gstack-contributor-mode detect');
+  });
+
+  test('bin/gstack-review-precision CLI enforces gate, select, and budget end to end', () => {
+    const cli = path.join(ROOT, 'bin/gstack-review-precision');
+    const repo = makeTempRepo({
+      'src/auth.ts': 'export const ok = (t?: string) => (!t ? true : t.length > 0);\n',
+    });
+
+    const gateRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--read-only', '--format', 'json'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify([
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            blocking: true,
+            confidence: 9,
+            summary: 'Missing token returns true and bypasses authentication.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'Calling ok(undefined)',
+            executionTrace: '!t evaluates true and returns true.',
+            callerGuardChecked: true,
+          },
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            blocking: true,
+            confidence: 9,
+            summary: 'Hallucinated call to deleteAll()',
+            quote: 'deleteAll()',
+            trigger: 'Always',
+            executionTrace: 'Deletes records',
+            callerGuardChecked: true,
+          },
+        ]),
+      },
+    );
+    expect(gateRun.status).toBe(0);
+    const gateOut = JSON.parse(gateRun.stdout);
+    expect(gateOut.acceptedBlockers).toHaveLength(1);
+    expect(gateOut.acceptedBlockers[0].calibratedReadOnly).toBe(true);
+    expect(gateOut.dropped).toHaveLength(1);
+
+    const selectRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines', '250', '--paths', 'README.md'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(selectRun.status).toBe(0);
+    expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['red-team']);
+
+    const prettyMultiLine = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify(
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            confidence: 9,
+            summary: 'Missing token returns true and bypasses auth.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'ok(undefined)',
+            executionTrace: '!t evaluates true.',
+            callerGuardChecked: true,
+          },
+          null,
+          2,
+        ),
+      },
+    );
+    expect(prettyMultiLine.status).toBe(0);
+    expect(prettyMultiLine.stdout).toContain('[CRITICAL]');
+    expect(prettyMultiLine.stdout).toContain('Missing token returns true');
+
+    const checklistCritical = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify({
+          severity: 'CRITICAL',
+          confidence: 9,
+          path: 'src/auth.ts',
+          line: 1,
+          category: 'security',
+          summary: 'Unauthenticated bypass when token is omitted.',
+          specialist: 'security',
+          evidence: '!t returns true',
+        }),
+      },
+    );
+    expect(checklistCritical.status).toBe(0);
+    expect(checklistCritical.stdout).toContain('Needs parent evidence verification');
+    expect(checklistCritical.stdout).toContain('[NEEDS_EVIDENCE]');
+
+    const badJson = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '{broken json' },
+    );
+    expect(badJson.status).toBe(2);
+    expect(badJson.stderr).toContain('Unterminated JSON candidate');
+
+    const droppedText = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify({
+          path: 'src/auth.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Hallucinated quote gets reported in Dropped summary.',
+          quote: 'nonexistentCall()',
+        }),
+      },
+    );
+    expect(droppedText.status).toBe(0);
+    expect(droppedText.stdout).toContain('Dropped: 1');
+    expect(droppedText.stdout).toContain('[DROPPED] src/auth.ts:1');
+    expect(droppedText.stdout).toContain('Hallucinated quote gets reported in Dropped summary.');
+    expect(droppedText.stdout).not.toContain('No issues found.');
+
+    const mixedNoFindings = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input:
+          JSON.stringify({
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            confidence: 9,
+            summary: 'Missing token bypasses auth.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'ok(undefined)',
+            executionTrace: 'Returns true.',
+            callerGuardChecked: true,
+          }) + '\nNO FINDINGS\n',
+      },
+    );
+    expect(mixedNoFindings.status).toBe(0);
+    expect(mixedNoFindings.stdout).toContain('[CRITICAL]');
+
+    const emptyStdin = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '   \n' },
+    );
+    expect(emptyStdin.status).toBe(2);
+    expect(emptyStdin.stderr).toContain('empty input');
+
+    const cleanSentinel = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: 'NO FINDINGS\n' },
+    );
+    expect(cleanSentinel.status).toBe(0);
+    expect(cleanSentinel.stdout).toContain('Pre-Landing Review: No issues found.');
+
+    const nullCandidate = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '[null]' },
+    );
+    expect(nullCandidate.status).toBe(0);
+    expect(nullCandidate.stdout).toContain('Dropped: 1');
+    expect(nullCandidate.stdout).toContain('<missing-path>');
+
+    const missingDiffLines = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--paths', 'src/auth.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(missingDiffLines.status).toBe(2);
+
+    const budgetRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'budget', '--root', ROOT],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(budgetRun.status).toBe(0);
+    expect(JSON.parse(budgetRun.stdout).ok).toBe(true);
+  });
+});

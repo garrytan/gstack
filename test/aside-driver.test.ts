@@ -413,12 +413,26 @@ describe('browser fallback ({{BROWSE_FALLBACK}})', () => {
 });
 
 describe('web research ({{ASIDE_RESEARCH}})', () => {
-  /** Top-level skill templates that paste the placeholder. */
-  const carriers = fs.readdirSync(ROOT, { withFileTypes: true })
+  /** Top-level skills whose SKILL.md.tmpl or carved sections/*.md.tmpl paste the placeholder. */
+  const carrierEntries = fs.readdirSync(ROOT, { withFileTypes: true })
     .filter(d => d.isDirectory() && fs.existsSync(path.join(ROOT, d.name, 'SKILL.md.tmpl')))
-    .map(d => d.name)
-    .filter(name => fs.readFileSync(path.join(ROOT, name, 'SKILL.md.tmpl'), 'utf-8').includes('{{ASIDE_RESEARCH}}'))
-    .sort();
+    .flatMap(d => {
+      const top = path.join(ROOT, d.name, 'SKILL.md.tmpl');
+      if (fs.readFileSync(top, 'utf-8').includes('{{ASIDE_RESEARCH}}')) {
+        return [{ skill: d.name, renderedRel: path.join(d.name, 'SKILL.md') }];
+      }
+      const secDir = path.join(ROOT, d.name, 'sections');
+      if (fs.existsSync(secDir)) {
+        for (const f of fs.readdirSync(secDir).filter(f => f.endsWith('.md.tmpl')).sort()) {
+          if (fs.readFileSync(path.join(secDir, f), 'utf-8').includes('{{ASIDE_RESEARCH}}')) {
+            return [{ skill: d.name, renderedRel: path.join(d.name, 'sections', f.replace(/\.tmpl$/, '')) }];
+          }
+        }
+      }
+      return [];
+    })
+    .sort((a, b) => a.skill.localeCompare(b.skill));
+  const carriers = carrierEntries.map(e => e.skill);
 
   test('is registered and opens with its own section heading', () => {
     expect(RESOLVERS.ASIDE_RESEARCH).toBe(generateAsideResearch);
@@ -474,8 +488,8 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
     expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review', 'review']));
-    for (const skill of carriers) {
-      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+    for (const { skill, renderedRel } of carrierEntries) {
+      const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });
       expect({ skill, hasFallbackLine: md.includes('Search unavailable — proceeding with in-distribution knowledge only.') }).toEqual({ skill, hasFallbackLine: true });
       const routing = generateAsideResearch({ ...ctx, skillName: skill });

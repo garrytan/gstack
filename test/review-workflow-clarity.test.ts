@@ -12,7 +12,10 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { between, compact, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 const root = join(import.meta.dir, '..');
-const skill = readFileSync(join(root, 'review/SKILL.md.tmpl'), 'utf8');
+const skeleton = readFileSync(join(root, 'review/SKILL.md.tmpl'), 'utf8');
+const fullWorkflow = readFileSync(join(root, 'review/sections/full-workflow.md.tmpl'), 'utf8');
+const planCompletionTmpl = readFileSync(join(root, 'review/sections/plan-completion.md.tmpl'), 'utf8');
+const skill = fullWorkflow;
 const adversarial = readFileSync(join(root, 'review/sections/adversarial.md.tmpl'), 'utf8');
 
 test('review audits deliverables before deferring behavioral plan checks to the QA preflight', () => {
@@ -53,10 +56,17 @@ test('Review audit and prior-Skip clarifications do not route Ship through Revie
 });
 
 test('review collects every source before its single parent fix phase', () => {
+  const skeletonMarkers = [
+    '## Step 4: Critical pass', '{{SECTION:review-army}}',
+    '{{SECTION:adversarial}}', '## Step 5: Fix-First Review',
+    '## Step 5.8: Persist Eng Review result',
+  ];
+  const skelPos = skeletonMarkers.map(marker => skeleton.indexOf(marker));
+  expect(skelPos.every(position => position >= 0)).toBe(true);
+  expect(skelPos).toEqual([...skelPos].sort((a, b) => a - b));
   const markers = [
     '## Step 4: Critical pass', '### TODOS cross-reference',
-    '### Documentation staleness check', '{{SECTION:review-army}}',
-    '{{QA_REVIEW}}', '{{SECTION:adversarial}}',
+    '### Documentation staleness check', '{{QA_REVIEW}}',
     '## Step 5: Fix-First Review', '{{CROSS_REVIEW_DEDUP}}',
     '### Step 5a:', '### Step 5b:', '### Step 5c:', '### Step 5d:',
     '## Step 5.8: Persist Eng Review result',
@@ -95,14 +105,16 @@ test('review defines QA confidence, severity, impact selection and numeric versi
 });
 
 test('review emits scope check after the plan audit and before the checklist', () => {
-  const markers = [
-    '{{SCOPE_DRIFT}}', '{{SECTION:plan-completion}}',
+  const skelMarkers = [
+    '{{SECTION:plan-completion}}',
     '## Step 2: Read the checklist',
   ];
-  const positions = markers.map(marker => skill.indexOf(marker));
+  const positions = skelMarkers.map(marker => skeleton.indexOf(marker));
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  const audit = readFileSync(join(root, 'review/sections/plan-completion.md'), 'utf8').replace(/\s+/g, ' ');
+  expect(planCompletionTmpl.indexOf('{{SCOPE_DRIFT}}')).toBeGreaterThan(-1);
+  expect(planCompletionTmpl.indexOf('{{SCOPE_DRIFT}}')).toBeLessThan(planCompletionTmpl.indexOf('{{PLAN_COMPLETION_AUDIT_REVIEW}}'));
+  expect(skeleton).not.toContain('Finish Step 1.5 here');
   expect(skill).not.toContain('Finish Step 1.5 here');
 });
 
@@ -178,7 +190,7 @@ test('review prepares context and deduplicates before classifying findings', () 
 
 test('review owns the complete persistence contract after the adversarial read', () => {
   const step = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result'));
-  expect(skill.indexOf('{{SECTION:adversarial}}')).toBeLessThan(skill.indexOf('## Step 5.8: Persist Eng Review result'));
+  expect(skeleton.indexOf('{{SECTION:adversarial}}')).toBeLessThan(skeleton.indexOf('## Step 5.8: Persist Eng Review result'));
   expect(adversarial).not.toContain('### Before persisting Eng Review (Step 5.8)');
   for (const token of [
     'repeat Steps 3–5', 'at most 3 fix cycles', 'original `evidence_paths`/`helper_target`',
@@ -232,8 +244,14 @@ test('caller QA defines execution, evidence ownership and report adaptation befo
 test('review section index follows the actual pre-fix execution order', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'review/sections/manifest.json'), 'utf8'));
   expect(manifest.sections.map((section: { id: string }) => section.id)).toEqual([
-    'plan-completion', 'review-army', 'adversarial', 'shared-code-reuse',
+    'plan-completion', 'full-workflow', 'review-army', 'adversarial', 'shared-code-reuse',
   ]);
+});
+
+test('review Step 1 keeps gstack-contributor-mode detect so outside PRs stay evidence-gated', () => {
+  const rendered = readFileSync(join(root, 'review/SKILL.md'), 'utf8');
+  expect(rendered).toContain('gstack-contributor-mode detect');
+  expect(rendered).toContain('CONTRIBUTOR_MODE: on');
 });
 
 test('review finalization ownership: initialize invocation state and capture the core token before reading', () => {
@@ -250,9 +268,9 @@ test('review finalization ownership: initialize invocation state and capture the
 });
 
 test('review finalization ownership: late findings use Fix-First before the bounded parent transition', () => {
+  expect(skeleton.indexOf('{{SECTION:adversarial}}')).toBeLessThan(skeleton.indexOf('## Step 5: Fix-First Review'));
   const flat = skill.replace(/\s+/g, ' ');
   const markers = [
-    '{{SECTION:adversarial}}',
     '## Step 5: Fix-First Review',
     'Structured approval does not waive advisory/test_stub ASK gates',
     '## Step 5.8: Persist Eng Review result',
@@ -590,7 +608,7 @@ test('review keeps its smoke-clock, setup-authority, plan-gate and findings-sour
 // and /review's completion, never a pass.
 test('ship and review count unverified or unavailable outside reviews as missing coverage', () => {
   const read = (rel: string) => readFileSync(join(import.meta.dir, '..', rel), 'utf-8').replace(/\s+/g, ' ');
-  for (const rel of ['ship/SKILL.md', 'ship/sections/pr-body.md', 'review/SKILL.md']) {
+  for (const rel of ['ship/SKILL.md', 'ship/sections/pr-body.md', 'review/sections/full-workflow.md']) {
     expect(read(rel)).toMatch(/`unverified` or `unavailable` is (listed as )?missing coverage[^.]*never (as )?(a )?pass/i);
   }
 });

@@ -901,7 +901,8 @@ describe('Antigravity CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toMatch(/\.gemini\/(?:config\/)?skills/);
     }
-    expect(read('gstack-review')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
+    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/antigravity-cli/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host agy --refresh-registered');
   });
@@ -944,7 +945,8 @@ describe('Gemini CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toContain('antigravity-cli/skills');
     }
-    expect(read('gstack-review')).toContain('_r=~/.gemini/skills/gstack');
+    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/.gemini/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host gemini --refresh-registered');
   });

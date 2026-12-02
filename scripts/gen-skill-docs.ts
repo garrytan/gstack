@@ -1104,6 +1104,17 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
               GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
           }
         }
+        if (skillDir === 'review' && host !== 'claude') {
+          const refsDir = path.join(ROOT, 'review', 'references');
+          if (fs.existsSync(refsDir)) {
+            for (const name of fs.readdirSync(refsDir).sort()) {
+              if (!name.endsWith('.md')) continue;
+              const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
+              emit(path.join(path.dirname(result.outputPath), 'references', name),
+                GENERATED_HEADER.replace('{{SOURCE}}', `review/references/${name}`) + applyHostRewrites(body, hostConfig), 'asset', host);
+            }
+          }
+        }
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
           for (const name of fs.readdirSync(assetsDir).sort()) {

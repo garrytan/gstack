@@ -1,5 +1,5 @@
 {
-  "_comment": "Generated SKILL.md files over the limit, pinned at their exact character count (#3199). test/skill-md-size-guard.test.ts fails when a pinned skill grows past its pin or shrinks below it: lower the pin when a skill shrinks and delete it once the skill is within the limit. Raising a pin is an owner decision. The shared-preamble hoist (GSTA-96) moved every tier 2+ skill's shared preamble into sections/preamble.md; the pins below are what remains. GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): 30 pins raised to their measured sizes for the user-reported fix #4366 (the Aside probe reports a closed app); #3924 changes only the /codex skill. GSTA-812 (2026-11-22, Captain GStack Minder ruling A): 27 pins raised by 90 to their measured sizes for #3924, where the shared second-model review boundary reads the repository agents/ folder. GST-3654 (2026-11-24, Garry \"Do it\" on B1): 51 pins raised by 7 to 35 to their measured sizes because gstack's shipping skill now installs as /gstack-ship (Claude Code reserves ship for its own built-in, #4775), so every line that names the command grows by 7. GST-4723 / B1.2a (2026-12-01, Garry \"do it\" on scale-v2): pulling preamble.md off the hot path into the <=350-token lean stub shrank all 51 pinned skills by 7,115-18,220 chars; 42 pins strictly lowered to exact new sizes and 9 dropped below 100,000 chars and were deleted.",
+  "_comment": "Generated SKILL.md files over the limit, pinned at their exact character count (#3199). test/skill-md-size-guard.test.ts fails when a pinned skill grows past its pin or shrinks below it: lower the pin when a skill shrinks and delete it once the skill is within the limit. Raising a pin is an owner decision. The shared-preamble hoist (GSTA-96) moved every tier 2+ skill's shared preamble into sections/preamble.md; the pins below are what remains. GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): 30 pins raised to their measured sizes for the user-reported fix #4366 (the Aside probe reports a closed app); #3924 changes only the /codex skill. GSTA-812 (2026-11-22, Captain GStack Minder ruling A): 27 pins raised by 90 to their measured sizes for #3924, where the shared second-model review boundary reads the repository agents/ folder. GST-3654 (2026-11-24, Garry \"Do it\" on B1): 51 pins raised by 7 to 35 to their measured sizes because gstack's shipping skill now installs as /gstack-ship (Claude Code reserves ship for its own built-in, #4775), so every line that names the command grows by 7. #4994 carved review/SKILL.md below 100,000 chars on all hosts (deleting the 5 */gstack-review pins). GST-4723 / B1.2a (2026-12-01, Garry \"do it\" on scale-v2): pulling preamble.md off the hot path into the <=350-token lean stub shrank all remaining pinned skills by 7,115-18,220 chars; 37 pins strictly lowered to exact new sizes and 9 dropped below 100,000 chars and were deleted.",
   "limit": 100000,
   "pins": {
     "agy/gstack-autoplan": 101747,
@@ -17,12 +17,10 @@
     "cursor/gstack-autoplan": 100474,
     "cursor/gstack-plan-devex-review": 105474,
     "cursor/gstack-plan-eng-review": 125072,
-    "cursor/gstack-review": 113749,
     "factory/gstack-autoplan": 102740,
     "factory/gstack-plan-design-review": 102487,
     "factory/gstack-plan-devex-review": 108825,
     "factory/gstack-plan-eng-review": 128168,
-    "factory/gstack-review": 117506,
     "gbrain/gstack-autoplan": 100574,
     "gbrain/gstack-plan-eng-review": 107322,
     "gemini/gstack-autoplan": 101032,
@@ -33,16 +31,13 @@
     "kiro/gstack-autoplan": 100272,
     "kiro/gstack-plan-devex-review": 105350,
     "kiro/gstack-plan-eng-review": 124958,
-    "kiro/gstack-review": 113605,
     "openclaw/gstack-autoplan": 100680,
     "openclaw/gstack-plan-eng-review": 106104,
     "opencode/gstack-autoplan": 101171,
     "opencode/gstack-plan-devex-review": 106030,
     "opencode/gstack-plan-eng-review": 125604,
-    "opencode/gstack-review": 114311,
     "slate/gstack-autoplan": 100373,
     "slate/gstack-plan-devex-review": 105412,
-    "slate/gstack-plan-eng-review": 125015,
-    "slate/gstack-review": 113677
+    "slate/gstack-plan-eng-review": 125015
   }
 }

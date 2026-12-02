@@ -853,10 +853,26 @@ export function loadedInstructions(file: string): string {
 
 export function reviewLifecycleInstructions(f: SharedLibsFixture): string {
   const root = SHARED_LIBS_ROOT;
-  const core = extractSkillSections(path.join(root, 'review'), [
-    'Step 3: Get the diff', 'Step 4: Critical pass (core review)',
-    'Step 5: Fix-First Review', 'Step 5.8: Persist Eng Review result',
-  ]);
+  const skillRaw = fs.readFileSync(path.join(root, 'review/SKILL.md'), 'utf8');
+  const frontmatterEnd = skillRaw.indexOf('\n---\n', 4);
+  const frontmatter = frontmatterEnd > 0 ? skillRaw.slice(0, frontmatterEnd + 5) : '';
+  const fullWorkflow = fs.readFileSync(path.join(root, 'review/sections/full-workflow.md'), 'utf8');
+  const sharedReuse = fs.readFileSync(path.join(root, 'review/sections/shared-code-reuse.md'), 'utf8');
+  const core = [
+    frontmatter,
+    '',
+    sliceBetween(fullWorkflow, '## Step 3: Get the diff', '## Step 3.4:'),
+    '',
+    sliceBetween(fullWorkflow, '## Step 4: Critical pass (core review)', '## Confidence Calibration')
+      .replace(
+        'Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.',
+        sharedReuse,
+      ),
+    '',
+    sliceBetween(fullWorkflow, '## Step 5: Fix-First Review', '## Step 5.8: Persist Eng Review result'),
+    '',
+    fullWorkflow.slice(fullWorkflow.indexOf('## Step 5.8: Persist Eng Review result')),
+  ].join('\n');
   const army = fs.readFileSync(path.join(root, 'review/sections/review-army.md'), 'utf8');
   const merge = sliceBetween(army, '### Step 4.6: Collect and merge findings', '### Red Team dispatch');
   if (!core.includes('snapshot_covered_paths') || !core.includes('COMPLETED')

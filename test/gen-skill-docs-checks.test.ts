@@ -63,6 +63,12 @@ describe('generator artifact and dry-run contract', () => {
         relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-qa/references/worst-case-values.md`,
         kind: 'asset' as const, host,
       })),
+      ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'review')).flatMap(host =>
+        ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md'].map(file => ({
+          relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-review/references/${file}`,
+          kind: 'asset' as const, host,
+        })),
+      ),
       ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'design-shotgun')).map(host => ({
         relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-design-shotgun/assets/variant-switcher.js`,
         kind: 'asset' as const, host,
