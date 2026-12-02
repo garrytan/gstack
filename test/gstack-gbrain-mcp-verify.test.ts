@@ -393,26 +393,44 @@ describe('gstack-gbrain-mcp-verify', () => {
     }
   });
 
-  test.each(['compat32', 'compat42'])('REGRESSION: escaping stays intact under bash -O %s (macOS /bin/bash 3.2 parity)', (compatOpt) => {
+  test('REGRESSION: escaping and POSIX chmod work on native bash (including macOS /bin/bash 3.2) and supported compat modes', () => {
     const initBody =
       'event: message\ndata: {"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"gbrain","version":"0.27.1"}},"jsonrpc":"2.0","id":1}';
     makeFakeCurl({ httpCode: '200', bodyOnInit: initBody });
 
+    // Always test native bash (which IS Bash 3.2 on stock macOS), plus any
+    // compat32/compat42 emulation modes this host's bash supports.
+    const modes: Array<{ label: string; args: string[] }> = [{ label: 'native', args: [VERIFY_BIN, 'https://example.com/mcp'] }];
+    for (const opt of ['compat32', 'compat42']) {
+      const probe = spawnSync('bash', ['-c', `shopt -p ${opt} >/dev/null 2>&1`], {
+        encoding: 'utf-8',
+        timeout: 10_000,
+      });
+      if (probe.status === 0) {
+        modes.push({ label: opt, args: ['-O', opt, VERIFY_BIN, 'https://example.com/mcp'] });
+      }
+    }
+
     const tok = 'a\\b"c&d';
-    const r = spawnSync('bash', ['-O', compatOpt, VERIFY_BIN, 'https://example.com/mcp'], {
-      env: {
-        ...process.env,
-        PATH: `${fakeBinDir}:${process.env.PATH}`,
-        GBRAIN_MCP_TOKEN: tok,
-        TMPDIR: tmpDir,
-        GSTACK_HOME: tmpDir,
-      },
-      encoding: 'utf-8',
-      timeout: 30_000,
-    });
-    expect(r.status, r.stderr).toBe(0);
-    const cfgLog = fs.readFileSync(curlConfigLog, 'utf-8');
-    expect(cfgLog).toContain('CFG_BODY=header = "Authorization: Bearer a\\\\b\\"c&d"\n');
+    for (const mode of modes) {
+      fs.writeFileSync(curlConfigLog, '');
+      const r = spawnSync('bash', mode.args, {
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}:${process.env.PATH}`,
+          GBRAIN_MCP_TOKEN: tok,
+          TMPDIR: tmpDir,
+          GSTACK_HOME: tmpDir,
+          // Exercise strict POSIX option parsing on chmod (catches `chmod 600 -- file`).
+          POSIXLY_CORRECT: '1',
+        },
+        encoding: 'utf-8',
+        timeout: 30_000,
+      });
+      expect(r.status, `mode=${mode.label}: ${r.stderr}`).toBe(0);
+      const cfgLog = fs.readFileSync(curlConfigLog, 'utf-8');
+      expect(cfgLog).toContain('CFG_BODY=header = "Authorization: Bearer a\\\\b\\"c&d"\n');
+    }
   });
 
   test('USAGE: missing GBRAIN_MCP_TOKEN env exits 2', () => {

@@ -128,7 +128,7 @@ _escape_curl_config() {
 ESCAPED_TOKEN=""
 _escape_curl_config "$GBRAIN_MCP_TOKEN"
 AUTH_CFG=$(umask 077 && mktemp "${TMPDIR:-/tmp}/gstack-mcp-auth.XXXXXX")
-chmod 600 -- "$AUTH_CFG"
+chmod -- 600 "$AUTH_CFG"
 builtin printf 'header = "Authorization: Bearer %s"\n' "$ESCAPED_TOKEN" > "$AUTH_CFG"
 unset ESCAPED_TOKEN
 

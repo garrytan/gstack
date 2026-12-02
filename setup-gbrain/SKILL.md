@@ -689,21 +689,25 @@ collect it with the secret-read helper and list orphan Supabase projects.
 Never type the PAT into a command; the helper reads it from the environment:
 
 ```bash
-# We don't rely on a stored PAT.
+# We don't rely on a stored PAT. Clear SUPABASE_API_BASE so an ambient test
+# endpoint cannot receive the newly entered production PAT.
 . ~/.claude/skills/gstack/bin/gstack-gbrain-lib.sh
 read_secret_to_env SUPABASE_ACCESS_TOKEN "Paste PAT: " || exit 1
-orphans=$(~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision list-orphans --json)
+orphans=$(SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision list-orphans --json)
 ```
 
 `list-orphans` returns `{ "active_ref", "orphans": [...] }` (projects named
-starting with `gbrain`, excluding the active `~/.gbrain/config.json` ref).
+starting with `gbrain`, excluding `active_ref` when resolved from
+`GBRAIN_HOME`/`~/.gbrain/config.json`). If `active_ref` is `null`, the
+active brain could not be identified — treat every listed project as
+potentially active and require a second explicit confirmation before deletion.
 For each orphan, AskUserQuestion per project: "Delete orphan project
 `<ref>` (`<name>`, created `<created_at>`)?" — NEVER batch; per-project
 confirm is a one-way door.
 
 On confirmed delete:
 ```bash
-~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision delete-project "$REF" --json
+SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision delete-project "$REF" --json
 ```
 
 Never delete the active brain without a second explicit confirmation.
