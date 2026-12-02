@@ -267,14 +267,18 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 ```
 
 `classify` emits deterministic JSON containing `tier` (`none | tier1_preflight | tier2_midflight`),
-`trigger`, `escalate`, `audit_models`, `build_model`, `review_model`, `cap_usd`, `max_hops`,
+`trigger`, `escalate`, `audit_models`, `audit_model_ids`, `build_model`, `build_model_id`,
+`review_model`, `review_model_id`, `review_cross_family`, `cap_usd`, `max_hops`, `next_hops`,
 `tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`
-(`no_inputs` when invoked with no paths, tags, or mid-flight signals).
+(`no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
+when only a custom Bedrock/Vertex/Foundry/base-URL endpoint is detected without `--providers`).
+Pass `--builder-provider <anthropic|openai|google>` when classifying an already-built diff so
+`review_model_id` is selected from a different provider family than the builder.
 
 ### Guardrails
 
-- **Per-leg budget cap:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (and `<$5` for the read-only preflight audit).
-- **Maximum hops:** `max_hops` is `2`. When `--hops >= 2`, `classify` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
+- **Per-leg budget cap:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`.
+- **Maximum hops:** `classify` is stateless and writes nothing to disk; callers pass incremented `--hops <n>` (using `next_hops`) on repeat invocations. `max_hops` is `2`, and `--hops >= 2` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
 - **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
 
 ## Reasoning effort

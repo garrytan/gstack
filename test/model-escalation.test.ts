@@ -107,6 +107,8 @@ describe('Tier 1 preflight triggers', () => {
     ['money / billing Stripe', ['src/billing/stripe.ts'], 'risk_surface:money_billing', 'escalated:mission-critical'],
     ['payments refund service', ['services/payments/refund.go'], 'risk_surface:money_billing', 'escalated:mission-critical'],
     ['prod deploy workflow', ['.github/workflows/deploy-prod.yml'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
+    ['prod deploy yaml directly under deploy/', ['deploy/prod.yaml'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
+    ['github workflow release gate', ['.github/workflows/release-gate.yml'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
     ['prod terraform infra', ['infra/prod/vpc.tf'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
   ] as const)('%s triggers tier1_preflight', (_label, paths, expectedTrigger, expectedTag: EscalationTag) => {
     const { env } = fixture();
@@ -253,6 +255,10 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
     expect(detectAvailableProviders({ CLAUDE_CODE_ENTRYPOINT: 'cli', GEMINI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'google']);
     expect(detectAvailableProviders({ GSTACK_ACTIVE_HOST: 'claude', GEMINI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'google']);
     expect(detectAvailableProviders({ CODEX_THREAD_ID: 't1', GEMINI_API_KEY: 'placeholder' })).toEqual(['openai', 'google']);
+    expect(detectAvailableProviders({ CLAUDECODE: '1', CODEX_API_KEY: 'placeholder' })).toEqual(['anthropic', 'openai']);
+    expect(detectAvailableProviders({ CLAUDE_CODE_USE_BEDROCK: '1' })).toEqual([]);
+    const bedrockOnly = fixture(undefined, { CLAUDE_CODE_USE_BEDROCK: '1' });
+    expect(classifyEscalation({ tags: ['p0'] }, { env: bedrockOnly.env })).toMatchObject({ escalate: false, reason: 'custom_provider_endpoint' });
     const claudeSubWithGemini = fixture(undefined, { CLAUDECODE: '1', GEMINI_API_KEY: 'placeholder' });
     expect(classifyEscalation({ tags: ['p0'] }, { env: claudeSubWithGemini.env })).toMatchObject({
       provider_mode: 'anthropic_google',
@@ -518,5 +524,64 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     const { code, out } = classifyCli(['--git-diff', '--base', 'main', '--providers', 'anthropic,openai,google'], env, repo);
     expect(code).toBe(0);
     expect(out).toMatchObject({ tier: 'tier1_preflight', trigger: 'risk_surface:auth_security', escalate: true });
+  });
+
+  test('provider-qualified *_id fields, cross-family review_model for Codex builders, fractional cap floor, and env opt-out over malformed config', () => {
+    const { env } = fixture();
+    const codexBuilt = classifyEscalation({
+      paths: ['src/auth/jwt.ts'],
+      providers: ['anthropic', 'openai', 'google'],
+      builderProvider: 'openai',
+      capUsd: 25.75,
+    }, { env });
+    expect(codexBuilt).toMatchObject({
+      escalate: true,
+      build_model: 'claude-fable-5-2',
+      build_model_id: 'anthropic/claude-fable-5-2',
+      review_model: 'claude-fable-5-2',
+      review_model_id: 'anthropic/claude-fable-5-2',
+      review_cross_family: true,
+      audit_model_ids: ['anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra', 'google/gemini-4-carbon'],
+      cap_usd: 25.75,
+      next_hops: 1,
+    });
+
+    const singleOnly = classifyEscalation({ paths: ['src/auth/jwt.ts'], providers: ['anthropic'] }, { env });
+    expect(singleOnly.review_cross_family).toBe(false);
+
+    const badCfgEnvOptOut = fixture('model_smart_openai: bad id!!\n', { GSTACK_AUTO_ESCALATE: 'off' });
+    expect(classifyEscalation({ tags: ['p0'] }, { env: badCfgEnvOptOut.env })).toMatchObject({
+      escalate: false,
+      reason: 'auto_escalate_disabled',
+    });
+  });
+
+  test('staged and committed renames preserve both source and destination risk paths', () => {
+    const { root, env } = fixture();
+    const repo = path.join(root, 'repo-rename');
+    fs.mkdirSync(path.join(repo, 'src', 'auth'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'src', 'core'), { recursive: true });
+    const git = (args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(0);
+    };
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'src', 'auth', 'session.ts'), 'export const s = 1;\n');
+    fs.writeFileSync(path.join(repo, 'src', 'core', 'plain.ts'), 'export const p = 1;\n');
+    git(['add', '.']);
+    git(['commit', '-m', 'seed']);
+
+    git(['checkout', '-b', 'feat/rename-out']);
+    git(['mv', 'src/auth/session.ts', 'src/core/moved.ts']);
+    const stagedOut = classifyCli(['--git-diff', '--base', 'main', '--providers', 'anthropic,openai,google'], env, repo);
+    expect(stagedOut.code).toBe(0);
+    expect(stagedOut.out).toMatchObject({ escalate: true, trigger: 'risk_surface:auth_security' });
+
+    git(['commit', '-m', 'move session out of auth']);
+    const committedOut = classifyCli(['--git-diff', '--base', 'main', '--providers', 'anthropic,openai,google'], env, repo);
+    expect(committedOut.code).toBe(0);
+    expect(committedOut.out).toMatchObject({ escalate: true, trigger: 'risk_surface:auth_security' });
   });
 });

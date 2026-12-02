@@ -25,6 +25,7 @@ import {
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
+  normalizeProviderName,
   parseEscalationJson,
   parseProvidersList,
   readGitDiffPaths,
@@ -480,6 +481,11 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       const parsed = parseProvidersList(value);
       if (!parsed || parsed.length === 0) return usage(`unknown providers '${value}': use anthropic, openai, google`, jsonFlag);
       cliOverrides.providers = parsed;
+    } else if (name === '--builder-provider') {
+      if (value === null) return usage('--builder-provider needs a value', jsonFlag);
+      const parsed = normalizeProviderName(value);
+      if (!parsed) return usage(`unknown builder provider '${value}': use anthropic, openai, or google`, jsonFlag);
+      cliOverrides.builderProvider = parsed;
     } else if (name === '--input') {
       if (value === null) return usage('--input needs a path or -', jsonFlag);
       inputFile = value;

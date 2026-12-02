@@ -1,4 +1,4 @@
 {
-  "bytes": 709,
-  "why": "Add 5-line auto-escalation hook in ship/SKILL.md.tmpl (review-plan composition, no dollar-N tokens)"
+  "bytes": 868,
+  "why": "Update auto-escalation hook in ship/SKILL.md.tmpl and ship/DRIVER.md.tmpl (cross-family guard, provider-qualified IDs, budget tie-in)"
 }

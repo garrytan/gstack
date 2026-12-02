@@ -933,7 +933,7 @@ $_gstack_legacy_root"
       VALUE="${VALUE#"${VALUE%%[![:space:]]*}"}"
       VALUE="${VALUE%"${VALUE##*[![:space:]]}"}"
       case "$(printf '%s' "$VALUE" | LC_ALL=C tr 'A-Z' 'a-z')" in
-        carbon|google/gemini-4-carbon)
+        carbon|*/gemini-4-carbon|*/gemini-4-carbon[._:@+-]*)
           echo "Error: agent_model '$VALUE' is restricted to read-only audits and cannot run in coding loops. Use host, a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon) or <provider>/<model> such as anthropic/claude-opus-5-5. Existing value left unchanged. fix: gstack-config unset agent_model returns to host (https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference)" >&2
           exit 1 ;;
         host|opus|fable|sonnet|haiku|astra|sol|luna|terra|neon) ;;

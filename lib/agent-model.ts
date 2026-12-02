@@ -71,7 +71,10 @@ const AGENT_MODEL_FAMILY_NAMES = MODEL_FAMILIES.filter(f => !f.readOnlyAuditOnly
 
 function isAuditOnlyAgentValue(raw: string): boolean {
   const lower = raw.trim().toLowerCase();
-  return AUDIT_ONLY_FAMILIES.some(f => f.family === lower || `${f.provider}/${f.model}` === lower);
+  const slash = lower.indexOf('/');
+  const modelPart = slash >= 0 ? lower.slice(slash + 1) : '';
+  return AUDIT_ONLY_FAMILIES.some(f => f.family === lower
+    || (modelPart !== '' && (modelPart === f.model || new RegExp(`^${f.model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[._:@+-])`).test(modelPart))));
 }
 
 /** host | a family name | <provider>/<model>. Syntax only; bin/gstack-config holds the same grammar. */

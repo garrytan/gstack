@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
 import { spawnSync } from './spawn-sync';
-import { readModelPolicyConfig, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
+import { resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
 import type { StateRootEnv } from './state-root';
 
 export type EscalationTier = 'none' | 'tier1_preflight' | 'tier2_midflight';
@@ -39,6 +39,7 @@ export interface EscalationInput {
   hops?: number;
   capUsd?: number;
   providers?: readonly EscalationProvider[];
+  builderProvider?: EscalationProvider;
   evalSubject?: boolean;
 }
 
@@ -48,14 +49,20 @@ export interface EscalationDecision {
   triggers: string[];
   escalate: boolean;
   audit_models: string[];
+  audit_model_ids: string[];
   build_model: string | null;
+  build_model_id: string | null;
   parallel_slice_model: string | null;
+  parallel_slice_model_id: string | null;
   parallel_slice_reasoning: 'xhigh' | null;
   review_model: string | null;
+  review_model_id: string | null;
+  review_cross_family: boolean;
   cap_usd: number;
   audit_budget_usd: number;
   max_hops: typeof MAX_ESCALATION_HOPS;
   hops: number;
+  next_hops: number;
   tag: EscalationTag;
   reason: string;
   provider_mode: EscalationProviderMode;
@@ -66,10 +73,15 @@ export interface EscalationRolePlan {
   provider_mode: EscalationProviderMode;
   providers: EscalationProvider[];
   audit_models: string[];
+  audit_model_ids: string[];
   build_model: string;
+  build_model_id: string;
   parallel_slice_model: string | null;
+  parallel_slice_model_id: string | null;
   parallel_slice_reasoning: 'xhigh' | null;
   review_model: string | null;
+  review_model_id: string | null;
+  review_cross_family: boolean;
   strict_scope_cap: boolean;
 }
 
@@ -101,7 +113,7 @@ const BROKEN_TAGS = new Set([
   'broken', 'stuck', 'escalated:broken',
 ]);
 
-const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
+const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|\.context\/|\.gstack\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
 const DOC_OR_ASSET_EXT = /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|pdf|lock)$/i;
 const LOCKFILE_NAME = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|gemfile\.lock)$/i;
 const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures|mocks|e2e)\/|\.(?:test|spec)\.[^/]+$/i;
@@ -113,7 +125,7 @@ const STORAGE_SYNC_MERGE_PATH = /(?:^|\/|[_.-])(?:wal|write[-_]ahead|occ|optimis
 
 const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|checkout|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
 
-const PROD_INFRA_PATH = /(?:^|\/)(?:deploy(?:ment|ments)?|infra(?:structure)?|k8s|kubernetes|helm|terraform|tf|pulumi|ansible|ops|releases?|\.github\/workflows)\/.*(?:^|\/|[_.-])(?:prod(?:uction)?|deploy(?:ment)?|release|rollback)(?:$|\/|[_.-])|(?:^|\/)(?:prod|production)\/|(?:^|\/)(?:dockerfile|docker-compose)\.prod(?:\.ya?ml)?$/i;
+const PROD_INFRA_PATH = /(?:^|\/)(?:deploy(?:ment|ments)?|infra(?:structure)?|k8s|kubernetes|helm|terraform|tf|pulumi|ansible|ops|releases?|\.github\/workflows)\/(?:.*(?:\/|[_.-]))?(?:prod(?:uction)?|deploy(?:ment)?|release|rollback)(?:$|\/|[_.-])|(?:^|\/)(?:prod|production)\/|(?:^|\/)(?:dockerfile|docker-compose)\.prod(?:\.ya?ml)?$/i;
 
 function isTruthy(value: string | undefined): boolean {
   return typeof value === 'string' && TRUTHY.has(value.trim().toLowerCase());
@@ -135,6 +147,13 @@ export function parseProvidersList(raw: string): EscalationProvider[] | null {
   return ESCALATION_PROVIDERS.filter(p => seen.has(p));
 }
 
+function hasCustomPartnerAnthropicEndpoint(env: StateRootEnv): boolean {
+  const hasAny = (keys: readonly string[]) => keys.some(k => isTruthy(env[k]));
+  if (hasAny(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'])) return true;
+  const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
+  return Boolean(baseUrl && !/^https:\/\/api\.anthropic\.com\/?$/i.test(baseUrl));
+}
+
 export function detectAvailableProviders(env: StateRootEnv = process.env): EscalationProvider[] {
   const explicit = env.GSTACK_PROVIDERS?.trim();
   if (explicit) {
@@ -145,15 +164,17 @@ export function detectAvailableProviders(env: StateRootEnv = process.env): Escal
   const found: EscalationProvider[] = [];
   const hasAny = (keys: readonly string[]) => keys.some(k => Boolean(env[k]?.trim()));
   const activeHost = env.GSTACK_ACTIVE_HOST?.trim().toLowerCase();
-  if (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'])) {
+  const customPartner = hasCustomPartnerAnthropicEndpoint(env);
+  if (!customPartner && (activeHost === 'claude' || hasAny(['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR']))) {
     found.push('anthropic');
   }
-  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
+  if (activeHost === 'codex' || hasAny(['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
     found.push('openai');
   }
   if (hasAny(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'VERTEX_API_KEY'])) {
     found.push('google');
   }
+  if (found.length === 0 && customPartner) return [];
   return found.length > 0 ? found : ['anthropic', 'openai'];
 }
 
@@ -165,100 +186,96 @@ export function isEvalSubjectImmune(input: Pick<EscalationInput, 'evalSubject'>,
   return false;
 }
 
-export function selectEscalationModels(providersInput: readonly EscalationProvider[]): EscalationRolePlan {
+function qualifiedId(family: 'fable' | 'astra' | 'neon' | 'carbon'): string {
+  const entry = escalationCatalogEntry(family);
+  return `${entry.provider}/${entry.modelId}`;
+}
+
+export function selectEscalationModels(
+  providersInput: readonly EscalationProvider[],
+  builderProvider?: EscalationProvider,
+): EscalationRolePlan {
   const providers = ESCALATION_PROVIDERS.filter(p => providersInput.includes(p));
   const effective: EscalationProvider[] = providers.length > 0 ? providers : ['anthropic', 'openai'];
   const hasAnthropic = effective.includes('anthropic');
   const hasOpenAI = effective.includes('openai');
   const hasGoogle = effective.includes('google');
 
-  const fable = escalationCatalogEntry('fable').modelId;
-  const astra = escalationCatalogEntry('astra').modelId;
-  const neon = escalationCatalogEntry('neon').modelId;
-  const carbon = escalationCatalogEntry('carbon').modelId;
+  const fable = escalationCatalogEntry('fable');
+  const astra = escalationCatalogEntry('astra');
+  const neon = escalationCatalogEntry('neon');
+  const carbon = escalationCatalogEntry('carbon');
 
-  let plan: EscalationRolePlan;
+  const pickCrossFamily = (activeBuilder: EscalationProvider): { entry: typeof fable | typeof astra | typeof carbon | null; cross: boolean } => {
+    if (activeBuilder !== 'openai' && hasOpenAI) return { entry: astra, cross: true };
+    if (activeBuilder !== 'anthropic' && hasAnthropic) return { entry: fable, cross: true };
+    if (activeBuilder !== 'google' && hasGoogle) return { entry: carbon, cross: true };
+    if (hasAnthropic) return { entry: fable, cross: false };
+    if (hasOpenAI) return { entry: astra, cross: false };
+    return { entry: null, cross: false };
+  };
+
+  let mode: EscalationProviderMode;
+  let auditEntries: Array<typeof fable | typeof astra | typeof carbon>;
+  let buildEntry: typeof fable | typeof astra | typeof neon;
+  let sliceEntry: typeof neon | null = null;
+  let strictScopeCap = false;
+
   if (hasAnthropic && hasOpenAI && hasGoogle) {
-    plan = {
-      provider_mode: 'multi_provider',
-      providers: effective,
-      audit_models: [fable, astra, carbon],
-      build_model: fable,
-      parallel_slice_model: neon,
-      parallel_slice_reasoning: 'xhigh',
-      review_model: astra,
-      strict_scope_cap: false,
-    };
+    mode = 'multi_provider';
+    auditEntries = [fable, astra, carbon];
+    buildEntry = fable;
+    sliceEntry = neon;
   } else if (hasAnthropic && hasOpenAI) {
-    plan = {
-      provider_mode: 'claude_codex',
-      providers: effective,
-      audit_models: [fable, astra],
-      build_model: fable,
-      parallel_slice_model: null,
-      parallel_slice_reasoning: null,
-      review_model: astra,
-      strict_scope_cap: false,
-    };
+    mode = 'claude_codex';
+    auditEntries = [fable, astra];
+    buildEntry = fable;
   } else if (hasAnthropic && hasGoogle) {
-    plan = {
-      provider_mode: 'anthropic_google',
-      providers: effective,
-      audit_models: [fable, carbon],
-      build_model: fable,
-      parallel_slice_model: neon,
-      parallel_slice_reasoning: 'xhigh',
-      review_model: carbon,
-      strict_scope_cap: false,
-    };
+    mode = 'anthropic_google';
+    auditEntries = [fable, carbon];
+    buildEntry = fable;
+    sliceEntry = neon;
   } else if (hasOpenAI && hasGoogle) {
-    plan = {
-      provider_mode: 'openai_google',
-      providers: effective,
-      audit_models: [astra, carbon],
-      build_model: astra,
-      parallel_slice_model: neon,
-      parallel_slice_reasoning: 'xhigh',
-      review_model: carbon,
-      strict_scope_cap: false,
-    };
+    mode = 'openai_google';
+    auditEntries = [astra, carbon];
+    buildEntry = astra;
+    sliceEntry = neon;
   } else if (hasAnthropic) {
-    plan = {
-      provider_mode: 'claude_only',
-      providers: effective,
-      audit_models: [fable],
-      build_model: fable,
-      parallel_slice_model: null,
-      parallel_slice_reasoning: null,
-      review_model: fable,
-      strict_scope_cap: true,
-    };
+    mode = 'claude_only';
+    auditEntries = [fable];
+    buildEntry = fable;
+    strictScopeCap = true;
   } else if (hasOpenAI) {
-    plan = {
-      provider_mode: 'codex_only',
-      providers: effective,
-      audit_models: [astra],
-      build_model: astra,
-      parallel_slice_model: null,
-      parallel_slice_reasoning: null,
-      review_model: astra,
-      strict_scope_cap: false,
-    };
+    mode = 'codex_only';
+    auditEntries = [astra];
+    buildEntry = astra;
   } else {
-    plan = {
-      provider_mode: 'google_only',
-      providers: effective,
-      audit_models: [carbon],
-      build_model: neon,
-      parallel_slice_model: neon,
-      parallel_slice_reasoning: 'xhigh',
-      review_model: null,
-      strict_scope_cap: false,
-    };
+    mode = 'google_only';
+    auditEntries = [carbon];
+    buildEntry = neon;
+    sliceEntry = neon;
   }
 
+  const activeBuilder = builderProvider ?? buildEntry.provider;
+  const review = pickCrossFamily(activeBuilder);
+  const plan: EscalationRolePlan = {
+    provider_mode: mode,
+    providers: effective,
+    audit_models: auditEntries.map(e => e.modelId),
+    audit_model_ids: auditEntries.map(e => `${e.provider}/${e.modelId}`),
+    build_model: buildEntry.modelId,
+    build_model_id: `${buildEntry.provider}/${buildEntry.modelId}`,
+    parallel_slice_model: sliceEntry ? sliceEntry.modelId : null,
+    parallel_slice_model_id: sliceEntry ? qualifiedId('neon') : null,
+    parallel_slice_reasoning: sliceEntry ? 'xhigh' : null,
+    review_model: review.entry ? review.entry.modelId : null,
+    review_model_id: review.entry ? `${review.entry.provider}/${review.entry.modelId}` : null,
+    review_cross_family: review.cross,
+    strict_scope_cap: strictScopeCap,
+  };
+
   if (isReadOnlyAuditOnlyModel(plan.build_model) || (plan.parallel_slice_model !== null && isReadOnlyAuditOnlyModel(plan.parallel_slice_model))) {
-    throw new Error(`invariant violation: ${carbon} is restricted to read-only audits`);
+    throw new Error(`invariant violation: ${carbon.modelId} is restricted to read-only audits`);
   }
   return plan;
 }
@@ -371,7 +388,20 @@ function defaultCapUsd(tag: Exclude<EscalationTag, null>, strictScopeCap: boolea
 }
 
 function clampCapUsd(capUsd: number): number {
-  return Math.min(ESCALATION_CAP_MAX_USD, Math.max(ESCALATION_CAP_MIN_USD, Math.round(capUsd)));
+  const floored = Math.floor(capUsd * 100) / 100;
+  return Math.min(ESCALATION_CAP_MAX_USD, Math.max(ESCALATION_CAP_MIN_USD, floored));
+}
+
+function inferBuilderProvider(input: EscalationInput, env: StateRootEnv): EscalationProvider | undefined {
+  if (input.builderProvider) return input.builderProvider;
+  const modelEnv = env.GSTACK_MODEL?.trim().toLowerCase();
+  if (modelEnv && modelEnv.includes('/')) {
+    const normalized = normalizeProviderName(modelEnv.slice(0, modelEnv.indexOf('/')));
+    if (normalized) return normalized;
+  }
+  const host = env.GSTACK_ACTIVE_HOST?.trim().toLowerCase();
+  if (host === 'codex') return 'openai';
+  return undefined;
 }
 
 function noEscalation(reason: string, hops: number, plan: EscalationRolePlan): EscalationDecision {
@@ -381,14 +411,20 @@ function noEscalation(reason: string, hops: number, plan: EscalationRolePlan): E
     triggers: [],
     escalate: false,
     audit_models: [],
+    audit_model_ids: [],
     build_model: null,
+    build_model_id: null,
     parallel_slice_model: null,
+    parallel_slice_model_id: null,
     parallel_slice_reasoning: null,
     review_model: null,
+    review_model_id: null,
+    review_cross_family: false,
     cap_usd: 0,
     audit_budget_usd: 0,
     max_hops: MAX_ESCALATION_HOPS,
     hops,
+    next_hops: hops,
     tag: null,
     reason,
     provider_mode: plan.provider_mode,
@@ -403,19 +439,22 @@ export function classifyEscalation(
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const hops = Math.max(0, Math.floor(input.hops ?? 0));
-  const providers = input.providers && input.providers.length > 0
-    ? [...input.providers]
-    : detectAvailableProviders(env);
-  const rolePlan = selectEscalationModels(providers);
+  const explicitProviders = input.providers && input.providers.length > 0 ? [...input.providers] : null;
+  const detectedProviders = explicitProviders ?? detectAvailableProviders(env);
+  const builderProvider = inferBuilderProvider(input, env);
+  const rolePlan = selectEscalationModels(detectedProviders, builderProvider);
 
   if (isEvalSubjectImmune(input, env)) {
     return noEscalation('eval_subject_immune', hops, rolePlan);
   }
 
-  const config = opts.config ?? readModelPolicyConfig({ env, platform });
-  const autoEscalate = resolveAutoEscalate({ env, platform, config });
+  const autoEscalate = resolveAutoEscalate({ env, platform, config: opts.config });
   if (autoEscalate.value === 'off') {
     return noEscalation('auto_escalate_disabled', hops, rolePlan);
+  }
+
+  if (!explicitProviders && detectedProviders.length === 0) {
+    return noEscalation('custom_provider_endpoint', hops, rolePlan);
   }
 
   if (hops >= MAX_ESCALATION_HOPS) {
@@ -466,14 +505,20 @@ export function classifyEscalation(
     triggers,
     escalate: true,
     audit_models: rolePlan.audit_models,
+    audit_model_ids: rolePlan.audit_model_ids,
     build_model: rolePlan.build_model,
+    build_model_id: rolePlan.build_model_id,
     parallel_slice_model: rolePlan.parallel_slice_model,
+    parallel_slice_model_id: rolePlan.parallel_slice_model_id,
     parallel_slice_reasoning: rolePlan.parallel_slice_reasoning,
     review_model: rolePlan.review_model,
+    review_model_id: rolePlan.review_model_id,
+    review_cross_family: rolePlan.review_cross_family,
     cap_usd: capUsd,
     audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
     max_hops: MAX_ESCALATION_HOPS,
     hops,
+    next_hops: Math.min(MAX_ESCALATION_HOPS, hops + 1),
     tag,
     reason: `${tier}:${primary.name}`,
     provider_mode: rolePlan.provider_mode,
@@ -503,7 +548,11 @@ function readWorkingTreePaths(cwd: string): string[] {
     const x = entry[0];
     const y = entry[1];
     paths.push(entry.slice(3));
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      const original = entries[i + 1];
+      if (original) paths.push(original);
+      i++;
+    }
   }
   return paths;
 }
@@ -511,17 +560,11 @@ function readWorkingTreePaths(cwd: string): string[] {
 export function readGitDiffPaths(cwd: string, base?: string): string[] {
   const working = readWorkingTreePaths(cwd);
   if (!base) return working;
-  const committed = readOnlyGit(cwd, ['diff', '--name-only', '-z', `${base}...HEAD`]);
-  let basePaths: string[];
-  if (committed.status === 0) {
-    basePaths = (committed.stdout ?? '').split('\0').filter(Boolean);
-  } else {
-    const fallback = readOnlyGit(cwd, ['diff', '--name-only', '-z', base]);
-    if (fallback.status !== 0) {
-      throw new Error((fallback.stderr || committed.stderr || `git diff failed for ${base}`).trim());
-    }
-    basePaths = (fallback.stdout ?? '').split('\0').filter(Boolean);
+  const committed = readOnlyGit(cwd, ['diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`]);
+  if (committed.status !== 0) {
+    throw new Error((committed.stderr || `git diff ${base}...HEAD failed (missing merge base or ref '${base}')`).trim());
   }
+  const basePaths = (committed.stdout ?? '').split('\0').filter(Boolean);
   return [...new Set([...basePaths, ...working])];
 }
 
@@ -580,6 +623,13 @@ export function parseEscalationJson(raw: string): EscalationInput {
   if (capUsd !== undefined && (capUsd < ESCALATION_CAP_MIN_USD || capUsd > ESCALATION_CAP_MAX_USD)) {
     throw new Error(`cap_usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`);
   }
+  let builderProvider: EscalationProvider | undefined;
+  const bpRaw = obj.builderProvider ?? obj.builder_provider;
+  if (bpRaw !== undefined) {
+    const norm = typeof bpRaw === 'string' ? normalizeProviderName(bpRaw) : null;
+    if (!norm) throw new Error('builder_provider must be anthropic, openai, or google');
+    builderProvider = norm;
+  }
 
   return {
     paths,
@@ -596,6 +646,7 @@ export function parseEscalationJson(raw: string): EscalationInput {
     hops: asNumber(obj.hops ?? obj.escalationHops ?? obj.escalation_hops, 'hops'),
     capUsd,
     providers,
+    builderProvider,
     evalSubject: asBoolean(obj.evalSubject ?? obj.eval_subject, 'eval_subject'),
   };
 }
