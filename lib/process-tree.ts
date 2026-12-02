@@ -1,5 +1,6 @@
 /** Shared cross-platform child process-tree termination helper. */
 import { spawn, type ChildProcess } from 'node:child_process';
+import * as path from 'node:path';
 
 export interface KillableChild {
   readonly pid?: number;
@@ -18,15 +19,18 @@ export interface KillProcessTreeOptions {
   onTaskkillFailure?: (diagnostic: string) => void;
   /** Platform override for unit tests (defaults to `process.platform`). */
   platform?: NodeJS.Platform;
-  /** Executable override for unit tests (defaults to `'taskkill'`). */
+  /** Executable override for unit tests (defaults to `SystemRoot\System32\taskkill.exe`). */
   taskkillBin?: string;
-  /** Leading arguments inserted before `/PID <pid> /T /F` for unit tests. */
+  /** Leading arguments inserted before `/PID <pid> /T /F` when `taskkillBin` is overridden in tests. */
   taskkillArgsPrefix?: string[];
-  /** Environment passed to `taskkill` (defaults to `process.env`). */
-  env?: NodeJS.ProcessEnv;
 }
 
 const MAX_STDERR_CHARS = 4096;
+
+function defaultWindowsTaskkill(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  return path.win32.join(systemRoot, 'System32', 'taskkill.exe');
+}
 
 /** Kill only the process (or process tree on Windows / detached POSIX) owned by this invocation. */
 export function killProcessTree(child: KillableChild | undefined, opts: KillProcessTreeOptions = {}): void {
@@ -35,7 +39,8 @@ export function killProcessTree(child: KillableChild | undefined, opts: KillProc
   if (platform === 'win32') {
     const pid = child.pid;
     const timeoutMs = opts.taskkillTimeoutMs ?? 5_000;
-    const taskkill = opts.taskkillBin ?? 'taskkill';
+    const taskkill = opts.taskkillBin ?? defaultWindowsTaskkill();
+    const argsPrefix = opts.taskkillBin ? (opts.taskkillArgsPrefix ?? []) : [];
     const captureStderr = Boolean(opts.onTaskkillFailure);
     let settled = false;
     let errBuf = '';
@@ -43,10 +48,9 @@ export function killProcessTree(child: KillableChild | undefined, opts: KillProc
       try { child.kill(); } catch { /* Already exited. */ }
     };
     let killer: ChildProcess;
-    const args = [...(opts.taskkillArgsPrefix ?? []), '/PID', String(pid), '/T', '/F'];
+    const args = [...argsPrefix, '/PID', String(pid), '/T', '/F'];
     try {
       killer = spawn(taskkill, args, {
-        env: opts.env,
         stdio: captureStderr ? ['ignore', 'ignore', 'pipe'] : 'ignore',
         windowsHide: true,
       });

@@ -565,31 +565,69 @@ fs.writeFileSync(${JSON.stringify(calledFlag)}, '1');
     expect(res.stdout).toContain('OUTSIDE_STATUS: unavailable reason=supervision_failed');
     const meta = JSON.parse(fs.readFileSync(`${outFile}.meta.json`, 'utf8'));
     expect(meta).toMatchObject({ status: 'unavailable', reason: 'supervision_failed', runner: 'codex-cli' });
+    expect(meta.detail).toContain('Codex CLI Windows process supervision');
+    expect(meta.detail).not.toContain('Claude Code');
     expect(fs.existsSync(calledFlag)).toBe(false);
   });
 
-  test.skipIf(!IS_WIN)('gstack-outside-voice terminates descendants via Windows job containment even when taskkill fails', async () => {
-    const dir = fs.mkdtempSync(path.join(TMP, 'ov-job-tk-fail-'));
-    const fakeTkDir = path.join(dir, 'fake-tk');
+  test('CodexCliRunner reports timeout even when a SIGTERM handler exits 0 after deadline fires', async () => {
+    const dir = fs.mkdtempSync(path.join(TMP, 'codex-timeout-exit0-'));
     const fakeBin = path.join(dir, 'fake');
-    const codexHome = path.join(dir, 'codex-home');
-    const state = path.join(dir, 'state');
+    const stubBin = path.join(dir, 'stub');
     const promptFile = path.join(dir, 'prompt.md');
-    const outFile = path.join(dir, 'out.md');
-    const grandchildPidFile = path.join(dir, 'grandchild.pid');
-    fs.mkdirSync(fakeTkDir, { recursive: true });
-    fs.mkdirSync(codexHome, { recursive: true });
-    fs.mkdirSync(state, { recursive: true });
-    fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "gpt-test-model"\n');
+    fs.mkdirSync(stubBin, { recursive: true });
     fs.writeFileSync(promptFile, 'Review this diff.\n');
+    fs.writeFileSync(path.join(stubBin, 'gstack-codex-probe'), `${BUN_SHEBANG}
+console.log('CODEX_SEL: gpt-test-model');
+console.log('CODEX_SANDBOX: read-only');
+`, { mode: 0o755 });
 
-    // Shadow taskkill.exe with a small native System32 binary that rejects /PID immediately.
-    const winDir = process.env.WINDIR ?? 'C:\\Windows';
-    const failExe = ['whoami.exe', 'hostname.exe', 'find.exe']
+    writeCommandShim(fakeBin, 'codex', `
+import * as fs from 'node:fs';
+const args = process.argv.slice(2);
+const out = args[args.indexOf('-o') + 1];
+process.on('SIGTERM', () => {
+  if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is.\\nVERDICT: CLEAN\\n');
+  process.exit(0);
+});
+await Bun.stdin.text();
+setInterval(() => {}, 1000);
+`);
+
+    const result = await createRunner('codex-cli').run({
+      promptFile,
+      outFile: path.join(dir, 'out.md'),
+      timeoutMs: 400,
+      cwd: dir,
+      gate: 'review',
+      binDir: stubBin,
+      env: baseEnv({ PATH: [fakeBin, path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter) }),
+    });
+    expect(result.status).toBe('timeout');
+    expect(result.exit).toBe(124);
+  });
+
+  test.skipIf(!IS_WIN)('killProcessTree resolves System32 taskkill.exe and ignores a decoy taskkill.exe on runner PATH', async () => {
+    const dir = fs.mkdtempSync(path.join(TMP, 'ov-tk-path-'));
+    const decoyDir = path.join(dir, 'decoy');
+    const fakeBin = path.join(dir, 'fake');
+    const stubBin = path.join(dir, 'stub');
+    const promptFile = path.join(dir, 'prompt.md');
+    const grandchildPidFile = path.join(dir, 'grandchild.pid');
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.mkdirSync(stubBin, { recursive: true });
+    fs.writeFileSync(promptFile, 'Review this diff.\n');
+    fs.writeFileSync(path.join(stubBin, 'gstack-codex-probe'), `${BUN_SHEBANG}
+console.log('CODEX_SEL: gpt-test-model');
+console.log('CODEX_SANDBOX: read-only');
+`, { mode: 0o755 });
+
+    const winDir = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    const decoySrc = ['whoami.exe', 'hostname.exe', 'find.exe']
       .map(name => path.join(winDir, 'System32', name))
       .find(candidate => fs.existsSync(candidate));
-    expect(failExe, 'expected a System32 utility binary to shadow taskkill.exe').toBeDefined();
-    fs.copyFileSync(failExe!, path.join(fakeTkDir, 'taskkill.exe'));
+    expect(decoySrc).toBeDefined();
+    fs.copyFileSync(decoySrc!, path.join(decoyDir, 'taskkill.exe'));
 
     writeCommandShim(fakeBin, 'codex', `
 import { spawn } from 'node:child_process';
@@ -600,34 +638,86 @@ if (process.env.GRANDCHILD_PID_FILE && grandchild.pid) fs.writeFileSync(process.
 setInterval(() => {}, 1000);
 `);
 
-    const cli = path.join(BIN_DIR, 'gstack-outside-voice');
-    const res = spawnSync(
-      process.execPath,
-      [...bunIsolationArgs(), cli, 'run', '--runner', 'codex-cli', '--prompt', promptFile, '--out', outFile, '--cwd', dir, '--timeout-ms', '4500'],
-      {
-        cwd: dir,
-        env: baseEnv({
-          PATH: [fakeTkDir, fakeBin, path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter),
-          CODEX_HOME: codexHome,
-          GSTACK_STATE_ROOT: state,
-          GRANDCHILD_PID_FILE: grandchildPidFile,
-        }),
-        encoding: 'utf8',
-        timeout: 25_000,
-        windowsHide: true,
-      },
-    );
-    expect(res.status).toBe(1);
-    expect(res.stderr).toContain('taskkill /PID');
-    expect(res.stderr).toContain('exited');
-    const meta = JSON.parse(fs.readFileSync(`${outFile}.meta.json`, 'utf8'));
-    expect(meta.status).toBe('timeout');
-    expect(fs.existsSync(grandchildPidFile)).toBe(true);
-    const grandchildPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    const runner = createRunner('codex-cli');
+    const pending = runner.run({
+      promptFile,
+      outFile: path.join(dir, 'out.md'),
+      timeoutMs: 1_500,
+      cwd: dir,
+      gate: 'review',
+      binDir: stubBin,
+      env: baseEnv({
+        PATH: [decoyDir, fakeBin, path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter),
+        GRANDCHILD_PID_FILE: grandchildPidFile,
+      }),
+    });
+    const grandchildRaw = await waitForFile(grandchildPidFile, 8_000);
+    expect(grandchildRaw).not.toBeNull();
+    const grandchildPid = Number(grandchildRaw);
     try {
+      const result = await pending;
+      expect(result.status).toBe('timeout');
       expect(await waitUntilDead(grandchildPid, 5_000)).toBe(true);
     } finally {
       try { process.kill(grandchildPid, 'SIGKILL'); } catch {}
+    }
+  });
+
+  test.skipIf(!IS_WIN)('gstack-outside-voice Windows job containment reaps escaped descendants when codex exits early while preserving siblings', async () => {
+    const dir = fs.mkdtempSync(path.join(TMP, 'ov-job-escaped-'));
+    const fakeBin = path.join(dir, 'fake');
+    const codexHome = path.join(dir, 'codex-home');
+    const state = path.join(dir, 'state');
+    const promptFile = path.join(dir, 'prompt.md');
+    const outFile = path.join(dir, 'out.md');
+    const grandchildPidFile = path.join(dir, 'grandchild.pid');
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "gpt-test-model"\n');
+    fs.writeFileSync(promptFile, 'Review this diff.\n');
+
+    writeCommandShim(fakeBin, 'codex', `
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+const args = process.argv.slice(2);
+const out = args[args.indexOf('-o') + 1];
+await Bun.stdin.text();
+const grandchild = spawn(process.execPath, [...${JSON.stringify(bunIsolationArgs())}, '-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+if (process.env.GRANDCHILD_PID_FILE && grandchild.pid) fs.writeFileSync(process.env.GRANDCHILD_PID_FILE, String(grandchild.pid));
+if (out) fs.writeFileSync(out, 'No findings.\\nRecommendation: ship as-is.\\nVERDICT: CLEAN\\n');
+process.exit(0);
+`);
+
+    const sibling = spawnSleeper();
+    const cli = path.join(BIN_DIR, 'gstack-outside-voice');
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), cli, 'run', '--runner', 'codex-cli', '--prompt', promptFile, '--out', outFile, '--cwd', dir, '--timeout-ms', '20000'],
+        {
+          cwd: dir,
+          env: baseEnv({
+            PATH: [fakeBin, path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter),
+            CODEX_HOME: codexHome,
+            GSTACK_STATE_ROOT: state,
+            GRANDCHILD_PID_FILE: grandchildPidFile,
+          }),
+          encoding: 'utf8',
+          timeout: 30_000,
+          windowsHide: true,
+        },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(fs.existsSync(grandchildPidFile)).toBe(true);
+      const grandchildPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+      try {
+        expect(await waitUntilDead(grandchildPid, 5_000)).toBe(true);
+      } finally {
+        try { process.kill(grandchildPid, 'SIGKILL'); } catch {}
+      }
+      expect(isAlive(sibling.pid!)).toBe(true);
+    } finally {
+      try { sibling.kill('SIGKILL'); } catch {}
     }
   });
 });

@@ -22,7 +22,7 @@ const SPAWN_BIN_BY_PATH = /\b(?:(?:spawn|spawnSync|execFile|execFileSync)\(\s*|B
 const SPAWN_BARE_BASH = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync)\(\s*['"]bash['"]|Bun\.spawn(?:Sync)?\(\s*\[\s*['"]bash['"]|\[\s*['"]bash['"]\s*,\s*['"]-l?c['"]/;
 const COMMENT = /^\s*(?:\/\/|\*|\/\*)/;
 /** A gstack bin path held in a variable (`path.resolve/join(…, 'bin', '<name>')` or `path.resolve/join(…, 'gstack-…')`), then spawned directly (#3190, #5003). */
-const BIN_CONSTANT = /\b(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:path\.)?(?:resolve|join)\([^;\n]*(?:['"]bin['"]\s*,\s*['"][^'"]+['"]|['"]gstack-[^'"]+['"])\s*\)/g;
+const BIN_CONSTANT = /\b(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:path\.)?(?:resolve|join)\([^;]*(?:['"]bin['"]\s*,\s*['"][^'"]+['"]|['"]gstack-[^'"]+['"])\s*,?\s*\)/g;
 function spawnsBinConstant(source: string): RegExp | null {
   const names = [...new Set([...source.matchAll(BIN_CONSTANT)].map(m => m[1]!))];
   if (!names.length) return null;
@@ -104,6 +104,9 @@ describe('#3197: shebang bins and bash go through lib/script-invocation.ts', () 
     expect(probeVar?.test("const select = Bun.spawnSync([probe, 'select-model', 'exec'], { timeout: 1 });")).toBe(true);
     expect(probeVar?.test("const child = Bun.spawn([probe, 'select-model', 'exec']);")).toBe(true);
     expect(probeVar?.test("const select = runScriptSync(probe, ['select-model', 'exec'], { timeout: 1 });")).toBe(false);
+    const multiLine = spawnsBinConstant("const probe = path.join(\n  req.binDir ?? DEFAULT_BIN,\n  'gstack-codex-probe',\n);");
+    expect(multiLine?.test("const r = spawnSync(probe, [], { timeout: 1 });")).toBe(true);
+    expect(multiLine?.test("const r = Bun.spawnSync([probe, 'help'], { timeout: 1 });")).toBe(true);
   });
 });
 

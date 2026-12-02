@@ -102,7 +102,8 @@ async function initCodexWindowsContainment(outFile: string, json: boolean): Prom
     await initializeWindowsReviewJob();
     return true;
   } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
+    const raw = e instanceof Error ? e.message : String(e);
+    const detail = raw.replace(/^Claude Code Windows process supervision/, 'Codex CLI Windows process supervision');
     const result = { status: 'unavailable', reason: 'supervision_failed', runner: 'codex-cli', detail };
     fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
     fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');

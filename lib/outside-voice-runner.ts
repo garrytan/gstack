@@ -157,7 +157,6 @@ class CodexCliRunner implements OutsideRunner {
   id: RunnerId = 'codex-cli';
   capabilities: RunnerCapabilities = { repository_access: 'read-only', executes_here: true, label: 'repository review' };
   private child: ReturnType<typeof Bun.spawn> | undefined;
-  private runEnv: Record<string, string> | undefined;
   private killTimer: ReturnType<typeof setTimeout> | undefined;
   private killGraceMs = 10_000;
   private cancelled = false;
@@ -171,7 +170,6 @@ class CodexCliRunner implements OutsideRunner {
   private terminateChild(signal: NodeJS.Signals): void {
     killProcessTree(this.child, {
       signal,
-      env: this.runEnv,
       onTaskkillFailure: (msg) => process.stderr.write(`gstack-outside-voice: ${msg}\n`),
     });
   }
@@ -185,7 +183,10 @@ class CodexCliRunner implements OutsideRunner {
   }
 
   cancel(): void {
-    if (this.cancelled) return;
+    if (this.cancelled) {
+      if (this.child && this.child.exitCode === null) this.terminateChild('SIGKILL');
+      return;
+    }
     this.cancelled = true;
     if (this.child && this.child.exitCode === null) {
       this.terminateChild('SIGTERM');
@@ -195,7 +196,6 @@ class CodexCliRunner implements OutsideRunner {
 
   async run(req: RunnerRequest): Promise<RunnerResult> {
     const env = { ...(req.env ?? process.env) } as Record<string, string>;
-    this.runEnv = env;
     this.killGraceMs = req.killGraceMs ?? 10_000;
     const started = Date.now();
     const prompt = fs.readFileSync(req.promptFile);
@@ -251,12 +251,16 @@ class CodexCliRunner implements OutsideRunner {
       this.terminateChild('SIGTERM');
       this.escalateKill();
     }, Math.max(0, req.timeoutMs - (Date.now() - started)));
-    const exit = await this.child.exited;
-    clearTimeout(timer);
-    clearTimeout(this.killTimer);
-    this.killTimer = undefined;
-    this.child = undefined;
-    const timedOut = (timerFired || Date.now() - started >= req.timeoutMs) && exit !== 0;
+    let exit: number;
+    try {
+      exit = await this.child.exited;
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(this.killTimer);
+      this.killTimer = undefined;
+      this.child = undefined;
+    }
+    const timedOut = timerFired || (Date.now() - started >= req.timeoutMs && exit !== 0);
     const own = fs.existsSync(req.outFile) ? fs.readFileSync(req.outFile, 'utf8') : '';
     const last = fs.existsSync(lastMessageFile) ? fs.readFileSync(lastMessageFile, 'utf8') : '';
     const receipt = req.gate === 'autoplan' ? /INPUT: (\S+) ([0-9a-f]{64})/.exec(prompt.toString('utf8').split(RESULT_FORMAT_HEADER).at(-1) ?? '') : null;
