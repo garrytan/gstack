@@ -12,6 +12,7 @@
  * is incomplete and actual cost reconciles at settle time, which is why the
  * summary shows `worst_case` (spent + reserved + unknown) beside `spent`.
  */
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -58,6 +59,78 @@ function writeLedger(file: string, ledger: SpendLedger): void {
   fs.renameSync(tmp, file);
 }
 
+interface LockOwner { pid?: number; host?: string; at?: string; token?: string }
+
+function tryAcquireLink(lockPath: string, payload: string): boolean {
+  const tmp = `${lockPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, payload);
+    fs.linkSync(tmp, lockPath);
+    return true;
+  } catch (e: any) {
+    if (e.code === 'EEXIST') return false;
+    throw e;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+function readLockRecord(lockPath: string): { raw: string; owner: LockOwner | null } | null {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    try { return { raw, owner: JSON.parse(raw) as LockOwner }; } catch { return { raw, owner: null }; }
+  } catch (e: any) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+function isLockStale(lockPath: string, record: { raw: string; owner: LockOwner | null }, staleMs: number): boolean {
+  if (record.owner) {
+    const age = Date.now() - Date.parse(record.owner.at ?? '');
+    const sameHost = record.owner.host === os.hostname();
+    let alive = true;
+    if (sameHost && typeof record.owner.pid === 'number') {
+      try { process.kill(record.owner.pid, 0); } catch (k: any) { alive = k.code === 'EPERM'; }
+    }
+    return (sameHost && !alive) || (Number.isFinite(age) && age > staleMs);
+  }
+  try { return Date.now() - fs.statSync(lockPath).mtimeMs > staleMs; } catch { return false; }
+}
+
+function reclaimStaleLock(lock: string, staleMs: number): boolean {
+  const reclaim = `${lock}.reclaim`;
+  const reclaimToken = randomBytes(16).toString('hex');
+  const reclaimPayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: reclaimToken });
+  if (!tryAcquireLink(reclaim, reclaimPayload)) {
+    try {
+      const r1 = readLockRecord(reclaim);
+      if (r1 && isLockStale(reclaim, r1, staleMs)) {
+        const r2 = readLockRecord(reclaim);
+        if (r2 && r2.raw === r1.raw) try { fs.unlinkSync(reclaim); } catch {}
+      }
+    } catch {}
+    return false;
+  }
+  try {
+    const first = readLockRecord(lock);
+    if (!first) return true;
+    if (!isLockStale(lock, first, staleMs)) return false;
+    // Double-read after observing the owner dead or expired while holding the
+    // reclaim lock: a dead holder cannot replace the lock, so an unchanged raw
+    // payload proves we are not unlinking a live successor's lock.
+    const second = readLockRecord(lock);
+    if (!second || second.raw !== first.raw) return false;
+    try { fs.unlinkSync(lock); } catch {}
+    return true;
+  } finally {
+    try {
+      const current = readLockRecord(reclaim);
+      if (current?.owner?.token === reclaimToken) fs.unlinkSync(reclaim);
+    } catch {}
+  }
+}
+
 /** Exclusive-create lock with a stale-owner check; the lock holds for one mutation only. */
 export function withFileLock<T>(file: string, fn: () => T, opts: { timeoutMs?: number; staleMs?: number } = {}): T {
   const lock = `${file}.lock`;
@@ -68,36 +141,31 @@ export function withFileLock<T>(file: string, fn: () => T, opts: { timeoutMs?: n
   // The lock appears with its owner record already written (link of a complete
   // temp file), so a contender never reads a half-written lock and mistakes a
   // live owner for a stale one.
-  const tmp = `${lock}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  const token = randomBytes(16).toString('hex');
   for (;;) {
+    const payload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token });
+    if (tryAcquireLink(lock, payload)) break;
+    let mayBeStale = false;
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString() }));
-      fs.linkSync(tmp, lock);
-      fs.unlinkSync(tmp);
-      break;
-    } catch (e: any) {
-      try { fs.unlinkSync(tmp); } catch {}
-      if (e.code !== 'EEXIST') throw e;
-      let stale = false;
-      try {
-        const owner = JSON.parse(fs.readFileSync(lock, 'utf8')) as { pid?: number; host?: string; at?: string };
-        const age = Date.now() - Date.parse(owner.at ?? '');
-        const sameHost = owner.host === os.hostname();
-        let alive = true;
-        if (sameHost && typeof owner.pid === 'number') {
-          try { process.kill(owner.pid, 0); } catch (k: any) { alive = k.code === 'EPERM'; }
-        }
-        stale = (sameHost && !alive) || (Number.isFinite(age) && age > staleMs);
-      } catch (read: any) {
-        // Unreadable lock: only its age can justify breaking it; a vanished lock means retry.
-        if (read.code !== 'ENOENT') { try { stale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch {} }
-      }
-      if (stale) { try { fs.unlinkSync(lock); } catch {} continue; }
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
+      const observed = readLockRecord(lock);
+      if (!observed) continue;
+      mayBeStale = isLockStale(lock, observed, staleMs);
+    } catch (read: any) {
+      if (read.code === 'ENOENT') continue;
+      try { mayBeStale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch {}
     }
+    if (mayBeStale && reclaimStaleLock(lock, staleMs)) continue;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
   }
-  try { return fn(); } finally { try { fs.unlinkSync(lock); } catch {} }
+  try {
+    return fn();
+  } finally {
+    try {
+      const current = readLockRecord(lock);
+      if (current?.owner?.token === token) fs.unlinkSync(lock);
+    } catch {}
+  }
 }
 
 export function summarize(ledger: SpendLedger): SpendSummary {

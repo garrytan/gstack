@@ -4,12 +4,12 @@
  * settlements count at their reservation; concurrent writers never admit past
  * the cap. Pins the wire contract (file shape, codes, counts), not prose.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SpendCapExceeded, readLedger, release, renderSpend, reserve, settle, summarize } from '../lib/spend-ledger';
+import { SpendCapExceeded, readLedger, release, renderSpend, reserve, settle, summarize, withFileLock } from '../lib/spend-ledger';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-'));
@@ -83,6 +83,31 @@ describe('spend ledger admission', () => {
     reserve(file, 'after-stale', 0.1, { cap: 1 });
     expect(readLedger(file).reserved).toHaveLength(1);
     expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  test('stale-owner check never unlinks a live successor lock after a holder exits', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const livePayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: 'live-successor' });
+    const deadPayload = JSON.stringify({ pid: 999999, host: os.hostname(), at: new Date().toISOString(), token: 'dead-predecessor' });
+    fs.writeFileSync(lock, livePayload);
+
+    const realRead = fs.readFileSync;
+    let lockReads = 0;
+    const readSpy = spyOn(fs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
+      if (String(p) === lock && ++lockReads <= 2) return deadPayload;
+      return (realRead as any).call(fs, p, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 80 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
+      expect(realRead(lock, 'utf8')).toBe(livePayload);
+      expect(fs.existsSync(`${lock}.reclaim`)).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+      fs.rmSync(lock, { force: true });
+    }
   });
 
   test('eight concurrent writers never admit past the cap', () => {
