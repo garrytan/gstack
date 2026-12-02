@@ -46,9 +46,9 @@ describe('Ground Rules preamble section', () => {
     for (const rel of ['browse/SKILL.md', 'review/sections/preamble.md']) {
       const text = read(rel);
       expect(text, rel).toContain(GROUND_RULES_HEADING);
-      expect(text, rel).toContain('git config --get');
-      expect(text, rel).toContain('gstack-pr-wait <n> --until green');
-      expect(text, rel).toContain('bin/gstack-paths --get GSTACK_STATE_ROOT');
+      for (const cmd of ['`env`', 'bare `printenv`', '`set`/`-x`', '`export`/`-p`/`-n`/`$(...)`', '`declare -p`/`-x`', '`typeset -p`', '`git config --list`/`-l`', '`ps aux`/`-ef`/`-o args`', '`docker top ... args`', '`docker inspect` Env', 'git config --get', '[ -n "${NAME:-}" ] && echo set', 'gstack-pr-wait <n> --until green', 'bin/gstack-paths --get GSTACK_STATE_ROOT']) {
+        expect(text, `${rel} missing ${cmd}`).toContain(cmd);
+      }
     }
     expect(read('references/preamble-full.md')).toContain(block);
   });

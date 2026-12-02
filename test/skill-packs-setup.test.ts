@@ -442,4 +442,33 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.readFileSync(path.join(src, '.agents', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('CODEX REWRITTEN (~/.codex/skills/gstack)\n');
     expect(fs.readFileSync(path.join(src, '.cursor', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('CURSOR REWRITTEN (~/.cursor/skills/gstack)\n');
   }, 60_000);
+
+  test('migrating browser pack to Core backs up edited connect-chrome/SKILL.md and preserves sibling user files', () => {
+    const f = makeSetupFixture();
+    const r1 = f.runSetup(['--no-prefix', '--pack', 'browser']);
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    const aliasDir = path.join(f.skillsDir, 'connect-chrome');
+    const aliasMd = path.join(aliasDir, 'SKILL.md');
+    expect(fs.existsSync(aliasMd)).toBe(true);
+    expect(fs.existsSync(path.join(aliasDir, '.gstack-owned'))).toBe(true);
+
+    const customized = '<!-- AUTO-GENERATED from open-gstack-browser/SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n---\nname: connect-chrome\n---\n# My custom connect-chrome notes\n';
+    fs.writeFileSync(aliasMd, customized);
+    const sibling = path.join(aliasDir, 'my-notes.md');
+    fs.writeFileSync(sibling, 'keep my browser profile notes\n');
+
+    const r2 = f.runSetup(['--no-prefix', '--pack', 'core']);
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(fs.existsSync(aliasMd)).toBe(false);
+    expect(fs.existsSync(sibling)).toBe(true);
+    expect(fs.readFileSync(sibling, 'utf-8')).toBe('keep my browser profile notes\n');
+
+    const backupRoot = path.join(f.stateRoot, 'backups', 'skills');
+    expect(fs.existsSync(backupRoot)).toBe(true);
+    const backupRuns = fs.readdirSync(backupRoot);
+    expect(backupRuns.length).toBeGreaterThanOrEqual(1);
+    const backedUp = path.join(backupRoot, backupRuns[0], 'connect-chrome', 'SKILL.md');
+    expect(fs.existsSync(backedUp)).toBe(true);
+    expect(fs.readFileSync(backedUp, 'utf-8')).toBe(customized);
+  }, 120_000);
 });

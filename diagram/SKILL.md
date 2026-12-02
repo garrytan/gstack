@@ -51,19 +51,20 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Claims Need Evidence
 
-- Limitations need verbatim error, doc, or live probe; probe first.
-- Claimed runs: command + rev/fingerprint; never cite silenced stderr.
-- Evidence kind (static/unit/replay/live/prod); disclose gaps; checked null = ok; repeated reads = 1 datum.
+- Limits: verbatim error/doc/probe; probe first. Runs: cmd+rev; no silenced stderr; evidence kind+gaps; checked null=ok; repeat reads=1 datum.
 
 ## Ground Rules
 
-- Never dump env/git config/proc args (`env`, bare `printenv`, `set`, `export`, `declare -p`, `git config --list`, `ps aux`/`-o args`, `docker inspect` Env); read by name (`git config --get <k>`).
-- State root: `bin/gstack-paths --get GSTACK_STATE_ROOT`. CI wait: `gstack-pr-wait <n> --until green`. Strip placeholders.
+- No env/git/proc dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); by name (`git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`).
+- State `bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.
 
-## Completion Status & Questions
+## Completion Status
 
-- End **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; run `~/.claude/skills/gstack/bin/gstack-skill-end --skill <name> --outcome success|error|abort|unknown --session-id <ID> --tel-start <EPOCH> --used-browse yes|no` last (PLAN MODE EXCEPTION).
-- Ask one decision per `AskUserQuestion` (ELI10, Recommendation, options; `headless`→BLOCKED; `CONDUCTOR_SESSION: true`→prose+STOP; `QUESTION_TUNING: true`→`gstack-question-preference`, `<gstack-qid:id>`, `(recommended)`). Full: `~/.claude/skills/gstack/references/preamble-full.md`.
+- End **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; `--outcome success|error|abort|unknown`, `--used-browse yes|no`):
+```bash
+~/.claude/skills/gstack/bin/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE
+```
+- Ask one decision per `AskUserQuestion` (ELI10, Recommendation; `headless`→BLOCKED; `CONDUCTOR_SESSION: true`→prose+STOP; `QUESTION_TUNING: true`→`gstack-question-preference`, `<gstack-qid:id>`, `(recommended)`). Full: `~/.claude/skills/gstack/references/preamble-full.md`.
 
 # /diagram — English in, editable diagram out
 

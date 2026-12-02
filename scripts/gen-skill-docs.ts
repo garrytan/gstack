@@ -26,9 +26,9 @@ import { RESOLVERS } from './resolvers/index';
 import { applySectionGuards, rewriteCarvedSectionRefs, SKILL_BYTE_CEILING, usesLazySections } from './resolvers/sections';
 import { ModuleError, excludedSkillDirs, selectModules } from './modules';
 import type { ModuleFilter } from './resolvers/types';
-import { insertRuntimePreludes } from './resolvers/runtime-root';
-import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
-import { FULL_PREAMBLE_REFERENCE_PATH } from './resolvers/preamble/generate-hot-path-stub';
+import { insertRuntimePreludes, PRELUDE_BYTE_BUDGET } from './resolvers/runtime-root';
+import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, isLeanPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { FULL_PREAMBLE_REFERENCE_PATH, HOT_PATH_PREAMBLE_MAX_BYTES } from './resolvers/preamble/generate-hot-path-stub';
 import { OPT_IN_MANIFEST_FILE, renderOptInManifestJson } from '../lib/skill-packs';
 import { addLoadGrant } from './resolvers/load-injection';
 import { extractVoiceTriggers } from './resolvers/voice-triggers';
@@ -55,6 +55,8 @@ export interface GenerationOptions {
   /** Skills this install leaves unregistered (gstack-config disabled_skills); the router omits them. */
   disabledSkills?: string[];
   model?: Model | null;
+  /** True when --model came from an implicit setup fallback rather than a user pin. */
+  implicitModel?: boolean;
   catalogMode?: 'trim' | 'full';
   explainLevel?: 'default' | 'terse';
   respectDetection?: boolean;
@@ -72,6 +74,7 @@ interface RenderOptions {
   installRoot: string | null;
   disabledSkills: string[];
   model: Model | null;
+  implicitModel: boolean;
   catalogMode: 'trim' | 'full';
   explainLevel: 'default' | 'terse';
   gbrainDetected: boolean;
@@ -166,7 +169,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   // Swap-in callers use --link-root for the FINAL serving path (#2692).
   // Direct --out-dir callers retain their existing links into the render.
   return {
-    host, model, catalogMode, explainLevel, planMode,
+    host, model, implicitModel: args.includes('--implicit-model'), catalogMode, explainLevel, planMode,
     dryRun: args.includes('--dry-run'),
     respectDetection: args.includes('--respect-detection'),
     outputRoot: outDir === undefined ? ROOT : path.resolve(outDir),
@@ -746,7 +749,7 @@ function buildContext(
   const interactive = interactiveMatch ? interactiveMatch[1] === 'true' : undefined;
   return {
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
-    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
+    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
     ...(options.modules ? { modules: options.modules } : {}),
   };
 }
@@ -816,7 +819,17 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
   let content = generateSharedPreambleFile(ctx);
   content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot) : applyHostRewrites(content, hostConfig);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
-  return GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
+  const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
+  if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
+    const cap = HOT_PATH_PREAMBLE_MAX_BYTES + (hostConfig.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0);
+    const bytes = Buffer.byteLength(finalContent, 'utf8');
+    if (bytes > cap) {
+      throw new Error(
+        `Emitted lean sections/preamble.md exceeded ${cap}-byte cap (${bytes} bytes for host=${ctx.host}).`,
+      );
+    }
+  }
+  return finalContent;
 }
 
 function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string }; autoplanSibling?: string } {
@@ -1001,6 +1014,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     installRoot: settings.installRoot ?? null,
     disabledSkills: settings.disabledSkills ?? [],
     model: settings.model ?? null,
+    implicitModel: settings.implicitModel ?? false,
     catalogMode: settings.catalogMode ?? 'trim',
     explainLevel: settings.explainLevel ?? 'default',
     gbrainDetected: settings.gbrainDetected ?? loadGbrainOverride(settings.respectDetection ?? false),
@@ -1164,7 +1178,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           paths: HOST_PATHS[host],
           preambleTier: 3,
           model: options.model ?? hostConfig.defaultModel,
-          explicitModel: options.model != null,
+          explicitModel: options.model != null && !options.implicitModel,
           explainLevel: options.explainLevel,
           installRoot: options.installRoot,
           planMode: options.planMode,

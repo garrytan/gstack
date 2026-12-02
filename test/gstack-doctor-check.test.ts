@@ -30,6 +30,9 @@ describe('gstack-doctor --check', () => {
       ['codex', 'global', '-', dest, path.join(dest, 'gstack'), f.root, VERSION, 'true', 'committed', '2026-10-07T00:00:00Z'].join('\t') + '\n');
     fs.mkdirSync(path.join(dest, 'gstack'), { recursive: true });
     write(path.join(dest, 'gstack-review/SKILL.md'), `---\nname: gstack-review\n---\n# Review\n${patch ? '\n## Model-Specific Behavioral Patch (gpt-6-astra)\n' : ''}`);
+    for (const skill of ['gstack-office-hours', 'gstack-autoplan', 'gstack-qa', 'gstack-browse', 'gstack-health', 'gstack-ship']) {
+      write(path.join(dest, skill, 'SKILL.md'), `---\nname: ${skill}\n---\n# ${skill}\n`);
+    }
     return dest;
   };
   const installPlaywrightStub = (f: Fixture, launches: boolean) => write(path.join(f.root, 'node_modules/playwright/index.js'),
@@ -351,23 +354,28 @@ describe('gstack-doctor --check', () => {
     expect(ok.trailer).toBe(`gstack: ok ${VERSION} for=installed-hosts:claude,codex`);
   });
 
-  test('--for <niche-skill> fails when the host has Core-10 skills linked without the requested skill', () => {
+  test('--for <niche-skill> fails when the host lacks the requested skill even if office-hours is disabled', () => {
     const f = makeFixture();
     const claudeDest = path.join(f.home, '.claude/skills');
-    write(path.join(claudeDest, 'office-hours/SKILL.md'), '---\nname: office-hours\n---\n');
-    write(path.join(claudeDest, 'gstack-ship/SKILL.md'), '---\nname: gstack-ship\n---\n');
-    const missing = row(f, ['--for', 'document-release']);
-    expect(missing.status).toBe(1);
-    expect(missing.rows.claude.status).toBe('FAIL');
-    expect(missing.rows.claude.rest).toContain("missing skill 'document-release'");
-    expect(missing.rows.claude.rest).toContain('--include document-release');
+    // Simulate a current Core install with office-hours disabled and retro/document-release absent.
+    fs.rmSync(path.join(claudeDest, 'office-hours'), { recursive: true, force: true });
+    const missingRetro = row(f, ['--for', 'retro']);
+    expect(missingRetro.status).toBe(1);
+    expect(missingRetro.rows.claude.status).toBe('FAIL');
+    expect(missingRetro.rows.claude.rest).toContain("missing skill 'retro'");
+    expect(missingRetro.rows.claude.rest).toContain('--include retro');
+
+    const missingDoc = row(f, ['--for', 'document-release']);
+    expect(missingDoc.status).toBe(1);
+    expect(missingDoc.rows.claude.status).toBe('FAIL');
+    expect(missingDoc.rows.claude.rest).toContain("missing skill 'document-release'");
+    expect(missingDoc.rows.claude.rest).toContain('--include document-release');
     write(path.join(claudeDest, 'document-release/SKILL.md'), '---\nname: document-release\n---\n');
     const present = row(f, ['--for', 'document-release']);
     expect(present.status, present.out).toBe(0);
     expect(present.rows.claude.status).toBe('PASS');
     // Host-skipped skills (codex on Codex, claude-code on Claude) and connect-chrome alias pass on full installs.
-    const codexDest = installCodex(f);
-    write(path.join(codexDest, 'gstack-office-hours/SKILL.md'), '---\nname: gstack-office-hours\n---\n');
+    installCodex(f);
     write(path.join(claudeDest, 'codex/SKILL.md'), '---\nname: codex\n---\n');
     const codexCheck = row(f, ['--for', 'codex']);
     expect(codexCheck.rows.codex.status, codexCheck.out).toBe('PASS');

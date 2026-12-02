@@ -1,20 +1,16 @@
 import type { TemplateContext } from '../types';
 import { getHostConfig } from '../../../hosts/index';
-import { newestModel } from '../../../lib/model-families';
-import { resolveModel } from '../../models';
 import { generateModelOverlay } from '../model-overlay';
-
-const CODEX_DEFAULT_MODEL = resolveModel(newestModel('astra'));
 
 /**
  * Lean hot-path preamble stub (GST-4723 / scale-v2 B1.2a).
  *
  * Replaces the 23.3 KB eager sections/preamble.md with a <= 350-token
- * (<= 1,400-byte including generated header and shared-id heading) stub
- * carrying ONLY essential pinned ground rules:
+ * (<= 1,400-byte on concrete-path hosts; + runtime-root prelude on fresh-shell
+ * env-var hosts) stub carrying ONLY essential pinned ground rules:
  *   - Claims Need Evidence
- *   - Ground Rules + safe state-root pointer
- *   - Completion Status
+ *   - Ground Rules (full banned secret-dump list + safe state-root pointer)
+ *   - Completion Status (self-contained fenced gstack-skill-end command)
  *   - AskUserQuestion contract pointer + opt-in references/preamble-full.md
  *
  * Non-hot-path coaching, voice, writing-style, lake-completeness, telemetry
@@ -33,19 +29,20 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const stub = [
     '## Claims Need Evidence',
     '',
-    '- Limitations need verbatim error, doc, or live probe; probe first.',
-    '- Claimed runs: command + rev/fingerprint; never cite silenced stderr.',
-    '- Evidence kind (static/unit/replay/live/prod); disclose gaps; checked null = ok; repeated reads = 1 datum.',
+    '- Limits: verbatim error/doc/probe; probe first. Runs: cmd+rev; no silenced stderr; evidence kind+gaps; checked null=ok; repeat reads=1 datum.',
     '',
     '## Ground Rules',
     '',
-    '- Never dump env/git config/proc args (`env`, bare `printenv`, `set`, `export`, `declare -p`, `git config --list`, `ps aux`/`-o args`, `docker inspect` Env); read by name (`git config --get <k>`).',
-    '- State root: `bin/gstack-paths --get GSTACK_STATE_ROOT`. CI wait: `gstack-pr-wait <n> --until green`. Strip placeholders.',
+    '- No env/git/proc dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); by name (`git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`).',
+    '- State `bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.',
     '',
-    '## Completion Status & Questions',
+    '## Completion Status',
     '',
-    `- End **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; run \`${ctx.paths.binDir}/gstack-skill-end --skill <name> --outcome success|error|abort|unknown --session-id <ID> --tel-start <EPOCH> --used-browse yes|no\` last (PLAN MODE EXCEPTION).`,
-    `- Ask one decision per \`AskUserQuestion\` (ELI10, Recommendation, options; \`headless\`→BLOCKED; \`CONDUCTOR_SESSION: true\`→prose+STOP; \`QUESTION_TUNING: true\`→\`gstack-question-preference\`, \`<gstack-qid:id>\`, \`(recommended)\`). Full: \`${refPath}\`.`,
+    '- End **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; `--outcome success|error|abort|unknown`, `--used-browse yes|no`):',
+    '```bash',
+    `${ctx.paths.binDir}/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE`,
+    '```',
+    `- Ask one decision per \`AskUserQuestion\` (ELI10, Recommendation; \`headless\`→BLOCKED; \`CONDUCTOR_SESSION: true\`→prose+STOP; \`QUESTION_TUNING: true\`→\`gstack-question-preference\`, \`<gstack-qid:id>\`, \`(recommended)\`). Full: \`${refPath}\`.`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');
@@ -55,13 +52,20 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     );
   }
 
-  // Default host renders stay strictly <= 1,400 bytes (no generic overlay bloat),
-  // including default ./setup --host codex (CODEX_GENERATION_MODEL). Non-default
-  // model pins (--model gpt-6.2-sol, --model claude, --claude-model claude-fable-5-2)
-  // still append their requested model-specific overlay so opted-in tuning works.
+  // Unpinned default renders stay strictly lean (no generic overlay bloat),
+  // including default ./setup --host codex (explicitModel === false).
+  // Explicit model pins (--model gpt-6.2-sol, --model gpt-6.2-astra,
+  // --claude-model claude-fable-5-2, or Codex config.toml pins) set
+  // explicitModel === true and always append their requested overlay even when
+  // the normalized family matches the host default (e.g. gpt-6.2-sol -> gpt).
   const hostDefault = getHostConfig(ctx.host).defaultModel;
-  const isCodexDefault = ctx.host === 'codex' && CODEX_DEFAULT_MODEL != null && ctx.model === CODEX_DEFAULT_MODEL;
-  if (ctx.model && ctx.model !== hostDefault && !isCodexDefault) {
+  const shouldAppendOverlay =
+    ctx.explicitModel === true
+      ? Boolean(ctx.model)
+      : ctx.explicitModel === false
+        ? false
+        : Boolean(ctx.model && ctx.model !== hostDefault);
+  if (shouldAppendOverlay) {
     const overlay = generateModelOverlay(ctx);
     if (overlay) return `${stub}\n\n${overlay}`;
   }

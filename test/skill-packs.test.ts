@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   DEFAULT_PACK,
@@ -22,6 +23,7 @@ import {
   generateHotPathPreambleStub,
 } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { ALL_HOST_CONFIGS } from '../hosts';
+import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
 import { newestModel } from '../lib/model-families';
 import { resolveModel } from '../scripts/models';
 import { generateSharedPreambleFile } from '../scripts/resolvers/preamble-hoist';
@@ -184,22 +186,65 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('every committed sections/preamble.md across Claude and all external hosts is <= 1,400 bytes', () => {
-    const roots = [ROOT, ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => path.join(ROOT, h.hostSubdir, 'skills'))];
+  test('every committed sections/preamble.md stays within its emitted byte cap across Claude and all external hosts', () => {
+    const hostEntries: Array<{ base: string; cap: number }> = [
+      { base: ROOT, cap: HOT_PATH_PREAMBLE_MAX_BYTES },
+      ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => ({
+        base: path.join(ROOT, h.hostSubdir, 'skills'),
+        cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0),
+      })),
+    ];
     let checked = 0;
-    for (const base of roots) {
+    for (const { base, cap } of hostEntries) {
       if (!fs.existsSync(base)) continue;
       for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const preambleFile = path.join(base, entry.name, 'sections', 'preamble.md');
         if (!fs.existsSync(preambleFile)) continue;
         const content = fs.readFileSync(preambleFile, 'utf-8');
-        expect(Buffer.byteLength(content, 'utf-8'), preambleFile).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+        expect(Buffer.byteLength(content, 'utf-8'), preambleFile).toBeLessThanOrEqual(cap);
         expect(content, preambleFile).toContain(FULL_PREAMBLE_REFERENCE_PATH);
         checked++;
       }
     }
     expect(checked).toBeGreaterThan(200);
+  });
+
+  test('env-var host sections/preamble.md completion command runs self-contained in a fresh shell (env -i, set -u)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-fresh-'));
+    try {
+      for (const host of ALL_HOST_CONFIGS.filter(h => h.usesEnvVars)) {
+        const preambleFile = path.join(ROOT, host.hostSubdir, 'skills', 'gstack-review', 'sections', 'preamble.md');
+        if (!fs.existsSync(preambleFile)) continue;
+        const content = fs.readFileSync(preambleFile, 'utf-8');
+        const m = content.match(/```bash\n([\s\S]*?)\n```/);
+        expect(m, `${host.name} missing fenced gstack-skill-end block`).not.toBeNull();
+        const fence = m![1];
+        expect(fence, host.name).toContain('GSTACK_BIN=$GSTACK_ROOT/bin');
+        const home = path.join(tmp, host.name, 'home');
+        const globalRoot = path.join(home, host.name === 'codex' ? '.codex/skills/gstack' : host.globalRoot);
+        fs.mkdirSync(path.join(globalRoot, 'bin'), { recursive: true });
+        fs.mkdirSync(path.join(globalRoot, 'lib'), { recursive: true });
+        const marker = path.join(tmp, `${host.name}-called.txt`);
+        fs.writeFileSync(
+          path.join(globalRoot, 'bin', 'gstack-skill-end'),
+          `#!/bin/sh\nprintf '%s\n' "$*" > "${marker}"\n`,
+          { mode: 0o755 },
+        );
+        const outside = path.join(tmp, host.name, 'outside');
+        fs.mkdirSync(outside, { recursive: true });
+        const r = spawnSync('bash', ['-uc', fence], {
+          cwd: outside,
+          encoding: 'utf-8',
+          timeout: 15_000,
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
+        });
+        expect(r.status, `${host.name}: ${r.stderr}`).toBe(0);
+        expect(fs.readFileSync(marker, 'utf-8').trim()).toContain('--skill SKILL_NAME --outcome OUTCOME');
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test('references/preamble-full.md exists and holds the off-hot-path full preamble sections', () => {
@@ -254,9 +299,34 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('default Codex CODEX_GENERATION_MODEL stays <= 1,400 bytes while non-default overrides still append their overlay', () => {
+  test('implicit default Codex stays lean while explicit Sol/Astra/Claude model pins carry their overlay', () => {
     const codexDefaultModel = resolveModel(newestModel('astra'))!;
-    const defaultCodex = generateSharedPreambleFile({
+    const implicitDefaultCodex = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 3,
+      model: codexDefaultModel,
+      explicitModel: false,
+    });
+    expect(Buffer.byteLength(implicitDefaultCodex, 'utf-8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(implicitDefaultCodex).not.toContain('Model-Specific Behavioral Patch');
+
+    // Explicit gpt-6.2-sol resolves to normalized family 'gpt' (matching hostDefault),
+    // yet must still emit its requested Model-Specific Behavioral Patch when explicitModel=true.
+    const explicitSol = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 3,
+      model: resolveModel('gpt-6.2-sol')!,
+      explicitModel: true,
+    });
+    expect(explicitSol).toContain('Model-Specific Behavioral Patch (gpt)');
+
+    const explicitAstra = generateSharedPreambleFile({
       skillName: 'review',
       tmplPath: 'review/SKILL.md.tmpl',
       host: 'codex',
@@ -265,8 +335,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       model: codexDefaultModel,
       explicitModel: true,
     });
-    expect(Buffer.byteLength(defaultCodex, 'utf-8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
-    expect(defaultCodex).not.toContain('Model-Specific Behavioral Patch');
+    expect(explicitAstra).toContain('Model-Specific Behavioral Patch (gpt-6-astra)');
 
     const solCodex = generateSharedPreambleFile({
       skillName: 'review',

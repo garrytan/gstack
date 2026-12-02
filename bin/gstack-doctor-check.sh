@@ -123,8 +123,7 @@ _dc_check_host() {
   _dc_host_status "$id"
   case "$_dc_hs_result" in
     current)
-      if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ] \
-        && { [ -f "$_dc_hs_dest/office-hours/SKILL.md" ] || [ -f "$_dc_hs_dest/gstack-office-hours/SKILL.md" ]; }; then
+      if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ]; then
         _dc_skip_skill=0
         case "$id:$CHECK_FOR" in
           codex:codex|claude:claude-code|codex:connect-chrome) _dc_skip_skill=1 ;;

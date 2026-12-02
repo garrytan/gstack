@@ -707,12 +707,22 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   lines.push("");
 
   if (data.totalSummary.passiveTokens > 0 && data.coreSummary.count > 0 && data.optInSummary.count > 0) {
-    const savedTok = data.totalSummary.passiveTokens - data.coreSummary.passiveTokens;
-    const savedPct = Math.round((savedTok / data.totalSummary.passiveTokens) * 100);
-    const phrasing =
-      data.packSource === "built-in Core-10 fallback"
-        ? `Using only the Core-10 subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedTok, exact)} (${savedPct}%).`
-        : `Installing only the Core pack (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills cuts passive session-start frontmatter by ${fmtTokExactness(savedTok, exact)} (${savedPct}%).`;
+    const savedPackTok = data.totalSummary.passiveTokens - data.coreSummary.passiveTokens;
+    const savedPackPct = Math.round((savedPackTok / data.totalSummary.passiveTokens) * 100);
+    const upgradeRow = data.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
+    let phrasing: string;
+    if (data.packSource === "built-in Core-10 fallback") {
+      phrasing = `Using only the Core-10 subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%).`;
+    } else if (upgradeRow) {
+      const installedCount = data.coreSummary.count + 1;
+      const omittedCount = data.totalSummary.count - installedCount;
+      const installedPassiveTok = data.coreSummary.passiveTokens + upgradeRow.passiveTokens;
+      const savedInstallTok = data.totalSummary.passiveTokens - installedPassiveTok;
+      const savedInstallPct = Math.round((savedInstallTok / data.totalSummary.passiveTokens) * 100);
+      phrasing = `Default \`./setup\` installs the Core pack (${data.coreSummary.count} skills) plus always-enabled \`/gstack-upgrade\` (${installedCount} top-level skills; ${omittedCount} opt-in skills omitted), cutting passive session-start frontmatter by ${fmtTokExactness(savedInstallTok, exact)} (${savedInstallPct}%) vs all ${data.totalSummary.count} shipped top-level skills (pack membership alone: ${data.coreSummary.count} core vs ${data.totalSummary.count} total is ${fmtTokExactness(savedPackTok, exact)}, ${savedPackPct}%).`;
+    } else {
+      phrasing = `Pack membership comparison: the Core pack (${data.coreSummary.count} skills) vs all ${data.totalSummary.count} shipped top-level skills differs by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%) of passive session-start frontmatter.`;
+    }
     lines.push(phrasing, "");
   }
 

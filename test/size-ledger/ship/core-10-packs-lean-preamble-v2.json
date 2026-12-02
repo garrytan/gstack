@@ -1,4 +1,4 @@
 {
-  "bytes": -27700,
-  "why": "Core-10 packs & lean preamble stub <= 1,400 bytes incl header"
+  "bytes": -27674,
+  "why": "Core-10 skill packs and lean hot-path preamble stub with full ground rules and fenced skill-end (GST-4735)"
 }
