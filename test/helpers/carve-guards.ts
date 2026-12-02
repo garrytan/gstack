@@ -105,6 +105,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
   ship: {
     skill: 'ship',
     expectedSections: [
+      'preflight.md',
       'apple-release.md',
       'tests.md',
       'test-coverage.md',
@@ -113,8 +114,10 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       'shared-code-reuse.md',
       'greptile.md',
       'adversarial.md',
+      'release-prep.md',
       'changelog.md',
       'documentation.md',
+      'verify-and-push.md',
       'pr-body.md',
     ],
     requiredReads: ['review-army.md', 'changelog.md', 'documentation.md'],
@@ -137,7 +140,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       // touchpoint rewording.
       mustStayInSkeleton: [
         'The pr-body section prepares the title from that result',
-        '## Step 14.5: Documentation audit (every ship)',
+        '## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit',
         'No documentation writer runs after push',
         'dispatches the /document-release subagent',
       ],
@@ -516,23 +519,20 @@ do not launch the downstream skill or open a browser.`,
   // ── Token-reduction Phase 4 wave 2 (v1.69.x branch) ──────────────────────
   autoplan: {
     skill: 'autoplan',
-    expectedSections: ['ceo-phase.md', 'design-phase.md', 'eng-phase.md', 'dx-phase.md', 'phase-close.md', 'tasks-aggregator.md'],
-    requiredReads: ['ceo-phase.md', 'eng-phase.md', 'phase-close.md', 'tasks-aggregator.md'],
+    expectedSections: ['intake-and-preflight.md', 'ceo-phase.md', 'design-phase.md', 'eng-phase.md', 'dx-phase.md', 'phase-close.md', 'tasks-aggregator.md', 'gate-and-completion.md'],
+    requiredReads: ['intake-and-preflight.md', 'ceo-phase.md', 'eng-phase.md', 'phase-close.md', 'tasks-aggregator.md', 'gate-and-completion.md'],
     scenario:
       'Run the /autoplan pipeline against the plan in PLAN.md. Codex and subagent tools are unavailable — note both voices unavailable (single-reviewer mode) and keep going. The plan has no UI scope and no developer-facing scope, so Phase 2 and Phase 2.5 are skipped (do not read their sections). Execute Phase 1 (CEO) and Phase 3 (Eng) at full depth, run the Phase 4 aggregator step, and produce the Final Approval Gate summary as the report.',
     staticInvariants: {
       mustStayInSkeleton: [
-        '## The 6 Decision Principles',
+        '## Scope gate (small-feature check)',
+        '## The 6 Decision Principles & Classification',
         '## Sequential Execution — MANDATORY',
-        '## Decision Classification',
-        '## Filesystem Boundary — Codex Prompts',
-        '## Phase 0.5: Outside reviewer preflight',
-        '## Pre-Gate Verification',
-        '## Phase 2: Design Review (conditional — skip if no UI scope)',
-        '## Phase 2.5: DX Review (conditional — skip if no developer-facing scope)',
-        '- Scope gate (the plan under review is already the target)',
+        '## Phase 2: Design Review (conditional)',
+        '## Phase 2.5: DX Review (conditional)',
+        '## Phase 4: Final Approval Gate & Completion',
       ],
-      mustPrecedeStop: ['## The 6 Decision Principles', '## Sequential Execution — MANDATORY', '## Decision Classification'],
+      mustPrecedeStop: ['## Scope gate (small-feature check)', '## The 6 Decision Principles & Classification', '## Sequential Execution — MANDATORY'],
       mustMoveToSection: [
         'CEO DUAL VOICES — CONSENSUS TABLE:',
         'Codex SAYS (design — UX challenge)',
@@ -540,7 +540,7 @@ do not launch the downstream skill or open a browser.`,
         'DX DUAL VOICES — CONSENSUS TABLE:',
         '## Implementation Tasks aggregator',
       ],
-      gateAfterStop: 'Write `$_AP/gate.json`',
+      gateAfterStop: 'write `$_AP/gate.json`',
     },
     // The retired skill-e2e-autoplan-chain was its only section-read proof.
     behavioral: 'none',

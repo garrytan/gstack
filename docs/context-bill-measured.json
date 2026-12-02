@@ -18,8 +18,8 @@
       "secondary": "GPT-6.1 Sol +0.0pp [-6.0, +6.0]",
       "model": "claude-opus-5-5",
       "suite": "CEO plan review counted head-to-head",
-      "source_label": "gstack-evals#402",
-      "source_url": "https://github.com/garrytan/gstack-evals/pull/402",
+      "source_label": "gstack-evals#273",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/273",
       "caveat": "Checked against model labels only (not human labels)."
     },
     "plan-eng-review": {

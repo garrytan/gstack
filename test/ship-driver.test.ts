@@ -19,7 +19,8 @@ import { runGeneration, SHIP_DRIVER_RELPATH } from '../scripts/gen-skill-docs';
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const doc = read(SHIP_DRIVER_RELPATH);
-const skill = read('ship/SKILL.md');
+const preflightAfterTpa = read('ship/sections/preflight.md').slice(read('ship/sections/preflight.md').indexOf('### Keep state between steps'));
+const skill = read('ship/SKILL.md') + '\n' + preflightAfterTpa + '\n' + read('ship/sections/release-prep.md') + '\n' + read('ship/sections/verify-and-push.md');
 const body = skill.slice(skill.indexOf('\n# Ship: '));
 const sectionFiles: string[] = JSON.parse(read('ship/sections/manifest.json')).sections
   .filter((s: { runner_only?: boolean }) => !s.runner_only).map((s: { file: string }) => `ship/sections/${s.file}`);

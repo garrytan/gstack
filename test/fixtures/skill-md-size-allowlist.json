@@ -1,30 +1,19 @@
 {
-  "_comment": "Generated SKILL.md files over the limit, pinned at their exact character count (#3199). test/skill-md-size-guard.test.ts fails when a pinned skill grows past its pin or shrinks below it: lower the pin when a skill shrinks and delete it once the skill is within the limit. Raising a pin is an owner decision. The shared-preamble hoist (GSTA-96) moved every tier 2+ skill's shared preamble into sections/preamble.md; the pins below are what remains. GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): 30 pins raised to their measured sizes for the user-reported fix #4366 (the Aside probe reports a closed app); #3924 changes only the /codex skill. GSTA-812 (2026-11-22, Captain GStack Minder ruling A): 27 pins raised by 90 to their measured sizes for #3924, where the shared second-model review boundary reads the repository agents/ folder. GST-3654 (2026-11-24, Garry \"Do it\" on B1): 51 pins raised by 7 to 35 to their measured sizes because gstack's shipping skill now installs as /gstack-ship (Claude Code reserves ship for its own built-in, #4775), so every line that names the command grows by 7. #4994 carved review/SKILL.md below 100,000 chars on all hosts (deleting the 5 */gstack-review pins). GST-4723 / B1.2a (2026-12-01, Garry \"do it\" on scale-v2): pulling preamble.md off the hot path into the <=350-token lean stub shrank all remaining pinned skills by 7,115-18,220 chars; 37 pins strictly lowered to exact new sizes and 9 dropped below 100,000 chars and were deleted. GST-4793 / B1.2c (2026-12-01): slimmed office-hours, plan-ceo-review, plan-eng-review, and qa to <=2,000 core tokens (<=8,000 B excl. shared preamble) and carved plan-eng-review across all hosts, dropping all 12 */gstack-plan-eng-review pins below 11,000 chars and deleting them.",
+  "_comment": "Generated SKILL.md files over the limit, pinned at their exact character count (#3199). test/skill-md-size-guard.test.ts fails when a pinned skill grows past its pin or shrinks below it: lower the pin when a skill shrinks and delete it once the skill is within the limit. Raising a pin is an owner decision. The shared-preamble hoist (GSTA-96) moved every tier 2+ skill's shared preamble into sections/preamble.md; the pins below are what remains. GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): 30 pins raised to their measured sizes for the user-reported fix #4366 (the Aside probe reports a closed app); #3924 changes only the /codex skill. GSTA-812 (2026-11-22, Captain GStack Minder ruling A): 27 pins raised by 90 to their measured sizes for #3924, where the shared second-model review boundary reads the repository agents/ folder. GST-3654 (2026-11-24, Garry \"Do it\" on B1): 51 pins raised by 7 to 35 to their measured sizes because gstack's shipping skill now installs as /gstack-ship (Claude Code reserves ship for its own built-in, #4775), so every line that names the command grows by 7. #4994 carved review/SKILL.md below 100,000 chars on all hosts (deleting the 5 */gstack-review pins). GST-4723 / B1.2a (2026-12-01, Garry \"do it\" on scale-v2): pulling preamble.md off the hot path into the <=350-token lean stub shrank all remaining pinned skills by 7,115-18,220 chars; 37 pins strictly lowered to exact new sizes and 9 dropped below 100,000 chars and were deleted. GST-4793 / B1.2c (2026-12-01): slimmed office-hours, plan-ceo-review, plan-eng-review, and qa to <=2,000 core tokens (<=8,000 B excl. shared preamble) and carved plan-eng-review across all hosts, dropping all 12 */gstack-plan-eng-review pins below 11,000 chars and deleting them. GST-4814 / B1.2d (2026-12-02): slimmed autoplan/SKILL.md and ship/SKILL.md to <=2,000 core tokens (<=8,000 B excl. shared preamble) and carved autoplan across all hosts, dropping all 11 */gstack-autoplan pins below 16,000 chars and deleting them.",
   "limit": 100000,
   "pins": {
-    "agy/gstack-autoplan": 101741,
     "agy/gstack-plan-design-review": 100541,
     "agy/gstack-plan-devex-review": 106690,
     "codex/gstack-plan-design-review": 101816,
     "codex/gstack-plan-devex-review": 105976,
-    "copilot/gstack-autoplan": 101213,
     "copilot/gstack-plan-design-review": 100123,
     "copilot/gstack-plan-devex-review": 106196,
-    "cursor/gstack-autoplan": 100452,
     "cursor/gstack-plan-devex-review": 105474,
-    "factory/gstack-autoplan": 102707,
     "factory/gstack-plan-design-review": 102487,
     "factory/gstack-plan-devex-review": 108825,
-    "gbrain/gstack-autoplan": 100552,
-    "gemini/gstack-autoplan": 101010,
     "gemini/gstack-plan-devex-review": 106032,
-    "hermes/gstack-autoplan": 100557,
-    "kiro/gstack-autoplan": 100248,
     "kiro/gstack-plan-devex-review": 105350,
-    "openclaw/gstack-autoplan": 100660,
-    "opencode/gstack-autoplan": 101158,
     "opencode/gstack-plan-devex-review": 106030,
-    "slate/gstack-autoplan": 100350,
     "slate/gstack-plan-devex-review": 105412
   }
 }

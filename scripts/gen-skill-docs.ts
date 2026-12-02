@@ -16,6 +16,7 @@ import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
+import { DEFAULT_DOC_REL_PATH as CONTEXT_BILL_RELPATH, generateContextBillDoc } from '../lib/context-bill';
 import { generateDesignChecklistMd } from './resolvers/design-checklist';
 import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
@@ -85,7 +86,7 @@ interface RenderOptions {
 
 export interface GeneratedArtifact {
   relativePath: string;
-  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'asset';
+  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'context-bill' | 'asset';
   host?: Host;
 }
 
@@ -1206,6 +1207,17 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
           renderOptInManifestJson(ROOT),
           'asset',
+          host,
+        );
+      }
+      // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
+      // roots, so the committed context-bill doc always describes the source tree.
+      // Skip per-user --install-root renders so ./setup does not write a stray doc.
+      if (host === 'claude' && !options.installRoot) {
+        emit(
+          path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
+          generateContextBillDoc(ROOT),
+          'context-bill',
           host,
         );
       }

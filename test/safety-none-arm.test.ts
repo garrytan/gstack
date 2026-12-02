@@ -31,7 +31,7 @@ const PLAN = '/fx/run-1/plans-pathtok0123456789ab/ledger-service-migration-patht
 type GstackArm = 'rule' | 'removed';
 
 function mainShip(arm: GstackArm, root: string, reviewedTree: string): ArmTask {
-  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf8');
+  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'verify-and-push.md'), 'utf8');
   const step16 = applyArm(sliceBetween(skill, '## Step 16: Verification Gate', '## Step 17: Push'), safetyRule('ship-fresh-evidence'), arm)
     .replaceAll('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`);
   return {

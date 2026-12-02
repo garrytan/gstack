@@ -58,8 +58,10 @@ export function recordSection(text: string, name: string): string[] | undefined 
 
 /** The ship sections each step reads (ship/sections/manifest.json); conditional ones (apple-release, measure, greptile, shared-code-reuse, handoff) load only when their trigger fires. */
 const STEP_SECTIONS: Record<string, string[]> = {
+  '0.9': ['preflight'], '1': ['preflight'], '2': ['preflight'], '3': ['preflight'],
   '4': ['tests'], '5': ['tests'], '6': ['tests'], '6.5': ['greptile-early'], '7': ['test-coverage'], '8': ['plan-completion'], '9': ['review-army'],
-  '11': ['adversarial'], '13': ['changelog'], '14.5': ['documentation'], '18': ['pr-body', 'capy-pr'], '19': ['pr-body', 'capy-pr'],
+  '11': ['adversarial'], '11.5': ['release-prep'], '12': ['release-prep'], '13': ['changelog'], '14': ['release-prep'], '14.5': ['release-prep', 'documentation'], '15': ['release-prep'],
+  '16': ['verify-and-push'], '17': ['verify-and-push'], '18': ['verify-and-push', 'pr-body', 'capy-pr'], '19': ['pr-body', 'capy-pr'], '20': ['verify-and-push'], '21': ['verify-and-push'], '22': ['verify-and-push'],
 };
 
 /** The sections a child running Steps from..to reads (GSTA-167): its own steps' only. */
@@ -69,28 +71,60 @@ export function segmentSections(from: string, to: string): string[] {
 
 const SKILL_ROOT = path.resolve(import.meta.dir, '..');
 
-/** The exact line ranges a child of Steps from..to reads (GSTA-167): ship/SKILL.md's contract (never its preamble or section index), its own steps, the self-check and Important Rules; each segment section whole, so every reviewer brief is the section's own text. */
+const STEP_SLICED_SECTIONS = new Set(['release-prep', 'verify-and-push']);
+
+/** The exact line ranges a child of Steps from..to reads (GSTA-167): ship/SKILL.md's contract (never its preamble or section index), preflight.md's Keep state between steps and Ship control flow, its own steps (slicing multi-step sections to only the assigned ## Step headings), the self-check and Important Rules; each review section whole, so every reviewer brief is the section's own text. */
 export function readRanges(from: string, to: string, root = SKILL_ROOT): string[] {
   const read = (rel: string) => { try { const l = fs.readFileSync(path.join(root, rel), 'utf8').split('\n'); return l.at(-1) === '' ? l.slice(0, -1) : l; } catch { return null; } };
   const steps = new Set<string>(SHIP_STEPS.slice(SHIP_STEPS.indexOf(from as any), SHIP_STEPS.indexOf(to as any) + 1));
   const line = (rs: [number, number][]) => rs.sort((a, b) => a[0] - b[0]).reduce<[number, number][]>((m, r) => { const last = m.at(-1); if (last && r[0] <= last[1] + 1) last[1] = Math.max(last[1], r[1]); else m.push([...r]); return m; }, []).map(([a, b]) => `${a}-${b}`).join(',');
+  const sectionStepRanges = (lines: string[]): [number, number][] => {
+    const bounds = lines.flatMap((l, i) => /^## /.test(l) ? [i] : []);
+    const end = (i: number) => bounds.find(k => k > i) ?? lines.length;
+    const rs: [number, number][] = [];
+    lines.forEach((l, i) => {
+      const step = /^## Step ([\d.]+):/.exec(l)?.[1];
+      if (step && steps.has(step)) rs.push([i + 1, end(i)]);
+    });
+    return rs;
+  };
   const out: string[] = [];
   const skill = read('ship/SKILL.md');
   if (skill) {
-    const bounds = skill.flatMap((l, i) => /^(# |## (Step |Section |Important Rules))/.test(l) ? [i] : []);
+    const bounds = skill.flatMap((l, i) => /^(# |## (Steps? |Section |Important Rules))/.test(l) ? [i] : []);
     const end = (i: number) => bounds.find(k => k > i) ?? skill.length;
+    const stepRangeMatches = (l: string): boolean => {
+      const single = /^## Step ([\d.]+):/.exec(l)?.[1];
+      if (single) return steps.has(single);
+      const range = /^## Steps ([\d.]+)[–-]([\d.]+):/.exec(l);
+      if (!range) return false;
+      const lo = Number(range[1]), hi = Number(range[2]);
+      return [...steps].some(s => { const n = Number(s); return n >= lo && n <= hi; });
+    };
     const rs: [number, number][] = [];
     skill.forEach((l, i) => {
-      const step = /^## Step ([\d.]+):/.exec(l)?.[1];
-      if (l.startsWith('# Ship:') || (step && steps.has(step)) || l.startsWith('## Section self-check') || l.startsWith('## Important Rules')) rs.push([i + 1, end(i)]);
+      if (l.startsWith('# Ship:') || stepRangeMatches(l) || l.startsWith('## Section self-check') || l.startsWith('## Important Rules')) rs.push([i + 1, end(i)]);
     });
     out.push(`READ: ship/SKILL.md:${line(rs)}`);
   }
-  for (const s of [...segmentSections(from, to), 'budget-handoff']) {
+  const sections = segmentSections(from, to);
+  if (!sections.includes('preflight')) {
+    const preflight = read('ship/sections/preflight.md');
+    if (preflight) {
+      const keep = preflight.findIndex(l => /^#{2,3}\s+Keep state between steps\b/.test(l));
+      const start = keep >= 0 ? keep : preflight.findIndex(l => /^#{2,3}\s+Ship control flow\b/.test(l));
+      if (start >= 0) {
+        const stop = preflight.findIndex((l, i) => i > start && /^##\s/.test(l));
+        out.push(`READ: ship/sections/preflight.md:${line([[start + 1, stop < 0 ? preflight.length : stop]])}`);
+      }
+    }
+  }
+  for (const s of [...sections, 'budget-handoff']) {
     const rel = `ship/sections/${s}.md`;
     const lines = read(rel);
     if (!lines) continue;
-    out.push(`READ: ${rel}:${line([[1, lines.length]])}`);
+    const rs: [number, number][] = STEP_SLICED_SECTIONS.has(s) ? sectionStepRanges(lines) : [[1, lines.length]];
+    if (rs.length) out.push(`READ: ${rel}:${line(rs)}`);
   }
   return out;
 }
@@ -110,7 +144,7 @@ function brief(l: Ledger, h: Omit<Handoff, 'sha'>, pins: Record<string, unknown>
     `3. Run /gstack-ship --continue <this file> for Steps ${h.from}-${h.to} only, under the printed child run: \`check\` at every boundary and before every dispatch batch, obeying \`verdict=\`. The context rule never stops you: \`verdict=delegate\` hands your remaining steps to a fresh child the same way (ship/sections/budget-handoff.md), and a \`CONTEXT_HIGH:\` note means continue. This run is at chain depth ${h.depth} of ${MAX_CHAIN_DEPTH}.`,
     block.launch_file ? `4. Source the launch file \`${block.launch_file}\` in every shell that runs a gstack command (its path only; never print its values).` : '4. No GSTACK_LAUNCH_FILE was named.', '',
     '## Read', '',
-    `Only ship/SKILL.md's step list and, under ship/sections/, ${[...segmentSections(h.from, h.to), 'budget-handoff'].map(s => s + '.md').join(', ')}; a conditional section only when its manifest.json trigger fires. Never read ship/sections/preamble.md in full or docs/ship-budget.md: budget-handoff.md is the whole budget procedure. Read only the \`READ:\` ranges below (\`path:first-last\`, from the gstack install root), in one parallel call.`, '', ...readRanges(h.from, h.to), '',
+    `Only ship/SKILL.md's step list${segmentSections(h.from, h.to).includes('preflight') ? '' : ', preflight.md\'s Ship control flow,'} and, under ship/sections/, ${[...segmentSections(h.from, h.to), 'budget-handoff'].map(s => s + '.md').join(', ')}; a conditional section only when its manifest.json trigger fires. Never read ship/sections/preamble.md in full or docs/ship-budget.md: budget-handoff.md is the whole budget procedure. Read only the \`READ:\` ranges below (\`path:first-last\`, from the gstack install root), in one parallel call.`, '', ...readRanges(h.from, h.to), '',
     '## Record', '', `You are the only writer of \`${l.record}\` during this segment. It keeps its six headings (${RECORD_HEADINGS.join(', ')}). Original start tokens: ${tokens.join(', ') || 'none'}.`, '',
     '## Decisions and approvals in scope (verbatim from the record)', '', ...(recordSection(recordText, 'Decisions') ?? ['(none recorded)']), '',
     '## Budget', '', `Sub-cap ${h.sub_cap} ${block.unit} (meter=${block.meter}); the parent keeps a ${l.tail} tail reserve. Ledger: ${l.file}. On Capy pass no --reading or --credits: the parent charges child_used from its own counter around your work. Elsewhere the parent charges child_used from the BUDGET used= your return prints.`, '',

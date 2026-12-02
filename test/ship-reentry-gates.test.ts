@@ -51,7 +51,7 @@ test('docs reentry distinguishes the initial audit from same-invocation accepted
 });
 
 test('late behavioral repairs rebuild before the docs decision and commit only remaining changes', () => {
-  const entry = compact(read('ship/SKILL.md.tmpl'));
+  const entry = compact(read('ship/sections/preflight.md.tmpl') + ' ' + read('ship/sections/verify-and-push.md.tmpl'));
   expectMentions(entry, [['does not', 'ending', 'range']], 'entry');
   expectMentions(entry, [['before', 'rebuild', 'compare']], 'entry');
   const commit = entry.slice(entry.indexOf('### 5. Report, then push'), entry.indexOf('## Step 17:'));

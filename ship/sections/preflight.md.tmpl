@@ -1,0 +1,148 @@
+{{THIRD_PARTY_ACTIONS}}
+
+### Keep state between steps
+
+Keep one private Markdown **invocation record** outside the product tree and save
+its absolute path, with these headings so a paused run can resume:
+- **Release:** versions, `BUMP_LEVEL`, reviewed tree and attempt counts.
+- **Decisions:** each approval's finding, files and authorized action. Reuse it only
+  for that same scope; a repair never resets or expands approvals.
+- **Reviews:** handles, original start tokens, terminal states, outputs and queued fixes.
+- **Checks:** command/label, result/counts, timestamp, log and consumed inputs.
+- **Documentation:** candidate/id, attempts used, accepted hashes or named blocked exception.
+- **Next steps:** one ordered work list, with the current step marked.
+
+**Budget** (docs/ship-budget.md): `--token-cap <n|none>` (or GSTACK_SHIP_TOKEN_CAP); `--resume <record>`
+or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --record <record>`. With a cap,
+read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each step boundary and dispatch
+batch, obey `verdict=`, `close` before Step 22.
+
+A **receipt** is saved evidence of a check's command, result and consumed content.
+A review's **start token** is the opaque value returned by `gstack-review-log --start`
+before it reads the diff. Keep `REVIEW_START` for Step 9, a separate `PASS_START` for
+each Step 11 attempt, and `DESIGN_START` for design. Finish each pass with its original
+token; `--finish` stamps the binding fields automatically. Never borrow or replace a token.
+`gstack-wtree` prints a Git tree hash of tracked and non-ignored untracked files (not a commit);
+compare two with `git diff <old-tree> <new-tree>`.
+
+**Review policy** (docs/review-policy.md): only a finding that would fail a test,
+break production, or lose data or secrets blocks a pass; the rest is a PR-body
+note. Step 9's plan sets both reviews' depth (`--depth-floor standard|full` only
+raises it). Pass 1 reads the diff, later passes the range; the cap is two rounds per PR under `frozen`
+(then a read-only review if code changed), else Step 9.4's third fix cycle. `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
+is the knob.
+
+**Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
+with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).
+When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to bounded `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
+bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt out: `auto_escalate off`.
+
+### Ship control flow
+
+You, the **parent** running /gstack-ship, own advancement; children return evidence, not
+permission to proceed. Follow the saved work list:
+
+1. Start with Steps 1–21 in order, including 6.5, 11.5 and 14.5. Advance only after
+   the current item's gates clear.
+2. Expand a repair into individual steps and insert them before the still-pending
+   work. This replaces the current item, whose result stays in the record.
+   Add its destination only if not already the next pending step.
+3. For another repair, repeat rule 2 without discarding pending work.
+   The saved list outranks ordinary next-step sentences inside a repair.
+   A range never adds unlisted steps.
+
+**Example:** Step 11 fixes insert `9 → 10 → 11` before 11.5. A further Step 9 fix
+affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`.
+The unchanged release steps follow. STOP and AskUserQuestion gates still apply during repairs.
+
+Keep the same attempt counts throughout the invocation. A range ending at Step 14
+does not enter Step 14.5. A range including Step 14.5 enters its existing audit
+decision, not an unconditional new launch; its initial-plus-ONE limit never resets.
+Permitted repairs continue in this invocation without restarting /gstack-ship.
+
+{{BASE_BRANCH_DETECT}}
+
+`<base>` means the detected branch name for fetch/helper arguments;
+`origin/<base>` is its remote-tracking ref for comparisons.
+
+## Step 0.9: Apple target detection
+
+If the ask is App Store/TestFlight distribution, look for an `.xcodeproj`,
+`.xcworkspace`, or Swift app product. Read `Package.swift` and its entrypoint to
+distinguish an app from a library/CLI. If unclear, AskUserQuestion to identify
+the target and wait before choosing a release path.
+For a confirmed app, **STOP and Read
+`~/.claude/skills/gstack/ship/sections/apple-release.md` FIRST**. Store distribution proceeds
+through that adapter from the current branch, including a clean base branch.
+The branch gate and repository-landing pipeline below apply ONLY to
+repository-landing asks, including on Apple repos.
+
+## Step 1: Pre-flight
+
+Run `~/.claude/skills/gstack/bin/gstack-ship-preflight --base <base> --run <SESSION_ID>`: Steps 1–3 at once;
+act on each `STOP:` and `NEXT:` line.
+
+1. It saves the current branch as `<branch-name>`. If on the base branch or the repo's default branch, **abort**: "You're on the base branch. Ship from a feature branch."
+2. Uncommitted changes are always included; do not ask (`STATUS:`).
+3. It runs `git fetch origin <base>` first; if the fetch fails, stop: report the error and
+   restore access. `DIFF:` is the stat and commit count.
+
+4. **Carry check.** An open PR prints `PR: #<n>` and its `gstack-ship-receipt carry --pr <n> --base <base> --dry-run` line.
+   `CARRY: would carry` (base merge committed, same product patch-id): skip review and Step 14.5,
+   fix what it broke (CHANGELOG, size caps), commit, `gstack-ship-release push --branch <branch-name>
+   --early`, `gstack-ci-carry wait --base <base>`, run `gstack-pregate --allow-repo-commands`, then carry without
+   `--dry-run` plus `--pregate .gstack/tmp/pregate.json`. `CARRY: carried` binds HEAD and ends
+   the run with its `GSTACK_RESULT:` line. A failed check, HEAD moving after pregate, `current`, or `refused` with no
+   `NEXT: carry route` re-runs Steps 2–16. Steps 17–21 then publish.
+
+5. Display historical readiness using the dashboard below, then finish Step 1.
+   Prior CLEAR reviews or dashboard skips never replace Step 9's gates.
+
+{{REVIEW_DASHBOARD}}
+
+An outside review with status `unverified` or `unavailable` is missing coverage, never a pass.
+
+Over 200 lines, `DIFF:` recommends `/plan-eng-review` or `/autoplan`. `SCOPE: frontend=true` (from
+`gstack-diff-scope <base>`) (Lit or htm templates in .ts/.js count) with no design review: mention "Design Review: static (no preview declared) — Step 9 runs the lite check only; consider /design-review on a served page for a visual audit."
+
+Continue to Step 2 without asking; Step 9 applies the review gates.
+
+---
+
+## Step 2: Distribution Pipeline Check
+
+Check distribution for new standalone artifacts (CLI binaries, packages, tools),
+not web services already deployed.
+
+1. `DISTRIBUTION:` lists new candidate paths (`git diff origin/<base> --diff-filter=A --name-only`,
+   untracked included) and any release workflow. Read each match:
+   a new `package.json` or `Cargo.toml` alone is not a publishable artifact;
+   also check existing manifests for newly declared binaries or package
+   exports. Gate only when a new distributable is present.
+
+2. **New artifact without a pipeline:** AskUserQuestion: "Users cannot download this
+   artifact after merge without a release pipeline."
+   - A) Add the platform's release workflow now
+   - B) Defer with a P1 distribution TODO in Step 14
+   - C) Not needed: internal/web-only, covered by existing deployment
+
+3. **If A:** Add packaging/publish configuration using repository CI conventions.
+   Ask for unknown targets, registries or access first; never invent credentials.
+   Recheck against the artifact and include the workflow in tests and review.
+   Do not publish a release during `/gstack-ship`.
+4. Otherwise continue without a pipeline.
+
+---
+
+## Step 3: Merge the base branch (BEFORE tests)
+
+The preflight merges the fetched base (`git merge`) so tests and reviews cover the integrated code (`MERGE:`; `up to date` if nothing new; `skipped` under stamp-at-merge).
+
+**Merge conflicts:** `MERGE:` names them. Auto-resolve simple ones (VERSION, schema.rb, CHANGELOG ordering). For complex or ambiguous conflicts, **STOP**: show the choices, ask via AskUserQuestion, wait for the answer before any edit; then commit and rerun the preflight.
+
+**Ship policy:** `POLICY:` is `gstack-ship-policy show-effective --base <base>`
+(docs/ship-policy.md); its `ship:` lines bind Steps 12-16 and history. `RUNTIME_LINES:` goes
+to `gstack-ship-budget check --runtime-lines`.
+
+If integration changes the artifact or distribution configuration inspected in Step 2,
+repeat Step 2 (decisions included) on the merged content, then Step 4.

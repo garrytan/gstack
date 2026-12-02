@@ -156,14 +156,14 @@ describe('bin/gstack-macos-scope', () => {
 
 describe('the real macOS lane', () => {
   const lane = discoverLanes(ROOT, 'linux').find(l => l.id === MACOS_LANE)!;
-  test('names its 17 test files, all tracked', () => {
+  test('names its 18 test files, all tracked', () => {
     expect(lane.tier).toBe('platform');
-    expect(lane.testFiles).toHaveLength(17);
+    expect(lane.testFiles).toHaveLength(18);
     for (const f of lane.testFiles) expect([f, fs.existsSync(path.join(ROOT, f))]).toEqual([f, true]);
   });
   test('reaches every test file, the job\'s entry points, the helpers the tests import and the bins and libraries they drive', () => {
     const c = macosClosure(ROOT, [...lane.testFiles, ...MACOS_ENTRY_POINTS]);
-    const want = [...lane.testFiles, ...MACOS_ENTRY_POINTS, 'test/helpers/codex-probe-sourcing.ts', 'test/helpers/fake-impeccable.ts', 'test/helpers/fs-caps.ts', 'lib/design-detect-contract.ts', 'scripts/resolvers/constants.ts', 'bin/gstack-redact', 'lib/redact-engine.ts', 'bin/gstack-state-root.sh', 'bin/gstack-memory-ingest.ts'];
+    const want = [...lane.testFiles, ...MACOS_ENTRY_POINTS, 'test/helpers/codex-probe-sourcing.ts', 'test/helpers/fake-impeccable.ts', 'test/helpers/fs-caps.ts', 'lib/design-detect-contract.ts', 'scripts/resolvers/constants.ts', 'bin/gstack-redact', 'lib/redact-engine.ts', 'bin/gstack-state-root.sh', 'bin/gstack-memory-ingest.ts', 'bin/gstack-capy-install', 'bin/gstack-node-runtime.sh'];
     for (const f of want) expect([f, c.files.has(f)]).toEqual([f, true]);
     expect(c.prefixes).toContain('browse/src');
   });

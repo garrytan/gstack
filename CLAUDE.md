@@ -120,12 +120,14 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
    `sections/preamble.md` (the shared preamble, rendered by
    `scripts/resolvers/preamble-hoist.ts`; change the preamble resolvers, never that file)
 
-The same `gen:skill-docs` run writes two more generated files from `lib/`:
+The same `gen:skill-docs` run also writes generated files from `lib/`, including
 `review/design-checklist.md` (from `lib/design-catalog.ts`, through
-`scripts/resolvers/design-checklist.ts`) and `lib/dom-dump.js` (from
-`lib/dom-dump-script.ts`). Edit the catalog or the script source, regenerate,
-and commit both; never edit the generated file
-(`test/design-checklist-sync.test.ts` fails on drift).
+`scripts/resolvers/design-checklist.ts`), `lib/dom-dump.js` (from
+`lib/dom-dump-script.ts`) and `docs/context-bill.md` (rendered by
+`lib/context-bill.ts` from the skill tree and `docs/context-bill-measured.json`).
+Edit the catalog, the script or the ledger source, regenerate, and commit both;
+never edit the generated file (`test/design-checklist-sync.test.ts` and
+`test/context-bill-doc.test.ts` fail on drift).
 
 Generation uses each host's `defaultModel` (`claude` for most hosts, `gpt`
 for Codex, `gemini` for Antigravity's `agy` and Gemini CLI) unless `--model` is explicit. Codex installs additionally read the
@@ -495,7 +497,7 @@ Instead, extract only the section the test actually needs:
 fs.copyFileSync(path.join(ROOT, 'ship', 'SKILL.md'), path.join(dir, 'ship-SKILL.md'));
 
 // GOOD — agent reads ~60 lines, finishes in 38s instead of timing out
-const full = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf-8');
+const full = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
 const start = full.indexOf('## Review Readiness Dashboard');
 const end = full.indexOf('\n---\n', start);
 fs.writeFileSync(path.join(dir, 'ship-SKILL.md'), full.slice(start, end > start ? end : undefined));
