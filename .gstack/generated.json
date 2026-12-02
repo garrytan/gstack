@@ -42,7 +42,7 @@
         "packs/skill-packs.json",
         "VERSION"
       ],
-      "note": "every host render plus the agents digest, llms.txt and the doctor component table"
+      "note": "every host render plus the agents digest, llms.txt, the doctor component table and docs/context-bill.md"
     },
     {
       "id": "ship-goldens",

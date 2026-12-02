@@ -132,7 +132,7 @@ Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if develop
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 4: Final Approval Gate & Completion
-STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: also `sections/unattended.md`).
+STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: Read `sections/unattended.md` and settle the gate).
 > **STOP.** Before preparing the Phase 4 Final Approval Gate and review logs, Read `~/.claude/skills/gstack/autoplan/sections/gate-and-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 After reading that section, write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse with `gstack-gate parse` (`rec`/`all` takes recommendations; `as-is` keeps original plan), and log approvals.

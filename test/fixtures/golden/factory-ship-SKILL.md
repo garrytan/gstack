@@ -104,12 +104,12 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit
-Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
+Step 14.5 runs the /document-release audit before push. No documentation writer runs after push.
 > **STOP.** Before binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15), Read `sections/release-prep.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 16–22: Verification Gate, Push, PR & Terminal Line
-Step 18 prepares metadata; The pr-body section prepares the title from that result.
+Step 18 prepares metadata. The pr-body section prepares the title from that result.
 > **STOP.** Before Step 16 Verification Gate, Step 17 Push, Step 18 lookup, Steps 20–22, Read `sections/verify-and-push.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
