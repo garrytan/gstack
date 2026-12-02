@@ -13,9 +13,14 @@
  * (GST-1814); publishCheck refuses the others before they run. The gate is a successful gstack-gate render
  * or a Write of a gate.json. A --ceo-only run is met when Phase 1 published and
  * its text holds the "GSTACK_RESULT: skill=autoplan status=reviewed" end line.
+ * A small-feature fast-path run (interactive sessions only, never --ceo-only or
+ * --full; confirmed before Phase 0) is met when true autoplan-small-feature ran
+ * after confirmation and the terminal assistant message ends with
+ * "GSTACK_RESULT: skill=autoplan status=complete run=-".
  * A run that drives the gstack-autoplan runner is mode runner: the runner keeps
  * its own record, so the gate leaves it alone.
  */
+import { parseResult } from './headless-artifacts';
 import type { SkillLoad, Transcript, TranscriptEvent } from './skill-contract';
 import { sameSkill, skillLoads } from './skill-contract';
 
@@ -35,11 +40,17 @@ const GATE_FILE = /(?:^|[\\/])gate\.json$/;
 const RUNNER = /(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:bun\s+(?:-\S+\s+)*)?["']?(?:[^\s"';&|]*[\\/])?gstack-autoplan(?:\.ts)?["']?\s+(?:next|submit|answer|export)(?:\s|$)/;
 const CEO_ONLY_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=reviewed\b/;
 const SMALL_FEATURE_NOOP = /^\s*true\s+autoplan-small-feature\s*$/;
-const SMALL_FEATURE_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=complete\s+run=\S+/;
 const ASK_TOOL = /(?:^|__)AskUserQuestion$/;
 const SMALL_FEATURE_Q = /small[- ]feature|fast[- ]path|<=?\s*3\s*files|\bplan-eng-review\b/i;
-const CHOSE_FULL = /\b(?:run\s+(?:the\s+)?full|full\s+(?:\/?autoplan|pipeline|review)|option\s*B|choose\s*B)\b|(?:^|[:="\s(\[])B(?:\s*\)|\s*$)/im;
-const CHOSE_FAST = /\b(?:fast[- ]path|small[- ]feature|plan-eng-review|direct\s+fix|skip(?:\s+autoplan)?|option\s*A|choose\s*A)\b|(?:^|[:="\s(\[])A(?:\s*\)|\s*$)/im;
+const SKILL_START_PROTO = /^SKILL_START_PROTO:\s*\d+\b/m;
+const SKILL_START_CMD = /gstack-(?:skill-start|session-kind)\b/;
+const SESSION_KIND_LINE = /^SESSION_KIND:\s*(interactive|spawned|headless|unattended)\b/m;
+const NON_INTERACTIVE_KINDS = new Set(['spawned', 'headless', 'unattended']);
+const CHOSE_FULL = /\b(?:run\s+(?:the\s+)?full|full\s+(?:\/?autoplan|pipeline|review)|(?:option|choose|pick|select)\s*B)\b|(?:^|[:="\s(\[])B(?:\s*\)|\s*$)/im;
+const NEGATED_FAST = /\b(?:don'?t|do\s+not|never|not)\b(?:\s+\w+){0,3}\s+(?:skip(?:\s+(?:the\s+)?(?:\/?autoplan|pipeline|review))?\b|fast[- ]path\b|small[- ]feature\b|direct\s+fix\b|(?:option|choose|pick|select)\s*A\b|A\s*\))|\bskip\s+(?:the\s+)?(?:fast[- ]path|small[- ]feature)\b/i;
+const NEGATED_LETTER_A = /\b(?:don'?t|do\s+not|never|not)\s+A(?=$|[\s.,;!)])/m;
+const LEADING_NO = /^\s*(?:no|nope|nah|don'?t|do\s+not|never)\b/i;
+const CHOSE_FAST = /\b(?:fast[- ]path|small[- ]feature|direct\s+fix|(?:option|choose|pick|select)\s*A)\b|(?:^|[:="\s(\[])A\s*\)|^\s*A\s*$/im;
 const AGENT_TOOLS = /^(?:Agent|Task)$/;
 
 export interface RunCheck {
@@ -91,6 +102,13 @@ function extractAnswerText(raw: string): string {
   return pairs.length > 0 ? pairs.join('\n') : raw;
 }
 
+function isFastPathAnswer(answer: string): boolean {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+  if (CHOSE_FULL.test(trimmed) || NEGATED_FAST.test(trimmed) || NEGATED_LETTER_A.test(trimmed) || LEADING_NO.test(trimmed)) return false;
+  return CHOSE_FAST.test(trimmed);
+}
+
 function smallFeatureConfirmedAt(
   run: TranscriptEvent[],
   uses: ToolUse[],
@@ -103,7 +121,7 @@ function smallFeatureConfirmedAt(
     const res = results.get(u.id);
     if (!res) continue;
     const aText = extractAnswerText(res.text);
-    if (SMALL_FEATURE_Q.test(qText) && CHOSE_FAST.test(aText) && !CHOSE_FULL.test(aText)) {
+    if (SMALL_FEATURE_Q.test(qText) && isFastPathAnswer(aText)) {
       return run.indexOf(res);
     }
   }
@@ -111,23 +129,65 @@ function smallFeatureConfirmedAt(
     const e = run[i]!;
     if (e.kind !== 'text' || !SMALL_FEATURE_Q.test(e.text)) continue;
     const reply = run.slice(i + 1).find(x => x.kind === 'prompt');
-    if (reply?.kind === 'prompt' && CHOSE_FAST.test(reply.text) && !CHOSE_FULL.test(reply.text)) {
+    if (reply?.kind === 'prompt' && isFastPathAnswer(reply.text)) {
       return run.indexOf(reply);
     }
   }
   return -1;
 }
 
-function isCeoOnly(load: SkillLoad, events: TranscriptEvent[]): boolean {
+function hasLoadFlag(load: SkillLoad, events: TranscriptEvent[], flag: string): boolean {
+  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const flagRe = new RegExp(`(?:^|[\\s"'=])${escaped}(?=$|[\\s"'.,;)])`);
   const e = events[load.at];
-  if (e?.kind === 'prompt') return /<command-args>[^<]*--ceo-only\b/.test(e.text);
-  if (e?.kind === 'tool_use' && [e.input.args, e.input.command, e.input.skill].some(v => /--ceo-only\b/.test(String(v ?? '')))) return true;
+  if (e?.kind === 'prompt') {
+    const m = /<command-args>([^<]*)/.exec(e.text);
+    return flagRe.test(m ? m[1]! : e.text);
+  }
+  if (e?.kind === 'tool_use' && [e.input.args, e.input.command, e.input.skill].some(v => flagRe.test(String(v ?? '')))) return true;
   const asked = events.slice(0, load.at).findLast(p => p.kind === 'prompt');
-  return asked?.kind === 'prompt' && /--ceo-only\b/.test(asked.text);
+  return asked?.kind === 'prompt' && flagRe.test(asked.text);
+}
+
+const isCeoOnly = (load: SkillLoad, events: TranscriptEvent[]) => hasLoadFlag(load, events, '--ceo-only');
+const isFull = (load: SkillLoad, events: TranscriptEvent[]) => hasLoadFlag(load, events, '--full');
+
+function sessionKindInRun(run: TranscriptEvent[], bash: ToolUse[], results: Map<string, ToolResult>): string | undefined {
+  let found: string | undefined;
+  for (const e of run) {
+    if (e.kind === 'meta' && SKILL_START_PROTO.test(e.text)) {
+      const m = SESSION_KIND_LINE.exec(e.text);
+      if (m) found = m[1];
+    } else if (e.kind === 'tool_use' && bash.includes(e) && SKILL_START_CMD.test(String(e.input.command ?? ''))) {
+      const text = results.get(e.id)?.text ?? '';
+      const m = SESSION_KIND_LINE.exec(text) ?? /^(interactive|spawned|headless|unattended)$/.exec(text.trim());
+      if (m) found = m[1];
+    }
+  }
+  return found;
+}
+
+function isNonInteractive(
+  run: TranscriptEvent[],
+  bash: ToolUse[],
+  results: Map<string, ToolResult>,
+  sessionKind?: string | (() => string),
+): boolean {
+  const fromRun = sessionKindInRun(run, bash, results);
+  if (fromRun) return NON_INTERACTIVE_KINDS.has(fromRun);
+  const resolved = typeof sessionKind === 'function' ? sessionKind() : sessionKind;
+  return !!resolved && NON_INTERACTIVE_KINDS.has(resolved.trim());
+}
+
+function hasSmallFeatureResult(run: TranscriptEvent[], afterIndex: number): boolean {
+  const lastText = run.slice(afterIndex + 1).findLast(e => e.kind === 'text');
+  if (!lastText || lastText.kind !== 'text') return false;
+  const parsed = parseResult(lastText.text);
+  return parsed?.skill === SKILL && parsed.status === 'complete' && parsed.run.trim() === '-';
 }
 
 /** Check one /autoplan run: what it did, and the first step it is missing. */
-export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
+export function checkRun(t: Transcript, load: SkillLoad, opts?: { sessionKind?: string | (() => string) }): RunCheck {
   const next = skillLoads(t).find(l => l.at > load.at && sameSkill(l.skill, SKILL));
   const run = t.events.slice(load.at + 1, next?.at);
   const results = new Map<string, ToolResult>();
@@ -143,13 +203,16 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
     const out = jsonObject(results.get(u.id)!.text);
     phases = scopePhases(m[1] === 'init' ? out?.scope : out) ?? phases;
   }
-  const askEventAt = smallFeatureConfirmedAt(run, uses, results, ok);
+  const ceoOnly = isCeoOnly(load, t.events);
+  const explicitFull = isFull(load, t.events);
+  const askEventAt = (!ceoOnly && !explicitFull && !phases) ? smallFeatureConfirmedAt(run, uses, results, ok) : -1;
   const smallNoop = askEventAt >= 0 ? bash.find(u => SMALL_FEATURE_NOOP.test(u.input.command) && run.indexOf(u) > askEventAt) : undefined;
+  const nonInteractive = smallNoop ? isNonInteractive(run, bash, results, opts?.sessionKind) : false;
   const mode: RunCheck['mode'] = bash.some(u => RUNNER.test(u.input.command))
     ? 'runner'
-    : isCeoOnly(load, t.events)
+    : ceoOnly
       ? 'ceo-only'
-      : (!phases && smallNoop)
+      : (!phases && !explicitFull && smallNoop && !nonInteractive)
         ? 'small-feature'
         : 'full';
   if (mode === 'ceo-only') phases = ['ceo'];
@@ -197,7 +260,7 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
     else missing = phases.find(p => !published.includes(p)) ?? null;
     if (!missing && mode === 'full' && !gate) missing = 'gate';
     if (!missing && mode === 'ceo-only' && !run.some(e => e.kind === 'text' && CEO_ONLY_END.test(e.text))) missing = 'end';
-    if (!missing && mode === 'small-feature' && !run.slice(run.indexOf(smallNoop!) + 1).some(e => e.kind === 'text' && SMALL_FEATURE_END.test(e.text))) missing = 'end';
+    if (!missing && mode === 'small-feature' && !hasSmallFeatureResult(run, run.indexOf(smallNoop!))) missing = 'end';
   }
   return { mode, phases, entered, published, uncounted, reported: reportsIn(run), reportedSinceLast: reportsIn(run.slice(from)), gate, missing, pendingAgents };
 }

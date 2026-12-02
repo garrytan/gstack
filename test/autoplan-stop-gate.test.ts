@@ -323,6 +323,82 @@ describe('small-feature fast-path (<=3 files scope gate)', () => {
   test('once Phase 0 scope has run, true autoplan-small-feature cannot cancel the full run', () => {
     expect(check([...LOADED, ...init(), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'ceo' });
   });
+
+  test('negated fast-path replies do not unlock small-feature mode and keep full pipeline', () => {
+    const q = say('2 files touched (<=3 files, low-risk). A) Fast-path to /plan-eng-review B) Run full /autoplan');
+    for (const reply of [
+      "Please don't skip autoplan",
+      'do not skip',
+      "Please don't fast-path this",
+      'do not take the fast path',
+      'never do a direct fix',
+      'this is not a small feature',
+      "don't pick A",
+      'not A',
+      'not A)',
+      'skip the fast-path',
+      'No, fast-path is wrong here',
+      'Just use plan-eng-review? No',
+    ]) {
+      expect(check([...LOADED, q, user(reply), ...NOOP, SF_END]), reply).toMatchObject({ mode: 'full', missing: 'scope' });
+      const askReply = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path or full autoplan?' }] }), result('q1', `User has answered your questions: "2 files — fast-path or full autoplan?"="${reply}".`)];
+      expect(check([...LOADED, ...askReply, ...NOOP, SF_END]), `ask:${reply}`).toMatchObject({ mode: 'full', missing: 'scope' });
+    }
+    const okWithNotA = [q, user('A) Fast-path, this is not a big change')];
+    expect(check([...LOADED, ...okWithNotA, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+  });
+
+  test('explicit /autoplan --full disallows small-feature mode even if the agent asks', () => {
+    expect(check([slash('autoplan', '--full PLAN.md'), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    expect(check([slash('autoplan', 'PLAN.md --full'), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    const skillFull = [tool('s1', 'Skill', { skill: 'autoplan', args: '--full' }), result('s1', 'loaded')];
+    expect(check([...skillFull, ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    expect(check([user('run /autoplan --full on PLAN.md'), tool('r1', 'Read', { file_path: `${SKILLS}/autoplan/SKILL.md` }), result('r1', '# /autoplan'), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+    expect(check([slash('autoplan', '--full-stack PLAN.md'), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+  });
+
+  test('non-interactive sessions (spawned, headless, unattended) never unlock small-feature mode', () => {
+    const envFor = {
+      spawned: { GSTACK_SESSION_KIND: 'spawned' },
+      headless: { GSTACK_HEADLESS: '1' },
+      unattended: { GSTACK_SESSION_KIND: 'unattended' },
+    } as const;
+    for (const kind of ['spawned', 'headless', 'unattended'] as const) {
+      const startBash = [tool('st1', 'Bash', { command: `${SKILLS}/bin/gstack-skill-start --skill autoplan` }), result('st1', `SKILL_START_PROTO: 1\nSESSION_KIND: ${kind}`)];
+      expect(check([...LOADED, ...startBash, ...ASK, ...NOOP, SF_END]), `bash:${kind}`).toMatchObject({ mode: 'full', missing: 'scope' });
+      const startMeta = [meta(`SKILL_START_PROTO: 1\nSESSION_KIND: ${kind}\n# /autoplan`)];
+      expect(check([...LOADED, ...startMeta, ...ASK, ...NOOP, SF_END]), `meta:${kind}`).toMatchObject({ mode: 'full', missing: 'scope' });
+      const hookOut = json(stop([...LOADED, ...ASK, ...NOOP, SF_END], { session_id: `sess-${kind}` }, envFor[kind]).stdout);
+      expect(hookOut.decision, `hook:${kind}`).toBe('block');
+      expect(hookOut.reason, `hook:${kind}`).toContain('missing=scope');
+    }
+    const startInteractive = [tool('st1', 'Bash', { command: `${SKILLS}/bin/gstack-skill-start --skill autoplan` }), result('st1', 'SKILL_START_PROTO: 1\nSESSION_KIND: interactive')];
+    expect(check([...LOADED, ...startInteractive, ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8');
+    expect(tmpl).toContain('SESSION_KIND: interactive');
+    expect(tmpl).toMatch(/spawned.*headless|headless.*spawned/);
+  });
+
+  test('small-feature end check validates the terminal assistant message via parseResult', () => {
+    const quotedThenIncomplete = [
+      say('Earlier I mentioned the footer:\nGSTACK_RESULT: skill=autoplan status=complete run=-'),
+      say('Stopping before handing off.\nGSTACK_RESULT: skill=autoplan status=incomplete run=-'),
+    ];
+    expect(check([...LOADED, ...ASK, ...NOOP, ...quotedThenIncomplete])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+    const quotedThenPlain = [
+      say('GSTACK_RESULT: skill=autoplan status=complete run=-'),
+      say('Actually wait, still checking something.'),
+    ];
+    expect(check([...LOADED, ...ASK, ...NOOP, ...quotedThenPlain])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+    const sameMsgIncompleteLast = [
+      say('GSTACK_RESULT: skill=autoplan status=complete run=-\nGSTACK_RESULT: skill=autoplan status=incomplete run=-'),
+    ];
+    expect(check([...LOADED, ...ASK, ...NOOP, ...sameMsgIncompleteLast])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+    const inlineQuotedOnly = [
+      say('Remember to end with `GSTACK_RESULT: skill=autoplan status=complete run=-` when done.'),
+    ];
+    expect(check([...LOADED, ...ASK, ...NOOP, ...inlineQuotedOnly])).toMatchObject({ mode: 'small-feature', missing: 'end' });
+  });
 });
 
 describe('E2 replays (GST-1814): each phase publishes in order after its own report, and blocks before the first report never exhaust the run', () => {
