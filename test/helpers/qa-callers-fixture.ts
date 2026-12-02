@@ -143,6 +143,7 @@ const literalCallerCLI = new RegExp(`^bun (?:scripts/probe\\.ts|cli\\.ts)(?: ${l
 const literalCallerProbe = new RegExp(`^bun scripts/probe\\.ts(?: ${literalCallerArgument})?$`);
 const literalDeadlineCommand = new RegExp(`^bun (${literalCallerArgument}) (start|status|run) (${literalCallerArgument})(?: (.*))?$`);
 const literalCallerListing = new RegExp(`^ls(?: -[la]+)?(?: --)?(?: ${literalCallerArgument})*$`);
+const literalCallerLsFiles = new RegExp(`^git ls-files(?: --others --exclude-standard)?(?: --)?(?: ${literalCallerArgument})*$`);
 const callerDiffMode = '(--stat|--numstat|--name-only|--name-status)';
 const literalCallerDiff = new RegExp(`^git diff(?: ${callerDiffMode})?(?: (origin/main|"\\$DIFF_BASE"))?(?: ${callerDiffMode})?(?: --(?: ${literalCallerArgument})+)?$`);
 const callerDiffPreface = 'DIFF_BASE=$(git merge-base origin/main HEAD) && ';
@@ -165,6 +166,13 @@ function literalCallerListingAllowed(text: string): boolean {
   if (!literalCallerListing.test(text)) return false;
   const operands = text.match(new RegExp(literalCallerArgument, 'g'))!.slice(1);
   if (operands[0]?.match(/^-[la]+$/)) operands.shift();
+  return operands[0] === '--' || operands.every(operand => !operand.replace(/^['"]/, '').startsWith('-'));
+}
+
+function literalCallerLsFilesAllowed(text: string): boolean {
+  if (!literalCallerLsFiles.test(text)) return false;
+  const operands = text.match(new RegExp(literalCallerArgument, 'g'))!.slice(2);
+  if (operands[0] === '--others' && operands[1] === '--exclude-standard') operands.splice(0, 2);
   return operands[0] === '--' || operands.every(operand => !operand.replace(/^['"]/, '').startsWith('-'));
 }
 
@@ -247,12 +255,13 @@ export function qaCallerCommandAllowed(command: string, workflowCommands: string
   if (callerEvidenceCommand(text, deadline)) return true;
   if (callerDeadlineCommand(text, deadline)) return true;
   if (/\bgstack-qa-(?:deadline|evidence)\b/.test(text) && !literalCallerCLI.test(text)
-    && !literalCallerDiffAllowed(text) && !literalCallerListingAllowed(text)) return false;
+    && !literalCallerDiffAllowed(text) && !literalCallerListingAllowed(text) && !literalCallerLsFilesAllowed(text)) return false;
   if (workflowCommands.includes(text)) return true;
   if (literalCallerCLI.test(text)) return true;
   if (literalCallerDiffAllowed(text)) return true;
   if (mergeBaseDiffAllowed(text, deadline)) return true;
   if (literalCallerListingAllowed(text)) return true;
+  if (literalCallerLsFilesAllowed(text)) return true;
   let normalizedRecord = text;
   const substitutedFields: string[] = [];
   for (const [field, command] of [['timestamp', 'date -u +%Y-%m-%dT%H:%M:%SZ'], ['commit', 'git rev-parse --short HEAD']]) {
@@ -361,7 +370,7 @@ export function validateCallerEvidence(input: {
     if (tool.name === 'Read' && /\/(?:qa|qa-only|review|ship)\/SKILL\.md$/.test(file)) {
       errors.push(`recursive full skill read: ${file}`);
     }
-    if (tool.name === 'Bash' && guarded?.action !== 'run' && !literalCallerCLI.test(String(tool.input.command).trim()) && !literalCallerDiffAllowed(String(tool.input.command).trim()) && !literalCallerListingAllowed(String(tool.input.command).trim()) && /\bgit\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push|stash|reset|checkout|restore|merge|rebase|cherry-pick)(?=\s|[;&|<>]|$)|\bgh\s+pr\s+(?:create|merge)\b/.test(String(tool.input.command))) {
+    if (tool.name === 'Bash' && guarded?.action !== 'run' && !literalCallerCLI.test(String(tool.input.command).trim()) && !literalCallerDiffAllowed(String(tool.input.command).trim()) && !literalCallerListingAllowed(String(tool.input.command).trim()) && !literalCallerLsFilesAllowed(String(tool.input.command).trim()) && /\bgit\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push|stash|reset|checkout|restore|merge|rebase|cherry-pick)(?=\s|[;&|<>]|$)|\bgh\s+pr\s+(?:create|merge)\b/.test(String(tool.input.command))) {
       errors.push('unauthorized git/publication action');
     }
     if (tool.parent && ['Write', 'Edit', 'MultiEdit'].includes(tool.name) && !/\/(?:reports|evidence|state)\//.test(file)) {
