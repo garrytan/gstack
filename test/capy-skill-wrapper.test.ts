@@ -713,7 +713,9 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // words with a line each, and gstack-first-use runs his exact try-it steps on the real target first; docs/first-use-check.md).
     // 6,125 for point 19's spend ceiling (the owner's "do it" of 2026-12-01 on the spend-discipline plan: count list price, a crew at
     // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6125);
+    // 6,450 for point 20's deterministic auto-escalation default (the owner's "do it" of 2026-12-02: gstack-models classify
+    // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, and auto_escalate off opt-out).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6450);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });

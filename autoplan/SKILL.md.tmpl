@@ -59,31 +59,28 @@ The 6 principles answer intermediate questions; taste goes to one final gate.
 
 ## The 6 Decision Principles
 
-1. **Choose completeness** — Ship the whole thing; pick the approach covering more edge cases.
-2. **Boil lakes** — Fix everything in the blast radius (files this plan modifies + direct importers). Auto-approve expansions in blast radius AND < 1 day CC effort (< 5 files, no new infra).
-3. **Pragmatic** — Two options fix the same thing? Pick the cleaner one, in seconds.
+1. **Choose completeness** — Pick the approach covering more edge cases.
+2. **Boil lakes** — Fix the blast radius (plan files + direct importers); auto-approve expansions in radius with < 1 day effort (< 5 files, no new infra).
+3. **Pragmatic** — Between equivalent options, pick the cleaner one.
 4. **DRY** — Duplicates existing functionality? Reject; reuse what exists.
-5. **Explicit over clever** — 10-line obvious fix > 200-line abstraction; pick what a new contributor reads at a glance.
-6. **Bias toward action** — Merge > review cycles > stale deliberation. Flag concerns, don't block.
+5. **Explicit over clever** — Prefer the 10-line obvious fix over a 200-line abstraction.
+6. **Bias toward action** — Ship over deliberation; flag concerns without blocking.
 
-**Conflict resolution (context-dependent tiebreakers):**
-- **CEO phase:** P1 (completeness) + P2 (boil lakes) dominate.
-- **Eng phase:** P5 (explicit) + P3 (pragmatic) dominate.
-- **Design phase:** P5 (explicit) + P1 (completeness) dominate.
+**Tiebreakers:** **CEO:** P1 + P2. **Eng:** P5 + P3. **Design:** P5 + P1.
 
 ---
 
 ## Decision Classification
 
-Every auto-decision is classified:
+Classifications:
 
 **Mechanical** — one clearly right answer. Auto-decide silently (run the enabled
 outside reviewer: yes; run evals: yes; reduce scope on a complete plan: no).
 
 **Taste** — reasonable people could disagree. Auto-decide with a recommendation; surface at the final gate. Sources:
-1. **Close approaches** — top two are both viable with different tradeoffs.
-2. **Borderline scope** — in blast radius but 3-5 files, or ambiguous radius.
-3. **{{OUTSIDE_LABEL}} disagreements** — the outside reviewer recommends differently and has a valid point.
+1. **Close approaches** — top two are viable with tradeoffs.
+2. **Borderline scope** — 3-5 files or ambiguous blast radius.
+3. **{{OUTSIDE_LABEL}} disagreements** — outside voice disagrees with a valid point.
 
 **User Challenge** — {{NATIVE_LABEL}} and {{OUTSIDE_LABEL}} both recommend changing the
 user's stated direction (merge, split, add or remove features/skills/workflows), or a
@@ -145,11 +142,10 @@ completion; report accurately. Never read raw agent transcripts.
 ## What "Auto-Decide" Means
 
 Auto-decide replaces the USER'S answer, not ANALYSIS. Run each loaded section at
-full interactive depth; answer each question using the 6 principles.
+full depth using the 6 principles.
 
-**Default resolution: the recommended option.** Take `(recommended)` or the mode's
-context default. Use the 6 principles for missing recommendations/ties. On principle
-disagreement, take the recommendation and surface it as Taste at the final gate.
+**Default: recommended option.** Take `(recommended)` or mode default; use the 6
+principles on ties, and surface principle disagreements as Taste at the final gate.
 
 Read referenced code/diffs/files; decide every issue. Produce all required
 diagrams, tables, registries and artifacts on disk or in the plan. LOG decisions,
@@ -242,8 +238,7 @@ repair; never substitute a harness or claim completion.
 Read skills/sections only at their triggers, never prefetch future phases. Load
 the tasks aggregator at Phase 4. Run every applicable skill and lazy section fully.
 
-**Section skip list — when following a loaded skill file, SKIP these sections
-(/autoplan handles them):**
+**Skip these sections in loaded skills (/autoplan handles them):**
 - Preamble (run first)
 - Scope gate (the plan under review is already the target)
 - AskUserQuestion Format
@@ -273,6 +268,11 @@ Disabled/unavailable retains applicable native passes. Recheck each outside disp
 Record provider and completed/unavailable/disabled/skipped per phase (CEO covers
 only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
 
+### Auto-escalation preflight
+
+Run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base <base>` (pass `--tag` for `hard`/`p0`/`mission-critical`, `--hops <n>`, or `--eval-subject` in evals).
+When `escalate: true`: run a `<$5` blind read-only audit across `audit_models` before coding, route the core/risky slice to `build_model` and parallel slices to `parallel_slice_model` (never `gemini-4-carbon` in coding loops), review with `review_model`, enforce `cap_usd` (`$25-$100`/leg) and `max_hops: 2`, and apply `tag`. Opt out via `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off`.
+
 
 ## Phase 1: CEO Review (Strategy & Scope)
 
@@ -282,9 +282,7 @@ only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
 
 ## Phase 2: Design Review (conditional — skip if no UI scope)
 
-**Skip condition:** No UI scope detected in Phase 0: skip this phase
-entirely — do NOT read its section. Send: "Phase 2 skipped — no UI scope detected."
-Record the skip in ACTIVE_PLAN; it is not a completed review.
+**Skip:** No UI scope in Phase 0 -> skip without reading its section, send "Phase 2 skipped — no UI scope detected.", and record the skip in ACTIVE_PLAN.
 
 {{SECTION:design-phase}}
 
@@ -292,9 +290,7 @@ Record the skip in ACTIVE_PLAN; it is not a completed review.
 
 ## Phase 2.5: DX Review (conditional — skip if no developer-facing scope)
 
-**Skip condition:** No DX scope detected in Phase 0: skip this phase
-entirely — do NOT read its section. Send: "Phase 2.5 skipped — no developer-facing scope detected."
-Record the skip in ACTIVE_PLAN; it is not a completed review.
+**Skip:** No DX scope in Phase 0 -> skip without reading its section, send "Phase 2.5 skipped — no developer-facing scope detected.", and record the skip in ACTIVE_PLAN.
 
 {{SECTION:dx-phase}}
 

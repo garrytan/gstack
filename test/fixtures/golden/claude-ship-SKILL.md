@@ -143,6 +143,12 @@ raises it). Pass 1 reads the diff, later passes the range; the cap is two rounds
 (then a read-only review if code changed), else Step 9.4's third fix cycle. `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
 is the knob.
 
+**Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base <base>`
+with mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops`, `--eval-subject`).
+When `escalate: true`, run the `<$5` blind read-only audit across `audit_models` (preflight) or escalate in place to bounded `build_model` + `review_model`
+carrying the prior failure log (mid-flight), keeping `gemini-4-carbon` in read-only audits only, within `cap_usd` (`$25-$100`/leg) and `max_hops: 2`,
+tagged with `tag` (`escalated:hard|broken|mission-critical`). Opt out: `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off`.
+
 ### Ship control flow
 
 You, the **parent** running /gstack-ship, own advancement; children return evidence, not

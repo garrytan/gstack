@@ -1,0 +1,576 @@
+import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { ESCALATION_PROVIDERS, type EscalationProvider } from './model-catalog';
+import { newestModel } from './model-families';
+import { readModelPolicyConfig, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
+import type { StateRootEnv } from './state-root';
+
+export type EscalationTier = 'none' | 'tier1_preflight' | 'tier2_midflight';
+export type EscalationTag = null | 'escalated:hard' | 'escalated:broken' | 'escalated:mission-critical';
+export type EscalationProviderMode =
+  | 'multi_provider'
+  | 'claude_codex'
+  | 'claude_only'
+  | 'codex_only'
+  | 'anthropic_google'
+  | 'openai_google'
+  | 'google_only';
+
+export const MAX_ESCALATION_HOPS = 2 as const;
+export const ESCALATION_CAP_MIN_USD = 25 as const;
+export const ESCALATION_CAP_MAX_USD = 100 as const;
+export const ESCALATION_AUDIT_BUDGET_USD = 5 as const;
+export const TOKEN_STALL_THRESHOLD = 150_000_000 as const;
+export const RUNTIME_STALL_HOURS_THRESHOLD = 2 as const;
+export const CONSECUTIVE_FAILURE_THRESHOLD = 2 as const;
+export const CROSS_SYSTEM_FILE_THRESHOLD = 10 as const;
+
+export interface EscalationInput {
+  paths?: readonly string[];
+  tags?: readonly string[];
+  redMain?: boolean;
+  prod?: boolean;
+  p0?: boolean;
+  ciFailures?: number;
+  reviewBounces?: number;
+  firstUseFailures?: number;
+  ownTokens?: number;
+  workingHours?: number;
+  greenRepro?: boolean;
+  hops?: number;
+  capUsd?: number;
+  providers?: readonly EscalationProvider[];
+  evalSubject?: boolean;
+}
+
+export interface EscalationDecision {
+  tier: EscalationTier;
+  trigger: string | null;
+  triggers: string[];
+  escalate: boolean;
+  audit_models: string[];
+  build_model: string | null;
+  parallel_slice_model: string | null;
+  parallel_slice_reasoning: 'xhigh' | null;
+  review_model: string | null;
+  cap_usd: number;
+  audit_budget_usd: number;
+  max_hops: typeof MAX_ESCALATION_HOPS;
+  hops: number;
+  tag: EscalationTag;
+  reason: string;
+  provider_mode: EscalationProviderMode;
+  providers: EscalationProvider[];
+}
+
+export interface EscalationRolePlan {
+  provider_mode: EscalationProviderMode;
+  providers: EscalationProvider[];
+  audit_models: string[];
+  build_model: string;
+  parallel_slice_model: string | null;
+  parallel_slice_reasoning: 'xhigh' | null;
+  review_model: string | null;
+  strict_scope_cap: boolean;
+}
+
+const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+const PROVIDER_ALIASES: Readonly<Record<string, EscalationProvider>> = Object.freeze({
+  anthropic: 'anthropic',
+  claude: 'anthropic',
+  openai: 'openai',
+  codex: 'openai',
+  google: 'google',
+  gemini: 'google',
+});
+
+const SUBSYSTEM_CONTAINERS = new Set([
+  'src', 'packages', 'apps', 'services', 'crates', 'libs', 'modules', 'internal', 'cmd', 'pkg',
+]);
+
+const MISSION_CRITICAL_TAGS = new Set([
+  'p0', 'sev0', 'sev1', 's0', 's1', 'mission-critical', 'mission_critical',
+  'prod', 'production', 'red-main', 'red_main', 'incident', 'outage', 'hotfix',
+  'escalated:mission-critical',
+]);
+
+const HARD_TAGS = new Set([
+  'hard', 'complex', 'high-risk', 'high_risk', 'escalated:hard',
+]);
+
+const BROKEN_TAGS = new Set([
+  'broken', 'stuck', 'escalated:broken',
+]);
+
+const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
+const DOC_OR_ASSET_EXT = /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|pdf|lock)$/i;
+const LOCKFILE_NAME = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|gemfile\.lock)$/i;
+const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures|mocks|e2e)\/|\.(?:test|spec)\.[^/]+$/i;
+
+const AUTH_SECURITY_PATH = /(?:^|\/|[_.-])(?:authn?|authz|oauth\d*|oidc|sso|jwt|saml|rbac|acl|login|logout|signup|passwd|password|credentials?|secrets?|crypto|encrypt|decrypt|hmac|signing|kms|tls|ssl|security|redact(?:ion)?|csrf|cors|csp|xss|sqli|waf|firewall|careful|freeze|sealed(?:[-_]?guard)?|destructive[-_]?guard|policy[-_]?guard|auth[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token)(?:$|\/|[_.-])/i;
+
+const NON_DATA_SYNC_PATH = /(?:^|\/|[_.-])(?:spawn|exec|fs|read|write|file)[-_]?sync(?:$|\/|[_.-])/i;
+const STORAGE_SYNC_MERGE_PATH = /(?:^|\/|[_.-])(?:migrations?|migrate|wal|write[-_]ahead|occ|optimistic[-_]lock|mvcc|storage|sqlite|postgres|pglite|prisma|drizzle|alembic|flyway|liquibase|database|db|persistence|compaction|raft|consensus|replication|sharding|ledger|journal|reconcil(?:e|er|iation)|crdt|pregate|merge[-_](?:gate|queue|train)|ship[-_](?:queue|receipt|release)|branch[-_]protection|rulesets?|gate[-_]integrity|review[-_]depth|review[-_]policy)(?:$|\/|[_.-])|(?:^|\/)schema\.(?:sql|prisma)$|(?:^|\/)(?:sync|data[-_]sync|state[-_]sync|cloud[-_]sync|db[-_]sync|brain[-_]sync|artifact[-_]sync)(?:\/|[-_](?:engine|worker|queue|state|store|client|server|manager|protocol|loop|service|handler)\b|\.[a-z]+$)/i;
+
+const MONEY_BILLING_PATH = /(?:^|\/|[_.-])(?:billing|payments?|stripe|invoices?|invoicing|checkout|payouts?|refunds?|charges?|subscriptions?|entitlements?|money|currency|tax(?:es)?|treasury|escrow|payroll|wallets?|credit[-_]card|card[-_]payment|spend[-_]cap|budget[-_]cap|metering)(?:$|\/|[_.-])/i;
+
+const PROD_INFRA_PATH = /(?:^|\/)(?:deploy(?:ment|ments)?|infra(?:structure)?|k8s|kubernetes|helm|terraform|tf|pulumi|ansible|ops|releases?|\.github\/workflows)\/.*(?:^|\/|[_.-])(?:prod(?:uction)?|deploy(?:ment)?|release|rollback)(?:$|\/|[_.-])|(?:^|\/)(?:prod|production)\/|(?:^|\/)(?:dockerfile|docker-compose)\.prod(?:\.ya?ml)?$/i;
+
+function isTruthy(value: string | undefined): boolean {
+  return typeof value === 'string' && TRUTHY.has(value.trim().toLowerCase());
+}
+
+export function normalizeProviderName(raw: string): EscalationProvider | null {
+  return PROVIDER_ALIASES[raw.trim().toLowerCase()] ?? null;
+}
+
+export function parseProvidersList(raw: string): EscalationProvider[] | null {
+  const parts = raw.split(',').map(p => p.trim()).filter(Boolean);
+  if (parts.length === 0) return [];
+  const seen = new Set<EscalationProvider>();
+  for (const part of parts) {
+    const normalized = normalizeProviderName(part);
+    if (!normalized) return null;
+    seen.add(normalized);
+  }
+  return ESCALATION_PROVIDERS.filter(p => seen.has(p));
+}
+
+export function detectAvailableProviders(env: StateRootEnv = process.env): EscalationProvider[] {
+  const explicit = env.GSTACK_PROVIDERS?.trim();
+  if (explicit) {
+    const parsed = parseProvidersList(explicit);
+    if (parsed && parsed.length > 0) return parsed;
+  }
+  if (isTruthy(env.GSTACK_CAPY)) return ['anthropic', 'openai', 'google'];
+  const found: EscalationProvider[] = [];
+  const hasAny = (keys: readonly string[]) => keys.some(k => Boolean(env[k]?.trim()));
+  if (hasAny(['ANTHROPIC_API_KEY', 'CLAUDE_CODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'])) {
+    found.push('anthropic');
+  }
+  if (hasAny(['OPENAI_API_KEY', 'CODEX_HOME', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'])) {
+    found.push('openai');
+  }
+  if (hasAny(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'VERTEX_API_KEY'])) {
+    found.push('google');
+  }
+  return found.length > 0 ? found : ['anthropic', 'openai'];
+}
+
+export function isEvalSubjectImmune(input: Pick<EscalationInput, 'evalSubject'>, env: StateRootEnv = process.env): boolean {
+  if (input.evalSubject === true) return true;
+  if (isTruthy(env.GSTACK_EVAL_SUBJECT)) return true;
+  if (Boolean(env.EVALS_RUN_ID?.trim())) return true;
+  if (Boolean(env.GSTACK_EVAL_DIR?.trim())) return true;
+  return false;
+}
+
+export function selectEscalationModels(providersInput: readonly EscalationProvider[]): EscalationRolePlan {
+  const providers = ESCALATION_PROVIDERS.filter(p => providersInput.includes(p));
+  const effective: EscalationProvider[] = providers.length > 0 ? providers : ['anthropic', 'openai'];
+  const hasAnthropic = effective.includes('anthropic');
+  const hasOpenAI = effective.includes('openai');
+  const hasGoogle = effective.includes('google');
+
+  const fable = newestModel('fable');
+  const astra = newestModel('astra');
+  const neon = newestModel('neon');
+  const carbon = newestModel('carbon');
+
+  let plan: EscalationRolePlan;
+  if (hasAnthropic && hasOpenAI && hasGoogle) {
+    plan = {
+      provider_mode: 'multi_provider',
+      providers: effective,
+      audit_models: [fable, astra, carbon],
+      build_model: fable,
+      parallel_slice_model: neon,
+      parallel_slice_reasoning: 'xhigh',
+      review_model: astra,
+      strict_scope_cap: false,
+    };
+  } else if (hasAnthropic && hasOpenAI) {
+    plan = {
+      provider_mode: 'claude_codex',
+      providers: effective,
+      audit_models: [fable, astra],
+      build_model: fable,
+      parallel_slice_model: null,
+      parallel_slice_reasoning: null,
+      review_model: astra,
+      strict_scope_cap: false,
+    };
+  } else if (hasAnthropic && hasGoogle) {
+    plan = {
+      provider_mode: 'anthropic_google',
+      providers: effective,
+      audit_models: [fable, carbon],
+      build_model: fable,
+      parallel_slice_model: neon,
+      parallel_slice_reasoning: 'xhigh',
+      review_model: carbon,
+      strict_scope_cap: false,
+    };
+  } else if (hasOpenAI && hasGoogle) {
+    plan = {
+      provider_mode: 'openai_google',
+      providers: effective,
+      audit_models: [astra, carbon],
+      build_model: astra,
+      parallel_slice_model: neon,
+      parallel_slice_reasoning: 'xhigh',
+      review_model: carbon,
+      strict_scope_cap: false,
+    };
+  } else if (hasAnthropic) {
+    plan = {
+      provider_mode: 'claude_only',
+      providers: effective,
+      audit_models: [fable],
+      build_model: fable,
+      parallel_slice_model: null,
+      parallel_slice_reasoning: null,
+      review_model: fable,
+      strict_scope_cap: true,
+    };
+  } else if (hasOpenAI) {
+    plan = {
+      provider_mode: 'codex_only',
+      providers: effective,
+      audit_models: [astra],
+      build_model: astra,
+      parallel_slice_model: null,
+      parallel_slice_reasoning: null,
+      review_model: astra,
+      strict_scope_cap: false,
+    };
+  } else {
+    plan = {
+      provider_mode: 'google_only',
+      providers: effective,
+      audit_models: [carbon],
+      build_model: neon,
+      parallel_slice_model: neon,
+      parallel_slice_reasoning: 'xhigh',
+      review_model: null,
+      strict_scope_cap: false,
+    };
+  }
+
+  if (plan.build_model === carbon || plan.parallel_slice_model === carbon) {
+    throw new Error(`invariant violation: ${carbon} is restricted to read-only audits`);
+  }
+  return plan;
+}
+
+function normalizePath(raw: string): string {
+  return raw.trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+function isProductionCodePath(normalized: string): boolean {
+  if (!normalized) return false;
+  if (DOC_ONLY_PATH.test(normalized)) return false;
+  if (LOCKFILE_NAME.test(normalized)) return false;
+  if (TEST_OR_FIXTURE_PATH.test(normalized)) return false;
+  if (DOC_OR_ASSET_EXT.test(normalized)) return false;
+  return true;
+}
+
+function subsystemKey(normalized: string): string {
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 1) return '(root)';
+  if (SUBSYSTEM_CONTAINERS.has(parts[0].toLowerCase()) && parts.length >= 3) {
+    return `${parts[0]}/${parts[1]}`.toLowerCase();
+  }
+  return parts[0].toLowerCase();
+}
+
+interface TriggerMatch {
+  tier: 'tier1_preflight' | 'tier2_midflight';
+  severity: 'mission-critical' | 'broken' | 'hard';
+  name: string;
+}
+
+function collectTriggers(input: EscalationInput): TriggerMatch[] {
+  const matches: TriggerMatch[] = [];
+  const seen = new Set<string>();
+  const add = (tier: TriggerMatch['tier'], severity: TriggerMatch['severity'], name: string) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    matches.push({ tier, severity, name });
+  };
+
+  if ((input.ciFailures ?? 0) >= CONSECUTIVE_FAILURE_THRESHOLD) {
+    add('tier2_midflight', 'broken', 'ci_test_failures');
+  }
+  if ((input.reviewBounces ?? 0) >= CONSECUTIVE_FAILURE_THRESHOLD) {
+    add('tier2_midflight', 'broken', 'review_bounces');
+  }
+  if ((input.firstUseFailures ?? 0) >= CONSECUTIVE_FAILURE_THRESHOLD) {
+    add('tier2_midflight', 'broken', 'first_use_failures');
+  }
+  if (!input.greenRepro) {
+    if ((input.ownTokens ?? 0) >= TOKEN_STALL_THRESHOLD) {
+      add('tier2_midflight', 'broken', 'token_stall');
+    }
+    if ((input.workingHours ?? 0) > RUNTIME_STALL_HOURS_THRESHOLD) {
+      add('tier2_midflight', 'broken', 'runtime_stall');
+    }
+  }
+
+  if (input.redMain || input.prod || input.p0) {
+    add('tier1_preflight', 'mission-critical', 'risk_surface:prod_p0_red_main');
+  }
+
+  for (const rawTag of input.tags ?? []) {
+    const tag = rawTag.trim().toLowerCase();
+    if (!tag) continue;
+    if (MISSION_CRITICAL_TAGS.has(tag)) {
+      add('tier1_preflight', 'mission-critical', `explicit_tag:${tag}`);
+    } else if (BROKEN_TAGS.has(tag)) {
+      add('tier2_midflight', 'broken', `explicit_tag:${tag}`);
+    } else if (HARD_TAGS.has(tag)) {
+      add('tier1_preflight', 'hard', `explicit_tag:${tag}`);
+    }
+  }
+
+  const normalizedPaths = [...new Set((input.paths ?? []).map(normalizePath).filter(Boolean))];
+  const codePaths = normalizedPaths.filter(isProductionCodePath);
+
+  for (const file of codePaths) {
+    const tokenized = file.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+    if (AUTH_SECURITY_PATH.test(tokenized)) {
+      add('tier1_preflight', 'mission-critical', 'risk_surface:auth_security');
+    }
+    if (!NON_DATA_SYNC_PATH.test(tokenized) && STORAGE_SYNC_MERGE_PATH.test(tokenized)) {
+      add('tier1_preflight', 'mission-critical', 'risk_surface:storage_sync_merge_gate');
+    }
+    if (MONEY_BILLING_PATH.test(tokenized)) {
+      add('tier1_preflight', 'mission-critical', 'risk_surface:money_billing');
+    }
+    if (PROD_INFRA_PATH.test(tokenized)) {
+      add('tier1_preflight', 'mission-critical', 'risk_surface:prod_p0_red_main');
+    }
+  }
+
+  if (codePaths.length > CROSS_SYSTEM_FILE_THRESHOLD) {
+    const subsystems = new Set(codePaths.map(subsystemKey));
+    if (subsystems.size >= 2) {
+      add('tier1_preflight', 'hard', 'cross_system_refactor');
+    }
+  }
+
+  return matches;
+}
+
+function defaultCapUsd(tag: Exclude<EscalationTag, null>, strictScopeCap: boolean): number {
+  if (strictScopeCap) return tag === 'escalated:hard' ? 25 : 50;
+  if (tag === 'escalated:mission-critical') return 100;
+  if (tag === 'escalated:broken') return 75;
+  return 50;
+}
+
+function clampCapUsd(capUsd: number): number {
+  return Math.min(ESCALATION_CAP_MAX_USD, Math.max(ESCALATION_CAP_MIN_USD, Math.round(capUsd)));
+}
+
+function noEscalation(reason: string, hops: number, plan: EscalationRolePlan): EscalationDecision {
+  return {
+    tier: 'none',
+    trigger: null,
+    triggers: [],
+    escalate: false,
+    audit_models: [],
+    build_model: null,
+    parallel_slice_model: null,
+    parallel_slice_reasoning: null,
+    review_model: null,
+    cap_usd: 0,
+    audit_budget_usd: 0,
+    max_hops: MAX_ESCALATION_HOPS,
+    hops,
+    tag: null,
+    reason,
+    provider_mode: plan.provider_mode,
+    providers: plan.providers,
+  };
+}
+
+export function classifyEscalation(
+  input: EscalationInput,
+  opts: { env?: StateRootEnv; platform?: NodeJS.Platform; config?: ModelPolicyConfig } = {},
+): EscalationDecision {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const hops = Math.max(0, Math.floor(input.hops ?? 0));
+  const providers = input.providers && input.providers.length > 0
+    ? [...input.providers]
+    : detectAvailableProviders(env);
+  const rolePlan = selectEscalationModels(providers);
+
+  if (isEvalSubjectImmune(input, env)) {
+    return noEscalation('eval_subject_immune', hops, rolePlan);
+  }
+
+  const config = opts.config ?? readModelPolicyConfig({ env, platform });
+  const autoEscalate = resolveAutoEscalate({ env, platform, config });
+  if (autoEscalate.value === 'off') {
+    return noEscalation('auto_escalate_disabled', hops, rolePlan);
+  }
+
+  if (hops >= MAX_ESCALATION_HOPS) {
+    return noEscalation('max_hops_reached', hops, rolePlan);
+  }
+
+  const matches = collectTriggers(input);
+  if (matches.length === 0) {
+    return noEscalation('no_escalation_trigger', hops, rolePlan);
+  }
+
+  const hasTier2 = matches.some(m => m.tier === 'tier2_midflight');
+  const tier: EscalationTier = hasTier2 ? 'tier2_midflight' : 'tier1_preflight';
+  const hasMissionCritical = matches.some(m => m.severity === 'mission-critical');
+  const hasBroken = matches.some(m => m.severity === 'broken');
+  const tag: Exclude<EscalationTag, null> = hasMissionCritical
+    ? 'escalated:mission-critical'
+    : hasBroken
+      ? 'escalated:broken'
+      : 'escalated:hard';
+
+  const primary = matches.find(m => m.tier === tier) ?? matches[0];
+  const triggers = matches.map(m => m.name);
+  const capUsd = input.capUsd !== undefined
+    ? clampCapUsd(input.capUsd)
+    : defaultCapUsd(tag, rolePlan.strict_scope_cap);
+
+  return {
+    tier,
+    trigger: primary.name,
+    triggers,
+    escalate: true,
+    audit_models: rolePlan.audit_models,
+    build_model: rolePlan.build_model,
+    parallel_slice_model: rolePlan.parallel_slice_model,
+    parallel_slice_reasoning: rolePlan.parallel_slice_reasoning,
+    review_model: rolePlan.review_model,
+    cap_usd: capUsd,
+    audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
+    max_hops: MAX_ESCALATION_HOPS,
+    hops,
+    tag,
+    reason: `${tier}:${primary.name}`,
+    provider_mode: rolePlan.provider_mode,
+    providers: rolePlan.providers,
+  };
+}
+
+function readWorkingTreePaths(cwd: string): string[] {
+  const status = spawnSync('git', ['status', '--porcelain=v1', '-uall'], { cwd, encoding: 'utf8', timeout: 10_000 });
+  if (status.status !== 0) {
+    throw new Error((status.stderr || 'git status failed').trim());
+  }
+  const paths: string[] = [];
+  for (const line of (status.stdout ?? '').split('\n')) {
+    if (!line || line.length < 4) continue;
+    const raw = line.slice(3).trim();
+    const arrow = raw.lastIndexOf(' -> ');
+    paths.push(arrow >= 0 ? raw.slice(arrow + 4) : raw);
+  }
+  return paths;
+}
+
+export function readGitDiffPaths(cwd: string, base?: string): string[] {
+  const working = readWorkingTreePaths(cwd);
+  if (!base) return working;
+  const committed = spawnSync('git', ['diff', '--name-only', `${base}...HEAD`], { cwd, encoding: 'utf8', timeout: 10_000 });
+  let basePaths: string[];
+  if (committed.status === 0) {
+    basePaths = (committed.stdout ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  } else {
+    const fallback = spawnSync('git', ['diff', '--name-only', base], { cwd, encoding: 'utf8', timeout: 10_000 });
+    if (fallback.status !== 0) {
+      throw new Error((fallback.stderr || committed.stderr || `git diff failed for ${base}`).trim());
+    }
+    basePaths = (fallback.stdout ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  }
+  return [...new Set([...basePaths, ...working])];
+}
+
+function asStringList(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value) && value.every(v => typeof v === 'string')) return value;
+  throw new Error('expected an array of strings');
+}
+
+function asNumber(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  throw new Error(`${field} must be a non-negative number`);
+}
+
+function asBoolean(value: unknown, field: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'boolean') return value;
+  throw new Error(`${field} must be a boolean`);
+}
+
+export function parseEscalationJson(raw: string): EscalationInput {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`invalid JSON input: ${(error as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('JSON input must be an object');
+  }
+  const obj = parsed as Record<string, unknown>;
+  const paths = asStringList(obj.paths ?? obj.files ?? obj.changedPaths ?? obj.changed_paths);
+  const tags = asStringList(obj.tags ?? obj.labels);
+  const providersRaw = obj.providers;
+  let providers: EscalationProvider[] | undefined;
+  if (providersRaw !== undefined) {
+    const list = typeof providersRaw === 'string'
+      ? parseProvidersList(providersRaw)
+      : Array.isArray(providersRaw) && providersRaw.every(v => typeof v === 'string')
+        ? parseProvidersList(providersRaw.join(','))
+        : null;
+    if (!list) throw new Error('providers must be anthropic, openai, or google');
+    providers = list;
+  }
+
+  const tokensM = asNumber(obj.tokensM ?? obj.tokens_m, 'tokens_m');
+  const ownTokensRaw = asNumber(obj.ownTokens ?? obj.own_tokens ?? obj.tokens, 'own_tokens');
+  const ownTokens = ownTokensRaw ?? (tokensM !== undefined ? tokensM * 1_000_000 : undefined);
+
+  const minutes = asNumber(obj.elapsedMinutes ?? obj.elapsed_minutes, 'elapsed_minutes');
+  const hoursRaw = asNumber(obj.workingHours ?? obj.working_hours ?? obj.elapsedHours ?? obj.elapsed_hours, 'working_hours');
+  const workingHours = hoursRaw ?? (minutes !== undefined ? minutes / 60 : undefined);
+
+  const capUsd = asNumber(obj.capUsd ?? obj.cap_usd, 'cap_usd');
+  if (capUsd !== undefined && (capUsd < ESCALATION_CAP_MIN_USD || capUsd > ESCALATION_CAP_MAX_USD)) {
+    throw new Error(`cap_usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`);
+  }
+
+  return {
+    paths,
+    tags,
+    redMain: asBoolean(obj.redMain ?? obj.red_main, 'red_main'),
+    prod: asBoolean(obj.prod, 'prod'),
+    p0: asBoolean(obj.p0, 'p0'),
+    ciFailures: asNumber(obj.ciFailures ?? obj.ci_failures ?? obj.testFailures ?? obj.test_failures ?? obj.fixFailures ?? obj.fix_failures, 'ci_failures'),
+    reviewBounces: asNumber(obj.reviewBounces ?? obj.review_bounces, 'review_bounces'),
+    firstUseFailures: asNumber(obj.firstUseFailures ?? obj.first_use_failures, 'first_use_failures'),
+    ownTokens,
+    workingHours,
+    greenRepro: asBoolean(obj.greenRepro ?? obj.green_repro, 'green_repro'),
+    hops: asNumber(obj.hops ?? obj.escalationHops ?? obj.escalation_hops, 'hops'),
+    capUsd,
+    providers,
+    evalSubject: asBoolean(obj.evalSubject ?? obj.eval_subject, 'eval_subject'),
+  };
+}
+
+export function readInputText(filePath: string): string {
+  return filePath === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(filePath, 'utf8');
+}

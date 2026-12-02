@@ -148,7 +148,7 @@ a subagent or a reviewer. When it is unset, every agent keeps its own model.
 | Value | Meaning |
 | --- | --- |
 | `host` (the default) | keep the running agent's own model and leave the model field out |
-| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves |
+| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `carbon` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves |
 | `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-5` |
 
 The first match wins: a request for one job (`resolve --role agent --request sol`,
@@ -212,6 +212,69 @@ That is above the $25 bar, so these tasks stay on the smart tier, and the fronti
 kept for tasks where one more solve is worth $37.50 or more, such as a release blocker or a
 task the smart tier has already failed. Measure both rates on your own task set, count
 retries in the cost per task, and price at list rates, never a billed figure.
+
+## Auto-escalation
+
+Hard, mission-critical, or stuck tasks auto-escalate by default using a zero-LLM-token
+deterministic classifier, `bin/gstack-models classify`. It reads no network, makes no
+model calls, writes nothing to disk, and prints deterministic JSON on stdout.
+
+### Configuration and opt-out
+
+Auto-escalation defaults to `on`. Disable it permanently or for one shell run:
+
+```bash
+gstack-config set auto_escalate off
+GSTACK_AUTO_ESCALATE=off "$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
+```
+
+Invalid values for `auto_escalate` or `GSTACK_AUTO_ESCALATE` fail closed and preserve the
+stored setting.
+
+### Triggers
+
+- **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths,
+  storage/migrations/WAL/OCC/sync/merge gates, money/billing paths, production/P0/red-`main`
+  surfaces, `>10`-file cross-system refactors across two or more subsystems, or explicit
+  `hard` / `p0` / `mission-critical` tags. Pure documentation and test-only diffs do not
+  trigger Tier 1 risk surfaces.
+- **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
+  `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at
+  `>=150M` own session tokens or `>2h` working without a green reproduction.
+
+### Provider-aware fallback
+
+Google families `neon` (`gemini-4-neon`) and `carbon` (`gemini-4-carbon`) live alongside
+Anthropic (`opus`, `fable`) and OpenAI (`astra`, `sol`) in `lib/model-families.ts`.
+`gstack-models classify` adapts to available providers (`--providers` or environment
+detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
+`build_model` or coding loops:
+
+| Available providers | Blind read-only audit (`<$5`) | Core build / coding | Parallel slices | Review |
+| --- | --- | --- | --- | --- |
+| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.2-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.2-astra` |
+| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.2-astra` | `claude-fable-5-2` | none | `gpt-6.2-astra` |
+| Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-5`, strict scope cap) | none | `claude-fable-5-2` |
+| Codex-only (OpenAI) | `gpt-6.2-astra` | `gpt-6.2-astra` (from `gpt-6.2-sol`) | none | `gpt-6.2-astra` |
+
+### CLI and JSON output
+
+```bash
+"$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
+"$GSTACK_ROOT/bin/gstack-models" classify --paths src/auth/jwt.ts --providers anthropic,openai,google
+"$GSTACK_ROOT/bin/gstack-models" classify --ci-failures 2 --hops 1
+"$GSTACK_ROOT/bin/gstack-models" resolve --role escalation --json
+```
+
+`classify` emits deterministic JSON containing `tier` (`none | tier1_preflight | tier2_midflight`),
+`trigger`, `escalate`, `audit_models`, `build_model`, `review_model`, `cap_usd`, `max_hops`,
+`tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`.
+
+### Guardrails
+
+- **Per-leg budget cap:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (and `<$5` for the read-only preflight audit).
+- **Maximum hops:** `max_hops` is `2`. When `--hops >= 2`, `classify` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
+- **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
 
 ## Reasoning effort
 

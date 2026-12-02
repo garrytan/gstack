@@ -9,14 +9,19 @@ export const MODEL_POLICY_VERSION = 1 as const;
 export type ModelRole = 'plan-review' | 'implementation';
 export type PlanReviewTier = ModelTier | 'host';
 export type ModelHost = 'claude-code' | 'codex' | 'unknown';
+export type AutoEscalateSetting = 'on' | 'off';
 
 export const MODEL_ROLES: readonly ModelRole[] = Object.freeze(['plan-review', 'implementation'] as const);
 export const PLAN_REVIEW_TIERS: readonly PlanReviewTier[] = Object.freeze(['frontier', 'smart', 'host'] as const);
 export const IMPLEMENTATION_TIERS: readonly ModelTier[] = Object.freeze(['frontier', 'smart'] as const);
+export const AUTO_ESCALATE_VALUES: readonly AutoEscalateSetting[] = Object.freeze(['on', 'off'] as const);
+export const AUTO_ESCALATE_KEY = 'auto_escalate' as const;
+export const AUTO_ESCALATE_ENV = 'GSTACK_AUTO_ESCALATE' as const;
 
 export type PolicyConfigKey =
   | 'plan_review_tier'
   | 'implementation_tier'
+  | 'auto_escalate'
   | 'model_frontier_claude'
   | 'model_frontier_openai'
   | 'model_smart_claude'
@@ -25,6 +30,7 @@ export type PolicyConfigKey =
 export const POLICY_CONFIG_KEYS: readonly PolicyConfigKey[] = Object.freeze([
   'plan_review_tier',
   'implementation_tier',
+  'auto_escalate',
   'model_frontier_claude',
   'model_frontier_openai',
   'model_smart_claude',
@@ -54,6 +60,7 @@ export type ModelPolicyReason =
   | 'empty_value'
   | 'invalid_plan_review_tier'
   | 'invalid_implementation_tier'
+  | 'invalid_auto_escalate'
   | 'invalid_model_id'
   | 'custom_provider_requires_model'
   | 'custom_provider_model_not_tier'
@@ -111,11 +118,26 @@ export interface TierChoice<T extends PlanReviewTier> {
   path: string;
 }
 
+export interface AutoEscalateChoice {
+  value: AutoEscalateSetting;
+  key: typeof AUTO_ESCALATE_KEY;
+  origin: 'config' | 'default';
+  path: string;
+}
+
+export interface AutoEscalateResolution {
+  value: AutoEscalateSetting;
+  source: 'env' | 'config' | 'default';
+  key: typeof AUTO_ESCALATE_ENV | typeof AUTO_ESCALATE_KEY;
+  path: string | null;
+}
+
 export interface ModelPolicyConfig {
   path: string;
   exists: boolean;
   planReviewTier: TierChoice<PlanReviewTier>;
   implementationTier: TierChoice<ModelTier>;
+  autoEscalate: AutoEscalateChoice;
   overrides: Record<ModelProvider, Record<ModelTier, string | null>>;
 }
 
@@ -197,6 +219,17 @@ export function validatePolicyValue(key: PolicyConfigKey, rawValue: string, conf
       docs: DOCS_CONFIG,
     });
   }
+  if (key === 'auto_escalate' && !(AUTO_ESCALATE_VALUES as readonly string[]).includes(value)) {
+    return new ModelPolicyError({
+      reason: 'invalid_auto_escalate',
+      problem: `auto_escalate '${sanitize(value)}' in ${configPath} is not recognized`,
+      cause: 'valid values are on and off',
+      key,
+      source: 'config',
+      repair: ['gstack-config unset auto_escalate'],
+      docs: DOCS_CONFIG,
+    });
+  }
   const provider = providerOfKey(key);
   if (provider && !isValidModelId(provider, value)) {
     return new ModelPolicyError({
@@ -240,11 +273,13 @@ export function parseModelPolicyConfig(text: string, configPath: string): ModelP
   };
   const planReviewTier = configValue('plan_review_tier') as PlanReviewTier | null;
   const implementationTier = configValue('implementation_tier') as ModelTier | null;
+  const autoEscalate = configValue('auto_escalate') as AutoEscalateSetting | null;
   return {
     path: configPath,
     exists: true,
     planReviewTier: { value: planReviewTier ?? 'frontier', key: 'plan_review_tier', origin: planReviewTier ? 'config' : 'default', path: configPath },
     implementationTier: { value: implementationTier ?? 'smart', key: 'implementation_tier', origin: implementationTier ? 'config' : 'default', path: configPath },
+    autoEscalate: { value: autoEscalate ?? 'on', key: AUTO_ESCALATE_KEY, origin: autoEscalate ? 'config' : 'default', path: configPath },
     overrides: {
       anthropic: { frontier: configValue('model_frontier_claude'), smart: configValue('model_smart_claude') },
       openai: { frontier: configValue('model_frontier_openai'), smart: configValue('model_smart_openai') },
@@ -686,6 +721,41 @@ export function selectionRepair(selection: ModelSelection): string[] {
     `gstack-config set ${tierKey} ${other}`,
     ...(selection.role === 'plan-review' ? ['gstack-config set plan_review_tier host'] : []),
   ];
+}
+
+export function resolveAutoEscalate(opts: {
+  env?: StateRootEnv;
+  platform?: NodeJS.Platform;
+  config?: ModelPolicyConfig;
+} = {}): AutoEscalateResolution {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const rawEnv = env[AUTO_ESCALATE_ENV];
+  if (rawEnv !== undefined && rawEnv.trim() !== '') {
+    const normalized = rawEnv.trim().toLowerCase();
+    if (normalized === 'on' || normalized === '1' || normalized === 'true' || normalized === 'yes') {
+      return { value: 'on', source: 'env', key: AUTO_ESCALATE_ENV, path: null };
+    }
+    if (normalized === 'off' || normalized === '0' || normalized === 'false' || normalized === 'no') {
+      return { value: 'off', source: 'env', key: AUTO_ESCALATE_ENV, path: null };
+    }
+    throw new ModelPolicyError({
+      reason: 'invalid_auto_escalate',
+      problem: `${AUTO_ESCALATE_ENV}='${sanitize(rawEnv)}' is not recognized`,
+      cause: 'valid values are on and off',
+      key: AUTO_ESCALATE_ENV,
+      source: 'env',
+      repair: [`unset ${AUTO_ESCALATE_ENV}`, `export ${AUTO_ESCALATE_ENV}=off`],
+      docs: DOCS_CONFIG,
+    });
+  }
+  const config = opts.config ?? readModelPolicyConfig({ env, platform });
+  return {
+    value: config.autoEscalate.value,
+    source: config.autoEscalate.origin,
+    key: AUTO_ESCALATE_KEY,
+    path: config.autoEscalate.origin === 'config' ? config.path : null,
+  };
 }
 
 export function modelPolicyCommands() {

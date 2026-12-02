@@ -6,7 +6,7 @@
  * change. test/model-generation-guard.test.ts fails when runtime code or
  * agent-loaded prose names an older generation of opus, fable, sol or astra.
  */
-export type ModelFamily = 'opus' | 'fable' | 'sonnet' | 'haiku' | 'astra' | 'sol' | 'luna' | 'terra';
+export type ModelFamily = 'opus' | 'fable' | 'sonnet' | 'haiku' | 'astra' | 'sol' | 'luna' | 'terra' | 'neon' | 'carbon';
 
 export const MODEL_FAMILIES: ReadonlyArray<Readonly<{ family: ModelFamily; provider: string; model: string }>> = Object.freeze([
   { family: 'opus', provider: 'anthropic', model: 'claude-opus-5-5' },
@@ -17,6 +17,8 @@ export const MODEL_FAMILIES: ReadonlyArray<Readonly<{ family: ModelFamily; provi
   { family: 'sol', provider: 'openai', model: 'gpt-6.2-sol' },
   { family: 'luna', provider: 'openai', model: 'gpt-6-luna' },
   { family: 'terra', provider: 'openai', model: 'gpt-6.1-terra' },
+  { family: 'neon', provider: 'google', model: 'gemini-4-neon' },
+  { family: 'carbon', provider: 'google', model: 'gemini-4-carbon' },
 ].map(f => Object.freeze(f as { family: ModelFamily; provider: string; model: string })));
 
 export function newestModel(family: ModelFamily): string {
