@@ -15,12 +15,12 @@ import { resolveSlug, sanitizeSlug } from './bin-context';
 import { resolveStateRoot } from './state-root';
 import {
   SafeReportRootError, allocateExclusiveRunDir, assertOwnedPath, assertSafeReportRoot,
-  ensureGitExcludedTmpSubdir, ensurePrivateDirectory, readOwnedRegularFile,
+  ensureGitExcludedTmpSubdir, ensurePrivateDirectory, readOwnedRegularFileBounded,
 } from './safe-report-root';
 import {
   DEFAULT_MAX_PARITY_AGE_DAYS, DEFAULT_SCAN_MAX_TOTAL_BYTES, E2E_RECEIPT_SCHEMA,
   computeArtifactSha256, evaluateE2eVerdict, formatE2eError, formatE2eReceiptLine,
-  hashRepoConfinedContract, scanTextChunked, summarizeE2eReceipt, validateLoopbackTwinUrl,
+  hashRepoConfinedContract, sanitizeInline, scanTextChunked, summarizeE2eReceipt, validateLoopbackTwinUrl,
   type ContractParity, type E2eConfig, type E2eReceipt, type E2eVerdict,
   type ScenarioRecord, type TwinRecord,
 } from './e2e-receipt';
@@ -116,17 +116,39 @@ export function loadE2eConfig(configPath: string): E2eConfig {
   };
 }
 
-function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean): string {
+function assertNoUserSymlinks(rawPath: string): string {
+  if (!rawPath || rawPath.includes('\0') || rawPath.split(/[\\/]/).includes('..')) {
+    throw new SafeReportRootError('Invalid report root');
+  }
+  const resolved = path.resolve(rawPath);
+  const rootDir = path.parse(resolved).root;
+  if (resolved === rootDir) throw new SafeReportRootError('Invalid report root');
+  let cur = resolved;
+  while (cur !== rootDir) {
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) {
+      const allowDarwinSys = process.platform === 'darwin' && cur !== resolved && (cur === '/tmp' || cur === '/var');
+      if (!allowDarwinSys) throw new SafeReportRootError('Linked report root');
+    }
+    cur = path.dirname(cur);
+  }
+  return resolved;
+}
+
+function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean, create = true): string {
   if (outFlag) {
-    fs.mkdirSync(outFlag, { recursive: true, mode: 0o700 });
-    return assertSafeReportRoot(fs.realpathSync(outFlag));
+    const safeTarget = assertNoUserSymlinks(outFlag);
+    if (!create && !fs.existsSync(safeTarget)) return '';
+    if (create) fs.mkdirSync(safeTarget, { recursive: true, mode: 0o700 });
+    return assertSafeReportRoot(fs.realpathSync(safeTarget));
   }
   // --repo-tmp allocates under git-excluded .gstack/tmp/e2e-receipts
   if (repoTmp) return ensureGitExcludedTmpSubdir('e2e-receipts', repoRoot).parent;
   const stateRoot = resolveStateRoot();
   const slug = sanitizeSlug(resolveSlug(path.join(GSTACK_ROOT, 'bin', 'gstack-slug')) || path.basename(repoRoot) || 'project');
-  const dir = path.join(stateRoot, 'projects', slug, 'e2e-receipts');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = assertNoUserSymlinks(path.join(stateRoot, 'projects', slug, 'e2e-receipts'));
+  if (!create && !fs.existsSync(dir)) return '';
+  if (create) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return assertSafeReportRoot(fs.realpathSync(dir));
 }
 
@@ -180,12 +202,22 @@ async function runProcessBounded(
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const onSigInt = () => killProcessTree(child.pid, 'SIGTERM');
+    const onSigTerm = () => killProcessTree(child.pid, 'SIGTERM');
+    process.on('SIGINT', onSigInt);
+    process.on('SIGTERM', onSigTerm);
+    const cleanupSignals = () => {
+      process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
+    };
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       if (killTimer) clearTimeout(killTimer);
       if (drainTimer) clearTimeout(drainTimer);
+      cleanupSignals();
+      killProcessTree(child.pid, 'SIGKILL');
       child.stdout?.destroy();
       child.stderr?.destroy();
       resolve({
@@ -220,19 +252,20 @@ async function runProcessBounded(
       clearTimeout(deadline);
       if (killTimer) clearTimeout(killTimer);
       if (drainTimer) clearTimeout(drainTimer);
+      cleanupSignals();
       reject(err);
     });
     child.on('exit', (code, signal) => {
-      if (timedOut) killProcessTree(child.pid, 'SIGKILL');
+      killProcessTree(child.pid, timedOut ? 'SIGKILL' : 'SIGTERM');
       drainTimer = setTimeout(() => finish(code, signal), 250);
     });
     child.on('close', (code, signal) => finish(code, signal));
   });
 }
 
-function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<string, ContractParity>): {
+function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<string, ContractParity>, maxBytes: number): {
   twins: TwinRecord[]; scenarios: ScenarioRecord[]; noClaim: string;
-  liveSmoke: E2eReceipt['live_smoke']; rawObs: string;
+  liveSmoke: E2eReceipt['live_smoke']; rawObs: string; oversize: boolean; malformed: boolean;
 } {
   const obsDir = path.join(runDir, 'obs');
   const twinsMap = new Map<string, TwinRecord>();
@@ -240,13 +273,16 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
   let noClaim = '';
   let liveSmoke: E2eReceipt['live_smoke'] = { source: 'none' };
   const rawParts: string[] = [];
+  let cumBytes = 0;
+  let oversize = false;
+  let malformed = false;
 
   const getTwin = (service: string): TwinRecord => {
     let t = twinsMap.get(service);
     if (!t) {
       t = {
         service, engine: 'custom-http', base_url_env: '', expected_requests: '>=1', requests_observed: 0,
-        contract_manifest: [], strict_contract_validation: true, contract_violations: 0, unmatched_routes: 0,
+        contract_manifest: [], strict_contract_validation: false, contract_violations: 0, unmatched_routes: 0,
         violation_details: [], contract_parity: { status: 'local-only', operations_verified: [] },
       };
       twinsMap.set(service, t);
@@ -257,13 +293,18 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
   if (fs.existsSync(obsDir)) {
     const files = fs.readdirSync(obsDir).filter(f => f.endsWith('.ndjson') || f.endsWith('.jsonl')).sort();
     for (const file of files) {
-      const content = readOwnedRegularFile(runDir, path.join('obs', file)).toString('utf8');
+      const bounded = readOwnedRegularFileBounded(runDir, path.join('obs', file), Math.max(0, maxBytes - cumBytes));
+      if (bounded.oversize) { oversize = true; break; }
+      cumBytes += bounded.data.length;
+      const content = bounded.data.toString('utf8');
       rawParts.push(content);
       for (const line of content.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        let rec: Record<string, unknown>;
-        try { rec = JSON.parse(trimmed); } catch { continue; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(trimmed); } catch { malformed = true; continue; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { malformed = true; continue; }
+        const rec = parsed as Record<string, unknown>;
         const kind = rec.type;
         if (kind === 'twin_meta' && typeof rec.service === 'string') {
           const t = getTwin(rec.service);
@@ -316,7 +357,7 @@ function parseObsDir(runDir: string, repoRoot: string, parityOverride: Record<st
     });
     if (t.violation_details && t.violation_details.length === 0) delete t.violation_details;
   }
-  return { twins: [...twinsMap.values()], scenarios, noClaim, liveSmoke, rawObs: rawParts.join('\n') };
+  return { twins: [...twinsMap.values()], scenarios, noClaim, liveSmoke, rawObs: rawParts.join('\n'), oversize, malformed };
 }
 
 function parseFallbackScenarios(output: string): ScenarioRecord[] {
@@ -327,8 +368,13 @@ function parseFallbackScenarios(output: string): ScenarioRecord[] {
       rows.push({ id: bunMatch[2]!.trim(), status: bunMatch[1] as ScenarioRecord['status'] });
       continue;
     }
-    const tapMatch = /^(ok|not ok)\s+\d+\s*(?:-\s*)?(.+)$/.exec(line.trim());
-    if (tapMatch) rows.push({ id: tapMatch[2]!.trim(), status: tapMatch[1] === 'ok' ? 'pass' : 'fail' });
+    const tapMatch = /^(ok|not ok)\s+\d+\s*(?:-\s*)?(.*)$/.exec(line.trim());
+    if (tapMatch) {
+      const rawDesc = (tapMatch[2] ?? '').trim();
+      const directive = /#\s*(skip|todo)\b/i.exec(rawDesc);
+      const id = rawDesc.replace(/\s*#.*$/, '').trim() || `tap-${rows.length + 1}`;
+      rows.push({ id, status: directive ? 'skip' : (tapMatch[1] === 'ok' ? 'pass' : 'fail') });
+    }
   }
   return rows;
 }
@@ -336,7 +382,7 @@ function parseFallbackScenarios(output: string): ScenarioRecord[] {
 function renderReceiptMarkdown(receipt: E2eReceipt): string {
   const summary = summarizeE2eReceipt(receipt, receipt.verdict);
   const sentinel = formatE2eReceiptLine(receipt, receipt.verdict);
-  const rows = receipt.scenarios.map(s => `| ${s.id} | ${s.status} | ${s.assertions_passed ?? 0} | ${s.assertions_failed ?? 0} |`).join('\n');
+  const rows = receipt.scenarios.map(s => `| ${sanitizeInline(s.id, 120)} | ${sanitizeInline(String(s.status), 16)} | ${s.assertions_passed ?? 0} | ${s.assertions_failed ?? 0} |`).join('\n');
   return [
     `# E2E Receipt: ${receipt.suite}`, '', sentinel, '', summary, '',
     '## Scenarios', '', '| Scenario | Status | Passed | Failed |', '|---|---:|---:|---:|',
@@ -383,15 +429,25 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   const runId = randomBytes(6).toString('hex');
   const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true);
   const runDir = allocateExclusiveRunDir(parent, suite, runId);
-  const obsDir = ensurePrivateDirectory(runDir, 'obs', true);
+  let obsDir: string;
+  let proc: Awaited<ReturnType<typeof runProcessBounded>>;
+  let obs: ReturnType<typeof parseObsDir>;
+  let repoAfter: ReturnType<typeof repoState>;
   const maxScanBytes = Number(process.env.GSTACK_E2E_MAX_SCAN_BYTES) || DEFAULT_SCAN_MAX_TOTAL_BYTES;
-
-  const proc = await runProcessBounded(argv, runCwd, buildChildEnv(obsDir, runId), timeoutMs, maxScanBytes);
-  const obs = parseObsDir(runDir, repo.repoRoot, parityOverride);
+  try {
+    obsDir = ensurePrivateDirectory(runDir, 'obs', true);
+    proc = await runProcessBounded(argv, runCwd, buildChildEnv(obsDir, runId), timeoutMs, maxScanBytes);
+    repoAfter = repoState(baseCwd);
+    obs = parseObsDir(runDir, repo.repoRoot, parityOverride, maxScanBytes);
+  } catch (err) {
+    fs.rmSync(runDir, { recursive: true, force: true });
+    throw err;
+  }
+  const treeDirty = repo.treeDirty || repoAfter.treeDirty || repoAfter.treeSha !== repo.treeSha || repoAfter.headSha !== repo.headSha;
   const scenarios = obs.scenarios.length > 0 ? obs.scenarios : parseFallbackScenarios(proc.stdout + '\n' + proc.stderr);
 
   const scanTargets: Array<[string, string]> = [['stdout', proc.stdout], ['stderr', proc.stderr], ['obs', obs.rawObs]];
-  let logOversize = proc.oversize;
+  let logOversize = proc.oversize || obs.oversize;
   for (const [label, text] of scanTargets) {
     const res = scanTextChunked(text, label, { maxTotalBytes: maxScanBytes });
     if (res.status === 'secret') {
@@ -406,8 +462,12 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
   const mode = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true' ? 'ci' : 'observed';
   let body: Omit<E2eReceipt, 'artifact_sha256' | 'verdict'> = {
     schema_version: 1, kind: 'e2e-receipt', run_id: runId, suite, execution_mode: mode, recorded_at: new Date().toISOString(),
-    repo: { tree_sha: repo.treeSha, ...(repo.headSha ? { head_sha: repo.headSha } : {}), tree_dirty: repo.treeDirty },
-    command: { argv, cwd: path.relative(repo.repoRoot, runCwd) || '.', exit_code: proc.exitCode, signal: proc.signal, timed_out: proc.timedOut, duration_ms: proc.durationMs, stdout_bytes: proc.stdoutBytes, stderr_bytes: proc.stderrBytes, ...(logOversize ? { log_oversize: true } : {}) },
+    repo: { tree_sha: repo.treeSha, ...(repo.headSha ? { head_sha: repo.headSha } : {}), tree_dirty: treeDirty },
+    command: {
+      argv, cwd: path.relative(repo.repoRoot, runCwd) || '.', exit_code: proc.exitCode, signal: proc.signal,
+      timed_out: proc.timedOut, duration_ms: proc.durationMs, stdout_bytes: proc.stdoutBytes, stderr_bytes: proc.stderrBytes,
+      ...(logOversize ? { log_oversize: true } : {}), ...(obs.malformed ? { obs_malformed: true } : {}),
+    },
     expected_scenarios: suiteCfg?.expected_scenarios ?? [],
     required_twins: suiteCfg?.required_twins ?? [],
     scenarios, twins: obs.twins, live_smoke: obs.liveSmoke, no_claim: obs.noClaim,
@@ -425,9 +485,8 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
     body = {
       ...body,
       command: { ...body.command, argv: [argv[0] ?? 'command', '<redacted-oversize>'], log_oversize: true },
-      scenarios: body.scenarios.map(({ detail: _d, ...rest }) => rest),
-      twins: body.twins.map(({ violation_details: _v, base_url: _u, ...rest }) => rest),
-      no_claim: '',
+      expected_scenarios: [], required_twins: [], scenarios: [], twins: [],
+      live_smoke: { source: 'none' }, no_claim: '',
     };
   }
 
@@ -474,11 +533,21 @@ function cmdVerifyOrSummarize(args: string[], summarize: boolean): number {
     if (!resolved.ok || !resolved.out) throw { code: 'E2E_USAGE' as E2eResultCode, msg: `cannot resolve tree for --head ${String(flags.get('--head'))}` };
     expectedTreeSha = resolved.out;
   }
-  const maxAge = flags.get('--max-parity-age') !== undefined ? Number(flags.get('--max-parity-age')) : DEFAULT_MAX_PARITY_AGE_DAYS;
+  const cfgPath = typeof flags.get('--config') === 'string'
+    ? path.resolve(flags.get('--config') as string)
+    : (repoRoot ? path.join(repoRoot, '.gstack', 'e2e.json') : undefined);
+  const config = cfgPath && fs.existsSync(cfgPath) ? loadE2eConfig(cfgPath) : null;
+  const suiteCfg = config?.suites[receipt.suite];
+  const maxAge = flags.get('--max-parity-age') !== undefined
+    ? Number(flags.get('--max-parity-age'))
+    : (config?.max_parity_age_days ?? DEFAULT_MAX_PARITY_AGE_DAYS);
   if (!Number.isFinite(maxAge) || maxAge < 0) throw { code: 'E2E_USAGE' as E2eResultCode, msg: '--max-parity-age must be a non-negative number' };
+  const requireLiveParity = flags.get('--require-live-parity') === true || config?.require_live_parity === true;
   const verdict = evaluateE2eVerdict(receipt, {
-    expectedTreeSha, repoRoot, maxParityAgeDays: maxAge,
-    requireLiveParity: flags.get('--require-live-parity') === true, checkArtifactHash: true,
+    expectedTreeSha, repoRoot, maxParityAgeDays: maxAge, requireLiveParity,
+    checkArtifactHash: true, requireRepoForPins: true,
+    configExpectedScenarios: suiteCfg?.expected_scenarios,
+    configRequiredTwins: suiteCfg?.required_twins,
   });
   const sentinel = formatE2eReceiptLine(receipt, verdict);
   const summary = summarize ? summarizeE2eReceipt(receipt, verdict, { maxParityAgeDays: maxAge }) : '';
@@ -510,8 +579,6 @@ function cmdImport(args: string[]): number {
   const repo = repoState(process.cwd());
   const runId = randomBytes(6).toString('hex');
   const suite = typeof parsed.suite === 'string' && parsed.suite ? parsed.suite : 'imported';
-  const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true);
-  const runDir = allocateExclusiveRunDir(parent, suite, runId);
   const body: Omit<E2eReceipt, 'artifact_sha256' | 'verdict'> = {
     schema_version: 1, kind: 'e2e-receipt', run_id: runId, suite, execution_mode: 'self-reported', recorded_at: new Date().toISOString(),
     repo: { tree_sha: repo.treeSha, ...(repo.headSha ? { head_sha: repo.headSha } : {}), tree_dirty: repo.treeDirty },
@@ -526,6 +593,8 @@ function cmdImport(args: string[]): number {
   const draft: E2eReceipt = { ...body, artifact_sha256: computeArtifactSha256(body), verdict: { status: 'inconclusive', reason: 'E2E_SELF_REPORTED', exit_code: 4 } };
   const verdict = evaluateE2eVerdict(draft, { repoRoot: repo.repoRoot });
   const receipt: E2eReceipt = { ...draft, verdict };
+  const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true);
+  const runDir = allocateExclusiveRunDir(parent, suite, runId);
   const receiptPath = assertOwnedPath(runDir, 'e2e-receipt.json');
   atomicWriteSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600, noReplace: true });
   atomicWriteSync(assertOwnedPath(runDir, 'e2e-receipt.md'), renderReceiptMarkdown(receipt), { mode: 0o600, noReplace: true });
@@ -541,9 +610,9 @@ async function cmdDemo(args: string[]): Promise<number> {
   const fixtureSrc = path.join(GSTACK_ROOT, 'test', 'fixtures', 'digital-twin', 'stripe-webhook');
   if (!fs.existsSync(fixtureSrc)) throw { code: 'E2E_INTERNAL' as E2eResultCode, msg: `bundled demo fixture missing at ${fixtureSrc}` };
   const keepOut = typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined;
-  const workBase = keepOut ? path.resolve(keepOut) : fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-'));
+  const workBase = keepOut ? assertNoUserSymlinks(keepOut) : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-')));
   fs.mkdirSync(workBase, { recursive: true, mode: 0o700 });
-  const demoRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-repo-'));
+  const demoRepo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-e2e-demo-repo-')));
   const outDir = path.join(workBase, 'receipts');
   fs.cpSync(fixtureSrc, demoRepo, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
@@ -553,7 +622,7 @@ async function cmdDemo(args: string[]): Promise<number> {
   if (g1.status !== 0) throw { code: 'E2E_INTERNAL' as E2eResultCode, msg: 'demo git init failed' };
   fs.appendFileSync(path.join(demoRepo, '.git', 'config'), '[user]\n\tname = Demo Runner\n\temail = demo@example.test\n');
   const g2 = spawnSync('git', ['add', '.'], { cwd: demoRepo, encoding: 'utf8', timeout: 5000, env: gitEnv });
-  const g3 = spawnSync('git', ['commit', '-q', '-m', 'Seed Stripe webhook digital twin demo'], { cwd: demoRepo, encoding: 'utf8', timeout: 5000, env: gitEnv });
+  const g3 = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'Seed Stripe webhook digital twin demo'], { cwd: demoRepo, encoding: 'utf8', timeout: 5000, env: gitEnv });
   if (g2.status !== 0 || g3.status !== 0) throw { code: 'E2E_INTERNAL' as E2eResultCode, msg: 'demo git seed commit failed' };
 
   const driver = path.join(demoRepo, 'app-driver.ts');
@@ -604,14 +673,19 @@ function cmdPrune(args: string[]): number {
   const asJson = flags.get('--json') === true;
   const keep = flags.get('--keep') !== undefined ? Number(flags.get('--keep')) : 5;
   if (!Number.isInteger(keep) || keep < 0) throw { code: 'E2E_USAGE' as E2eResultCode, msg: '--keep must be a non-negative integer' };
-  const suiteFilter = typeof flags.get('--suite') === 'string' ? (flags.get('--suite') as string) : undefined;
+  const rawSuiteFilter = typeof flags.get('--suite') === 'string' ? (flags.get('--suite') as string) : undefined;
+  const suiteFilter = rawSuiteFilter ? (rawSuiteFilter.replace(/[^a-zA-Z0-9._-]/g, '-') || 'run') : undefined;
   const repo = repoState(process.cwd());
-  const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true);
+  const parent = resolveRunParent(repo.repoRoot, typeof flags.get('--out') === 'string' ? (flags.get('--out') as string) : undefined, flags.get('--repo-tmp') === true, false);
+  if (!parent) {
+    emitOutput(asJson, { kept_per_suite: keep, removed_count: 0, removed: [] }, `Pruned 0 old E2E receipt run(s) (kept newest ${keep} per suite).`);
+    return 0;
+  }
   const safeParent = assertSafeReportRoot(parent);
   const groups = new Map<string, Array<{ name: string; mtimeMs: number }>>();
   for (const entry of fs.readdirSync(safeParent, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const match = /^(.+)-\d{8}T\d{6}Z-[a-f0-9]{6,}$/.exec(entry.name);
+    const match = /^(.+)-\d{8}T\d{6}Z-[a-f0-9]{6,}(?:-\d+)?$/.exec(entry.name);
     if (!match) continue;
     const receiptMarker = path.join(safeParent, entry.name, 'e2e-receipt.json');
     if (!fs.existsSync(receiptMarker) || fs.lstatSync(receiptMarker).isSymbolicLink()) continue;

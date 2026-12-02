@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 function mktemp(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
 }
@@ -553,5 +553,175 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
     expect(Date.now() - t0).toBeLessThan(8_000);
     expect(r.status).toBe(1);
     expect(JSON.parse(r.stdout).verdict.reason).toBe('E2E_TIMEOUT');
+  });
+
+  test('fail-closed verdict hardening: unknown status, zero-twin live parity, missing base_url hash, no-repo pin check, sanitized source', () => {
+    const clean = makeBaseReceipt();
+    for (const status of ['failed', 'timeout', 'pending']) {
+      const v = evaluateE2eVerdict(makeBaseReceipt({ scenarios: [{ id: 'checkout-ok', status: status as any }] }));
+      expect(v.status).toBe('fail');
+      expect(v.reason).toBe('E2E_SCENARIO_FAILED');
+      expect(v.exit_code).toBe(1);
+    }
+    const noTwins = makeBaseReceipt({ required_twins: [], twins: [] });
+    expect(evaluateE2eVerdict(noTwins, { requireLiveParity: true })).toMatchObject({ status: 'inconclusive', reason: 'E2E_LIVE_PARITY_UNVERIFIED', exit_code: 3 });
+
+    const strippedUrl = { ...clean, twins: [{ ...clean.twins[0]!, base_url: undefined }] };
+    expect(evaluateE2eVerdict(strippedUrl, { checkArtifactHash: true })).toMatchObject({ status: 'inconclusive', reason: 'E2E_STALE_RECEIPT', exit_code: 4 });
+
+    expect(evaluateE2eVerdict(clean, { requireRepoForPins: true })).toMatchObject({ status: 'inconclusive', reason: 'E2E_CONTRACT_PIN_CHANGED', exit_code: 4 });
+
+    const md = summarizeE2eReceipt(
+      makeBaseReceipt({ twins: [{ ...clean.twins[0]!, contract_parity: { status: 'local-only', operations_verified: [], source: '[evil](https://x.test)' as any } }] }),
+      clean.verdict,
+    );
+    expect(md).not.toContain('[evil](https://x.test)');
+  });
+
+  test('CLI fail-closed hardening: oversize drops all child strings, malformed NDJSON, TAP SKIP, default strict=false, config reload on verify, dirty post-run, symlink --out', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-step11-');
+    const outDir = path.join(stateRoot, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+
+    // 1. Oversize NDJSON tail with token-shaped scenario id emits zero child strings.
+    const tailToken = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
+    const overTailScript = [
+      "const fs=require('node:fs'),p=require('node:path');",
+      "const recs=[...Array.from({length:120},(_,i)=>({type:'scenario',id:'s-'+i,status:'pass'})),{type:'scenario',id:process.env.TAIL_TOK,status:'pass'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'big.ndjson'),recs.map(r=>JSON.stringify(r)).join(String.fromCharCode(10))+String.fromCharCode(10));",
+    ].join('');
+    const rOver = runCli(
+      ['run', '--suite', 'bigtail', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', overTailScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot, GSTACK_E2E_MAX_SCAN_BYTES: '1024', TAIL_TOK: tailToken } },
+    );
+    expect(rOver.status).toBe(4);
+    expect(rOver.stdout).not.toContain(tailToken);
+    expect(rOver.stderr).not.toContain(tailToken);
+    const overJson = JSON.parse(rOver.stdout);
+    expect(overJson.receipt.scenarios).toEqual([]);
+    expect(overJson.receipt.twins).toEqual([]);
+    expect(fs.readFileSync(overJson.receipt_path, 'utf8')).not.toContain(tailToken);
+    expect(fs.readFileSync(path.join(path.dirname(overJson.receipt_path), 'e2e-receipt.md'), 'utf8')).not.toContain(tailToken);
+
+    // 2. Malformed NDJSON line after valid records fails closed with E2E_CONTRACT_UNVERIFIED.
+    const malformedScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "const raw=[JSON.stringify({type:'scenario',id:'s1',status:'pass'}),JSON.stringify({type:'run_meta',no_claim:'local'}),'{broken'].join(nl);",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'m.ndjson'),raw);",
+    ].join('');
+    const rMal = runCli(
+      ['run', '--suite', 'mal', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', malformedScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rMal.status, rMal.stderr).toBe(4);
+    expect(JSON.parse(rMal.stdout).verdict.reason).toBe('E2E_CONTRACT_UNVERIFIED');
+
+    // 3. TAP ok with # SKIP directive is classified as skip (E2E_PARTIAL_SKIP).
+    const tapSkipScript = "const fs=require('node:fs'),p=require('node:path');fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'m.ndjson'),JSON.stringify({type:'run_meta',no_claim:'local'})+String.fromCharCode(10));console.log('ok 1 - skipped case # SKIP not ready');";
+    const rTap = runCli(
+      ['run', '--suite', 'tapskip', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', tapSkipScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rTap.status, rTap.stderr).toBe(4);
+    expect(JSON.parse(rTap.stdout).verdict.reason).toBe('E2E_PARTIAL_SKIP');
+
+    // 4. Twin omitting strict_contract_validation defaults false -> E2E_CONTRACT_UNVERIFIED.
+    const omitStrictScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "const recs=[{type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},{type:'twin_request',service:'stripe',base_url:'http://127.0.0.1:4123'},{type:'scenario',id:'s1',status:'pass'},{type:'run_meta',no_claim:'local'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(nl)+nl);",
+    ].join('');
+    const rStrict = runCli(
+      ['run', '--suite', 'omitstrict', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', omitStrictScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rStrict.status, rStrict.stderr).toBe(4);
+    expect(JSON.parse(rStrict.stdout).verdict.reason).toBe('E2E_CONTRACT_UNVERIFIED');
+
+    // 5. verify/summarize reload .gstack/e2e.json require_live_parity policy.
+    fs.mkdirSync(path.join(repoDir, '.gstack'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, '.gstack', 'e2e.json'),
+      JSON.stringify({ schema_version: 1, enforce: 'advisory', require_live_parity: true, suites: { cfgcheck: { argv: ['true'] } } }),
+    );
+    const envGit = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+    expect(spawnSync('git', ['add', '.gstack/e2e.json'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000, env: envGit }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-q', '-m', 'add e2e config'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000, env: envGit }).status).toBe(0);
+    const okTwinScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "const recs=[{type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',strict_contract_validation:true,contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},{type:'twin_request',service:'stripe',base_url:'http://127.0.0.1:4123'},{type:'scenario',id:'s1',status:'pass'},{type:'run_meta',no_claim:'local'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(nl)+nl);",
+    ].join('');
+    const rAdv = runCli(
+      ['run', '--suite', 'cfgcheck', '--advisory', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', okTwinScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect(rAdv.status, rAdv.stderr).toBe(0);
+    const advJson = JSON.parse(rAdv.stdout);
+    expect(advJson.verdict.reason).toBe('E2E_LIVE_PARITY_UNVERIFIED');
+    const rSum = runCli(['summarize', advJson.receipt_path, '--head', 'HEAD', '--json'], { cwd: repoDir });
+    expect(rSum.status, rSum.stderr).toBe(3);
+    expect(JSON.parse(rSum.stdout).verdict.reason).toBe('E2E_LIVE_PARITY_UNVERIFIED');
+
+    // 6. Suite mutating tracked file during run triggers E2E_TREE_DIRTY.
+    const mutateScript = "require('node:fs').writeFileSync('tests/contracts/stripe/checkout.json','{\"mutated\":true}');" + okTwinScript;
+    const rDirty = runCli(
+      ['run', '--suite', 'mut', '--out', outDir, '--json', '--', process.execPath, ...bunIsolationArgs(), '-e', mutateScript],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } },
+    );
+    expect([3, 4]).toContain(rDirty.status);
+    expect(JSON.parse(rDirty.stdout).receipt.repo.tree_dirty).toBe(true);
+    expect(spawnSync('git', ['checkout', '--', 'tests/contracts/stripe/checkout.json'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000, env: envGit }).status).toBe(0);
+
+    // 7. Symlink --out is refused on run and prune without touching target.
+    const victim = path.join(stateRoot, 'victim');
+    fs.mkdirSync(victim, { recursive: true });
+    const linkOut = path.join(stateRoot, 'link-out');
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(victim, linkOut);
+      const rSymPrune = runCli(['prune', '--out', linkOut, '--keep', '0', '--json'], { cwd: repoDir });
+      expect(rSymPrune.status).toBe(1);
+      expect(rSymPrune.stderr).toContain('Linked report root');
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('normal exit terminates detached suite grandchildren', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-reap-');
+    const outDir = path.join(stateRoot, 'out');
+    const pidFile = path.join(stateRoot, 'bg.pid');
+    fs.mkdirSync(outDir, { recursive: true });
+    const r = runCli(
+      ['run', '--suite', 'reap', '--out', outDir, '--json', '--', 'sh', '-c', `sleep 60 >/dev/null 2>&1 & echo $! > "${pidFile}"; echo "(pass) quick"`],
+      { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot }, timeout: 10_000 },
+    );
+    expect(r.status).not.toBe(2);
+    const bgPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    expect(Number.isInteger(bgPid) && bgPid > 0).toBe(true);
+    let alive = false;
+    try { process.kill(bgPid, 0); alive = true; } catch { alive = false; }
+    if (alive) { try { process.kill(bgPid, 'SIGKILL'); } catch {} }
+    expect(alive).toBe(false);
+  });
+
+  test('bundled Stripe twin enforces schema-required success_url', async () => {
+    const { startStripeTwin } = await import('./fixtures/digital-twin/stripe-webhook/stripe-twin');
+    const twin = startStripeTwin(5_000);
+    try {
+      const res = await fetch(`${twin.url}/v1/checkout/sessions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer sk_test_demo_001', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'payment',
+          customer_email: 'alex@example.test',
+          cancel_url: 'http://127.0.0.1/cancel',
+          line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: 1999, product_data: { name: 'Credits' } } }],
+        }),
+      });
+      expect(res.status).toBe(422);
+      const data = await res.json() as { pointer?: string };
+      expect(data.pointer).toBe('/success_url');
+    } finally {
+      twin.stop();
+    }
   });
 });

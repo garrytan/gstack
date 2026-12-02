@@ -45,7 +45,7 @@ export interface E2eReceipt {
   repo: { tree_sha: string; head_sha?: string; tree_dirty: boolean };
   command: {
     argv: string[]; cwd: string; exit_code: number; signal: string | null; timed_out: boolean;
-    duration_ms: number; stdout_bytes: number; stderr_bytes: number; log_oversize?: boolean;
+    duration_ms: number; stdout_bytes: number; stderr_bytes: number; log_oversize?: boolean; obs_malformed?: boolean;
   };
   expected_scenarios: string[]; required_twins: string[];
   scenarios: ScenarioRecord[]; twins: TwinRecord[];
@@ -77,7 +77,7 @@ export const E2E_RECEIPT_SCHEMA = {
     command: {
       type: 'object',
       required: ['argv', 'cwd', 'exit_code', 'signal', 'timed_out', 'duration_ms', 'stdout_bytes', 'stderr_bytes'],
-      properties: { argv: strList, cwd: str, exit_code: { type: 'integer' }, signal: { type: ['string', 'null'] }, timed_out: bool, duration_ms: num, stdout_bytes: { type: 'integer', minimum: 0 }, stderr_bytes: { type: 'integer', minimum: 0 }, log_oversize: bool },
+      properties: { argv: strList, cwd: str, exit_code: { type: 'integer' }, signal: { type: ['string', 'null'] }, timed_out: bool, duration_ms: num, stdout_bytes: { type: 'integer', minimum: 0 }, stderr_bytes: { type: 'integer', minimum: 0 }, log_oversize: bool, obs_malformed: bool },
     },
     expected_scenarios: strList, required_twins: strList,
     scenarios: { type: 'array', items: { type: 'object', required: ['id', 'status'], properties: { id: str, status: { enum: ['pass', 'fail', 'error', 'skip'] }, assertions_passed: { type: 'integer', minimum: 0 }, assertions_failed: { type: 'integer', minimum: 0 }, duration_ms: num, detail: str } } },
@@ -224,7 +224,10 @@ export function computeArtifactSha256(receipt: Omit<E2eReceipt, 'artifact_sha256
   const deterministic = {
     schema_version: receipt.schema_version, kind: receipt.kind, suite: receipt.suite, execution_mode: receipt.execution_mode,
     repo: { tree_sha: receipt.repo.tree_sha, tree_dirty: receipt.repo.tree_dirty },
-    command: { exit_code: receipt.command.exit_code, signal: receipt.command.signal, timed_out: receipt.command.timed_out, log_oversize: Boolean(receipt.command.log_oversize) },
+    command: {
+      exit_code: receipt.command.exit_code, signal: receipt.command.signal, timed_out: receipt.command.timed_out,
+      log_oversize: Boolean(receipt.command.log_oversize), obs_malformed: Boolean(receipt.command.obs_malformed),
+    },
     expected_scenarios: [...(receipt.expected_scenarios ?? [])].sort(),
     required_twins: [...(receipt.required_twins ?? [])].sort(),
     scenarios: [...receipt.scenarios]
@@ -233,6 +236,7 @@ export function computeArtifactSha256(receipt: Omit<E2eReceipt, 'artifact_sha256
     twins: [...receipt.twins]
       .map(t => ({
         service: t.service, engine: t.engine, base_url_env: t.base_url_env,
+        base_url_check: t.base_url === undefined ? 'unset' : (validateLoopbackTwinUrl(t.base_url).ok ? 'loopback' : 'invalid:' + t.base_url),
         expected_requests: t.expected_requests, requests_observed: t.requests_observed,
         contract_manifest: [...t.contract_manifest].sort((a, b) => a.path.localeCompare(b.path)),
         strict_contract_validation: t.strict_contract_validation,
@@ -265,9 +269,12 @@ export function evaluateContractParity(
   return 'verified';
 }
 
+export const VALID_SCENARIO_STATUSES = new Set<string>(['pass', 'fail', 'error', 'skip']);
+
 export interface EvaluateOptions {
   expectedTreeSha?: string; repoRoot?: string; maxParityAgeDays?: number;
-  requireLiveParity?: boolean; checkArtifactHash?: boolean; nowMs?: number;
+  requireLiveParity?: boolean; checkArtifactHash?: boolean; requireRepoForPins?: boolean;
+  configExpectedScenarios?: string[]; configRequiredTwins?: string[]; nowMs?: number;
 }
 
 function aggregateParityState(twins: TwinRecord[], nowMs: number, maxAgeDays: number): ParityStatus | 'none' {
@@ -278,7 +285,11 @@ function aggregateParityState(twins: TwinRecord[], nowMs: number, maxAgeDays: nu
   return 'local-only';
 }
 
-function checkRuntimeFailures(receipt: E2eReceipt, parityState: ParityStatus | 'none'): { verdict?: E2eVerdict; seenIds: Set<string> } {
+function checkRuntimeFailures(
+  receipt: E2eReceipt,
+  parityState: ParityStatus | 'none',
+  extraRequiredTwins?: string[],
+): { verdict?: E2eVerdict; seenIds: Set<string> } {
   const fail = (reason: E2eResultCode, detail: string): E2eVerdict => ({ status: 'fail', reason, exit_code: 1, parity_state: parityState, detail });
   const seenIds = new Set<string>();
   for (const t of receipt.twins) {
@@ -297,7 +308,8 @@ function checkRuntimeFailures(receipt: E2eReceipt, parityState: ParityStatus | '
   const unmatched = receipt.twins.find(t => t.unmatched_routes > 0);
   if (unmatched) return { verdict: fail('E2E_UNMATCHED_ROUTE', `twin ${unmatched.service} observed ${unmatched.unmatched_routes} unmatched route(s)`), seenIds };
   const twinByService = new Map(receipt.twins.map(t => [t.service, t]));
-  for (const req of receipt.required_twins ?? []) {
+  const reqTwins = new Set([...(receipt.required_twins ?? []), ...(extraRequiredTwins ?? [])]);
+  for (const req of reqTwins) {
     if (!twinByService.has(req)) return { verdict: fail('E2E_TWIN_UNUSED', `required twin "${req}" was not recorded`), seenIds };
   }
   const unused = receipt.twins.find(t => (typeof t.expected_requests === 'number' ? t.requests_observed < t.expected_requests : t.requests_observed === 0));
@@ -305,6 +317,9 @@ function checkRuntimeFailures(receipt: E2eReceipt, parityState: ParityStatus | '
   for (const s of receipt.scenarios) {
     if (seenIds.has(s.id)) return { verdict: fail('E2E_SCENARIO_FAILED', `duplicate scenario id "${s.id}"`), seenIds };
     seenIds.add(s.id);
+    if (!VALID_SCENARIO_STATUSES.has(s.status)) {
+      return { verdict: fail('E2E_SCENARIO_FAILED', `scenario "${s.id}" has unsupported status "${String(s.status)}"`), seenIds };
+    }
     if (s.status === 'fail' || s.status === 'error') return { verdict: fail('E2E_SCENARIO_FAILED', `scenario "${s.id}" ${s.status}${s.detail ? `: ${s.detail}` : ''}`), seenIds };
     if (s.status === 'pass' && (s.assertions_failed ?? 0) > 0) return { verdict: fail('E2E_SCENARIO_FAILED', `contradictory scenario "${s.id}": pass with assertions_failed=${s.assertions_failed}`), seenIds };
   }
@@ -329,11 +344,12 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
   if (receipt.command.log_oversize) return inc('E2E_LOG_OVERSIZE', 'captured suite output exceeded bounded secret-scan limit');
 
   // Precedence 3: runtime / twin / scenario failures (exit 1)
-  const runtime = checkRuntimeFailures(receipt, parityState);
+  const runtime = checkRuntimeFailures(receipt, parityState, opts.configRequiredTwins);
   if (runtime.verdict) return runtime.verdict;
 
   // Precedence 4: required live parity unmet (exit 3)
   if (opts.requireLiveParity) {
+    if (receipt.twins.length === 0) return inc('E2E_LIVE_PARITY_UNVERIFIED', 'require_live_parity is active but no twins were recorded', 3);
     const states = receipt.twins.map(t => ({ service: t.service, state: evaluateContractParity(t.contract_parity, nowMs, maxAgeDays) }));
     const stale = states.find(s => s.state === 'stale');
     if (stale) return inc('E2E_LIVE_PARITY_STALE', `twin ${stale.service} contract_parity is stale (> ${maxAgeDays}d or future)`, 3);
@@ -343,12 +359,13 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
 
   // Precedence 5: inconclusive / integrity / freshness / completeness (exit 4)
   if (receipt.execution_mode === 'self-reported') return inc('E2E_SELF_REPORTED', 'imported self-reported receipts cannot pass as verified execution');
-  if (receipt.command.log_oversize) return inc('E2E_LOG_OVERSIZE', 'captured suite output exceeded bounded secret-scan limit');
+  if (receipt.command.obs_malformed) return inc('E2E_CONTRACT_UNVERIFIED', 'observation log contained malformed NDJSON record(s)');
   if (receipt.repo.tree_dirty) return inc('E2E_TREE_DIRTY', 'working tree had uncommitted tracked changes during run');
   if (opts.checkArtifactHash && computeArtifactSha256(receipt) !== receipt.artifact_sha256) return inc('E2E_STALE_RECEIPT', 'artifact_sha256 does not match receipt contents');
   if (opts.expectedTreeSha && receipt.repo.tree_sha !== opts.expectedTreeSha) {
     return inc('E2E_STALE_RECEIPT', `receipt tree ${receipt.repo.tree_sha.slice(0, 12)} differs from target ${opts.expectedTreeSha.slice(0, 12)}`);
   }
+  const hasManifests = receipt.twins.some(t => t.contract_manifest.length > 0);
   if (opts.repoRoot) {
     for (const t of receipt.twins) {
       for (const entry of t.contract_manifest) {
@@ -357,6 +374,8 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
         if (hashed.sha256 !== entry.sha256) return inc('E2E_CONTRACT_PIN_CHANGED', `twin ${t.service}: pinned contract ${entry.path} changed on disk`);
       }
     }
+  } else if (opts.requireRepoForPins && hasManifests) {
+    return inc('E2E_CONTRACT_PIN_CHANGED', 'cannot verify pinned contract_manifest without a git repository or --repo');
   }
   if (!receipt.no_claim || !receipt.no_claim.trim()) return inc('E2E_CONTRACT_UNVERIFIED', 'no_claim scope statement must be non-empty');
   for (const t of receipt.twins) {
@@ -366,8 +385,12 @@ export function evaluateE2eVerdict(receipt: E2eReceipt, opts: EvaluateOptions = 
     }
   }
   if (receipt.scenarios.some(s => s.status === 'skip')) return inc('E2E_PARTIAL_SKIP', 'suite contains skipped scenarios');
-  for (const exp of receipt.expected_scenarios ?? []) {
+  const expectedIds = new Set([...(receipt.expected_scenarios ?? []), ...(opts.configExpectedScenarios ?? [])]);
+  for (const exp of expectedIds) {
     if (!runtime.seenIds.has(exp)) return inc('E2E_PARTIAL_SKIP', `expected scenario "${exp}" did not run`);
+  }
+  if (!receipt.scenarios.some(s => s.status === 'pass')) {
+    return { status: 'fail', reason: 'E2E_ZERO_RUN', exit_code: 1, parity_state: parityState, detail: 'suite completed with no passing scenarios' };
   }
 
   // Precedence 6: verified pass (exit 0)
@@ -391,8 +414,8 @@ export function formatE2eError(code: E2eResultCode, detail?: string): string {
   return `${code} [digital-twin#${row.anchor}]: ${detail || row.summary}\nfix: ${row.fix}`;
 }
 
-function sanitizeInline(text: string, maxLen = 200): string {
-  return text.replace(/[\r\n`<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+export function sanitizeInline(text: string, maxLen = 200): string {
+  return text.replace(/[\r\n`<>|\[\]()]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
 /** Render a safe, inert 2-3 line plain-English Markdown summary (never echoes raw shell commands). */
@@ -406,7 +429,7 @@ export function summarizeE2eReceipt(receipt: E2eReceipt, verdict: E2eVerdict, op
   const parityParts = receipt.twins.length
     ? receipt.twins.map(t => {
       const state = evaluateContractParity(t.contract_parity, nowMs, maxAge);
-      return `${sanitizeInline(t.service, 32)}: ${state}${t.contract_parity.source ? ` via ${t.contract_parity.source}` : ''}`;
+      return `${sanitizeInline(t.service, 32)}: ${state}${t.contract_parity.source ? ` via ${sanitizeInline(String(t.contract_parity.source), 32)}` : ''}`;
     }).join('; ')
     : 'none';
   const reasonNote = verdict.reason === 'none' ? '' : `, reason ${verdict.reason}`;

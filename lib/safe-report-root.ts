@@ -83,6 +83,38 @@ export function readOwnedRegularFile(root: string, relPath: string): Buffer {
   }
 }
 
+/** Open and read a regular single-link file up to maxBytes without loading oversize files into memory. */
+export function readOwnedRegularFileBounded(
+  root: string,
+  relPath: string,
+  maxBytes: number,
+): { oversize: true; bytes: number } | { oversize: false; data: Buffer } {
+  const target = assertOwnedPath(root, relPath);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const fd = fs.openSync(target, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    const current = fs.lstatSync(target);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.ino !== current.ino || stat.dev !== current.dev) {
+      throw new SafeReportRootError('Changed evidence source');
+    }
+    if (stat.size > maxBytes) return { oversize: true, bytes: stat.size };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(65536, Math.max(1024, maxBytes + 1)));
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) return { oversize: true, bytes: total };
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return { oversize: false, data: Buffer.concat(chunks, total) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Create or validate a private 0o700 subdirectory inside root. */
 export function ensurePrivateDirectory(root: string, relPath: string, exclusive = false): string {
   const target = assertOwnedPath(root, relPath);

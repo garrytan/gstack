@@ -50,26 +50,44 @@ function validateCheckoutPayload(body: unknown): { pointer: string; detail: stri
   if (obj.mode !== 'payment' && obj.mode !== 'subscription') {
     return { pointer: '/mode', detail: `mode must be "payment" or "subscription" (got ${JSON.stringify(obj.mode)})`, fix: 'set mode to "payment" or "subscription"' };
   }
-  if (typeof obj.customer_email !== 'string' || !obj.customer_email.includes('@')) {
+  if (typeof obj.customer_email !== 'string' || obj.customer_email.length < 3 || !obj.customer_email.includes('@')) {
     return { pointer: '/customer_email', detail: 'customer_email must be a valid email string', fix: 'provide a synthetic test email like alex@example.test' };
+  }
+  if (typeof obj.success_url !== 'string' || obj.success_url.length < 1) {
+    return { pointer: '/success_url', detail: 'success_url is required (non-empty string)', fix: 'set success_url to a redirect URL string' };
+  }
+  if (typeof obj.cancel_url !== 'string' || obj.cancel_url.length < 1) {
+    return { pointer: '/cancel_url', detail: 'cancel_url is required (non-empty string)', fix: 'set cancel_url to a redirect URL string' };
   }
   if (!Array.isArray(obj.line_items) || obj.line_items.length === 0) {
     return { pointer: '/line_items', detail: 'line_items must be a non-empty array', fix: 'include at least one line item with price_data' };
   }
-  const first = obj.line_items[0] as Record<string, unknown> | undefined;
-  const priceData = first?.price_data as Record<string, unknown> | undefined;
-  if (!priceData || typeof priceData !== 'object') {
-    return { pointer: '/line_items/0/price_data', detail: 'price_data object is required', fix: 'pass price_data with currency, unit_amount, and product_data' };
-  }
-  if (typeof priceData.unit_amount !== 'number' || !Number.isInteger(priceData.unit_amount) || priceData.unit_amount < 1) {
-    return {
-      pointer: '/line_items/0/price_data/unit_amount',
-      detail: `unit_amount must be a positive integer in minor units (got ${typeof priceData.unit_amount}: ${JSON.stringify(priceData.unit_amount)})`,
-      fix: 'pass integer cents for unit_amount (for example 1999, never a string)',
-    };
-  }
-  if (!['usd', 'eur', 'gbp'].includes(String(priceData.currency))) {
-    return { pointer: '/line_items/0/price_data/currency', detail: 'currency must be usd, eur, or gbp', fix: 'set lowercase ISO currency code (e.g. "usd")' };
+  for (let i = 0; i < obj.line_items.length; i++) {
+    const item = obj.line_items[i] as Record<string, unknown> | undefined;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { pointer: `/line_items/${i}`, detail: 'line item must be an object', fix: 'pass quantity and price_data' };
+    }
+    if (typeof item.quantity !== 'number' || !Number.isInteger(item.quantity) || item.quantity < 1) {
+      return { pointer: `/line_items/${i}/quantity`, detail: 'quantity must be an integer >= 1', fix: 'set integer quantity >= 1' };
+    }
+    const priceData = item.price_data as Record<string, unknown> | undefined;
+    if (!priceData || typeof priceData !== 'object' || Array.isArray(priceData)) {
+      return { pointer: `/line_items/${i}/price_data`, detail: 'price_data object is required', fix: 'pass price_data with currency, unit_amount, and product_data' };
+    }
+    if (typeof priceData.unit_amount !== 'number' || !Number.isInteger(priceData.unit_amount) || priceData.unit_amount < 1) {
+      return {
+        pointer: `/line_items/${i}/price_data/unit_amount`,
+        detail: `unit_amount must be a positive integer in minor units (got ${typeof priceData.unit_amount}: ${JSON.stringify(priceData.unit_amount)})`,
+        fix: 'pass integer cents for unit_amount (for example 1999, never a string)',
+      };
+    }
+    if (!['usd', 'eur', 'gbp'].includes(String(priceData.currency))) {
+      return { pointer: `/line_items/${i}/price_data/currency`, detail: 'currency must be usd, eur, or gbp', fix: 'set lowercase ISO currency code (e.g. "usd")' };
+    }
+    const prod = priceData.product_data as Record<string, unknown> | undefined;
+    if (!prod || typeof prod !== 'object' || typeof prod.name !== 'string' || prod.name.length < 1) {
+      return { pointer: `/line_items/${i}/price_data/product_data/name`, detail: 'product_data.name is required', fix: 'set a non-empty product_data.name' };
+    }
   }
   return null;
 }
@@ -144,7 +162,7 @@ export function startStripeTwin(idleTimeoutMs = 30_000): TwinHandle {
           object: 'checkout.session',
           status: 'complete',
           customer_email: payload.customer_email,
-          amount_total: payload.line_items[0].price_data.unit_amount * payload.line_items[0].quantity,
+          amount_total: payload.line_items.reduce((sum: number, li: any) => sum + li.price_data.unit_amount * li.quantity, 0),
           currency: payload.line_items[0].price_data.currency,
         };
         if (idemKey) idempotencyStore.set(idemKey, session);
