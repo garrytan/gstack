@@ -85,7 +85,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 
 ## Priority hierarchy
-Complete required stages & outputs; no context-limit warnings.
+Complete required stages & outputs; do not preemptively warn.
 
 ## My engineering preferences (use these to guide your recommendations):
 * **Shared code:** reuse when reliable.
