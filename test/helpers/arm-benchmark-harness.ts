@@ -14,7 +14,7 @@
  * The preregistration is PREREG.md in the fixtures directory.
  */
 import { ROOT, copyDirSync } from './e2e-helpers';
-import { extractSkillSections } from './skill-fixture';
+import { sliceBetween } from './skill-fixture';
 import { JUDGE_MS } from './eval-budgets';
 import { reserve, settle, SpendCapExceeded } from '../../lib/spend-ledger';
 import { spawnSync } from 'child_process';
@@ -128,13 +128,16 @@ export function stripEureka(text: string): string {
 
 /**
  * Assemble the behavioral-layer skill: the WS3 reuse ladder (## Search Before
- * Building) + the WS7 bounded closer (## Voice), extracted from the rendered
- * ship/SKILL.md (tier 4 — carries both sections) and wrapped in this
- * benchmark's own frontmatter. Extract, don't copy (CLAUDE.md rule).
+ * Building) + the WS7 bounded closer (## Voice), extracted from the generated
+ * full preamble reference (references/preamble-full.md, where both moved off
+ * the lean hot path) and wrapped in this benchmark's own frontmatter.
+ * Extract, don't copy (CLAUDE.md rule).
  */
 export function buildBehavioralSkill(): string {
-  const extracted = extractSkillSections(path.join(ROOT, 'ship'), ['Search Before Building', 'Voice']);
-  const body = stripEureka(extracted.replace(/^---\n[\s\S]*?\n---\n/, '')).trim();
+  const ref = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+  const searchBeforeBuilding = sliceBetween(ref, '## Search Before Building', '\n## Ground Rules').trim();
+  const voice = sliceBetween(ref, '## Voice', '\n## Context Recovery').trim();
+  const body = stripEureka(`${searchBeforeBuilding}\n\n${voice}`).trim();
   return `---
 name: ${SKILL_NAME}
 description: Build discipline for implementation tickets — the reuse ladder (stop at the first rung that holds) plus bounded completion reports. Invoke before implementing any ticket.

@@ -1,0 +1,215 @@
+import { describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  DEFAULT_PACK,
+  FULL_PACK,
+  OPT_IN_MANIFEST_FILE,
+  SKILL_PACKS_FILE,
+  buildOptInManifest,
+  isSkillEnabled,
+  listAllPackSkills,
+  loadSkillPacks,
+  normalizeSkillName,
+  renderOptInManifestJson,
+  resolveSkillPacks,
+  validateSkillPacksRegistry,
+} from '../lib/skill-packs';
+import {
+  FULL_PREAMBLE_REFERENCE_PATH,
+  HOT_PATH_PREAMBLE_MAX_BYTES,
+  generateHotPathPreambleStub,
+} from '../scripts/resolvers/preamble/generate-hot-path-stub';
+import { ALL_HOST_CONFIGS } from '../hosts';
+import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+
+const EXPECTED_CORE_10 = [
+  'office-hours',
+  'autoplan',
+  'plan-ceo-review',
+  'plan-eng-review',
+  'review',
+  'qa',
+  'ship',
+  'careful',
+  'freeze',
+  'unfreeze',
+];
+
+describe('skill packs registry (packs/skill-packs.json)', () => {
+  test('validates cleanly with zero duplicates, zero orphans, and explicit opt-in routing', () => {
+    expect(validateSkillPacksRegistry(ROOT)).toEqual([]);
+  });
+
+  test('default core pack contains the exact Core-10 skills', () => {
+    const registry = loadSkillPacks(ROOT);
+    expect(registry.schema_version).toBe(1);
+    expect(registry.default_pack).toBe(DEFAULT_PACK);
+    expect(registry.routing).toBe('explicit-opt-in');
+    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE_10);
+  });
+
+  test('all existing repo skill source directories remain intact and are covered by full', () => {
+    const registry = loadSkillPacks(ROOT);
+    const allSkills = listAllPackSkills(registry);
+    expect(allSkills.size).toBeGreaterThanOrEqual(60);
+    for (const skill of allSkills) {
+      expect(fs.existsSync(path.join(ROOT, skill, 'SKILL.md.tmpl'))).toBe(true);
+    }
+    const full = resolveSkillPacks({ packs: FULL_PACK, registry });
+    expect(full.isFull).toBe(true);
+    expect(full.coreOnly).toBe(false);
+    expect(full.enabledSkills.size).toBe(allSkills.size);
+  });
+
+  test('resolveSkillPacks defaults to Core-10 and expands opt-in packs on top of core', () => {
+    const registry = loadSkillPacks(ROOT);
+    const def = resolveSkillPacks({ registry });
+    expect(def.coreOnly).toBe(true);
+    expect(def.isFull).toBe(false);
+    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE_10].sort());
+
+    const withDesign = resolveSkillPacks({ packs: 'design', registry });
+    expect(withDesign.coreOnly).toBe(false);
+    expect(withDesign.isFull).toBe(false);
+    expect(withDesign.enabledSkills.has('review')).toBe(true);
+    expect(withDesign.enabledSkills.has('design-review')).toBe(true);
+    expect(withDesign.enabledSkills.has('ios-qa')).toBe(false);
+
+    const multi = resolveSkillPacks({ packs: 'design,ios', registry });
+    expect(multi.enabledSkills.has('design-html')).toBe(true);
+    expect(multi.enabledSkills.has('ios-qa')).toBe(true);
+    expect(multi.enabledSkills.has('browse')).toBe(false);
+  });
+
+  test('resolveSkillPacks handles --include normalization, disabled subtraction, and invalid names', () => {
+    const registry = loadSkillPacks(ROOT);
+    expect(normalizeSkillName('/gstack-ship')).toBe('ship');
+    expect(normalizeSkillName('gstack-codex')).toBe('codex');
+    expect(normalizeSkillName('gstack-upgrade')).toBe('gstack-upgrade');
+
+    const withInclude = resolveSkillPacks({
+      includes: ['/gstack-codex', 'gstack-upgrade', 'retro'],
+      registry,
+    });
+    expect(withInclude.coreOnly).toBe(false);
+    expect(withInclude.enabledSkills.has('codex')).toBe(true);
+    expect(withInclude.enabledSkills.has('gstack-upgrade')).toBe(true);
+    expect(withInclude.enabledSkills.has('retro')).toBe(true);
+    expect(withInclude.enabledSkills.size).toBe(13);
+
+    const withDisabled = resolveSkillPacks({
+      packs: 'core',
+      disabled: ['qa', 'gstack-ship'],
+      registry,
+    });
+    expect(withDisabled.enabledSkills.has('qa')).toBe(false);
+    expect(withDisabled.enabledSkills.has('ship')).toBe(false);
+    expect(withDisabled.enabledSkills.size).toBe(8);
+
+    expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
+    expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
+    expect(isSkillEnabled('review', withDisabled.enabledSkills)).toBe(true);
+    expect(isSkillEnabled('design-review', withDisabled.enabledSkills)).toBe(false);
+
+    expect(() => resolveSkillPacks({ packs: 'nonexistent-pack', registry })).toThrow(/Unknown skill pack/);
+    expect(() => resolveSkillPacks({ includes: 'nonexistent-skill', registry })).toThrow(/Unknown skill/);
+  });
+});
+
+describe('opt-in manifest for gskills (packs/opt-in-manifest.json)', () => {
+  test('committed manifest matches generated JSON byte-for-byte', () => {
+    const committed = fs.readFileSync(path.join(ROOT, OPT_IN_MANIFEST_FILE), 'utf-8');
+    expect(committed).toBe(renderOptInManifestJson(ROOT));
+  });
+
+  test('covers every non-core skill with valid metadata and zero gbrain skill-resolver routing', () => {
+    const registry = loadSkillPacks(ROOT);
+    const allSkills = listAllPackSkills(registry);
+    const manifest = buildOptInManifest(ROOT);
+
+    expect(manifest.schema_version).toBe(1);
+    expect(manifest.source).toBe('garrytan/gstack');
+    expect(manifest.routing).toBe('explicit-opt-in');
+    expect(manifest.default_pack).toBe('core');
+    expect(manifest.core_skills).toEqual(EXPECTED_CORE_10);
+    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE_10.length);
+
+    const coreSet = new Set(EXPECTED_CORE_10);
+    for (const entry of manifest.skills) {
+      expect(coreSet.has(entry.dir)).toBe(false);
+      expect(entry.name.length).toBeGreaterThan(0);
+      expect(entry.description.length).toBeGreaterThan(0);
+      expect(Object.hasOwn(manifest.packs, entry.pack)).toBe(true);
+      expect(fs.existsSync(path.join(ROOT, entry.path))).toBe(true);
+      expect(fs.existsSync(path.join(ROOT, entry.template_path))).toBe(true);
+    }
+
+    const combinedRaw = fs.readFileSync(path.join(ROOT, SKILL_PACKS_FILE), 'utf-8')
+      + fs.readFileSync(path.join(ROOT, OPT_IN_MANIFEST_FILE), 'utf-8');
+    expect(combinedRaw).not.toMatch(/skill[_-]?resolver|gbrain[_-]?route|resolver[_-]?route/i);
+  });
+});
+
+describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
+  test('loadouts.json sets default lean across every model rung while keeping full as opt-in', () => {
+    const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'modules/loadouts.json'), 'utf-8'));
+    for (const rung of ['frontier', 'strong', 'mid', 'light', 'unknown']) {
+      expect(raw.default[rung]).toBe('lean');
+    }
+    expect(raw.loadouts.lean.preamble_mode).toBe('lean');
+    expect(raw.loadouts.full.preamble_mode).toBe('full');
+  });
+
+  test('generateHotPathPreambleStub stays <= 1,400 bytes across every host', () => {
+    expect(HOT_PATH_PREAMBLE_MAX_BYTES).toBe(1_400);
+    for (const host of ALL_HOST_CONFIGS) {
+      const ctx: TemplateContext = {
+        tmplPath: 'review/SKILL.md.tmpl',
+        skillName: 'review',
+        host: host.name,
+        paths: HOST_PATHS[host.name],
+        preambleTier: 3,
+      };
+      const stub = generateHotPathPreambleStub(ctx);
+      expect(Buffer.byteLength(stub, 'utf-8'), host.name).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+      expect(stub, host.name).toContain(FULL_PREAMBLE_REFERENCE_PATH);
+    }
+  });
+
+  test('every committed sections/preamble.md across Claude and all external hosts is <= 1,400 bytes', () => {
+    const roots = [ROOT, ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => path.join(ROOT, h.hostSubdir, 'skills'))];
+    let checked = 0;
+    for (const base of roots) {
+      if (!fs.existsSync(base)) continue;
+      for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const preambleFile = path.join(base, entry.name, 'sections', 'preamble.md');
+        if (!fs.existsSync(preambleFile)) continue;
+        const content = fs.readFileSync(preambleFile, 'utf-8');
+        expect(Buffer.byteLength(content, 'utf-8'), preambleFile).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+        expect(content, preambleFile).toContain(FULL_PREAMBLE_REFERENCE_PATH);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(200);
+  });
+
+  test('references/preamble-full.md exists and holds the off-hot-path full preamble sections', () => {
+    const fullRef = fs.readFileSync(path.join(ROOT, FULL_PREAMBLE_REFERENCE_PATH), 'utf-8');
+    for (const heading of [
+      '## AskUserQuestion Format',
+      '## Voice',
+      '## Context Recovery',
+      '## Completeness Principle',
+      '## Search Before Building',
+      '## Operational Self-Improvement',
+      '## Telemetry (run last)',
+      '## Plan Status Footer',
+    ]) {
+      expect(fullRef).toContain(heading);
+    }
+  });
+});

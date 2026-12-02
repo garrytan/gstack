@@ -20,6 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { generatePreamble } from '../scripts/resolvers/preamble';
 import { generateSharedPreambleFile, generateSkillPreamble, hoistsPreamble } from '../scripts/resolvers/preamble-hoist';
+import { HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_NAMES } from '../hosts/index';
 import { SHARED_POINTER_HEADING, SHARED_PREAMBLE_FILE, readSkillEffective } from './helpers/skill-startup';
@@ -61,10 +62,31 @@ const apart = (text: string) => ({ sections: sections(text.replace(UPGRADE_RULES
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-hoist-'));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+const FULL_PREAMBLE_FILTER = { name: 'full', excluded: new Set<string>(), pinned: new Set<string>(), preambleMode: 'full' as const };
+const withFullPreamble = (ctx: TemplateContext): TemplateContext => ({ ...ctx, modules: FULL_PREAMBLE_FILTER });
+
 describe('shared-preamble hoist', () => {
-  test('tier 1 is unchanged; tier 2+ SKILL.md plus sections/preamble.md follows exactly the pre-hoist preamble', () => {
+  test('default lean mode keeps default sections/preamble.md <= 1,400 bytes across all hosts and skills', () => {
+    for (const host of ALL_HOST_NAMES) {
+      const ctx: TemplateContext = {
+        skillName: 'review',
+        tmplPath: 'review/SKILL.md.tmpl',
+        host,
+        paths: HOST_PATHS[host],
+        preambleTier: 2,
+      };
+      const sharedFile = generateSharedPreambleFile(ctx);
+      expect(Buffer.byteLength(sharedFile, 'utf8'), host).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+      expect(sharedFile, host).toContain('## Claims Need Evidence');
+      expect(sharedFile, host).toContain('## Ground Rules');
+      expect(sharedFile, host).toContain('references/preamble-full.md');
+    }
+  });
+
+  test('full opt-in: tier 1 is unchanged; tier 2+ SKILL.md plus sections/preamble.md follows exactly the pre-hoist preamble', () => {
     let hoisted = 0;
-    contexts().forEach((ctx, i) => {
+    contexts().forEach((rawCtx, i) => {
+      const ctx = withFullPreamble(rawCtx);
       const full = generatePreamble(ctx);
       const own = generateSkillPreamble(ctx);
       if (!hoistsPreamble(ctx)) {
@@ -134,7 +156,8 @@ describe('shared-preamble hoist', () => {
       return heads;
     };
     let adding = 0;
-    for (const ctx of contexts()) {
+    for (const rawCtx of contexts()) {
+      const ctx = withFullPreamble(rawCtx);
       if (!hoistsPreamble(ctx)) continue;
       const shared = new Map(sections(generateSharedPreambleFile(ctx)).map(section => [section.split('\n', 1)[0]!, section]));
       for (const section of sections(generateSkillPreamble(ctx))) {

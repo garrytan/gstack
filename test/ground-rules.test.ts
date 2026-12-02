@@ -42,9 +42,15 @@ describe('Ground Rules preamble section', () => {
     expect(item11).not.toContain('check what you can yourself');
   });
 
-  test('renders inline in a tier 1 skill and in the shared preamble tier 2+ skills read', () => {
-    expect(read('browse/SKILL.md')).toContain(block);
-    expect(read('review/sections/preamble.md')).toContain(block);
+  test('renders its lean ground rules inline in tier 1 and in tier 2+ sections/preamble.md, and full prose in references/preamble-full.md', () => {
+    for (const rel of ['browse/SKILL.md', 'review/sections/preamble.md']) {
+      const text = read(rel);
+      expect(text, rel).toContain(GROUND_RULES_HEADING);
+      expect(text, rel).toContain('git config --get');
+      expect(text, rel).toContain('gstack-pr-wait <n> --until green');
+      expect(text, rel).toContain('bin/gstack-paths --get GSTACK_STATE_ROOT');
+    }
+    expect(read('references/preamble-full.md')).toContain(block);
   });
 
   test('is pinned, so no model loadout can drop it', () => {

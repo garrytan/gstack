@@ -135,7 +135,10 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
 
       const dest = join(f.home, DISCOVERY[host]);
       const names = skillNames(dest);
-      expect(names.length, `${host} skills in ${dest}`).toBeGreaterThan(20);
+      // GST-4723 / B1.1: default ./setup installs Core-10 (10 core skills + root router = 11;
+      // Claude's root router sits under _gstack-command alongside the gstack dir).
+      expect(names.length, `${host} default Core-10 skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(10);
+      expect(names.length, `${host} default install leaked non-core skills in ${dest}: ${names.join(', ')}`).toBeLessThanOrEqual(12);
       expect(new Set(names).size, `duplicate skill names in ${dest}`).toBe(names.length);
       for (const other of ALL_DISCOVERY_DIRS.filter(d => d !== DISCOVERY[host])) {
         expect(existsSync(join(f.home, other)), `${host} install created ${other}`).toBe(false);
@@ -181,7 +184,17 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
         expect(status.stdout).toMatch(new RegExp(`\\n  ${host} global: router is a real file; section links: \\d+ checked, all resolve\\n`));
       }
       if (host === 'codex') expect(existsSync(join(src, '.agents/skills/gstack/design/dist/design')), 'agents sidecar design/dist').toBe(true);
-    }, 60_000);
+
+      // Explicit --pack full installs all skills cleanly on the same host.
+      const fullRun = runSetup(f, join(src, 'setup'), ['--host', host, '--pack', 'full']);
+      expect(fullRun.status, fullRun.stdout + fullRun.stderr).toBe(0);
+      const fullNames = skillNames(dest);
+      expect(fullNames.length, `${host} --pack full skills in ${dest}`).toBeGreaterThan(50);
+      expect(new Set(fullNames).size, `duplicate skill names in ${dest} (--pack full)`).toBe(fullNames.length);
+      if (host !== 'claude') {
+        expect(brokenSectionPointers(dest, rows[0][4], f.home), `${host} (--pack full): unresolved section pointers`).toEqual([]);
+      }
+    }, 90_000);
   }
 
   test('opencode: every skill gets a managed /gstack-* command on the build agent; user commands survive (#2629)', () => {
@@ -444,11 +457,11 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       expect(named).toMatch(/^\/[A-Za-z0-9_.@+\/-]+$/);
       expect(realpathSync(named)).toBe(realpathSync(root));
       expect(named === root).toBe(!/\s/.test(root));
-      expect(fence(text, '## Context Recovery')).toBe(`${named}/bin/gstack-context-recovery`);
+      expect(text).toContain(`${named}/references/preamble-full.md`);
       const work = mkdtempSync(join(f.dir, 'work-'));
       const run = Bun.spawnSync(['bash', '-c', start], { cwd: work, env: f.env, timeout: 30_000 });
       expect(run.stdout.toString(), run.stderr.toString()).toContain('SKILL_START_PROTO: 1');
-      expect(Bun.spawnSync(['bash', '-c', fence(text, '## Context Recovery')], { cwd: work, env: f.env, timeout: 30_000 }).exitCode).toBe(0);
+      expect(Bun.spawnSync(['bash', `${named}/bin/gstack-context-recovery`], { cwd: work, env: f.env, timeout: 30_000 }).exitCode).toBe(0);
     }
     expect(renders.size).toBe(2);
     // The tracked render stays portable; no default install was created.

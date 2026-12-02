@@ -122,13 +122,16 @@ describe.skipIf(process.platform === 'win32')('#4704: gstack-upgrade and the rou
     expect(set.status, set.stdout + set.stderr).toBe(0);
     const relink = f.relink();
     expect(relink.status, relink.stdout + relink.stderr).toBe(0);
-    expect(f.git(['status', '--porcelain', '--untracked-files=no'])).toBe('M SKILL.md');
+    // Default lean SKILL.md already omits Plan Mode Safe Operations, so plan_mode_preamble=off
+    // produces a clean router that still omits it and upgrades cleanly to B.
+    expect(f.git(['status', '--porcelain', '--untracked-files=no'])).toBe('');
     const rendered = f.router();
     expect(rendered).not.toContain('## Plan Mode Safe Operations');
     const r = f.upgrade();
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
-    expect(f.router()).toBe(rendered);
+    expect(f.router()).not.toContain('## Plan Mode Safe Operations');
+    expect(f.router()).toContain('<!-- release B -->');
   });
 
   test('a fast-forward that fails after the router was restored renders it again before refusing', () => {

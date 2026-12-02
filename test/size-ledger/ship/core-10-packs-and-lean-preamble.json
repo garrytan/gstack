@@ -1,0 +1,4 @@
+{
+  "bytes": -27721,
+  "why": "Pull preamble.md off hot path into <=350-token lean stub (GST-4723 / B1.2a)"
+}
