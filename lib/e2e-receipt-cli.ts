@@ -65,6 +65,7 @@ function repoState(cwd: string, ignoreDir?: string): { repoRoot: string; treeSha
   const dirtyLines = dirty.ok
     ? dirty.out.split(/\r?\n/).filter(l => {
       if (!l.trim()) return false;
+      if (!l.startsWith('?? ')) return true;
       const p = l.slice(3).replace(/^"|"$/g, '').replace(/\\/g, '/');
       return !(relIgnore && (p === relIgnore.slice(0, -1) || p.startsWith(relIgnore)));
     })
@@ -130,7 +131,7 @@ export function loadE2eConfig(configPath: string): E2eConfig {
   };
 }
 
-function readAndScanFile(filePath: string, label: string, asJson: boolean): { ok: true; text: string } | { ok: false; exit: number } {
+function readAndScanJson(filePath: string, label: string, asJson: boolean): { ok: true; parsed: Record<string, unknown> } | { ok: false; exit: number } {
   const maxBytes = Number(process.env.GSTACK_E2E_MAX_SCAN_BYTES) || DEFAULT_SCAN_MAX_TOTAL_BYTES;
   const readRes = readRegularFileBounded(filePath, maxBytes);
   if (readRes.oversize) {
@@ -138,19 +139,33 @@ function readAndScanFile(filePath: string, label: string, asJson: boolean): { ok
     emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
     return { ok: false, exit: 4 };
   }
-  const text = readRes.data.toString('utf8');
-  const scanRes = scanTextChunked(text, label, { maxTotalBytes: maxBytes });
-  if (scanRes.status === 'secret') {
-    const detail = `rule=${scanRes.rule} at ${scanRes.location}`;
-    emitOutput(asJson, { verdict: { status: 'fail', reason: 'E2E_SECRET_DETECTED', exit_code: 1, detail } }, '', 'E2E_SECRET_DETECTED', detail);
-    return { ok: false, exit: 1 };
+  const rawText = readRes.data.toString('utf8');
+  const checkScan = (txt: string, tag: string): number | null => {
+    const res = scanTextChunked(txt, tag, { maxTotalBytes: maxBytes });
+    if (res.status === 'secret') {
+      const detail = `rule=${res.rule} at ${res.location}`;
+      emitOutput(asJson, { verdict: { status: 'fail', reason: 'E2E_SECRET_DETECTED', exit_code: 1, detail } }, '', 'E2E_SECRET_DETECTED', detail);
+      return 1;
+    }
+    if (res.status === 'oversize') {
+      const detail = `${label} exceeded max scan bytes (${res.bytes})`;
+      emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
+      return 4;
+    }
+    return null;
+  };
+  const rawErr = checkScan(rawText, label);
+  if (rawErr !== null) return { ok: false, exit: rawErr };
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawText); } catch (e) {
+    throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON in ${filePath}: ${(e as Error).message}` };
   }
-  if (scanRes.status === 'oversize') {
-    const detail = `${label} exceeded max scan bytes (${scanRes.bytes})`;
-    emitOutput(asJson, { verdict: { status: 'inconclusive', reason: 'E2E_LOG_OVERSIZE', exit_code: 4, detail } }, '', 'E2E_LOG_OVERSIZE', detail);
-    return { ok: false, exit: 4 };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw { code: 'E2E_USAGE' as E2eResultCode, msg: `JSON root in ${filePath} must be an object` };
   }
-  return { ok: true, text };
+  const decErr = checkScan(JSON.stringify(parsed), `${label}-decoded`);
+  if (decErr !== null) return { ok: false, exit: decErr };
+  return { ok: true, parsed: parsed as Record<string, unknown> };
 }
 
 function resolveRunParent(repoRoot: string, outFlag?: string, repoTmp?: boolean, create = true): string {
@@ -538,10 +553,12 @@ async function cmdRun(args: string[], cwdOverride?: string): Promise<{ exit: num
 
   const artifactSha = computeArtifactSha256(body);
   const draft: E2eReceipt = { ...body, artifact_sha256: artifactSha, verdict: { status: 'fail', reason: 'E2E_INTERNAL', exit_code: 1 } };
+  const maxAge = flags.get('--max-parity-age') !== undefined ? Number(flags.get('--max-parity-age')) : (config?.max_parity_age_days ?? DEFAULT_MAX_PARITY_AGE_DAYS);
+  if (!Number.isFinite(maxAge) || maxAge < 0) throw { code: 'E2E_USAGE' as E2eResultCode, msg: '--max-parity-age must be a non-negative number' };
   const verdict = evaluateE2eVerdict(draft, {
     repoRoot: repo.repoRoot,
-    maxParityAgeDays: config?.max_parity_age_days ?? DEFAULT_MAX_PARITY_AGE_DAYS,
-    requireLiveParity: config?.require_live_parity === true,
+    maxParityAgeDays: maxAge,
+    requireLiveParity: flags.get('--require-live-parity') === true || config?.require_live_parity === true,
   });
   const receipt: E2eReceipt = { ...draft, verdict };
   const receiptPath = assertOwnedPath(runDir, 'e2e-receipt.json');
@@ -563,12 +580,9 @@ function cmdVerifyOrSummarize(args: string[], summarize: boolean): number {
   const file = positionals[0];
   if (!file) throw { code: 'E2E_USAGE' as E2eResultCode, msg: `${summarize ? 'summarize' : 'verify'} requires <receipt.json>` };
   if (!fs.existsSync(file)) throw { code: 'E2E_MISSING_RUN' as E2eResultCode, msg: `receipt not found: ${file}` };
-  const loaded = readAndScanFile(file, 'receipt', asJson);
+  const loaded = readAndScanJson(file, 'receipt', asJson);
   if (!loaded.ok) return loaded.exit;
-  let receipt: E2eReceipt;
-  try { receipt = JSON.parse(loaded.text); } catch (e) {
-    throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON in ${file}: ${(e as Error).message}` };
-  }
+  const receipt = loaded.parsed as unknown as E2eReceipt;
   if ((receipt as unknown as Record<string, unknown>).schema_version !== 1 || receipt.kind !== 'e2e-receipt') {
     throw { code: 'E2E_INPUT_VERSION' as E2eResultCode, msg: `unsupported receipt schema_version in ${file}` };
   }
@@ -609,10 +623,9 @@ function cmdImport(args: string[]): number {
   const asJson = flags.get('--json') === true;
   const input = typeof flags.get('--input') === 'string' ? (flags.get('--input') as string) : '';
   if (!input) throw { code: 'E2E_USAGE' as E2eResultCode, msg: 'import requires --input <file>' };
-  const loaded = readAndScanFile(input, 'import', asJson);
+  const loaded = readAndScanJson(input, 'import', asJson);
   if (!loaded.ok) return loaded.exit;
-  let parsed: Record<string, unknown>;
-  try { parsed = JSON.parse(loaded.text); } catch (e) { throw { code: 'E2E_USAGE' as E2eResultCode, msg: `invalid JSON: ${(e as Error).message}` }; }
+  const parsed = loaded.parsed;
   if (parsed.schema_version !== undefined && parsed.schema_version !== 1) throw { code: 'E2E_INPUT_VERSION' as E2eResultCode, msg: 'unsupported schema_version' };
   const repo = repoState(process.cwd());
   const runId = randomBytes(6).toString('hex');
@@ -748,9 +761,11 @@ function cmdPrune(args: string[]): number {
 }
 
 export async function e2eReceiptMain(args: string[]): Promise<number> {
+  const sepIdx = args.indexOf('--');
+  const cliArgs = sepIdx >= 0 ? args.slice(0, sepIdx) : args;
   const [sub, ...rest] = args;
-  const wantsJson = args.includes('--json');
-  if (!sub || sub === '--help' || sub === '-h') {
+  const wantsJson = cliArgs.includes('--json');
+  if (!sub || cliArgs.includes('--help') || cliArgs.includes('-h')) {
     emitOutput(wantsJson, { usage: HELP }, HELP);
     return 0;
   }

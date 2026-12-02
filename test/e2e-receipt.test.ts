@@ -832,4 +832,50 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
     expect(refused.stderr).toContain('E2E_NON_LOOPBACK_TWIN');
     expect(refused.stderr).not.toContain(fakeCred);
   });
+
+  test('targeted CLI fixes: prune --help does not delete, decoded unicode secret scan, --out keeps tracked dirty, run --require-live-parity', () => {
+    const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-targeted4-');
+    const outDir = path.join(stateRoot, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const okScript = [
+      "const fs=require('node:fs'),p=require('node:path'),nl=String.fromCharCode(10);",
+      "const recs=[{type:'twin_meta',service:'stripe',base_url:'http://127.0.0.1:4123',strict_contract_validation:true,contract_manifest:[{path:'tests/contracts/stripe/checkout.json',kind:'json-schema'}]},{type:'twin_request',service:'stripe',base_url:'http://127.0.0.1:4123'},{type:'scenario',id:'s1',status:'pass'},{type:'run_meta',no_claim:'local'}];",
+      "fs.writeFileSync(p.join(process.env.GSTACK_E2E_OBS_DIR,'t.ndjson'),recs.map(r=>JSON.stringify(r)).join(nl)+nl);",
+    ].join('');
+    const r1 = runCli(['run', '--suite', 's', '--out', outDir, '--json', '--', process.execPath, '-e', okScript], { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } });
+    expect(r1.status, r1.stderr).toBe(0);
+    const beforeCount = fs.readdirSync(outDir).length;
+
+    // 1. prune --help prints usage and deletes zero receipts.
+    const helpRes = runCli(['prune', '--out', outDir, '--keep', '0', '--help'], { cwd: repoDir });
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).toContain('Usage:');
+    expect(fs.readdirSync(outDir).length).toBe(beforeCount);
+
+    // 2. Unicode-escaped credential in JSON is caught after JSON.parse in import and summarize.
+    const rawSecret = ['sk', 'live', '88Z7yX6wV5uT4sR3qP2oN1mL0kJ9'].join('_');
+    const escapedSecret = '\\u0073' + rawSecret.slice(1);
+    const escFile = path.join(stateRoot, 'escaped.json');
+    fs.writeFileSync(escFile, `{"schema_version":1,"suite":"s","no_claim":"${escapedSecret}"}`);
+    const rImpEsc = runCli(['import', '--input', escFile, '--out', outDir, '--json'], { cwd: repoDir });
+    expect(rImpEsc.status).toBe(1);
+    expect(JSON.parse(rImpEsc.stdout).verdict.reason).toBe('E2E_SECRET_DETECTED');
+    expect(rImpEsc.stdout).not.toContain(rawSecret);
+    const rSumEsc = runCli(['summarize', escFile, '--json'], { cwd: repoDir });
+    expect(rSumEsc.status).toBe(1);
+    expect(JSON.parse(rSumEsc.stdout).verdict.reason).toBe('E2E_SECRET_DETECTED');
+
+    // 3. run --require-live-parity enforces exit 3 even without .gstack/e2e.json.
+    const rParity = runCli(['run', '--suite', 's', '--require-live-parity', '--out', outDir, '--json', '--', process.execPath, '-e', okScript], { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } });
+    expect(rParity.status).toBe(3);
+    expect(JSON.parse(rParity.stdout).verdict.reason).toBe('E2E_LIVE_PARITY_UNVERIFIED');
+
+    // 4. --out pointing at a tracked directory never hides tracked edits.
+    const trackedDir = path.join(repoDir, 'tests', 'contracts', 'stripe');
+    fs.writeFileSync(path.join(trackedDir, 'checkout.json'), '{"edited":true}\n');
+    const rTracked = runCli(['run', '--suite', 's', '--out', trackedDir, '--json', '--', process.execPath, '-e', okScript], { cwd: repoDir, env: { GSTACK_STATE_ROOT: stateRoot } });
+    expect(rTracked.status).toBe(4);
+    expect(JSON.parse(rTracked.stdout).receipt.repo.tree_dirty).toBe(true);
+    expect(JSON.parse(rTracked.stdout).verdict.reason).toBe('E2E_TREE_DIRTY');
+  });
 });
