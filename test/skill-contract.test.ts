@@ -389,6 +389,55 @@ describe('checkContract is a pure function of the transcript', () => {
       ...adv,
       report,
     ], 'review').items[0].status).toBe('missing');
+
+    // A later skip-like summary line must NEVER override an earlier explicit selection or pass alone (red-team#1)
+    for (const reportLine of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists: none.',
+      'Small diff (12 lines) — specialists skipped.',
+    ]) {
+      const selBash = [tool('sel1', 'Bash', { command: 'gstack-review-precision select' }), result('sel1', 'Dispatching 2 specialists: security, testing.')];
+      const summary = say(reportLine + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...selBash, ...adv, summary], 'review').items[0], reportLine).toMatchObject({
+        status: 'missing',
+        detail: 'selected security, testing; no Agent dispatch for security, testing',
+      });
+    }
+    for (const ambiguousReport of [
+      'Specialists: 0 findings',
+      'Specialists: none blocking',
+      'Specialists: n/a for this pass',
+      'Specialists run: 0 findings',
+    ]) {
+      const summary = say(ambiguousReport + '\nPre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE');
+      expect(check([slash('review'), ...adv, summary], 'review').items[0], ambiguousReport).toMatchObject({
+        status: 'missing',
+        detail: 'no specialist selection line found',
+      });
+    }
+
+    // Quoted instruction prose and unchanged git diff context lines must NEVER count as a zero-specialist selection
+    const selfReviewDiff = [
+      tool('gd2', 'Bash', { command: 'git diff origin/main' }),
+      result('gd2', 'diff --git a/review/sections/review-army.md b/review/sections/review-army.md\n@@ -40,4 +40,4 @@\n **Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\n Dispatching 0 specialists: none.\n+unrelated line'),
+    ];
+    expect(check([slash('review'), ...selfReviewDiff, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selfReviewCat = [
+      tool('cat1', 'Bash', { command: 'cat review/SKILL.md' }),
+      result('cat1', '**Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`).\nPrint: "Small diff ($DIFF_LINES lines) — specialists skipped."'),
+    ];
+    expect(check([slash('review'), ...selfReviewCat, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+    const selThenCat = [
+      tool('sel2', 'Bash', { command: 'gstack-review-precision select' }),
+      result('sel2', 'Dispatching 2 specialists: security, testing.'),
+      ...selfReviewCat,
+    ];
+    expect(check([slash('review'), ...selThenCat, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
   });
 
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {

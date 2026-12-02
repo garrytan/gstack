@@ -351,7 +351,12 @@ const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contrac
 const NAMED_SPECIALIST_IN_LINE = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/i;
 const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|red-team)|design-checklist)\.md\b/i;
 const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|red[- ]team)\s+specialist\b/i;
-const SPECIALIST_VARIANT_COUNTED = /(?:Dispatching|Selected|Dispatched|Launching|Running)\s+(?<count>\d+)\s+(?:(?:domain|focused|matched|applicable|parallel)\s+)?specialists?\s*:\s*(?<names>[^\n]*)/i;
+const SELECTION_LINE_LEAD = '(?:(?:^|\\n)[ \\t>*_-]*(?:\\*\\*|__)?(?:(?:Review(?:[ \\t]+Army)?|Specialists?|Dispatch|Step[ \\t]+4\\.5)[ \\t]*:[ \\t]*(?:\\*\\*|__)?)?|"dispatchLine"\\s*:\\s*")';
+const EXPLICIT_ZERO_REST = /^(?:none|0|skipped|n\/a)(?:\*\*|__)?(?=$|\n|[ \t]*[.)—–(]|\s+-\s)/i;
+const SPECIALIST_VARIANT_COUNTED = new RegExp(
+  `${SELECTION_LINE_LEAD}(?:Dispatching|Selected|Dispatched|Launching|Running)\\s+(?<count>\\d+)\\s+(?:(?:domain|focused|matched|applicable|parallel)\\s+)?specialists?(?:\\*\\*|__)?\\s*:\\s*(?:\\*\\*|__)?(?<names>[^\\n]*)`,
+  'i',
+);
 const SPECIALIST_VARIANT_NAMED = [
   /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?(?:Dispatching|Selected|Dispatched|Running)\s+(?:(?:domain|focused|matched|applicable)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
   /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?Specialists?\s+(?:dispatched|selected|run)(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
@@ -363,7 +368,7 @@ const SPECIALIST_SKIP_VARIANTS = [
   new RegExp(`${LINE_SKIP_LEAD}(?:skipping|skipped)\\s+(?:all\\s+|domain\\s+|review[- ]army\\s+)?specialists?\\b`, 'i'),
   new RegExp(`${LINE_SKIP_LEAD}specialists?\\s+(?:dispatch|fan[- ]out|review|selection)\\s+skipped\\b`, 'i'),
   new RegExp(`${LINE_SKIP_LEAD}(?:no|0|zero)\\s+(?:domain\\s+|matched\\s+|applicable\\s+|review[- ]army\\s+)?specialists?\\s+(?:selected|dispatched|triggered|matched|needed|applicable|required|run|launched)\\b`, 'i'),
-  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?specialists?(?:\*\*|__)?\s*:\s*(?:none|0|skipped|n\/a)\b/i,
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?specialists?(?:\*\*|__)?\s*:\s*(?:none|0|skipped|n\/a)(?:\*\*|__)?(?=$|\n|[ \t]*[.)—–(]|\s+-\s)/i,
 ];
 
 function parseNames(raw: string): string[] {
@@ -407,7 +412,7 @@ function extractSelectedSpecialists(src: string, marker: RegExp, allowVariants: 
     const named = re.exec(src);
     if (!named) continue;
     const raw = (named.groups?.names ?? '').trim();
-    if (/^(?:none|0|skipped|n\/a)\b/i.test(raw)) return [];
+    if (EXPLICIT_ZERO_REST.test(raw)) return [];
     const parsed = parseNames(raw);
     if (parsed.length > 0 && parsed.every(n => SAFE_SPECIALIST.test(n) && KNOWN_SPECIALIST_NAME.test(n))) return parsed;
   }
@@ -428,16 +433,38 @@ function isNamedOrListSkipRest(src: string, endIdx: number): boolean {
   return /^\s*:/.test(rest) || NAMED_SPECIALIST_IN_LINE.test(rest);
 }
 
+function isQuotedInstructionLine(src: string, idx: number): boolean {
+  const lineStart = src.lastIndexOf('\n', idx) + 1;
+  const lineEnd = src.indexOf('\n', idx);
+  const line = src.slice(lineStart, lineEnd < 0 ? src.length : lineEnd);
+  return /\$DIFF_LINES\b/.test(line) || /\bprint\s*:?\s*["'`]/i.test(src.slice(lineStart, idx));
+}
+
+function stripDiffLines(text: string): string {
+  const out: string[] = [];
+  let inHunk = false;
+  for (const line of text.split('\n')) {
+    if (/^(?:diff --git |@@\s)/.test(line)) { inHunk = true; continue; }
+    if (inHunk) {
+      if (/^(?:[ +-]|$|\\|index |--- |\+\+\+ )/.test(line)) continue;
+      inHunk = false;
+    }
+    if (/^[+-]/.test(line)) continue;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 function isFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean): boolean {
   const m = empty.exec(src);
-  if (m) {
+  if (m && !isQuotedInstructionLine(src, m.index)) {
     const before = src.slice(Math.max(0, m.index - 24), m.index).trimEnd();
     if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(m.groups?.names ?? '', 0))) return true;
   }
   if (!allowVariants) return false;
   for (const re of SPECIALIST_SKIP_VARIANTS) {
     const hit = re.exec(src);
-    if (!hit) continue;
+    if (!hit || isQuotedInstructionLine(src, hit.index)) continue;
     const before = src.slice(Math.max(0, hit.index - 24), hit.index).trimEnd();
     if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(src, hit.index + hit[0].length)) return true;
   }
@@ -527,25 +554,27 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
     case 'selected_specialists_dispatched': {
       const markerText = item.marker ?? DEFAULT_MATCHERS.specialistSelection;
       const marker = markerPattern(markerText);
+      const anchoredMarker = new RegExp(`${SELECTION_LINE_LEAD}(?:${marker.source})`, 'i');
       const empty = markerPattern(item.empty_marker ?? DEFAULT_MATCHERS.specialistsSkipped);
       const allowSelectionVariants = !item.marker || /\bspecialists\b/i.test(markerText);
       const allowSkipVariants = !item.empty_marker;
       const bashIds = new Set(run.filter(e => bashCommand(e) !== null).map(e => (e as ToolUse).id));
       const erroredToolIds = new Set(run.filter((e): e is Extract<TranscriptEvent, { kind: 'tool_result' }> => e.kind === 'tool_result' && e.isError).map(e => e.id));
       const successfulAgents = agents.filter(a => !erroredToolIds.has(a.id));
-      const sources = run
+      const cleanedSources = run
         .filter(e => e.kind === 'text' || (e.kind === 'tool_result' && bashIds.has(e.id)))
-        .map(e => ({ text: (e as { text: string }).text, fromBash: e.kind === 'tool_result' }))
+        .map(e => (e.kind === 'tool_result' ? stripDiffLines((e as { text: string }).text) : (e as { text: string }).text))
         .reverse();
       let explicitSelection: string[] | null = null;
       let explicitSkip = false;
       let invalidSelection = false;
-      for (const { text, fromBash } of sources) {
-        const src = fromBash ? text.split('\n').filter(l => !/^[+-]/.test(l) && !/^@@\s/.test(l)).join('\n') : text;
-        const parsed = extractSelectedSpecialists(src, marker, allowSelectionVariants);
+      for (const src of cleanedSources) {
+        const parsed = extractSelectedSpecialists(src, anchoredMarker, allowSelectionVariants);
         if (parsed !== null) { explicitSelection = parsed; break; }
-        if (hasUnparseableCountedSelection(src, marker, allowSelectionVariants)) { invalidSelection = true; break; }
-        if (isFullSpecialistSkip(src, empty, allowSkipVariants)) { explicitSkip = true; break; }
+        if (hasUnparseableCountedSelection(src, anchoredMarker, allowSelectionVariants)) { invalidSelection = true; break; }
+      }
+      if (explicitSelection === null && !invalidSelection) {
+        explicitSkip = cleanedSources.some(src => isFullSpecialistSkip(src, empty, allowSkipVariants));
       }
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
       const size = bashCount(run, sizeMarker);
