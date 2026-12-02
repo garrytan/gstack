@@ -49,6 +49,7 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
       'sections/phase-2a-startup-diagnostic.md',
       'sections/premises.md',
       'sections/alternatives.md',
+      '**Approval gate:**',
       'sections/design-and-handoff.md',
       '## Section self-check',
     ],
@@ -73,6 +74,7 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     codexRelPath: '.agents/skills/gstack-plan-eng-review/SKILL.md',
     mustContainSkeleton: [
       '## Scope gate',
+      '## Cognitive Patterns',
       'DESIGN_PLAN_COPY',
       'STALE_DESIGN_DOC',
       '### Step 0: Scope Challenge',

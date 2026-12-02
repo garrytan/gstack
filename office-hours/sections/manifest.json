@@ -11,20 +11,20 @@
     {
       "id": "phase-2a-startup-diagnostic",
       "file": "phase-2a-startup-diagnostic.md",
-      "trigger": "entering Phase 2A (Startup mode — the Six Forcing Questions, pushback patterns, and anti-sycophancy rules)",
-      "when": "Phase 2A — Startup / intrapreneurship / pivot"
+      "trigger": "entering Phase 2A (Startup mode diagnostic)",
+      "when": "Phase 2A — Startup mode"
     },
     {
       "id": "phase-2c-pivot-discovery",
       "file": "phase-2c-pivot-discovery.md",
-      "trigger": "running Phase 2C (Pivot & discovery — reality check, 1-page memo route, and 10-day proof)",
-      "when": "Phase 2C — Pivot / discovery / memo route"
+      "trigger": "running Phase 2C (Pivot & memo route)",
+      "when": "Phase 2C — Pivot / memo"
     },
     {
       "id": "phase-2b-builder-brainstorm",
       "file": "phase-2b-builder-brainstorm.md",
-      "trigger": "entering Phase 2B (Builder mode — design thinking brainstorming for side projects, hackathons, learning, open source)",
-      "when": "Phase 2B — Builder / hackathon / learning / OSS"
+      "trigger": "entering Phase 2B (Builder mode brainstorm)",
+      "when": "Phase 2B — Builder mode"
     },
     {
       "id": "premises",
@@ -61,8 +61,8 @@
     {
       "id": "design-and-handoff",
       "file": "design-and-handoff.md",
-      "trigger": "entering Phases 4.5–6 (Founder Signals, Design Doc, Spec Review, Closing, Handoff & Telemetry)",
-      "when": "Phases 4.5–6 — Signals, design doc, spec review, closing & telemetry"
+      "trigger": "entering Phases 4.5–6 (Design Doc, Spec Review, Closing & Telemetry)",
+      "when": "Phases 4.5–6 — Design doc & handoff"
     }
   ]
 }
