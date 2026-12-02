@@ -258,7 +258,7 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
   const registered = (s: SkillEntry) => {
     const canonical = s.name === 'gstack-upgrade' ? 'gstack-upgrade' : s.name.replace(/^gstack-/, '');
     if (off.includes(s.name.replace(/^gstack-/, ''))) return false;
-    if (allowedPackSkills && !allowedPackSkills.has(canonical)) return false;
+    if (allowedPackSkills && canonical !== 'gstack-upgrade' && !allowedPackSkills.has(canonical)) return false;
     return true;
   };
   if (target.render === 'claude') return skillDirs(checkout).filter(s => s.name !== 'gstack' && registered(s));

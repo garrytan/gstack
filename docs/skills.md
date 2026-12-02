@@ -4,10 +4,10 @@ Detailed guides for every gstack skill — philosophy, workflow, and examples.
 
 ## Default install (Core-10) and opt-in packs
 
-Running `./setup` installs the **Core-10** pack by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, and `/unfreeze`.
+Running `./setup` installs the **Core-10** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
-The remaining 52 specialized skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
+The remaining 51 specialized skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
 - **Add packs:** `./setup --pack design,ios` (available packs: `design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full` for all skills).
 - **Add single skills:** `./setup --include codex,retro`.

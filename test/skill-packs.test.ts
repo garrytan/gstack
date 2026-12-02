@@ -22,6 +22,9 @@ import {
   generateHotPathPreambleStub,
 } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { ALL_HOST_CONFIGS } from '../hosts';
+import { newestModel } from '../lib/model-families';
+import { resolveModel } from '../scripts/models';
+import { generateSharedPreambleFile } from '../scripts/resolvers/preamble-hoist';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -112,6 +115,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
 
     expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
+    expect(isSkillEnabled('gstack-upgrade', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('review', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('design-review', withDisabled.enabledSkills)).toBe(false);
 
@@ -225,12 +229,17 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('lean preamble retains compact gstack-skill-end, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
+  test('lean preamble emits real telemetry enum + --used-browse, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
     const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
     expect(reviewPreamble).toContain('gstack-skill-end');
+    expect(reviewPreamble).toContain('--outcome success|error|abort|unknown');
+    expect(reviewPreamble).toContain('--used-browse yes|no');
+    expect(reviewPreamble).not.toContain('--outcome <status>');
     expect(reviewPreamble).toContain('CONDUCTOR_SESSION: true');
     expect(reviewPreamble).toContain('QUESTION_TUNING: true');
     expect(reviewPreamble).toContain('headless');
+    const rootRouter = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8');
+    expect(rootRouter).toContain('./setup --pack <pack>');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, OPT_IN_MANIFEST_FILE), 'utf8'));
     for (const entry of manifest.skills) {
       expect(entry.description.startsWith('"'), entry.dir).toBe(false);
@@ -243,5 +252,42 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     if (fs.existsSync(siblingDesign)) {
       expect(fs.readFileSync(siblingDesign, 'utf8')).toContain('installed `gstack-autoplan` SKILL.md directory');
     }
+  });
+
+  test('default Codex CODEX_GENERATION_MODEL stays <= 1,400 bytes while non-default overrides still append their overlay', () => {
+    const codexDefaultModel = resolveModel(newestModel('astra'))!;
+    const defaultCodex = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 3,
+      model: codexDefaultModel,
+      explicitModel: true,
+    });
+    expect(Buffer.byteLength(defaultCodex, 'utf-8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(defaultCodex).not.toContain('Model-Specific Behavioral Patch');
+
+    const solCodex = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 3,
+      model: 'gpt-5.6-sol',
+      explicitModel: true,
+    });
+    expect(solCodex).toContain('Model-Specific Behavioral Patch (gpt-5.6-sol)');
+
+    const claudeOnCodex = generateSharedPreambleFile({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 3,
+      model: 'claude',
+      explicitModel: true,
+    });
+    expect(claudeOnCodex).toContain('Model-Specific Behavioral Patch (claude)');
   });
 });

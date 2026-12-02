@@ -17,7 +17,9 @@ afterEach(() => {
 });
 
 function toInstalledNames(skills: Iterable<string>): string[] {
-  return [...skills].map(s => (s === 'ship' ? 'gstack-ship' : s)).sort();
+  const names = new Set([...skills].map(s => (s === 'ship' ? 'gstack-ship' : s)));
+  names.add('gstack-upgrade');
+  return [...names].sort();
 }
 
 function mktemp(prefix: string): string {
@@ -247,5 +249,197 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(badInclude.status).not.toBe(0);
     expect(badInclude.stderr).toContain('unknown skill');
     expect(f.linkedSkills()).toEqual([]);
+  }, 60_000);
+
+  test('customized legacy Claude skill is backed up (never deleted) and user files survive default Core-10 pruning', () => {
+    const f = makeSetupFixture();
+    const customDir = path.join(f.skillsDir, 'design-review');
+    fs.mkdirSync(customDir, { recursive: true });
+    const customizedMd = [
+      '---',
+      'name: design-review',
+      '---',
+      '<!-- AUTO-GENERATED from design-review/SKILL.md.tmpl — do not edit directly -->',
+      '<!-- Regenerate: bun run gen:skill-docs -->',
+      '# Custom user edits that must survive upgrade',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(customDir, 'SKILL.md'), customizedMd);
+    fs.writeFileSync(path.join(customDir, 'my-notes.md'), 'keep my notes\n');
+
+    // Also test a strongly-owned legacy dir (symlinked SKILL.md, no .gstack-owned) with a user file beside it
+    const mixedLinkedDir = path.join(f.skillsDir, 'ios-qa');
+    fs.mkdirSync(mixedLinkedDir, { recursive: true });
+    fs.symlinkSync(path.join(f.installDir, 'ios-qa', 'SKILL.md'), path.join(mixedLinkedDir, 'SKILL.md'));
+    fs.writeFileSync(path.join(mixedLinkedDir, 'local-checklist.md'), 'keep local checklist\n');
+
+    const r = f.runSetup();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    // Customized SKILL.md was removed from active skills AND backed up (never deleted)
+    expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(customDir, 'my-notes.md'), 'utf-8')).toBe('keep my notes\n');
+    const backupsRoot = path.join(f.stateRoot, 'backups', 'skills');
+    expect(fs.existsSync(backupsRoot)).toBe(true);
+    const backupDirs = fs.readdirSync(backupsRoot);
+    expect(backupDirs.length).toBeGreaterThan(0);
+    const backedUp = backupDirs
+      .map(d => path.join(backupsRoot, d, 'design-review', 'SKILL.md'))
+      .find(p => fs.existsSync(p));
+    expect(backedUp).toBeDefined();
+    expect(fs.readFileSync(backedUp!, 'utf-8')).toBe(customizedMd);
+
+    // Strongly-owned mixed dir removed only our SKILL.md symlink and preserved user file
+    expect(fs.existsSync(path.join(mixedLinkedDir, 'SKILL.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(mixedLinkedDir, 'local-checklist.md'), 'utf-8')).toBe('keep local checklist\n');
+  }, 120_000);
+
+  test('_prune_host_skill_entry preserves foreign symlinks and user files in mixed real directories on external hosts', () => {
+    const tmp = mktemp('gstack-host-prune-');
+    const home = path.join(tmp, 'home');
+    const stateRoot = path.join(home, '.gstack');
+    const gstackDir = path.join(tmp, 'checkout');
+    const agentsDir = path.join(gstackDir, '.agents', 'skills');
+    const hostSkills = path.join(home, '.codex', 'skills');
+    const foreignTarget = path.join(tmp, 'user-custom-skills', 'my-design-review');
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.mkdirSync(hostSkills, { recursive: true });
+    fs.mkdirSync(foreignTarget, { recursive: true });
+    fs.writeFileSync(path.join(foreignTarget, 'SKILL.md'), '---\nname: my-design-review\n---\nUser foreign skill\n');
+
+    const genBanner = [
+      '---',
+      'name: gstack-design-review',
+      '---',
+      '<!-- AUTO-GENERATED from design-review/SKILL.md.tmpl — do not edit directly -->',
+      '<!-- Regenerate: bun run gen:skill-docs -->',
+      'Generated body\n',
+    ].join('\n');
+    for (const s of ['gstack-design-review', 'gstack-ios-qa', 'gstack-browse', 'gstack-retro']) {
+      fs.mkdirSync(path.join(agentsDir, s, 'sections'), { recursive: true });
+      fs.writeFileSync(path.join(agentsDir, s, 'SKILL.md'), genBanner);
+      fs.writeFileSync(path.join(agentsDir, s, 'sections', 'preamble.md'), 'lean preamble\n');
+    }
+
+    // 1. Foreign symlink -> MUST be preserved
+    fs.symlinkSync(foreignTarget, path.join(hostSkills, 'gstack-design-review'));
+    // 2. Mixed real directory (unmodified generated SKILL.md + sections + user file) -> user file MUST survive
+    fs.mkdirSync(path.join(hostSkills, 'gstack-ios-qa', 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(hostSkills, 'gstack-ios-qa', 'SKILL.md'), genBanner);
+    fs.writeFileSync(path.join(hostSkills, 'gstack-ios-qa', 'sections', 'preamble.md'), 'lean preamble\n');
+    fs.writeFileSync(path.join(hostSkills, 'gstack-ios-qa', 'user-notes.md'), 'important user notes\n');
+    // 3. Mixed real directory with CUSTOMIZED generated SKILL.md + user file -> SKILL.md backed up, user file survives
+    const editedBanner = genBanner + '# user edit\n';
+    fs.mkdirSync(path.join(hostSkills, 'gstack-retro'), { recursive: true });
+    fs.writeFileSync(path.join(hostSkills, 'gstack-retro', 'SKILL.md'), editedBanner);
+    fs.writeFileSync(path.join(hostSkills, 'gstack-retro', 'extra.txt'), 'keep me\n');
+    // 4. Genuine gstack-owned symlink -> MUST be pruned
+    fs.symlinkSync(path.join(agentsDir, 'gstack-browse'), path.join(hostSkills, 'gstack-browse'));
+
+    const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
+    const extractFn = (name: string) => {
+      const start = setupSrc.indexOf(`\n${name}() {`);
+      const end = setupSrc.indexOf('\n}\n', start);
+      if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
+      return setupSrc.slice(start + 1, end + 2);
+    };
+    const script = [
+      'set -euo pipefail',
+      '_SKILL_BACKUP_ROOT=""',
+      '_BACKED_UP_SKILL_MDS=()',
+      ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_gstack_generated_header', '_backup_skill_md', '_cleanup_weak_dir', '_prune_host_skill_entry'].map(extractFn),
+      `for s in gstack-design-review gstack-ios-qa gstack-retro gstack-browse; do`,
+      `  _prune_host_skill_entry "${hostSkills}/$s" "${gstackDir}" "${agentsDir}/$s/SKILL.md"`,
+      'done',
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', script], {
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, GSTACK_STATE_ROOT: stateRoot },
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+
+    // Foreign symlink preserved
+    expect(fs.lstatSync(path.join(hostSkills, 'gstack-design-review')).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(path.join(hostSkills, 'gstack-design-review'))).toBe(foreignTarget);
+    // Mixed real dir: generated files removed, user file preserved
+    expect(fs.existsSync(path.join(hostSkills, 'gstack-ios-qa', 'SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(hostSkills, 'gstack-ios-qa', 'sections'))).toBe(false);
+    expect(fs.readFileSync(path.join(hostSkills, 'gstack-ios-qa', 'user-notes.md'), 'utf-8')).toBe('important user notes\n');
+    // Customized generated SKILL.md backed up + user file preserved
+    expect(fs.existsSync(path.join(hostSkills, 'gstack-retro', 'SKILL.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(hostSkills, 'gstack-retro', 'extra.txt'), 'utf-8')).toBe('keep me\n');
+    const backupsRoot = path.join(stateRoot, 'backups', 'skills');
+    const backupFound = fs.readdirSync(backupsRoot)
+      .map(d => path.join(backupsRoot, d, '.codex_skills', 'gstack-retro', 'SKILL.md'))
+      .find(p => fs.existsSync(p));
+    expect(backupFound).toBeDefined();
+    expect(fs.readFileSync(backupFound!, 'utf-8')).toBe(editedBanner);
+    // Genuine gstack symlink pruned
+    expect(fs.existsSync(path.join(hostSkills, 'gstack-browse'))).toBe(false);
+  }, 60_000);
+
+  test('--refresh-registered forwards --pack/--include and clears inherited GSTACK_SKILL_PACKS/GSTACK_SKILL_INCLUDES env overrides', () => {
+    const f = makeSetupFixture();
+    expect(f.runSetup().status).toBe(0);
+
+    // Hostile inherited env vars must NOT override explicit --pack / --include on --refresh-registered
+    const r1 = f.runSetup(['--refresh-registered', '--pack', 'design', '--include', 'codex'], {
+      GSTACK_SKILL_PACKS: 'ios',
+      GSTACK_SKILL_INCLUDES: 'retro',
+    });
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_packs']).stdout.trim()).toBe('design');
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('codex');
+    const expectedDesignCodex = toInstalledNames(resolveSkillPacks({ packs: 'design', includes: 'codex' }).enabledSkills);
+    expect(f.linkedSkills()).toEqual(expectedDesignCodex);
+    expect(fs.existsSync(path.join(f.skillsDir, 'ios-qa'))).toBe(false);
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro'))).toBe(false);
+
+    // Plain --refresh-registered also clears stale env vars and honors saved config
+    const r2 = f.runSetup(['--refresh-registered'], {
+      GSTACK_SKILL_PACKS: 'ios',
+      GSTACK_SKILL_INCLUDES: 'retro',
+    });
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(f.linkedSkills()).toEqual(expectedDesignCodex);
+    expect(fs.existsSync(path.join(f.skillsDir, 'ios-qa'))).toBe(false);
+  }, 120_000);
+
+  test('create_agents_sidecar and create_cursor_sidecar refresh stale fallback preamble-full.md without clobbering host-rewritten renders', () => {
+    const tmp = mktemp('gstack-sidecar-refresh-');
+    const src = path.join(tmp, 'src');
+    fs.mkdirSync(path.join(src, 'references'), { recursive: true });
+    fs.mkdirSync(path.join(src, '.agents', 'skills', 'gstack', 'references'), { recursive: true });
+    fs.mkdirSync(path.join(src, '.cursor', 'skills', 'gstack', 'references'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'references', 'preamble-full.md'), 'NEW CLAUDE FULL (~/.claude/skills/gstack)\n');
+    // Stale fallback copies containing ~/.claude/skills/gstack
+    fs.writeFileSync(path.join(src, '.agents', 'skills', 'gstack', 'references', 'preamble-full.md'), 'OLD STALE (~/.claude/skills/gstack)\n');
+    fs.writeFileSync(path.join(src, '.cursor', 'skills', 'gstack', 'references', 'preamble-full.md'), 'OLD STALE (~/.claude/skills/gstack)\n');
+
+    const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
+    const extractFn = (name: string) => {
+      const start = setupSrc.indexOf(`\n${name}() {`);
+      const end = setupSrc.indexOf('\n}\n', start);
+      if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
+      return setupSrc.slice(start + 1, end + 2);
+    };
+    const helpers = ['_link_or_copy', '_link_runtime_dists', '_sidecar_root_user_owned', '_gstack_generated_header', 'create_agents_sidecar', 'create_cursor_sidecar'].map(extractFn).join('\n');
+    const runSidecars = () => spawnSync('bash', ['-c', `set -euo pipefail\nIS_WINDOWS=0\nSOURCE_GSTACK_DIR="${src}"\n${helpers}\ncreate_agents_sidecar "${src}"\ncreate_cursor_sidecar "${src}"`], {
+      encoding: 'utf-8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: tmp },
+    });
+
+    // Stale fallback copies are refreshed
+    const r1 = runSidecars();
+    expect(r1.status, r1.stdout + r1.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(src, '.agents', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('NEW CLAUDE FULL (~/.claude/skills/gstack)\n');
+    expect(fs.readFileSync(path.join(src, '.cursor', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('NEW CLAUDE FULL (~/.claude/skills/gstack)\n');
+
+    // Host-rewritten copies (no ~/.claude/skills/gstack) are preserved untouched
+    fs.writeFileSync(path.join(src, '.agents', 'skills', 'gstack', 'references', 'preamble-full.md'), 'CODEX REWRITTEN (~/.codex/skills/gstack)\n');
+    fs.writeFileSync(path.join(src, '.cursor', 'skills', 'gstack', 'references', 'preamble-full.md'), 'CURSOR REWRITTEN (~/.cursor/skills/gstack)\n');
+    const r2 = runSidecars();
+    expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(src, '.agents', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('CODEX REWRITTEN (~/.codex/skills/gstack)\n');
+    expect(fs.readFileSync(path.join(src, '.cursor', 'skills', 'gstack', 'references', 'preamble-full.md'), 'utf-8')).toBe('CURSOR REWRITTEN (~/.cursor/skills/gstack)\n');
   }, 60_000);
 });

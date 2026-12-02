@@ -113,6 +113,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 
 **Route only to skills in your available-skills list.** A rule above whose skill is
 not listed there is turned off on this install; skip it, never try to invoke it.
+Opt-in pack skills outside the default Core-10 install require `./setup --pack <pack>` (or `--pack full`).
 
 **When to invoke, and when not to.** Invoke when the request matches a skill's purpose:
 the skill's workflow, checklists and gates beat an ad-hoc answer. Answer directly when

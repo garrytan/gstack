@@ -159,8 +159,10 @@ export function resolveSkillPacks(input: {
 /** True iff a skill directory or skill name should be linked for the given pack resolution. */
 export function isSkillEnabled(dirOrSkillName: string, enabled: ReadonlySet<string>): boolean {
   const raw = dirOrSkillName.trim();
-  if (raw === 'gstack' || raw === '_gstack-command') return true;
-  return enabled.has(normalizeSkillName(raw));
+  if (raw === 'gstack' || raw === '_gstack-command' || raw === 'gstack-upgrade') return true;
+  const norm = normalizeSkillName(raw);
+  if (norm === 'gstack' || norm === 'gstack-upgrade') return true;
+  return enabled.has(norm);
 }
 
 export function validateSkillPacksRegistry(root = ROOT): string[] {

@@ -198,9 +198,10 @@ EOF
 gstack_skill_is_enabled() {
   [ -n "${GSTACK_ENABLED_SKILLS:-}" ] || return 0
   local raw="$1" norm
-  case "$raw" in gstack|_gstack-command) return 0 ;; esac
+  case "$raw" in gstack|_gstack-command|gstack-upgrade) return 0 ;; esac
   case "$GSTACK_ENABLED_SKILLS" in *" $raw "*) return 0 ;; esac
   norm="$(gstack_packs_normalize_skill "$raw")"
+  case "$norm" in gstack|gstack-upgrade) return 0 ;; esac
   case "$GSTACK_ENABLED_SKILLS" in *" $norm "*) return 0 ;; esac
   # Codex/external hosts name claude-code as gstack-claude-code (or gstack-claude).
   if [ "$raw" = "gstack-claude" ] || [ "$norm" = "claude" ]; then
