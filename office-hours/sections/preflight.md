@@ -81,3 +81,15 @@ matches a past learning, display:
 
 This makes the compounding visible. The user should see that gstack is getting
 smarter on their codebase over time.
+
+### Phase 2.5: Related Design Doc Lookup
+
+After the first Phase 2 answer, extract 3-5 significant keywords from the user's problem statement and grep across design docs:
+
+```bash
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+setopt +o nomatch 2>/dev/null || true  # zsh compat
+grep -li "<keyword1>\|<keyword2>\|<keyword3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null
+```
+
+If matches are found, read the matching design docs, summarize the overlap, and ask via AskUserQuestion whether to build on the prior design or start fresh.

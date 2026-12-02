@@ -18,10 +18,10 @@ ls
 Then read the files the plan touches. Work through Scope Challenge, then Sections 1-4 in order; for each finding give severity, a recommendation and the alternative. Ask about decisions that change scope in one message and stop until the user answers. Finish with the revised plan: what to build, in order, the files it touches, the tests that prove it, and what is NOT in scope.
 
 ## My engineering preferences (use these to guide your recommendations):
-* **Shared code:** common behavior + net reliability/savings.
-* **Tests:** every behavior tested; no test without a regression it would catch.
-* **Right-sized diff:** handle edge cases; explicit, no premature abstraction.
-* **Data model:** explicit columns/tables for fields queried/constrained/updated individually; JSON for whole docs.
+* **Shared code:** real reuse + net reliability/savings.
+* **Tests:** test every behavior with a real regression.
+* **Right-sized diff:** explicit, handle edge cases.
+* **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
 
 ## A. Assess the target
 

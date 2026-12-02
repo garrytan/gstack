@@ -107,56 +107,57 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 | When | Read this section |
 |------|-------------------|
-| running Phase 1 brain preflight and prior learnings lookup | `sections/preflight.md` |
-| entering Phase 2A (Startup mode diagnostic) | `sections/phase-2a-startup-diagnostic.md` |
-| running Phase 2C (Pivot & memo route) | `sections/phase-2c-pivot-discovery.md` |
-| entering Phase 2B (Builder mode brainstorm) | `sections/phase-2b-builder-brainstorm.md` |
-| running Phase 3 Premise Challenge (after Phase 2.75) | `sections/premises.md` |
-| running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate) | `sections/landscape.md` |
-| running the Phase 3.5 second opinion | `sections/second-opinion.md` |
-| running Phase 4 Alternatives Generation and approval gate | `sections/alternatives.md` |
-| running Phase 4.25 visual design (UI products only) | `sections/visual-design.md` |
-| entering Phases 4.5–6 (Design Doc, Spec Review, Closing & Telemetry) | `sections/design-and-handoff.md` |
+| Phase 1 preflight & learnings | `sections/preflight.md` |
+| Phase 2A (Startup mode) | `sections/phase-2a-startup-diagnostic.md` |
+| Phase 2C (Pivot & memo) | `sections/phase-2c-pivot-discovery.md` |
+| Phase 2B (Builder mode) | `sections/phase-2b-builder-brainstorm.md` |
+| Phase 2.75 search (after privacy gate) or third-party web actions | `sections/landscape.md` |
+| Phase 3 Premise Challenge | `sections/premises.md` |
+| Phase 3.5 second opinion | `sections/second-opinion.md` |
+| Phase 4 Alternatives & approval | `sections/alternatives.md` |
+| Phase 4.25 visual design (UI only) | `sections/visual-design.md` |
+| Phases 4.5–6 (Design Doc, Spec Review, Closing) | `sections/design-and-handoff.md` |
 
 ## Phase 1 Preflight
-> **STOP.** Before running Phase 1 brain preflight and prior learnings lookup, Read `~/.claude/skills/gstack/office-hours/sections/preflight.md` and execute it
+> **STOP.** Before Phase 1 preflight & learnings, Read `~/.claude/skills/gstack/office-hours/sections/preflight.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 2A: Startup Mode
-> **STOP.** Before entering Phase 2A (Startup mode diagnostic), Read `~/.claude/skills/gstack/office-hours/sections/phase-2a-startup-diagnostic.md` and execute it
+> **STOP.** Before Phase 2A (Startup mode), Read `~/.claude/skills/gstack/office-hours/sections/phase-2a-startup-diagnostic.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before running Phase 2C (Pivot & memo route), Read `~/.claude/skills/gstack/office-hours/sections/phase-2c-pivot-discovery.md` and execute it
+> **STOP.** Before Phase 2C (Pivot & memo), Read `~/.claude/skills/gstack/office-hours/sections/phase-2c-pivot-discovery.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 2B: Builder Mode
 Applies to every builder reply. If the user shifts toward customers/revenue/company mid-session, upgrade to Phase 2A.
-> **STOP.** Before entering Phase 2B (Builder mode brainstorm), Read `~/.claude/skills/gstack/office-hours/sections/phase-2b-builder-brainstorm.md` and execute it
+> **STOP.** Before Phase 2B (Builder mode), Read `~/.claude/skills/gstack/office-hours/sections/phase-2b-builder-brainstorm.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
 - **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
-- **2.75 Privacy gate:** Before landscape search or third-party web action, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private).
-> **STOP.** Before running Phase 2.75 Landscape Awareness (only after user accepts the privacy gate), Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
+- **2.75 Privacy gate (search only):** Before landscape search, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private). Search consent never authorizes third-party web actions.
+- **Third-party web actions (independent gate):** Whether or not landscape search ran, before any vendor/dashboard action get separate explicit consent naming the vendor, account action, and browser (never ask for credentials); Read `sections/landscape.md` ("Third-Party Web Actions") first.
+> **STOP.** Before Phase 2.75 search (after privacy gate) or third-party web actions, Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before running Phase 3 Premise Challenge (after Phase 2.75), Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
+> **STOP.** Before Phase 3 Premise Challenge, Read `~/.claude/skills/gstack/office-hours/sections/premises.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 3.5: Second Opinion (optional)
 Offer cross-model second opinion via AskUserQuestion; if accepted:
-> **STOP.** Before running the Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
+> **STOP.** Before Phase 3.5 second opinion, Read `~/.claude/skills/gstack/office-hours/sections/second-opinion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 4: Alternatives Generation
-> **STOP.** Before running Phase 4 Alternatives Generation and approval gate, Read `~/.claude/skills/gstack/office-hours/sections/alternatives.md` and execute it
+> **STOP.** Before Phase 4 Alternatives & approval, Read `~/.claude/skills/gstack/office-hours/sections/alternatives.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 **Approval gate:** Always present 2–3 approaches via AskUserQuestion and **STOP** for explicit user approval before Phases 4.25–6 (even if `alternatives` formatting section is omitted).
 
 ## Phase 4.25: Visual design (UI only; skip if none)
-> **STOP.** Before running Phase 4.25 visual design (UI products only), Read `~/.claude/skills/gstack/office-hours/sections/visual-design.md` and execute it
+> **STOP.** Before Phase 4.25 visual design (UI only), Read `~/.claude/skills/gstack/office-hours/sections/visual-design.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phases 4.5–6: Signals, Design Doc & Handoff
-> **STOP.** Before entering Phases 4.5–6 (Design Doc, Spec Review, Closing & Telemetry), Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
+> **STOP.** Before Phases 4.5–6 (Design Doc, Spec Review, Closing), Read `~/.claude/skills/gstack/office-hours/sections/design-and-handoff.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Section self-check

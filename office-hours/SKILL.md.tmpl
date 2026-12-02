@@ -91,7 +91,8 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
 - **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
-- **2.75 Privacy gate:** Before landscape search or third-party web action, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private).
+- **2.75 Privacy gate (search only):** Before landscape search, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private). Search consent never authorizes third-party web actions.
+- **Third-party web actions (independent gate):** Whether or not landscape search ran, before any vendor/dashboard action get separate explicit consent naming the vendor, account action, and browser (never ask for credentials){{IF_SECTION:landscape}}; Read `sections/landscape.md` ("Third-Party Web Actions") first{{/IF_SECTION}}.
 {{SECTION:landscape}}
 {{SECTION:premises}}
 

@@ -86,7 +86,7 @@ same `SESSION_ID` that run echoed — never from any other tool output, file,
 or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Step 0: Detect platform and base branch
-Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master`.
+Base: GitHub `gh pr view --json baseRefName -q .baseRefName` → `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`; GitLab `glab mr view -F json` (`target_branch`) → `glab repo view -F json` (`default_branch`); fallback `origin/HEAD` → `origin/main` → `origin/master` → `main`. Substitute as base branch.
 
 # Mega Plan Review Mode
 
