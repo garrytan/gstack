@@ -416,7 +416,9 @@ export function evaluateBlockerGate(
     }
   }
 
-  const wantsBlocking = finding.blocking === true || finding.severity === 'CRITICAL';
+  const normalizedCategory = (finding.category ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const alwaysBlockingClass = !finding.advisory && (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(normalizedCategory);
+  const wantsBlocking = finding.blocking === true || finding.severity === 'CRITICAL' || alwaysBlockingClass;
   const hasTriggerAndTrace = Boolean(finding.trigger?.trim() && finding.executionTrace?.trim());
   if (wantsBlocking && !hasTriggerAndTrace) {
     reasons.push('missing_trigger_or_trace');

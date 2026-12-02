@@ -351,16 +351,15 @@ const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contrac
 const NAMED_SPECIALIST_IN_LINE = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/i;
 const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|red-team)|design-checklist)\.md\b/i;
 const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|red[- ]team)\s+specialist\b/i;
-const SELECTION_LINE_LEAD = '(?:(?:^|\\n)[ \\t>*_-]*(?:\\*\\*|__)?(?:(?:Review(?:[ \\t]+Army)?|Specialists?|Dispatch|Step[ \\t]+4\\.5)[ \\t]*:[ \\t]*(?:\\*\\*|__)?)?|"dispatchLine"\\s*:\\s*")';
+const SELECTION_BASH_CMD_RE = /\bgstack-review-(?:precision|plan)\b/i;
 const EXPLICIT_ZERO_REST = /^(?:none|0|skipped|n\/a)(?:\*\*|__)?(?=$|\n|[ \t]*[.)—–(]|\s+-\s)/i;
-const SPECIALIST_VARIANT_COUNTED = new RegExp(
-  `${SELECTION_LINE_LEAD}(?:Dispatching|Selected|Dispatched|Launching|Running)\\s+(?<count>\\d+)\\s+(?:(?:domain|focused|matched|applicable|parallel)\\s+)?specialists?(?:\\*\\*|__)?\\s*:\\s*(?:\\*\\*|__)?(?<names>[^\\n]*)`,
-  'i',
-);
+const SPECIALIST_VARIANT_COUNTED = /(?:Dispatching|Selected|Launching|Running)\s+(?<count>\d+)\s+(?:(?:domain|focused|matched|applicable|parallel)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?:\*\*|__)?(?<names>[^\n]*)/i;
 const SPECIALIST_VARIANT_NAMED = [
-  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?(?:Dispatching|Selected|Dispatched|Running)\s+(?:(?:domain|focused|matched|applicable)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
-  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?Specialists?\s+(?:dispatched|selected|run)(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?(?:Dispatching|Selected|Launching|Running)\s+(?:(?:domain|focused|matched|applicable)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
+  /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?Specialists?\s+selected(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
 ];
+const PAREN_SKIP_RE = /\b(?:skip(?:ped|ping)?|not\s+dispatched|excluded|capped|gated|omitted|unless)\b/i;
+const NAMED_SPECIALIST_GLOBAL = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/gi;
 const SUBSET_SKIP_PREFIX = /\b(?:other|remaining|unmatched|non-matching|additional|extra)$/i;
 const NEGATED_SKIP_PREFIX = /\b(?:not|never|don't|do\s+not)$/i;
 const LINE_SKIP_LEAD = '(?:^|\\n)[ \\t>*_-]*(?:\\*\\*|__)?(?:(?:Review(?:[ \\t]+Army)?|Specialists?|Dispatch|Step[ \\t]+4\\.5)[ \\t]*:[ \\t]*|(?:Small|Tiny|Pure|Docs?|Config|Diff|Test|Single)[^\\n.:;!?]{0,40}(?:[ \\t]*[—–:][ \\t]*|[ \\t]+-[ \\t]+))?(?:\\*\\*|__)?';
@@ -373,7 +372,17 @@ const SPECIALIST_SKIP_VARIANTS = [
 
 function parseNames(raw: string): string[] {
   const end = raw.search(/\.\s|\.$|;\s*(?:Skipped|Gated|Capped|Excluded|Filtered)\s*:|\s(?:Skipped|Gated|Capped|Excluded|Filtered)\s*:|"(?=\s*\}|\s*,\s*"[a-z_]+":)|\}/i);
-  const slice = (end < 0 ? raw : raw.slice(0, end)).replace(/\([^)]*\)/g, ' ');
+  const preEnd = end < 0 ? raw : raw.slice(0, end);
+  const parenNames: string[] = [];
+  const slice = preEnd.replace(/\(([^)]*)\)/g, (_m, inner: string) => {
+    if (!PAREN_SKIP_RE.test(inner)) {
+      for (const hit of inner.matchAll(NAMED_SPECIALIST_GLOBAL)) {
+        const name = hit[0].trim();
+        if (name && !parenNames.some(p => p.toLowerCase() === name.toLowerCase())) parenNames.push(name);
+      }
+    }
+    return ' ';
+  });
   const out: string[] = [];
   for (const seg of slice.split(/,|;|\band\b/)) {
     const parts = seg.split(/\s+[-–—]\s+/);
@@ -383,6 +392,9 @@ function parseNames(raw: string): string[] {
       const candidate = parts[i].replace(/[\[\]()"'`*]/g, '').trim();
       if (candidate && KNOWN_SPECIALIST_NAME.test(candidate)) out.push(candidate);
     }
+  }
+  for (const name of parenNames) {
+    if (!out.some(existing => existing.toLowerCase() === name.toLowerCase())) out.push(name);
   }
   return out;
 }
@@ -396,20 +408,34 @@ function parseCountedSelection(countRaw: string | undefined, namesRaw: string): 
   return parsed;
 }
 
-function extractSelectedSpecialists(src: string, marker: RegExp, allowVariants: boolean): string[] | null {
-  const m = marker.exec(src);
+function findUnquotedMatch(src: string, re: RegExp): RegExpExecArray | null {
+  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
+  const g = new RegExp(re.source, flags);
+  for (const hit of src.matchAll(g)) {
+    if (hit.index !== undefined && !isQuotedInstructionLine(src, hit.index)) return hit;
+  }
+  return null;
+}
+
+function extractCountedSelection(src: string, marker: RegExp, allowVariants: boolean): string[] | null {
+  const m = findUnquotedMatch(src, marker);
   if (m) {
     const parsed = parseCountedSelection(m.groups?.count, m.groups?.names ?? '');
     if (parsed !== null) return parsed;
   }
   if (!allowVariants) return null;
-  const counted = SPECIALIST_VARIANT_COUNTED.exec(src);
+  const counted = findUnquotedMatch(src, SPECIALIST_VARIANT_COUNTED);
   if (counted) {
     const parsed = parseCountedSelection(counted.groups?.count, counted.groups?.names ?? '');
     if (parsed !== null) return parsed;
   }
+  return null;
+}
+
+function extractNamedSelection(src: string, allowVariants: boolean): string[] | null {
+  if (!allowVariants) return null;
   for (const re of SPECIALIST_VARIANT_NAMED) {
-    const named = re.exec(src);
+    const named = findUnquotedMatch(src, re);
     if (!named) continue;
     const raw = (named.groups?.names ?? '').trim();
     if (EXPLICIT_ZERO_REST.test(raw)) return [];
@@ -420,10 +446,10 @@ function extractSelectedSpecialists(src: string, marker: RegExp, allowVariants: 
 }
 
 function hasUnparseableCountedSelection(src: string, marker: RegExp, allowVariants: boolean): boolean {
-  const m = marker.exec(src);
+  const m = findUnquotedMatch(src, marker);
   if (m && parseCountedSelection(m.groups?.count, m.groups?.names ?? '') === null) return true;
   if (!allowVariants) return false;
-  const counted = SPECIALIST_VARIANT_COUNTED.exec(src);
+  const counted = findUnquotedMatch(src, SPECIALIST_VARIANT_COUNTED);
   return Boolean(counted && parseCountedSelection(counted.groups?.count, counted.groups?.names ?? '') === null);
 }
 
@@ -437,7 +463,10 @@ function isQuotedInstructionLine(src: string, idx: number): boolean {
   const lineStart = src.lastIndexOf('\n', idx) + 1;
   const lineEnd = src.indexOf('\n', idx);
   const line = src.slice(lineStart, lineEnd < 0 ? src.length : lineEnd);
-  return /\$DIFF_LINES\b/.test(line) || /\bprint\s*:?\s*["'`]/i.test(src.slice(lineStart, idx));
+  const before = src.slice(lineStart, idx);
+  if (/\$DIFF_LINES\b/.test(line) || /\bprint\s*:?\s*["'`]/i.test(before)) return true;
+  const backticks = (before.match(/`/g) ?? []).length;
+  return backticks % 2 === 1;
 }
 
 function stripDiffLines(text: string): string {
@@ -455,20 +484,36 @@ function stripDiffLines(text: string): string {
   return out.join('\n');
 }
 
-function isFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean): boolean {
-  const m = empty.exec(src);
-  if (m && !isQuotedInstructionLine(src, m.index)) {
+function matchFullSpecialistSkip(src: string, empty: RegExp, allowVariants: boolean): 'canonical' | 'variant' | null {
+  const m = findUnquotedMatch(src, empty);
+  if (m && m.index !== undefined) {
     const before = src.slice(Math.max(0, m.index - 24), m.index).trimEnd();
-    if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(m.groups?.names ?? '', 0))) return true;
+    if (!allowVariants || (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(m.groups?.names ?? '', 0))) return 'canonical';
   }
-  if (!allowVariants) return false;
+  if (!allowVariants) return null;
   for (const re of SPECIALIST_SKIP_VARIANTS) {
-    const hit = re.exec(src);
-    if (!hit || isQuotedInstructionLine(src, hit.index)) continue;
+    const hit = findUnquotedMatch(src, re);
+    if (!hit || hit.index === undefined) continue;
     const before = src.slice(Math.max(0, hit.index - 24), hit.index).trimEnd();
-    if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(src, hit.index + hit[0].length)) return true;
+    if (!SUBSET_SKIP_PREFIX.test(before) && !NEGATED_SKIP_PREFIX.test(before) && !isNamedOrListSkipRest(src, hit.index + hit[0].length)) return 'variant';
   }
-  return false;
+  return null;
+}
+
+function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null): string[] {
+  const req: string[] = [];
+  const add = (name: string) => { if (!req.includes(name)) req.push(name); };
+  const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
+  if (size !== null && size < 50) {
+    if (sm === 'true' || sm === 'unknown') add('state-machines');
+    return req;
+  }
+  if (bashScopeValue(run, 'SCOPE_AUTH')?.toLowerCase() === 'true') add('security');
+  if (bashScopeValue(run, 'SCOPE_MIGRATIONS')?.toLowerCase() === 'true') add('data-migration');
+  if (sm === 'true' || sm === 'unknown') add('state-machines');
+  if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
+  if (bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
+  return size !== null && size > 300 ? req.slice(0, 4) : req;
 }
 
 function inferredSpecialistDispatches(agents: ToolUse[], excluded: string[] = []): string[] {
@@ -554,38 +599,66 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
     case 'selected_specialists_dispatched': {
       const markerText = item.marker ?? DEFAULT_MATCHERS.specialistSelection;
       const marker = markerPattern(markerText);
-      const anchoredMarker = new RegExp(`${SELECTION_LINE_LEAD}(?:${marker.source})`, 'i');
       const empty = markerPattern(item.empty_marker ?? DEFAULT_MATCHERS.specialistsSkipped);
       const allowSelectionVariants = !item.marker || /\bspecialists\b/i.test(markerText);
       const allowSkipVariants = !item.empty_marker;
-      const bashIds = new Set(run.filter(e => bashCommand(e) !== null).map(e => (e as ToolUse).id));
+      const bashCmds = new Map<string, string>();
+      for (const e of run) {
+        const cmd = bashCommand(e);
+        if (cmd !== null) bashCmds.set((e as ToolUse).id, cmd);
+      }
       const erroredToolIds = new Set(run.filter((e): e is Extract<TranscriptEvent, { kind: 'tool_result' }> => e.kind === 'tool_result' && e.isError).map(e => e.id));
       const successfulAgents = agents.filter(a => !erroredToolIds.has(a.id));
       const cleanedSources = run
-        .filter(e => e.kind === 'text' || (e.kind === 'tool_result' && bashIds.has(e.id)))
+        .filter(e => {
+          if (e.kind === 'text') return true;
+          if (e.kind !== 'tool_result') return false;
+          const cmd = bashCmds.get(e.id);
+          if (cmd === undefined) return false;
+          return !allowSelectionVariants || SELECTION_BASH_CMD_RE.test(cmd);
+        })
         .map(e => (e.kind === 'tool_result' ? stripDiffLines((e as { text: string }).text) : (e as { text: string }).text))
         .reverse();
       let explicitSelection: string[] | null = null;
-      let explicitSkip = false;
       let invalidSelection = false;
       for (const src of cleanedSources) {
-        const parsed = extractSelectedSpecialists(src, anchoredMarker, allowSelectionVariants);
+        const parsed = extractCountedSelection(src, marker, allowSelectionVariants);
         if (parsed !== null) { explicitSelection = parsed; break; }
-        if (hasUnparseableCountedSelection(src, anchoredMarker, allowSelectionVariants)) { invalidSelection = true; break; }
+        if (hasUnparseableCountedSelection(src, marker, allowSelectionVariants)) { invalidSelection = true; break; }
       }
       if (explicitSelection === null && !invalidSelection) {
-        explicitSkip = cleanedSources.some(src => isFullSpecialistSkip(src, empty, allowSkipVariants));
+        for (const src of cleanedSources) {
+          const parsed = extractNamedSelection(src, allowSelectionVariants);
+          if (parsed !== null) { explicitSelection = parsed; break; }
+        }
       }
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
       const size = bashCount(run, sizeMarker);
       const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
+      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size) : [];
       const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
-      let names: string[] | null = explicitSelection !== null ? explicitSelection : explicitSkip ? [] : null;
+      let explicitSkipKind: 'canonical' | 'variant' | null = null;
+      if (explicitSelection === null && !invalidSelection) {
+        for (const src of cleanedSources) {
+          const kind = matchFullSpecialistSkip(src, empty, allowSkipVariants);
+          if (kind !== null) { explicitSkipKind = kind; break; }
+        }
+      }
+      let names: string[] | null = explicitSelection;
+      if (names === null && explicitSkipKind === 'canonical') {
+        names = allowSkipVariants && (sm === 'true' || sm === 'unknown') ? ['state-machines'] : [];
+      } else if (names === null && explicitSkipKind === 'variant') {
+        if (size !== null && size < 50) {
+          names = sm === 'true' || sm === 'unknown' ? ['state-machines'] : [];
+        } else if (scopeRequired.length === 0) {
+          names = [];
+        }
+      }
       let directDispatched: string[] = [];
-      if (names === null && !invalidSelection) {
+      if (names === null && !invalidSelection && allowSelectionVariants && allowSkipVariants) {
         directDispatched = inferredSpecialistDispatches(successfulAgents, item.large_diff?.names ?? []);
         if (directDispatched.length > 0) {
-          names = sm === 'true' || sm === 'unknown' ? ['state-machines'] : [];
+          names = scopeRequired;
         } else if (size !== null && size < 50) {
           if (sm === 'false') names = [];
           else if (sm === 'true' || sm === 'unknown') names = ['state-machines'];

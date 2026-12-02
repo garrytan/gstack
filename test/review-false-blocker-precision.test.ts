@@ -1122,6 +1122,51 @@ describe('diff-triggered focused specialist selection', () => {
     const cliAllParsed = JSON.parse(cliAll.stdout);
     expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
 
+    // Always-blocking verified classes promote verified evidence even if initially labeled INFORMATIONAL (Astra #5)
+    const promoted = evaluateBlockerGate({
+      path: 'src/cli-entry.ts',
+      line: 4,
+      severity: 'INFORMATIONAL',
+      category: 'broken_cli_contract',
+      confidence: 9,
+      summary: 'CLI returns exit 0 on failure and breaks the --strict exit-code contract.',
+      quote: 'return ok ? 0 : 0;',
+      trigger: 'Invoking runCli(["--strict", "bad-input"]) when validateInput returns false.',
+      executionTrace: 'Both ternary branches return 0 instead of non-zero on failure.',
+      callerGuardChecked: true,
+    }, { repoRoot: repo, sandboxReadOnly: true });
+    expect(promoted.action).toBe('keep_blocking');
+    expect(promoted.blocking).toBe(true);
+    expect(promoted.severity).toBe('CRITICAL');
+
+    // Explicit --all-specialists overrides the >300L cap while --force without --all-specialists records the cap reason
+    const capArgs = {
+      diffLines: 400,
+      changedPaths: [
+        'src/auth/login.ts',
+        'migrations/001.sql',
+        'src/api/routes.ts',
+        'src/ui/Button.tsx',
+        'src/cache/store.ts',
+        'src/workflow/state-machine.ts',
+      ],
+      scope: {
+        SCOPE_AUTH: true,
+        SCOPE_MIGRATIONS: true,
+        SCOPE_API: true,
+        SCOPE_FRONTEND: true,
+        SCOPE_BACKEND: true,
+        SCOPE_STATE_MACHINE: true,
+      },
+      forceSpecialists: ['testing'],
+    };
+    const cappedForced = selectDiffTriggeredSpecialists(capArgs);
+    expect(cappedForced.selected.filter((s) => s.name !== 'red-team').length).toBe(4);
+    expect(cappedForced.skipped.find((s) => s.name === 'testing')?.reason).toContain('--all-specialists');
+    const overrideAll = selectDiffTriggeredSpecialists({ ...capArgs, allSpecialists: true });
+    expect(overrideAll.selected.map((s) => s.name)).toContain('testing');
+    expect(overrideAll.selected.filter((s) => s.name !== 'red-team').length).toBeGreaterThan(4);
+
     // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
     const sharedAdvisory = verifyAndDeduplicateFindings([
       {
@@ -1235,8 +1280,12 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(armyDoc).toContain('DIFF_LINES > 300');
     expect(armyDoc).toContain('at most 4');
     expect(armyDoc).toContain('gstack-review-precision select');
-    expect(armyDoc).toContain('--scope "SCOPE_BACKEND=$SCOPE_BACKEND"');
-    expect(dispatchDoc).toContain('--scope "SCOPE_BACKEND=$SCOPE_BACKEND"');
+    expect(armyDoc).toContain('--diff-lines <DIFF_LINES>');
+    expect(armyDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
+    expect(armyDoc).not.toContain('--diff-lines "$DIFF_LINES"');
+    expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
+    expect(dispatchDoc).toContain('--scope "SCOPE_BACKEND=<val>"');
+    expect(dispatchDoc).not.toContain('--diff-lines "$DIFF_LINES"');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
     expect(skillDoc).toContain('over: 200, names: [red-team]');

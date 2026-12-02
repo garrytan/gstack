@@ -438,6 +438,106 @@ describe('checkContract is a pure function of the transcript', () => {
       status: 'missing',
       detail: 'selected security, testing; no Agent dispatch for security, testing',
     });
+
+    // Non-selector Bash cat output with a sample report must NEVER override an earlier selection (Astra #1)
+    const catSampleReport = [
+      tool('cat2', 'Bash', { command: 'cat sample-report.md' }),
+      result('cat2', 'Specialists dispatched: none.\nSelected specialists: none.'),
+    ];
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...catSampleReport,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for security, testing',
+    });
+
+    // Assistant past-tense recap ("Specialists dispatched: security.") must NEVER overwrite an earlier commitment (Astra #2)
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security, testing.'),
+      ...directSec,
+      say('Specialists dispatched: security.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+
+    // Direct-dispatch fallback enforces required SCOPE_* domains and never fires on custom non-/review contracts (Astra #3)
+    const authScope120 = [
+      tool('sc1', 'Bash', { command: 'echo scope' }),
+      result('sc1', 'SCOPE_AUTH=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 120'),
+    ];
+    expect(check([slash('review'), ...authScope120, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security; no Agent dispatch for security',
+    });
+    const customContract: Contract = {
+      version: 1,
+      items: [{ id: 'reviewers', kind: 'selected_specialists_dispatched', marker: 'Assigned N reviewers:' }],
+    };
+    expect(checkContract(
+      parseTranscript([slash('review'), ...directSec, ...adv, report].join('\n')),
+      'review',
+      customContract,
+    ).items[0].detail).toBe('no specialist selection line found');
+
+    // Small-diff skip still enforces SCOPE_STATE_MACHINE=true (Astra #4), and scoped >=50L diffs reject variant skips (red-team#2)
+    expect(check([
+      slash('review'),
+      ...smBash,
+      say('Small diff (24 lines) — skipping specialists.'),
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+    const scoped150 = [
+      tool('sc2', 'Bash', { command: 'echo scope' }),
+      result('sc2', 'SCOPE_AUTH=true\nSCOPE_BACKEND=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 150'),
+    ];
+    expect(check([slash('review'), ...scoped150, say('No specialists needed for this diff.'), ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'no specialist selection line found',
+    });
+
+    // Mid-line counted selection requires every listed dispatch (specialist-batched#1)
+    expect(check([
+      slash('review'),
+      say('Step 4.5 — Dispatching 3 specialists: security, testing, performance.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing, performance; no Agent dispatch for testing, performance',
+    });
+
+    // Parenthesized red-team counts toward declared N and stays required (red-team#3 / adversarial-native#1)
+    const big400 = [tool('d400', 'Bash', { command: 'echo scope' }), result('d400', 'DIFF_LINES: 400')];
+    const perf = agent('p1', 'Performance specialist', 'Read review/specialists/performance.md');
+    const rt = agent('rt2', 'Red Team', 'Read review/specialists/red-team.md');
+    expect(checkContract(
+      parseTranscript([
+        slash('review'),
+        ...big400,
+        say('Dispatching 4 specialists: security, testing, performance (red-team runs after the batch).'),
+        ...directSec,
+        ...directTest,
+        ...perf,
+        ...rt,
+        ...adv,
+        report,
+      ].join('\n')),
+      'review',
+      reviewWithLargeDiff,
+    ).met).toBe(true);
   });
 
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {

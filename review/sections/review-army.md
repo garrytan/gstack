@@ -38,7 +38,7 @@ echo "TEST_FW: ${TEST_FW:-unknown}"
 
 ### Select specialists
 
-Select ONLY domain-triggered specialists from the scope signals and changed files (aligned with `references/specialist-dispatch.md`). When available, run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "<csv>" --scope "SCOPE_BACKEND=$SCOPE_BACKEND" --scope "SCOPE_FRONTEND=$SCOPE_FRONTEND" --scope "SCOPE_MIGRATIONS=$SCOPE_MIGRATIONS" --scope "SCOPE_API=$SCOPE_API" --scope "SCOPE_AUTH=$SCOPE_AUTH" --scope "SCOPE_STATE_MACHINE=$SCOPE_STATE_MACHINE"` to compute the domain-matched, capped list deterministically (skip if absent in stripped bundles).
+Select ONLY domain-triggered specialists from the scope signals and changed files (aligned with `references/specialist-dispatch.md`). When available, run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <DIFF_LINES> --paths "<csv>" --scope "SCOPE_BACKEND=<val>" --scope "SCOPE_FRONTEND=<val>" --scope "SCOPE_MIGRATIONS=<val>" --scope "SCOPE_API=<val>" --scope "SCOPE_AUTH=<val>" --scope "SCOPE_STATE_MACHINE=<val>"` substituting the Step 2 values (plus any prompt `--force <name>` or `--all-specialists` flags) to compute the domain-matched, capped list deterministically (skip if absent in stripped bundles).
 
 **Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists (print `Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch only `red-team` so the large-diff contract stays met.
 
