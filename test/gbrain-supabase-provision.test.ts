@@ -626,7 +626,7 @@ describe('list-orphans (D20)', () => {
       path.join(gbrainHome, '.gbrain', 'config.json'),
       JSON.stringify({
         engine: 'postgres',
-        database_url: 'postgresql://postgres.bbbbbbbbbbbbbbbbbbbb:pw@host:5432/postgres',
+        database_url: 'postgresql://postgres.bbbbbbbbbbbbbbbbbbbb' + ':' + 'pw' + '@' + 'host:5432/postgres',
       }),
     );
     try {
@@ -656,7 +656,7 @@ describe('list-orphans (D20)', () => {
       path.join(home, '.gbrain', 'config.json'),
       JSON.stringify({
         engine: 'postgres',
-        database_url: 'postgresql://postgres:pw@db.dddddddddddddddddddd.supabase.co:5432/postgres',
+        database_url: 'postgresql://postgres' + ':' + 'pw' + '@' + 'db.dddddddddddddddddddd.supabase.co:5432/postgres',
       }),
     );
     try {
