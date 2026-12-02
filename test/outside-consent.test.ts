@@ -183,6 +183,14 @@ describe('API sends: gstack-outside-voice and the unattended runner', () => {
       const r = await outsideVoice(f, path.join(f.dir, 'prompt.md'), path.join(f.dir, 'out.md'));
       expect([r.status, requests - before]).toEqual([3, 0]);
       expect(r.stdout).toContain('OUTSIDE_STATUS: not_run reason=consent_missing provider=api');
+      const bashSend = sh([path.join(BIN, 'gstack-codex-probe'), 'run-with-timeout', '5', 'codex', 'exec'], f.env);
+      expect(bashSend.status).toBe(3);
+      expect(bashSend.stderr).toContain(CONSENT_MARKER);
+      expect(f.count()).toBe(0);
+      const bashProbe = sh([path.join(BIN, 'gstack-codex-probe'), 'probe-model', 'exec'], f.env);
+      expect(bashProbe.status).toBe(3);
+      expect(bashProbe.stdout).toContain('CODEX_PROBE_STATE: disabled');
+      expect(f.count()).toBe(0);
     }
     const f = fixture('enabled');
     fs.writeFileSync(path.join(f.dir, 'prompt.md'), 'repository content');

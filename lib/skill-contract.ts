@@ -763,33 +763,33 @@ export interface CheckResult {
 const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(>])--no-voice(?=$|[\s"'`),.:;<])/i;
 const CODEX_MODE_DISABLED_RE = /(?:^|[\s"'`(>])CODEX_MODE\s*[=:]\s*disabled(?=$|[\s"'`),.:;<])/i;
 const COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
-const NEGATED_OPT_PREFIX = /\b(?:not|don'?t|do\s+not|never|without|avoid|ignore|why\s+(?:is|does|was))\b[^\n.;!?]{0,24}$/i;
+const NEGATED_OPT_PREFIX = /\b(?:not|don'?t|do\s+not|never|without|avoid|ignore|why\s+(?:is|does|was)|bug\s+is\s+that|fix\s+that)\b[^\n.;!?]{0,24}$/i;
+const NARRATIVE_OPT_SUFFIX = /^\s+(?:is|was|gets?|are|were)\s+(?:ignored|broken|missing|dropped|rejected|waived)\b/i;
 
-function matchFlagUnnegated(text: string, re: RegExp, allowNegationCheck: boolean): boolean {
-  const m = re.exec(text);
-  if (!m) return false;
-  if (!allowNegationCheck) return true;
-  const before = text.slice(Math.max(0, m.index - 40), m.index);
-  return !NEGATED_OPT_PREFIX.test(before);
+function matchFlagInvocation(text: string, re: RegExp): boolean {
+  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
+  const globalRe = new RegExp(re.source, flags);
+  for (const m of text.matchAll(globalRe)) {
+    const idx = m.index ?? 0;
+    const before = text.slice(Math.max(0, idx - 40), idx);
+    const after = text.slice(idx + m[0].length, idx + m[0].length + 40);
+    if (!NEGATED_OPT_PREFIX.test(before) && !NARRATIVE_OPT_SUFFIX.test(after)) return true;
+  }
+  return false;
 }
 
-function flagReasonFromText(text: string, strictArgs: boolean): string | undefined {
-  if (matchFlagUnnegated(text, NO_VOICE_FLAG_RE, !strictArgs)) return '--no-voice';
-  if (matchFlagUnnegated(text, CODEX_MODE_DISABLED_RE, !strictArgs)) return 'CODEX_MODE=disabled';
+function flagReasonFromUserText(text: string): string | undefined {
+  if (matchFlagInvocation(text, NO_VOICE_FLAG_RE)) return '--no-voice';
+  if (matchFlagInvocation(text, CODEX_MODE_DISABLED_RE)) return 'CODEX_MODE=disabled';
   return undefined;
 }
 
 function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad, env?: NodeJS.ProcessEnv): string | undefined {
-  const loadEvent = events[load.at];
-  if (loadEvent && isToolUse(loadEvent) && typeof loadEvent.input.args === 'string') {
-    const r = flagReasonFromText(loadEvent.input.args, true);
-    if (r) return r;
-  }
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
     if (e.kind === 'prompt') {
       const cmdArgs = COMMAND_ARGS_RE.exec(e.text);
-      const r = cmdArgs ? flagReasonFromText(cmdArgs[1], true) : flagReasonFromText(e.text, false);
+      const r = flagReasonFromUserText(cmdArgs ? cmdArgs[1] : e.text);
       if (r) return r;
       break;
     }

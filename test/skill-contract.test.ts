@@ -584,16 +584,15 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(promptFlagRes.waived).toEqual(['outside-voice']);
       expect(promptFlagRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
 
-      // --no-voice in Skill tool args auto-waives
-      const skillArgsRes = checkContract(
+      // Model-only --no-voice in Skill tool args without user prompt intent does NOT self-waive
+      const modelOnlyArgsRes = checkContract(
         parseTranscript([user('Review my branch'), tool('sk1', 'Skill', { skill: 'review', args: '--no-voice' }), say('Pre-Landing Review: No issues found.')].join('\n')),
         'review',
         ovContract,
         { env: { GSTACK_STATE_ROOT: enabledState } },
       );
-      expect(skillArgsRes.met).toBe(true);
-      expect(skillArgsRes.waived).toEqual(['outside-voice']);
-      expect(skillArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+      expect(modelOnlyArgsRes.met).toBe(false);
+      expect(modelOnlyArgsRes.missing).toEqual(['outside-voice']);
 
       // GSTACK_NO_VOICE=1 env auto-waives
       const envFlagRes = checkContract(
@@ -638,15 +637,16 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(slashArgsRes.waived).toEqual(['outside-voice']);
       expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
 
-      // Negated prose mentioning --no-voice does NOT waive
-      const negatedProseRes = checkContract(
-        parseTranscript([user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
-        'review',
-        ovContract,
-        { env: { GSTACK_STATE_ROOT: enabledState } },
-      );
-      expect(negatedProseRes.met).toBe(false);
-      expect(negatedProseRes.missing).toEqual(['outside-voice']);
+      // Negated prose or narrative mention (plain prompt or slash <command-args>) does NOT waive
+      for (const lines of [
+        [user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'do not use --no-voice; run the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [user('the bug is that --no-voice is ignored on this branch'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });
+        expect(res.met).toBe(false);
+        expect(res.missing).toEqual(['outside-voice']);
+      }
 
       // Pure checkContract without opts.env ignores ambient config/env (preserves historical report replay)
       const pureRes = checkContract(

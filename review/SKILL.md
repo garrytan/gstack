@@ -120,16 +120,16 @@ Read diff/callers/guards. Interactive: `full-workflow.md`; read-only/stripped: s
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 4: Critical pass (core review)
-Block (`CRITICAL`, `blocking: yes`) only if it fails a test, breaks prod, or loses data/secrets (4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is fine.
-- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, uncapped spend (4 gates) never downgrade to `INFORMATIONAL`.
+Block (`CRITICAL`, `blocking: yes`) only if it would fail a test, break production, or lose data or secrets (4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is fine.
+- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, uncapped spend (4 gates) stay `CRITICAL`.
 - **Broken CLI/API contract = `CRITICAL`:** ignored/misparsed flag/arg, wrong precedence, or exit `0` on failure on a shipped path (4 gates) stays blocking.
-- **One root cause = one `CRITICAL`:** merge duplicates/overlaps or findings sharing one fix into ONE canonical `CRITICAL` (`primary:line (also: secondary:line)`).
+- **One root cause = one `CRITICAL`:** merge duplicates/overlaps or same-fix hits into ONE canonical `CRITICAL` (`primary:line (also: secondary:line)`).
 
 **Evidence-Backed Blocker Gate (ALL 4):**
-1. Exact `path:line` on primary & secondary paths (no file-only).
-2. Verbatim quote from disk.
-3. Reachable trigger + trace proving bug/broken contract.
-4. Callers, validators, types, framework metadata checked.
+1. Exact `path:line` primary/secondary (no file-only).
+2. Verbatim quote on disk.
+3. Reachable trigger + trace proving bug/contract break.
+4. Callers, validators, types, metadata checked.
 
 **Never block on:** speculation, style nits, unreached null checks, invented restrictions, duplicates, fixed bugs.
 **Read-Only Sandbox Calibration:** code-traced bugs (4 gates) **stay `blocking: yes` (`CRITICAL`)** without tests; drop guesses.
@@ -142,12 +142,12 @@ Block (`CRITICAL`, `blocking: yes`) only if it fails a test, breaks prod, or los
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-read each `path:line` on disk, drop bad premises, merge duplicates. When findings exist, pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if `NO FINDINGS` or stripped).
+**Pre-Report Self-Verify & Dedup:** re-read each `path:line` on disk, drop bad premises, merge duplicates. Pipe findings JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if `NO FINDINGS` or stripped).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE — why|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only/stripped: report and stop. Interactive: finish 4.7 QA & 4.8 adversarial first.
+Read-only/stripped: report and stop. Interactive: finish Step 4.7 QA & Step 4.8 adversarial first.
 > **STOP.** Before reusing explicitly skipped shared-code advice (Step 5.0), Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

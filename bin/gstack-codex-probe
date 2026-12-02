@@ -312,7 +312,19 @@ _gstack_codex_consent() {
   # Same read as `gstack-config get --stored codex_reviews`, in a subshell
   # with the state-root helper's builtins only, so no caller state changes.
   [ "${1:-0}" = 1 ] && return 0
-  local _out _detail
+  local _env_no_voice _env_codex_mode _out _detail=""
+  _env_no_voice=$(printf '%s' "${GSTACK_NO_VOICE:-}" | tr '[:upper:]' '[:lower:]')
+  _env_codex_mode=$(printf '%s' "${CODEX_MODE:-}" | tr '[:upper:]' '[:lower:]')
+  if [ "$_env_no_voice" = "1" ] || [ "$_env_no_voice" = "true" ]; then
+    _detail="--no-voice"
+  elif [ "$_env_codex_mode" = "disabled" ]; then
+    _detail="CODEX_MODE=disabled"
+  fi
+  if [ -n "$_detail" ]; then
+    echo "outside review: not run (outside reviews are turned off (codex_reviews=disabled) or the gstack config could not be read, so no repository content was sent ($_detail)). Fix: gstack-config set codex_reviews enabled (or make config.yaml readable), then re-run; /codex and /claude-code still run when you ask for them (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing)." >&2
+    echo "OUTSIDE_CONSENT: consent_missing" >&2
+    return 3
+  fi
   _out=$(
     . "$_GSTACK_CODEX_BIN/gstack-state-root.sh" 2>/dev/null || { printf 'unreadable:the gstack state-root helper could not be loaded'; exit 0; }
     gstack_state_root_select; gstack_legacy_root_select
@@ -999,6 +1011,11 @@ _gstack_codex_main() {
     check-sandbox) [ "$#" -eq 0 ] || { _gstack_codex_usage >&2; return 64; }; _gstack_codex_sandbox_preflight >&2 ;;
     probe-model)
       _gstack_codex_kind_args "$@" || { _gstack_codex_usage >&2; return 64; }
+      case "$(printf '%s' "${GSTACK_NO_VOICE:-}" | tr '[:upper:]' '[:lower:]'):$(printf '%s' "${CODEX_MODE:-}" | tr '[:upper:]' '[:lower:]')" in
+        1:*|true:*|*:disabled)
+          echo "CODEX_PROBE_STATE: disabled"
+          return 3 ;;
+      esac
       if [ -n "$_GSTACK_CODEX_ARG_MODEL" ] && ! _gstack_codex_select_model "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_MODEL"; then
         echo "MODEL_UNUSABLE"
         echo "HINT: the requested Codex model is not a valid model id; fix it as described above."
