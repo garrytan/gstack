@@ -58,7 +58,7 @@ export function recordSection(text: string, name: string): string[] | undefined 
 
 /** The ship sections each step reads (ship/sections/manifest.json); conditional ones (apple-release, measure, greptile, shared-code-reuse, handoff) load only when their trigger fires. */
 const STEP_SECTIONS: Record<string, string[]> = {
-  '0': ['preflight'], '1': ['preflight'], '2': ['preflight'], '3': ['preflight'],
+  '0.9': ['preflight'], '1': ['preflight'], '2': ['preflight'], '3': ['preflight'],
   '4': ['tests'], '5': ['tests'], '6': ['tests'], '6.5': ['greptile-early'], '7': ['test-coverage'], '8': ['plan-completion'], '9': ['review-army'],
   '11': ['adversarial'], '11.5': ['release-prep'], '12': ['release-prep'], '13': ['changelog'], '14': ['release-prep'], '14.5': ['release-prep', 'documentation'], '15': ['release-prep'],
   '16': ['verify-and-push'], '17': ['verify-and-push'], '18': ['verify-and-push', 'pr-body', 'capy-pr'], '19': ['pr-body', 'capy-pr'], '20': ['verify-and-push'], '21': ['verify-and-push'], '22': ['verify-and-push'],
@@ -79,12 +79,19 @@ export function readRanges(from: string, to: string, root = SKILL_ROOT): string[
   const out: string[] = [];
   const skill = read('ship/SKILL.md');
   if (skill) {
-    const bounds = skill.flatMap((l, i) => /^(# |## (Step |Section |Important Rules))/.test(l) ? [i] : []);
+    const bounds = skill.flatMap((l, i) => /^(# |## (Steps? |Section |Important Rules))/.test(l) ? [i] : []);
     const end = (i: number) => bounds.find(k => k > i) ?? skill.length;
+    const stepRangeMatches = (l: string): boolean => {
+      const single = /^## Step ([\d.]+):/.exec(l)?.[1];
+      if (single) return steps.has(single);
+      const range = /^## Steps ([\d.]+)[–-]([\d.]+):/.exec(l);
+      if (!range) return false;
+      const lo = Number(range[1]), hi = Number(range[2]);
+      return [...steps].some(s => { const n = Number(s); return n >= lo && n <= hi; });
+    };
     const rs: [number, number][] = [];
     skill.forEach((l, i) => {
-      const step = /^## Step ([\d.]+):/.exec(l)?.[1];
-      if (l.startsWith('# Ship:') || (step && steps.has(step)) || l.startsWith('## Section self-check') || l.startsWith('## Important Rules')) rs.push([i + 1, end(i)]);
+      if (l.startsWith('# Ship:') || stepRangeMatches(l) || l.startsWith('## Section self-check') || l.startsWith('## Important Rules')) rs.push([i + 1, end(i)]);
     });
     out.push(`READ: ship/SKILL.md:${line(rs)}`);
   }

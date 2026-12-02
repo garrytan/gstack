@@ -44,9 +44,16 @@ describe('the handoff brief names only the segment\'s sections', () => {
   });
 
   test('a grandchild segment names only the sections of its own steps', () => {
+    expect(segmentSections('0.9', '0.9')).toEqual(['preflight']);
     expect(segmentSections('9', '11.5')).toEqual(['review-army', 'adversarial', 'release-prep']);
     expect(segmentSections('19', '22')).toEqual(['pr-body', 'capy-pr', 'verify-and-push']);
-    expect(segmentSections('1', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'review-army', 'adversarial', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
+    expect(segmentSections('0.9', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'review-army', 'adversarial', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
+  });
+
+  test('a Step 0.9-only handoff includes ship/sections/preflight.md and Steps 0-3 skeleton lines', () => {
+    const seg = briefFor('0.9', '0.9');
+    expect(seg).toContain('READ: ship/sections/preflight.md:1-');
+    expect(readSection(seg)).toContain('preflight.md');
   });
 
   // Value: protects=a handoff child reads exact line ranges: never ship/SKILL.md's preamble, the section index or another segment's steps, and every review section whole, so its reviewer briefs are the section's own text; fails_when=the brief names files without ranges, a range starts at line 1 of SKILL.md, a review section is cut, or a gate heading falls outside the ranges;

@@ -12,9 +12,9 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 187.2 KB (~45,718 tok) | ~2,715 tok | ~13,217 tok (`/plan-ceo-review`) |
+| **Core (`core`)** | 10 | 8.5 KB (~2,194 tok) | 188.0 KB (~45,922 tok) | ~2,731 tok | ~13,217 tok (`/plan-ceo-review`) |
 | **Opt-in (`opt-in`)** | 51 | 24.8 KB (~6,377 tok) | 1.1 MB (~276,951 tok) | ~4,590 tok | ~18,832 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.3 MB (~322,669 tok) | ~4,467 tok | ~18,832 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 61 | 33.4 KB (~8,571 tok) | 1.3 MB (~322,873 tok) | ~4,467 tok | ~18,832 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 50 opt-in skills omitted), cutting passive session-start frontmatter by ~6,306 tok (74%) vs all 61 shipped top-level skills (pack membership alone: 10 core vs 61 total is ~6,377 tok, 74%).
 
@@ -84,11 +84,11 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,072 tok); +1.4 KB preamble | ~30,720 tok | ~76,800 tok | pending counted run |
 | `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,744 tok); +1.4 KB preamble | ~27,440 tok | ~68,600 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 3](#measured-eval-notes)) |
-| `/autoplan` | core | 1.6 KB (~410 tok) | 10.9 KB (~2,686 tok); +1.4 KB preamble | ~26,860 tok | ~67,150 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 4](#measured-eval-notes)) |
+| `/autoplan` | core | 1.6 KB (~410 tok) | 11.1 KB (~2,718 tok); +1.4 KB preamble | ~27,180 tok | ~67,950 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 4](#measured-eval-notes)) |
+| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 11.0 KB (~2,700 tok); +1.4 KB preamble | ~27,000 tok | ~67,500 tok | pending counted run |
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,665 tok) | ~26,650 tok | ~66,625 tok | pending counted run |
 | `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,642 tok) | ~26,420 tok | ~66,050 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
-| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 10.3 KB (~2,528 tok); +1.4 KB preamble | ~25,280 tok | ~63,200 tok | pending counted run |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 10.3 KB (~2,526 tok); +1.4 KB preamble | ~25,260 tok | ~63,150 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 7.8 KB (~1,916 tok); +1.4 KB preamble | ~19,160 tok | ~47,900 tok | pending counted run |

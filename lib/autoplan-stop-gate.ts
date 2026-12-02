@@ -34,10 +34,12 @@ const GATE_RENDER = /gstack-gate["']?\s+render(?:\s|$)/;
 const GATE_FILE = /(?:^|[\\/])gate\.json$/;
 const RUNNER = /(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:bun\s+(?:-\S+\s+)*)?["']?(?:[^\s"';&|]*[\\/])?gstack-autoplan(?:\.ts)?["']?\s+(?:next|submit|answer|export)(?:\s|$)/;
 const CEO_ONLY_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=reviewed\b/;
+const SMALL_FEATURE_NOOP = /^\s*true\s+autoplan-small-feature\s*$/;
+const SMALL_FEATURE_END = /GSTACK_RESULT:\s*skill=autoplan\s+status=small-feature\b/;
 const AGENT_TOOLS = /^(?:Agent|Task)$/;
 
 export interface RunCheck {
-  mode: 'full' | 'ceo-only' | 'runner';
+  mode: 'full' | 'ceo-only' | 'runner' | 'small-feature';
   /** the applicable phases in order, or null when Phase 0 has not run scope */
   phases: Phase[] | null;
   /** phases whose driver section was Read */
@@ -94,8 +96,6 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
   const uses = run.filter((e): e is ToolUse => e.kind === 'tool_use');
   const bash = uses.filter(u => u.name === 'Bash' && typeof u.input.command === 'string' && ok(u));
 
-  const mode: RunCheck['mode'] = bash.some(u => RUNNER.test(u.input.command)) ? 'runner' : isCeoOnly(load, t.events) ? 'ceo-only' : 'full';
-
   let phases: Phase[] | null = null;
   for (const u of bash) {
     const m = SNAPSHOT.exec(u.input.command);
@@ -103,7 +103,18 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
     const out = jsonObject(results.get(u.id)!.text);
     phases = scopePhases(m[1] === 'init' ? out?.scope : out) ?? phases;
   }
+  const askAt = uses.findIndex(u => u.name === 'AskUserQuestion' && ok(u));
+  const askEventAt = askAt >= 0 ? run.indexOf(uses[askAt]!) : -1;
+  const smallNoop = askEventAt >= 0 ? bash.find(u => SMALL_FEATURE_NOOP.test(u.input.command) && run.indexOf(u) > askEventAt) : undefined;
+  const mode: RunCheck['mode'] = bash.some(u => RUNNER.test(u.input.command))
+    ? 'runner'
+    : isCeoOnly(load, t.events)
+      ? 'ceo-only'
+      : (!phases && smallNoop)
+        ? 'small-feature'
+        : 'full';
   if (mode === 'ceo-only') phases = ['ceo'];
+  if (mode === 'small-feature') phases = [];
 
   const entered = [...new Set(uses.flatMap(u => (u.name === 'Read' && ok(u) ? [PHASE_READ.exec(String(u.input.file_path ?? ''))?.[1] as Phase | undefined] : []).filter((p): p is Phase => !!p)))];
 
@@ -147,6 +158,7 @@ export function checkRun(t: Transcript, load: SkillLoad): RunCheck {
     else missing = phases.find(p => !published.includes(p)) ?? null;
     if (!missing && mode === 'full' && !gate) missing = 'gate';
     if (!missing && mode === 'ceo-only' && !run.some(e => e.kind === 'text' && CEO_ONLY_END.test(e.text))) missing = 'end';
+    if (!missing && mode === 'small-feature' && !run.slice(run.indexOf(smallNoop!) + 1).some(e => e.kind === 'text' && SMALL_FEATURE_END.test(e.text))) missing = 'end';
   }
   return { mode, phases, entered, published, uncounted, reported: reportsIn(run), reportedSinceLast: reportsIn(run.slice(from)), gate, missing, pendingAgents };
 }
@@ -192,7 +204,9 @@ export function missingStep(c: RunCheck): string {
   const m = c.missing;
   if (m === 'scope') return '/autoplan is not done: Phase 0 has not run scope, so no review phase has started. Run Phase 0 now (bun "<SNAPSHOT_TOOL>" init ...), then run every applicable phase in order in this turn.';
   if (m === 'gate') return '/autoplan is not done: every applicable phase published, but the Phase 4 Final Approval Gate is not written. Read autoplan/sections/tasks-aggregator.md, write $_AP/gate.json and run gstack-gate render on it, then present the gate.';
-  if (m === 'end') return '/autoplan --ceo-only is not done: Phase 1 published, but the run has not finished. Write $_AP/ceo-review.md as the --ceo-only section says and end with: GSTACK_RESULT: skill=autoplan status=reviewed run=<absolute $_AP>';
+  if (m === 'end') return c.mode === 'small-feature'
+    ? '/autoplan small-feature fast-path is not done: end with GSTACK_RESULT: skill=autoplan status=small-feature'
+    : '/autoplan --ceo-only is not done: Phase 1 published, but the run has not finished. Write $_AP/ceo-review.md as the --ceo-only section says and end with: GSTACK_RESULT: skill=autoplan status=reviewed run=<absolute $_AP>';
   if (!m) return '';
   const uncounted = c.uncounted.length
     ? [`Not counted: ${c.uncounted.map(u => `true autoplan-published ${u.phase} (${u.why === 'no-report' ? 'no report before it' : `out of order: ${u.due ? label(u.due) : 'another phase'} was due`})`).join(', ')}.`]

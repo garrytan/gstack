@@ -65,7 +65,7 @@ STOP blocks advancement until the stated repair/resume route clears; answer ever
 
 **Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1's carry binds a receipt to HEAD; Steps 12, 17 and 19 prevent duplicate bumps, pushes and PRs, never verification. Keep one private Markdown invocation record outside the tree.
 
-**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks a pass (`NO FINDINGS` is complete; 2-round cap under `frozen`). Auto-escalation: `gstack-models classify --git-diff --base origin/<base>`. **Budget:** `--token-cap` / `--resume` / `--continue` → `gstack-ship-budget start`, `check` (obey `verdict=`), `close`, and read `sections/budget-handoff.md`. Third-party actions & pre-flight live in `sections/preflight.md`.
+**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks a pass (`NO FINDINGS` is complete; 2-round cap under `frozen`). An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Auto-escalation: `gstack-models classify --git-diff --base origin/<base>` (bounded by `gstack-ship-budget` / `cap_usd` 25–100 USD/leg, `max_hops: 2`). **Budget:** `--token-cap` / `--resume` / `--continue` → `gstack-ship-budget start`, `check` (obey `verdict=`), `close`, and read `sections/budget-handoff.md`.
 
 ## Section index — Read each section when its situation applies
 
@@ -80,7 +80,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5) | `sections/greptile-early.md` |
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
-| auditing plan completion and scope drift (Step 8) | `sections/plan-completion.md` |
+| auditing plan completion, verification, and scope drift (Step 8) | `sections/plan-completion.md` |
 | pre-landing review and specialist dispatch (Step 9) | `sections/review-army.md` |
 | exploratory QA before Fix-First (Step 9.2.1) | Use the QA Read directive in `sections/review-army.md` |
 | reusing explicitly skipped shared-code advice (Step 9.3) | `sections/shared-code-reuse.md` |
@@ -96,6 +96,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | a token cap is set or verdict=delegate printed (Step 1 on) | `sections/budget-handoff.md` |
 
 ## Steps 0–3: Pre-flight, Distribution & Base Merge
+If the ask is App Store/TestFlight distribution for an Apple app, read `sections/apple-release.md` first — Store distribution proceeds through that adapter from the current branch. The branch gate and repository-landing pipeline apply only to repository-landing asks: If on the base branch or the repo's default branch, **abort**: "You're on the base branch. Ship from a feature branch."
 > **STOP.** Before starting Steps 0–3 (pre-flight, dashboard, distribution, base merge), Read `~/.claude/skills/gstack/ship/sections/preflight.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
@@ -106,7 +107,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before auditing test coverage of the diff (Step 7), Read `~/.claude/skills/gstack/ship/sections/test-coverage.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before auditing plan completion and scope drift (Step 8), Read `~/.claude/skills/gstack/ship/sections/plan-completion.md` and execute it
+> **STOP.** Before auditing plan completion, verification, and scope drift (Step 8), Read `~/.claude/skills/gstack/ship/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before pre-landing review and specialist dispatch (Step 9), Read `~/.claude/skills/gstack/ship/sections/review-army.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
@@ -116,10 +117,12 @@ sections. Read a section in full before doing its step; do not work from memory.
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit
+Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
 > **STOP.** Before binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15), Read `~/.claude/skills/gstack/ship/sections/release-prep.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 16–22: Verification Gate, Push, PR & Terminal Line
+Step 18 prepares metadata; The pr-body section prepares the title from that result.
 > **STOP.** Before Step 16 Verification Gate, Step 17 Push, Step 18 lookup, Steps 20–22, Read `~/.claude/skills/gstack/ship/sections/verify-and-push.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

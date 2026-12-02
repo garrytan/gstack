@@ -1205,6 +1205,16 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           host,
         );
       }
+      // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
+      // roots, so the committed context-bill doc always describes the source tree.
+      if (host === 'claude') {
+        emit(
+          path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
+          generateContextBillDoc(ROOT),
+          'context-bill',
+          host,
+        );
+      }
 
       if (host === 'openclaw') {
         for (const variant of ['lite', 'full', 'plan'] as const) {
@@ -1281,11 +1291,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   }
   try {
     emit(path.join(options.outputRoot, DOCTOR_COMPONENTS_RELPATH), renderDoctorComponentsSh(), 'doctor-components');
-  } catch (error) {
-    failed(error);
-  }
-  try {
-    emit(path.join(options.outputRoot, CONTEXT_BILL_RELPATH), generateContextBillDoc(ROOT), 'context-bill');
   } catch (error) {
     failed(error);
   }

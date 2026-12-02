@@ -278,6 +278,35 @@ describe('a --ceo-only run is checked at its own end line', () => {
   });
 });
 
+describe('small-feature fast-path (<=3 files scope gate)', () => {
+  const ASK = [tool('q1', 'AskUserQuestion', { questions: [{ header: 'Scope', question: '2 files — fast-path?' }] }), result('q1', 'A')];
+  const NOOP = [tool('sf1', 'Bash', { command: 'true autoplan-small-feature' }), result('sf1', '')];
+  const SF_END = say('Taking small-feature fast-path to /plan-eng-review.\nGSTACK_RESULT: skill=autoplan status=small-feature');
+
+  test('AskUserQuestion + true autoplan-small-feature + GSTACK_RESULT releases cleanly', () => {
+    const c = check([...LOADED, ...ASK, ...NOOP, SF_END]);
+    expect(c).toMatchObject({ mode: 'small-feature', phases: [], missing: null });
+    const out = json(stop([...LOADED, ...ASK, ...NOOP, SF_END]).stdout);
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toMatch(/^GSTACK_GATE autoplan-gate released session=sess-1 skill=autoplan /m);
+  });
+
+  test('true autoplan-small-feature without a preceding AskUserQuestion does not bypass Phase 0 scope', () => {
+    expect(check([...LOADED, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'scope' });
+  });
+
+  test('missing GSTACK_RESULT end line after true autoplan-small-feature blocks at end', () => {
+    const out = json(stop([...LOADED, ...ASK, ...NOOP, say('Fast-pathing now.')]).stdout);
+    expect(out.decision).toBe('block');
+    expect(out.reason).toContain('missing=end');
+    expect(out.reason).toContain('GSTACK_RESULT: skill=autoplan status=small-feature');
+  });
+
+  test('once Phase 0 scope has run, true autoplan-small-feature cannot cancel the full run', () => {
+    expect(check([...LOADED, ...init(), ...ASK, ...NOOP, SF_END])).toMatchObject({ mode: 'full', missing: 'ceo' });
+  });
+});
+
 describe('E2 replays (GST-1814): each phase publishes in order after its own report, and blocks before the first report never exhaust the run', () => {
   const DXRUN = [...LOADED, ...init({ dxRequired: true })];
   const WORKED = [...DXRUN, ...enter('ceo'), ...enter('dx'), ...enter('eng')];

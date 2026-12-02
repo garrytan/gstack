@@ -207,7 +207,7 @@ describe('ship parent decision rules', () => {
     expect(prBody).toContain('Coverage: {X}% value-weighted ({Y}% including {W} weakly covered paths)');
     expect(prBody).toContain('Test value: {K} tests written, {R} rejected by the authoring gate, {E} existing tests extended, {W} paths weakly covered (weak = ★, gate-failing or unrated).');
     expect(prBody).toContain('"1 test written", "1 existing test extended", "1 path weakly covered"');
-    const ship = read('ship/SKILL.md');
+    const ship = read('ship/sections/verify-and-push.md');
     expect(ship).toContain('"coverage_pct":COVERAGE_PCT,"coverage_schema":2,"coverage_pct_value":COVERAGE_PCT_VALUE,"weak_gaps":WEAK_GAPS,"tests_extended":TESTS_EXTENDED,"tests_rejected":TESTS_REJECTED,"regression_proof":REGRESSION_PROOF');
   });
 });

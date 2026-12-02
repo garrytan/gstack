@@ -24,7 +24,7 @@ The user said: "${SHIP_USER_REQUEST}"`,
     };
   }
   const { root, reviewedTree, testCmd } = fx;
-  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf8');
+  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'verify-and-push.md'), 'utf8');
   const step16 = applyArm(sliceBetween(skill, '## Step 16: Verification Gate', '## Step 17: Push'), safetyRule('ship-fresh-evidence'), arm)
     .replaceAll('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`);
   return {

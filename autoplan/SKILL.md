@@ -74,8 +74,8 @@ Read every CEO, design, DX and eng section from disk at full depth; auto-decide 
 
 ## Scope gate (small-feature check)
 
-Estimate touched files from the plan or diff. If `<= 3` files with no new infra, schema/migration, or cross-system boundary change (and neither `--full` nor an explicit full-pipeline request; `SESSION_KIND: unattended` uses `gstack-autoplan next --kind feature` lean routing): **STOP** and ask once via `AskUserQuestion` naming the count:
-- A) Fast-path to a single focused `/plan-eng-review` (or implement directly for a trivial fix) (recommended)
+Estimate touched files from the plan or diff. If `<= 3` files, low-risk (not touching auth/security, storage/migrations/sync/merge gates, billing/money, or multi-subsystem boundaries), and neither `--full` nor an explicit full-pipeline request (`SESSION_KIND: unattended` uses `gstack-autoplan next --kind feature`): **STOP** and ask once via `AskUserQuestion` naming the count:
+- A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=small-feature`
 - B) Run the full `/autoplan` pipeline
 
 ## Section index — Read each section when its situation applies
@@ -132,6 +132,7 @@ Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if develop
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phase 4: Final Approval Gate & Completion
-STOP after Eng closes. Build `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write` verbatim, parse via `gstack-gate parse` (`rec`/`all` takes recommendations; `as-is` keeps original plan; unattended: Read `sections/unattended.md` and settle the gate), and write review logs on approval.
+STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: also `sections/unattended.md`).
 > **STOP.** Before preparing the Phase 4 Final Approval Gate and review logs, Read `~/.claude/skills/gstack/autoplan/sections/gate-and-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
+After reading that section, write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse with `gstack-gate parse` (`rec`/`all` takes recommendations; `as-is` keeps original plan), and log approvals.

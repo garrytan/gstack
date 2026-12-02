@@ -44,7 +44,7 @@
       "id": "plan-completion",
       "file": "plan-completion.md",
       "title": "Plan completion + verification audit (subagent)",
-      "trigger": "auditing plan completion and scope drift (Step 8)"
+      "trigger": "auditing plan completion, verification, and scope drift (Step 8)"
     },
     {
       "id": "review-army",
