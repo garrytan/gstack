@@ -22,6 +22,7 @@ export type ReviewSeverity = 'CRITICAL' | 'INFORMATIONAL';
 
 export interface SecondaryPathAnchor { path: string; line?: number }
 export interface PathLineAnchor { path: string; line: number; role: 'primary' | 'secondary' }
+export type HelperTarget = string | { path: string; symbol: string };
 
 export interface CandidateFinding {
   id?: string; path: string; line?: number; severity: ReviewSeverity; summary: string;
@@ -32,7 +33,7 @@ export interface CandidateFinding {
   callerGuardEvidence?: string; caller_guard_evidence?: string; codeTracedProof?: boolean;
   testsExecuted?: boolean; sandboxReadOnly?: boolean; sandbox_read_only?: boolean;
   rootCauseKey?: string; root_cause_key?: string; advisory?: boolean; test_stub?: string;
-  evidence_paths?: string[]; helper_target?: string; fingerprint?: string; fix?: string;
+  evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
 }
 
 export type BlockerRejectionReason =
@@ -54,7 +55,7 @@ export interface CanonicalFinding {
   summary: string; quote: string; trigger?: string; executionTrace?: string;
   callerGuardEvidence?: string; calibratedReadOnly: boolean;
   downgradeReasons?: BlockerRejectionReason[]; advisory?: boolean; test_stub?: string;
-  evidence_paths?: string[]; helper_target?: string; fingerprint?: string; fix?: string;
+  evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
   rootCauseKey: string; explicitRootCauseKey?: string;
 }
 
@@ -171,6 +172,18 @@ function optStrArr(val: unknown): string[] | undefined | null {
   return Array.isArray(val) && val.every((x) => typeof x === 'string') ? (val as string[]) : null;
 }
 
+function optHelperTarget(val: unknown): HelperTarget | undefined | null {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.path === 'string' && obj.path.trim() && typeof obj.symbol === 'string' && obj.symbol.trim()) {
+      return { path: obj.path.trim(), symbol: obj.symbol.trim() };
+    }
+  }
+  return null;
+}
+
 function firstStr(...vals: Array<string | undefined>): string | undefined {
   for (const v of vals) if (v && v.trim()) return v;
   return undefined;
@@ -185,7 +198,7 @@ function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
     optStr(r.quote), optStr(r.trigger), optStr(r.executionTrace), optStr(r.execution_trace),
     optStr(r.trace), optStr(r.evidence), optStr(r.callerGuardEvidence), optStr(r.caller_guard_evidence),
     optStr(r.category), optStr(r.specialist), optStr(r.fix), optStr(r.rootCauseKey), optStr(r.root_cause_key),
-    optStr(r.test_stub), optStr(r.helper_target), optStr(r.fingerprint),
+    optStr(r.test_stub), optStr(r.fingerprint),
   ];
   const boolFields = [
     optBool(r.blocking), optBool(r.callerGuardChecked), optBool(r.caller_guard_checked),
@@ -193,11 +206,12 @@ function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
     optBool(r.sandbox_read_only), optBool(r.advisory),
   ];
   const evidencePaths = optStrArr(r.evidence_paths);
-  if (strFields.some((v) => v === null) || boolFields.some((v) => v === null) || evidencePaths === null) return null;
+  const helperTarget = optHelperTarget(r.helper_target);
+  if (strFields.some((v) => v === null) || boolFields.some((v) => v === null) || evidencePaths === null || helperTarget === null) return null;
   if (r.confidence !== undefined && (typeof r.confidence !== 'number' || !Number.isFinite(r.confidence))) return null;
   const secRaw = r.secondaryPaths !== undefined ? r.secondaryPaths : r.secondary_paths;
   if (secRaw !== undefined && !Array.isArray(secRaw)) return null;
-  const [quote, trigger, et, etS, tr, ev, cge, cgeS, category, specialist, fix, rck, rckS, testStub, helperTarget, fingerprint] = strFields as Array<string | undefined>;
+  const [quote, trigger, et, etS, tr, ev, cge, cgeS, category, specialist, fix, rck, rckS, testStub, fingerprint] = strFields as Array<string | undefined>;
   const [blocking, cgc, cgcS, ctp, te, sro, sroS, adv] = boolFields as Array<boolean | undefined>;
   // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on INFORMATIONAL.
   const advisory = raw.severity === 'CRITICAL' ? undefined : adv;
@@ -798,8 +812,18 @@ export function selectDiffTriggeredSpecialists(
   if (input.diffLines > LARGE_DIFF_CAP_THRESHOLD && !all) {
     const nonRedTeam = candidates.filter((c) => c.item.name !== 'red-team');
     if (nonRedTeam.length > LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) {
-      const forcedCount = nonRedTeam.filter((c) => c.isForced).length;
-      const autoBudget = Math.max(0, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS - forcedCount);
+      const forcedSorted = nonRedTeam
+        .filter((c) => c.isForced)
+        .sort((a, b) => domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name));
+      const keptForcedCount = Math.min(forcedSorted.length, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+      for (const drop of forcedSorted.slice(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS)) {
+        cappedOut.add(drop.item.name);
+        skipped.push({
+          name: drop.item.name,
+          reason: 'fan-out cap (>300 lines, max ' + String(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS) + ' matched specialists + red-team; pass --all-specialists to override)',
+        });
+      }
+      const autoBudget = Math.max(0, LARGE_DIFF_MAX_DOMAIN_SPECIALISTS - keptForcedCount);
       const autoSorted = nonRedTeam
         .filter((c) => !c.isForced)
         .sort((a, b) => domainPriority.indexOf(a.item.name) - domainPriority.indexOf(b.item.name));

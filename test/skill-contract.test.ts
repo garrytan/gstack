@@ -320,6 +320,47 @@ describe('checkContract is a pure function of the transcript', () => {
       reviewWithLargeDiff,
     );
     expect(withRedTeam.met).toBe(true);
+
+    // Unrelated direct dispatch must not cancel SCOPE_STATE_MACHINE=true requirement
+    expect(check([slash('review'), ...smBash, ...directTest, ...adv, report], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected state-machines; no Agent dispatch for state-machines',
+    });
+
+    // Small diff without SCOPE_STATE_MACHINE fails closed when no selection or skip line exists
+    const noScopeSmall = [tool('d30', 'Bash', { command: 'echo "DIFF_LINES: 30"' }), result('d30', 'DIFF_LINES: 30')];
+    expect(check([slash('review'), ...noScopeSmall, ...adv, report], 'review').items[0].detail).toBe('no specialist selection line found');
+
+    // Failed Agent launch (isError: true) never counts as dispatch coverage
+    const failedTest = [tool('sf', 'Agent', { description: 'Testing specialist', prompt: 'Apply testing checklist.' }), result('sf', 'Failed to start agent', true)];
+    expect(check([slash('review'), ...failedTest, ...adv, report], 'review').items[0].status).toBe('missing');
+
+    // Dashed per-item rationales keep every promised specialist and never silently truncate
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...adv,
+      report,
+    ], 'review').items[0]).toMatchObject({
+      status: 'missing',
+      detail: 'selected security, testing; no Agent dispatch for testing',
+    });
+    expect(check([
+      slash('review'),
+      say('Dispatching 2 specialists: security — permissions, testing — coverage.'),
+      ...directSec,
+      ...directTest,
+      ...adv,
+      report,
+    ], 'review').met).toBe(true);
+
+    // Git diff output containing example selection text never overrides a newer explicit skip
+    const diffWithExample = [
+      tool('gd', 'Bash', { command: 'git diff origin/main' }),
+      result('gd', 'diff --git a/test.ts b/test.ts\n@@ -1,2 +1,3 @@\n+Dispatching 1 specialists: security.'),
+    ];
+    expect(check([slash('review'), ...diffWithExample, say('Small diff (18 lines) — specialists skipped.'), ...adv, report], 'review').met).toBe(true);
   });
 
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {

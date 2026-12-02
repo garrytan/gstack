@@ -2,7 +2,7 @@
 
 `sections/review-army.md` and this matrix enforce the same domain-triggered selection, `>300L` fan-out cap, and `DIFF_LINES > 200` Red Team contract.
 
-Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <N> --paths <csv>` (skip if absent in stripped bundles).
+Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "<csv>" --scope "SCOPE_BACKEND=$SCOPE_BACKEND" --scope "SCOPE_FRONTEND=$SCOPE_FRONTEND" --scope "SCOPE_MIGRATIONS=$SCOPE_MIGRATIONS" --scope "SCOPE_API=$SCOPE_API" --scope "SCOPE_AUTH=$SCOPE_AUTH" --scope "SCOPE_STATE_MACHINE=$SCOPE_STATE_MACHINE"` (skip if absent in stripped bundles).
 
 ## Activation matrix
 

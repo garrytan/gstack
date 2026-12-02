@@ -1078,6 +1078,33 @@ describe('diff-triggered focused specialist selection', () => {
       confidence: 9,
       summary: 'cosmetic: reorder the safety gate comment',
     })).toContain('style_or_nit');
+
+    // >4 individual force flags stay capped at 4 domain specialists unless --all-specialists is passed
+    const fiveForced = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/orders.ts'],
+      diffLines: 320,
+      forceSpecialists: ['testing', 'security', 'design', 'api-contract', 'performance'],
+    });
+    const fiveDomain = fiveForced.selected.filter((s) => s.name !== 'red-team');
+    expect(fiveDomain.length).toBe(LARGE_DIFF_MAX_DOMAIN_SPECIALISTS);
+    expect(fiveForced.selected.some((s) => s.name === 'red-team')).toBe(true);
+
+    // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
+    const sharedAdvisory = verifyAndDeduplicateFindings([
+      {
+        path: 'src/cli-entry.ts',
+        line: 1,
+        severity: 'INFORMATIONAL',
+        advisory: true,
+        category: 'shared-libs',
+        summary: 'Shared CLI exit helper can be consolidated into one shared module.',
+        evidence_paths: ['src/cli-entry.ts', 'src/upgrade-gate.ts'],
+        helper_target: { path: 'src/shared-cli.ts', symbol: 'exitWithStatus' },
+      },
+    ], { repoRoot: repo, sandboxReadOnly: true });
+    expect(sharedAdvisory.dropped).toEqual([]);
+    expect(sharedAdvisory.nonBlocking).toHaveLength(1);
+    expect(sharedAdvisory.nonBlocking[0]?.helper_target).toEqual({ path: 'src/shared-cli.ts', symbol: 'exitWithStatus' });
   });
 });
 
@@ -1175,6 +1202,8 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(armyDoc).toContain('DIFF_LINES > 300');
     expect(armyDoc).toContain('at most 4');
     expect(armyDoc).toContain('gstack-review-precision select');
+    expect(armyDoc).toContain('--scope "SCOPE_BACKEND=$SCOPE_BACKEND"');
+    expect(dispatchDoc).toContain('--scope "SCOPE_BACKEND=$SCOPE_BACKEND"');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
     expect(skillDoc).toContain('over: 200, names: [red-team]');
