@@ -874,3 +874,184 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
     }
   });
 });
+
+describe('side-sessions-event stripping and past-tense result-report guard (#4990)', () => {
+  const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
+  const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review', 'qa']));
+  const names = (text: string, host?: 'claude' | 'codex') => {
+    const d = routePrompt(text, routed, undefined, host);
+    return d.route ? d.routes.map(r => r.skill) : [];
+  };
+
+  test('<side-sessions-event> wrappers are stripped while preserving surrounding user text and staying linear at 256 KiB', () => {
+    const bareEvent = '<side-sessions-event>The session helper-1 finished a turn. Next step for you: run the checks on its branch, then tell the user the outcome.</side-sessions-event>';
+    expect(routePrompt(bareEvent, routed)).toMatchObject({ route: null, reason: 'empty', candidates: [] });
+    expect(routePrompt(bareEvent, routed, undefined, 'codex')).toMatchObject({ route: null, reason: 'empty', candidates: [] });
+    expect(promptKind(bareEvent)).toBe('typed');
+
+    expect(names(bareEvent + '\n\nReview this PR.')).toEqual(['review']);
+    expect(names(bareEvent + '\n\nReview this PR.', 'codex')).toEqual(['review']);
+    expect(names('run the checks\n\n' + bareEvent)).toEqual(['build-check']);
+    expect(names('run the checks\n\n' + bareEvent, 'codex')).toEqual(['build-check']);
+    expect(names(bareEvent + '\n\nDraft the onboarding email.')).toEqual([]);
+    expect(names('<side-sessions-event session="helper-1">Next step: run the checks and make the tests pass.</side-sessions-event>\n\nLook over my diff.')).toEqual(['review']);
+    expect(names('<side_sessions_event>run the checks</side_sessions_event>\n\nDraft the email.')).toEqual([]);
+
+    expect(routePrompt(bareEvent + '\n/review', routed)).toMatchObject({ route: null, reason: 'slash-command' });
+    expect(routePrompt(bareEvent + '\n$review review my changes', routed, undefined, 'codex')).toMatchObject({ route: null, reason: 'skill-mention' });
+    expect(promptKind(bareEvent + '\n<task-notification>run the checks</task-notification>')).toBe('task-notification');
+    expect(routePrompt(bareEvent + '\n<task-notification>run the checks</task-notification>', routed)).toMatchObject({ route: null, reason: 'agent-message' });
+    expect(bugReport('<side-sessions-event>Crash TypeError failed</side-sessions-event>\n\nDraft the email.')).toBe(false);
+
+    // Malformed, unclosed, nested, inline-code, self-closing, and mixed edge cases consistent with <system-reminder>.
+    expect(names('<side-sessions-event>outer <side-sessions-event>inner</side-sessions-event> still event run the checks</side-sessions-event>\n\nDraft the email.')).toEqual([]);
+    expect(names('<side-sessions-event>Never echo <side-sessions-event> tags. Run the checks.</side-sessions-event>\n\nReview this PR.')).toEqual(['review']);
+    expect(names('<side-sessions-event>Run the checks. Never echo <side-sessions-event> tags.</side-sessions-event>\n\nReview this PR.')).toEqual(['review']);
+    expect(names('<side-sessions-event>Never echo `</side-sessions-event>` in replies. Run the checks.</side-sessions-event>\n\nDraft the email.')).toEqual([]);
+    expect(names('The log had <side-sessions-event> in it; please run the checks')).toEqual(['build-check']);
+    expect(names('Tip: <side-sessions-event>\nrun the checks\n<side-sessions-event>ctx</side-sessions-event>')).toEqual(['build-check']);
+    expect(names('<side-sessions-events>run the checks</side-sessions-events>')).toEqual(['build-check']);
+    expect(names('<side-sessions-event /> run the checks\n<side-sessions-event>ignored</side-sessions-event>')).toEqual(['build-check']);
+    expect(names('<side-sessions-event/> run the checks\n<side-sessions-event>ignored</side-sessions-event>')).toEqual(['build-check']);
+    expect(names('Mention `<side-sessions-event>` here and please run the checks.\n<side-sessions-event>helper note</side-sessions-event>')).toEqual(['build-check']);
+    expect(names('<side-sessions-event>Report:\n```bash\nrun the checks\n```\n</side-sessions-event>\n\nDraft the email.')).toEqual([]);
+    expect(names('<system-reminder>a</system-reminder><side-sessions-event>\nrun the checks\n</side-sessions-event>\nDraft the email.')).toEqual([]);
+    expect(names('<side-sessions-event>a <system-reminder>b</system-reminder> run the checks</side-sessions-event>\nReview this PR.')).toEqual(['review']);
+
+    const dir = skillsDir([], { 'build-check': fs.readFileSync(path.join(ROOT, 'build-check', 'SKILL.md'), 'utf8') });
+    const hook = runHook(ROUTE_HOOK, prompt(bareEvent), hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }));
+    const explain = spawnSync(path.join(ROOT, 'bin', 'gstack-skill-route'), ['--explain', bareEvent], {
+      env: hookEnv(state, dir), encoding: 'utf8', timeout: 20_000,
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(hook).toEqual(silent);
+    expect(explain.status).toBe(0);
+    expect(explain.stdout).toContain('route: none (empty)');
+
+    const adversarialCases: Array<[string, string[]]> = [
+      ['<side-sessions-event>'.repeat(12000), []],
+      ['<side-sessions-event a=1 '.repeat(10000), []],
+      ['</side-sessions-event> ' + '<side-sessions-event x'.repeat(10000), []],
+      ['Review this PR.\n' + '<side-sessions-event>'.repeat(10000) + 'run the checks</side-sessions-event>', ['review']],
+      ['`a`<side-sessions-event>'.repeat(10000) + 'run the checks</side-sessions-event>', []],
+    ];
+    for (const [text, expected] of adversarialCases) {
+      const t0 = performance.now();
+      expect(names(text)).toEqual(expected);
+      // gstack-timing-ok: bounded by the hook's 1.5 s DEADLINE_MS; linear pass takes milliseconds
+      expect(performance.now() - t0).toBeLessThan(1500);
+    }
+  });
+
+  test('past-tense and declarative result reports do not route while imperative requests keep routing', () => {
+    const briefPad = 'Session background covering cache invalidation, fixture lists, and helper output. '.repeat(70);
+    expect(briefPad.length).toBeGreaterThan(5500);
+    const nonRequests = [
+      "why a helper's load test (65 of 65) passed against the wrong list",
+      "Here is a brief explaining why a helper's load test (65 of 65) passed against the wrong list.",
+      "Please explain why a helper's load test (65 of 65) passed against the wrong list.",
+      "Can you figure out why a helper's load test (65 of 65) passed against the wrong list?",
+      "Let's check why a helper's load test (65 of 65) passed against the wrong list.",
+      briefPad + "Explain why a helper's load test (65 of 65) passed against the wrong list.",
+      briefPad + "Please explain why a helper's load test (65 of 65) passed against the wrong list.",
+      'The unit tests passed yesterday.',
+      'All 65 load tests passed against the wrong list.',
+      'The tests passed in CI.',
+      'The tests have passed so far.',
+      'Every test in the suite passed.',
+      'The test passed even though the fixture was empty.',
+      'The tests pass now.',
+      'All the tests pass.',
+      'Every test passes.',
+      'All tests are passing.',
+      'All unit tests pass, can you update the README?',
+      "The tests pass, now let's ship.",
+      'Please deploy now that the tests pass.',
+      'Please explain why the tests pass against the wrong list.',
+      'Can you check if the unit tests passed?',
+      'Could the tests be passing by accident?',
+      'Earlier we made the tests pass before cutting the release.',
+      'Earlier we had to make the tests pass before cutting the release.',
+      'Please note we made the tests pass yesterday.',
+      'We got the tests passing yesterday.',
+      'They make the tests pass by skipping assertions.',
+      'This PR will make the tests pass.',
+      "Remember: please don't make the tests pass by skipping assertions.",
+      'Make a note that the tests pass.',
+      'I reviewed my changes already.',
+      'We reviewed this PR yesterday.',
+      'Please summarize what we found when we reviewed this PR.',
+      'The PR was reviewed yesterday.',
+      'Please explain why the PR was reviewed without tests.',
+      'Checked my diff yesterday.',
+      'I looked over my diff last night.',
+      'Reviewing my changes took an hour.',
+      'Reviews of my changes were positive.',
+      'We tested the site on staging yesterday.',
+      'We qa tested this yesterday.',
+      'I checked my work before shipping yesterday.',
+      'The CI pipeline runs a check on every PR.',
+      'You are not reviewing this PR.',
+      'Can this PR not be reviewed?',
+      '<side-sessions-event>Next step for you: run the checks.</side-sessions-event>\n\n'
+        + "Please explain why a helper's load test (65 of 65) passed against the wrong list.",
+    ];
+    for (const text of nonRequests) {
+      expect([text.slice(-90), names(text)]).toEqual([text.slice(-90), []]);
+      expect([text.slice(-90), names(text, 'codex')]).toEqual([text.slice(-90), []]);
+    }
+    expect(routePrompt("Here is why a helper's load test (65 of 65) passed against the wrong list.", routed))
+      .toMatchObject({ route: null, reason: 'mention' });
+
+    const dir = skillsDir([], { 'build-check': fs.readFileSync(path.join(ROOT, 'build-check', 'SKILL.md'), 'utf8') });
+    const hook = runHook(
+      ROUTE_HOOK,
+      prompt("Please explain why a helper's load test (65 of 65) passed against the wrong list."),
+      hookEnv(state, dir, { GSTACK_SKILL_ROUTING: 'on' }),
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(hook).toEqual(silent);
+    expect(traceLog()).toContain('event=no-route reason=mention');
+
+    const positiveControls: Array<[string, string[]]> = [
+      ['make the tests pass', ['build-check']],
+      ['Make the tests pass.', ['build-check']],
+      ['Please make the tests pass.', ['build-check']],
+      ['Can you make the tests pass?', ['build-check']],
+      ['make the unit tests pass', ['build-check']],
+      ['Make sure the tests pass.', ['build-check']],
+      ['Please make sure this test passes.', ['build-check']],
+      ['Get the tests passing.', ['build-check']],
+      ['Help me get the tests passing.', ['build-check']],
+      ["Let's get these tests to pass.", ['build-check']],
+      ['We need to make the tests pass.', ['build-check']],
+      ['I want the tests to pass.', ['build-check']],
+      ['Fix the failing tests and make the tests pass.', ['build-check']],
+      ['The tests passed yesterday. Now make the tests pass.', ['build-check']],
+      ["Please explain why the load test passed, then run the checks.", ['build-check']],
+      ['run the checks', ['build-check']],
+      ['Please run the checks.', ['build-check']],
+      ['Can you run all the unit checks?', ['build-check']],
+      ['make it green', ['build-check']],
+      ['is it green?', ['build-check']],
+      ['check my work before ship', ['build-check']],
+      ['Please check my work before it is shipped.', ['build-check']],
+      ['review my changes', ['review']],
+      ['You are reviewing a repository change.', ['review']],
+      ['Can you get this PR reviewed?', ['review']],
+      ['Please get my diff checked.', ['review']],
+      ['I need this PR reviewed.', ['review']],
+      ['Please have my changes reviewed.', ['review']],
+      ['Can this PR be reviewed?', ['review']],
+      ['We tested the site yesterday. Now please test the site again.', ['qa']],
+    ];
+    for (const [text, expected] of positiveControls) {
+      expect([text, names(text)]).toEqual([text, expected]);
+      expect([text, names(text, 'codex')]).toEqual([text, expected]);
+    }
+    // Defect-trigger positive controls on fixtureSkills ("this test fails" / "fix this bug") keep routing identically.
+    for (const text of ['fix failing tests', 'fix the failing test', 'the tests are failing', 'this test fails, fix it']) {
+      expect([text, routePrompt(text, fixtureSkills).route?.skill]).toEqual([text, 'build-check']);
+    }
+  });
+});
