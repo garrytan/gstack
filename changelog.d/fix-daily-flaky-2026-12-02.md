@@ -1,0 +1,2 @@
+- Fix file-lock stale-owner reclamation race in `lib/spend-ledger.ts` so concurrent workers cannot unlink a live successor's lock.
+- Stabilize five test-harness flakes across Linux, Windows ReFS, and paid QA caller runs (admit literal path operands on `git ls-files`, preserve PTY cleanup deadlines after work timeout, isolate diagram-render drift rebuilds in a temp directory, and verify 128-bit `FILE_ID_INFO` on Windows ReFS fixtures).

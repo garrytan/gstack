@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,6 +38,26 @@ for(const kind of ['replacement','symlink'])test.skipIf(process.platform==='win3
     if(kind==='symlink')fs.symlinkSync(foreign,root);else fs.mkdirSync(root);
     expect(()=>ownedNativeReviewStateRoot(s,s.env)).toThrow();
   }finally{fs.rmSync(root,{recursive:true,force:true});fs.renameSync(moved,root);}
+});
+
+test('64-bit inodes past MAX_SAFE_INTEGER are compared without float truncation',()=>{
+  const realLstat=fs.lstatSync;
+  let calls=0;
+  const lstatSpy=spyOn(fs,'lstatSync').mockImplementation(((p:any,opts?:any)=>{
+    const actual=(realLstat as any).call(fs,p,opts);
+    if(String(p).includes('gstack-native-review-')){
+      const ino=++calls===1?0x4000_0000_0000_0001n:0x4000_0000_0000_0002n;
+      return Object.assign(Object.create(Object.getPrototypeOf(actual)),actual,{
+        dev:opts?.bigint?1n:1,
+        ino:opts?.bigint?ino:Number(ino),
+      });
+    }
+    return actual;
+  }) as typeof fs.lstatSync);
+  try{
+    const s=state();
+    expect(()=>ownedNativeReviewStateRoot(s,s.env)).toThrow('Autoplan native review state was replaced');
+  }finally{lstatSpy.mockRestore();}
 });
 
 // Captured public input is replayed in a new disposable root. Shift only paths
