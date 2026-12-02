@@ -38,6 +38,43 @@ import os from "node:os";
 import path from "node:path";
 import { writeReceipt } from "./egress-receipt";
 import { resolveStateRoot } from "./state-root";
+import {
+  buildContextBillTableData,
+  firstDiffLine,
+  loadMeasuredLedger,
+  loadSkillPackCatalog,
+  renderContextBillMarkdown,
+  renderContextBillMarkdownFromData,
+  writeFileAtomic,
+} from "./context-bill-markdown";
+export {
+  buildContextBillTableData,
+  DEFAULT_CORE_SKILLS,
+  DEFAULT_DOC_REL_PATH,
+  DEFAULT_MEASURED_REL_PATH,
+  DEFAULT_PACKS_REL_PATH,
+  firstDiffLine,
+  loadMeasuredLedger,
+  loadSkillPackCatalog,
+  normalizeSkillKey,
+  PENDING_DELTA_TEXT,
+  RE_READ_TURNS,
+  renderContextBillMarkdown,
+  renderContextBillMarkdownFromData,
+  validateMeasuredLedger,
+  writeFileAtomic,
+  type ContextBillTableData,
+  type HistoricalFootnote,
+  type MarkdownSkillRow,
+  type MeasuredLedger,
+  type MeasuredSkillDelta,
+  type MeasuredSkillEntry,
+  type PackSummary,
+  type PendingSkillNote,
+  type RenderMarkdownOptions,
+  type SkillPack,
+  type SkillPackCatalog,
+} from "./context-bill-markdown";
 
 const FORCED_PHRASE = "for every invocation";
 // Backticked reference in prose. `<...>` is excluded: a path template such as
@@ -110,6 +147,7 @@ export interface RefEntry {
 export interface SkillBill {
   name: string;
   dir: string;
+  frontmatterName: string | null;
   frontmatterBytes: number;
   frontmatterTokens: number;
   frontmatterKeys: string[];
@@ -117,8 +155,11 @@ export interface SkillBill {
   skillMdBytes: number;
   skillMdTokens: number;
   forcedRefs: RefEntry[];
+  forcedPreamble: RefEntry | null;
   eagerBytes: number;
   eagerTokens: number;
+  invokedBytes: number;
+  invokedTokens: number;
   /** Stripped tiers: kept in the shape (empty/zero/null) so re-adding the
    * fork's parsers is additive. */
   fastPath: null;
@@ -201,19 +242,58 @@ function frontmatterKey(mdPath: string): string {
   return `${mdPath}#frontmatter`;
 }
 
-function parseFrontmatter(text: string): { bytes: number; keys: string[]; block: string } {
-  if (!text.startsWith("---")) return { bytes: 0, keys: [], block: "" };
+function parseFrontmatter(text: string): { bytes: number; keys: string[]; block: string; name: string | null } {
+  if (!text.startsWith("---")) return { bytes: 0, keys: [], block: "", name: null };
   const end = text.indexOf("\n---", 3);
-  if (end === -1) return { bytes: 0, keys: [], block: "" };
+  if (end === -1) return { bytes: 0, keys: [], block: "", name: null };
   const closeEol = text.indexOf("\n", end + 1);
   const block = text.slice(0, closeEol === -1 ? text.length : closeEol + 1);
   const inner = text.slice(text.indexOf("\n") + 1, end);
   const keys: string[] = [];
+  let name: string | null = null;
   for (const line of inner.split("\n")) {
-    const m = /^([A-Za-z0-9_-]+)\s*:/.exec(line);
-    if (m) keys.push(m[1]);
+    const m = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(line);
+    if (m) {
+      keys.push(m[1]);
+      if (m[1] === "name" && name === null) {
+        const raw = m[2].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+        if (raw) name = raw;
+      }
+    }
   }
-  return { bytes: Buffer.byteLength(block, "utf8"), keys, block };
+  return { bytes: Buffer.byteLength(block, "utf8"), keys, block, name };
+}
+
+const PREAMBLE_LOAD_CMD = /!`\s*[^\n`]*gstack-skill-load\s+preamble\s+[^\n`]*sections\/preamble\.md\s*`/;
+const PREAMBLE_READ_PROSE = /\bRead\s+(?:`[^`\n]*sections\/preamble\.md`|[^\s`]*sections\/preamble\.md\b)/;
+
+/** Detect when SKILL.md forces loading `sections/preamble.md` on every invocation. */
+function detectForcedPreamble(skillDir: string, text: string, tokensOf: TokensOf): RefEntry | null {
+  let fence: string | null = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine);
+    if (!fence) {
+      if (fenceMatch && !(fenceMatch[1][0] === "`" && fenceMatch[2].includes("`"))) {
+        fence = fenceMatch[1];
+        continue;
+      }
+    } else {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence[0] &&
+        fenceMatch[1].length >= fence.length &&
+        !fenceMatch[2].trim()
+      ) {
+        fence = null;
+      }
+      continue;
+    }
+    if (rawLine.trim().startsWith("|")) continue;
+    if (PREAMBLE_LOAD_CMD.test(rawLine) || PREAMBLE_READ_PROSE.test(rawLine)) {
+      return refEntry(skillDir, "sections/preamble.md", tokensOf);
+    }
+  }
+  return null;
 }
 
 /** Whether a path is a regular file once symlinks are followed; a dangling link is not. */
@@ -445,12 +525,16 @@ export function parseSkill(
     }
   }
 
+  const forcedPreamble = detectForcedPreamble(skillDir, text, tokensOf);
   const total = totalMd(skillDir, tokensOf, billedRoot);
   const eagerBytes = skillMdBytes + sumBytes(forcedRefs);
   const eagerTokens = skillMdTokens + sumTokens(forcedRefs);
+  const invokedBytes = eagerBytes + (forcedPreamble ? forcedPreamble.bytes : 0);
+  const invokedTokens = eagerTokens + (forcedPreamble ? forcedPreamble.tokens : 0);
   return {
     name,
     dir: skillDir,
+    frontmatterName: fm.name,
     frontmatterBytes: fm.bytes,
     frontmatterTokens,
     frontmatterKeys: fm.keys,
@@ -458,8 +542,11 @@ export function parseSkill(
     skillMdBytes,
     skillMdTokens,
     forcedRefs,
+    forcedPreamble,
     eagerBytes,
     eagerTokens,
+    invokedBytes,
+    invokedTokens,
     // Stripped tiers, shape preserved (see the module docblock).
     fastPath: null,
     conditionalRefs: [],
@@ -736,7 +823,9 @@ function fmtTok(tokens: number, exact: boolean): string {
 }
 
 export function renderBill(bill: Bill, { skill }: { skill?: string } = {}): string {
-  const skills = skill ? bill.skills.filter((s) => s.name === skill) : bill.skills;
+  const skills = skill
+    ? bill.skills.filter((s) => s.name === skill || s.frontmatterName === skill)
+    : bill.skills;
   const exact = bill.tokenEstimateErrorPct === 0;
   const size = (bytes: number, tokens: number) => `${fmtBytes(bytes)} (${fmtTok(tokens, exact)})`;
   const lines = [`Context bill for ${bill.root}`, `Token source: ${bill.tokenSource}`, ""];
@@ -1202,9 +1291,17 @@ function detectDefaultTree(cwd: string, homeDir: string): string | null {
 const USAGE =
   "Usage:\n" +
   "  gstack-context-bill [TREE] [--json] [--skill <name>]\n" +
+  "  gstack-context-bill [TREE] --markdown [--measured <json>] [--packs <json>] [--skill <name>]\n" +
+  "  gstack-context-bill [TREE] --write <file.md> [--measured <json>] [--packs <json>]\n" +
+  "  gstack-context-bill [TREE] --check <file.md> [--measured <json>] [--packs <json>]\n" +
   "  gstack-context-bill --diff <treeA> <treeB> [--json]\n" +
   "  gstack-context-bill [TREE] --budget <budget.json> [--json]\n" +
   "\n" +
+  "  --markdown           emit a deterministic per-skill Markdown context-bill table\n" +
+  "  --write <file.md>    write the deterministic Markdown table atomically to <file.md>\n" +
+  "  --check <file.md>    verify <file.md> matches the generated Markdown table (exit 1 on drift)\n" +
+  "  --measured <json>    counted public eval-delta ledger (default: <tree>/docs/context-bill-measured.json)\n" +
+  "  --packs <json>       skill-pack manifest (default: <tree>/packs/skill-packs.json, else Core-10 fallback)\n" +
   "  --exact              measure tokens with Anthropic's count_tokens instead of\n" +
   "                       estimating. Off by default: it sends the content of every\n" +
   "                       .md file the bill prices inside the tree, inside\n" +
@@ -1240,23 +1337,86 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
   const homeDir = options.homeDir ?? os.homedir();
 
   const positional: string[] = [];
-  const flags: { json: boolean; diff: boolean; exact: boolean; exactModel: string; skill?: string; budget?: string } =
-    { json: false, diff: false, exact: false, exactModel: EXACT_DEFAULT_MODEL };
+  const flags: {
+    json: boolean;
+    diff: boolean;
+    exact: boolean;
+    exactModel: string;
+    markdown: boolean;
+    write?: string;
+    check?: string;
+    measured?: string;
+    packs?: string;
+    skill?: string;
+    budget?: string;
+  } = { json: false, diff: false, exact: false, exactModel: EXACT_DEFAULT_MODEL, markdown: false };
+  const takeValue = (flag: string, idx: number): string | null => {
+    const val = argv[idx];
+    if (val === undefined || val.startsWith("--")) {
+      stderr.write(`${flag} requires a value.\n${USAGE}`);
+      return null;
+    }
+    return val;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--json") flags.json = true;
     else if (arg === "--diff") flags.diff = true;
-    else if (arg === "--skill") flags.skill = argv[++i];
-    else if (arg === "--budget") flags.budget = argv[++i];
-    else if (arg === "--exact") flags.exact = true;
-    else if (arg === "--exact-model") flags.exactModel = argv[++i];
-    else if (arg === "--help" || arg === "-h") {
+    else if (arg === "--markdown") flags.markdown = true;
+    else if (arg === "--write") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.write = val;
+    } else if (arg === "--check") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.check = val;
+    } else if (arg === "--measured") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.measured = val;
+    } else if (arg === "--packs") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.packs = val;
+    } else if (arg === "--skill") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.skill = val;
+    } else if (arg === "--budget") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.budget = val;
+    } else if (arg === "--exact") flags.exact = true;
+    else if (arg === "--exact-model") {
+      const val = takeValue(arg, ++i);
+      if (val === null) return 2;
+      flags.exactModel = val;
+    } else if (arg === "--help" || arg === "-h") {
       stdout.write(USAGE);
       return 0;
     } else if (arg.startsWith("--")) {
       stderr.write(`Unknown flag: ${arg}\n${USAGE}`);
       return 2;
     } else positional.push(arg);
+  }
+
+  const markdownMode = flags.markdown || flags.write !== undefined || flags.check !== undefined;
+  if (flags.write !== undefined && flags.check !== undefined) {
+    stderr.write(`--write and --check cannot be combined.\n${USAGE}`);
+    return 2;
+  }
+  if (markdownMode && (flags.diff || flags.budget !== undefined || flags.json)) {
+    stderr.write(`--markdown/--write/--check cannot be combined with --diff, --budget, or --json.\n${USAGE}`);
+    return 2;
+  }
+  if ((flags.write !== undefined || flags.check !== undefined) && flags.skill !== undefined) {
+    stderr.write(`--write and --check require the full tree and cannot be combined with --skill.\n${USAGE}`);
+    return 2;
+  }
+  if (!markdownMode && (flags.measured !== undefined || flags.packs !== undefined)) {
+    stderr.write(`--measured and --packs require --markdown, --write, or --check.\n${USAGE}`);
+    return 2;
   }
 
   // Exact mode is the only path that leaves the machine. Announce what is sent
@@ -1371,7 +1531,11 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
       return diff.grew ? 2 : 0;
     }
 
-    const tree = positional[0] ? path.resolve(cwd, positional[0]) : detectDefaultTree(cwd, homeDir);
+    const tree = positional[0]
+      ? path.resolve(cwd, positional[0])
+      : markdownMode && isGstackCheckout(cwd)
+        ? path.resolve(cwd)
+        : detectDefaultTree(cwd, homeDir);
     if (!tree) {
       stderr.write(
         `No skills tree found (tried ${defaultTreeCandidates(cwd, homeDir).join(", ")}). Pass a path.\n`,
@@ -1385,9 +1549,59 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
       stderr.write(`No SKILL.md files found under ${tree}.\n`);
       return 2;
     }
-    if (flags.skill && !bill.skills.some((s) => s.name === flags.skill)) {
+    if (
+      flags.skill &&
+      !bill.skills.some((s) => s.name === flags.skill || s.frontmatterName === flags.skill)
+    ) {
       stderr.write(`No skill named "${flags.skill}" in ${tree}. Skills: ${bill.skills.map((s) => s.name).join(", ")}\n`);
       return 2;
+    }
+
+    if (markdownMode) {
+      const packs = loadSkillPackCatalog(tree, flags.packs ? path.resolve(cwd, flags.packs) : undefined);
+      const { ledger, source: measuredSource } = loadMeasuredLedger(
+        tree,
+        flags.measured ? path.resolve(cwd, flags.measured) : undefined,
+      );
+      const tableData = buildContextBillTableData(bill, {
+        skill: flags.skill,
+        packs,
+        measured: ledger,
+        measuredSource,
+      });
+      if (tableData.rows.length === 0) {
+        stderr.write(`No top-level skills found under ${tree}.\n`);
+        return 2;
+      }
+      const rendered = renderContextBillMarkdownFromData(tableData);
+      if (flags.write !== undefined) {
+        const dest = path.resolve(cwd, flags.write);
+        writeFileAtomic(dest, rendered);
+        stdout.write(`CONTEXT_BILL_DOC: wrote ${flags.write} (${tableData.rows.length} skills)\n`);
+        return 0;
+      }
+      if (flags.check !== undefined) {
+        const target = path.resolve(cwd, flags.check);
+        if (!fs.existsSync(target)) {
+          stderr.write(
+            `CONTEXT_BILL_DOC: missing (${flags.check}); fix: bun bin/gstack-context-bill --write ${flags.check}\n`,
+          );
+          return 1;
+        }
+        const existing = fs.readFileSync(target, "utf8");
+        const diff = firstDiffLine(rendered, existing);
+        if (diff) {
+          stderr.write(
+            `CONTEXT_BILL_DOC: stale (${flags.check} differs at line ${diff.line}); ` +
+              `fix: bun bin/gstack-context-bill --write ${flags.check}\n`,
+          );
+          return 1;
+        }
+        stdout.write(`CONTEXT_BILL_DOC: ok (${flags.check}, ${tableData.rows.length} skills)\n`);
+        return 0;
+      }
+      stdout.write(rendered);
+      return 0;
     }
 
     if (flags.budget) {

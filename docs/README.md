@@ -19,6 +19,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
 | [Support tiers](support-tiers.md) | reference | Full support (macOS, Linux, Claude, OpenAI) vs minimal support (Windows, Gemini) and what each tier promises. |
 | [Skill deep dives](skills.md) | reference | Philosophy, workflows, and examples for every gstack skill, including review-bot triage. |
+| [Per-skill context bill](context-bill.md) | reference | Passive frontmatter, invoked body, 10-turn and 25-turn cached re-read tokens, and counted eval deltas vs plain Opus for every shipped top-level skill. |
 | [Troubleshooting gstack messages](troubleshooting.md) | reference | Lookup table of every status, warning, and error message gstack prints, with cause and fix. |
 | [/autoplan publication guard troubleshooting](autoplan-guard-troubleshooting.md) | how-to | Diagnose and recover from `/autoplan` publication-guard warnings, denials, and fallback paths. |
 | [Proactive skill suggestions](proactive.md) | explanation | How gstack detects workflow stages and suggests matching skills, and how the `proactive` setting controls it. |
