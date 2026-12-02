@@ -1,8 +1,8 @@
 # Focused Diff-Triggered Specialist Dispatch
 
-When `sections/review-army.md` is loaded, its scope predicates and `DIFF_LINES > 200` Red Team contract are authoritative. Use this matrix to focus direct or read-only reviews and keep advisory specialists non-blocking without conflicting with `review-army.md`.
+`sections/review-army.md` and this matrix enforce the same domain-triggered selection, `>300L` fan-out cap, and `DIFF_LINES > 200` Red Team contract.
 
-Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <N> --paths <csv>` (skip if absent in stripped bundles).
+Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <DIFF_LINES> --paths "<csv>" --scope "SCOPE_BACKEND=<val>" --scope "SCOPE_FRONTEND=<val>" --scope "SCOPE_MIGRATIONS=<val>" --scope "SCOPE_API=<val>" --scope "SCOPE_AUTH=<val>" --scope "SCOPE_STATE_MACHINE=<val>"` substituting Step 2 values and any prompt `--force <name>` / `--all-specialists` flags (skip if absent in stripped bundles).
 
 ## Activation matrix
 
@@ -15,12 +15,13 @@ Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select -
 | `performance` | Non-doc code `>= 50` lines touching queries/cache/pool/worker/queue/stream/search/loader | Evidence-gated |
 | `state-machines` | `SCOPE_STATE_MACHINE=true` or `unknown`, or workflow/state/transition paths (runs even `< 50` lines) | Evidence-gated |
 | `testing` | Non-doc code `>= 50` lines | Evidence-gated |
-| `simplification` | Code diff `> 100` lines | Advisory only (`blocking: no`) |
-| `maintainability` | Explicit flag or `review-army.md` selection | Advisory only (`blocking: no`) |
+| `simplification` | Code diff `> 100` lines AND a domain trigger matched (skipped when no domain trigger hits or cap is full unless `--simplification`) | Advisory only (`blocking: no`) |
+| `maintainability` | Explicit `--maintainability` / `--all-specialists` flag only (opt-in; prevents blind fan-out) | Advisory only (`blocking: no`) |
 | `red-team` | `DIFF_LINES > 200` (contract-required) or after a verified blocking defect | Evidence-gated |
 
-## Fast skips
+## Fast skips & `>300L` fan-out cap
 
 - **Pure docs diff (`DIFF_LINES <= 200`):** dispatch `0` specialists. If `DIFF_LINES > 200`, still dispatch `red-team` so the `DIFF_LINES > 200` contract item stays met.
 - **Small code diff (`DIFF_LINES < 50`):** skip all specialists except `state-machines` when `SCOPE_STATE_MACHINE` is `true` or `unknown`.
+- **Large-diff fan-out cap (`DIFF_LINES > 300`):** cap parallel dispatch at **`<= 4` matched domain specialists + `red-team`** (unless `--all-specialists` is passed). Prioritize blocking domains (`security`, `data-migration`, `state-machines`, `api-contract`, `performance`, `design`, `testing`) and drop advisory-only specialists first.
 - **Advisory cap:** `maintainability` and `simplification` stay `INFORMATIONAL` (`blocking: no`) unless a concrete defect passes the 4-part blocker gate.
