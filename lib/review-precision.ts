@@ -194,15 +194,25 @@ export function normalizeRepoPath(raw: string): string | null {
   return cleaned;
 }
 
+function coerceLineNumber(line: number | string | undefined): number | null {
+  if (typeof line === 'number') return Number.isInteger(line) && line >= 1 ? line : null;
+  if (typeof line === 'string' && /^\d+$/.test(line.trim())) {
+    const parsed = Number(line.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
 export function validatePathLineAnchor(
   rawPath: string,
-  line: number | undefined,
+  line: number | string | undefined,
   role: 'primary' | 'secondary' = 'primary',
 ): PathLineAnchor | null {
   const normalized = normalizeRepoPath(rawPath);
   if (!normalized) return null;
-  if (typeof line !== 'number' || !Number.isInteger(line) || line < 1) return null;
-  return { path: normalized, line, role };
+  const lineNo = coerceLineNumber(line);
+  if (lineNo === null) return null;
+  return { path: normalized, line: lineNo, role };
 }
 
 export function formatAnchor(anchor: Pick<PathLineAnchor, 'path' | 'line'>): string {
@@ -263,6 +273,10 @@ function normalizeCodeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+function stripDiffLineMarkers(text: string): string {
+  return text.split(/\r?\n/).map((l) => l.replace(/^[+\- ]/, '')).join('\n');
+}
+
 export function verifyQuoteAgainstSource(
   filePath: string,
   line: number,
@@ -278,10 +292,14 @@ export function verifyQuoteAgainstSource(
   const target = normalizeCodeText(quote);
   if (!target) return false;
 
+  const quoteLines = quote.split(/\r?\n/).length;
   const start = Math.max(0, line - 1 - lineWindow);
-  const end = Math.min(lines.length, line + lineWindow);
+  const end = Math.min(lines.length, line + Math.max(lineWindow, quoteLines - 1 + lineWindow));
   const windowText = normalizeCodeText(lines.slice(start, end).join(' '));
-  return windowText.includes(target);
+  if (windowText.includes(target)) return true;
+
+  const stripped = normalizeCodeText(stripDiffLineMarkers(quote));
+  return Boolean(stripped) && stripped !== target && windowText.includes(stripped);
 }
 
 export function defaultRepoReader(repoRoot: string): (relativePath: string) => string | null {
@@ -434,7 +452,7 @@ export function evaluateBlockerGate(
     reasons.length > 0 &&
     finding.codeTracedProof !== false &&
     confidence >= 7 &&
-    reasons.every((r) => r === 'missing_source_quote' || r === 'missing_trigger_or_trace' || r === 'missing_caller_guard_check');
+    reasons.every((r) => r === 'missing_source_quote' || r === 'missing_trigger_or_trace' || r === 'missing_caller_guard_check' || r === 'file_absent_at_head');
   if (evidenceOnly) {
     return makeDecision('needs_evidence', 'CRITICAL', false, reasons);
   }
@@ -502,8 +520,7 @@ function sameRootCause(
 
   if (existingPrimary.path === candidatePrimary.path) {
     const dist = Math.abs(existingPrimary.line - candidatePrimary.line);
-    const minOverlap = dist === 0 ? 1 : 2;
-    if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, minOverlap))) {
+    if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, 2))) {
       return true;
     }
   }

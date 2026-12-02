@@ -28,6 +28,12 @@ function parseJsonStream(raw: string): CandidateFinding[] {
   while (i < n) {
     while (i < n && /\s/.test(raw[i]!)) i++;
     if (i >= n) break;
+    const restLineEnd = raw.indexOf('\n', i);
+    const currentLine = (restLineEnd === -1 ? raw.slice(i) : raw.slice(i, restLineEnd)).trim();
+    if (currentLine === 'NO FINDINGS') {
+      i = restLineEnd === -1 ? n : restLineEnd + 1;
+      continue;
+    }
     const start = i;
     const open = raw[i];
     if (open !== '{' && open !== '[') {
@@ -136,6 +142,11 @@ async function runGate(args: string[]): Promise<void> {
         }
         const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
         process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
+        for (const d of result.dropped) {
+          const loc = d.finding.path ? (d.finding.line ? `${d.finding.path}:${d.finding.line}` : d.finding.path) : '<missing-path>';
+          const text = typeof d.finding.summary === 'string' && d.finding.summary.trim() ? d.finding.summary.trim() : '<missing-summary>';
+          process.stdout.write(`  - [DROPPED] ${loc} (${d.reasons.join(',')}) — ${text}\n`);
+        }
       }
     }
     return;

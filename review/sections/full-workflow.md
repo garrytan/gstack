@@ -354,6 +354,8 @@ findings and decides completion.
 
 ---
 
+Before Step 5: run Step 4.5 (Review Army, `review/sections/review-army.md`) and Step 4.8 (Adversarial Review, `review/sections/adversarial.md`) as directed in `SKILL.md`.
+
 ## Step 5: Fix-First Review
 
 Before edits, every dispatched reader/writer must have returned or be confirmed

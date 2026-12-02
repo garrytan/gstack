@@ -158,7 +158,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: note `Checklist: unavailable`). Optional: `references/blocker-gate.md`, `references/secondary-flows.md`.
+Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: mark INCOMPLETE, note `Checklist: unavailable`). Optional: `references/blocker-gate.md`, `references/secondary-flows.md`.
 
 ## Step 2.5: Check for review bot comments
 Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md` if present.

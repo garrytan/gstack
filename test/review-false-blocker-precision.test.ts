@@ -607,6 +607,99 @@ describe('pre-report source verification and root-cause deduplication', () => {
     expect(res.nonBlocking).toHaveLength(1);
     expect(formatCanonicalFinding(res.nonBlocking[0]!)).toContain('src/util.ts — Helper module');
   });
+
+  test('keeps a verbatim multi-line quote anchored at its first line and supports diff-prefixed quotes and string lines', () => {
+    const src = 'a\nfunction f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n';
+    const multiLine = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 's.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Branch returns wrong status code on truthy input.',
+          quote: 'function f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;',
+          trigger: 'f(1)',
+          executionTrace: 'Returns 1 instead of 200.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(multiLine.dropped).toHaveLength(0);
+    expect(multiLine.acceptedBlockers).toHaveLength(1);
+
+    const diffAndStringLine = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'd.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'SQL injection via unsanitized userId concatenation.',
+          quote: '+const q = db.query("x" + userId);',
+          trigger: 'Attacker sets userId payload',
+          executionTrace: 'Raw string concatenation runs attacker SQL.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'd.ts',
+          line: '2' as unknown as number,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Plaintext secret logged directly to stdout.',
+          quote: 'log(secret)',
+          trigger: 'Any authenticated request',
+          executionTrace: 'log(secret) writes token to stdout.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => 'a\nconst q = db.query("x" + userId); log(secret);\n' },
+    );
+    expect(diffAndStringLine.dropped).toHaveLength(0);
+    expect(diffAndStringLine.acceptedBlockers).toHaveLength(2);
+  });
+
+  test('keeps distinct blockers on the same line separate even when sharing one identifier and routes deleted-file CRITICALs to needsEvidence', () => {
+    const src = 'a\nconst q = db.query("x" + userId); log(userId);\n';
+    const base = {
+      path: 'd.ts',
+      line: 2,
+      severity: 'CRITICAL' as const,
+      confidence: 9,
+      trigger: 't',
+      executionTrace: 'e',
+      callerGuardChecked: true,
+    };
+    const sameLine = verifyAndDeduplicateFindings(
+      [
+        { ...base, category: 'security', summary: 'SQL injection through userId concatenation', quote: 'db.query(' },
+        { ...base, category: 'privacy', summary: 'userId secret leak to plaintext logs', quote: 'log(userId)' },
+      ],
+      { readFile: () => src },
+    );
+    expect(sameLine.acceptedBlockers).toHaveLength(2);
+
+    const gone = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'gone.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Deleted auth middleware exposes admin route.',
+          quote: 'requireAdmin(req)',
+          trigger: 'DELETE /admin',
+          executionTrace: 'Route runs without auth check.',
+          callerGuardChecked: true,
+        },
+      ],
+      { readFile: () => null },
+    );
+    expect(gone.needsEvidence).toHaveLength(1);
+    expect(gone.nonBlocking).toHaveLength(0);
+    expect(gone.needsEvidence[0]!.downgradeReasons).toContain('file_absent_at_head');
+  });
 });
 
 describe('diff-triggered focused specialist selection', () => {
@@ -913,7 +1006,33 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(droppedText.status).toBe(0);
     expect(droppedText.stdout).toContain('Dropped: 1');
+    expect(droppedText.stdout).toContain('[DROPPED] src/auth.ts:1');
+    expect(droppedText.stdout).toContain('Hallucinated quote gets reported in Dropped summary.');
     expect(droppedText.stdout).not.toContain('No issues found.');
+
+    const mixedNoFindings = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input:
+          JSON.stringify({
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            confidence: 9,
+            summary: 'Missing token bypasses auth.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'ok(undefined)',
+            executionTrace: 'Returns true.',
+            callerGuardChecked: true,
+          }) + '\nNO FINDINGS\n',
+      },
+    );
+    expect(mixedNoFindings.status).toBe(0);
+    expect(mixedNoFindings.stdout).toContain('[CRITICAL]');
 
     const budgetRun = spawnSync(
       'bun',
