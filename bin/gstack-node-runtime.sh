@@ -92,8 +92,70 @@ gstack_node_install() {
     || { rm -rf "$tmp"; echo "could not unpack node-v$v-$target.tar.gz"; return 1; }
   got=$(gstack_node_version "$tmp/pub/bin/node")
   [ "$got" = "$v" ] || { rm -rf "$tmp"; echo "the downloaded node reports ${got:-nothing}, expected $v; nothing installed"; return 1; }
-  rm -rf "$store/$v" && mv -T "$tmp/pub" "$store/$v" || { rm -rf "$tmp"; echo "could not publish $store/$v"; return 1; }
+  if ! gstack_publish_dir "$tmp/pub" "$store/$v"; then
+    if [ ! -d "$store/$v" ] || [ -L "$store/$v" ] || [ ! -x "$store/$v/bin/node" ] || [ "$(gstack_node_version "$store/$v/bin/node")" != "$v" ]; then
+      rm -rf "$tmp"; echo "could not publish $store/$v"; return 1
+    fi
+  fi
   rm -rf "$tmp"
+}
+
+# gstack_mv_file SRC DST — replace non-directory DST with file/symlink SRC
+# without GNU mv -T. Refuses a real directory DST (matching GNU mv -fT's EISDIR
+# instead of recursively deleting it); unlinks only a symlink-to-directory DST
+# so POSIX/BSD mv never nests SRC inside its target; otherwise mv -f atomically
+# renames over DST.
+gstack_mv_file() {
+  local src="${1%/}" dst="${2%/}"
+  [ -n "$src" ] && [ -n "$dst" ] || return 1
+  if [ ! -L "$src" ]; then
+    [ -e "$src" ] && [ ! -d "$src" ] || return 1
+  fi
+  if [ -L "$dst" ]; then
+    if [ -d "$dst" ]; then rm -f -- "$dst" || return 1; fi
+  elif [ -d "$dst" ]; then
+    return 1
+  fi
+  mv -f -- "$src" "$dst"
+}
+
+# gstack_publish_dir SRC DST — move staged directory SRC to DST without GNU
+# mv -T. Moves an existing real directory DST aside inside SRC's parent staging
+# dir (same filesystem) and attempts to restore it if the rename fails, removes
+# a file/symlink DST first, and renames SRC through a unique per-invocation
+# basename so concurrent installers never mistake each other's staged directory
+# for their own nested directory.
+gstack_publish_dir() {
+  local src="${1%/}" dst="${2%/}" parent pbase uniq staged old=""
+  [ -n "$src" ] && [ -n "$dst" ] && [ "$src" != "$dst" ] && [ -d "$src" ] && [ ! -L "$src" ] || return 1
+  parent=$(dirname -- "$src") || return 1
+  pbase=$(basename -- "$parent" | tr -cd 'A-Za-z0-9._-')
+  uniq=".gstack-pub.$$.${pbase:-tmp}"
+  staged="$parent/$uniq"
+  rm -rf -- "$staged" 2>/dev/null || true
+  mv -- "$src" "$staged" || return 1
+  if [ -L "$dst" ]; then
+    rm -f -- "$dst" || return 1
+  elif [ -d "$dst" ]; then
+    old="$parent/.old.$$"
+    rm -rf -- "$old" 2>/dev/null || true
+    mv -- "$dst" "$old" || return 1
+  elif [ -e "$dst" ]; then
+    rm -f -- "$dst" || return 1
+  fi
+  if ! mv -- "$staged" "$dst"; then
+    if [ -n "$old" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+      mv -- "$old" "$dst" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  if [ -d "$dst/$uniq" ]; then
+    rm -rf -- "$dst/$uniq" 2>/dev/null || true
+    if [ -n "$old" ]; then rm -rf -- "$old" 2>/dev/null || true; fi
+    return 1
+  fi
+  if [ -n "$old" ]; then rm -rf -- "$old" 2>/dev/null || true; fi
+  return 0
 }
 
 # gstack_launch_dir DIR BUN [NODE] — publish DIR holding only symlinks to BUN
@@ -113,8 +175,8 @@ gstack_launch_dir() {
     done
   fi
   for name in bun bunx node npm npx corepack; do
-    if [ -L "$tmp/$name" ]; then mv -fT "$tmp/$name" "$dir/$name" || { rm -rf "$tmp"; return 1; }
-    else rm -f "$dir/$name"; fi
+    if [ -L "$tmp/$name" ]; then gstack_mv_file "$tmp/$name" "$dir/$name" || { rm -rf "$tmp"; return 1; }
+    else rm -f -- "$dir/$name"; fi
   done
   rm -rf "$tmp"
 }
