@@ -58,7 +58,11 @@ export type OutsideConsent = { allowed: true; source: 'user-invoked' | 'enabled'
 export function outsideConsent(opts: { userInvoked: boolean; env?: StateRootEnv }): OutsideConsent {
   if (opts.userInvoked) return { allowed: true, source: 'user-invoked' };
   const envDisabled = envOutsideVoiceDisabled(opts.env);
-  if (envDisabled) return { allowed: false, lines: [gateOutcomeLine('outside review', 'consent_missing', envDisabled), CONSENT_MARKER] };
+  if (envDisabled) {
+    const envVar = envDisabled === '--no-voice' ? 'GSTACK_NO_VOICE' : 'CODEX_MODE';
+    const line = `outside review: not run (outside reviews are turned off by environment variable (${envDisabled}), so no repository content was sent). Fix: unset ${envVar}, then re-run; /codex and /claude-code still run when you ask for them (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing).`;
+    return { allowed: false, lines: [line, CONSENT_MARKER] };
+  }
   const stored = readStoredCodexReviews(opts.env);
   if (stored.value === 'enabled' || stored.value === 'unset') return { allowed: true, source: stored.value };
   const detail = stored.value === 'unreadable' ? stored.detail : 'codex_reviews=disabled';

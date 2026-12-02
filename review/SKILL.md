@@ -123,7 +123,7 @@ Read diff/callers/guards. Interactive: `full-workflow.md`; read-only/stripped: s
 Block (`CRITICAL`, `blocking: yes`) only if it would fail a test, break production, or lose data or secrets (4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is fine.
 - **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, uncapped spend (4 gates) stay `CRITICAL`.
 - **Broken CLI/API contract = `CRITICAL`:** ignored/misparsed flag/arg, wrong precedence, or exit `0` on failure on a shipped path (4 gates) stays blocking.
-- **One root cause = one `CRITICAL`:** merge duplicates/overlaps or same-fix hits into ONE canonical `CRITICAL` (`primary:line (also: secondary:line)`).
+- **One root cause = one finding:** merge duplicates/same-fix hits into ONE finding at highest 4-gate severity (`primary:line (also: secondary:line)`).
 
 **Evidence-Backed Blocker Gate (ALL 4):**
 1. Exact `path:line` primary/secondary (no file-only).

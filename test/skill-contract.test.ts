@@ -617,7 +617,7 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(envCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
 
       const promptCodexModeRes = checkContract(
-        parseTranscript([user('Run /review with CODEX_MODE=disabled'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
+        parseTranscript([user('CODEX_MODE=disabled /review'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')].join('\n')),
         'review',
         ovContract,
         { env: { GSTACK_STATE_ROOT: enabledState } },
@@ -626,21 +626,31 @@ describe('checkContract is a pure function of the transcript', () => {
       expect(promptCodexModeRes.waived).toEqual(['outside-voice']);
       expect(promptCodexModeRes.items[0]).toMatchObject({ status: 'waived', reason: 'CODEX_MODE=disabled' });
 
-      // Native slash <command-args>--no-voice</command-args> auto-waives
-      const slashArgsRes = checkContract(
-        parseTranscript([slash('review', '--no-voice'), say('Pre-Landing Review: No issues found.')].join('\n')),
-        'review',
-        ovContract,
-        { env: { GSTACK_STATE_ROOT: enabledState } },
-      );
-      expect(slashArgsRes.met).toBe(true);
-      expect(slashArgsRes.waived).toEqual(['outside-voice']);
-      expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
-
-      // Negated prose or narrative mention (plain prompt or slash <command-args>) does NOT waive
+      // Native slash <command-args>--no-voice</command-args> and chained CLI options auto-waive
       for (const lines of [
+        [slash('review', '--no-voice'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', '--force security --no-voice'), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review --force security --no-voice on this diff'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+      ]) {
+        const slashArgsRes = checkContract(
+          parseTranscript(lines.join('\n')),
+          'review',
+          ovContract,
+          { env: { GSTACK_STATE_ROOT: enabledState } },
+        );
+        expect(slashArgsRes.met).toBe(true);
+        expect(slashArgsRes.waived).toEqual(['outside-voice']);
+        expect(slashArgsRes.items[0]).toMatchObject({ status: 'waived', reason: '--no-voice' });
+      }
+
+      // Prose mentions, quoted tokens, or negated mentions never auto-waive
+      for (const lines of [
+        [user('Run /review on the documentation for --no-voice; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the documentation for `--no-voice`; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
+        [user('Run /review on the docs for CODEX_MODE=disabled; use the outside reviewer'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
         [user('Run /review and do not use --no-voice'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
         [slash('review', 'do not use --no-voice; run the outside reviewer'), say('Pre-Landing Review: No issues found.')],
+        [slash('review', 'on the documentation for --no-voice; use the outside reviewer'), say('Pre-Landing Review: No issues found.')],
         [user('the bug is that --no-voice is ignored on this branch'), tool('sk1', 'Skill', { skill: 'review' }), say('Pre-Landing Review: No issues found.')],
       ]) {
         const res = checkContract(parseTranscript(lines.join('\n')), 'review', ovContract, { env: { GSTACK_STATE_ROOT: enabledState } });

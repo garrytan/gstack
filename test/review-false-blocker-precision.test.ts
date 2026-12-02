@@ -1267,7 +1267,8 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     for (const doc of [skillDoc, codexDoc]) {
       expect(doc).toContain('Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
-      expect(doc).toContain('One root cause = one `CRITICAL`');
+      expect(doc).toContain('One root cause = one finding');
+      expect(doc).toContain('highest 4-gate severity');
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('over: 200, names: [red-team]');

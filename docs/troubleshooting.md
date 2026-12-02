@@ -620,10 +620,11 @@ phase's outside outcome (`status: disabled`, `outcome: not_run`,
 Two environment variables turn outside reviews off for one session without
 changing `config.yaml`, and they win over a stored `enabled`:
 `GSTACK_NO_VOICE=1` (or `true`, any case) and
-`CODEX_MODE=disabled`. The refusal line then ends with `(--no-voice)` or
-`(CODEX_MODE=disabled)` instead of `(codex_reviews=disabled)`. With either set,
-`gstack-codex-probe probe-model` prints `CODEX_PROBE_STATE: disabled`, exits 3
-and checks no model. A review you ask for by name still runs.
+`CODEX_MODE=disabled`. Automatic sends (`run-with-timeout`,
+`gstack-outside-voice`, `gstack-claude-code`) and automatic plan-review probes
+(`role-ready`) refuse with `OUTSIDE_CONSENT: consent_missing` (exit 3) and tell
+you to unset the variable. A review you ask for by name (`/codex`,
+`/claude-code`) still runs.
 
 **Fix.** To allow outside reviews again:
 

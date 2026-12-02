@@ -760,27 +760,66 @@ export interface CheckResult {
   pendingAgents: string[];
 }
 
-const NO_VOICE_FLAG_RE = /(?:^|[\s"'`(>])--no-voice(?=$|[\s"'`),.:;<])/i;
-const CODEX_MODE_DISABLED_RE = /(?:^|[\s"'`(>])CODEX_MODE\s*[=:]\s*disabled(?=$|[\s"'`),.:;<])/i;
 const COMMAND_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
-const NEGATED_OPT_PREFIX = /\b(?:not|don'?t|do\s+not|never|without|avoid|ignore|why\s+(?:is|does|was)|bug\s+is\s+that|fix\s+that)\b[^\n.;!?]{0,24}$/i;
-const NARRATIVE_OPT_SUFFIX = /^\s+(?:is|was|gets?|are|were)\s+(?:ignored|broken|missing|dropped|rejected|waived)\b/i;
+const SLASH_INVOCATION_RE = /(?:^|[\s(>])\/(?:gstack-)?[a-z][a-z0-9-]*(?=$|[\s\n])/gi;
+const ENV_ASSIGN_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_]*=[^\s"'\`;|&<>()]+$/;
+const FLAG_WITH_VALUE = new Set(['--base', '--branch', '--diff-base', '--force', '--model', '--pass', '--scope', '--target', '-b', '-f', '-m']);
+const SHELL_SEP_RE = /^(?:;|&&|\|\||\|)/;
 
-function matchFlagInvocation(text: string, re: RegExp): boolean {
-  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
-  const globalRe = new RegExp(re.source, flags);
-  for (const m of text.matchAll(globalRe)) {
-    const idx = m.index ?? 0;
-    const before = text.slice(Math.max(0, idx - 40), idx);
-    const after = text.slice(idx + m[0].length, idx + m[0].length + 40);
-    if (!NEGATED_OPT_PREFIX.test(before) && !NARRATIVE_OPT_SUFFIX.test(after)) return true;
+function parseLeadingOptionTokens(raw: string): string[] {
+  const line = raw.split(/[\r\n]/, 1)[0]?.trim() ?? '';
+  if (!line) return [];
+  const rawTokens = line.split(/\s+/);
+  const out: string[] = [];
+  let expectValue = false;
+  for (const tok of rawTokens) {
+    if (!tok || SHELL_SEP_RE.test(tok) || /^["'`]/.test(tok) || /["'`;|&]$/.test(tok)) break;
+    if (expectValue) {
+      if (tok.startsWith('-')) {
+        expectValue = false;
+      } else {
+        expectValue = false;
+        continue;
+      }
+    }
+    if (tok === '--') break;
+    if (/^--?[A-Za-z0-9][A-Za-z0-9_=-]*$/.test(tok)) {
+      out.push(tok);
+      expectValue = FLAG_WITH_VALUE.has(tok.toLowerCase());
+      continue;
+    }
+    if (ENV_ASSIGN_TOKEN_RE.test(tok)) {
+      out.push(tok);
+      continue;
+    }
+    break;
   }
-  return false;
+  return out;
+}
+
+function flagReasonFromOptionTokens(tokens: readonly string[]): string | undefined {
+  for (const tok of tokens) {
+    const low = tok.toLowerCase();
+    if (low === '--no-voice' || low === 'gstack_no_voice=1' || low === 'gstack_no_voice=true') return '--no-voice';
+    if (low === 'codex_mode=disabled') return 'CODEX_MODE=disabled';
+  }
+  return undefined;
 }
 
 function flagReasonFromUserText(text: string): string | undefined {
-  if (matchFlagInvocation(text, NO_VOICE_FLAG_RE)) return '--no-voice';
-  if (matchFlagInvocation(text, CODEX_MODE_DISABLED_RE)) return 'CODEX_MODE=disabled';
+  const cmdArgs = COMMAND_ARGS_RE.exec(text);
+  if (cmdArgs) return flagReasonFromOptionTokens(parseLeadingOptionTokens(cmdArgs[1]));
+  for (const line of text.split(/[\r\n]+/)) {
+    const leading = parseLeadingOptionTokens(line.replace(/^\s*(?:env\s+)?/i, ''));
+    const envHit = flagReasonFromOptionTokens(leading.filter(t => ENV_ASSIGN_TOKEN_RE.test(t)));
+    if (envHit) return envHit;
+  }
+  const re = new RegExp(SLASH_INVOCATION_RE.source, SLASH_INVOCATION_RE.flags);
+  for (const m of text.matchAll(re)) {
+    const tail = text.slice((m.index ?? 0) + m[0].length);
+    const hit = flagReasonFromOptionTokens(parseLeadingOptionTokens(tail));
+    if (hit) return hit;
+  }
   return undefined;
 }
 
@@ -788,8 +827,7 @@ function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad,
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
     if (e.kind === 'prompt') {
-      const cmdArgs = COMMAND_ARGS_RE.exec(e.text);
-      const r = flagReasonFromUserText(cmdArgs ? cmdArgs[1] : e.text);
+      const r = flagReasonFromUserText(e.text);
       if (r) return r;
       break;
     }
