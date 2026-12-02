@@ -125,9 +125,17 @@ _dc_check_host() {
     current)
       if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ] \
         && { [ -f "$_dc_hs_dest/office-hours/SKILL.md" ] || [ -f "$_dc_hs_dest/gstack-office-hours/SKILL.md" ]; }; then
-        if [ ! -f "$_dc_hs_dest/$CHECK_FOR/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$CHECK_FOR/SKILL.md" ] \
+        _dc_skip_skill=0
+        case "$id:$CHECK_FOR" in
+          codex:codex|claude:claude-code|codex:connect-chrome) _dc_skip_skill=1 ;;
+        esac
+        _dc_inc="$CHECK_FOR"
+        [ "$CHECK_FOR" = "connect-chrome" ] && _dc_inc="open-gstack-browser"
+        if [ "$_dc_skip_skill" -eq 0 ] \
+          && [ ! -f "$_dc_hs_dest/$CHECK_FOR/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$CHECK_FOR/SKILL.md" ] \
+          && [ ! -f "$_dc_hs_dest/$_dc_inc/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$_dc_inc/SKILL.md" ] \
           && { [ "$CHECK_FOR" != "claude-code" ] || [ ! -f "$_dc_hs_dest/gstack-claude/SKILL.md" ]; }; then
-          _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") missing skill '$CHECK_FOR' at $_dc_hs_dest (not enabled in current skill_packs)" "$fix --include $CHECK_FOR" COMPONENT_MISSING "not needed; skill '$CHECK_FOR' not installed"
+          _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") missing skill '$CHECK_FOR' at $_dc_hs_dest (not enabled in current skill_packs)" "$fix --include $_dc_inc (or --pack full)" COMPONENT_MISSING "not needed; skill '$CHECK_FOR' not installed"
           return
         fi
       fi

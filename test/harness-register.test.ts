@@ -76,7 +76,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     fs.writeFileSync(path.join(skills, 'mine', 'SKILL.md'), '---\nname: mine\ndescription: my own\n---\nmine\n');
     const r = register(opts(d, 'openclaw', { mode: 'router', env: { OPENCLAW_STATE_DIR: path.join(d, 'oc') } }));
     expect(r.mode).toBe('router');
-    expect(r.skills).toBeGreaterThan(20);
+    expect(r.skills).toBe(10);
     expect(fs.readdirSync(skills).sort()).toEqual(['gstack', 'mine']);
     const router = fs.readFileSync(path.join(skills, 'gstack', 'SKILL.md'), 'utf8');
     expect(router).toContain('description: ' + ROUTER_DESCRIPTION);
@@ -153,16 +153,22 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     for (const off of ['ship', 'retro', 'qa']) expect(names).not.toContain(off);
   }, 60_000);
 
-  test('configured skill_packs and skill_includes filter sourceSkills() for harness targets', () => {
+  test('sourceSkills() defaults to Core-10, honors GSTACK_SKILL_PACKS/skill_includes, and falls back on invalid config', () => {
     const d = tmp();
-    fs.mkdirSync(path.join(d, 'state'), { recursive: true });
-    fs.writeFileSync(path.join(d, 'state', 'config.yaml'), 'skill_packs: core\nskill_includes: browse\n');
-    const names = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: path.join(d, 'state') }).map(s => s.name);
-    expect(names).toContain('office-hours');
-    expect(names).toContain('review');
-    expect(names).toContain('browse');
-    expect(names).not.toContain('retro');
-    expect(names).not.toContain('ios-qa');
+    const state = path.join(d, 'state');
+    fs.mkdirSync(state, { recursive: true });
+    const coreNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
+    expect(coreNames).toHaveLength(10);
+    const fullNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'full' }).map(s => s.name);
+    expect(fullNames.length).toBeGreaterThan(50);
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_packs: core\nskill_includes: browse\n');
+    const incNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
+    expect(incNames).toContain('office-hours');
+    expect(incNames).toContain('browse');
+    expect(incNames).not.toContain('retro');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_packs: nonexistent-pack\n');
+    const fallbackNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
+    expect(fallbackNames).toHaveLength(10);
   }, 60_000);
 
   test('Claude-render targets (dots, generic) never register a retired skill; /autoplan still carries its methodology', () => {

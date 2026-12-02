@@ -365,6 +365,16 @@ describe('gstack-doctor --check', () => {
     const present = row(f, ['--for', 'document-release']);
     expect(present.status, present.out).toBe(0);
     expect(present.rows.claude.status).toBe('PASS');
+    // Host-skipped skills (codex on Codex, claude-code on Claude) and connect-chrome alias pass on full installs.
+    const codexDest = installCodex(f);
+    write(path.join(codexDest, 'gstack-office-hours/SKILL.md'), '---\nname: gstack-office-hours\n---\n');
+    write(path.join(claudeDest, 'codex/SKILL.md'), '---\nname: codex\n---\n');
+    const codexCheck = row(f, ['--for', 'codex']);
+    expect(codexCheck.rows.codex.status, codexCheck.out).toBe('PASS');
+    write(path.join(claudeDest, 'open-gstack-browser/SKILL.md'), '---\nname: open-gstack-browser\n---\n');
+    const chromeCheck = row(f, ['--for', 'connect-chrome']);
+    expect(chromeCheck.rows.claude.status, chromeCheck.out).toBe('PASS');
+    expect(chromeCheck.rows.codex.status, chromeCheck.out).toBe('PASS');
   });
 
   test('usage: --for with --require, an unknown skill or component, and a flag without a value exit 2', () => {

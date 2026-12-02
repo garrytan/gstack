@@ -773,34 +773,28 @@ EOI
 fi
 
 # Conditional runtime-only rules for lean hot-path preambles (GST-4723):
-# emit ONLY when a non-default interactive state fires, adding zero hot-path
-# tokens to standard sessions while preserving full behavioral fidelity.
-if [ "$_SESSION_KIND" = "interactive" ]; then
-  if [ "$_CONDUCTOR_SESSION" = "yes" ]; then
-    _emit_block conductor-session <<EOI
-CONDUCTOR_SESSION is true: do NOT call AskUserQuestion (native AUQ is disabled in Conductor and its MCP variant fails with `[Tool result missing due to internal error]`). Render every decision in prose instead (re-ground, ELI10 context, Recommendation, lettered options, and ask the user to reply with a letter) and STOP. After the user answers, log the brief with `$_BIN/gstack-question-log`.
-EOI
-  fi
+# emit ONLY when a non-default state fires, adding zero hot-path tokens to
+# standard sessions while preserving full behavioral fidelity. Spawned and
+# unattended sessions keep their single dedicated session block.
+if [ "$_SESSION_KIND" = "interactive" ] || [ "$_SESSION_KIND" = "headless" ]; then
   if [ "$GSTACK_PLAN_MODE" = "active" ] && [ "$("$_BIN/gstack-config" get plan_mode_preamble 2>/dev/null || echo "on")" != "off" ]; then
-    _emit_block plan-mode-active <<EOI
+    _emit_block plan-mode-active <<'EOI'
 GSTACK_PLAN_MODE is active: execute the invoked skill step by step within the host's plan-mode limits (a skill cannot grant itself an exception to read-only mode; commands marked "PLAN MODE EXCEPTION — ALWAYS RUN" run only where the host permits). At any STOP point, stop immediately — do NOT continue the workflow or call ExitPlanMode there. Call ExitPlanMode only after the skill completes (and for /plan-*-review skills, after the EXIT PLAN MODE GATE verifies the plan file ends with `## GSTACK REVIEW REPORT`) or if the user explicitly cancels or exits plan mode.
 EOI
   fi
   if [ "$_PROACTIVE_OFF" = "yes" ]; then
-    _emit_block proactive-off <<EOI
+    _emit_block proactive-off <<'EOI'
 PROACTIVE is off: do NOT proactively suggest skills unasked, nor ask whether to run them. Only run skills the user explicitly names or this skill directly invokes.
 EOI
   fi
   if [ "$_SKILL_PREFIX" = "true" ]; then
-    _emit_block skill-prefix <<EOI
-SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `$_ROOT_DIR/[skill-name]/SKILL.md`.
-EOI
+    printf 'SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `%s/[skill-name]/SKILL.md`.\n' "$_ROOT_DIR" | _emit_block skill-prefix
   fi
-  if [ -n "${_ARTIFACTS_ATTENTION:-}" ]; then
-    _emit_block artifacts-sync-attention <<EOI
+fi
+if [ "$_SESSION_KIND" = "interactive" ] && [ -n "${_ARTIFACTS_ATTENTION:-}" ]; then
+  _emit_block artifacts-sync-attention <<'EOI'
 The `ARTIFACTS_SYNC: attention:` line above reports a stuck artifacts sync. Tell the user in one plain sentence what it says and the command it names, then continue the workflow.
 EOI
-  fi
 fi
 
 # BRAIN_HEALTH block: only for hosts whose render passes --brain-health

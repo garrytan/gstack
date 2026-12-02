@@ -29,20 +29,19 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const stub = [
     '## Claims Need Evidence',
     '',
-    '- Limitations ("API can\'t", "needs credential") need verbatim error, doc, or live probe; probe before blocking.',
-    '- Claimed runs: name command + revision/fingerprint; never cite stderr-silenced output.',
-    '- State evidence kind (static read, unit test, replay, live, prod); a mock is not a live check.',
-    '- Disclose gaps that change conclusions; "done, unverified" != "done". Checked null = success; repeated reads = one datum.',
+    '- Limitations need verbatim error, doc, or live probe; probe first.',
+    '- Claimed runs: command + rev/fingerprint; never cite silenced stderr.',
+    '- State evidence kind (static/unit/replay/live/prod); disclose gaps; checked null = success; repeated reads = one datum.',
     '',
     '## Ground Rules',
     '',
-    '- Never dump env/git config/process args (`env`, bare `printenv`, `set`, `export`, `declare -p`, `git config --list`, `ps aux`/`-o args`, `docker inspect` Env); read by name (`git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`).',
-    '- State root: `bin/gstack-paths --get GSTACK_STATE_ROOT`. CI wait: `gstack-pr-wait <n> --until green`. Strip placeholders before handoff.',
+    '- Never dump env/git config/process args (`env`, bare `printenv`, `set`, `export`, `declare -p`, `git config --list`, `ps aux`/`-o args`, `docker inspect` Env); read by name (`git config --get <k>`).',
+    '- State root: `bin/gstack-paths --get GSTACK_STATE_ROOT`. CI wait: `gstack-pr-wait <n> --until green`. Strip placeholders.',
     '',
     '## Completion Status & Questions',
     '',
-    '- End with **DONE** (evidence covers final consumed inputs or named reuse), **DONE_WITH_CONCERNS**, **BLOCKED**, or **NEEDS_CONTEXT**.',
-    `- Ask one decision per \`AskUserQuestion\` (ELI10, Recommendation, options). Full contract & coaching (opt-in only): \`${refPath}\`.`,
+    `- End **DONE** / **DONE_WITH_CONCERNS** / **BLOCKED** / **NEEDS_CONTEXT**; run \`${ctx.paths.binDir}/gstack-skill-end --skill <name> --outcome <status> --session-id <ID> --tel-start <EPOCH>\` last (PLAN MODE EXCEPTION).`,
+    `- Ask one decision per \`AskUserQuestion\` (ELI10, Recommendation, options; \`headless\`→BLOCKED; \`CONDUCTOR_SESSION: true\`→prose+STOP; \`QUESTION_TUNING: true\`→\`gstack-question-preference\`, \`<gstack-qid:id>\` & \`(recommended)\`). Full: \`${refPath}\`.`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');
@@ -53,10 +52,10 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   }
 
   // Default host renders stay strictly <= 1,400 bytes (no generic overlay bloat).
-  // Explicit non-default model pins (--claude-model claude-opus-5-5, --model gpt-5.4)
+  // Explicit model pins (--model gpt, --model gpt-6.2-astra, --claude-model claude-opus-5-5)
   // still append their requested model-specific overlay so opted-in model tuning works.
   const hostDefault = getHostConfig(ctx.host).defaultModel;
-  if (ctx.model && ctx.model !== hostDefault) {
+  if (ctx.model && (ctx.explicitModel || ctx.model !== hostDefault)) {
     const overlay = generateModelOverlay(ctx);
     if (overlay) return `${stub}\n\n${overlay}`;
   }

@@ -92,6 +92,7 @@ export interface TemplateContext {
   paths: HostPaths;
   preambleTier?: number;  // 1-4, controls which preamble sections are included
   model?: Model;  // model family for behavioral overlay. Omitted/undefined → no overlay.
+  explicitModel?: boolean;  // true when --model was explicitly passed (so --model gpt still emits its overlay on lean).
   interactive?: boolean;  // true → emit plan-mode handshake in preamble. Generator-only, not written to SKILL.md.
   /**
    * Build-time compression mode. Defaults to 'default'.

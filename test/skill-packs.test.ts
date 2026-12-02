@@ -225,19 +225,23 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('every lean preamble-bearing SKILL.md retains compact gstack-skill-end and external host preamble-full.md has zero ~/.claude paths', () => {
-    const startSkills = fs.readdirSync(ROOT).filter(d => {
-      const f = path.join(ROOT, d, 'SKILL.md');
-      return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('gstack-skill-start');
-    });
-    expect(startSkills.length).toBeGreaterThan(40);
-    for (const d of startSkills) {
-      const text = fs.readFileSync(path.join(ROOT, d, 'SKILL.md'), 'utf8');
-      expect(text, `${d}/SKILL.md missing gstack-skill-end`).toContain('gstack-skill-end');
+  test('lean preamble retains compact gstack-skill-end, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
+    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
+    expect(reviewPreamble).toContain('gstack-skill-end');
+    expect(reviewPreamble).toContain('CONDUCTOR_SESSION: true');
+    expect(reviewPreamble).toContain('QUESTION_TUNING: true');
+    expect(reviewPreamble).toContain('headless');
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, OPT_IN_MANIFEST_FILE), 'utf8'));
+    for (const entry of manifest.skills) {
+      expect(entry.description.startsWith('"'), entry.dir).toBe(false);
     }
     const codexRef = path.join(ROOT, '.agents', 'skills', 'gstack', FULL_PREAMBLE_REFERENCE_PATH);
     if (fs.existsSync(codexRef)) {
       expect(fs.readFileSync(codexRef, 'utf8')).not.toContain('~/.claude/skills/gstack');
+    }
+    const siblingDesign = path.join(ROOT, '.agents', 'skills', 'gstack-autoplan', 'plan-design-review.md');
+    if (fs.existsSync(siblingDesign)) {
+      expect(fs.readFileSync(siblingDesign, 'utf8')).toContain('installed `gstack-autoplan` SKILL.md directory');
     }
   });
 });

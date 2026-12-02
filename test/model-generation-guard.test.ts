@@ -40,7 +40,7 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'setup': { ids: ['claude-opus-4-8', 'gpt-5.6-sol', 'gpt-6-astra'], why: 'overlay names and overlay examples for the model a user runs' },
   'bin/gstack-config': { ids: ['claude-opus-4-8'], why: 'overlay example for the model a user runs' },
   'docs/hosts.md': { ids: ['gpt-5.6-sol'], why: 'documents the Sol overlay a user on that model receives' },
-  'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-55', 'claude-opus-5-50'], why: 'the Astra overlay name, a heading anchor, and an id the model map must not match' },
+  'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-5-50'], why: 'the Astra overlay name and an id the model map must not match' },
   'modules/loadouts.json': { ids: ['claude-fable-5', 'gpt-6-astra', 'claude-opus-5', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol'], why: 'rung globs that recognize the model a user runs, older ones included' },
   'lib/inventory.ts': { ids: ['gpt-6.1-sol'], why: 'ledger rows measured on 6.1 Sol keep it (R116: frozen plans keep their models)' },
   'docs/TESTING_INTERNALS.md': { ids: ['gpt-6.1-sol', 'claude-opus-4-7', 'gpt-6-astra', 'claude-fable-5-1', 'claude-opus-4-5'], why: 'R116 check: frozen plans and examples of refused older ids' },

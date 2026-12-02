@@ -1524,22 +1524,6 @@ _link_codex_skill_refs() {
   done
 }
 
-# _link_preamble_full HOST_SKILLS_DIR GSTACK_DIR TARGET_ROOT — link the host's
-# own rewritten references/preamble-full.md when generated, falling back to the
-# source checkout's copy when absent.
-_link_preamble_full() {
-  local host_dir="$1" gstack_dir="$2" target="$3" src=""
-  if [ -f "$host_dir/gstack/references/preamble-full.md" ]; then
-    src="$host_dir/gstack/references/preamble-full.md"
-  elif [ -f "$gstack_dir/references/preamble-full.md" ]; then
-    src="$gstack_dir/references/preamble-full.md"
-  fi
-  if [ -n "$src" ]; then
-    mkdir -p "$target/references"
-    _link_or_copy "$src" "$target/references/preamble-full.md"
-  fi
-}
-
 # ─── Real-file SKILL.md copies in host runtime roots (C3, #333) ──────────────
 # Codex skips a symlinked SKILL.md file, so the router and the nested SKILL.md
 # files in every host runtime root are real copies, rewritten on every run.
@@ -2061,7 +2045,7 @@ _setup_print_summary() {
       case ",$_pack_label," in *",core,"*) ;; *) _pack_label="core,$_pack_label" ;; esac
       [ -n "${GSTACK_SELECTED_INCLUDES:-}" ] && _pack_label="$_pack_label + ${GSTACK_SELECTED_INCLUDES}"
       echo "Installed packs: $_pack_label (${GSTACK_ENABLED_COUNT} skills)."
-      echo "  Add opt-in packs: ./setup --pack design  or  ./setup --pack full  (default: ./setup --pack core)"
+      echo "  Set active packs (replaces saved list): ./setup --pack core,design  or  ./setup --pack full  (default: ./setup --pack core)"
     fi
   fi
   if [ "${_USER_DISABLED_SKILLS:- }" != " " ]; then
@@ -3703,7 +3687,7 @@ create_agents_sidecar() {
   fi
   if [ ! -f "$agents_gstack/references/preamble-full.md" ] && [ -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" ]; then
     mkdir -p "$agents_gstack/references"
-    _link_or_copy "$SOURCE_GSTACK_DIR/references/preamble-full.md" "$agents_gstack/references/preamble-full.md"
+    cp "$SOURCE_GSTACK_DIR/references/preamble-full.md" "$agents_gstack/references/preamble-full.md"
   fi
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
@@ -3811,7 +3795,8 @@ create_codex_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$codex_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$agents_dir" "$gstack_dir" "$codex_gstack"
+  _pf="$agents_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$codex_gstack/references"; _link_or_copy "$_pf" "$codex_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$codex_gstack/supabase"
@@ -3855,7 +3840,8 @@ create_factory_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$factory_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$factory_dir" "$gstack_dir" "$factory_gstack"
+  _pf="$factory_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$factory_gstack/references"; _link_or_copy "$_pf" "$factory_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$factory_gstack/supabase"
@@ -3905,7 +3891,8 @@ create_opencode_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$opencode_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$opencode_dir" "$gstack_dir" "$opencode_gstack"
+  _pf="$opencode_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$opencode_gstack/references"; _link_or_copy "$_pf" "$opencode_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$opencode_gstack/supabase"
@@ -4048,7 +4035,8 @@ create_cursor_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$cursor_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$cursor_dir" "$gstack_dir" "$cursor_gstack"
+  _pf="$cursor_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$cursor_gstack/references"; _link_or_copy "$_pf" "$cursor_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$cursor_gstack/supabase"
@@ -4107,7 +4095,7 @@ create_cursor_sidecar() {
   fi
   if [ ! -f "$cursor_gstack/references/preamble-full.md" ] && [ -f "$repo_root/references/preamble-full.md" ]; then
     mkdir -p "$cursor_gstack/references"
-    _link_or_copy "$repo_root/references/preamble-full.md" "$cursor_gstack/references/preamble-full.md"
+    cp "$repo_root/references/preamble-full.md" "$cursor_gstack/references/preamble-full.md"
   fi
 }
 
@@ -4215,7 +4203,8 @@ create_copilot_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$copilot_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$copilot_dir" "$gstack_dir" "$copilot_gstack"
+  _pf="$copilot_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$copilot_gstack/references"; _link_or_copy "$_pf" "$copilot_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$copilot_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$copilot_gstack/supabase/config.sh"
@@ -4291,7 +4280,8 @@ create_agy_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$agy_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$agy_dir" "$gstack_dir" "$agy_gstack"
+  _pf="$agy_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$agy_gstack/references"; _link_or_copy "$_pf" "$agy_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$agy_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$agy_gstack/supabase/config.sh"
@@ -4368,7 +4358,8 @@ create_gemini_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$gemini_gstack/ETHOS.md"
   fi
-  _link_preamble_full "$gemini_dir" "$gstack_dir" "$gemini_gstack"
+  _pf="$gemini_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$gemini_gstack/references"; _link_or_copy "$_pf" "$gemini_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$gemini_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$gemini_gstack/supabase/config.sh"
@@ -4647,7 +4638,8 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
     if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
       _link_or_copy "$SOURCE_GSTACK_DIR/ETHOS.md" "$KIRO_GSTACK/ETHOS.md"
     fi
-    _link_preamble_full "$KIRO_DIR" "$SOURCE_GSTACK_DIR" "$KIRO_GSTACK"
+    _pf="$KIRO_DIR/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$SOURCE_GSTACK_DIR/references/preamble-full.md"
+    if [ -f "$_pf" ]; then mkdir -p "$KIRO_GSTACK/references"; _link_or_copy "$_pf" "$KIRO_GSTACK/references/preamble-full.md"; fi
     if [ -f "$SOURCE_GSTACK_DIR/supabase/config.sh" ]; then
       mkdir -p "$KIRO_GSTACK/supabase"
       _link_or_copy "$SOURCE_GSTACK_DIR/supabase/config.sh" "$KIRO_GSTACK/supabase/config.sh"

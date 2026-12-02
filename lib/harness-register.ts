@@ -239,17 +239,20 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
   const disabled = (readConfigKey('disabled_skills', env) ?? '').replace(/["']/g, '').split(/[\s,]+/)
     .map(n => n.replace(/^\//, '')).filter(n => n && n !== 'gstack' && n !== 'gstack-upgrade').map(n => n.replace(/^gstack-/, '')).map(n => RENAMED_SKILLS[n] ?? n);
   const off = [...unregisteredSkills(), ...disabled];
-  const packsRaw = readConfigKey('skill_packs', env);
-  const includesRaw = readConfigKey('skill_includes', env);
+  const packsRaw = env.GSTACK_SKILL_PACKS !== undefined ? env.GSTACK_SKILL_PACKS : readConfigKey('skill_packs', env);
+  const includesRaw = env.GSTACK_SKILL_INCLUDES !== undefined ? env.GSTACK_SKILL_INCLUDES : readConfigKey('skill_includes', env);
   let allowedPackSkills: Set<string> | null = null;
-  if ((packsRaw && packsRaw.trim()) || (includesRaw && includesRaw.trim())) {
-    const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
-    if (fs.existsSync(registryPath)) {
-      const registry = loadSkillPacks(checkout);
-      const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
-      const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+  const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
+  if (fs.existsSync(registryPath)) {
+    const registry = loadSkillPacks(checkout);
+    const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    try {
       const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
       allowedPackSkills = resolved.enabledSkills;
+    } catch (err) {
+      process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
+      allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
     }
   }
   const registered = (s: SkillEntry) => {

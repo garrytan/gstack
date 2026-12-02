@@ -17,7 +17,7 @@
  * runs from the live worktree bin/ (the subject under test).
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1028,7 +1028,7 @@ describe('gstack-skill-start install admission', () => {
 
 
 describe('lean hot-path conditional runtime GSTACK_INSTRUCTION blocks (GST-4723)', () => {
-  test('emits conductor-session, plan-mode-active (respecting plan_mode_preamble=off), proactive-off, and skill-prefix only when active in interactive sessions', () => {
+  test('emits plan-mode-active, proactive-off, and skill-prefix with literal backticks and zero stderr in interactive and headless sessions', () => {
     const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-lean-cond-'));
     try {
       fs.writeFileSync(path.join(gh, '.activated'), '1\n');
@@ -1039,17 +1039,24 @@ describe('lean hot-path conditional runtime GSTACK_INSTRUCTION blocks (GST-4723)
       fs.writeFileSync(path.join(gh, '.feature-prompted-model-overlay'), '1\n');
       fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\nproactive: off\nskill_prefix: true\n');
 
-      const out = runStart(['--skill', 'review'], {
-        GSTACK_HOME: gh,
-        GSTACK_SESSION_KIND: 'interactive',
-        CONDUCTOR_WORKSPACE_PATH: '/ws',
-        GSTACK_PLAN_MODE_FORCE: '1',
-      });
-      const ids = (out.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map(h => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''));
-      expect(ids).toContain('conductor-session');
-      expect(ids).toContain('plan-mode-active');
-      expect(ids).toContain('proactive-off');
-      expect(ids).toContain('skill-prefix');
+      for (const extraEnv of [
+        { GSTACK_SESSION_KIND: 'interactive', GSTACK_PLAN_MODE_FORCE: '1' },
+        { GSTACK_HEADLESS: '1', GSTACK_PLAN_MODE_FORCE: '1' },
+      ] as Record<string, string>[]) {
+        const r = spawnSync('bash', [START, '--skill', 'review', '--model', 'claude'], {
+          cwd: ROOT, encoding: 'utf8', timeout: 30_000,
+          env: { PATH: process.env.PATH!, HOME: gh, GSTACK_HOME: gh, GSTACK_STATE_ROOT: gh, ...extraEnv },
+        });
+        expect(r.status).toBe(0);
+        expect(r.stderr).toBe('');
+        const ids = (r.stdout.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map((h: string) => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''));
+        expect(ids).toContain('plan-mode-active');
+        expect(ids).toContain('proactive-off');
+        expect(ids).toContain('skill-prefix');
+        expect(r.stdout).toContain('`## GSTACK REVIEW REPORT`');
+        expect(r.stdout).toContain('`/gstack-*`');
+        expect(r.stdout).toContain(`\`${ROOT}/[skill-name]/SKILL.md\``);
+      }
 
       // plan_mode_preamble=off suppresses plan-mode-active even when GSTACK_PLAN_MODE=active
       fs.appendFileSync(path.join(gh, 'config.yaml'), 'plan_mode_preamble: off\n');
@@ -1066,7 +1073,7 @@ describe('lean hot-path conditional runtime GSTACK_INSTRUCTION blocks (GST-4723)
         GSTACK_HOME: gh,
         GSTACK_SESSION_KIND: 'interactive',
       });
-      for (const id of ['conductor-session', 'plan-mode-active', 'proactive-off', 'skill-prefix', 'artifacts-sync-attention']) {
+      for (const id of ['plan-mode-active', 'proactive-off', 'skill-prefix', 'artifacts-sync-attention']) {
         expect(plain).not.toContain(`GSTACK_INSTRUCTION_BEGIN: ${id}`);
       }
     } finally {

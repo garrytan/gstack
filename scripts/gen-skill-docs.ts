@@ -746,7 +746,7 @@ function buildContext(
   const interactive = interactiveMatch ? interactiveMatch[1] === 'true' : undefined;
   return {
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
-    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
+    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
     ...(options.modules ? { modules: options.modules } : {}),
   };
 }
@@ -1050,6 +1050,9 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
       } else {
         mkdirpSync(path.dirname(outputPath));
+        try {
+          if (fs.lstatSync(outputPath).isSymbolicLink()) fs.unlinkSync(outputPath);
+        } catch { /* absent */ }
         fs.writeFileSync(outputPath, content);
         log(`GENERATED: ${relativePath}`);
       }
@@ -1074,14 +1077,21 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         if (options.modules?.excluded.has(`skill:${skillDir === '.' ? 'gstack' : skillDir}`)) continue;
         const result = processTemplate(path.join(ROOT, template.tmpl), host, options);
         const relativePath = rel(result.outputPath);
-        if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         if (result.symlinkLoop) {
           diagnostics.push({ kind: 'skipped', relativePath, host, message: `SKIPPED (symlink loop): ${relativePath}` });
           log(`SKIPPED (symlink loop): ${relativePath}`);
           continue;
         }
+        if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
-        if (result.autoplanSibling) emit(result.autoplanSibling, result.content, 'skill', host);
+        if (result.autoplanSibling) {
+          const siblingDir = path.basename(path.dirname(result.outputPath));
+          const siblingContent = result.content.replaceAll(
+            `installed \`${siblingDir}\` SKILL.md directory`,
+            'installed `gstack-autoplan` SKILL.md directory',
+          );
+          emit(result.autoplanSibling, siblingContent, 'skill', host);
+        }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         if (skillDir === 'qa') {
@@ -1133,7 +1143,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
       }
 
-      {
+      if (host === 'claude' || renderedNames.has('gstack')) {
         const refCtx: TemplateContext = {
           skillName: 'gstack-shared-preamble',
           tmplPath: 'SKILL.md.tmpl',
@@ -1141,6 +1151,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           paths: HOST_PATHS[host],
           preambleTier: 3,
           model: options.model ?? hostConfig.defaultModel,
+          explicitModel: options.model != null,
           explainLevel: options.explainLevel,
           installRoot: options.installRoot,
           planMode: options.planMode,

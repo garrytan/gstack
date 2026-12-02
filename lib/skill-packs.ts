@@ -244,7 +244,11 @@ export function buildOptInManifest(root = ROOT): OptInManifest {
       const readPath = hasMd ? path.join(root, mdRel) : path.join(root, tmplRel);
       const raw = fs.readFileSync(readPath, 'utf-8');
       const { name, description } = extractNameAndDescription(raw);
-      const singleLineDesc = description.replace(/\s+/g, ' ').trim();
+      let cleanedDesc = description.replace(/\s+/g, ' ').trim();
+      if ((cleanedDesc.startsWith('"') && cleanedDesc.endsWith('"')) || (cleanedDesc.startsWith("'") && cleanedDesc.endsWith("'"))) {
+        cleanedDesc = cleanedDesc.slice(1, -1);
+      }
+      const singleLineDesc = cleanedDesc.replace(/\\"/g, '"').trim();
       skills.push({
         name: name || dir,
         dir,

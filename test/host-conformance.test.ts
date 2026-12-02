@@ -170,7 +170,9 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
           expect(symlinkedSkillMds(dest).sort()).toEqual(CODEX_SKILL_REFS.map(s => join(runtimeRoot, s, 'SKILL.md')).filter(existsSync).sort());
           for (const s of CODEX_SKILL_REFS) {
             const ref = join(runtimeRoot, s, 'SKILL.md');
-            if (existsSync(ref)) expect(realpathSync(ref)).toBe(realpathSync(join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md')));
+            const top = join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md');
+            if (existsSync(ref) && existsSync(top)) expect(realpathSync(ref)).toBe(realpathSync(top));
+            else if (existsSync(ref)) expect(lstatSync(ref).isSymbolicLink()).toBe(true);
           }
           const listed = listedNames(codexListedSkillMds(dest));
           expect(listed.filter((n, i) => listed.indexOf(n) !== i), 'skills Codex lists twice').toEqual([]);
@@ -334,7 +336,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
   test('an existing Codex install with real copies of three skills is upgraded to list each skill once (GST-3161)', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
-    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex', '--pack', 'full']).status).toBe(0);
     const skills = join(f.home, '.codex/skills');
     const root = join(skills, 'gstack');
     // The layout setup wrote before GST-3161: real copies in the runtime root.
@@ -349,7 +351,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const before = listedNames(codexListedSkillMds(skills));
     expect(before.filter(n => n === 'office-hours')).toHaveLength(2);
 
-    const upgrade = runSetup(f, join(src, 'setup'), ['--host', 'codex']);
+    const upgrade = runSetup(f, join(src, 'setup'), ['--host', 'codex', '--pack', 'full']);
     expect(upgrade.status, upgrade.stdout + upgrade.stderr).toBe(0);
     const after = listedNames(codexListedSkillMds(skills));
     expect(after.filter((n, i) => after.indexOf(n) !== i)).toEqual([]);

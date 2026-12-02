@@ -49,6 +49,10 @@ describe('generator artifact and dry-run contract', () => {
       { relativePath: 'autoplan/DRIVER.md', kind: 'asset', host: 'claude' },
       { relativePath: 'ship/DRIVER.md', kind: 'asset', host: 'claude' },
       { relativePath: 'references/preamble-full.md', kind: 'asset', host: 'claude' },
+      ...ALL_HOST_NAMES.filter(host => host !== 'claude').map(host => ({
+        relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack/references/preamble-full.md`,
+        kind: 'asset' as const, host,
+      })),
       { relativePath: 'packs/opt-in-manifest.json', kind: 'asset', host: 'claude' },
       ...ALL_HOST_NAMES.filter(host => includesSkill(getHostConfig(host), 'qa')).map(host => ({
         relativePath: host === 'claude' ? 'qa/templates/functional-report-template.md'
