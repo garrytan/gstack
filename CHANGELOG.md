@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.106.5.0] - 2026-12-02
+
+**Deterministic auto-escalation default for hard, broken, or mission-critical work.**
+
+- **Google model families & escalation policy:** Added Google `neon` (`gemini-4-neon`) and `carbon` (`gemini-4-carbon`) alongside Anthropic and OpenAI in `lib/model-families.ts` and `lib/model-catalog.ts`, plus `auto_escalate` in `bin/gstack-config` and `lib/model-policy.ts` (default `on`, opt out via `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off`).
+- **Zero-LLM-token `bin/gstack-models classify` CLI:** Added an offline deterministic classifier emitting JSON (`tier`, `trigger`, `escalate`, `audit_models`, `build_model`, `review_model`, `cap_usd`, `max_hops`, `tag`, `reason`) for preflight risk surfaces / cross-system refactors and mid-flight failure or stall signals, with provider-aware fallback (keeping `gemini-4-carbon` strictly in read-only audits), `$25-$100` per-leg caps, a 2-hop limit, and strict eval-subject immunity (`GSTACK_EVAL_SUBJECT=1`, `--eval-subject`, `EVALS_RUN_ID`, `GSTACK_EVAL_DIR`).
+- **Lightweight workflow hooks & docs:** Added concise hooks calling `bin/gstack-models classify` in `/autoplan`, `/gstack-ship`, and the Capy factory/captain guides without adding any new skill file or raising any skill size pin, and documented the policy in `docs/model-policy.md`.
+
+- Restored the compact AskUserQuestion decision-brief markers (`ELI10:`, `Recommendation: X because <why>`, `Pros / cons:` with `✅`/`❌`, `Net:`, `options differ in kind`, and option label `(recommended)`) inline in the default lean skill preamble while staying within the 1,400-byte budget.
+
+- Fixed `gstack-models classify` recall and routing gaps: added spend, budget, pricing, preflight, lease, containment, crypto, and archive path keywords, added domain risk tags (`security`, `auth`, `billing`, `money`, `storage`, `migration`, `critical`), treated agent-loaded skill and prompt Markdown as code rather than docs, and prevented 2-provider Google setups from routing Google-built diffs back to a Google reviewer.
+
+**Browse now wraps `cookies` output in untrusted page content markers, and `/setup-gbrain` keeps MCP and Supabase bearer tokens off `curl` command lines.**
+
+- **Browse `cookies` envelope:** Added `cookies` to `PAGE_CONTENT_COMMANDS` so cookie names and values controlled by visited pages cross the same untrusted-content boundary and scoped-token content filters as `tabs`, `network`, `storage`, and `inspect`. Sensitive cookie redaction still runs before wrapping, while `url`, `status`, `js`, and `eval` remain unwrapped.
+- **No bearer tokens on `curl` argv:** `bin/gstack-gbrain-mcp-verify` now rejects control characters in `GBRAIN_MCP_TOKEN` and sends the `Authorization` header through a private `0600` `--config` temp file cleaned up on exit instead of `curl -H`. `/setup-gbrain --cleanup-orphans` now calls `gstack-gbrain-supabase-provision list-orphans` and `delete-project` (reading `SUPABASE_ACCESS_TOKEN` from the environment) instead of passing the token to raw `curl`.
+
+- Fix file-lock stale-owner reclamation race in `lib/spend-ledger.ts` so concurrent workers cannot unlink a live successor's lock.
+- Stabilize five test-harness flakes across Linux, Windows ReFS, and paid QA caller runs (admit literal path operands on `git ls-files`, preserve PTY cleanup deadlines after work timeout, isolate diagram-render drift rebuilds in a temp directory, and verify 128-bit `FILE_ID_INFO` on Windows ReFS fixtures).
+
+- Fixed `gstack-capy-install` and `gstack-upgrade` failing on macOS (`mv: illegal option -- T`) by replacing GNU-only `mv -T` and `mv -fT` calls with POSIX/BSD-portable publish helpers.
+
+- Added cold-consumer clarity checks to `/office-hours` so design docs stand on their own without chat history, the independent spec reviewer flags dangling conversation references and unexplained shorthand under Clarity, and Startup Q5 and Builder mode prompt you to look at the product through a first-time user's eyes.
+
+- **Smaller `/autoplan` and `/gstack-ship` prompts:** Moved detailed intake, pre-flight, release-prep, verification, and completion procedures into on-demand section files so both core skills load under 2,000 core tokens on Claude and stay under 16 KB on Codex, removing all 11 remaining `gstack-autoplan` size allowlist pins.
+- **Small-feature scope gate in `/autoplan`:** Low-risk changes touching 3 or fewer files (not touching auth/security, storage/migrations/sync/merge gates, billing/money, or multi-subsystem boundaries) now offer a fast-path to a focused `/plan-eng-review` or direct fix instead of the full multi-phase pipeline.
+- **Automatic context-bill freshness and evidence sync:** `gen:skill-docs` now regenerates and checks `docs/context-bill.md` automatically, and `docs/inventory/evidence.json` now reflects the counted `plan-ceo-review` stage-2 evaluation (`gstack-evals#273`, `GEVA-402`).
+
+- Slimmed `/office-hours`, `/plan-ceo-review`, `/plan-eng-review`, and `/qa` to <=2,000 estimated core tokens (<=8,000 bytes excluding the shared lean preamble) via progressive-disclosure sections, preserving all safety rules and lazy-loaded review/QA capability, carving `/plan-eng-review` on external hosts (deleting all 12 `*/gstack-plan-eng-review` size-allowlist pins), updating `docs/context-bill.md`, and adding a deterministic Core-10 body-budget test.
+
+### Fixed
+- `/review` now inlines its core severity and deduplication rules directly in `review/SKILL.md` (keeping verified silent safety/upgrade-gate bypasses, validation/policy skips, and broken CLI/API contracts blocking, and merging same-root-cause hits into one finding at highest verified severity), restores full scope-driven specialist dispatch without a 300-line cap, honors `GSTACK_NO_VOICE=1` and `CODEX_MODE=disabled` before automatic plan-review probes and outside sends without breaking explicit `/codex`, and auto-waives the `outside-voice` contract check in the Stop hook when outside reviews are disabled or `--no-voice` is passed at command-option position.
+
+- `/review` stop-hook contract checks no longer false-block runs that dispatched diff-applicable specialists or validly skipped specialists under diff-size/domain filters, and legitimate `/review` stop blocks now instruct preserving and re-emitting the final review summary and structured findings block.
+- `/review` now enforces strict domain-triggered specialist dispatch with a `>300`-line fan-out cap (`<= 4` matched domain specialists plus Red Team), clarifies verified silent safety/upgrade-gate bypasses and broken CLI flag/argument/exit-code contracts as blocking, and wires the pre-report precision gate helper inline while staying under 2,000 core tokens.
+
 ## [1.106.4.0] - 2026-12-02
 
 **Faster startup with Core-10 default skill packs and a lean skill preamble.**
