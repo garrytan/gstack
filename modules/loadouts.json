@@ -1,7 +1,7 @@
 {
   "$schema": "./loadouts.schema.json",
   "version": 1,
-  "note": "Per-model loadouts (GSTA-140). Every rung loads full until a GSTA-2 measurement shows a smaller loadout matches full within its preregistered margin; each change cites that run in the loadout's note. Module ids: bin/gstack-modules list. Guide: docs/loadouts.md.",
+  "note": "Per-model loadouts (GSTA-140; updated GST-4723 / scale-v2 B1.2a). Every rung defaults to lean (<=1,400-byte Claude / <=1,800-byte external-host hot-path preamble stub with essential pinned ground rules; full coaching/AUQ/telemetry/sync prose lives in opt-in references/preamble-full.md). Explicit --loadout full restores the legacy full preamble. Module ids: bin/gstack-modules list. Guide: docs/loadouts.md.",
   "aliases": {
     "opus": "strong",
     "sonnet": "strong",
@@ -51,12 +51,19 @@
     "section:ship/adversarial"
   ],
   "loadouts": {
+    "lean": {
+      "include": "*",
+      "preamble_mode": "lean",
+      "note": "Default across all model rungs (GST-4723 / scale-v2 B1.2a). Pulls the 23.3 KB sections/preamble.md off the hot path into a lean stub (<=1,400 bytes on Claude, <=1,800 bytes on fresh-shell external hosts) containing only essential pinned ground rules (Claims Need Evidence, Ground Rules + state-root pointer, Completion Status, AskUserQuestion contract pointer). Full coaching/telemetry/sync/AUQ prose lives in opt-in references/preamble-full.md."
+    },
     "full": {
       "include": "*",
-      "note": "Every module: today's render."
+      "preamble_mode": "full",
+      "note": "Every module with the legacy 23.3 KB full preamble inline/hoisted (opt-in via ./setup --loadout full or bin/gstack-modules render --loadout full)."
     },
     "lite": {
       "base": "full",
+      "preamble_mode": "full",
       "exclude": [
         "preamble:voice",
         "preamble:writing-style",
@@ -69,17 +76,15 @@
         "preamble:brain-health",
         "preamble:context-recovery"
       ],
-      "note": "Opus 5.5 only (GSTA-161). Drops ten coaching preamble pieces and keeps upgrade-check, brain-sync and the pinned Claims Need Evidence rule (GST-944). Evidence: the GSTA-161 office-hours preamble run (handoffs/GSTA-161/preamble-measurement.md) and the three-arm land-and-deploy confirmation cited in docs/loadouts.md."
+      "note": "Historical Opus 5.5 coaching-trimmed loadout (GSTA-161); superseded as default across all rungs by lean (GST-4723), kept selectable via --loadout lite."
     }
   },
-  "models": {
-    "claude-opus-5-5": "lite"
-  },
+  "models": {},
   "default": {
-    "frontier": "full",
-    "strong": "full",
-    "mid": "full",
-    "light": "full",
-    "unknown": "full"
+    "frontier": "lean",
+    "strong": "lean",
+    "mid": "lean",
+    "light": "lean",
+    "unknown": "lean"
   }
 }

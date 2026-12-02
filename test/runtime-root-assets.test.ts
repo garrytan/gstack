@@ -156,8 +156,14 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK_ROOT file their skills read', () => {
   test('the extractor finds the known read-on-demand files in the Codex render', () => {
     const paths = referencedPaths('codex');
-    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md', 'plan-devex-review/dx-hall-of-fame.md']) {
+    // Lean hot-path preamble points to references/preamble-full.md (which holds the
+    // on-demand jargon/question-registry/AUQ-split refs); skill-level refs stay in SKILL.md.
+    for (const rel of ['references/preamble-full.md', 'plan-devex-review/dx-hall-of-fame.md']) {
       expect(paths.has(rel), rel).toBe(true);
+    }
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md']) {
+      expect(fullRef, rel).toContain(rel);
     }
   });
 

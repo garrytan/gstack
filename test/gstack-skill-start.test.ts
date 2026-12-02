@@ -17,7 +17,7 @@
  * runs from the live worktree bin/ (the subject under test).
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1026,6 +1026,61 @@ describe('gstack-skill-start install admission', () => {
   });
 });
 
+
+describe('lean hot-path conditional runtime GSTACK_INSTRUCTION blocks (GST-4723)', () => {
+  test('emits plan-mode-active, proactive-off, and skill-prefix with literal backticks and zero stderr in interactive and headless sessions', () => {
+    const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-lean-cond-'));
+    try {
+      fs.writeFileSync(path.join(gh, '.activated'), '1\n');
+      fs.writeFileSync(path.join(gh, '.first-loop-tip-shown'), '1\n');
+      fs.writeFileSync(path.join(gh, '.completeness-intro-seen'), '1\n');
+      fs.writeFileSync(path.join(gh, '.telemetry-prompted'), '1\n');
+      fs.writeFileSync(path.join(gh, '.proactive-prompted'), '1\n');
+      fs.writeFileSync(path.join(gh, '.feature-prompted-model-overlay'), '1\n');
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\nproactive: off\nskill_prefix: true\n');
+
+      for (const extraEnv of [
+        { GSTACK_SESSION_KIND: 'interactive', GSTACK_PLAN_MODE_FORCE: '1' },
+        { GSTACK_HEADLESS: '1', GSTACK_PLAN_MODE_FORCE: '1' },
+      ] as Record<string, string>[]) {
+        const r = spawnSync('bash', [START, '--skill', 'review', '--model', 'claude'], {
+          cwd: ROOT, encoding: 'utf8', timeout: 30_000,
+          env: { PATH: process.env.PATH!, HOME: gh, GSTACK_HOME: gh, GSTACK_STATE_ROOT: gh, ...extraEnv },
+        });
+        expect(r.status).toBe(0);
+        expect(r.stderr).toBe('');
+        const ids = (r.stdout.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map((h: string) => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''));
+        expect(ids).toContain('plan-mode-active');
+        expect(ids).toContain('proactive-off');
+        expect(ids).toContain('skill-prefix');
+        expect(r.stdout).toContain('`## GSTACK REVIEW REPORT`');
+        expect(r.stdout).toContain('`/gstack-*`');
+        expect(r.stdout).toContain(`\`${ROOT}/[skill-name]/SKILL.md\``);
+      }
+
+      // plan_mode_preamble=off suppresses plan-mode-active even when GSTACK_PLAN_MODE=active
+      fs.appendFileSync(path.join(gh, 'config.yaml'), 'plan_mode_preamble: off\n');
+      const pmOff = runStart(['--skill', 'review'], {
+        GSTACK_HOME: gh,
+        GSTACK_SESSION_KIND: 'interactive',
+        GSTACK_PLAN_MODE_FORCE: '1',
+      });
+      expect(pmOff).not.toContain('GSTACK_INSTRUCTION_BEGIN: plan-mode-active');
+
+      // Standard interactive session with defaults emits none of the conditional blocks
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      const plain = runStart(['--skill', 'review'], {
+        GSTACK_HOME: gh,
+        GSTACK_SESSION_KIND: 'interactive',
+      });
+      for (const id of ['plan-mode-active', 'proactive-off', 'skill-prefix', 'artifacts-sync-attention']) {
+        expect(plain).not.toContain(`GSTACK_INSTRUCTION_BEGIN: ${id}`);
+      }
+    } finally {
+      fs.rmSync(gh, { recursive: true, force: true });
+    }
+  });
+});
 
 // PR gate run 38969924945 (ship-docsync-store): an agent ran `gstack-skill-start --help`
 // to learn the interface, and the script started an interactive session instead.

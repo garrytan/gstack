@@ -97,10 +97,13 @@ function discoverSkills(): Array<{ skill: string; skillMd: string; sectionsDir: 
 }
 
 const skills = discoverSkills();
-/** A skill is "interactive" if its always-loaded SKILL.md ships the format
- * block. That is the population that must be fully compliant. */
+/** Under GST-4723 / B1.2a (lean hot-path preamble), every interactive skill carries
+ * the compact AskUserQuestion contract + pointer to opt-in references/preamble-full.md
+ * in its always-loaded startup, while references/preamble-full.md carries the complete
+ * decision-brief template. */
+const HOT_PATH_AUQ_POINTER = /Ask one decision per `AskUserQuestion`.*ELI10.*Recommendation.*references\/preamble-full\.md/i;
 const interactive = skills.filter(s =>
-  /##\s*AskUserQuestion Format/i.test(readSkillStartup(s.skillMd)),
+  HOT_PATH_AUQ_POINTER.test(readSkillStartup(s.skillMd)),
 );
 
 /** Roster guard: these interactive skills MUST keep shipping the format block.
@@ -133,29 +136,33 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     expect(interactive.length).toBeGreaterThanOrEqual(15);
   });
 
-  test('every expected interactive skill still ships the AUQ format block', () => {
+  test('every expected interactive skill still ships the hot-path AUQ contract pointer', () => {
     const names = new Set(interactive.map(s => s.skill));
     const missing = EXPECTED_INTERACTIVE.filter(s => !names.has(s));
     if (missing.length > 0) {
       throw new Error(
-        `These skills lost their always-loaded AskUserQuestion format block ` +
+        `These skills lost their always-loaded AskUserQuestion contract pointer ` +
           `(a carve or refactor likely dropped {{PREAMBLE}} from the skeleton):\n` +
           missing.map(s => `  - ${s}/SKILL.md`).join('\n'),
       );
     }
   });
 
+  test('opt-in references/preamble-full.md carries every mandatory AUQ decision-brief element', () => {
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references/preamble-full.md'), 'utf-8');
+    const gaps = MANDATORY.filter(m => !m.re.test(fullRef));
+    if (gaps.length > 0) {
+      throw new Error(
+        `references/preamble-full.md is missing ${gaps.length} mandatory AUQ format element(s):\n` +
+          gaps.map(g => `  - ${g.name} (${g.re.source})`).join('\n'),
+      );
+    }
+  });
+
   for (const { skill, skillMd } of interactive) {
-    test(`${skill}: full AUQ format spec present in always-loaded SKILL.md`, () => {
+    test(`${skill}: hot-path AUQ contract pointer present in always-loaded SKILL.md startup`, () => {
       const body = readSkillStartup(skillMd);
-      const gaps = MANDATORY.filter(m => !m.re.test(body));
-      if (gaps.length > 0) {
-        throw new Error(
-          `${skill}/SKILL.md (the always-loaded skeleton) is missing ${gaps.length} ` +
-            `mandatory AUQ format element(s) — a question firing here would degrade:\n` +
-            gaps.map(g => `  - ${g.name} (${g.re.source})`).join('\n'),
-        );
-      }
+      expect(body).toMatch(HOT_PATH_AUQ_POINTER);
     });
   }
 

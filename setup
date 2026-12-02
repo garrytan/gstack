@@ -97,15 +97,27 @@ Model selection:
                     every later setup, upgrade and gbrain-refresh. Without it
                     the generic claude overlay is used; --claude-model claude
                     returns to it.
-  --loadout <name>  Claude skill loadout from modules/loadouts.json (for
-                    example lite). Saved as claude_loadout and rendered into
-                    the untracked Claude render dir by every later setup,
-                    upgrade and gbrain-refresh; the checkout stays full.
-                    --loadout full returns to the full skills (docs/loadouts.md).
+  --loadout <name>  Claude skill loadout from modules/loadouts.json (default
+                    lean; opt-in full or lite). Saved as claude_loadout and
+                    rendered into the untracked Claude render dir by every later
+                    setup, upgrade and gbrain-refresh. --loadout lean returns to
+                    the default lean hot-path preamble (docs/loadouts.md).
+
+Skill packs (packs/skill-packs.json):
+  --pack <name[,name...]>
+                    Skill packs to install alongside core (default: core, 10
+                    skills). Opt-in packs: design, ios, browser, release, ops,
+                    dev-tools, gbrain, or full (all skills). Saved as
+                    skill_packs; override for one run with GSTACK_SKILL_PACKS.
+  --include <skill[,skill...]>
+                    Additional individual opt-in skills to install on top of the
+                    selected packs (saved as skill_includes; pass "" to clear).
 
 Examples:
-  ./setup                          # solo install for Claude Code
-  ./setup --host codex             # install for OpenAI Codex CLI only
+  ./setup                          # install Core pack (10 skills) for Claude Code
+  ./setup --pack design,ios        # Core + Design + iOS packs
+  ./setup --pack full              # install all gstack skills
+  ./setup --host codex             # install Core pack for OpenAI Codex CLI only
   ./setup --host auto              # install for every detected agent
   ./setup --host codex --model gpt-5.6-sol
   ./setup --claude-model claude-opus-4-8   # Opus 4.8 overlay for Claude skills
@@ -230,6 +242,10 @@ MODEL_OVERRIDE_SET=0
 CLAUDE_MODEL_ARG=""
 CLAUDE_MODEL_SET=0
 LOADOUT_SET=0
+PACK_ARG=""
+PACK_SET=0
+INCLUDE_ARG=""
+INCLUDE_SET=0
 REFRESH_REGISTERED=0
 HOST_FLAG_SET=0
 YES_INSTALL_BUN=0
@@ -237,7 +253,7 @@ HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
-  for flag in --host --model --claude-model --loadout --global --local --prefix --no-prefix --team --no-team \
+  for flag in --host --model --claude-model --loadout --pack --include --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
@@ -255,7 +271,7 @@ _setup_unknown_option() {
     if [ "$d" -lt "$best_d" ]; then best_d="$d"; best="$flag"; fi
   done
   echo "Unknown option: $bad — nothing was installed or changed." >&2
-  case "$best" in --host|--model|--claude-model|--loadout) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
+  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
   if [ "$best_d" -le 3 ]; then
     echo "Did you mean: ./setup $best$value" >&2
   fi
@@ -269,8 +285,12 @@ while [ $# -gt 0 ]; do
     --model=*) MODEL_OVERRIDE="${1#--model=}"; MODEL_OVERRIDE_SET=1; shift ;;
     --claude-model) [ -z "$2" ] && echo "Missing value for --claude-model (a Claude model ID such as claude-opus-4-8, or claude)" >&2 && exit 1; CLAUDE_MODEL_ARG="$2"; CLAUDE_MODEL_SET=1; shift 2 ;;
     --claude-model=*) CLAUDE_MODEL_ARG="${1#--claude-model=}"; [ -z "$CLAUDE_MODEL_ARG" ] && echo "Missing value for --claude-model (a Claude model ID such as claude-opus-4-8, or claude)" >&2 && exit 1; CLAUDE_MODEL_SET=1; shift ;;
-    --loadout) [ -z "$2" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lite or full)" >&2 && exit 1; LOADOUT_ARG="$2"; LOADOUT_SET=1; shift 2 ;;
-    --loadout=*) LOADOUT_ARG="${1#--loadout=}"; [ -z "$LOADOUT_ARG" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lite or full)" >&2 && exit 1; LOADOUT_SET=1; shift ;;
+    --loadout) [ -z "$2" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lean, lite, or full)" >&2 && exit 1; LOADOUT_ARG="$2"; LOADOUT_SET=1; shift 2 ;;
+    --loadout=*) LOADOUT_ARG="${1#--loadout=}"; [ -z "$LOADOUT_ARG" ] && echo "Missing value for --loadout (a loadout from modules/loadouts.json, such as lean, lite, or full)" >&2 && exit 1; LOADOUT_SET=1; shift ;;
+    --pack) [ -z "$2" ] && echo "Missing value for --pack (for example: core, design, ios, browser, release, ops, dev-tools, gbrain, or full)" >&2 && exit 1; PACK_ARG="${PACK_ARG:+$PACK_ARG,}$2"; PACK_SET=1; shift 2 ;;
+    --pack=*) _p="${1#--pack=}"; [ -z "$_p" ] && echo "Missing value for --pack (for example: core, design, ios, browser, release, ops, dev-tools, gbrain, or full)" >&2 && exit 1; PACK_ARG="${PACK_ARG:+$PACK_ARG,}$_p"; PACK_SET=1; shift ;;
+    --include) [ "$#" -lt 2 ] && echo "Missing value for --include (comma-separated skill names, or '' to clear)" >&2 && exit 1; INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$2"; INCLUDE_SET=1; shift 2 ;;
+    --include=*) _inc="${1#--include=}"; if [ -z "$_inc" ]; then INCLUDE_ARG=""; else INCLUDE_ARG="${INCLUDE_ARG:+$INCLUDE_ARG,}$_inc"; fi; INCLUDE_SET=1; shift ;;
     --local) LOCAL_INSTALL=1; shift ;;
     --global) GLOBAL_INSTALL=1; shift ;;
     --prefix)    SKILL_PREFIX=1; SKILL_PREFIX_FLAG=1; shift ;;
@@ -1019,19 +1039,87 @@ if [ "$LOADOUT_SET" -eq 1 ]; then
     exit 1
   fi
 fi
-# _persist_claude_loadout — save the validated --loadout (full clears it).
+# Validate --pack / --include / GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES early.
+_SKILL_PACKS_REGISTRY="$SOURCE_GSTACK_DIR/packs/skill-packs.json"
+if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_REGISTRY" ]; then
+  . "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh"
+  if [ "$PACK_SET" -eq 1 ] && ! gstack_packs_validate_packs "$_SKILL_PACKS_REGISTRY" "$PACK_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$PACK_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_PACKS:-}" ] && ! gstack_packs_validate_packs "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_PACKS"; then
+    echo "  Nothing was installed or changed. Fix GSTACK_SKILL_PACKS or pass --pack <name>." >&2
+    exit 1
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ] && [ -n "$INCLUDE_ARG" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$INCLUDE_ARG"; then
+    echo "  Nothing was installed or changed." >&2
+    exit 1
+  fi
+  if [ "$INCLUDE_SET" -eq 0 ] && [ -n "${GSTACK_SKILL_INCLUDES:-}" ] && ! gstack_packs_validate_includes "$_SKILL_PACKS_REGISTRY" "$GSTACK_SKILL_INCLUDES"; then
+    echo "  Nothing was installed or changed. Fix GSTACK_SKILL_INCLUDES or pass --include <skill>." >&2
+    exit 1
+  fi
+fi
+# _persist_skill_packs — save explicit --pack / --include choices to gstack-config.
+_persist_skill_packs() {
+  if [ "$PACK_SET" -eq 1 ]; then
+    if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_packs "$PACK_ARG" >/dev/null; then
+      echo "Error: could not save skill_packs. Nothing was installed or changed." >&2
+      exit 1
+    fi
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ]; then
+    if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_includes "$INCLUDE_ARG" >/dev/null; then
+      echo "Error: could not save skill_includes. Nothing was installed or changed." >&2
+      exit 1
+    fi
+  fi
+}
+# _resolve_active_skill_packs — populate GSTACK_ENABLED_SKILLS for every host linker.
+_resolve_active_skill_packs() {
+  GSTACK_ENABLED_SKILLS=""
+  GSTACK_SELECTED_PACKS="core"
+  GSTACK_SELECTED_INCLUDES=""
+  GSTACK_ENABLED_COUNT=10
+  GSTACK_PACKS_IS_CORE_ONLY=1
+  GSTACK_PACKS_IS_FULL=0
+  _EFFECTIVE_SKILL_PACKS=""
+  _EFFECTIVE_SKILL_INCLUDES=""
+  [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_REGISTRY" ] || return 0
+  if [ "$PACK_SET" -eq 1 ]; then
+    _EFFECTIVE_SKILL_PACKS="$PACK_ARG"
+  elif [ -n "${GSTACK_SKILL_PACKS:-}" ]; then
+    _EFFECTIVE_SKILL_PACKS="$GSTACK_SKILL_PACKS"
+  else
+    _EFFECTIVE_SKILL_PACKS="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_packs 2>/dev/null || echo core)"
+  fi
+  if [ "$INCLUDE_SET" -eq 1 ]; then
+    _EFFECTIVE_SKILL_INCLUDES="$INCLUDE_ARG"
+  elif [ -n "${GSTACK_SKILL_INCLUDES:-}" ]; then
+    _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SKILL_INCLUDES"
+  else
+    _EFFECTIVE_SKILL_INCLUDES="$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_includes 2>/dev/null || true)"
+  fi
+  if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+  fi
+  _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
+  _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
+}
+# _persist_claude_loadout — save the validated --loadout (lean clears it, as default).
 _persist_claude_loadout() {
   [ "$LOADOUT_SET" -eq 1 ] || return 0
-  if [ "$LOADOUT_ARG" = full ]; then
+  if [ "$LOADOUT_ARG" = lean ]; then
     "$SOURCE_GSTACK_DIR/bin/gstack-config" unset claude_loadout >/dev/null 2>&1 || true
-    log "Claude loadout: full (claude_loadout cleared)."
+    log "Claude loadout: lean (claude_loadout cleared; default lean hot-path preamble)."
     return 0
   fi
   if ! "$SOURCE_GSTACK_DIR/bin/gstack-config" set claude_loadout "$LOADOUT_ARG" >/dev/null; then
     echo "Error: could not save claude_loadout. Nothing was installed or changed." >&2
     exit 1
   fi
-  log "Claude loadout: $LOADOUT_ARG (saved as claude_loadout; ./setup --loadout full returns to the full skills)."
+  log "Claude loadout: $LOADOUT_ARG (saved as claude_loadout; ./setup --loadout lean returns to the default lean skills)."
 }
 # _persist_claude_model — save the validated --claude-model value as given.
 _persist_claude_model() {
@@ -1178,12 +1266,12 @@ $_RF_TARGETS" in
 $HOST	"*) ;;
     *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global -; fi ;;
   esac
-  # The children read claude_overlay_model and claude_loadout, so the parent saves them first.
+  # Validate Claude-only flags before persisting any config so a refused run changes nothing.
   if [ "$LOADOUT_SET" -eq 1 ]; then
     case "
 $_RF_TARGETS" in
       *"
-claude	"*) _persist_claude_loadout ;;
+claude	"*) ;;
       *) echo "Error: --loadout applies to Claude installs, and no Claude install is registered for this checkout. Nothing was installed or changed. Install Claude first: ./setup --loadout $LOADOUT_ARG" >&2
          exit 1 ;;
     esac
@@ -1192,11 +1280,15 @@ claude	"*) _persist_claude_loadout ;;
     case "
 $_RF_TARGETS" in
       *"
-claude	"*) _persist_claude_model ;;
+claude	"*) ;;
       *) echo "Error: --claude-model applies to Claude installs, and no Claude install is registered for this checkout. Nothing was installed or changed. Install Claude first: ./setup --claude-model $CLAUDE_MODEL_ARG" >&2
          exit 1 ;;
     esac
   fi
+  # The children read skill_packs, claude_overlay_model and claude_loadout, so the parent saves them first.
+  _persist_skill_packs
+  [ "$LOADOUT_SET" -eq 1 ] && _persist_claude_loadout
+  [ "$CLAUDE_MODEL_SET" -eq 1 ] && _persist_claude_model
   _RF_SUMMARY="$(mktemp "${TMPDIR:-/tmp}/gstack-refresh.XXXXXX")"
   printf '%s' "$_RF_SKIPPED" > "$_RF_SUMMARY"
   _RF_FAILED=0
@@ -1211,11 +1303,13 @@ claude	"*) _persist_claude_model ;;
     done
     _rf_args=(--host "$_rf_host")
     if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ]; then _rf_args+=(--global); fi
+    if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
+    if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
     if [ "$QUIET" -eq 1 ]; then _rf_args+=(-q); fi
     log ""
     log "── $_rf_host ($_rf_scope) ← $_rf_setup"
     _rf_before="$(wc -l < "$_RF_SUMMARY" | tr -d ' ')"
-    if ! GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null; then
+    if ! ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null ); then
       _RF_FAILED=1
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: cd %s && ./setup --host %s
@@ -1229,7 +1323,7 @@ EOF
   grep -q '	failed	' "$_RF_SUMMARY" && _RF_FAILED=1
   if [ "$HARNESS_AUTO" -eq 1 ] && [ -d "$GSTACK_STATE_ROOT/harness" ]; then
     # Exit 4: every registration refreshed; a start hook this run turned on is not active (printed above).
-    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" refresh || [ "$?" -eq 4 ] || _RF_FAILED=1
+    ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" refresh ) || [ "$?" -eq 4 ] || _RF_FAILED=1
   fi
   echo ""
   if [ "$_RF_FAILED" -eq 1 ]; then
@@ -1389,9 +1483,10 @@ _link_runtime_dists() {
     fi
   done
   for f in VERSION scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/lib/ci-history.ts \
+    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
+    packs/skill-packs.json packs/opt-in-manifest.json \
     review/checklist.md review/design-checklist.md review/greptile-triage.md review/TODOS-format.md \
     plan-devex-review/dx-hall-of-fame.md; do
     [ -f "$1/$f" ] || continue
@@ -1658,7 +1753,7 @@ _gstack_dir_only_links() {
 # into gstack. Whole-directory removal needs the marker (we created it) or a
 # directory holding nothing but our links; otherwise only our files go.
 _cleanup_linked_dir() {
-  if [ -f "$1/.gstack-owned" ] || _gstack_dir_only_links "$1" "$2"; then rm -rf "$1"; else _cleanup_weak_dir "$1" "$2"; fi
+  if _gstack_dir_only_links "$1" "$2"; then rm -rf "$1"; else _cleanup_weak_dir "$1" "$2"; fi
 }
 # _gstack_generated_header FILE — a pre-marker legacy COPY (Windows, before
 # .gstack-owned existed) is recognized by gen-skill-docs' full two-line banner
@@ -1852,10 +1947,10 @@ _render_install() {
       || { rc=1; out="render incomplete: $got of $want skills, or a start line that does not name $named"; }
     [ "$rc" -ne 0 ] || "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$tmp" "$SKILL_PREFIX" >/dev/null || rc=$?
   else
-    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} 2>&1)" || rc=$?
+    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} 2>&1)" || rc=$?
     want="$(find "$SOURCE_GSTACK_DIR/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     got="$(find "$tmp/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
-    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null; } \
+    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "\"$named/bin/gstack-skill-start\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" "$tmp/.agents/skills/gstack-review/sections/full-workflow.md" 2>/dev/null; } \
       || { rc=1; out="render incomplete: $got of $want skills, or a runtime root that does not name $named"; }
   fi
   if [ "$rc" -ne 0 ]; then
@@ -1940,6 +2035,21 @@ _setup_print_summary() {
   echo ""
   echo "Install summary:"
   printf '%s' "$_SETUP_ROWS" | gstack_install_registry_render
+  if [ -n "${GSTACK_ENABLED_SKILLS:-}" ]; then
+    if [ "${GSTACK_PACKS_IS_CORE_ONLY:-0}" -eq 1 ]; then
+      echo "Installed Core pack (${GSTACK_ENABLED_COUNT} skills)."
+      echo "  Add opt-in packs: ./setup --pack design  or  ./setup --pack full"
+    elif [ "${GSTACK_PACKS_IS_FULL:-0}" -eq 1 ]; then
+      echo "Installed full pack (${GSTACK_ENABLED_COUNT} skills: core + all opt-in packs)."
+      echo "  Return to Core-10 default: ./setup --pack core"
+    else
+      _pack_label="${GSTACK_SELECTED_PACKS:-core}"
+      case ",$_pack_label," in *",core,"*) ;; *) _pack_label="core,$_pack_label" ;; esac
+      [ -n "${GSTACK_SELECTED_INCLUDES:-}" ] && _pack_label="$_pack_label + ${GSTACK_SELECTED_INCLUDES}"
+      echo "Installed packs: $_pack_label (${GSTACK_ENABLED_COUNT} skills)."
+      echo "  Set active packs (replaces saved list): ./setup --pack core,design  or  ./setup --pack full  (default: ./setup --pack core)"
+    fi
+  fi
   if [ "${_USER_DISABLED_SKILLS:- }" != " " ]; then
     echo "  disabled skills (not registered on any host):$_USER_DISABLED_SKILLS"
     echo "    re-enable: gstack-config set disabled_skills \"\""
@@ -2083,6 +2193,38 @@ _remove_disabled_host_entry() {
     echo "  kept $1: disabled in gstack config, but not gstack-managed" >&2
   fi
 }
+# _prune_host_skill_entry ENTRY GSTACK_DIR SRC_SKILL_MD — safely prune a
+# non-Claude host's gstack-owned entry for a non-selected pack skill.
+# Verifies symlink target ownership before unlinking (preserving foreign
+# symlinks), never rm -rf's a mixed real directory, and backs up any
+# customized gstack-generated SKILL.md via _cleanup_weak_dir.
+_prune_host_skill_entry() {
+  local entry="$1" gstack_dir="$2" src_md="$3" dest gen_dir gen_real name label
+  { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
+  name="${entry##*/}"
+  if [ -L "$entry" ]; then
+    dest="$(_gstack_link_target_abs "$entry")" || return 0
+    gen_dir="${src_md%/*/*}"
+    gen_real="$(cd "$gen_dir" 2>/dev/null && pwd -P || printf '%s' "$gen_dir")"
+    case "$dest" in
+      "$gen_dir"/*|"$gen_real"/*) rm -f "$entry" ;;
+      *) _gstack_target_is_ours "$dest" "$gstack_dir" && rm -f "$entry" ;;
+    esac
+    return 0
+  fi
+  [ -d "$entry" ] || return 0
+  # Never prune a checkout's own shared render directory (e.g. _codex_self_host=1
+  # where skills_dir IS $SOURCE_GSTACK_DIR/.agents/skills).
+  if [ -n "$src_md" ] && [ -d "${src_md%/*}" ] && gstack_path_same "$entry" "${src_md%/*}"; then
+    return 0
+  fi
+  if [ -f "$entry/.gstack-owned" ] \
+     || { [ -L "$entry/SKILL.md" ] && dest="$(_gstack_link_target_abs "$entry/SKILL.md")" && _gstack_target_is_ours "$dest" "$gstack_dir"; } \
+     || { [ -f "$entry/SKILL.md" ] && [ ! -L "$entry/SKILL.md" ] && { { [ -n "$src_md" ] && [ -f "$src_md" ] && cmp -s "$entry/SKILL.md" "$src_md"; } || _gstack_generated_header "$entry/SKILL.md"; }; }; then
+    label="${entry%/*}"; label="${label#"$HOME"/}"; label="${label#/}"
+    _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name" "${label//\//_}/$name"
+  fi
+}
 
 # --local: install to .claude/skills/ in the current working directory (deprecated)
 if [ "$LOCAL_INSTALL" -eq 1 ]; then
@@ -2192,10 +2334,12 @@ for _rr in "$INSTALL_KIRO kiro $KIRO_SKILLS/gstack" "$INSTALL_FACTORY factory $F
   _rr=${_rr#* }
   _runtime_root_refused "${_rr%% *}" "${_rr#* }" && exit 1
 done
+_persist_skill_packs
+_resolve_active_skill_packs
 _persist_claude_model
 _persist_claude_loadout
-# claude_loadout (GSTA-161): a non-full loadout renders the Claude skills into
-# the untracked render dir, like plan_mode_preamble=off (docs/loadouts.md).
+# claude_loadout (GSTA-161 / GST-4723): a non-default (non-lean) loadout renders
+# the Claude skills into the untracked render dir, like plan_mode_preamble=off.
 gstack_claude_loadout_arg "$GSTACK_CONFIG"
 
 migrate_direct_codex_install() {
@@ -2569,6 +2713,10 @@ if [ -z "$CODEX_GENERATION_MODEL" ]; then
   echo "gstack setup failed: Codex model resolver returned no model" >&2
   exit 1
 fi
+_CODEX_IMPLICIT_MODEL_ARG=""
+case "$CODEX_GENERATION_MODEL_SOURCE" in
+  "default ("*) _CODEX_IMPLICIT_MODEL_ARG="--implicit-model" ;;
+esac
 if [ "$INSTALL_CODEX" -eq 1 ] || [ "$CODEX_GENERATION_MODEL" != "gpt-6-astra" ]; then
   log "Codex skill profile: $CODEX_GENERATION_MODEL"
   log "Source: $CODEX_GENERATION_MODEL_SOURCE"
@@ -2759,7 +2907,7 @@ if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
+    bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"}
   )
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
 fi
@@ -3033,7 +3181,7 @@ mkdir -p "$HOME/.gstack/projects"
 # gstack-config harness_start_hook; lib/harness-start-hook.ts). Exit 4 from
 # register means the skills are registered and the start hook is not active.
 # Nothing else in this run applies to them.
-_gstack_harness() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
+_gstack_harness() { GSTACK_SKILL_PACKS="${_EFFECTIVE_SKILL_PACKS:-core}" GSTACK_SKILL_INCLUDES="${_EFFECTIVE_SKILL_INCLUDES:-}" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-harness")" "$@"; }
 if [ -n "$INSTALL_HARNESS" ]; then
   _setup_arm_begin "$INSTALL_HARNESS" global "$INSTALL_HARNESS"
   _HARNESS_RC=0
@@ -3138,7 +3286,7 @@ _link_skill_runtime_assets() {
 _run_relink_quiet() {
   local out line name
   local rc=0
-  out="$(GSTACK_SKILLS_DIR="$INSTALL_SKILLS_DIR" GSTACK_INSTALL_DIR="$SOURCE_GSTACK_DIR" "$GSTACK_RELINK" 2>&1)" || rc=$?
+  out="$(GSTACK_SKILLS_DIR="$INSTALL_SKILLS_DIR" GSTACK_INSTALL_DIR="$SOURCE_GSTACK_DIR" GSTACK_SKILL_PACKS="${_EFFECTIVE_SKILL_PACKS:-}" GSTACK_SKILL_INCLUDES="${_EFFECTIVE_SKILL_INCLUDES:-}" "$GSTACK_RELINK" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "  warning: gstack-relink failed (exit $rc) for $INSTALL_SKILLS_DIR; skill names may not match skill_prefix. Output:" >&2
     printf '%s\n' "$out" | tail -5 | sed 's/^/    /' >&2
@@ -3158,11 +3306,31 @@ $out
 EOF
 }
 
+# Safely prune a stale gstack-owned Claude skill entry for a non-selected pack
+# skill; never touches user-owned foreign skills.
+_prune_claude_skill_entry() {
+  local entry="$1" src_md="$2" gstack_dir="$3" name
+  { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
+  name="${entry##*/}"
+  if _claude_entry_owned_strongly "$entry" "$gstack_dir"; then
+    if [ -L "$entry" ]; then
+      rm -f "$entry"
+    elif [ -d "$entry" ] && _gstack_dir_only_links "$entry" "$gstack_dir"; then
+      _cleanup_linked_dir "$entry" "$gstack_dir"
+    else
+      _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name"
+    fi
+  elif _claude_entry_is_ours "$entry" "$src_md" "$gstack_dir"; then
+    _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name"
+  fi
+}
+
 link_claude_skill_dirs() {
   local gstack_dir="$1"
   local skills_dir="$2"
   local linked=()
   for skill_dir in "$gstack_dir"/*/; do
+    [ -L "${skill_dir%/}" ] && continue
     if [ -f "$skill_dir/SKILL.md" ]; then
       dir_name=${skill_dir%/}; dir_name=${dir_name##*/}
       # Skip node_modules
@@ -3171,6 +3339,15 @@ link_claude_skill_dirs() {
       gstack_skill_md_name "$skill_dir/SKILL.md"; skill_name=$GSTACK_SKILL_NAME
       [ -z "$skill_name" ] && skill_name="$dir_name"
       case "${_DISABLED_SKILLS:- }" in *" $skill_name "*|*" $dir_name "*) continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$dir_name"; then
+        _prune_claude_skill_entry "$skills_dir/$skill_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+        case "$skill_name" in gstack-*) ;; *) _prune_claude_skill_entry "$skills_dir/gstack-$skill_name" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir" ;; esac
+        if [ "$dir_name" = "open-gstack-browser" ]; then
+          _prune_claude_skill_entry "$skills_dir/connect-chrome" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+          _prune_claude_skill_entry "$skills_dir/gstack-connect-chrome" "$gstack_dir/$dir_name/SKILL.md" "$gstack_dir"
+        fi
+        continue
+      fi
       # Apply gstack- prefix unless --no-prefix or already prefixed
       if [ "$SKILL_PREFIX" -eq 1 ]; then
         case "$skill_name" in
@@ -3277,7 +3454,15 @@ link_claude_skill_dirs() {
 # list in bin/gstack-uninstall — keep the two sites in sync when adding or
 # renaming an alias, or uninstall will refuse to delete the new alias dir.
 _install_alias_skill_md() {
-  case "${_DISABLED_SKILLS:- }" in *" $(basename "$(dirname "$1")") "*) return 0 ;; esac
+  local _src_skill_dir
+  _src_skill_dir="$(basename "$(dirname "$1")")"
+  if [ "${3:-}" != "_gstack-command" ]; then
+    case "${_DISABLED_SKILLS:- }" in *" $_src_skill_dir "*) return 0 ;; esac
+    if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$_src_skill_dir"; then
+      _prune_claude_skill_entry "$2" "$1" "${SOURCE_GSTACK_DIR:-$(dirname "$(dirname "$1")")}"
+      return 0
+    fi
+  fi
   local src_skill_md="$1"
   local dst_dir="$2"
   local alias_name="$3"
@@ -3463,7 +3648,7 @@ link_codex_skill_dirs() {
 
   if [ ! -d "$agents_dir" ]; then
     echo "  Generating .agents/ skill docs..."
-    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
+    ( cd "$gstack_dir" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} )
   fi
 
   if [ ! -d "$agents_dir" ]; then
@@ -3475,6 +3660,7 @@ link_codex_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       # Skip the sidecar directory — it contains runtime asset symlinks (bin/,
       # browse/), not a skill. Linking it would overwrite the root gstack
       # symlink that Step 5 already pointed at the repo root.
@@ -3534,17 +3720,22 @@ create_agents_sidecar() {
   done
 
   # Sidecar files that skills reference at runtime
-  for file in ETHOS.md; do
-    local src="$SOURCE_GSTACK_DIR/$file"
-    local dst="$agents_gstack/$file"
-    if [ -f "$src" ]; then
-      # #2444: IS_WINDOWS bypass — real-dir copies never match -L, so re-runs
-      # skipped the refresh. _link_or_copy rm -rf's the destination first.
-      if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$dst" ] || [ ! -e "$dst" ]; then
-        _link_or_copy "$src" "$dst"
-      fi
+  if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
+    if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/ETHOS.md" ] || [ ! -e "$agents_gstack/ETHOS.md" ]; then
+      _link_or_copy "$SOURCE_GSTACK_DIR/ETHOS.md" "$agents_gstack/ETHOS.md"
     fi
-  done
+  fi
+  _pf="$SOURCE_GSTACK_DIR/.agents/skills/gstack/references/preamble-full.md"
+  [ -f "$_pf" ] || _pf="$SOURCE_GSTACK_DIR/references/preamble-full.md"
+  if [ -f "$_pf" ]; then
+    mkdir -p "$agents_gstack/references"
+    _pf_dst="$agents_gstack/references/preamble-full.md"
+    if [ "$(cd "$(dirname "$_pf")" 2>/dev/null && pwd -P)/$(basename "$_pf")" != "$(cd "$agents_gstack/references" 2>/dev/null && pwd -P)/preamble-full.md" ]; then
+      rm -f "$_pf_dst" && cp -f "$_pf" "$_pf_dst"
+    elif [ -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" ] && ! gstack_path_same "$_pf_dst" "$SOURCE_GSTACK_DIR/references/preamble-full.md" && { [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
+      rm -f "$_pf_dst" && cp -f "$SOURCE_GSTACK_DIR/references/preamble-full.md" "$_pf_dst"
+    fi
+  fi
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
 
@@ -3651,6 +3842,8 @@ create_codex_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$codex_gstack/ETHOS.md"
   fi
+  _pf="$agents_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$codex_gstack/references"; _link_or_copy "$_pf" "$codex_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$codex_gstack/supabase"
@@ -3694,6 +3887,8 @@ create_factory_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$factory_gstack/ETHOS.md"
   fi
+  _pf="$factory_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$factory_gstack/references"; _link_or_copy "$_pf" "$factory_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$factory_gstack/supabase"
@@ -3743,6 +3938,8 @@ create_opencode_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$opencode_gstack/ETHOS.md"
   fi
+  _pf="$opencode_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$opencode_gstack/references"; _link_or_copy "$_pf" "$opencode_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$opencode_gstack/supabase"
@@ -3770,6 +3967,7 @@ link_factory_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: on Windows the installed target is a REAL directory copy, so
@@ -3813,6 +4011,7 @@ link_opencode_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: on Windows the installed target is a REAL directory copy, so
@@ -3883,6 +4082,8 @@ create_cursor_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$cursor_gstack/ETHOS.md"
   fi
+  _pf="$cursor_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$cursor_gstack/references"; _link_or_copy "$_pf" "$cursor_gstack/references/preamble-full.md"; fi
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$cursor_gstack/supabase"
@@ -3939,6 +4140,13 @@ create_cursor_sidecar() {
       _link_or_copy "$repo_root/ETHOS.md" "$cursor_gstack/ETHOS.md"
     fi
   fi
+  if [ -f "$repo_root/references/preamble-full.md" ]; then
+    mkdir -p "$cursor_gstack/references"
+    _pf_dst="$cursor_gstack/references/preamble-full.md"
+    if ! gstack_path_same "$_pf_dst" "$repo_root/references/preamble-full.md" && { [ ! -f "$_pf_dst" ] || [ -L "$_pf_dst" ] || grep -q '~/.claude/skills/gstack' "$_pf_dst" 2>/dev/null; }; then
+      rm -f "$_pf_dst" && cp -f "$repo_root/references/preamble-full.md" "$_pf_dst"
+    fi
+  fi
 }
 
 link_cursor_skill_dirs() {
@@ -3961,6 +4169,7 @@ link_cursor_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
       # #2444: IS_WINDOWS bypass — real-dir copies never match -L, so re-runs
@@ -4001,6 +4210,7 @@ write_opencode_commands() {
       continue
     fi
     case "${_DISABLED_SKILLS:- }" in *" ${name#gstack-} "*) rm -f "$file"; continue ;; esac
+    if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$name"; then rm -f "$file"; continue; fi
     desc="$(awk '/^description:/ { f = 1; next } f && /^[^ ]/ { exit } f && NF { sub(/^ +/, ""); print; exit }' "$d/SKILL.md" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     # The skill tool knows a skill by its frontmatter name (gstack-review's is
     # `review`, which OpenCode's builtin /review shadows as a command, #2651).
@@ -4043,6 +4253,8 @@ create_copilot_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$copilot_gstack/ETHOS.md"
   fi
+  _pf="$copilot_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$copilot_gstack/references"; _link_or_copy "$_pf" "$copilot_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$copilot_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$copilot_gstack/supabase/config.sh"
@@ -4072,6 +4284,7 @@ link_copilot_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -4117,6 +4330,8 @@ create_agy_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$agy_gstack/ETHOS.md"
   fi
+  _pf="$agy_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$agy_gstack/references"; _link_or_copy "$_pf" "$agy_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$agy_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$agy_gstack/supabase/config.sh"
@@ -4145,6 +4360,7 @@ link_agy_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -4192,6 +4408,8 @@ create_gemini_runtime_root() {
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$gemini_gstack/ETHOS.md"
   fi
+  _pf="$gemini_dir/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$gstack_dir/references/preamble-full.md"
+  if [ -f "$_pf" ]; then mkdir -p "$gemini_gstack/references"; _link_or_copy "$_pf" "$gemini_gstack/references/preamble-full.md"; fi
   if [ -f "$gstack_dir/supabase/config.sh" ]; then
     mkdir -p "$gemini_gstack/supabase"
     _link_or_copy "$gstack_dir/supabase/config.sh" "$gemini_gstack/supabase/config.sh"
@@ -4220,6 +4438,7 @@ link_gemini_skill_dirs() {
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
         if _owned_for_windows_refresh "$target"; then
@@ -4469,6 +4688,8 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
     if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
       _link_or_copy "$SOURCE_GSTACK_DIR/ETHOS.md" "$KIRO_GSTACK/ETHOS.md"
     fi
+    _pf="$KIRO_DIR/gstack/references/preamble-full.md"; [ -f "$_pf" ] || _pf="$SOURCE_GSTACK_DIR/references/preamble-full.md"
+    if [ -f "$_pf" ]; then mkdir -p "$KIRO_GSTACK/references"; _link_or_copy "$_pf" "$KIRO_GSTACK/references/preamble-full.md"; fi
     if [ -f "$SOURCE_GSTACK_DIR/supabase/config.sh" ]; then
       mkdir -p "$KIRO_GSTACK/supabase"
       _link_or_copy "$SOURCE_GSTACK_DIR/supabase/config.sh" "$KIRO_GSTACK/supabase/config.sh"
@@ -4490,6 +4711,7 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
       [ "$skill_name" = "gstack" ] && continue
       target_dir="$KIRO_SKILLS/$skill_name"
       case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$target_dir"; continue ;; esac
+      if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$target_dir" "$SOURCE_GSTACK_DIR" "$skill_dir/SKILL.md"; continue; fi
       if { [ -e "$target_dir" ] || [ -L "$target_dir" ]; } && ! _claude_entry_is_ours "$target_dir" "$skill_dir/SKILL.md" "$SOURCE_GSTACK_DIR"; then
         echo "  skipped $skill_name: existing entry is not gstack-managed — left untouched" >&2
         continue

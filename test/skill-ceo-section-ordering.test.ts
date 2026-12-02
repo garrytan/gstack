@@ -492,8 +492,10 @@ describe('CEO review decision boundaries contract', () => {
     expectMentions(compactProse(section), [['before','amending','resolve']], 'compactProse(section)');
     expectMentions(section, [['obvious fix', 'approval']], 'section');
     const generated = readSkillStartup(SKELETON);
-    expect(generated).toContain('### Tool resolution (read first)');
-    expect(generated).toContain('SESSION_KIND: spawned');
+    expect(generated).toContain('references/preamble-full.md');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('### Tool resolution (read first)');
+    expect(fullRef).toContain('SESSION_KIND: spawned');
     const afterAnswer = approach.split('**Post-answer checkpoint:**')[1]!;
     expect(afterAnswer).toContain('"No issues, moving on."');
   });
@@ -502,12 +504,14 @@ describe('CEO review decision boundaries contract', () => {
     ordered(alternatives, [/record owner, behavior, limits, test method and coverage/i, /score this row's coverage differences/i]);
     expect(alternatives).toContain('10 = all edge cases');
     expectMentions(alternatives, [['not','completeness','coverage']], 'alternatives');
-    // Scoring and recommendation details are reused from the existing preamble.
+    // Scoring and recommendation details live in the full preamble reference reached from startup.
     const generated = readSkillStartup(SKELETON);
-    expect(generated).toContain('10 = complete, 7 = happy path, 3 = shortcut');
-    expect(generated).toContain('(recommended)');
-    expect(generated).toContain('AUTO_DECIDE depends on it');
-    expectMentions(generated, [['not','completeness','coverage']], 'generated');
+    expect(generated).toContain('references/preamble-full.md');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('10 = complete, 7 = happy path, 3 = shortcut');
+    expect(fullRef).toContain('(recommended)');
+    expect(fullRef).toContain('AUTO_DECIDE depends on it');
+    expectMentions(fullRef, [['not','completeness','coverage']], 'fullRef');
   });
 
   test('an unresolved section decision is answered before its scoped plan amendment', () => {

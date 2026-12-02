@@ -122,7 +122,23 @@ _dc_check_host() {
   [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status "$id"
   case "$_dc_hs_result" in
-    current) _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
+    current)
+      if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ]; then
+        _dc_skip_skill=0
+        case "$id:$CHECK_FOR" in
+          codex:codex|claude:claude-code|codex:connect-chrome) _dc_skip_skill=1 ;;
+        esac
+        _dc_inc="$CHECK_FOR"
+        [ "$CHECK_FOR" = "connect-chrome" ] && _dc_inc="open-gstack-browser"
+        if [ "$_dc_skip_skill" -eq 0 ] \
+          && [ ! -f "$_dc_hs_dest/$CHECK_FOR/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$CHECK_FOR/SKILL.md" ] \
+          && [ ! -f "$_dc_hs_dest/$_dc_inc/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$_dc_inc/SKILL.md" ] \
+          && { [ "$CHECK_FOR" != "claude-code" ] || [ ! -f "$_dc_hs_dest/gstack-claude/SKILL.md" ]; }; then
+          _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") missing skill '$CHECK_FOR' at $_dc_hs_dest (not enabled in current skill_packs)" "$fix --include $_dc_inc (or --pack full)" COMPONENT_MISSING "not needed; skill '$CHECK_FOR' not installed"
+          return
+        fi
+      fi
+      _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
     none) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") not installed from $ROOT" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") not installed" ;;
     *) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") $_dc_hs_result at $_dc_hs_dest${_dc_hs_note:+ ($_dc_hs_note)}" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") $_dc_hs_result" ;;
   esac
@@ -145,8 +161,18 @@ _dc_check_patch() {
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)
     [ -n "$model" ] && { file="$f"; break; }
   done
+  _dc_preamble="${file%/SKILL.md}/sections/preamble.md"
+  _dc_codex_cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  _dc_has_codex_pin=0
+  if [ -n "${GSTACK_CODEX_MODEL:-}" ]; then
+    _dc_has_codex_pin=1
+  elif [ -f "$_dc_codex_cfg" ] && awk '/^[[:space:]]*\[/{exit} /^[[:space:]]*model[[:space:]]*=/{found=1; exit} END{exit !found}' "$_dc_codex_cfg" 2>/dev/null; then
+    _dc_has_codex_pin=1
+  fi
   if [ -n "$model" ]; then
     _dc_row PASS patch "$model (${file#"$_dc_hs_dest"/})"
+  elif [ "$_dc_has_codex_pin" -eq 0 ] && [ -f "$_dc_preamble" ] && grep -Fq 'references/preamble-full.md' "$_dc_preamble" 2>/dev/null; then
+    _dc_row PASS patch "lean default (${_dc_preamble#"$_dc_hs_dest"/})"
   else
     _dc_fail_or_skip patch "no 'Model-Specific Behavioral Patch' heading in $file (rendered without --model)" "$fix" COMPONENT_MISSING "not needed; no model patch in the Codex render"
   fi

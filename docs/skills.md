@@ -2,6 +2,18 @@
 
 Detailed guides for every gstack skill — philosophy, workflow, and examples.
 
+## Default install (Core-10) and opt-in packs
+
+Running `./setup` installs the **Core-10** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+
+The remaining 51 specialized skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
+
+- **Add packs:** `./setup --pack design,ios` (available packs: `design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full` for all skills).
+- **Add single skills:** `./setup --include codex,retro`.
+- **One-shot override:** `GSTACK_SKILL_PACKS=design ./setup` (does not overwrite saved config).
+- **Saved config:** `./setup --pack ...` persists `skill_packs` (and `--include` persists `skill_includes`) in `bin/gstack-config`, and `bin/gstack-relink` respects both. Downgrading a pack cleanly prunes gstack-owned symlinks while leaving user-owned skills untouched.
+
 ## Skills by tier
 
 The README shows only the Core and Sprint tiers. Removed skills, such as `/investigate` (cut 2026-11-07, [below](#investigate-cut)), are not listed.

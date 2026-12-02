@@ -135,7 +135,10 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
 
       const dest = join(f.home, DISCOVERY[host]);
       const names = skillNames(dest);
-      expect(names.length, `${host} skills in ${dest}`).toBeGreaterThan(20);
+      // GST-4723 / B1.1: default ./setup installs Core-10 + always-enabled gstack-upgrade + root router
+      // (12 entries on external hosts; 13 on Claude where _gstack-command sits beside gstack).
+      expect(names.length, `${host} default Core-10 skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(11);
+      expect(names.length, `${host} default install leaked non-core skills in ${dest}: ${names.join(', ')}`).toBeLessThanOrEqual(host === 'claude' ? 13 : 12);
       expect(new Set(names).size, `duplicate skill names in ${dest}`).toBe(names.length);
       for (const other of ALL_DISCOVERY_DIRS.filter(d => d !== DISCOVERY[host])) {
         expect(existsSync(join(f.home, other)), `${host} install created ${other}`).toBe(false);
@@ -167,7 +170,9 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
           expect(symlinkedSkillMds(dest).sort()).toEqual(CODEX_SKILL_REFS.map(s => join(runtimeRoot, s, 'SKILL.md')).filter(existsSync).sort());
           for (const s of CODEX_SKILL_REFS) {
             const ref = join(runtimeRoot, s, 'SKILL.md');
-            if (existsSync(ref)) expect(realpathSync(ref)).toBe(realpathSync(join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md')));
+            const top = join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md');
+            if (existsSync(ref) && existsSync(top)) expect(realpathSync(ref)).toBe(realpathSync(top));
+            else if (existsSync(ref)) expect(lstatSync(ref).isSymbolicLink()).toBe(true);
           }
           const listed = listedNames(codexListedSkillMds(dest));
           expect(listed.filter((n, i) => listed.indexOf(n) !== i), 'skills Codex lists twice').toEqual([]);
@@ -181,7 +186,17 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
         expect(status.stdout).toMatch(new RegExp(`\\n  ${host} global: router is a real file; section links: \\d+ checked, all resolve\\n`));
       }
       if (host === 'codex') expect(existsSync(join(src, '.agents/skills/gstack/design/dist/design')), 'agents sidecar design/dist').toBe(true);
-    }, 60_000);
+
+      // Explicit --pack full installs all skills cleanly on the same host.
+      const fullRun = runSetup(f, join(src, 'setup'), ['--host', host, '--pack', 'full']);
+      expect(fullRun.status, fullRun.stdout + fullRun.stderr).toBe(0);
+      const fullNames = skillNames(dest);
+      expect(fullNames.length, `${host} --pack full skills in ${dest}`).toBeGreaterThan(50);
+      expect(new Set(fullNames).size, `duplicate skill names in ${dest} (--pack full)`).toBe(fullNames.length);
+      if (host !== 'claude') {
+        expect(brokenSectionPointers(dest, rows[0][4], f.home), `${host} (--pack full): unresolved section pointers`).toEqual([]);
+      }
+    }, 90_000);
   }
 
   test('opencode: every skill gets a managed /gstack-* command on the build agent; user commands survive (#2629)', () => {
@@ -321,7 +336,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
   test('an existing Codex install with real copies of three skills is upgraded to list each skill once (GST-3161)', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
-    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex', '--pack', 'full']).status).toBe(0);
     const skills = join(f.home, '.codex/skills');
     const root = join(skills, 'gstack');
     // The layout setup wrote before GST-3161: real copies in the runtime root.
@@ -336,7 +351,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const before = listedNames(codexListedSkillMds(skills));
     expect(before.filter(n => n === 'office-hours')).toHaveLength(2);
 
-    const upgrade = runSetup(f, join(src, 'setup'), ['--host', 'codex']);
+    const upgrade = runSetup(f, join(src, 'setup'), ['--host', 'codex', '--pack', 'full']);
     expect(upgrade.status, upgrade.stdout + upgrade.stderr).toBe(0);
     const after = listedNames(codexListedSkillMds(skills));
     expect(after.filter((n, i) => after.indexOf(n) !== i)).toEqual([]);
@@ -444,11 +459,11 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       expect(named).toMatch(/^\/[A-Za-z0-9_.@+\/-]+$/);
       expect(realpathSync(named)).toBe(realpathSync(root));
       expect(named === root).toBe(!/\s/.test(root));
-      expect(fence(text, '## Context Recovery')).toBe(`${named}/bin/gstack-context-recovery`);
+      expect(text).toContain(`${named}/references/preamble-full.md`);
       const work = mkdtempSync(join(f.dir, 'work-'));
       const run = Bun.spawnSync(['bash', '-c', start], { cwd: work, env: f.env, timeout: 30_000 });
       expect(run.stdout.toString(), run.stderr.toString()).toContain('SKILL_START_PROTO: 1');
-      expect(Bun.spawnSync(['bash', '-c', fence(text, '## Context Recovery')], { cwd: work, env: f.env, timeout: 30_000 }).exitCode).toBe(0);
+      expect(Bun.spawnSync(['bash', `${named}/bin/gstack-context-recovery`], { cwd: work, env: f.env, timeout: 30_000 }).exitCode).toBe(0);
     }
     expect(renders.size).toBe(2);
     // The tracked render stays portable; no default install was created.
@@ -473,7 +488,8 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const claude = readFileSync(join(config, 'skills/review/SKILL.md'), 'utf8');
     expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "review" --model "claude"\n`);
     const codex = readFileSync(join(codexHome, 'skills/gstack-review/SKILL.md'), 'utf8');
-    expect(codex).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
+    expect(codex).toContain(`"${codexHome}/skills/gstack/bin/gstack-skill-start" --skill "review"`);
+    expect(readFileSync(join(codexHome, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
     expect(realpathSync(join(codexHome, 'skills/gstack/bin'))).toBe(realpathSync(join(src, 'bin')));
     const rows = registryRows(f);
     expect(rows.map(r => [r[0], r[8].startsWith(join(f.home, '.gstack/render/installs/'))]).sort()).toEqual([['claude', true], ['codex', true]]);

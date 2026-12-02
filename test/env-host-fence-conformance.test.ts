@@ -292,7 +292,8 @@ describe('CEO-12: the identifier allowlist matches what the skills use', () => {
   test('every allowlisted placeholder appears in some rendered fence or runtime doc fence', () => {
     const docs = fs.readdirSync(ROOT, { withFileTypes: true })
       .filter(e => e.isDirectory() && fs.existsSync(path.join(ROOT, e.name, 'SKILL.md.tmpl')))
-      .flatMap(e => fs.readdirSync(path.join(ROOT, e.name)).filter(f => f.endsWith('.md') && f !== 'SKILL.md').map(f => path.join(ROOT, e.name, f)));
+      .flatMap(e => fs.readdirSync(path.join(ROOT, e.name)).filter(f => f.endsWith('.md') && f !== 'SKILL.md').map(f => path.join(ROOT, e.name, f)))
+      .concat([path.join(ROOT, 'references', 'preamble-full.md')]);
     const text = allFences().map(f => f.body).concat(docs.flatMap(d => bashFences(fs.readFileSync(d, 'utf8')).map(f => f.body))).join('\n');
     expect(Object.keys(IDENTIFIER_PLACEHOLDERS).filter(p => !text.includes(p))).toEqual([]);
   });

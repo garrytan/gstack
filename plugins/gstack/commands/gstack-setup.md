@@ -205,8 +205,8 @@ resolve_install_dir
 
 ## Step 4: Next steps for the user
 
-1. Tell the user that gstack is installed and show the active state root printed by `gstack-paths --explain`.
-2. Let them know they can restart Claude Code if the newly linked skills (`/office-hours`, `/review`, `/qa`, `/gstack-ship`) do not appear in the slash-command menu yet.
+1. Tell the user that gstack is installed with the default Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) and show the active state root printed by `gstack-paths --explain`. Mention that specialized packs (`design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full`) can be added anytime with `./setup --pack <name>` or single skills with `./setup --include <skill>`.
+2. Let them know they can restart Claude Code if the newly linked skills do not appear in the slash-command menu yet.
 3. Ask whether they also want to add gstack's two-line browsing rule to the current repository's `CLAUDE.md`:
 
 ```markdown

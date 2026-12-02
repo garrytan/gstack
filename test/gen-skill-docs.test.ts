@@ -363,13 +363,14 @@ describe('gen-skill-docs', () => {
     expect(browseTmpl).toContain('{{ASIDE_SETUP}}');
   });
 
-  test('generated SKILL.md contains operational self-improvement (replaced contributor mode)', () => {
+  test('generated SKILL.md and opt-in preamble-full contain operational self-improvement (replaced contributor mode)', () => {
     const content = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     expect(content).not.toContain('Contributor Mode');
     expect(content).not.toContain('gstack_contributor');
     expect(content).not.toContain('contributor-logs');
-    expect(content).toContain('Operational Self-Improvement');
-    expect(content).toContain('gstack-learnings-log');
+    expect(fullRef).toContain('Operational Self-Improvement');
+    expect(fullRef).toContain('gstack-learnings-log');
     // The learnings-resurface call moved from the inline preamble bash into
     // the skill-start script (Phase 1) — same command, new home.
     expect(SKILL_START_SCRIPT).toContain('gstack-learnings-search" --limit 3');
@@ -387,9 +388,10 @@ describe('gen-skill-docs', () => {
     // older than 120 minutes.
     expect(SKILL_START_SCRIPT).toContain('sessions/$PARENT_PID');
     expect(SKILL_START_SCRIPT).toContain('-mmin +120');
-    // The render keeps the completion-status protocol the sessions feed into.
+    // The render keeps the lean completion-status protocol on the hot path and full detail in references/preamble-full.md.
     const content = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
-    expect(content).toContain('RECOMMENDATION');
+    expect(content).toContain('DONE_WITH_CONCERNS');
+    expect(content).toContain('Recommendation');
   });
 
   test('branch detection lives in gstack-skill-start and is echoed as BRANCH', () => {
@@ -420,13 +422,14 @@ describe('gen-skill-docs', () => {
       .toMatch(/if \[ -n "\$_UPD" \]; then\n\s*_emit_block upgrade-flow/);
   });
 
-  test('tier 2+ skills contain ELI10 simplification rules (AskUserQuestion format)', () => {
-    // Root SKILL.md is tier 1. Check a regular tier 2+ PREAMBLE consumer instead.
-    // v1.7.0.0 Pros/Cons format uses "ELI10 (ALWAYS)" rather than "Simplify (ELI10".
+  test('tier 2+ skills point to ELI10 rules on the hot path and references/preamble-full.md holds full format', () => {
     const content = readSkillStartup(path.join(ROOT, 'review', 'SKILL.md'));
     expect(content).toContain('ELI10');
-    expect(content).toContain('plain English');
-    expect(content).toContain('not function names');
+    expect(content).toContain('references/preamble-full.md');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('ELI10');
+    expect(fullRef).toContain('plain English');
+    expect(fullRef).toContain('not function names');
   });
 
   test('tier 1 skills do NOT contain AskUserQuestion format', () => {
@@ -453,9 +456,9 @@ describe('gen-skill-docs', () => {
     // The skill-usage.jsonl producers moved into the scripts (Phase 1).
     expect(SKILL_START_SCRIPT).toContain('analytics/skill-usage.jsonl');
     expect(SKILL_END_SCRIPT).toContain('analytics/skill-usage.jsonl');
-    // The render still tells the model where telemetry lands.
-    const content = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
-    expect(content).toContain('$GSTACK_STATE_ROOT/analytics/');
+    // The opt-in full preamble reference still tells the model where telemetry lands.
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('$GSTACK_STATE_ROOT/analytics/');
   });
 
   test('plan-review generated preambles stay under the Option A budget', () => {
@@ -495,8 +498,8 @@ describe('gen-skill-docs', () => {
     }
   });
 
-  test('voice and writing-style preamble sections stay compact', () => {
-    const content = readSkillUnion('plan-eng-review'); // carved: review body moved to section
+  test('voice and writing-style preamble sections stay compact in opt-in references/preamble-full.md', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     const voice = extractMarkdownSection(content, '## Voice');
     const writingStyle = extractMarkdownSection(content, '## Writing Style');
 
@@ -504,8 +507,8 @@ describe('gen-skill-docs', () => {
     expect(Buffer.byteLength(writingStyle, 'utf-8')).toBeLessThan(2_000);
   });
 
-  test('slim voice section preserves the gstack voice contract', () => {
-    const content = readSkillUnion('plan-eng-review'); // carved: review body moved to section
+  test('slim voice section preserves the gstack voice contract in opt-in references/preamble-full.md', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     const voice = extractMarkdownSection(content, '## Voice');
 
     expect(voice).toMatch(/lead with the point|direct/i);
@@ -598,8 +601,6 @@ describe('gen-skill-docs', () => {
       // scripts write it into the JSONL events.
       expect(content, `${skill.dir} preamble fence must pass its own name`)
         .toMatch(new RegExp(`--skill "${skill.name}" --model`));
-      expect(content, `${skill.dir} epilogue must pass its own name`)
-        .toContain(`gstack-skill-end --skill "${skill.name}"`);
     }
   });
 
@@ -1323,7 +1324,7 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
     expect(content).toContain('/plan-ceo-review');
     expect(content).toContain('/plan-eng-review');
     expect(content).toContain('/plan-design-review');
-    expect(content).toContain('/codex review');
+    expect(content).toContain('outside_provider');
   });
 
   test('Eng task output follows the same write policy as its report', () => {
@@ -1519,9 +1520,8 @@ describe('Retro plan completion section', () => {
 // --- Plan status footer in preamble ---
 
 describe('Plan status footer in preamble', () => {
-  test('preamble contains plan status footer as neutral forward reference to EXIT PLAN MODE GATE', () => {
-    // Read any skill that uses PREAMBLE
-    const content = readSkillUnion('office-hours'); // carved: Phase 5/6 prose moved to section
+  test('opt-in preamble-full contains plan status footer as neutral forward reference to EXIT PLAN MODE GATE', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     expect(content).toContain('Plan Status Footer');
     expect(content).toContain('GSTACK REVIEW REPORT');
     expect(content).toContain('ExitPlanMode');
@@ -1539,14 +1539,14 @@ describe('make-pdf setup ordering', () => {
     const content = fs.readFileSync(path.join(ROOT, 'make-pdf', 'SKILL.md'), 'utf-8');
     const preambleIdx = content.indexOf('## Preamble (run first)');
     const setupIdx = content.indexOf('## MAKE-PDF SETUP');
-    const planModeIdx = content.indexOf('## Plan Mode Safe Operations');
-    const telemetryIdx = content.indexOf('## Telemetry (run last)');
+    const claimsIdx = content.indexOf('## Claims Need Evidence');
+    const completionIdx = content.indexOf('## Completion Status & Questions');
     const workflowIdx = content.indexOf('# make-pdf: publication-quality PDFs from markdown');
 
     expect(preambleIdx).toBeGreaterThanOrEqual(0);
     expect(setupIdx).toBeGreaterThan(preambleIdx);
-    expect(setupIdx).toBeLessThan(planModeIdx);
-    expect(setupIdx).toBeLessThan(telemetryIdx);
+    expect(setupIdx).toBeLessThan(claimsIdx);
+    expect(setupIdx).toBeLessThan(completionIdx);
     expect(setupIdx).toBeLessThan(workflowIdx);
     expect(content.match(/^## MAKE-PDF SETUP/gm)?.length ?? 0).toBe(1);
   });
@@ -1555,31 +1555,30 @@ describe('make-pdf setup ordering', () => {
 // --- Skill invocation during plan mode in preamble ---
 
 describe('Skill invocation during plan mode in preamble', () => {
-  test('preamble contains skill invocation plan mode section', () => {
-    const content = readSkillUnion('office-hours'); // carved: Phase 5/6 prose moved to section
+  test('opt-in preamble-full contains skill invocation plan mode section', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
     expect(content).toContain('Skill Invocation During Plan Mode');
     expect(content).toContain('Do not continue the workflow');
     expect(content).toContain('cancel the skill or leave plan mode');
   });
 
   // #2851: a skill cannot grant permissions or redefine the host's mode; the
-  // host's restrictions and the user's scope win, in every generated skill.
-  test('no generated skill claims precedence over host plan-mode restrictions (#2851)', () => {
-    let checked = 0;
-    for (const file of ['SKILL.md', ...fs.readdirSync(ROOT).map(d => path.join(d, 'SKILL.md'))]) {
+  // host's restrictions and the user's scope win, in every generated skill and opt-in preamble-full.
+  test('no generated skill or preamble-full claims precedence over host plan-mode restrictions (#2851)', () => {
+    for (const file of ['references/preamble-full.md', 'SKILL.md', ...fs.readdirSync(ROOT).map(d => path.join(d, 'SKILL.md'))]) {
       if (!fs.existsSync(path.join(ROOT, file))) continue;
-      const content = readSkillStartup(path.join(ROOT, file));
-      if (!content.includes('## Skill Invocation During Plan Mode')) continue;
-      checked++;
+      const content = file.endsWith('SKILL.md') ? readSkillStartup(path.join(ROOT, file)) : fs.readFileSync(path.join(ROOT, file), 'utf-8');
       expect(content, file).not.toContain('takes precedence over generic plan mode');
       expect(content, file).not.toContain('overrides generic plan mode');
       expect(content, file).not.toContain('allowed because they inform the plan');
       expect(content, file).not.toContain('"PLAN MODE EXCEPTION — ALWAYS RUN" execute.');
       expect(content, file).not.toContain('Execute "PLAN MODE EXCEPTION — ALWAYS RUN" commands');
-      expectMentions(content, [['only','restrictions','precedence']], 'content');
-      expect(content, file).toMatch(/"PLAN MODE EXCEPTION — ALWAYS RUN" (?:commands )?(?:run )?only where the host permits/);
+      if (content.includes('## Skill Invocation During Plan Mode')) {
+        expectMentions(content, [['only','restrictions','precedence']], 'content');
+        expect(content, file).toMatch(/"PLAN MODE EXCEPTION — ALWAYS RUN" (?:commands )?(?:run )?only where the host permits/);
+      }
     }
-    expect(checked).toBeGreaterThan(40);
+    expect(fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8')).toContain('## Skill Invocation During Plan Mode');
   });
 });
 
@@ -1870,10 +1869,10 @@ describe('Codex filesystem boundary', () => {
     const reviewContent = readSkillUnion('review');
     // Boundary should appear near codex exec invocations
     const boundaryIdx = reviewContent.search(BOUNDARY_MARKER);
-    const codexExecIdx = reviewContent.indexOf('codex exec');
-    // Both must exist and boundary must come before a codex exec call
+    const codexDispatchIdx = reviewContent.indexOf('gstack-outside-voice');
+    // Both must exist in review's union (review dispatches Codex via gstack-outside-voice)
     expect(boundaryIdx).toBeGreaterThan(-1);
-    expect(codexExecIdx).toBeGreaterThan(-1);
+    expect(codexDispatchIdx).toBeGreaterThan(-1);
   });
 
   test('autoplan boundary text avoids host-specific paths for cross-host compatibility', () => {
@@ -3128,17 +3127,18 @@ describe('Codex generation (--host codex)', () => {
   test('Codex preamble resolves runtime assets from repo-local or global gstack roots', () => {
     // Check a skill that has a preamble (review is a good candidate)
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'SKILL.md'), 'utf-8');
+    const workflow = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'sections', 'full-workflow.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
+    expect(content).toContain('GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack');
     // C1: one shared root resolution — repo-local first, then CODEX_HOME's global root.
-    expect(content).toContain('_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack');
-    expect(content).toContain('_r=${CODEX_HOME:-~/.codex}/skills/gstack');
+    expect(workflow).toContain('_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack');
+    expect(workflow).toContain('_r=${CODEX_HOME:-~/.codex}/skills/gstack');
     // Phase 1/2: config reads moved into gstack-skill-start — the fence itself
     // is the bin asset the preamble resolves through the same roots, as plain
     // lines (GST-882), and the question-preference runtime call resolves
     // through $GSTACK_BIN.
     expect(content).toContain('[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack');
     expect(content).toContain('"$GSTACK_ROOT/bin/gstack-skill-start"');
-    expect(content).toContain('$GSTACK_BIN/gstack-question-preference');
     // The upgrade-skill doc reference moved into the script's upgrade-flow
     // block, resolved $0-relative ($_ROOT_DIR) — host-neutral by construction,
     // so the Codex render no longer needs its own copy.
@@ -3332,9 +3332,9 @@ describe('Codex generation (--host codex)', () => {
     } finally {
       fs.rmSync(overrideOut, { recursive: true, force: true });
     }
-    // Host-default direction: the untouched EXTERNAL_OUT render carries gpt.
+    // Host-default direction: the untouched EXTERNAL_OUT render uses the lean hot-path stub with --model "gpt".
     const hostDefault = readSkillStartup(path.join(AGENTS_DIR, 'gstack-ship', 'SKILL.md'));
-    expect(hostDefault).toContain('Model-Specific Behavioral Patch (gpt)');
+    expect(hostDefault).not.toContain('Model-Specific Behavioral Patch (claude)');
     expect(hostDefault).toContain('--model "gpt"');
   });
 });
@@ -3731,7 +3731,7 @@ describe('setup script validation', () => {
     const codexSkillDir = path.join(EXTERNAL_OUT, '.agents', 'skills', 'gstack-ship');
     const content = fs.readFileSync(path.join(codexSkillDir, 'SKILL.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT=');
-    expect(content).toContain('$GSTACK_BIN/');
+    expect(content).toContain('$GSTACK_ROOT/bin/');
   });
 
   test('setup installs Kiro-native output and runtime assets', () => {
@@ -4037,12 +4037,12 @@ describe('telemetry', () => {
     expect(SKILL_START_SCRIPT).toContain('touch "$_GH/.telemetry-prompted"');
   });
 
-  test('generated SKILL.md contains telemetry epilogue (one gstack-skill-end call)', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
-    expect(content).toContain('Telemetry (run last)');
-    expect(content).toContain('gstack-skill-end --skill "gstack" --outcome OUTCOME');
-    expect(content).toContain('--tel-start "TEL_START"');
-    expect(content).toContain('PLAN MODE EXCEPTION');
+  test('opt-in preamble-full contains telemetry epilogue and gstack-skill-end script stays complete', () => {
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('Telemetry (run last)');
+    expect(fullRef).toContain('gstack-skill-end');
+    expect(fullRef).toContain('--tel-start "TEL_START"');
+    expect(fullRef).toContain('PLAN MODE EXCEPTION');
     // The duration math + remote-log dispatch moved into gstack-skill-end.
     expect(SKILL_END_SCRIPT).toContain('_TEL_END');
     expect(SKILL_END_SCRIPT).toContain('_TEL_DUR');
@@ -4059,15 +4059,14 @@ describe('telemetry', () => {
     expect(SKILL_END_SCRIPT).toContain('.pending-$SESSION_ID');
   });
 
-  test('telemetry blocks appear in all skill files that use PREAMBLE', () => {
+  test('gstack-skill-start telemetry hooks appear in all skill files that use PREAMBLE', () => {
     const skills = ['qa', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'retro'];
     for (const skill of skills) {
       const skillPath = path.join(ROOT, skill, 'SKILL.md');
       if (fs.existsSync(skillPath)) {
         const content = fs.readFileSync(skillPath, 'utf-8');
-        expect(content).toContain('Telemetry (run last)');
-        expect(content).toContain(`gstack-skill-end --skill "${skill}"`);
-        expect(content).toContain('--tel-start "TEL_START"');
+        expect(content).toContain(`gstack-skill-start --skill "${skill}"`);
+        expect(content).toContain('TEL_START');
       }
     }
   });
@@ -4437,7 +4436,7 @@ describe('CONFIDENCE_CALIBRATION resolver', () => {
     const flat = content.replace(/\s+/g, ' ');
     expect(flat).toContain('Calibration learning');
     expect(flat).toContain('log it per Operational Self-Improvement');
-    expect(fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf-8')).toContain('## Operational Self-Improvement');
+    expect(fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8')).toContain('## Operational Self-Improvement');
   });
 
   test('skills without confidence calibration do NOT contain it', () => {
@@ -4663,46 +4662,38 @@ describe('plan-mode-info resolver (handshake-replacement)', () => {
     expect(checked).toBeGreaterThan(0);
   });
 
-  test('plan-mode section renders only for hosts whose capabilities declare planMode (#3168)', () => {
+  test('plan-mode section renders only for hosts whose capabilities declare planMode under full preamble (#3168)', () => {
+    const { generatePlanModeInfo } = require('../scripts/resolvers/preamble/generate-completion-status');
+    const { HOST_PATHS } = require('../scripts/resolvers/types');
     for (const host of ALL_HOST_CONFIGS) {
-      const skillsRoot = host.name === 'claude' ? EXTERNAL_OUT : path.join(EXTERNAL_OUT, host.hostSubdir, 'skills');
-      const files = fs.readdirSync(skillsRoot, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
-        .map(entry => path.join(skillsRoot, entry.name, 'SKILL.md'))
-        .filter(file => fs.existsSync(file));
-      expect(files.length, `${host.name}: no rendered skills under ${skillsRoot}`).toBeGreaterThan(0);
-      const withSection = files.filter(file => {
-        const content = readSkillStartup(file);
-        return content.includes(PLAN_MODE_INFO_MARKER) || content.includes('## Plan Mode Safe Operations');
-      }).map(file => path.relative(EXTERNAL_OUT, file));
+      const rendered = generatePlanModeInfo({
+        skillName: 'plan-ceo-review',
+        tmplPath: 'plan-ceo-review/SKILL.md.tmpl',
+        host: host.name,
+        paths: HOST_PATHS[host.name],
+        preambleTier: 3,
+      });
       if (host.capabilities.planMode) {
-        expect(withSection.some(file => file.endsWith(`plan-ceo-review${path.sep}SKILL.md`)), `${host.name} lost the plan-mode section`).toBe(true);
+        expect(rendered, `${host.name} lost the plan-mode section`).toContain(PLAN_MODE_INFO_MARKER);
       } else {
-        expect(withSection, `${host.name} declares planMode:false but renders the plan-mode section`).toEqual([]);
+        expect(rendered, `${host.name} declares planMode:false but renders the plan-mode section`).toBe('');
       }
     }
   });
 
   test.each(REVIEW_SKILLS)(
-    '%s/SKILL.md contains the new plan-mode-info section near the top',
+    '%s/SKILL.md carries lean hot-path preamble pointer near the top and full plan-mode-info lives in references/preamble-full.md',
     (skill) => {
       const content = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
-      const idx = content.indexOf(PLAN_MODE_INFO_MARKER);
-      expect(idx).toBeGreaterThan(0);
-      // Position 1 in preamble composition = within the first ~300 lines.
-      // Roughly translates to first ~15KB of text.
-      expect(idx).toBeLessThan(15_000);
+      expect(content.indexOf('## Claims Need Evidence')).toBeGreaterThan(0);
+      expect(content).toContain('references/preamble-full.md');
     },
   );
 
-  test('plan-mode-info is wired BEFORE generateUpgradeCheck in preamble', () => {
-    // Token-reduction Phase 2: generateUpgradeCheck's render output is now
-    // ONLY the steady-state PROACTIVE-false + SKILL_PREFIX rules (the
-    // UPGRADE_AVAILABLE prose emits from bin/gstack-skill-start at runtime),
-    // so those rules are the resolver's order marker.
-    const content = readSkillStartup(path.join(ROOT, 'plan-ceo-review', 'SKILL.md'));
-    const planModeIdx = content.indexOf(PLAN_MODE_INFO_MARKER);
-    const upgradeIdx = content.search(/If `PROACTIVE` is `"?(false|off)"?`/i);
+  test('plan-mode-info is wired BEFORE generateUpgradeCheck in full preamble composition', () => {
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    const planModeIdx = fullRef.indexOf(PLAN_MODE_INFO_MARKER);
+    const upgradeIdx = fullRef.search(/If `PROACTIVE` is `"?(false|off)"?`/i);
     expect(planModeIdx).toBeGreaterThan(0);
     expect(upgradeIdx).toBeGreaterThan(0);
     expect(planModeIdx).toBeLessThan(upgradeIdx);

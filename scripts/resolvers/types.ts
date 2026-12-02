@@ -92,6 +92,7 @@ export interface TemplateContext {
   paths: HostPaths;
   preambleTier?: number;  // 1-4, controls which preamble sections are included
   model?: Model;  // model family for behavioral overlay. Omitted/undefined → no overlay.
+  explicitModel?: boolean;  // true when --model was explicitly passed (so --model gpt still emits its overlay on lean).
   interactive?: boolean;  // true → emit plan-mode handshake in preamble. Generator-only, not written to SKILL.md.
   /**
    * Build-time compression mode. Defaults to 'default'.
@@ -127,7 +128,8 @@ export interface TemplateContext {
   planMode?: boolean;
   /**
    * Module loadout filter (modules/loadouts.json, gen-skill-docs --loadout/--modules).
-   * Undefined = the `full` loadout: every module renders and committed bytes are unchanged.
+   * Undefined = the default `lean` loadout (<= 350-token hot-path preamble stub);
+   * explicit `--loadout full` sets preambleMode: 'full' for the complete 23.3 KB preamble.
    */
   modules?: ModuleFilter;
 }
@@ -140,6 +142,8 @@ export interface ModuleFilter {
   pinned: ReadonlySet<string>;
   /** Unpinned preamble pieces render as if the skill's preamble-tier were at most this. */
   preambleTierMax?: number;
+  /** 'lean' (default hot-path stub <= 1,400 bytes) or 'full' (explicit opt-in full preamble). */
+  preambleMode?: 'lean' | 'full';
   /** The model an automatic selection was made for; the start line tells any other model to read fullRoot instead. */
   boundModel?: string;
   /** Absolute root of the full install that holds <skill>/SKILL.md. */

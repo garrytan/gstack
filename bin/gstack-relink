@@ -82,6 +82,21 @@ OFF="$DISABLED"
 [ -z "${GSTACK_UNREGISTERED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
 
+# Active skill packs (packs/skill-packs.json): default core (10 skills).
+# GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES env vars override saved config for one run.
+GSTACK_ENABLED_SKILLS=""
+_PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
+[ -f "$_PACKS_REG" ] || _PACKS_REG="$(cd "$SCRIPT_DIR/.." && pwd)/packs/skill-packs.json"
+if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
+  . "$SCRIPT_DIR/gstack-skill-packs.sh"
+  _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
+  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)}"
+  gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
+    echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+  }
+fi
+
 # #2569: rendered :user variants (brain-aware blocks) live in an UNTRACKED
 # out-dir instead of the tracked install checkout. When a render exists for a
 # skill, relink serves it — otherwise a config change would silently flip
@@ -368,7 +383,7 @@ _serve_rendered_assets() {
       _target_is_ours "$(_link_target_abs "$t")" || continue
     elif [ -d "$t" ]; then
       _dir_only_links "$t" || continue
-    else
+    elif [ -e "$t" ]; then
       continue
     fi
     if [ -n "$render" ] && [ -d "$asset" ] && [ -d "$render/$skill/$name" ]; then
@@ -385,7 +400,7 @@ _serve_rendered_assets() {
     elif [ -n "$render" ] && [ -f "$asset" ] && [ -f "$render/$skill/$name" ]; then
       rm -rf "$t"
       ln -snf "$render/$skill/$name" "$t"
-    elif [ -d "$t" ] && [ ! -L "$t" ] || [ "$(_link_target_abs "$t")" != "$asset" ]; then
+    elif { [ ! -e "$t" ] && [ ! -L "$t" ]; } || { [ -d "$t" ] && [ ! -L "$t" ]; } || [ "$(_link_target_abs "$t")" != "$asset" ]; then
       rm -rf "$t"
       ln -snf "$asset" "$t"
     fi
@@ -436,22 +451,28 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # A directory is a skill iff it carries a SKILL.md (#2263): a name list
   # dropped the real browse skill. Support dirs have no SKILL.md.
   [ -f "$skill_dir/SKILL.md" ] || continue
+  _skip_skill=0
   case "$OFF" in
-    *" ${skill#gstack-} "*)
-      _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
-      case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" ;; esac
-      # setup's rewritten-copy alias of this skill goes with it (#4308); the loop
-      # above skips the alias's symlinked source dir, and a checkout made without
-      # symlinks has none. The next ./setup writes it back once the skill is on.
-      # Only the generated SKILL.md goes: an edited one is backed up, and the
-      # user's other files stay.
-      if [ "$skill" = open-gstack-browser ]; then
-        _cleanup_skill_entry "$SKILLS_DIR/connect-chrome" "$skill" files
-        _cleanup_skill_entry "$SKILLS_DIR/gstack-connect-chrome" "$skill" files
-      fi
-      case "$DISABLED" in *" ${skill#gstack-} "*) DISABLED_COUNT=$((DISABLED_COUNT + 1)) ;; esac
-      continue ;;
+    *" ${skill#gstack-} "*) _skip_skill=1 ;;
   esac
+  if [ "$_skip_skill" -eq 0 ] && [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill"; then
+    _skip_skill=1
+  fi
+  if [ "$_skip_skill" -eq 1 ]; then
+    _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
+    case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files ;; esac
+    # setup's rewritten-copy alias of this skill goes with it (#4308); the loop
+    # above skips the alias's symlinked source dir, and a checkout made without
+    # symlinks has none. The next ./setup writes it back once the skill is on.
+    # Only the generated SKILL.md goes: an edited one is backed up, and the
+    # user's other files stay.
+    if [ "$skill" = open-gstack-browser ]; then
+      _cleanup_skill_entry "$SKILLS_DIR/connect-chrome" "$skill" files
+      _cleanup_skill_entry "$SKILLS_DIR/gstack-connect-chrome" "$skill" files
+    fi
+    case "$DISABLED" in *" ${skill#gstack-} "*) DISABLED_COUNT=$((DISABLED_COUNT + 1)) ;; esac
+    continue
+  fi
 
   # An always-prefixed skill (ship, #4775) takes the prefixed name in both
   # modes, and its old plain entry goes like any prefixed skill's.

@@ -212,7 +212,9 @@ fi
 # nobody, and on !spawned so an orchestrator- or parent-skill-spawned session
 # inside a Conductor workspace auto-chooses per its spawned-session block
 # instead of rendering prose to nobody (#2733).
+_CONDUCTOR_SESSION="no"
 if [ "$_SESSION_KIND" != "headless" ] && [ "$_SESSION_KIND" != "spawned" ] && [ "$_SESSION_KIND" != "unattended" ] && { [ -n "${CONDUCTOR_WORKSPACE_PATH:-}" ] || [ -n "${CONDUCTOR_PORT:-}" ]; }; then
+  _CONDUCTOR_SESSION="yes"
   echo "CONDUCTOR_SESSION: true"
 fi
 _ACTIVATED=$([ -f "$_GH/.activated" ] && echo "yes" || echo "no")
@@ -555,7 +557,8 @@ elif [ -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE" != "off" ]; then
   echo "ARTIFACTS_SYNC: mode=$_BRAIN_SYNC_MODE | last_push=$_BRAIN_LAST_PUSH | queue=$_BRAIN_QUEUE_DEPTH"
   # A stuck sync (scanner hold, failed push or commit, no push or no drain for
   # 24 hours) prints fixed attention lines; a healthy sync prints none.
-  "$_BRAIN_SYNC_BIN" --attention 2>/dev/null | grep '^ARTIFACTS_SYNC: attention: ' || true
+  _ARTIFACTS_ATTENTION=$("$_BRAIN_SYNC_BIN" --attention 2>/dev/null | grep '^ARTIFACTS_SYNC: attention: ' || true)
+  [ -n "$_ARTIFACTS_ATTENTION" ] && printf '%s\n' "$_ARTIFACTS_ATTENTION" || true
 else
   echo "ARTIFACTS_SYNC: off"
 fi
@@ -766,6 +769,31 @@ Privacy stop-gate — ask once via AskUserQuestion:
 
 Options: A) Everything allowlisted (recommended)  B) Only artifacts  C) Decline, keep everything local
 After answer run: \`$_BIN/gstack-config set artifacts_sync_mode <full|artifacts-only|off>\` and \`$_BIN/gstack-config set artifacts_sync_mode_prompted true\`. If A/B and \`~/.gstack/.git\` is missing, ask whether to run \`gstack-artifacts-init\`. Do not block the skill.
+EOI
+fi
+
+# Conditional runtime-only rules for lean hot-path preambles (GST-4723):
+# emit ONLY when a non-default state fires, adding zero hot-path tokens to
+# standard sessions while preserving full behavioral fidelity. Spawned and
+# unattended sessions keep their single dedicated session block.
+if [ "$_SESSION_KIND" = "interactive" ] || [ "$_SESSION_KIND" = "headless" ]; then
+  if [ "$GSTACK_PLAN_MODE" = "active" ] && [ "$("$_BIN/gstack-config" get plan_mode_preamble 2>/dev/null || echo "on")" != "off" ]; then
+    _emit_block plan-mode-active <<'EOI'
+GSTACK_PLAN_MODE is active: execute the invoked skill step by step within the host's plan-mode limits (a skill cannot grant itself an exception to read-only mode; commands marked "PLAN MODE EXCEPTION — ALWAYS RUN" run only where the host permits). At any STOP point, stop immediately — do NOT continue the workflow or call ExitPlanMode there. Call ExitPlanMode only after the skill completes (and for /plan-*-review skills, after the EXIT PLAN MODE GATE verifies the plan file ends with `## GSTACK REVIEW REPORT`) or if the user explicitly cancels or exits plan mode.
+EOI
+  fi
+  if [ "$_PROACTIVE_OFF" = "yes" ]; then
+    _emit_block proactive-off <<'EOI'
+PROACTIVE is off: do NOT proactively suggest skills unasked, nor ask whether to run them. Only run skills the user explicitly names or this skill directly invokes.
+EOI
+  fi
+  if [ "$_SKILL_PREFIX" = "true" ]; then
+    printf 'SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `%s/[skill-name]/SKILL.md`.\n' "$_ROOT_DIR" | _emit_block skill-prefix
+  fi
+fi
+if [ "$_SESSION_KIND" = "interactive" ] && [ -n "${_ARTIFACTS_ATTENTION:-}" ]; then
+  _emit_block artifacts-sync-attention <<'EOI'
+The `ARTIFACTS_SYNC: attention:` line above reports a stuck artifacts sync. Tell the user in one plain sentence what it says and the command it names, then continue the workflow.
 EOI
 fi
 
