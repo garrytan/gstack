@@ -47,4 +47,5 @@ When available, pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/g
 Each JSONL candidate accepts:
 - Required: `path` (relative path), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary`
 - Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `evidence`), `callerGuardChecked: true` (alias: `caller_guard_checked`), `confidence >= 7`
-- Optional: `secondaryPaths` (alias `secondary_paths`: `[{ "path": "...", "line": N }]`), `category`, `specialist`, `fix`. Downgraded CRITICALs print `downgraded: <reason>` in `--format text`.
+- Optional: `secondaryPaths` (alias `secondary_paths`: `[{ "path": "...", "line": N }]`), `category`, `specialist`, `fix`.
+- Output buckets: verified blockers print as `[CRITICAL]`; high-confidence checklist-schema CRITICALs missing only parent verification fields print separately under `[NEEDS_EVIDENCE]` so specialist secret/bug catches are never buried as informational; banned-class downgrades print `downgraded: <reason>`; dropped candidates print `Dropped: N (...)`; unparseable JSON exits non-zero.

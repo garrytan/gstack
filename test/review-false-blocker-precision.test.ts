@@ -527,9 +527,85 @@ describe('pre-report source verification and root-cause deduplication', () => {
       { repoRoot: repo },
     );
     expect(aliased.acceptedBlockers).toHaveLength(1);
-    expect(aliased.nonBlocking).toHaveLength(1);
-    expect(aliased.nonBlocking[0]!.downgradeReasons).toContain('missing_trigger_or_trace');
-    expect(formatCanonicalFinding(aliased.nonBlocking[0]!)).toContain('downgraded: missing_trigger_or_trace');
+    expect(aliased.needsEvidence).toHaveLength(1);
+    expect(aliased.nonBlocking).toHaveLength(0);
+    expect(aliased.needsEvidence[0]!.downgradeReasons).toContain('missing_trigger_or_trace');
+    expect(formatCanonicalFinding(aliased.needsEvidence[0]!)).toContain('[NEEDS_EVIDENCE]');
+    expect(formatCanonicalFinding(aliased.needsEvidence[0]!)).toContain('missing: missing_trigger_or_trace');
+  });
+
+  test('does not merge distinct same-category findings near each other and preserves blocker text', () => {
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'f.ts',
+          line: 2,
+          severity: 'INFORMATIONAL',
+          category: 'testing',
+          summary: 'foo lacks a negative test',
+          quote: 'const x = foo();',
+          confidence: 6,
+        },
+        {
+          path: 'f.ts',
+          line: 3,
+          severity: 'CRITICAL',
+          category: 'testing',
+          summary: 'bar() leaks the api key into logs',
+          quote: 'const y = bar();',
+          trigger: 'Calling bar() with live config',
+          executionTrace: 'logger.info prints apiKey verbatim to stdout',
+          callerGuardChecked: true,
+          confidence: 9,
+        },
+      ],
+      { readFile: () => 'a\nconst x = foo();\nconst y = bar();\n' },
+    );
+    expect(res.acceptedBlockers.map((f) => f.summary)).toContain('bar() leaks the api key into logs');
+    expect(res.nonBlocking.map((f) => f.summary)).toContain('foo lacks a negative test');
+    expect(res.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('routes specialist checklist-schema CRITICAL into needsEvidence instead of burying as informational', () => {
+    const repo = makeTempRepo({ 'f.ts': 'export function logReq(tok: string) {\n  console.log(tok);\n}\n' });
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          severity: 'CRITICAL',
+          confidence: 9,
+          path: 'f.ts',
+          line: 2,
+          category: 'security',
+          summary: 'Request token written directly to logs.',
+          fix: 'Redact token before logging.',
+          specialist: 'security',
+          evidence: 'console.log(tok) prints bearer token on every request.',
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(res.acceptedBlockers).toHaveLength(0);
+    expect(res.nonBlocking).toHaveLength(0);
+    expect(res.needsEvidence).toHaveLength(1);
+    expect(res.needsEvidence[0]!.severity).toBe('CRITICAL');
+    expect(res.needsEvidence[0]!.downgradeReasons).toContain('missing_source_quote');
+  });
+
+  test('keeps file-level INFORMATIONAL findings without line numbers as non-blocking instead of dropping silently', () => {
+    const res = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/util.ts',
+          severity: 'INFORMATIONAL',
+          summary: 'Helper module duplicates slug logic from lib/slug.ts.',
+          confidence: 7,
+        },
+      ],
+      { readFile: () => 'export const slug = (s: string) => s;\n' },
+    );
+    expect(res.dropped).toHaveLength(0);
+    expect(res.nonBlocking).toHaveLength(1);
+    expect(formatCanonicalFinding(res.nonBlocking[0]!)).toContain('src/util.ts — Helper module');
   });
 });
 
@@ -758,6 +834,86 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(selectRun.status).toBe(0);
     expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['red-team']);
+
+    const prettyMultiLine = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify(
+          {
+            path: 'src/auth.ts',
+            line: 1,
+            severity: 'CRITICAL',
+            confidence: 9,
+            summary: 'Missing token returns true and bypasses auth.',
+            quote: '(!t ? true : t.length > 0)',
+            trigger: 'ok(undefined)',
+            executionTrace: '!t evaluates true.',
+            callerGuardChecked: true,
+          },
+          null,
+          2,
+        ),
+      },
+    );
+    expect(prettyMultiLine.status).toBe(0);
+    expect(prettyMultiLine.stdout).toContain('[CRITICAL]');
+    expect(prettyMultiLine.stdout).toContain('Missing token returns true');
+
+    const checklistCritical = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify({
+          severity: 'CRITICAL',
+          confidence: 9,
+          path: 'src/auth.ts',
+          line: 1,
+          category: 'security',
+          summary: 'Unauthenticated bypass when token is omitted.',
+          specialist: 'security',
+          evidence: '!t returns true',
+        }),
+      },
+    );
+    expect(checklistCritical.status).toBe(0);
+    expect(checklistCritical.stdout).toContain('Needs parent evidence verification');
+    expect(checklistCritical.stdout).toContain('[NEEDS_EVIDENCE]');
+
+    const badJson = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: '{broken json' },
+    );
+    expect(badJson.status).toBe(2);
+    expect(badJson.stderr).toContain('Unterminated JSON candidate');
+
+    const droppedText = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify({
+          path: 'src/auth.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          confidence: 9,
+          summary: 'Hallucinated quote gets reported in Dropped summary.',
+          quote: 'nonexistentCall()',
+        }),
+      },
+    );
+    expect(droppedText.status).toBe(0);
+    expect(droppedText.stdout).toContain('Dropped: 1');
+    expect(droppedText.stdout).not.toContain('No issues found.');
 
     const budgetRun = spawnSync(
       'bun',

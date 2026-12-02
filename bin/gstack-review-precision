@@ -21,25 +21,69 @@ function usage(): never {
   process.exit(2);
 }
 
+function parseJsonStream(raw: string): CandidateFinding[] {
+  const out: CandidateFinding[] = [];
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    while (i < n && /\s/.test(raw[i]!)) i++;
+    if (i >= n) break;
+    const start = i;
+    const open = raw[i];
+    if (open !== '{' && open !== '[') {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Invalid JSON candidate input at line ${lineNo}: unexpected token ${JSON.stringify(raw.slice(start, start + 24))}`);
+    }
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    while (i < n) {
+      const ch = raw[i]!;
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{' || ch === '[') {
+        depth++;
+      } else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+      i++;
+    }
+    if (depth !== 0 || inStr) {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Unterminated JSON candidate starting at line ${lineNo}`);
+    }
+    const chunk = raw.slice(start, i);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(chunk);
+    } catch (err) {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Invalid JSON candidate at line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (Array.isArray(parsed)) out.push(...(parsed as CandidateFinding[]));
+    else out.push(parsed as CandidateFinding);
+  }
+  return out;
+}
+
 function parseCandidateInput(raw: string): CandidateFinding[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
-  if (trimmed.startsWith('[')) {
-    const parsed = JSON.parse(trimmed);
-    if (!Array.isArray(parsed)) throw new Error('Expected JSON array of candidate findings');
-    return parsed as CandidateFinding[];
+  try {
+    const whole = JSON.parse(trimmed);
+    if (Array.isArray(whole)) return whole as CandidateFinding[];
+    return [whole as CandidateFinding];
+  } catch {
+    return parseJsonStream(trimmed);
   }
-  const out: CandidateFinding[] = [];
-  for (const line of trimmed.split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t) continue;
-    try {
-      out.push(JSON.parse(t) as CandidateFinding);
-    } catch {
-      out.push({ path: '', severity: 'INFORMATIONAL', summary: '' } as CandidateFinding);
-    }
-  }
-  return out;
 }
 
 async function runGate(args: string[]): Promise<void> {
@@ -59,17 +103,40 @@ async function runGate(args: string[]): Promise<void> {
     }
   }
   const stdin = await Bun.stdin.text();
-  const candidates = parseCandidateInput(stdin);
+  let candidates: CandidateFinding[];
+  try {
+    candidates = parseCandidateInput(stdin);
+  } catch (err) {
+    process.stderr.write(`gstack-review-precision: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
   const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly });
   if (format === 'text') {
     const all = [...result.acceptedBlockers, ...result.nonBlocking];
-    if (all.length === 0) {
+    if (all.length === 0 && result.needsEvidence.length === 0 && result.dropped.length === 0) {
       process.stdout.write('Pre-Landing Review: No issues found.\n');
     } else {
+      const pendingPart = result.needsEvidence.length > 0 ? `, ${result.needsEvidence.length} needs-evidence` : '';
       process.stdout.write(
-        `Pre-Landing Review: ${all.length} issues (${result.acceptedBlockers.length} critical, ${result.nonBlocking.length} informational)\n`,
+        `Pre-Landing Review: ${all.length} issues (${result.acceptedBlockers.length} critical, ${result.nonBlocking.length} informational${pendingPart})\n`,
       );
-      for (const f of all) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      for (const f of result.acceptedBlockers) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (result.needsEvidence.length > 0) {
+        process.stdout.write(
+          `Needs parent evidence verification (${result.needsEvidence.length} CRITICAL candidates — verify on disk before reporting or dropping):\n`,
+        );
+        for (const f of result.needsEvidence) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      }
+      for (const f of result.nonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (result.dropped.length > 0) {
+        const counts = new Map<string, number>();
+        for (const d of result.dropped) {
+          const key = d.reasons.join('+') || 'unknown';
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
+        process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
+      }
     }
     return;
   }

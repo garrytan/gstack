@@ -70,7 +70,7 @@ export type BlockerRejectionReason =
   | 'low_confidence_unverified';
 
 export interface BlockerGateDecision {
-  action: 'keep_blocking' | 'downgrade_non_blocking' | 'drop';
+  action: 'keep_blocking' | 'needs_evidence' | 'downgrade_non_blocking' | 'drop';
   blocking: boolean;
   severity: ReviewSeverity;
   reasons: BlockerRejectionReason[];
@@ -121,6 +121,7 @@ export interface PrecisionFilterOptions {
 
 export interface PrecisionFilterResult {
   acceptedBlockers: CanonicalFinding[];
+  needsEvidence: CanonicalFinding[];
   nonBlocking: CanonicalFinding[];
   dropped: DroppedFinding[];
   mergedDuplicates: MergedDuplicate[];
@@ -412,44 +413,33 @@ export function evaluateBlockerGate(
     reasons.push('low_confidence_unverified');
   }
 
-  if (
-    reasons.includes('source_quote_mismatch') ||
-    reasons.includes('missing_primary_line_anchor') ||
-    confidence <= 4
-  ) {
-    return {
-      action: 'drop',
-      blocking: false,
-      severity: 'INFORMATIONAL',
-      reasons,
-      anchors,
-      calibratedReadOnly: false,
-      sourceVerified,
-    };
-  }
+  const normalizedFile = normalizeRepoPath(finding.path);
+  const dropForMissingAnchor = missingPrimary && (wantsBlocking || !normalizedFile);
 
+  const makeDecision = (
+    action: BlockerGateDecision['action'],
+    severity: ReviewSeverity,
+    blocking: boolean,
+    outReasons: BlockerRejectionReason[],
+    calibratedReadOnly = false,
+  ): BlockerGateDecision => ({ action, blocking, severity, reasons: outReasons, anchors, calibratedReadOnly, sourceVerified });
+
+  if (reasons.includes('source_quote_mismatch') || dropForMissingAnchor || confidence <= 4) {
+    return makeDecision('drop', 'INFORMATIONAL', false, reasons);
+  }
   if (!wantsBlocking) {
-    return {
-      action: 'downgrade_non_blocking',
-      blocking: false,
-      severity: 'INFORMATIONAL',
-      reasons,
-      anchors,
-      calibratedReadOnly: false,
-      sourceVerified,
-    };
+    return makeDecision('downgrade_non_blocking', 'INFORMATIONAL', false, reasons);
   }
-
+  const evidenceOnly =
+    reasons.length > 0 &&
+    finding.codeTracedProof !== false &&
+    confidence >= 7 &&
+    reasons.every((r) => r === 'missing_source_quote' || r === 'missing_trigger_or_trace' || r === 'missing_caller_guard_check');
+  if (evidenceOnly) {
+    return makeDecision('needs_evidence', 'CRITICAL', false, reasons);
+  }
   if (reasons.length > 0 || finding.codeTracedProof === false) {
-    return {
-      action: 'downgrade_non_blocking',
-      blocking: false,
-      severity: 'INFORMATIONAL',
-      reasons: reasons.length > 0 ? reasons : ['low_confidence_unverified'],
-      anchors,
-      calibratedReadOnly: false,
-      sourceVerified,
-    };
+    return makeDecision('downgrade_non_blocking', 'INFORMATIONAL', false, reasons.length > 0 ? reasons : ['low_confidence_unverified']);
   }
 
   const isReadOnly = Boolean(opts.sandboxReadOnly ?? finding.sandboxReadOnly);
@@ -476,12 +466,12 @@ function mechanismTokens(text: string): Set<string> {
   return new Set(words);
 }
 
-function sharesMechanism(a: string, b: string, catA?: string, catB?: string): boolean {
-  if (catA && catB && catA.toLowerCase().trim() === catB.toLowerCase().trim()) return true;
+function sharesMechanism(a: string, b: string, minOverlap = 2): boolean {
   const tokA = mechanismTokens(a);
   const tokB = mechanismTokens(b);
+  let overlap = 0;
   for (const t of tokA) {
-    if (tokB.has(t)) return true;
+    if (tokB.has(t) && ++overlap >= minOverlap) return true;
   }
   return false;
 }
@@ -512,7 +502,8 @@ function sameRootCause(
 
   if (existingPrimary.path === candidatePrimary.path) {
     const dist = Math.abs(existingPrimary.line - candidatePrimary.line);
-    if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, existing.category, candidate.category))) {
+    const minOverlap = dist === 0 ? 1 : 2;
+    if (dist <= proximity && (sameQuote || sharesMechanism(existing.summary, candidate.summary, minOverlap))) {
       return true;
     }
   }
@@ -520,7 +511,7 @@ function sameRootCause(
   for (const a of existing.anchors) {
     for (const b of candidateAnchors) {
       if (a.path === b.path && Math.abs(a.line - b.line) <= 2 && a.role !== b.role) {
-        if (sameQuote || sharesMechanism(existing.summary, candidate.summary, existing.category, candidate.category)) {
+        if (sameQuote || sharesMechanism(existing.summary, candidate.summary, 2)) {
           return true;
         }
       }
@@ -560,7 +551,8 @@ export function verifyAndDeduplicateFindings(
     }
     const finding = normalizeCandidate(rawFinding)!;
 
-    const primary = decision.anchors[0];
+    const normalizedFile = normalizeRepoPath(finding.path);
+    const primary = decision.anchors[0] ?? (normalizedFile ? { path: normalizedFile, line: 0, role: 'primary' as const } : null);
     if (!primary) {
       dropped.push({ finding: rawFinding, reasons: ['missing_primary_line_anchor'] });
       continue;
@@ -570,15 +562,31 @@ export function verifyAndDeduplicateFindings(
       ? finding.specialist.trim()
       : 'core';
     const key = rootCauseSignature(finding, primary);
-    const existing = canonicals.find((c) => sameRootCause(c, finding, decision.anchors, key, proximity));
+    const existing = decision.anchors.length > 0
+      ? canonicals.find((c) => sameRootCause(c, finding, decision.anchors, key, proximity))
+      : undefined;
 
     if (existing) {
       if (!existing.confirmedBy.includes(sourceLabel)) existing.confirmedBy.push(sourceLabel);
-      existing.anchors = mergeAnchors(existing.anchors, decision.anchors);
       if (decision.blocking && !existing.blocking) {
+        existing.path = primary.path;
+        existing.line = primary.line;
+        existing.anchors = mergeAnchors(decision.anchors, existing.anchors);
         existing.blocking = true;
         existing.severity = 'CRITICAL';
+        existing.summary = finding.summary.trim();
+        if (finding.quote?.trim()) existing.quote = finding.quote.trim();
+        if (finding.trigger?.trim()) existing.trigger = finding.trigger.trim();
+        if (finding.executionTrace?.trim()) existing.executionTrace = finding.executionTrace.trim();
+        if (typeof finding.fix === 'string' && finding.fix.trim()) existing.fix = finding.fix.trim();
+        existing.downgradeReasons = undefined;
         existing.calibratedReadOnly = existing.calibratedReadOnly || decision.calibratedReadOnly;
+      } else {
+        existing.anchors = mergeAnchors(existing.anchors, decision.anchors);
+        if (decision.action === 'needs_evidence' && existing.severity === 'INFORMATIONAL') {
+          existing.severity = 'CRITICAL';
+          existing.downgradeReasons = decision.reasons;
+        }
       }
       const nextConf = finding.confidence ?? existing.confidence;
       if (nextConf > existing.confidence) existing.confidence = nextConf;
@@ -588,10 +596,15 @@ export function verifyAndDeduplicateFindings(
       mergedDuplicates.push({
         absorbed: finding,
         intoRootCauseKey: existing.rootCauseKey,
-        intoAnchor: formatAnchor(existing.anchors[0]!),
+        intoAnchor: existing.anchors[0] ? formatAnchor(existing.anchors[0]) : existing.path,
       });
       continue;
     }
+
+    const noteReasons: BlockerRejectionReason[] | undefined =
+      decision.action === 'needs_evidence' || (!decision.blocking && (finding.blocking === true || finding.severity === 'CRITICAL') && decision.reasons.length > 0)
+        ? decision.reasons
+        : decision.reasons.filter((r) => r === 'file_absent_at_head' || r === 'missing_primary_line_anchor');
 
     canonicals.push({
       path: primary.path,
@@ -608,25 +621,19 @@ export function verifyAndDeduplicateFindings(
       executionTrace: finding.executionTrace?.trim(),
       callerGuardEvidence: finding.callerGuardEvidence?.trim(),
       calibratedReadOnly: decision.calibratedReadOnly,
-      downgradeReasons:
-        !decision.blocking && (finding.blocking === true || finding.severity === 'CRITICAL') && decision.reasons.length > 0
-          ? decision.reasons
-          : decision.reasons.includes('file_absent_at_head')
-            ? ['file_absent_at_head']
-            : undefined,
+      downgradeReasons: noteReasons && noteReasons.length > 0 ? noteReasons : undefined,
       fix: typeof finding.fix === 'string' ? finding.fix.trim() : undefined,
       rootCauseKey: key,
     });
   }
 
-  const acceptedBlockers = canonicals
-    .filter((f) => f.blocking)
-    .sort((a, b) => b.confidence - a.confidence || a.path.localeCompare(b.path) || a.line - b.line);
-  const nonBlocking = canonicals
-    .filter((f) => !f.blocking)
-    .sort((a, b) => b.confidence - a.confidence || a.path.localeCompare(b.path) || a.line - b.line);
+  const byOrder = (a: CanonicalFinding, b: CanonicalFinding) =>
+    b.confidence - a.confidence || a.path.localeCompare(b.path) || a.line - b.line;
+  const acceptedBlockers = canonicals.filter((f) => f.blocking).sort(byOrder);
+  const needsEvidence = canonicals.filter((f) => !f.blocking && f.severity === 'CRITICAL').sort(byOrder);
+  const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity === 'INFORMATIONAL').sort(byOrder);
 
-  return { acceptedBlockers, nonBlocking, dropped, mergedDuplicates };
+  return { acceptedBlockers, needsEvidence, nonBlocking, dropped, mergedDuplicates };
 }
 
 const DOC_ONLY_PATH = /^(?:docs\/|README|CHANGELOG|LICENSE|CONTRIBUTING)|(?:\.(?:md|mdx|txt|rst|adoc))$/i;
@@ -755,16 +762,17 @@ export function selectDiffTriggeredSpecialists(
 }
 
 export function formatCanonicalFinding(finding: CanonicalFinding): string {
-  const primary = formatAnchor(finding.anchors[0]!);
+  const primary = finding.anchors[0] ? formatAnchor(finding.anchors[0]) : finding.path;
   const secondary = finding.anchors
     .slice(1)
     .map((a) => formatAnchor(a))
     .join(', ');
   const anchorText = secondary ? primary + ' (also: ' + secondary + ')' : primary;
-  const tag = finding.blocking ? 'CRITICAL' : 'INFORMATIONAL';
+  const tag = finding.blocking ? 'CRITICAL' : finding.severity === 'CRITICAL' ? 'NEEDS_EVIDENCE' : 'INFORMATIONAL';
   const blockingFlag = finding.blocking ? 'yes' : 'no';
   const confirmed = finding.confirmedBy.length > 1 ? ', confirmed by: ' + finding.confirmedBy.join('+') : '';
-  const downgraded = finding.downgradeReasons?.length ? ', downgraded: ' + finding.downgradeReasons.join(',') : '';
+  const noteLabel = tag === 'NEEDS_EVIDENCE' ? ', missing: ' : ', downgraded: ';
+  const downgraded = finding.downgradeReasons?.length ? noteLabel + finding.downgradeReasons.join(',') : '';
   const fixLine = finding.fix ? '\n  Fix: ' + finding.fix : '';
   return '[' + tag + '] (confidence: ' + String(finding.confidence) + '/10, blocking: ' + blockingFlag + confirmed + downgraded + ') ' + anchorText + ' — ' + finding.summary + fixLine;
 }
