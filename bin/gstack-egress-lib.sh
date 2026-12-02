@@ -58,7 +58,13 @@ elif [ -n "${ZSH_VERSION:-}" ]; then
   eval '_gstack_helper_dir="${(%):-%x}"'
 fi
 case "$_gstack_helper_dir" in
-  /*|[A-Za-z]:/*) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+  /*) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+  [A-Za-z]:/*)
+    case "${OSTYPE:-}:${OS:-}" in
+      msys*|cygwin*|*:Windows_NT) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+      *) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
+    esac
+    ;;
   */*) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
   ?*) _gstack_helper_dir="$PWD" ;;
 esac

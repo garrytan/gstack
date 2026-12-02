@@ -84,7 +84,7 @@ describe('role-ready and the codex-cli runner agree on a custom provider (GST-30
     expect(r.ready.calls.filter(c => c.probe).map(c => c.model)).toEqual(['model="gpt-6.2-astra"']);
     expect(r.voice.meta).toMatchObject({ runner: 'codex-cli', model: 'gpt-6.2-astra' });
     expect(r.voice.meta.reason).not.toBe('model_unselected');
-    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model="gpt-6.2-astra"']);
+    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.2-astra']);
   });
 
   test('config.toml names a non-frontier model: both refuse with the same reason code and send nothing', () => {
@@ -126,6 +126,6 @@ describe('role-ready and the codex-cli runner agree on a custom provider (GST-30
     const r = both('model = "gpt-6.2-sol"\n');
     expect({ status: r.ready.status, model: r.ready.model }).toEqual({ status: 0, model: 'gpt-6.2-astra' });
     expect(r.voice.meta).toMatchObject({ model: 'gpt-6.2-astra' });
-    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model="gpt-6.2-astra"']);
+    expect(r.voice.calls.filter(c => !c.probe).map(c => c.model)).toEqual(['model=gpt-6.2-astra']);
   });
 });

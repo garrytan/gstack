@@ -49,6 +49,8 @@ export interface RunnerRequest {
   binDir?: string;
   /** codex-cli: the gate's default reasoning effort, resolved by gstack-codex-probe check-effort (GSTACK_CODEX_EFFORT, then config codex_effort, then this); unset keeps high. */
   effort?: string;
+  /** codex-cli: grace period in milliseconds between SIGTERM and SIGKILL on cancel or timeout (defaults to 10000). */
+  killGraceMs?: number;
 }
 export type RunnerStatus = 'completed' | 'unverified' | 'unavailable' | 'failed' | 'timeout' | 'cancelled';
 export type RunnerUsage = TokenUsage;
@@ -156,6 +158,8 @@ class CodexCliRunner implements OutsideRunner {
   capabilities: RunnerCapabilities = { repository_access: 'read-only', executes_here: true, label: 'repository review' };
   private child: ReturnType<typeof Bun.spawn> | undefined;
   private runEnv: Record<string, string> | undefined;
+  private killTimer: ReturnType<typeof setTimeout> | undefined;
+  private killGraceMs = 10_000;
   private cancelled = false;
 
   available(req: Pick<RunnerRequest, 'env'>): { ok: true } | { ok: false; reason: string } {
@@ -172,15 +176,27 @@ class CodexCliRunner implements OutsideRunner {
     });
   }
 
+  private escalateKill(): void {
+    if (this.killTimer) return;
+    this.killTimer = setTimeout(() => {
+      if (this.child && this.child.exitCode === null) this.terminateChild('SIGKILL');
+    }, this.killGraceMs);
+    this.killTimer.unref();
+  }
+
   cancel(): void {
     if (this.cancelled) return;
     this.cancelled = true;
-    this.terminateChild('SIGTERM');
+    if (this.child && this.child.exitCode === null) {
+      this.terminateChild('SIGTERM');
+      this.escalateKill();
+    }
   }
 
   async run(req: RunnerRequest): Promise<RunnerResult> {
     const env = { ...(req.env ?? process.env) } as Record<string, string>;
     this.runEnv = env;
+    this.killGraceMs = req.killGraceMs ?? 10_000;
     const started = Date.now();
     const prompt = fs.readFileSync(req.promptFile);
     const base = { runner: this.id, capabilities: this.capabilities, input_sha256: sha256(prompt), started_at: new Date(started).toISOString(), usage: { usd: 'unknown' } as RunnerUsage, model: req.model ?? null, family: modelFamily(req.model), output: null } as const;
@@ -198,8 +214,8 @@ class CodexCliRunner implements OutsideRunner {
     if (select.error || select.status !== 0 || !selected || !sandbox) {
       return finish({ ...base, status: 'unavailable', exit: select.status || 1, reason: 'model_unselected', detail: select.error?.message || (select.stderr ?? '').trim() || 'select-model printed no CODEX_SEL/CODEX_SANDBOX' }, started);
     }
-    if (!isSafeUnquotedCodexModel(selected)) {
-      return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsafe model id ${JSON.stringify(selected)} for unquoted -c model=...` }, started);
+    if (!CODEX_MODEL_PATTERN.test(selected)) {
+      return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsafe model id ${JSON.stringify(selected)}` }, started);
     }
     if (!CODEX_SANDBOX_VALUES.has(sandbox)) {
       return finish({ ...base, status: 'unavailable', exit: 1, reason: 'model_unselected', detail: `select-model returned unsupported sandbox ${JSON.stringify(sandbox)}` }, started);
@@ -221,23 +237,24 @@ class CodexCliRunner implements OutsideRunner {
     fs.mkdirSync(path.dirname(req.outFile), { recursive: true });
     fs.rmSync(req.outFile, { force: true });
     fs.rmSync(lastMessageFile, { force: true });
-    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, '-c', `model=${selected}`, '-c', 'skills.include_instructions=false',
+    const modelArgs = isSafeUnquotedCodexModel(selected) ? ['-c', `model=${selected}`] : ['--model', selected];
+    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, '-c', 'skills.include_instructions=false',
       '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', '--json', '-o', lastMessageFile];
     this.child = Bun.spawn(argv, { cwd: req.cwd, env, stdin: new Blob([prompt]), stdout: Bun.file(eventsFile), stderr: Bun.file(stderrFile) });
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timerFired = false;
     const timer = setTimeout(() => {
-      if (this.cancelled) return;
+      if (this.cancelled) {
+        if (this.child && this.child.exitCode === null) this.escalateKill();
+        return;
+      }
       timerFired = true;
       this.terminateChild('SIGTERM');
-      killTimer = setTimeout(() => {
-        if (this.child && this.child.exitCode === null) this.terminateChild('SIGKILL');
-      }, 10_000);
-      killTimer.unref();
+      this.escalateKill();
     }, Math.max(0, req.timeoutMs - (Date.now() - started)));
     const exit = await this.child.exited;
     clearTimeout(timer);
-    clearTimeout(killTimer);
+    clearTimeout(this.killTimer);
+    this.killTimer = undefined;
     this.child = undefined;
     const timedOut = (timerFired || Date.now() - started >= req.timeoutMs) && exit !== 0;
     const own = fs.existsSync(req.outFile) ? fs.readFileSync(req.outFile, 'utf8') : '';

@@ -20,6 +20,8 @@ export interface KillProcessTreeOptions {
   platform?: NodeJS.Platform;
   /** Executable override for unit tests (defaults to `'taskkill'`). */
   taskkillBin?: string;
+  /** Leading arguments inserted before `/PID <pid> /T /F` for unit tests. */
+  taskkillArgsPrefix?: string[];
   /** Environment passed to `taskkill` (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
 }
@@ -41,8 +43,9 @@ export function killProcessTree(child: KillableChild | undefined, opts: KillProc
       try { child.kill(); } catch { /* Already exited. */ }
     };
     let killer: ChildProcess;
+    const args = [...(opts.taskkillArgsPrefix ?? []), '/PID', String(pid), '/T', '/F'];
     try {
-      killer = spawn(taskkill, ['/PID', String(pid), '/T', '/F'], {
+      killer = spawn(taskkill, args, {
         env: opts.env,
         stdio: captureStderr ? ['ignore', 'ignore', 'pipe'] : 'ignore',
         windowsHide: true,
