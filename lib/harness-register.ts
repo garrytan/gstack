@@ -20,6 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { RENAMED_SKILLS, unregisteredSkills } from '../scripts/discover-skills';
+import { loadSkillPacks, resolveSkillPacks } from './skill-packs';
 import { bunIsolationArgs } from './bun-isolation';
 import { runBashSync } from './script-invocation';
 import { readConfigKey } from './state-root';
@@ -238,7 +239,33 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
   const disabled = (readConfigKey('disabled_skills', env) ?? '').replace(/["']/g, '').split(/[\s,]+/)
     .map(n => n.replace(/^\//, '')).filter(n => n && n !== 'gstack' && n !== 'gstack-upgrade').map(n => n.replace(/^gstack-/, '')).map(n => RENAMED_SKILLS[n] ?? n);
   const off = [...unregisteredSkills(), ...disabled];
-  const registered = (s: SkillEntry) => !off.includes(s.name.replace(/^gstack-/, ''));
+  const packsRaw = env.GSTACK_SKILL_PACKS !== undefined ? env.GSTACK_SKILL_PACKS : readConfigKey('skill_packs', env);
+  const includesRaw = env.GSTACK_SKILL_INCLUDES !== undefined ? env.GSTACK_SKILL_INCLUDES : readConfigKey('skill_includes', env);
+  let allowedPackSkills: Set<string> | null = null;
+  const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
+  if (fs.existsSync(registryPath)) {
+    const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    try {
+      const registry = loadSkillPacks(checkout);
+      try {
+        const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
+        allowedPackSkills = resolved.enabledSkills;
+      } catch (err) {
+        process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
+        allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
+      }
+    } catch (err) {
+      process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to Core-10.\n`);
+      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'qa', 'ship', 'careful', 'freeze', 'unfreeze']);
+    }
+  }
+  const registered = (s: SkillEntry) => {
+    const canonical = s.name === 'gstack-upgrade' ? 'gstack-upgrade' : s.name.replace(/^gstack-/, '');
+    if (off.includes(s.name.replace(/^gstack-/, ''))) return false;
+    if (allowedPackSkills && canonical !== 'gstack' && canonical !== 'gstack-upgrade' && !allowedPackSkills.has(canonical)) return false;
+    return true;
+  };
   if (target.render === 'claude') return skillDirs(checkout).filter(s => s.name !== 'gstack' && registered(s));
   const out = path.join(scratch, 'render');
   fs.rmSync(out, { recursive: true, force: true });

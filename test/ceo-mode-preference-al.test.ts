@@ -13,14 +13,20 @@ function section(s:string){
  return match[1]!;
 }
 const rendered=new Map<string,string>();
+let renderedDefaultClaude='';
 const env=(state:string)=>({...process.env,GSTACK_HOME:state,GSTACK_STATE_ROOT:state});
 beforeAll(()=>{
+ const state=path.join(temp,'render-state');
  for(const host of ['claude','codex']){
-  const out=path.join(temp,host),state=path.join(temp,'render-state');
-  const result=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host',host,'--out-dir',out],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
+  const out=path.join(temp,host);
+  const result=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host',host,'--loadout','full','--out-dir',out],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
   if(result.status!==0)throw new Error(result.stderr||result.stdout);
   rendered.set(host,fs.readFileSync(path.join(out,host==='claude'?'plan-ceo-review':'.agents/skills/gstack-plan-ceo-review','SKILL.md'),'utf8'));
  }
+ const defOut=path.join(temp,'claude-default');
+ const defRes=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host','claude','--out-dir',defOut],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
+ if(defRes.status!==0)throw new Error(defRes.stderr||defRes.stdout);
+ renderedDefaultClaude=fs.readFileSync(path.join(defOut,'plan-ceo-review','SKILL.md'),'utf8');
 },120_000);
 afterAll(()=>fs.rmSync(temp,{recursive:true,force:true}));
 function modeId(document:string){
@@ -132,8 +138,8 @@ test('only an explicit user selection or enabled successful mode check bypasses 
 test('rendered mode contract stays within the existing canonical skeleton cap',()=>{
  // --out-dir changes section-link roots only. Undo that output-location
  // substitution before measuring the same canonical bytes as parity-suite.
- const out=path.join(temp,'claude').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
- const canonical=rendered.get('claude')!.replace(new RegExp(out+'/([^\\s)`"\'*]+/sections/)','g'),(_m,p1)=>'~/.claude/skills/gstack/'+p1);
+ const out=path.join(temp,'claude-default').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const canonical=renderedDefaultClaude.replace(new RegExp(out+'/([^\\s)`"\'*]+/sections/)','g'),(_m,p1)=>'~/.claude/skills/gstack/'+p1);
  const cap=Object.values(CARVE_GUARDS).find(g=>g.skill==='plan-ceo-review')!.maxSkeletonBytes;
  expect(Buffer.byteLength(canonical)).toBeLessThanOrEqual(cap);
 });

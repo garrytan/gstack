@@ -26,6 +26,7 @@ export const LOADOUTS_FILE = 'modules/loadouts.json';
 export const RUNGS = ['frontier', 'strong', 'mid', 'light'] as const;
 export type Rung = (typeof RUNGS)[number] | 'unknown';
 export const FULL = 'full';
+export const DEFAULT_LOADOUT = 'lean';
 /** The router and the way back can never be left out (same rule as --disabled-skills). */
 export const IMPLICIT_PINS = ['skill:gstack', 'skill:gstack-upgrade', 'preamble:bash'];
 const NAME_RE = /^[a-z0-9-]+$/;
@@ -44,6 +45,7 @@ export interface LoadoutDef {
   include?: '*' | string[];
   exclude?: string[];
   preamble_tier_max?: number;
+  preamble_mode?: 'lean' | 'full';
   note?: string;
 }
 
@@ -156,6 +158,7 @@ export function validateLoadouts(manifest: LoadoutsManifest, catalog: ModuleEntr
       if (child) problems.push(`loadouts.${name} excludes ${id}, which holds pinned ${child}`);
     }
     if (def.preamble_tier_max !== undefined && ![1, 2, 3, 4].includes(def.preamble_tier_max)) problems.push(`loadouts.${name}.preamble_tier_max must be 1-4`);
+    if (def.preamble_mode !== undefined && def.preamble_mode !== 'lean' && def.preamble_mode !== 'full') problems.push(`loadouts.${name}.preamble_mode must be lean or full`);
     const seen = new Set<string>();
     for (let at: string | undefined = name; at && has(at); at = loadouts[at].base) {
       if (seen.has(at)) { problems.push(`loadouts.${name} has a base cycle through ${at}`); break; }
@@ -185,12 +188,13 @@ function assertValid(manifest: LoadoutsManifest, catalog: ModuleEntry[]): void {
   if (problems.length) throw new ModuleError('LOADOUTS_INVALID', `${LOADOUTS_FILE}: ${problems.join('; ')}`, 'fix the named entries, then run gstack-modules validate');
 }
 
-function excludedBy(manifest: LoadoutsManifest, name: string): { excluded: Set<string>; tierMax?: number } {
+function excludedBy(manifest: LoadoutsManifest, name: string): { excluded: Set<string>; tierMax?: number; preambleMode: 'lean' | 'full' } {
   const def = manifest.loadouts[name];
-  const inherited = def.base ? excludedBy(manifest, def.base) : { excluded: new Set<string>() };
+  const inherited = def.base ? excludedBy(manifest, def.base) : { excluded: new Set<string>(), preambleMode: 'full' as const };
   const excluded = new Set([...inherited.excluded, ...(def.exclude ?? [])]);
   if (Array.isArray(def.include)) for (const id of def.include) excluded.delete(id);
-  return { excluded, tierMax: def.preamble_tier_max ?? inherited.tierMax };
+  const preambleMode = def.preamble_mode ?? inherited.preambleMode;
+  return { excluded, tierMax: def.preamble_tier_max ?? inherited.tierMax, preambleMode };
 }
 
 export interface ModuleSelection extends ModuleFilter {
@@ -220,7 +224,7 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
   if (input.loadout !== undefined && edits.length) {
     throw new ModuleError('MODULE_SPEC_INVALID', `--loadout takes one name (got ${clamp(text)})`, 'use --modules <base>,-id,+id for edits');
   }
-  const { excluded, tierMax } = excludedBy(manifest, base);
+  const { excluded, tierMax, preambleMode } = excludedBy(manifest, base);
   const ids = new Map(catalog.map(e => [e.id, e]));
   for (const edit of edits) {
     const op = edit[0];
@@ -239,13 +243,14 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
     }
     if (op === '-') excluded.add(id); else excluded.delete(id);
   }
-  if (excluded.size === 0 && tierMax === undefined && base === FULL) return null;
+  if (excluded.size === 0 && tierMax === undefined && preambleMode === 'lean') return null;
   const spec = edits.length ? [base, ...edits].join(',') : base;
   return {
     name: edits.length ? 'adhoc' : base,
     excluded,
     pinned: new Set(catalog.filter(e => e.pinned).map(e => e.id)),
     preambleTierMax: tierMax,
+    preambleMode,
     spec,
     specSha256: createHash('sha256').update(spec).digest('hex'),
   };

@@ -37,18 +37,18 @@ const digest = (file: string) => createHash('sha256').update(fs.readFileSync(fil
 const committed = ['qa/SKILL.md', 'land-and-deploy/SKILL.md', 'SKILL.md'];
 
 describe('gstack-modules install', () => {
-  test('two models on one machine: Opus 5.5 gets the published lite tree, Sonnet the full root; the checkout is untouched', () => {
+  test('explicit --loadout lite publishes and reuses a tree while default models serve the lean root untouched', () => {
     const store = path.join(tmp, 'two-models');
     const before = committed.map(rel => digest(path.join(ROOT, rel)));
-    const opus = run('install', '--model', 'anthropic/claude-opus-5-5', '--full-root', FULL_ROOT, '--store', store);
-    expect(opus.code).toBe(0);
-    const [line, rootLine] = opus.stdout.trim().split('\n');
-    expect(line).toMatch(/^LOADOUT: lite model=claude-opus-5-5 source=model-flag digest=[0-9a-f]{12} reused=no$/);
+    const optIn = run('install', '--loadout', 'lite', '--full-root', FULL_ROOT, '--store', store);
+    expect(optIn.code).toBe(0);
+    const [line, rootLine] = optIn.stdout.trim().split('\n');
+    expect(line).toMatch(/^LOADOUT: lite model=none source=loadout-flag digest=[0-9a-f]{12} reused=no$/);
     const root = rootLine.replace('SKILL_ROOT: ', '');
     expect(path.dirname(root)).toBe(store);
     const sonnet = run('install', '--model', 'claude-sonnet-5-5', '--full-root', FULL_ROOT, '--store', store);
-    expect(sonnet).toMatchObject({ code: 0, stdout: `LOADOUT: full model=none source=model-flag reason=unmapped\nSKILL_ROOT: ${FULL_ROOT}\n` });
-    expect(run('install', '--model', 'claude-opus-5-5', '--full-root', FULL_ROOT, '--store', store).stdout).toContain(`reused=yes\nSKILL_ROOT: ${root}\n`);
+    expect(sonnet).toMatchObject({ code: 0, stdout: `LOADOUT: lean model=none source=model-flag reason=unmapped\nSKILL_ROOT: ${FULL_ROOT}\n` });
+    expect(run('install', '--loadout', 'lite', '--full-root', FULL_ROOT, '--store', store).stdout).toContain(`reused=yes\nSKILL_ROOT: ${root}\n`);
     expect(fs.readdirSync(store)).toEqual([path.basename(root)]);
     expect(committed.map(rel => digest(path.join(ROOT, rel)))).toEqual(before);
     expect(fs.readFileSync(path.join(ROOT, 'qa/SKILL.md'), 'utf-8')).not.toContain('--loadout');
@@ -66,8 +66,9 @@ describe('gstack-modules install', () => {
     expect(fs.existsSync(path.join(root, 'qa/SKILL.md.tmpl'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'gstack/SKILL.md'))).toEqual(fs.readFileSync(path.join(root, 'SKILL.md')));
     const landing = fs.readFileSync(path.join(root, 'land-and-deploy/SKILL.md'), 'utf-8');
-    const full = fs.readFileSync(path.join(ROOT, 'land-and-deploy/SKILL.md'), 'utf-8');
-    expect(landing.length).toBeLessThan(full.length);
+    const litePreamble = fs.readFileSync(path.join(root, 'land-and-deploy/sections/preamble.md'), 'utf-8');
+    expect(litePreamble).not.toContain('## Voice');
+    expect(litePreamble).toContain('## Claims Need Evidence');
     expect(landing).toContain(`${FULL_ROOT}/gstack/bin/`);
     expect(landing).not.toContain('~/.claude/skills/gstack/bin/');
     expect(lock).toMatchObject({ kind: 'install', loadout: 'lite', loadout_model: 'claude-opus-5-5', full_root: FULL_ROOT });
@@ -94,7 +95,7 @@ describe('gstack-modules install', () => {
     const store = path.join(tmp, 'settings');
     fs.mkdirSync(state, { recursive: true });
     const install = () => {
-      const r = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-modules'), 'install', '--model', 'claude-opus-5-5', '--full-root', FULL_ROOT, '--store', store], { cwd: ROOT, encoding: 'utf-8', timeout: 120_000, env: { ...process.env, GSTACK_HOME: state, GSTACK_STATE_ROOT: state } });
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-modules'), 'install', '--loadout', 'lite', '--full-root', FULL_ROOT, '--store', store], { cwd: ROOT, encoding: 'utf-8', timeout: 120_000, env: { ...process.env, GSTACK_HOME: state, GSTACK_STATE_ROOT: state } });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stderr).not.toContain('LOADOUT_FALLBACK');
       return r.stdout.match(/^SKILL_ROOT: (.+)$/m)![1];
@@ -174,12 +175,12 @@ describe('gstack-modules install', () => {
     expect(sourceTree(path.join(tmp, 'not-a-repo-at-all'))).toMatch(/^unpinned-/);
   });
 
-  test('a lite render that fails serves full with LOADOUT_FALLBACK, exit 0', () => {
+  test('a lite render that fails serves lean with LOADOUT_FALLBACK, exit 0', () => {
     const store = path.join(tmp, 'blocked');
     fs.writeFileSync(store, 'a file, not a directory\n');
-    const r = run('install', '--model', 'claude-opus-5-5', '--full-root', FULL_ROOT, '--store', store);
-    expect(r).toMatchObject({ code: 0, stdout: `LOADOUT: full model=none source=model-flag reason=render-failed\nSKILL_ROOT: ${FULL_ROOT}\n` });
+    const r = run('install', '--loadout', 'lite', '--full-root', FULL_ROOT, '--store', store);
+    expect(r).toMatchObject({ code: 0, stdout: `LOADOUT: lean model=none source=loadout-flag reason=render-failed\nSKILL_ROOT: ${FULL_ROOT}\n` });
     expect(r.stderr).toContain('LOADOUT_FALLBACK: ');
-    expect(run('install', '--model', 'claude-opus-5-5', '--full-root', 'relative/path')).toMatchObject({ code: 2, stderr: expect.stringContaining('MODULE_SPEC_INVALID') });
+    expect(run('install', '--loadout', 'lite', '--full-root', 'relative/path')).toMatchObject({ code: 2, stderr: expect.stringContaining('MODULE_SPEC_INVALID') });
   });
 });

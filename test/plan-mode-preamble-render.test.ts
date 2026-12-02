@@ -106,7 +106,7 @@ describe('gstack-relink router re-render', () => {
     run('gstack-config', 'set', 'plan_mode_preamble', 'off');
     run('gstack-relink');
     expect(router()).not.toContain(SAFE);
-    expect(router()).toContain('PLAN MODE EXCEPTION');
+    expect(router()).toContain('## Claims Need Evidence');
     expect(alias()).toBe(asAlias(router()));
 
     run('gstack-config', 'set', 'plan_mode_preamble', 'on');

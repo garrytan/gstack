@@ -183,7 +183,7 @@ describe.skipIf(process.platform === 'win32')('disabled_skills (#1206)', () => {
   test('set relinks Claude now, other hosts on refresh, keeps runtime files, and "" re-enables', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
-    for (const host of ['claude', 'codex']) expect(runSetup(f, join(src, 'setup'), ['--host', host, '--no-prefix']).status).toBe(0);
+    for (const host of ['claude', 'codex']) expect(runSetup(f, join(src, 'setup'), ['--host', host, '--no-prefix', '--pack', 'full']).status).toBe(0);
     const config = (...args: string[]) => spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'disabled_skills', ...args], { cwd: f.home, env: f.env, encoding: 'utf8', timeout: 30_000 });
 
     const typo = config('make-pdff');

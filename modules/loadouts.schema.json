@@ -121,6 +121,12 @@
               4
             ]
           },
+          "preamble_mode": {
+            "enum": [
+              "lean",
+              "full"
+            ]
+          },
           "note": {
             "type": "string"
           }

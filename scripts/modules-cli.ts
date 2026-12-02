@@ -22,7 +22,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveHostArg } from '../hosts/index';
 import { resolveModel } from './models';
-import { LOADOUTS_FILE, MODEL_ID_RE, ModuleError, loadLoadouts, moduleCatalog, normalizeModelId, selectModules, validateLoadouts } from './modules';
+import { DEFAULT_LOADOUT, LOADOUTS_FILE, MODEL_ID_RE, ModuleError, loadLoadouts, moduleCatalog, normalizeModelId, selectModules, validateLoadouts } from './modules';
 import { renderLoadout } from './modules-render';
 import { installLoadout } from './modules-install';
 import { describeResolution, resolveLoadout } from '../lib/model-detect';
@@ -96,7 +96,7 @@ export async function modulesMain(args: string[]): Promise<CliResult> {
       const fullRoot = flag(rest, '--full-root');
       const selected = selectModules({ loadout, modules });
       if ((bindModel === undefined) !== (fullRoot === undefined)) throw new ModuleError('MODULE_SPEC_INVALID', '--bind-model and --full-root go together', 'pass both, or neither');
-      if (bindModel !== undefined && !selected) throw new ModuleError('MODULE_SPEC_INVALID', '--bind-model needs a loadout that excludes something', 'drop --bind-model for the full loadout');
+      if (bindModel !== undefined && !selected) throw new ModuleError('MODULE_SPEC_INVALID', '--bind-model needs a non-default loadout', 'drop --bind-model for the default lean loadout');
       if (bindModel !== undefined && !MODEL_ID_RE.test(normalizeModelId(bindModel))) throw new ModuleError('MODULE_SPEC_INVALID', '--bind-model is not a plain model id', 'pass an id such as claude-opus-5-5');
       if (fullRoot !== undefined && !/^\/[A-Za-z0-9_.@+\/-]*$/.test(fullRoot)) throw new ModuleError('MODULE_SPEC_INVALID', '--full-root must be a plain absolute path', 'pass the full install root, for example --full-root "$HOME/.claude/skills"');
       const selection = selected && bindModel !== undefined ? { ...selected, boundModel: normalizeModelId(bindModel), fullRoot } : selected;
@@ -111,17 +111,17 @@ export async function modulesMain(args: string[]): Promise<CliResult> {
       if (!fullRoot || !/^\/[A-Za-z0-9_.@+\/-]*$/.test(fullRoot)) throw new ModuleError('MODULE_SPEC_INVALID', 'install needs --full-root <plain absolute path>', 'pass the full install root, for example --full-root "$HOME/.claude/skills"');
       const planMode = flag(rest, '--plan-mode');
       if (planMode !== undefined && planMode !== 'on' && planMode !== 'off') throw new ModuleError('MODULE_SPEC_INVALID', '--plan-mode takes on or off', 'drop it, or pass --plan-mode off');
-      const full = (line: string) => ({ code: 0, stdout: `${line}\nSKILL_ROOT: ${fullRoot}\n`, stderr: notice });
-      if (resolution.loadout === 'full') return full(describeResolution(resolution));
+      const defaultRoot = (line: string) => ({ code: 0, stdout: `${line}\nSKILL_ROOT: ${fullRoot}\n`, stderr: notice });
+      if (resolution.loadout === DEFAULT_LOADOUT) return defaultRoot(describeResolution(resolution));
       try {
         const selection = selectModules({ loadout: resolution.loadout });
-        if (!selection) return full(describeResolution(resolution));
+        if (!selection) return defaultRoot(describeResolution(resolution));
         const store = flag(rest, '--store') ?? path.join(resolveStateRoot(), 'loadouts');
         const result = await installLoadout({ selection, boundModel: resolution.model, fullRoot, store, planMode: planMode !== 'off' });
         return { code: 0, stdout: `${describeResolution(resolution)} digest=${result.lock.identity_sha256.slice(0, 12)} reused=${result.reused ? 'yes' : 'no'}\nSKILL_ROOT: ${result.root}\n`, stderr: notice };
       } catch (error) {
         const why = error instanceof ModuleError ? `${error.code}: ${error.message}` : (error as Error).message;
-        return { code: 0, stdout: `${describeResolution({ ...resolution, loadout: 'full', model: null, reason: 'render-failed' })}\nSKILL_ROOT: ${fullRoot}\n`, stderr: `${notice}LOADOUT_FALLBACK: ${why.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400)}; serving full (docs/troubleshooting.md#loadout-fallback)\n` };
+        return { code: 0, stdout: `${describeResolution({ ...resolution, loadout: DEFAULT_LOADOUT, model: null, reason: 'render-failed' })}\nSKILL_ROOT: ${fullRoot}\n`, stderr: `${notice}LOADOUT_FALLBACK: ${why.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400)}; serving ${DEFAULT_LOADOUT} (docs/troubleshooting.md#loadout-fallback)\n` };
       }
     }
     return { code: 2, stdout: '', stderr: `Unknown command ${JSON.stringify(command.slice(0, 40))}.\n${USAGE}\n` };

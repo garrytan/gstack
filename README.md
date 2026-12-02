@@ -58,6 +58,8 @@ Then add the browsing rule to your project's `CLAUDE.md`:
 Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
 ```
 
+`./setup` installs the Core-10 skills plus `/gstack-upgrade` by default; add the rest with `./setup --pack <name>` or `./setup --pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
+
 New installs follow `stable`. Team mode, channels, platform notes and hooks live in [docs/install.md](docs/install.md). Codex CLI now has full support; other agents live in [docs/hosts.md](docs/hosts.md). Uninstall steps live in [docs/uninstall.md](docs/uninstall.md).
 
 ## Start with four skills

@@ -122,7 +122,7 @@ describe('Codex renders contain no forced rm', () => {
       if (GUARD_DOCS.has(rel.split(path.sep)[0])) continue;
       for (const s of spans) for (const hit of forcedRm(s.body)) problems.push(rel + ':' + s.line + ' inline: ' + hit);
     }
-    expect(fenceCount).toBeGreaterThan(1000);
+    expect(fenceCount).toBeGreaterThan(800);
     expect(problems).toEqual([]);
   });
 });

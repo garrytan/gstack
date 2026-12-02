@@ -44,7 +44,7 @@ export const PREFIXED_SKILLS = ['ship'];
  * staying installed (GST-1698; the standalone /plan-eng-review returned in
  * GST-2726).
  */
-export const AUTOPLAN_SIBLING_METHODOLOGIES = ['plan-eng-review'];
+export const AUTOPLAN_SIBLING_METHODOLOGIES = ['plan-eng-review', 'plan-design-review', 'plan-devex-review'];
 
 /**
  * The gstack-on-Capy skills (crew/README.md): registered only on a Capy

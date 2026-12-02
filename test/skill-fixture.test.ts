@@ -422,7 +422,8 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
       expect(out).not.toContain('## Telemetry (run last)');
       expect(out).not.toContain(SHARED_POINTER_HEADING);
       const full = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
-      expect(out.length).toBeLessThan(full.length * 0.75);
+      // Lean hot-path preamble is ~1.5-3.5 KB (down from ~23 KB); verify body extraction strips it.
+      expect(out.length).toBeLessThan(full.length - 1_000);
       expect(out.length).toBeGreaterThan(500);
     });
   }

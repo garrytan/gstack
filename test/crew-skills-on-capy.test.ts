@@ -148,16 +148,19 @@ describe('the harness registrar registers /captain only on Capy', () => {
     return Object.fromEntries(r.stdout.trim().split('\n').map(l => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).split(' ')]));
   };
 
-  test('off Capy neither the Claude render nor a host render carries captain', () => {
-    const { dots, hermes } = sourceNames();
+  test('off Capy neither the Claude render nor a host render carries captain even under --pack full', () => {
+    const { dots, hermes } = sourceNames({ GSTACK_SKILL_PACKS: 'full' });
     expect(dots).toContain('gstack-ship');
     expect(dots).not.toContain('captain');
     expect(hermes).toContain('gstack-ship');
     expect(hermes).not.toContain('gstack-captain');
   }, 120_000);
 
-  test('on Capy both renders carry captain', () => {
-    const { dots, hermes } = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
+  test('on Capy both renders carry captain under --pack full and exclude it under default Core-10', () => {
+    const core = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
+    expect(core.dots).not.toContain('captain');
+    expect(core.hermes).not.toContain('gstack-captain');
+    const { dots, hermes } = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json', GSTACK_SKILL_PACKS: 'full' });
     expect(dots).toContain('captain');
     expect(hermes).toContain('gstack-captain');
   }, 120_000);

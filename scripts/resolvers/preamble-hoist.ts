@@ -1,24 +1,26 @@
 /**
- * Shared-preamble hoist (#3199, GSTA-96).
+ * Shared-preamble hoist (#3199, GSTA-96; slimmed GST-4723 / scale-v2 B1.2a).
  *
- * Tier 2+ skills used to inline the whole preamble (~27K chars) in every
- * SKILL.md, so each invocation paid for it again. Its skill-independent
- * sections now render once per host into `sections/preamble.md` beside each
- * tier 2+ SKILL.md. The SKILL.md keeps a pointer to that file and every
- * preamble section whose text is this skill's own: the start command, any
- * section that names the skill or has a skill-specific variant, and tier 3's
- * additions. The pointer asks for a Read unless this skill's own earlier Read
- * of that file, headed by its id, is still in context, so a session loads it
- * once and text that merely carries the id never stands in for it.
+ * By default (lean loadout, all model rungs), every tier 2+ skill's
+ * `sections/preamble.md` is a <= 350-token (<= 1,400-byte) hot-path stub
+ * carrying ONLY essential pinned ground rules (Claims Need Evidence, Ground
+ * Rules + state-root pointer, Completion Status, and AskUserQuestion contract
+ * pointer). Tier 1 skills inline that same lean stub beside their start command.
+ * All non-hot-path coaching, voice, writing-style, lake-completeness, telemetry
+ * prose, upgrade-check, brain-sync, and full AUQ templates live in the opt-in
+ * reference doc `references/preamble-full.md` (never eagerly loaded).
  *
- * A section is hoisted only when this skill's render of it is byte-identical
- * to the shared render, so no skill's instructions change; they move.
- * Tier 1 skills keep their short preamble inline.
+ * Explicit opt-in (`--loadout full` or `--loadout lite`) sets
+ * `ctx.modules.preambleMode === 'full'` and renders the legacy full hoisted
+ * preamble sections verbatim.
  */
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import type { TemplateContext } from './types';
 import { preambleSections } from './preamble';
+import { generatePreambleBash } from './preamble/generate-preamble-bash';
+import { generateHotPathPreambleStub } from './preamble/generate-hot-path-stub';
+import { generateMakePdfSetup } from './make-pdf';
 import { injectsAtLoad, loadLine } from './load-injection';
 
 /** A skill name no generator special-cases; a section that mentions it names the skill. */
@@ -28,6 +30,25 @@ export const SHARED_PREAMBLE_FILE = 'preamble.md';
 
 export function hoistsPreamble(ctx: TemplateContext): boolean {
   return (ctx.preambleTier ?? 0) >= SHARED_TIER;
+}
+
+/** True on the default lean hot-path render; false only on explicit full/lite loadouts. */
+export function isLeanPreamble(ctx: TemplateContext): boolean {
+  return ctx.modules?.preambleMode !== 'full';
+}
+
+function assertValidTier(ctx: TemplateContext): number {
+  const tier = ctx.preambleTier;
+  if (tier === undefined) {
+    throw new Error(
+      `Missing preamble-tier frontmatter in ${ctx.tmplPath}: every template that ` +
+      `resolves {{PREAMBLE}} must declare 'preamble-tier: N' (1-4).`
+    );
+  }
+  if (tier < 1 || tier > 4) {
+    throw new Error(`Invalid preamble-tier: ${tier} in ${ctx.tmplPath}. Must be 1-4.`);
+  }
+  return tier;
 }
 
 /** Split rendered markdown at headings of one level (`## ` or `### `) outside code fences. */
@@ -51,6 +72,9 @@ function splitSections(text: string, marker = '## '): string[] {
 }
 
 function sharedSections(ctx: TemplateContext): string[] {
+  if (isLeanPreamble(ctx)) {
+    return splitSections(generateHotPathPreambleStub(ctx));
+  }
   const canonical = preambleSections({ ...ctx, skillName: SHARED_SKILL, preambleTier: SHARED_TIER, interactive: undefined });
   // A unit without its own heading stays inline: in the shared file it would read as part of the
   // section above it, which a skill may replace.
@@ -92,8 +116,36 @@ function sharedPath(ctx: TemplateContext): string {
   return `\`sections/${SHARED_PREAMBLE_FILE}\` relative to the installed \`${installed}\` SKILL.md directory`;
 }
 
-/** {{PREAMBLE}}: the full preamble for tier 1, else the pointer plus this skill's own sections. */
+function sharedPointer(ctx: TemplateContext, id: string, summary: string): string {
+  if (injectsAtLoad(ctx)) {
+    return `## Shared preamble (load first)
+
+This skill follows gstack shared preamble \`${id}\` (${summary}). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below.
+
+${loadLine(ctx, `preamble ${claudeSharedPath(ctx)}`)}`;
+  }
+  return `## Shared preamble (load first)
+
+This skill follows gstack shared preamble \`${id}\` (${summary}). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below. A section or subsection here with a shared heading replaces the shared one.`;
+}
+
+/** {{PREAMBLE}}: lean hot-path stub by default; full hoisted preamble on explicit --loadout full/lite. */
 export function generateSkillPreamble(ctx: TemplateContext): string {
+  assertValidTier(ctx);
+  if (isLeanPreamble(ctx)) {
+    const startParts = [
+      generatePreambleBash(ctx),
+      ...(ctx.skillName === 'make-pdf' ? [generateMakePdfSetup(ctx)] : []),
+    ].filter(s => s && s.trim().length > 0);
+    if (!hoistsPreamble(ctx)) {
+      return [...startParts, generateHotPathPreambleStub(ctx)].join('\n\n');
+    }
+    const shared = sharedSections(ctx);
+    const id = sharedId(ctx, shared);
+    const pointer = sharedPointer(ctx, id, 'Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer');
+    return [pointer, ...startParts].join('\n\n');
+  }
+
   const own = preambleSections(ctx);
   if (!hoistsPreamble(ctx)) return own.join('\n\n');
   const shared = sharedSections(ctx);
@@ -104,14 +156,7 @@ export function generateSkillPreamble(ctx: TemplateContext): string {
     return (base && variantSubsections(section, base)) ?? section;
   });
   const id = sharedId(ctx, shared);
-  // On Claude Code the file itself loads with the skill (GST-3157); the Read stays as the fallback.
-  const pointer = injectsAtLoad(ctx) ? `## Shared preamble (load first)
-
-This skill follows gstack shared preamble \`${id}\` (AskUserQuestion format, voice, writing, completeness and completion rules). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below.
-
-${loadLine(ctx, `preamble ${claudeSharedPath(ctx)}`)}` : `## Shared preamble (load first)
-
-This skill follows gstack shared preamble \`${id}\` (AskUserQuestion format, voice, writing, completeness and completion rules). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below. A section or subsection here with a shared heading replaces the shared one.`;
+  const pointer = sharedPointer(ctx, id, 'AskUserQuestion format, voice, writing, completeness and completion rules');
   return [pointer, ...inline].join('\n\n');
 }
 
@@ -122,4 +167,38 @@ export function generateSharedPreambleFile(ctx: TemplateContext): string {
 
 ${shared.join('\n\n')}
 `;
+}
+
+/**
+ * Full opt-in preamble reference (`references/preamble-full.md`).
+ * Holds all non-hot-path coaching, AskUserQuestion templates, voice, writing
+ * style, completeness, context recovery, brain sync, and operational rules so
+ * skills can read them on demand without loading 23 KB on every invocation.
+ */
+export function generateFullPreambleReference(ctx: TemplateContext): string {
+  const fullCtx: TemplateContext = {
+    ...ctx,
+    skillName: SHARED_SKILL,
+    preambleTier: 3,
+    interactive: undefined,
+    modules: {
+      name: 'full',
+      excluded: new Set(['preamble:bash']),
+      pinned: new Set(),
+      preambleMode: 'full',
+    },
+  };
+  const sections = preambleSections(fullCtx)
+    .flatMap(part => splitSections(part))
+    .map(section => section.replaceAll(SHARED_SKILL, '<SKILL_NAME>'));
+  return [
+    '# gstack Full Preamble Reference (Opt-In)',
+    '',
+    "This document holds gstack's full preamble guidance (AskUserQuestion decision-brief format, plan-mode rules, voice, writing style, lake-completeness, context recovery, artifacts sync, question tuning, repo mode, and search-before-building).",
+    '',
+    'It is **not** loaded on every skill invocation. Every skill carries a lean <= 350-token hot-path preamble stub in `sections/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.',
+    '',
+    sections.join('\n\n'),
+    '',
+  ].join('\n');
 }

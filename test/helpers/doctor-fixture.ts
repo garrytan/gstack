@@ -93,6 +93,9 @@ export function makeFixture(): Fixture {
   const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
   write(path.join(state, 'installs.tsv'),
     ['claude', 'global', '-', path.join(home, '.claude/skills'), root, root, version, 'false', 'committed', '2026-10-07T00:00:00Z'].join('\t') + '\n');
+  for (const skill of ['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'qa', 'gstack-ship', 'careful', 'freeze', 'unfreeze', 'gstack-upgrade', 'browse', 'codex', 'health']) {
+    write(path.join(home, '.claude/skills', skill, 'SKILL.md'), `---\nname: ${skill}\n---\n# ${skill}\n`);
+  }
   // The stub answers --version; anything else (the pins row runs bin/gstack-runtime-pins.ts) goes to the real bun.
   script(path.join(stub, 'bun'), ['[ "$1" = --version ] && { echo "${STUB_BUN_VERSION:-1.4.2}"; exit 0; }', `exec "${process.execPath}" "$@"`]);
   script(path.join(stub, 'codex'), ['[ "$1" = --version ] && { echo "codex-cli 0.130.0"; exit 0; }', 'echo "unexpected codex call: $*" >> "$DOCTOR_PROBE_LOG"', 'exit 9']);
