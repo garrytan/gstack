@@ -274,9 +274,9 @@ install_bun() { # VERSION REASON — download, verify and publish Bun VERSION at
     # Publish without a window: a new version directory is renamed into
     # place; in an existing one each file is renamed over its predecessor.
     if [ -d "$STORE/$WANT" ] && [ ! -L "$STORE/$WANT" ]; then
-      mv -fT "$TMP/pub/bun" "$STORE/$WANT/bun" && mv -fT "$TMP/pub/bunx" "$STORE/$WANT/bunx"
+      gstack_mv_file "$TMP/pub/bun" "$STORE/$WANT/bun" && gstack_mv_file "$TMP/pub/bunx" "$STORE/$WANT/bunx"
     else
-      rm -f "$STORE/$WANT" && mv -T "$TMP/pub" "$STORE/$WANT"
+      gstack_publish_dir "$TMP/pub" "$STORE/$WANT"
     fi || { rm -rf "$TMP"; stop INSTALL_PREFLIGHT_FAILED "could not publish $STORE/$WANT" "check $STORE, then re-run"; }
     rm -rf "$TMP"
   fi
