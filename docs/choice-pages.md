@@ -64,8 +64,12 @@ offline because it holds everything it needs.
 
 ## Retiring legacy `owner-answers` records
 
-Older gstack installations stored standing approvals in `~/.capy/drive/user-<owner>/owner-answers/`
-(or `$GSTACK_STATE_ROOT/owner-answers/`). If any older installation could still read that folder after
-`bin/gstack-owner-answers` is removed, move or rename the folder (for example, to
-`owner-answers-retired-YYYY-MM-DD`) so older readers see an empty store and keep every ask fresh
-without deleting the audit history.
+Older gstack installations resolved the standing-approvals store from
+`~/.capy/drive/user-<owner>/owner-answers/` on Capy, or off Capy from
+`$GSTACK_OWNER_ANSWERS_DIR` first and then `<state root>/owner-answers/` (see
+[docs/state-root.md](state-root.md)). If any older installation could still read that store
+after `bin/gstack-owner-answers` is removed, run `gstack-owner-answers status` on that
+installation to confirm its `RECORD` path, move or rename that directory (for example, to
+`owner-answers-retired-YYYY-MM-DD`), and re-run `gstack-owner-answers status` to verify it
+reports `STATE: empty` so older readers keep every ask fresh without deleting the audit
+history.
