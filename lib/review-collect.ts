@@ -10,7 +10,7 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DIFF_LINE_CHUNK_BYTES, gitDiffLines, gitDiffTmpBase } from './diff-parts';
+import { DIFF_LINE_CHUNK_BYTES, gitDiffLines } from './diff-parts';
 import { resolveBase, type ResolvedBase } from './gate-diff/git';
 import { GENERATED_PATH, parseRegistry } from './regen';
 import { RESULT_CODES } from './result-codes';
@@ -117,13 +117,13 @@ interface PatchState {
 }
 
 /** Stream one `git diff -U0` selection through a private file (no pipe maxBuffer) into `state`. */
-function streamPatch(root: string, range: readonly string[], pathspecs: readonly string[], state: PatchState, chunkBytes: number, tmpBase?: string) {
+function streamPatch(root: string, range: readonly string[], pathspecs: readonly string[], state: PatchState, chunkBytes: number) {
   let cur = '';
   let minus = '';
   let inHunk = false;
   return gitDiffLines(
     ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', ...range, ...pathspecs],
-    { cwd: root, timeout: DIFF_PATCH_TIMEOUT_MS, tmpBase },
+    { cwd: root, timeout: DIFF_PATCH_TIMEOUT_MS },
     line => {
       if (line.startsWith('diff --git ')) { inHunk = false; cur = ''; minus = ''; return; }
       if (!inHunk) {
@@ -223,12 +223,11 @@ function readDiff(root: string, range: string[], errors: DepthError[], excludeSo
   const statusParts = status.out.split('\0');
   const deleted = statusParts.flatMap((s, k) => (s === 'D' && statusParts[k + 1] ? [statusParts[k + 1]!] : [])).filter(p => !scratch(p));
   if (!perPath.length) return { perPath, deleted, stampOnly: [], created: [], added: {}, removed: {} };
-  const tmpBase = gitDiffTmpBase(root);
   const excludePatterns = excludeSource && pureDeleteText.size ? baseExcludePatterns(root, excludeSource.baseSha, excludeSource.ref) : [];
   const deferRemoved = selectDeferrableDeletes(root, range, excludePatterns, pureDeleteText);
   const deferredSeen = deferRemoved ? new Set<string>() : undefined;
   const state: PatchState = { added: {}, removed: {}, created: [], stampSeen: new Set(), stampNonVersion: new Set(), ...(deferRemoved ? { deferRemoved, deferredSeen } : {}) };
-  const whole = streamPatch(root, range, [], state, chunkBytes, tmpBase);
+  const whole = streamPatch(root, range, [], state, chunkBytes);
   if (!whole.ok) {
     errors.push({ code: 'numstat_failed', detail: oneLine(whole.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
     return empty;
@@ -248,9 +247,8 @@ export function hydrateRemoved(root: string, range: readonly string[], collected
   if (!need.length) { collected.deferredRemoved = []; return true; }
   const seenPaths = new Set<string>();
   const state: PatchState = { added: collected.added, removed: collected.removed, created: collected.created, stampSeen: new Set(), stampNonVersion: new Set(), removedOnly: true, seenPaths };
-  const tmpBase = gitDiffTmpBase(root);
   for (const chunk of literalChunks(need)) {
-    const r = streamPatch(root, range, ['--', ...chunk], state, chunkBytes, tmpBase);
+    const r = streamPatch(root, range, ['--', ...chunk], state, chunkBytes);
     if (!r.ok) {
       collected.errors.push({ code: 'numstat_failed', detail: oneLine(r.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
       return false;

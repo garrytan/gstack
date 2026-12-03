@@ -11,7 +11,7 @@
  * binary, and that change is not plain docs. Anything else keeps `done` with the reason.
  */
 import { spawnSync } from './spawn-sync';
-import { gitDiffPatchId, gitDiffTmpBase } from './diff-parts';
+import { gitDiffPatchId } from './diff-parts';
 import { comparePath, touchedPaths } from './ship-patch';
 import { docsChangeSince, targetedClassesSince } from './ship-receipt-depth';
 
@@ -26,7 +26,7 @@ const gitIn = (root: string) => (args: string[], input?: string) => {
 function patchAt(root: string, git: ReturnType<typeof gitIn>, base: string, read: string): string | undefined {
   const readBase = git(['merge-base', base, read])?.trim();
   if (!readBase) return undefined;
-  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', readBase, read], { cwd: root, timeout: 60_000, tmpBase: gitDiffTmpBase(root) });
+  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', readBase, read], { cwd: root, timeout: 60_000 });
   return res.ok && res.patchId ? res.patchId : undefined;
 }
 

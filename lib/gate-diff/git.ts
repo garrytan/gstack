@@ -14,7 +14,7 @@ import { spawnSync } from '../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultBaseBranch, type DefaultBase } from '../default-base';
-import { gitDiffLines, gitDiffTmpBase } from '../diff-parts';
+import { gitDiffLines } from '../diff-parts';
 import type { CommitInfo, FileDiff, FileStatus, Hunk, Unsupported } from './types';
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -313,7 +313,7 @@ function streamGitDiff(args: string[], cwd: string, onFile: (file: FileDiff) => 
   let inBody = false;
   const r = gitDiffLines(
     ['-c', 'core.quotePath=false', '--no-pager', ...args],
-    { cwd, timeout: timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, tmpBase: gitDiffTmpBase(cwd) },
+    { cwd, timeout: timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } },
     (line) => {
       if (line.startsWith('diff --git ')) {
         if (cur) onFile(sectionToFile(cur));

@@ -7,10 +7,12 @@
  * and submodules, and fail closed on git errors.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { gitDiffInParts, gitDiffLines, gitDiffPatchId } from '../lib/diff-parts';
 import { createCandidateScanner, EMPTY_PROJECT_CONFIG, scanCandidate } from '../lib/gate-diff/index';
 import { diffRangePaths, diffRangeStream, diffWorkingTreePaths, diffWorkingTreeStream, parseUnifiedDiff } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, hydrateRemoved } from '../lib/review-collect';
@@ -393,5 +395,76 @@ exec '${realGit}' "$@"
     const artRec = JSON.parse(fs.readFileSync(artMatch![1]!, 'utf8').trim());
     expect(artRec.old).toContain("test('works', () => { expect(1).toBe(1); });");
     expect(artRec.new).toContain(skippedCall);
+  }, 60_000);
+});
+
+describe('read-only diff reads never write inside the repository', () => {
+  const tree = (root: string): string[] => {
+    const out: string[] = [];
+    const walk = (rel: string) => {
+      for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+        const p = rel ? `${rel}/${e.name}` : e.name;
+        out.push(e.isDirectory() ? `${p}/` : `${p} ${crypto.createHash('sha256').update(fs.readFileSync(path.join(root, p))).digest('hex')}`);
+        if (e.isDirectory()) walk(p);
+      }
+    };
+    walk('');
+    return out.sort();
+  };
+  const scratch = (dir: string) => fs.readdirSync(dir).filter(f => f.startsWith('gstack-diff-'));
+
+  // Value: protects=gstack-review-plan, gstack-gate-diff and the streaming diff readers keep their private scratch
+  //   files in TMPDIR and leave .git/ and the working tree exactly as they found them; fails_when=a streamed diff
+  //   writes its temp directory under .git/ (the #5038 .git/gstack-diff regression the exploratory ship evals caught)
+  //   or changes any .git/ file's bytes, or leaves a gstack-diff-* directory behind; seam=gitDiffLines, gitDiffInParts, gitDiffPatchId, collectLive,
+  //   bin/gstack-review-plan and bin/gstack-gate-diff on a fixture repo with a private TMPDIR and the private object
+  //   store the exploratory ship fixture gives (test/helpers/qa-callers-fixture.ts), so git's own blob writes stay out
+  test('.git/ and the working tree are byte-for-byte untouched and TMPDIR holds no leftovers', () => {
+    const r = makeRepo({ 'src/app.ts': 'export const x = 1;\n', 'docs/old.md': 'old\n' });
+    r.commit({ 'src/app.ts': 'export const x = 2;\n', 'docs/old.md': null, 'src/new.ts': 'export const y = 1;\n' });
+    r.write({ 'src/app.ts': 'export const x = 3;\n', 'src/untracked.ts': 'export const z = 1;\n' });
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-large-tmpdir-')));
+    dirs.push(tmp);
+    const objects = path.join(tmp, 'git-objects');
+    fs.cpSync(path.join(r.dir, '.git', 'objects'), objects, { recursive: true });
+    const scoped = { TMPDIR: tmp, TMP: tmp, TEMP: tmp, GIT_OPTIONAL_LOCKS: '0', GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: '' };
+    const env = { ...r.env, ...scoped };
+    r.git('status', '--porcelain');
+    const gitBefore = tree(path.join(r.dir, '.git'));
+    const workBefore = r.git('status', '--porcelain', '--ignored', '--untracked-files=all');
+
+    const saved = Object.fromEntries(Object.keys(scoped).map(k => [k, process.env[k]]));
+    Object.assign(process.env, scoped);
+    try {
+      expect(fs.realpathSync(os.tmpdir())).toBe(tmp);
+      const seen: string[] = [];
+      const lines = gitDiffLines(['diff', '--no-color', 'main', '--'], { cwd: r.dir, timeout: 60_000, env }, () => {
+        for (const d of scratch(tmp)) seen.push(`${d}:${(fs.statSync(path.join(tmp, d)).mode & 0o777).toString(8)}`);
+      });
+      expect(lines).toEqual({ ok: true });
+      expect(seen.length).toBeGreaterThan(0);
+      for (const s of seen) expect(s).toMatch(/^gstack-diff-[^:]+:700$/);
+      expect(gitDiffInParts(['diff', '--no-color', 'main', '--'], { cwd: r.dir, timeout: 60_000, env }, () => {}, 64)).toEqual({ ok: true });
+      expect(gitDiffPatchId(['diff', '--no-color', 'main', 'HEAD'], { cwd: r.dir, timeout: 60_000, env }).ok).toBe(true);
+      expect(gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: r.dir, timeout: 60_000, env }, () => {}).ok).toBe(false);
+      expect(collectLive(r.dir, 'main').errors).toEqual([]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+
+    const plan = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(BIN_DIR, 'gstack-review-plan'), '--base', 'main', '--json'], {
+      cwd: r.dir, encoding: 'utf8', env, timeout: 60_000, maxBuffer: 16 * 1024 * 1024,
+    });
+    expect(plan.status, plan.stderr).toBe(0);
+    const gate = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(BIN_DIR, 'gstack-gate-diff'), 'main', '--format', 'summary'], {
+      cwd: r.dir, encoding: 'utf8', env, timeout: 60_000,
+    });
+    expect(gate.status, gate.stderr).toBe(0);
+
+    expect(tree(path.join(r.dir, '.git'))).toEqual(gitBefore);
+    expect(fs.existsSync(path.join(r.dir, '.git', 'gstack-diff'))).toBe(false);
+    expect(r.git('status', '--porcelain', '--ignored', '--untracked-files=all')).toBe(workBefore);
+    expect(scratch(tmp)).toEqual([]);
+    expect(fs.readdirSync(tmp).sort()).toEqual(['git-objects']);
   }, 60_000);
 });
