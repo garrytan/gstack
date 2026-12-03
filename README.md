@@ -51,7 +51,7 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.cl
 
 Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack`.
 
-Then add the browsing rule to your project's `CLAUDE.md`:
+If you install the opt-in `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), add the browsing rule to your project's `CLAUDE.md`:
 
 ```
 ## gstack
@@ -84,16 +84,25 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`gstack-config set p
 
 ## The rest of the sprint
 
-| Skill | What it does |
-|-------|--------------|
-| `/autoplan` | Runs the plan reviews that apply (CEO, design, developer experience, eng) and brings the taste and scope calls to you in one approval. |
-| `/plan-ceo-review` | Rethinks the problem and finds the better product inside the request. |
-| `/plan-eng-review` | Locks architecture, data flow, edge cases and the test plan before code. |
-| `/plan-design-review` | Rates each design dimension 0 to 10 and edits the plan to get there. |
-| `/build-check` | Runs the repo's typecheck, lint, build and the tests your change needs; fixes and reruns until green, or says why it could not verify. |
-| `/careful` | Warns before destructive commands; on by default in Claude Code. `/guard` adds an edit lock. |
-| `/land-and-deploy` | Merges the PR, waits for CI and the deploy, and checks production health. |
-| `/retro` | Weekly retro covering what shipped, streaks, test health and the [weekly digest](docs/weekly/). |
+`/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, and `/careful` (plus `/freeze` and `/unfreeze`) are installed by default in Core-10. `/plan-design-review`, `/build-check`, `/land-and-deploy`, `/retro`, and `/guard` are **not** installed by default — enable their opt-in packs or add them individually below.
+
+| Skill | Pack | What it does |
+|-------|------|--------------|
+| `/autoplan` | Core-10 (default) | Runs the plan reviews that apply (CEO, design, developer experience, eng) and brings the taste and scope calls to you in one approval. |
+| `/plan-ceo-review` | Core-10 (default) | Rethinks the problem and finds the better product inside the request. |
+| `/plan-eng-review` | Core-10 (default) | Locks architecture, data flow, edge cases and the test plan before code. |
+| `/plan-design-review` | `design` (opt-in) | Rates each design dimension 0 to 10 and edits the plan to get there. |
+| `/build-check` | `release` (opt-in) | Runs the repo's typecheck, lint, build and the tests your change needs; fixes and reruns until green, or says why it could not verify. |
+| `/careful` | Core-10 (default) | Warns before destructive commands; on by default in Claude Code. `/guard` (`dev-tools`, opt-in) adds an edit lock. |
+| `/land-and-deploy` | `release` (opt-in) | Merges the PR, waits for CI and the deploy, and checks production health. |
+| `/retro` | `ops` (opt-in) | Weekly retro covering what shipped, streaks, test health and the [weekly digest](docs/weekly/). |
+
+To install the opt-in sprint skills:
+
+```bash
+./setup --pack design,release,ops,dev-tools   # or pick one pack, e.g. ./setup --pack release
+./setup --add-include plan-design-review,build-check,land-and-deploy,retro,guard   # or add just these five
+```
 
 The plan reviews have not shown a measured gain yet, and the tests so far left them little room to show one ([what we learned](https://github.com/garrytan/gstack-evals#what-we-learned)). Use them for the thinking they force.
 

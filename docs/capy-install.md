@@ -514,7 +514,9 @@ records. `UBI_OWNER` and lane ownership records take the same full id.
 
 ## Browser
 
-The default install prints `SKIP browser (lazy; gstack-browser-ensure
+`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-review` (`design`), and `/captain` (`ops`) are available automatically; on a standalone local install outside Capy, bare `./setup` installs Core-10 only, so opt in with `./setup --pack browser,design,ops` (or `--add-include <skill>`).
+
+The default Capy install prints `SKIP browser (lazy; gstack-browser-ensure
 installs on first use)` and downloads nothing. The first browser skill run
 (`/browse`, `/qa`, `/design-review`, ...) calls `bin/gstack-browser-ensure`
 from its preflight, which installs Chromium (~115 MiB, about 86 s on a Capy

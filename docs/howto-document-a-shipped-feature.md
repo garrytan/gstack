@@ -4,7 +4,7 @@ This is the pre-merge documentation workflow: the feature is implemented and you
 
 ## Prerequisites
 
-- gstack installed (`./setup` complete; verify with `which gstack` or by typing `/` in Claude Code and seeing skills listed)
+- gstack installed with the opt-in `release` and `dev-tools` packs enabled for standalone `/document-release` and `/document-generate` (`/gstack-ship` is in the default Core-10 install, while these two are opt-in): `~/.claude/skills/gstack/setup --pack release,dev-tools` (or `--add-include document-release,document-generate`)
 - The committed feature branch is checked out, before merge
 - Optional: an existing GitHub or GitLab PR lets standalone `/document-release` update its body with the coverage map
 

@@ -7,8 +7,14 @@ designer, QA lead, release engineer, debugger, and more.
 ## Available skills
 
 Skills live in `.agents/skills/` (or `~/.claude/skills/gstack/` on Claude Code).
-Invoke them by name (e.g., `/office-hours`). This index lists names only; what each
-skill does, with examples, is in [docs/skills.md](docs/skills.md). The iOS companion
+Invoke them by name (e.g., `/office-hours`). Default `./setup` installs only the
+Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`,
+`/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`,
+`/unfreeze`) plus `/gstack-upgrade`; every other skill in the table below is
+opt-in and requires `./setup --pack <name>` or `./setup --add-include <skill>`
+(packs in [packs/skill-packs.json](packs/skill-packs.json)). This index lists names
+only; what each skill does, with examples, is in [docs/skills.md](docs/skills.md).
+The iOS companion
 CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are in
 [docs/howto-ios-testing-with-gstack.md](docs/howto-ios-testing-with-gstack.md).
 
