@@ -1,0 +1,1 @@
+- Fixed the gbrain `salience_allowlist` setting being ignored on Windows. gstack silently used the default list instead, so pages you had kept out of planning prompts could still reach the cache. Your setting is now read.
