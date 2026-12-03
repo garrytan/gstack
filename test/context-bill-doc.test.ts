@@ -944,4 +944,94 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       }
     });
   });
+
+  it("counts symlinked sections and refs toward Full run on installed skill trees with --exact parity", async () => {
+    if (process.platform === "win32") return;
+    await withTempDirAsync("context-bill-installed-full-run-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      const stateRoot = path.join(tmp, "state");
+      fs.mkdirSync(egressHome, { recursive: true });
+
+      // 1. Checkout-linked install: ~/.claude/skills/gstack-review -> ~/.claude/skills/gstack/review
+      const skillsRoot = path.join(tmp, "skills");
+      const checkout = path.join(skillsRoot, "gstack");
+      fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "review", "sections"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "review", "references"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(checkout, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(checkout, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\nRouter.\n");
+      fs.writeFileSync(
+        path.join(checkout, "review", "SKILL.md"),
+        "---\nname: gstack-review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\nRead `sections/workflow.md`.\n",
+      );
+      fs.writeFileSync(path.join(checkout, "review", "sections", "preamble.md"), "# Preamble\n");
+      fs.writeFileSync(path.join(checkout, "review", "sections", "workflow.md"), "Read `references/checklist.md`.\n" + "w".repeat(600) + "\n");
+      fs.writeFileSync(path.join(checkout, "review", "references", "checklist.md"), "# Checklist\n" + "c".repeat(300) + "\n");
+
+      fs.mkdirSync(path.join(skillsRoot, "gstack-review"), { recursive: true });
+      fs.symlinkSync(path.join(checkout, "review", "SKILL.md"), path.join(skillsRoot, "gstack-review", "SKILL.md"));
+      fs.symlinkSync(path.join(checkout, "review", "sections"), path.join(skillsRoot, "gstack-review", "sections"));
+      fs.symlinkSync(path.join(checkout, "review", "references"), path.join(skillsRoot, "gstack-review", "references"));
+
+      const checkoutBill = buildBill(checkout);
+      const installedBill = buildBill(skillsRoot, { stateRoot });
+      const checkoutReview = checkoutBill.skills.find((s) => s.name === "review")!;
+      const installedReview = installedBill.skills.find((s) => s.name === "gstack-review")!;
+      expect(installedReview.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["references/checklist.md", "ref"],
+        ["sections/workflow.md", "section"],
+      ]);
+      expect(installedReview.fullRunBytes).toBe(checkoutReview.fullRunBytes);
+
+      const send = exactSendSetForMarkdown(skillsRoot, { stateRoot });
+      expect(send.refused).toEqual([]);
+      expect(send.files.map((f) => f.real).sort()).toEqual(
+        [
+          fs.realpathSync(path.join(checkout, "review", "SKILL.md")),
+          fs.realpathSync(path.join(checkout, "review", "sections", "preamble.md")),
+          fs.realpathSync(path.join(checkout, "review", "sections", "workflow.md")),
+          fs.realpathSync(path.join(checkout, "review", "references", "checklist.md")),
+        ].sort(),
+      );
+
+      // 2. Render-linked install: SKILL.md from $GSTACK_STATE_ROOT/render/claude/review, sections from checkout
+      const renderedReview = path.join(stateRoot, "render", "claude", "review");
+      fs.mkdirSync(path.join(renderedReview, "sections"), { recursive: true });
+      fs.writeFileSync(
+        path.join(renderedReview, "SKILL.md"),
+        "---\nname: review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\nRead `sections/workflow.md`.\n",
+      );
+      fs.writeFileSync(path.join(renderedReview, "sections", "preamble.md"), "# Preamble\n");
+      fs.writeFileSync(path.join(renderedReview, "sections", "workflow.md"), "Workflow body.\n" + "x".repeat(400) + "\n");
+
+      const renderSkills = path.join(tmp, "render-skills");
+      fs.mkdirSync(path.join(renderSkills, "review"), { recursive: true });
+      fs.symlinkSync(path.join(renderedReview, "SKILL.md"), path.join(renderSkills, "review", "SKILL.md"));
+      fs.symlinkSync(path.join(renderedReview, "sections"), path.join(renderSkills, "review", "sections"));
+
+      const renderBill = buildBill(renderSkills, { stateRoot });
+      const renderRow = renderBill.skills.find((s) => s.name === "review")!;
+      expect(renderRow.fullRunExtraRefs.map((r) => r.path)).toEqual(["sections/workflow.md"]);
+
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const out = capture();
+      const code = await contextBillMain([renderSkills, "--markdown", "--exact"], {
+        stdout: out.stream,
+        stderr: capture().stream,
+        apiKey: "test-key",
+        fetchImpl: fakeFetch,
+        egressHome,
+        stateRoot,
+      });
+      expect(code).toBe(0);
+      expect(out.text()).toContain("**Token mode:** Exact");
+      expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
+      expect(out.text()).toContain("; +1 section");
+    });
+  });
 });
