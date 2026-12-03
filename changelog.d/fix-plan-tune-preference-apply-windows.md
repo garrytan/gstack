@@ -1,0 +1,1 @@
+- Fixed `/plan-tune` failing on Windows when you accept a suggested question preference. It printed `preference apply failed: undefined` and saved nothing. The preference is now saved.
