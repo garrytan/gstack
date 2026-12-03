@@ -93,9 +93,7 @@ echo "branch HEAD VERSION: $CURRENT_VERSION"
 
 ## Step 3: Query the queue
 
-Call the util once per bump level (micro, patch, minor, major) so the user sees
-what each level would claim. Write outputs into a private per-run directory so
-concurrent worktree runs never overwrite each other.
+Call the util once per bump level into a private per-run directory:
 
 ```bash
 LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1
@@ -106,7 +104,7 @@ for LEVEL in micro patch minor major; do
     --current-version "$BASE_VERSION" \
     > "$LANDING_DIR/$LEVEL.json" 2>/dev/null \
     || echo '{"offline":true}' > "$LANDING_DIR/$LEVEL.json" \
-    || { rm -r -- "$LANDING_DIR" 2>/dev/null; exit 1; }
+    || { rm -f -- "$LANDING_DIR"/{micro,patch,minor,major}.json 2>/dev/null; rmdir -- "$LANDING_DIR" 2>/dev/null || printf 'landing-report: cleanup left %s\n' "$LANDING_DIR" >&2; exit 1; }
 done
 printf 'LANDING_DIR: %s\n' "$LANDING_DIR"
 ```
@@ -115,15 +113,16 @@ printf 'LANDING_DIR: %s\n' "$LANDING_DIR"
 
 ## Step 4: Render the dashboard
 
-Read `micro.json`, `patch.json`, `minor.json`, and `major.json` from the
-literal `LANDING_DIR` printed in Step 3 (each Bash call starts a fresh shell,
-so copy the printed path rather than relying on `$LANDING_DIR` staying set).
-Before reading, verify the directory was not replaced
-(`[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]` with `DIR` set to that
-literal path). After reading, remove it with `rm -r -- "${DIR:?}"` (never an
-unquoted variable). Build a single table output. Use `patch.json` as canonical
-for queue + siblings (they're identical across bump levels; only `.version`
-differs).
+If Step 3 failed or printed no `LANDING_DIR:` line, render the OFFLINE block
+with reason `could not write private temp dir` without reading or removing
+anything. Otherwise copy that literal path into `DIR` (each Bash call starts a
+fresh shell), verify `case "$DIR" in */gstack-landing.??????) ;; *) exit 1 ;; esac`
+and `[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]` (if it fails, render
+OFFLINE with `temp dir failed ownership check` and remove nothing), read
+`micro.json`, `patch.json`, `minor.json`, and `major.json`, then clean up
+non-recursively:
+`rm -f -- "${DIR:?}"/{micro,patch,minor,major}.json && rmdir -- "${DIR:?}"`.
+Use `patch.json` as canonical for queue + siblings (only `.version` differs).
 
 Use `jq` to extract:
 - `.host` — github | gitlab | unknown

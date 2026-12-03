@@ -81,10 +81,16 @@ import * as fs from 'node:fs';
 const marker = process.env.GSTACK_TEST_MARKER;
 if (marker) fs.appendFileSync(marker, 'called\\n');
 
-if (process.env.GSTACK_TEST_LOCK_DIR === '1' && process.env.TMPDIR) {
+if (process.env.GSTACK_TEST_FAIL_PATCH_WRITE && process.env.TMPDIR) {
   for (const name of fs.readdirSync(process.env.TMPDIR)) {
     if (name.startsWith('gstack-landing.')) {
-      fs.chmodSync(process.env.TMPDIR + '/' + name, 0o500);
+      const dir = process.env.TMPDIR + '/' + name;
+      const patchFile = dir + '/patch.json';
+      fs.writeFileSync(patchFile, '', 'utf-8');
+      fs.chmodSync(patchFile, 0o444);
+      if (process.env.GSTACK_TEST_FAIL_PATCH_WRITE === 'with-extra') {
+        fs.writeFileSync(dir + '/keep.txt', 'preserve-me', 'utf-8');
+      }
     }
   }
   process.exit(0);
@@ -180,10 +186,16 @@ describe('/landing-report private per-run temporary directory', () => {
     expect(tmpl).toContain('LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1');
     expect(skill).toContain('LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1');
 
+    expect(tmpl).not.toContain('rm -r');
+    expect(skill).not.toContain('rm -r');
+
     const step4 = extractSection(skill, '## Step 4: Render the dashboard');
     expect(step4).toContain('LANDING_DIR');
+    expect(step4).toContain('case "$DIR" in */gstack-landing.??????) ;; *) exit 1 ;; esac');
     expect(step4).toContain('[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]');
-    expect(step4).toContain('rm -r -- "${DIR:?}"');
+    expect(step4).toContain('rmdir -- "${DIR:?}"');
+    expect(step4).toContain('could not write private temp dir');
+    expect(step4).toContain('temp dir failed ownership check');
     for (const level of LEVELS) {
       expect(step4).toContain(`${level}.json`);
     }
@@ -285,7 +297,8 @@ describe('/landing-report private per-run temporary directory', () => {
       timeout: 15_000,
     });
 
-    expect(res.status).not.toBe(0);
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(1);
     expect(res.stdout).not.toContain('LANDING_DIR:');
     expect(fs.existsSync(sandbox.markerPath)).toBe(false);
   });
@@ -316,19 +329,42 @@ describe('/landing-report private per-run temporary directory', () => {
     }
   });
 
-  test('fails closed and omits LANDING_DIR when writing a level output and its fallback both fail', () => {
-    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const skipNonRootPosix = process.platform === 'win32' || process.getuid?.() === 0;
+
+  test.skipIf(skipNonRootPosix)('fails closed and cleans up private dir when a level write and fallback both fail', () => {
     const snippet = extractStep3Bash(fs.readFileSync(SKILL_PATH, 'utf-8'));
     const sandbox = createSandbox();
 
     const res = spawnSync('bash', ['-c', snippet], {
-      env: buildStep3Env(sandbox, { GSTACK_TEST_LOCK_DIR: '1' }),
+      env: buildStep3Env(sandbox, { GSTACK_TEST_FAIL_PATCH_WRITE: 'clean' }),
       encoding: 'utf-8',
       timeout: 15_000,
     });
 
-    expect(res.status).not.toBe(0);
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(1);
     expect(res.stdout).not.toContain('LANDING_DIR:');
+    expect(fs.readdirSync(sandbox.tmpDir).filter((n) => n.startsWith('gstack-landing.'))).toEqual([]);
+  });
+
+  test.skipIf(skipNonRootPosix)('fail-closed cleanup uses rmdir so unexpected files are preserved and reported on stderr', () => {
+    const snippet = extractStep3Bash(fs.readFileSync(SKILL_PATH, 'utf-8'));
+    const sandbox = createSandbox();
+
+    const res = spawnSync('bash', ['-c', snippet], {
+      env: buildStep3Env(sandbox, { GSTACK_TEST_FAIL_PATCH_WRITE: 'with-extra' }),
+      encoding: 'utf-8',
+      timeout: 15_000,
+    });
+
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(1);
+    expect(res.stdout).not.toContain('LANDING_DIR:');
+    expect(res.stderr).toContain('landing-report: cleanup left ');
+
+    const remaining = fs.readdirSync(sandbox.tmpDir).filter((n) => n.startsWith('gstack-landing.'));
+    expect(remaining.length).toBe(1);
+    expect(fs.readFileSync(path.join(sandbox.tmpDir, remaining[0], 'keep.txt'), 'utf-8')).toBe('preserve-me');
   });
 
   test('offline fallback writes to private LANDING_DIR when gstack-next-version fails', () => {
