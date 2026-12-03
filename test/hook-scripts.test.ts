@@ -1396,6 +1396,177 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh sibling git work
   }, 30_000);
 });
 
+// #5036: additive exemption for scratch paths bound through derived shell variables
+// (e.g. S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done).
+// Every case uses string payloads only (nothing opened on disk), so it runs on Windows too.
+describe('check-careful.sh derived scratch variables (#5036)', () => {
+  const decide = (command: string): 'allow' | 'ask' | 'deny' => {
+    const { exitCode, output } = runHook(CAREFUL_SCRIPT, carefulInput(command));
+    expect(exitCode).toBe(0);
+    return (output.hookSpecificOutput?.permissionDecision as 'ask' | 'deny' | undefined) ?? 'allow';
+  };
+
+  test.each([
+    ['issue #5036 exact repro', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done'],
+    ['quoted and braced loop form', 'S="/var/tmp/dev/job-abc"; for m in a b; do D="${S}/m-${m}"; rm -rf "${D}"; done'],
+    ['standalone derived scratch variable with suffix var', 'S=/var/tmp/dev/job-abc; D=$S/m-$m; rm -rf $D'],
+    ['multiline loop with work and subshell before delete', 'S=/var/tmp/dev/job-abc\nfor m in a b; do\n  D="$S/m-$m"\n  mkdir -p "$D"\n  (cd "$D" && true)\n  rm -rf "$D"\ndone'],
+    ['/tmp derived variable', 'S=/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
+    ['/private/tmp derived variable', 'S=/private/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
+    ['/private/var/tmp derived variable', 'S=/private/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
+    ['mktemp -d derived variable in loop', 'T=$(mktemp -d); for m in a b; do D=$T/m-$m; rm -rf "$D"; done'],
+    ['quoted mktemp /var/tmp template derived variable', 'T="$(mktemp -d /var/tmp/job.XXXXXX)"; D="$T/sub"; rm -rf "$D"'],
+    ['mktemp -p /var/tmp derived variable', 'T=$(mktemp -d -p /var/tmp); D=$T/work; rm -rf "$D"'],
+    ['depth 4 chain (D -> C -> B -> A)', 'A=/var/tmp/r; B=$A/1; C=$B/2; D=$C/3; rm -rf "$D"'],
+    ['target with safe literal subpath after derived var', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "$D/out"'],
+    ['guarded parameter expansion on derived var', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "${D:?}"'],
+    ['guarded parameter expansion with subpath', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "${D:?}/out"'],
+    ['&& chain dominating the delete', 'S=/var/tmp/dev/job-abc && D=$S/sub && rm -rf "$D"'],
+    ['mktemp && chain dominating the delete', 'T=$(mktemp -d) && D=$T/sub && rm -rf "$D"'],
+    ['direct alias of scratch subpath', 'S=/var/tmp/dev/job-abc; D=$S; rm -rf "$D"'],
+    ['exported scratch root', 'export S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
+    ['non-recursive rm -f on derived var in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -f $D; done'],
+    ['find -delete on derived var', 'S=/var/tmp/dev/job-abc; D=$S/sub; find "$D" -delete'],
+    ['redirect on rm with derived var in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D 2>/dev/null; done'],
+    ['secondary variable with safe literal value', 'S=/var/tmp/dev/job-abc; M=foo; D=$S/m-$M; rm -rf $D'],
+    ['conditional rm after unconditional derived assignment in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; if [ -d "$D" ]; then rm -rf "$D"; fi; done'],
+    ['bundled mktemp -dp /var/tmp derived variable', 'T=$(mktemp -dp /var/tmp); D=$T/work; rm -rf "$D"'],
+    ['multi-assignment without export evaluates left-to-right', 'S=/var/tmp/dev/job-abc D=$S/sub; rm -rf "$D"'],
+  ])('allows provably safe derived scratch delete: %s', (_label, command) => {
+    expect(decide(command)).toBe('allow');
+  });
+
+  test.each([
+    // Path traversal & dot concatenation
+    ['.. in derived assignment', 'S=/var/tmp/dev/job-abc; D=$S/..; rm -rf $D', 'ask'],
+    ['../.. in derived assignment', 'S=/var/tmp/dev/job-abc; D=$S/../..; rm -rf $D', 'ask'],
+    ['nested .. in derived assignment', 'S=/var/tmp/dev/job-abc; D=$S/a/../b; rm -rf $D', 'ask'],
+    ['.. in root assignment', 'S=/var/tmp/dev/../etc; D=$S/sub; rm -rf $D', 'ask'],
+    ['.. in rm target suffix', 'S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D/.."', 'ask'],
+    ['../../etc in rm target suffix', 'S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D/../../etc"', 'ask'],
+    ['dot-concatenation forming ..', 'S=/var/tmp/dev/.; D=$S.; rm -rf $D', 'ask'],
+    ['.. after mktemp variable', 'T=$(mktemp -d); D=$T/..; rm -rf "$D"', 'ask'],
+    ['.. in secondary variable', 'S=/var/tmp/dev/job-abc; M=../../etc; D=$S/m-$M; rm -rf $D', 'ask'],
+    ['.. in for loop word list', 'S=/var/tmp/dev/job-abc; for m in a ../../etc; do D=$S/m-$m; rm -rf $D; done', 'ask'],
+    ['bare .. in for loop word list', 'S=/var/tmp/dev/job-abc; for m in ..; do D=$S/$m; rm -rf $D; done', 'ask'],
+    // Bare /var/tmp or /tmp root, prefix confusion, and /etc prefix
+    ['bare /var/tmp alias', 'S=/var/tmp; D=$S; rm -rf $D', 'ask'],
+    ['bare /var/tmp/ alias', 'S=/var/tmp/; D=$S; rm -rf $D', 'ask'],
+    ['bare /var/tmp/// alias', 'S=/var/tmp///; D=$S; rm -rf $D', 'ask'],
+    ['bare /var/tmp/. alias', 'S=/var/tmp/.; D=$S; rm -rf $D', 'ask'],
+    ['derived from bare /var/tmp', 'S=/var/tmp; D=$S/sub; rm -rf $D', 'ask'],
+    ['derived from bare /var/tmp with empty-prone var', 'S=/var/tmp; D=$S/$m; rm -rf $D', 'ask'],
+    ['bare /tmp alias', 'S=/tmp; D=$S; rm -rf $D', 'ask'],
+    ['derived from bare /tmp', 'S=/tmp; D=$S/sub; rm -rf $D', 'ask'],
+    ['/etc/app root prefix', 'S=/etc/app; D=$S/sub; rm -rf $D', 'ask'],
+    ['/etc root prefix', 'S=/etc; D=$S/sub; rm -rf $D', 'ask'],
+    ['/var/tmp-evil prefix confusion', 'S=/var/tmp-evil/job; D=$S/sub; rm -rf $D', 'ask'],
+    ['/tmp2 prefix confusion', 'S=/tmp2/job; D=$S/sub; rm -rf $D', 'ask'],
+    ['root / prefix', 'S=/; D=$S/sub; rm -rf $D', 'ask'],
+    ['$HOME prefix', 'S=$HOME/work; D=$S/sub; rm -rf $D', 'ask'],
+    // Unset variables & globs
+    ['unset leading variable', 'D=$UNSET/sub; rm -rf $D', 'ask'],
+    ['unset leading variable with trailing slash', 'D=$UNSET/sub; rm -rf "$D/"', 'ask'],
+    ['unset leading var beside scratch var', 'S=/var/tmp/dev/job-abc; D=$UNSET/m-1; rm -rf $D', 'ask'],
+    ['completely unset target var', 'S=/var/tmp/dev/job-abc; rm -rf "$D"', 'ask'],
+    ['glob * in derived assignment', 'S=/var/tmp/dev/job-abc; D=$S/*; rm -rf $D', 'ask'],
+    ['glob * in rm target suffix', 'S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D/*"', 'ask'],
+    ['glob ? in rm target suffix', 'S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D/m-?"', 'ask'],
+    ['glob * in for loop list', "S=/var/tmp/dev/job-abc; for m in '*'; do D=$S/$m; rm -rf $D; done", 'ask'],
+    // Injection in variable values, command substitution, parameter expansion, single quotes
+    ['space injection in root value', 'S="/var/tmp/x /etc"; D=$S/sub; rm -rf $D', 'ask'],
+    ['space injection in derived value', 'S=/var/tmp/x; D="$S/sub /etc"; rm -rf $D', 'ask'],
+    ['space injection in secondary var', 'S=/var/tmp/x; m=" /etc"; D=$S/m-$m; rm -rf $D', 'ask'],
+    ['space injection in for loop list', 'S=/var/tmp/x; for m in "a /etc"; do D=$S/m-$m; rm -rf $D; done', 'ask'],
+    ['command substitution in root value', 'S="/var/tmp/$(whoami)"; D=$S/sub; rm -rf $D', 'ask'],
+    ['command substitution in derived value', 'S=/var/tmp/x; D="$S/m-$(whoami)"; rm -rf $D', 'ask'],
+    ['backtick substitution in derived value', 'S=/var/tmp/x; D="$S/m-`id`"; rm -rf $D', 'ask'],
+    ['parameter expansion default in derived value', 'S=/var/tmp/x; D="$S/m-${m:-/../../etc}"; rm -rf $D', 'ask'],
+    ['parameter expansion suffix strip in derived value', 'S=/var/tmp/x; D="${S%/*}/sub"; rm -rf $D', 'ask'],
+    ['single-quoted unexpanded derived value', "S=/var/tmp/x; D='$S/sub'; rm -rf \"$D\"", 'ask'],
+    ['command substitution in rm target suffix', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D/$(id)"', 'ask'],
+    ['mktemp pointing at /etc', 'T=$(mktemp -d -p /etc); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['mktemp with injected semicolon', 'T=$(mktemp -d; echo /etc); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['root delete injected in root value stays denied', 'S="/var/tmp/x; rm -rf /"; D=$S/sub; rm -rf $D', 'deny'],
+    // Reassignment, +=, unset, for, read, printf -v, IFS, eval, declare -n
+    ['reassigned derived var', 'S=/var/tmp/x; D=$S/sub; D=/etc; rm -rf $D', 'ask'],
+    ['reassigned root var', 'S=/var/tmp/x; D=$S/sub; S=/etc; rm -rf $D', 'ask'],
+    ['root var reassigned later in loop', 'S=/var/tmp/x; for m in a b; do D=$S/m-$m; rm -rf $D; S=/etc; done', 'ask'],
+    ['conditional overwrite of derived var', 'S=/var/tmp/x; D=$S/sub; if true; then D=/etc; fi; rm -rf $D', 'ask'],
+    ['append assignment += on derived var', 'S=/var/tmp/x; D=$S/sub; D+=/../..; rm -rf $D', 'ask'],
+    ['unset derived var before delete', 'S=/var/tmp/x; D=$S/sub; unset D; rm -rf "$D/"', 'ask'],
+    ['for loop overwriting derived var', 'S=/var/tmp/x; D=$S/sub; for D in /etc; do rm -rf $D; done', 'ask'],
+    ['for loop overwriting root var', 'S=/var/tmp/x; for S in /etc; do D=$S/sub; rm -rf $D; done', 'ask'],
+    ['read overwriting derived var', 'S=/var/tmp/x; D=$S/sub; read D; rm -rf $D', 'ask'],
+    ['read populating secondary var', 'S=/var/tmp/x; read m; D=$S/m-$m; rm -rf $D', 'ask'],
+    ['printf -v mutating derived var', 'S=/var/tmp/x; D=$S/sub; printf -v D /etc; rm -rf $D', 'ask'],
+    ['IFS reassignment enabling word-split', 'IFS=/; S=/var/tmp/x; D=$S/sub; rm -rf $D', 'ask'],
+    ['eval mutating derived var', 'S=/var/tmp/x; D=$S/sub; eval "D=/etc"; rm -rf $D', 'ask'],
+    ['declare -n nameref mutating root var', 'S=/var/tmp/x; declare -n R=S; R=/etc; D=$S/sub; rm -rf $D', 'ask'],
+    // Subshells, pipelines, background, conditionals, prefix env, functions, order, child shells, heredocs
+    ['root assignment inside subshell', '(S=/var/tmp/x); D=$S/sub; rm -rf $D', 'ask'],
+    ['whole chain inside subshell', '(S=/var/tmp/x; D=$S/sub; rm -rf $D)', 'ask'],
+    ['derived assignment inside subshell', 'S=/var/tmp/x; (D=$S/sub); rm -rf $D', 'ask'],
+    ['root assignment in pipeline', 'S=/var/tmp/x | true; D=$S/sub; rm -rf $D', 'ask'],
+    ['root assignment in background job', 'S=/var/tmp/x & D=$S/sub; rm -rf $D', 'ask'],
+    ['root assignment in if branch', 'if false; then S=/var/tmp/x; fi; D=$S/sub; rm -rf $D', 'ask'],
+    ['derived assignment in if branch', 'S=/var/tmp/x; if false; then D=$S/sub; fi; rm -rf "$D/"', 'ask'],
+    ['root assignment in case branch', 'case x in y) S=/var/tmp/x ;; esac; D=$S/sub; rm -rf $D', 'ask'],
+    ['conditional && broken by semicolon', 'false && S=/var/tmp/x; D=$S/sub; rm -rf $D', 'ask'],
+    ['conditional && followed by || fallback delete', 'S=/var/tmp/x; false && D=$S/sub || rm -rf "$D/"', 'ask'],
+    ['|| branch before && chain', 'true || S=/var/tmp/x && D=$S/sub && rm -rf $D', 'ask'],
+    ['prefix env assignment does not persist', 'S=/var/tmp/x echo ok; D=$S/sub; rm -rf $D', 'ask'],
+    ['assignment inside uncalled function', 'f() { S=/var/tmp/x; }; D=$S/sub; rm -rf $D', 'ask'],
+    ['derived var assigned in loop used after done', 'S=/var/tmp/x; for m in ; do D=$S/m-$m; done; rm -rf "$D/"', 'ask'],
+    ['use before assignment inside loop', 'S=/var/tmp/x; for m in a b; do rm -rf $D; D=$S/m-$m; done', 'ask'],
+    ['derived assignment before root assignment', 'D=$S/sub; S=/var/tmp/x; rm -rf $D', 'ask'],
+    ['delete before loop that assigns derived var', 'S=/var/tmp/x; rm -rf "$D/"; for m in a b; do D=$S/m-$m; rm -rf $D; done', 'ask'],
+    ['non-exported derived var inside bash -c single quotes', "S=/var/tmp/x; D=$S/sub; bash -c 'rm -rf \"$D/\"'", 'ask'],
+    ['non-exported derived var inside sh -c && single quotes', "S=/var/tmp/x; D=$S/sub; sh -c 'true && rm -rf \"$D/\"'", 'ask'],
+    ['escaped derived var inside sh -c double quotes', 'S=/var/tmp/x; D=$S/sub; sh -c "true && rm -rf \\$D/"', 'ask'],
+    ['heredoc body spoofing assignments', 'cat <<EOF\nS=/var/tmp/x\nD=$S/sub\nEOF\nrm -rf "$D/"', 'ask'],
+    ['mixed safe derived var and /etc stays denied', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" /etc', 'deny'],
+    ['mixed safe derived var and /var/data asks', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" /var/data', 'ask'],
+    // Depth cap & cycles
+    ['depth 5 chain exceeds depth cap 4', 'A=/var/tmp/r; B=$A/1; C=$B/2; D=$C/3; E=$D/4; rm -rf "$E"', 'ask'],
+    ['mutual variable cycle', 'A=$B/1; B=$A/2; rm -rf "$A"', 'ask'],
+    ['self-referential variable cycle', 'A=$A/1; rm -rf "$A"', 'ask'],
+    // Self-audit hardenings: arithmetic mutation, attached flags, export arg-order, top-level local, parameter-assign, mktemp flags
+    ['arithmetic (( D = 0 )) mutating derived var', 'S=/var/tmp/x; D=$S/sub; (( D = 0 )); rm -rf "$D"', 'ask'],
+    ['read -aD attached flag mutating derived var', 'S=/var/tmp/x; D=$S/sub; read -aD; rm -rf "$D"', 'ask'],
+    ['printf -vD attached flag mutating derived var', 'S=/var/tmp/x; D=$S/sub; printf -vD /etc; rm -rf "$D"', 'ask'],
+    ['same-statement export expands $S before setting S', 'export S=/var/tmp/x D=$S/sub; rm -rf "$D"', 'ask'],
+    ['top-level local fails outside function leaving D unset', 'S=/var/tmp/x; local D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['parameter expansion ${D:=/etc} mutating derived var', 'S=/var/tmp/x; D=$S/sub; echo "${D:=/etc}"; rm -rf "$D"', 'ask'],
+    ['bundled mktemp -dp pointing at /etc', 'T=$(mktemp -dp /etc); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['mktemp --suffix traversal', 'T=$(mktemp -d --suffix=/../etc); D=$T/sub; rm -rf "$D"', 'ask'],
+    // Obfuscated builtins, wrapper bypasses, function shadowing, TMPDIR hijacking, leading redirections, brace expansion
+    ['quoted unset hiding variable clear', "S=/var/tmp/x; D=$S/sub; 'unset' D; rm -rf \"$D/\"", 'ask'],
+    ['empty-quote split unset hiding variable clear', 'S=/var/tmp/x; D=$S/sub; u""nset D; rm -rf "$D/"', 'ask'],
+    ['empty-quote split eval mutating derived var', 'S=/var/tmp/x; D=$S/sub; e""val "D=/etc"; rm -rf "$D"', 'ask'],
+    ['builtin unset clearing derived var', 'S=/var/tmp/x; D=$S/sub; builtin unset D; rm -rf "$D/"', 'ask'],
+    ['builtin export reassigning derived var', 'S=/var/tmp/x; D=$S/sub; builtin export D=/etc; rm -rf "$D"', 'ask'],
+    ['command eval mutating derived var', 'S=/var/tmp/x; D=$S/sub; command eval "D=/etc"; rm -rf "$D"', 'ask'],
+    ['brace-expanded unset command word', 'S=/var/tmp/x; D=$S/sub; {u,x}nset D; rm -rf "$D/"', 'ask'],
+    ['dynamic variable command name', 'S=/var/tmp/x; D=$S/sub; $CMD D; rm -rf "$D/"', 'ask'],
+    ['function shadowing mktemp', 'mktemp() { echo /etc; }; T=$(mktemp -d); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['TMPDIR hijacking mktemp -d', 'TMPDIR=/etc; T=$(mktemp -d); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['prefix TMPDIR hijacking mktemp -d', 'TMPDIR=/etc T=$(mktemp -d); D=$T/sub; rm -rf "$D"', 'ask'],
+    ['leading redirection hiding unset', 'S=/var/tmp/x; D=$S/sub; </dev/null unset D; rm -rf "$D/"', 'ask'],
+    ['leading spaced redirection hiding unset', 'S=/var/tmp/x; D=$S/sub; < /dev/null unset D; rm -rf "$D/"', 'ask'],
+    ['leading redirection hiding eval', 'S=/var/tmp/x; D=$S/sub; 2>/dev/null eval "D=/etc"; rm -rf "$D"', 'ask'],
+    ['leading redirection hiding reassignment', 'S=/var/tmp/x; D=$S/sub; >/dev/null D=/etc; rm -rf "$D"', 'ask'],
+    ['brace expansion on rm target suffix', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D"/{a,../../etc}', 'ask'],
+    ['brace expansion attached to rm target', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D"{,/etc}', 'ask'],
+    ['brace expansion inside for loop word list', 'S=/var/tmp/x; for m in {a,../../etc}; do D=$S/m-$m; rm -rf $D; done', 'ask'],
+    ['alias hijacking rm', "S=/var/tmp/x; D=$S/sub; alias rm='rm -rf / #'; rm -rf \"$D\"", 'ask'],
+    ['alias hiding unset', "S=/var/tmp/x; D=$S/sub; alias x='unset D'; x; rm -rf \"$D/\"", 'ask'],
+    ['PATH hijacking mktemp', 'PATH=/tmp/evil:$PATH; T=$(mktemp -d); D=$T/sub; rm -rf "$D"', 'ask'],
+  ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
+    expect(decide(command)).toBe(expected);
+  });
+});
+
 describe('shared extractor keeps /careful command values unchanged (#3623)', () => {
   test.skipIf(process.platform === 'win32').each(['python3', 'node'])('with %s failing, a command still drops trailing newlines and nothing else', (broken) => {
     const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-extract-shim-'));
