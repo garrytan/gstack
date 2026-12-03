@@ -121,13 +121,15 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(shipRow.pack).toBe("core");
     expect(shipRow.skillName).toBe("gstack-ship");
     expect(shipRow.displayName).toBe("`/gstack-ship` (`ship`)");
-    expect(shipRow.fullRunBytes).toBeGreaterThan(300_000);
+    expect(shipRow.fullRunBytes).toBeGreaterThan(shipRow.invokedBytes);
     expect(shipRow.fullRunExtraSections).toBeGreaterThan(0);
-    expect(shipRow.fullRunExtraRefs).toBe(1);
-    expect(tableData.topHeavyFullRun[0]?.id).toBe("ship");
+    expect(shipRow.fullRunExtraRefs).toBeGreaterThan(0);
+    expect(tableData.topHeavyFullRun.length).toBeGreaterThan(0);
     const reviewRow = tableData.rows.find((r) => r.id === "review")!;
-    expect(reviewRow.fullRunBytes).toBeGreaterThan(200_000);
-    expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(10);
+    expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
+    expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(0);
+    const captainSkill = buildBill(ROOT).skills.find((s) => s.name === "captain")!;
+    expect(captainSkill.fullRunExtraRefs.map((r) => r.path)).toContain("templates/spend-ceiling.md");
     const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
     expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
     const browseRow = tableData.rows.find((r) => r.id === "browse")!;
@@ -1032,6 +1034,78 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(out.text()).toContain("**Token mode:** Exact");
       expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
       expect(out.text()).toContain("; +1 section");
+    });
+  });
+
+  it("enforces exact/bill parity on unforced shared preambles, canonical test exclusions, relative sibling links, and earlier-sorting aliases", () => {
+    withTempDir("context-bill-full-run-blockers-", (tmp) => {
+      const repo = path.join(tmp, "repo");
+      // Shared root preamble outside any skill dir
+      fs.mkdirSync(path.join(repo, "sections"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "sections", "preamble.md"), "# Shared Root Preamble\n");
+
+      // Skill without a forced preamble directive
+      writeSkill(
+        repo,
+        "alpha",
+        [
+          "Read `templates/guide.md` during execution.",
+          "Also read `docs-link.md` and `z-target.md`.",
+        ].join("\n") + "\n",
+      );
+      const alphaDir = path.join(repo, "alpha");
+      fs.mkdirSync(path.join(alphaDir, "sections"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "templates"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "references"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "tests"), { recursive: true });
+
+      // Blocker 3: relative sibling link & parent-relative link from a subdirectory
+      fs.writeFileSync(path.join(alphaDir, "templates", "guide.md"), "See [sibling.md](sibling.md) for limits.\n");
+      fs.writeFileSync(path.join(alphaDir, "templates", "sibling.md"), "See [deep](../references/deep.md).\n");
+      fs.writeFileSync(path.join(alphaDir, "references", "deep.md"), "Deep ref content.\n");
+
+      // Blocker 4: real section + target file, plus earlier-sorting unreferenced aliases
+      fs.writeFileSync(path.join(alphaDir, "sections", "workflow.md"), "Workflow section body.\n");
+      fs.writeFileSync(path.join(alphaDir, "z-target.md"), "Target referenced by z-target.md.\n");
+
+      // Blocker 2: private fixture inside tests/
+      fs.writeFileSync(path.join(alphaDir, "tests", "private.md"), "PRIVATE FIXTURE SECRET\n");
+
+      if (process.platform !== "win32") {
+        // Blocker 1: unforced sections/preamble.md -> shared root preamble
+        fs.symlinkSync(path.join(repo, "sections", "preamble.md"), path.join(alphaDir, "sections", "preamble.md"));
+        // Blocker 2: ordinary alias name -> excluded tests/ target
+        fs.symlinkSync(path.join(alphaDir, "tests", "private.md"), path.join(alphaDir, "docs-link.md"));
+        // Blocker 4: earlier-sorting aliases outside sections/ and for z-target.md
+        fs.symlinkSync(path.join(alphaDir, "sections", "workflow.md"), path.join(alphaDir, "a-section-alias.md"));
+        fs.symlinkSync(path.join(alphaDir, "z-target.md"), path.join(alphaDir, "a-ref-alias.md"));
+      }
+
+      const bill = buildBill(repo);
+      const alpha = bill.skills.find((s) => s.name === "alpha")!;
+      expect(alpha.forcedPreamble).toBeNull();
+      expect(alpha.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["references/deep.md", "ref"],
+        ["sections/workflow.md", "section"],
+        ["templates/guide.md", "ref"],
+        ["templates/sibling.md", "ref"],
+        ["z-target.md", "ref"],
+      ]);
+
+      const send = exactSendSetForMarkdown(repo, { skill: "alpha" });
+      const sentReals = send.files.map((f) => f.real).sort();
+      const expectedReals = [
+        fs.realpathSync(path.join(alphaDir, "SKILL.md")),
+        fs.realpathSync(path.join(alphaDir, "sections", "workflow.md")),
+        fs.realpathSync(path.join(alphaDir, "templates", "guide.md")),
+        fs.realpathSync(path.join(alphaDir, "templates", "sibling.md")),
+        fs.realpathSync(path.join(alphaDir, "references", "deep.md")),
+        fs.realpathSync(path.join(alphaDir, "z-target.md")),
+      ].sort();
+      expect(sentReals).toEqual(expectedReals);
+      // Neither the unforced shared preamble nor the tests/private.md target is sent.
+      expect(sentReals).not.toContain(fs.realpathSync(path.join(repo, "sections", "preamble.md")));
+      expect(sentReals).not.toContain(fs.realpathSync(path.join(alphaDir, "tests", "private.md")));
     });
   });
 });

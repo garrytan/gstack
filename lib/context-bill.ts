@@ -441,7 +441,10 @@ export interface WalkedFile {
  * one link however deep the lexical path runs: a chain of links never hits
  * the kernel's link-depth limit (ELOOP) and silently loses the files past it.
  */
-export function walkMdFiles(dir: string, opts: { billedRoot?: string; skipNestedSkills?: boolean } = {}): WalkedFile[] {
+export function walkMdFiles(
+  dir: string,
+  opts: { billedRoot?: string; skipNestedSkills?: boolean; preserveFileAliases?: boolean } = {},
+): WalkedFile[] {
   const out: WalkedFile[] = [];
   let rootReal: string;
   let billedReal: string;
@@ -452,6 +455,8 @@ export function walkMdFiles(dir: string, opts: { billedRoot?: string; skipNested
     return out;
   }
   const seen = new Set<string>([rootReal]);
+  const seenDirKeys = new Set<string>([`real:${rootReal}`]);
+  const activeDirs = new Set<string>([rootReal]);
   const container = rootReal === billedReal;
   let entryCount = 0;
   const walk = (current: string, currentReal: string, viaLink: boolean) => {
@@ -484,9 +489,9 @@ export function walkMdFiles(dir: string, opts: { billedRoot?: string; skipNested
       } catch {
         continue;
       }
-      if (seen.has(real)) continue;
       const p = path.join(current, e.name);
       if (kind === "file") {
+        if (!opts.preserveFileAliases && seen.has(real)) continue;
         if (!real.endsWith(".md")) continue;
         let st: fs.Stats;
         try {
@@ -495,13 +500,23 @@ export function walkMdFiles(dir: string, opts: { billedRoot?: string; skipNested
           continue;
         }
         if (!st.isFile()) continue;
-        seen.add(real);
+        if (!opts.preserveFileAliases) seen.add(real);
         out.push({ path: p, real, dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
         continue;
       }
       if (encloses(real, rootReal) || encloses(real, billedReal)) continue;
-      seen.add(real);
-      walk(p, real, viaLink || e.isSymbolicLink());
+      if (opts.preserveFileAliases) {
+        const dirKey = `${e.isSymbolicLink() ? "link" : "real"}:${real}`;
+        if (activeDirs.has(real) || seenDirKeys.has(dirKey)) continue;
+        seenDirKeys.add(dirKey);
+        activeDirs.add(real);
+        walk(p, real, viaLink || e.isSymbolicLink());
+        activeDirs.delete(real);
+      } else {
+        if (seen.has(real)) continue;
+        seen.add(real);
+        walk(p, real, viaLink || e.isSymbolicLink());
+      }
     }
   };
   walk(dir, rootReal, false);
@@ -554,10 +569,20 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function isCanonicalTargetExcluded(real: string, allowedRoots: readonly string[]): boolean {
+  for (const root of allowedRoots) {
+    if (!encloses(root, real)) continue;
+    const canonRel = path.relative(root, real).split(path.sep).join("/");
+    if (!canonRel || isExcludedFromFullRun(canonRel)) return true;
+  }
+  return false;
+}
+
 function textMentionsRelPath(
   strippedText: string,
   relPosix: string,
   skillNames: readonly string[] = [],
+  sourceDirPosix: string = "",
 ): boolean {
   const escapedRel = escapeRegExp(relPosix);
   const namePrefixes: string[] = [];
@@ -575,7 +600,19 @@ function textMentionsRelPath(
       ? `|(?:^|[\x60"'(\\s/])(?:${uniquePrefixes.join("|")})${escapedRel}`
       : "";
   const re = new RegExp(`(?:${bare}${prefixed})(?=$|[\x60"')\\s,;:#]|\\.(?!\\w))`);
-  return re.test(strippedText);
+  if (re.test(strippedText)) return true;
+
+  if (sourceDirPosix) {
+    const relFromSource = path.posix.relative(sourceDirPosix, relPosix);
+    if (relFromSource && relFromSource !== relPosix) {
+      const escFromSource = escapeRegExp(relFromSource);
+      const fromSourceRe = new RegExp(
+        `(?:^|[\x60"'(\\s])(?:\\./)?${escFromSource}(?=$|[\x60"')\\s,;:#]|\\.(?!\\w))`,
+      );
+      if (fromSourceRe.test(strippedText)) return true;
+    }
+  }
+  return false;
 }
 
 function readStrippedSafe(filePath: string): string {
@@ -677,6 +714,120 @@ function skillAllowedRoots(
   return { uniqueSourceRoots, sectionsAllowedRoots };
 }
 
+interface SelectedFullRunFile {
+  walked: WalkedFile;
+  rel: string;
+  kind: "section" | "ref";
+}
+
+interface FrontierDoc {
+  dirPosix: string;
+  text: string;
+}
+
+function dirPosixOf(relPosix: string): string {
+  const d = path.posix.dirname(relPosix);
+  return d === "." ? "" : d;
+}
+
+/**
+ * Shared deterministic full-run file selector used by both offline billing
+ * (collectFullRunExtraRefs) and --exact send-set construction
+ * (exactSendSetForMarkdown). Preserves file aliases during discovery and
+ * deduplicates by canonical realpath only after containment, canonical
+ * exclusion, and reachability checks succeed.
+ */
+function selectFullRunExtraFiles(params: {
+  skillDir: string;
+  skillMdReal: string;
+  skillMdText: string;
+  skillNames: readonly string[];
+  forcedSeeds: readonly { relPosix: string; real: string }[];
+  billedRoot: string;
+  uniqueSourceRoots: readonly string[];
+  sectionsAllowedRoots: readonly string[];
+  isApprovedReal?: (real: string) => boolean;
+  onRefusedCandidate?: (walked: WalkedFile) => void;
+}): SelectedFullRunFile[] {
+  const {
+    skillDir,
+    skillMdReal,
+    skillMdText,
+    skillNames,
+    forcedSeeds,
+    billedRoot,
+    uniqueSourceRoots,
+    sectionsAllowedRoots,
+    isApprovedReal,
+    onRefusedCandidate,
+  } = params;
+  const seenReal = new Set<string>([skillMdReal]);
+  const frontierSeeds: FrontierDoc[] = [{ dirPosix: "", text: stripMarkdownFences(skillMdText) }];
+  for (const seed of forcedSeeds) {
+    if (seenReal.has(seed.real)) continue;
+    seenReal.add(seed.real);
+    frontierSeeds.push({ dirPosix: dirPosixOf(seed.relPosix), text: readStrippedSafe(seed.real) });
+  }
+
+  const walked = walkMdFiles(skillDir, { billedRoot, skipNestedSkills: true, preserveFileAliases: true });
+  const sectionCandidates: { walked: WalkedFile; rel: string }[] = [];
+  const otherCandidates: { walked: WalkedFile; rel: string }[] = [];
+  for (const w of walked) {
+    const rel = path.relative(skillDir, w.path).split(path.sep).join("/");
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    if (isExcludedFromFullRun(rel)) continue;
+    if (seenReal.has(w.real)) continue;
+    if (rel.startsWith("sections/")) sectionCandidates.push({ walked: w, rel });
+    else otherCandidates.push({ walked: w, rel });
+  }
+
+  const canUse = (w: WalkedFile, allowedRoots: readonly string[]): boolean => {
+    const contained = allowedRoots.some((r) => encloses(r, w.real));
+    const globallyOk = isApprovedReal ? isApprovedReal(w.real) : true;
+    const excludedTarget = isCanonicalTargetExcluded(w.real, uniqueSourceRoots);
+    if (!contained || !globallyOk || excludedTarget) {
+      if (!contained || !globallyOk) onRefusedCandidate?.(w);
+      return false;
+    }
+    return true;
+  };
+
+  const selected: SelectedFullRunFile[] = [];
+  for (const { walked: w, rel } of sectionCandidates) {
+    if (seenReal.has(w.real)) continue;
+    if (!canUse(w, sectionsAllowedRoots)) continue;
+    seenReal.add(w.real);
+    selected.push({ walked: w, rel, kind: "section" });
+    frontierSeeds.push({ dirPosix: dirPosixOf(rel), text: readStrippedSafe(w.real) });
+  }
+
+  let frontier = frontierSeeds;
+  let remaining = otherCandidates;
+  while (frontier.length > 0 && remaining.length > 0) {
+    const nextFrontier: FrontierDoc[] = [];
+    const nextRemaining: typeof remaining = [];
+    for (const item of remaining) {
+      if (seenReal.has(item.walked.real)) continue;
+      const mentioned = frontier.some((doc) =>
+        textMentionsRelPath(doc.text, item.rel, skillNames, doc.dirPosix),
+      );
+      if (mentioned) {
+        if (!canUse(item.walked, uniqueSourceRoots)) continue;
+        seenReal.add(item.walked.real);
+        selected.push({ walked: item.walked, rel: item.rel, kind: "ref" });
+        nextFrontier.push({ dirPosix: dirPosixOf(item.rel), text: readStrippedSafe(item.walked.real) });
+      } else {
+        nextRemaining.push(item);
+      }
+    }
+    frontier = nextFrontier;
+    remaining = nextRemaining;
+  }
+
+  selected.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return selected;
+}
+
 /**
  * Deterministic additional in-skill files loaded during a full skill run:
  *   - every Markdown file under sections/ inside the skill directory, plus
@@ -705,82 +856,58 @@ function collectFullRunExtraRefs(
   const ctx = sourceCtx ?? buildSkillSourceContext(billedRoot);
   const extraRoots = path.basename(skillMdReal) === "SKILL.md" ? [path.dirname(skillMdReal)] : [];
   const { uniqueSourceRoots, sectionsAllowedRoots } = skillAllowedRoots(ctx, skillRealDir, skillNames, extraRoots);
-  const seenReal = new Set<string>([skillMdReal]);
-  const newTexts: string[] = [stripMarkdownFences(skillMdText)];
 
+  const preambleAllowedRoots = [
+    ...new Set(
+      [
+        ...sectionsAllowedRoots,
+        realDirectory(path.join(ctx.rootReal, "sections")),
+        ctx.checkout ? realDirectory(path.join(ctx.checkout, "sections")) : undefined,
+      ].filter((d): d is string => d !== undefined),
+    ),
+  ];
+  const forcedSeeds: { relPosix: string; real: string }[] = [];
   if (forcedPreamble && !forcedPreamble.missing) {
-    const abs = path.join(skillDir, forcedPreamble.path);
-    seenReal.add(tryRealpath(abs));
-    newTexts.push(readStrippedSafe(abs));
+    const real = tryRealpath(path.join(skillDir, forcedPreamble.path));
+    if (path.basename(real) === "preamble.md" && preambleAllowedRoots.some((r) => encloses(r, real))) {
+      forcedSeeds.push({
+        relPosix: forcedPreamble.path.split(path.sep).join("/"),
+        real,
+      });
+    }
   }
   for (const r of forcedRefs) {
     if (r.missing) continue;
-    const abs = path.join(skillDir, r.path);
-    seenReal.add(tryRealpath(abs));
-    newTexts.push(readStrippedSafe(abs));
-  }
-
-  const walked = walkMdFiles(skillDir, { billedRoot, skipNestedSkills: true });
-  const sectionCandidates: { walked: WalkedFile; rel: string }[] = [];
-  const otherCandidates: { walked: WalkedFile; rel: string }[] = [];
-  for (const w of walked) {
-    const rel = path.relative(skillDir, w.path).split(path.sep).join("/");
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-    if (isExcludedFromFullRun(rel)) continue;
-    if (seenReal.has(w.real)) continue;
-    if (rel.startsWith("sections/")) {
-      if (!sectionsAllowedRoots.some((r) => encloses(r, w.real))) continue;
-      sectionCandidates.push({ walked: w, rel });
-    } else {
-      if (!uniqueSourceRoots.some((r) => encloses(r, w.real))) continue;
-      otherCandidates.push({ walked: w, rel });
+    const real = tryRealpath(path.join(skillDir, r.path));
+    if (uniqueSourceRoots.some((root) => encloses(root, real)) && !isCanonicalTargetExcluded(real, uniqueSourceRoots)) {
+      forcedSeeds.push({
+        relPosix: r.path.split(path.sep).join("/"),
+        real,
+      });
     }
   }
 
-  const extra: FullRunRefEntry[] = [];
-  for (const { walked: w, rel } of sectionCandidates) {
-    if (seenReal.has(w.real)) continue;
-    seenReal.add(w.real);
+  const selected = selectFullRunExtraFiles({
+    skillDir,
+    skillMdReal,
+    skillMdText,
+    skillNames,
+    forcedSeeds,
+    billedRoot,
+    uniqueSourceRoots,
+    sectionsAllowedRoots,
+  });
+
+  return selected.map(({ walked: w, rel, kind }) => {
     const bytes = bytesOf(w.real) ?? w.size;
-    extra.push({
+    return {
       path: rel,
       bytes,
       tokens: tokensOf(w.path, bytes),
       missing: false,
-      kind: "section",
-    });
-    newTexts.push(readStrippedSafe(w.real));
-  }
-
-  let frontier = newTexts;
-  let remaining = otherCandidates;
-  while (frontier.length > 0 && remaining.length > 0) {
-    const corpus = frontier.join("\n");
-    const nextFrontier: string[] = [];
-    const nextRemaining: typeof remaining = [];
-    for (const item of remaining) {
-      if (seenReal.has(item.walked.real)) continue;
-      if (textMentionsRelPath(corpus, item.rel, skillNames)) {
-        seenReal.add(item.walked.real);
-        const bytes = bytesOf(item.walked.real) ?? item.walked.size;
-        extra.push({
-          path: item.rel,
-          bytes,
-          tokens: tokensOf(item.walked.path, bytes),
-          missing: false,
-          kind: "ref",
-        });
-        nextFrontier.push(readStrippedSafe(item.walked.real));
-      } else {
-        nextRemaining.push(item);
-      }
-    }
-    frontier = nextFrontier;
-    remaining = nextRemaining;
-  }
-
-  extra.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return extra;
+      kind,
+    };
+  });
 }
 
 export function parseSkill(
@@ -1679,77 +1806,39 @@ export function exactSendSetForMarkdown(
           uniqueSourceRoots.map((r) => realDirectory(path.join(r, "sections")) ?? path.join(r, "sections")),
         ),
       ];
-      const preambleSectionsRoots = [
-        ...new Set(
-          [
-            ...sectionsAllowedRoots,
-            realDirectory(path.join(rootReal, "sections")),
-            checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
-          ].filter((d): d is string => d !== undefined),
-        ),
-      ];
-
-      const visitedForText = new Set<string>([skillMdReal]);
-      const frontierTexts: string[] = [stripMarkdownFences(text)];
+      const forcedSeeds: { relPosix: string; real: string }[] = [];
       if (preamble && !preamble.missing) {
         const preambleReal = tryRealpath(path.join(dir, preamble.path));
-        if (approvedReal.has(preambleReal) && !visitedForText.has(preambleReal)) {
-          visitedForText.add(preambleReal);
-          frontierTexts.push(readStrippedSafe(preambleReal));
+        if (approvedReal.has(preambleReal)) {
+          forcedSeeds.push({ relPosix: preamble.path.split(path.sep).join("/"), real: preambleReal });
         }
       }
       for (const relRef of extractForcedRefPaths(text)) {
         const refReal = tryRealpath(path.resolve(dir, relRef));
-        if (approvedReal.has(refReal) && !visitedForText.has(refReal)) {
-          visitedForText.add(refReal);
-          frontierTexts.push(readStrippedSafe(refReal));
+        if (approvedReal.has(refReal)) {
+          forcedSeeds.push({ relPosix: relRef.split(path.sep).join("/"), real: refReal });
         }
       }
 
-      const walked = walkMdFiles(dir, { billedRoot: resolved, skipNestedSkills: true });
-      const sectionCandidates: { walked: WalkedFile; rel: string }[] = [];
-      const otherCandidates: { walked: WalkedFile; rel: string }[] = [];
-      for (const w of walked) {
-        const rel = path.relative(dir, w.path).split(path.sep).join("/");
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-        if (isExcludedFromFullRun(rel)) continue;
-        if (rel.startsWith("sections/")) sectionCandidates.push({ walked: w, rel });
-        else otherCandidates.push({ walked: w, rel });
-      }
-
-      for (const { walked: w, rel } of sectionCandidates) {
-        const approved = considerFile(w.path, false, (real) =>
-          rel === "sections/preamble.md"
-            ? path.basename(real) === "preamble.md" && preambleSectionsRoots.some((r) => encloses(r, real))
-            : sectionsAllowedRoots.some((r) => encloses(r, real)),
-        );
-        if (approved && !visitedForText.has(approved)) {
-          visitedForText.add(approved);
-          frontierTexts.push(readStrippedSafe(approved));
-        }
-      }
-
-      let frontier = frontierTexts;
-      let remaining = otherCandidates;
-      while (frontier.length > 0 && remaining.length > 0) {
-        const corpus = frontier.join("\n");
-        const nextFrontier: string[] = [];
-        const nextRemaining: typeof remaining = [];
-        for (const item of remaining) {
-          if (textMentionsRelPath(corpus, item.rel, skillNames)) {
-            const approved = considerFile(item.walked.path, false, (real) =>
-              uniqueSourceRoots.some((r) => encloses(r, real)),
-            );
-            if (approved && !visitedForText.has(approved)) {
-              visitedForText.add(approved);
-              nextFrontier.push(readStrippedSafe(approved));
-            }
-          } else {
-            nextRemaining.push(item);
+      const selected = selectFullRunExtraFiles({
+        skillDir: dir,
+        skillMdReal,
+        skillMdText: text,
+        skillNames,
+        forcedSeeds,
+        billedRoot: resolved,
+        uniqueSourceRoots,
+        sectionsAllowedRoots,
+        isApprovedReal: (real) => globalApproved.some((d) => encloses(d, real)),
+        onRefusedCandidate: (w) => {
+          if (!refusedReal.has(w.real)) {
+            refusedReal.add(w.real);
+            refused.push(w);
           }
-        }
-        frontier = nextFrontier;
-        remaining = nextRemaining;
+        },
+      });
+      for (const { walked: w } of selected) {
+        considerFile(w.path, false, () => true);
       }
     }
   }
