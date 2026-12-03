@@ -91,7 +91,7 @@ Roles:
                   A cross-family outside voice and a model under test in an eval
                   ignore it.
   escalation      Deterministic model routing for hard, broken or mission-critical
-                  work. Respects auto_escalate (default on) and provider fallback;
+                  work. Respects auto_escalate (default off) and provider fallback;
                   keeps gemini-4-carbon strictly in read-only audits.
 
 Classify (zero-LLM-token deterministic JSON on stdout):
@@ -105,7 +105,7 @@ Classify (zero-LLM-token deterministic JSON on stdout):
 Settings (gstack-config set|unset <key>):
   plan_review_tier       frontier | smart | host   (default frontier)
   implementation_tier    frontier | smart          (default smart)
-  auto_escalate          on | off                  (default on; GSTACK_AUTO_ESCALATE)
+  auto_escalate          on | off                  (default off; GSTACK_AUTO_ESCALATE)
   model_frontier_claude, model_frontier_openai,
   model_smart_claude, model_smart_openai           (default: shipped catalog ID)
   codex_effort           ${CODEX_EFFORT_LEVELS.join(' | ')}
