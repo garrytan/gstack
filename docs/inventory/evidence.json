@@ -511,9 +511,10 @@
     "runaway-stopper": {
       "status": "untested",
       "plan": "docs/evals/runaway-stopper-prereg.md",
-      "reason": "new skill (GST-1279): its detector is tested offline against real thread readings; whether the skill's actions and prevent defaults cut spend is not measured yet",
-      "owner": "GStack Minder (GSTA-36)",
-      "measure_by": "2026-11-24"
+      "reason": "detector is unit-tested offline against real thread readings; whether the skill's actions and prevention defaults reduce spend is not measured yet",
+      "owner": "gstack maintainers",
+      "measure_by": "2026-12-16",
+      "note": "Extended from 2026-11-24 because the paid evaluation has not been run yet. Before claiming evidence, lock docs/evals/runaway-stopper-prereg.md and run its masked 3-trial offline snapshot evaluation (skill vs plain no-gstack control across frontier models, >=90% action accuracy and >=20 points over control with zero decoy stops or rotations) plus two-week before/after weekly sweep token-growth and empty-wake tracking."
     },
     "write-skill": {
       "status": "untested",

@@ -73,7 +73,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Unattended runs: artifact contract](unattended.md) | reference | Contract for `GSTACK_SESSION_KIND=unattended` runs driven by a parent agent or CI workflow. |
 | [Working across agent systems](working-across-agent-systems.md) | how-to | Coordinate multiple agent platforms on one repository using one sender per boundary and PR-based replies. |
 | [Check a first version before its owner tries it](first-use-check.md) | how-to | Verify a first build with a second model family on the exact delivered target (`gstack-first-use`) before handoff. |
-| [The owner's answers](owner-answers.md) | reference | Record and look up prior owner decisions (`gstack-owner-answers`) so fresh sessions do not repeat questions. |
+| [Choice pages and choice IDs](choice-pages.md) | reference | Build and parse self-contained decision pickers (`gstack-choice-page`, `gstack-owner-brief render --html`) bound to choice IDs. |
 | [Writing pull requests and commits](writing-prs.md) | how-to | Plain-English rules for PR titles, three-line above-the-fold summaries, commits, and release notes. |
 | [Issue triage](triage.md) | how-to | Open, parked, and closed issue states, reporter expectations, and bot-identity commenting boundaries. |
 | [Flaky tests (`gstack-flaky`)](flaky.md) | how-to | Rerun failed JUnit tests once, record flaky passes to a ledger, and quarantine persistent flakes. |

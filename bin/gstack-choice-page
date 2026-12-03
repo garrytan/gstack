@@ -12,7 +12,7 @@
  * pick is the recommendation. `read` reads only a line carrying this ask's choice id (CHOICE_ID_MISMATCH for
  * another ask's id or none) and refuses one that names no pick; it prints each pick with its option name (and
  * source, from a blind key); when every choice has a recommendation, an unpicked choice reads as its
- * recommendation, as the page says. Format: docs/owner-answers.md#choice-pages.
+ * recommendation, as the page says. Format: docs/choice-pages.md#choice-pages.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -20,7 +20,7 @@ import { choiceMismatch, extractChoiceReply, labelledKey, readPicks, renderChoic
 import { EXIT } from '../lib/headless-artifacts';
 import { resultLine } from '../lib/result-codes';
 
-const HELP = `gstack-choice-page — a single-page picker with a Copy choices bar, and the reader for its pasted line (docs/owner-answers.md#choice-pages)
+const HELP = `gstack-choice-page — a single-page picker with a Copy choices bar, and the reader for its pasted line (docs/choice-pages.md#choice-pages)
 
   build --spec <spec.json> --html <out.html> [--choice-id <id>] [--blind --key <key.json>] [--json]
   read  --reply <text> (--spec <spec.json> [--choice-id <id>] | --key <key.json>) [--json]`;
