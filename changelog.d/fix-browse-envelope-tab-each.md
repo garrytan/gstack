@@ -1,0 +1,1 @@
+- Fixed `$B tab-each` handing every tab's title and URL to the agent without the untrusted content markers, so a page could put instructions in its title and have them read as trusted text. The whole result now arrives inside the same untrusted content envelope as `$B tabs`, and each tab's command output keeps its own checks.
