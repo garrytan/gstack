@@ -1012,7 +1012,6 @@
     "test/overlay-recording-order.test.ts": 23,
     "test/overlay-sdk-cancel-eof.test.ts": 122,
     "test/own-lines.test.ts": 352,
-    "test/owner-answers.test.ts": 2713,
     "test/owner-brief-contributor-banned.test.ts": 980,
     "test/paid-free-boundary.test.ts": 4560,
     "test/paid-orphan-tripwire.test.ts": 96,

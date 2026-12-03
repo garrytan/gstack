@@ -35,7 +35,7 @@ is the knob.
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
 with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).
 When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to bounded `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
-bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt out: `auto_escalate off`.
+bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt in: `auto_escalate on`.
 
 ### Ship control flow
 

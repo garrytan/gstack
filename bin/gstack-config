@@ -196,9 +196,9 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # Optional pins: model_frontier_claude, model_frontier_openai,
 # model_smart_claude and model_smart_openai. Leave pins absent for catalog defaults;
 # empty pins are invalid. gstack-models list prints copyable set/unset commands.
-# auto_escalate: on         # on | off. on: deterministic hard/broken/mission-critical
-#                           #   auto-escalation via gstack-models classify.
-#                           #   GSTACK_AUTO_ESCALATE=off overrides it per run.
+# auto_escalate: off        # on | off (default off). on: opt-in deterministic hard/broken/
+#                           #   mission-critical auto-escalation via gstack-models classify.
+#                           #   GSTACK_AUTO_ESCALATE=on overrides it per run.
 # agent_model: the model for gstack agents (lanes, subagents, reviewers): host,
 # a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon, carbon) or <provider>/<model>.
 # Absent = host. A preference, not a policy: gstack-models resolve --role agent.
@@ -410,7 +410,7 @@ lookup_default() {
     test_backend) echo "local" ;; # local | ubicloud — full unit/E2E tiers (plan E2)
     plan_review_tier) echo "frontier" ;; # frontier | smart | host — lib/model-policy.ts reads it strictly
     implementation_tier) echo "smart" ;; # frontier | smart
-    auto_escalate) echo "on" ;; # on | off — deterministic auto-escalation via gstack-models classify (docs/model-policy.md#auto-escalation)
+    auto_escalate) echo "off" ;; # on | off (default off) — opt-in deterministic auto-escalation via gstack-models classify (docs/model-policy.md#auto-escalation)
     model_frontier_claude|model_frontier_openai|model_smart_claude|model_smart_openai) echo "" ;; # empty = shipped catalog ID (gstack-models list)
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)

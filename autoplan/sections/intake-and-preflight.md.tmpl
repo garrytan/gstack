@@ -180,4 +180,4 @@ only CEO). Missing voices: N/A, never CONFIRMED. Skipped scope stays skipped.
 ### Auto-escalation preflight
 
 Run `~/.claude/skills/gstack/bin/gstack-models classify --paths <files>` (`--tag`, `--hops <n>`, `--eval-subject`).
-If `escalate: true`: run read-only `audit_models` (<5 USD in `spend_cap_usd`; skip outside on `--no-outside`/`codex_reviews: disabled`); record `build_model_id`, `parallel_slice_model_id` (`carbon` audit-only), `review_model_id`, `cap_usd`, `next_hops` (`--hops <next_hops>`, `max_hops: 2`), `tag` for post-approval build. Off: `auto_escalate off`.
+If `escalate: true`: run read-only `audit_models` (<5 USD in `spend_cap_usd`; skip outside on `--no-outside`/`codex_reviews: disabled`); record `build_model_id`, `parallel_slice_model_id` (`carbon` audit-only), `review_model_id`, `cap_usd`, `next_hops` (`--hops <next_hops>`, `max_hops: 2`), `tag` for post-approval build. Opt in: `auto_escalate on`.

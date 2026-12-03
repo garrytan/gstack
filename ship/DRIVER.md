@@ -45,7 +45,7 @@ Install check, this file.
 line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
 In-branch failures stop; after a repair rerun `--tests-only`.
 `requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: run eval selector + pre-merge (detached >30m); else `evals: none affected`.
-Auto-escalate: `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds
+Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.

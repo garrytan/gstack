@@ -215,18 +215,23 @@ retries in the cost per task, and price at list rates, never a billed figure.
 
 ## Auto-escalation
 
-Hard, mission-critical, or stuck tasks auto-escalate by default using a zero-LLM-token
+Opt-in auto-escalation routes hard, mission-critical, or stuck tasks using a zero-LLM-token
 deterministic classifier, `bin/gstack-models classify`. It reads no network, makes no
 model calls, writes nothing to disk, and prints deterministic JSON on stdout.
 
-### Configuration and opt-out
+### Configuration and opt-in
 
-Auto-escalation defaults to `on`. Disable it permanently or for one shell run:
+Auto-escalation defaults to `off` until paid solve-rate and cost-per-extra-solve
+measurements verify that escalated runs earn their extra spend under the formula above.
+Enable it permanently or for one shell run:
 
 ```bash
-gstack-config set auto_escalate off
-GSTACK_AUTO_ESCALATE=off "$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
+gstack-config set auto_escalate on
+GSTACK_AUTO_ESCALATE=on "$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
 ```
+
+Disable it again with `gstack-config set auto_escalate off`, `gstack-config unset auto_escalate`,
+or `GSTACK_AUTO_ESCALATE=off`.
 
 Invalid values for `auto_escalate` or `GSTACK_AUTO_ESCALATE` fail closed and preserve the
 stored setting.
@@ -275,7 +280,7 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 `trigger`, `escalate`, `audit_models`, `audit_model_ids`, `build_model`, `build_model_id`,
 `review_model`, `review_model_id`, `review_cross_family`, `cap_usd`, `max_hops`, `next_hops`,
 `tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`
-(`no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
+(`auto_escalate_disabled` when `auto_escalate` is `off` (the default); `no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
 when only a custom Anthropic Bedrock/Vertex/Foundry/base-URL or OpenAI `OPENAI_BASE_URL` /
 custom Codex `model_provider` endpoint is detected without `--providers`).
 Pass `--builder-provider <anthropic|openai|google>` when classifying an already-built diff so
