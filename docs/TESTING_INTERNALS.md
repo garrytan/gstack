@@ -171,12 +171,12 @@ Chromium can launch, so on an install where the best-effort Chromium step
 was skipped (`GSTACK_SKIP_PLAYWRIGHT=1`) or failed, these gates run and fail
 at browser launch instead of skipping. Fix the bootstrap (or move the binary
 aside) before running them locally; CI always installs Chromium first.
-`test/dom-dump-hygiene.test.ts` is the one free-suite case on the same leg: it
-runs `lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
-detector) inside a real Chromium page through the built browse binary, so it
-self-skips when the binary is absent and, because a cold Chromium launch is
-load-sensitive on a busy dev box, runs only in CI or on explicit opt-in
-(`GSTACK_DOM_DUMP_HYGIENE=1`).
+`test/dom-dump-hygiene.test.ts` is the free-suite case that exercises
+`lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
+detector) inside a real Chromium page, driven directly through Playwright
+rather than the browse daemon so sharded runs don't starve on daemon startup.
+It runs on POSIX whenever Playwright's Chromium binary (or `GSTACK_CHROMIUM_PATH`)
+is present on disk, and self-skips on Windows or when Chromium is not installed.
 
 **Free suite (`bun run test:free`).** `scripts/test-free-shards.ts` runs N
 concurrent shard processes (serial within each) with strict-output
@@ -655,7 +655,7 @@ The highest-precedence cause with evidence wins:
 
 A detector, harness or product fault is a human diagnosis, never a cause.
 Readers before this field accept the new records (a frozen v1 reader runs over
-them in `test/eval-store.test.ts`); an unknown cause from a newer gstack is
+them in `test/helpers/eval-store.test.ts`); an unknown cause from a newer gstack is
 rejected with `unknown failure_cause "<x>" (written by a newer gstack; update
 this checkout to read it)`.
 

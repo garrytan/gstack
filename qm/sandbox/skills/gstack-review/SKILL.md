@@ -79,7 +79,7 @@ To do this: use Grep to find all references to the sibling values (e.g., grep fo
 - Mismatched time windows between related features — one uses hourly buckets, another uses daily keys for the same data
 
 #### Timing-Dependent Tests
-- A diff that raises an existing timing bound or adds a retry to make a flake pass: the bound is not the cause; find the timing cause and fix that, with a test that fails on it first
+- A diff that raises an existing timing bound or adds a retry to make a flake pass: the bound is not the cause; reproduce the timing race with a test that fails on it first, distinguish a test waiting on the wrong signal (replace the bound or retry with an injected clock, synchronization barrier, or deterministic poll deadline) from product code signaling completion before its work settles (fix the product bug and keep the failing-first regression test)
 
 #### Type Coercion at Boundaries
 - Values crossing Ruby→JSON→JS boundaries where type could change (numeric vs string) — hash/digest inputs must normalize types

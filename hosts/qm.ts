@@ -148,7 +148,6 @@ QM_EDITION.skills.push(
         file: 'review/checklist.md', heading: 'Review Categories', level: 2,
         dropBlocks: ['gstack-timing-ok'],
         replaceText: [
-          ["route it to /investigate's flake recipe (timing flakes)", 'find the timing cause and fix that, with a test that fails on it first'],
           ['### Pass 1 — CRITICAL', '### Check first'],
           ['### Pass 2 — INFORMATIONAL', '### Then check'],
         ],
