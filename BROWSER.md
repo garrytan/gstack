@@ -1678,8 +1678,10 @@ $B tab-each "text"               # run "text" on every tab, return JSON
 `tab-each <command>` fans out a command across every open tab and returns a
 JSON object `{command,args,total,results}` — handy for "give me the text of
 every tab I have open." Tab titles and URLs come from the pages, so the object
-is wrapped in `--- BEGIN/END UNTRUSTED EXTERNAL CONTENT ---` lines; a script
-strips the first and last line before parsing.
+is wrapped in `--- BEGIN/END UNTRUSTED EXTERNAL CONTENT ---` lines. A script
+parses only the text between the `--- BEGIN UNTRUSTED EXTERNAL CONTENT` line
+and the `--- END UNTRUSTED EXTERNAL CONTENT ---` line, because a session notice
+or tab-recovery warning can come before the opening marker.
 
 ### Frames
 
