@@ -48,21 +48,15 @@ else
     echo "NO_CHECKPOINTS"
   else
     : "\${CURRENT_BRANCH:=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)}"
-    SAME=""; OTHER=""
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      b=$(grep -m1 '^branch:' "$f" 2>/dev/null | sed 's/^branch:[[:space:]]*//')
-      if [ -n "$CURRENT_BRANCH" ] && [ "$b" = "$CURRENT_BRANCH" ]; then
-        SAME="\${SAME}\${f}
-"
-      else
-        OTHER="\${OTHER}\${f}
-"
-      fi
-    done <<EOF
-$ALL
-EOF
-    FILES=$(printf '%s%s' "$SAME" "$OTHER" | grep -v '^[[:space:]]*$' | head -20)
+    ORDERED=$(printf '%s\\n' "$ALL" | CURRENT_BRANCH="$CURRENT_BRANCH" awk '
+      $0 == "" { next }
+      { f = $0; b = ""
+        while ((getline l < f) > 0) if (l ~ /^branch:/) { b = l; sub(/^branch:[[:space:]]*/, "", b); break }
+        close(f)
+        if (ENVIRON["CURRENT_BRANCH"] != "" && b == ENVIRON["CURRENT_BRANCH"]) same = same f "\\n"
+        else other = other f "\\n" }
+      END { printf "%s%s", same, other }')
+    FILES=$(printf '%s\\n' "$ORDERED" | grep -v '^[[:space:]]*$' | head -20)
     echo "$FILES"
   fi
 fi
