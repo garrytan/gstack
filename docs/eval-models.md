@@ -6,7 +6,7 @@ family") writes them as data in `.gstack/eval-models.json`. `gstack-eval-plan`
 checks every arm against them: `arms`, `dry-run`, `pilot start`, and every
 call row of `price-gate`. gstack never reads these rules from prose in
 `CLAUDE.md` or any other document. Plan: field list 2, W9
-(`docs/designs/field-list-2-2026-10-16/PLAN.md`).
+(`docs/archive/field-list-2-2026-10-16/PLAN.md`).
 
 ## The file
 

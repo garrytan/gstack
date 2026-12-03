@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { slugFromEnvironment } from '../bin-context';
 import { isRegistryUnavailable, loadRegistryFromBase, loadRegistryFromHead, type Registry } from '../regen';
 import { resolveStateRoot } from '../state-root';
-import { RESULT_CODES, TROUBLESHOOTING_DOC, resultLine } from '../result-codes';
+import { RESULT_CODES, resultCodeUrl, resultLine } from '../result-codes';
 import { runScriptSync, wtreeFingerprint, type InvocationOptions, type WtreeResult } from '../script-invocation';
 import { baseContainsHead } from '../default-base';
 import { policyUnavailableLine, resolveBaseBranch } from '../ship-policy';
@@ -99,7 +99,7 @@ export interface RefusalReport { code: ContextRefusal['code']; detail: string; f
 export function describeRefusal(refused: ContextRefusal, base: string, context = 'gstack-pregate'): RefusalReport {
   const { code, message } = refused;
   const row = RESULT_CODES[code];
-  const docs = `${TROUBLESHOOTING_DOC}#${row.anchor}`;
+  const docs = resultCodeUrl(code);
   if (code === 'POLICY_SOURCE_UNAVAILABLE' && !refused.fix) return { code, detail: message, fix: row.fix.replace('<base>', base), docs, line: policyUnavailableLine(context, base, message).replace('.gstack/ship-policy.json', 'pin files') };
   if (!refused.fix) return { code, detail: message, fix: row.fix, docs, line: resultLine(context, code, message) };
   return { code, detail: message, fix: refused.fix, docs, line: `${context}: ${row.summary.replace('.gstack/ship-policy.json', 'pin files')} (${message}); fix: ${refused.fix} (${code})` };

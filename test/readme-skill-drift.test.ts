@@ -17,7 +17,7 @@ const REMOVED_LINE = /\b(removed|deleted|cut)\b/i;
 export function slashCommands(text: string): { name: string; line: number; removed: boolean }[] {
   const out: { name: string; line: number; removed: boolean }[] = [];
   text.split('\n').forEach((l, i) => {
-    for (const m of l.matchAll(/(?:^|[\s(\[`'"])\/([a-z][a-z0-9-]*)(?![\w/-]|\.\w)/g)) out.push({ name: m[1]!, line: i + 1, removed: REMOVED_LINE.test(l) });
+    for (const m of l.matchAll(/(?:^|[\s(\[`'"])\/([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)(?![\w/-]|:[a-z]|\.\w)/g)) out.push({ name: m[1]!, line: i + 1, removed: REMOVED_LINE.test(l) });
   });
   return out;
 }
@@ -33,6 +33,17 @@ function shippedSkills(): Set<string> {
     if (!dir.isDirectory() || !fs.existsSync(file)) continue;
     const name = /^name:\s*(\S+)/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
     if (name) names.add(name);
+  }
+  const pluginsDir = path.join(ROOT, 'plugins');
+  if (fs.existsSync(pluginsDir)) {
+    for (const pdir of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+      if (!pdir.isDirectory()) continue;
+      const cmdsDir = path.join(pluginsDir, pdir.name, 'commands');
+      if (!fs.existsSync(cmdsDir)) continue;
+      for (const f of fs.readdirSync(cmdsDir, { withFileTypes: true })) {
+        if (f.isFile() && f.name.endsWith('.md')) names.add(`${pdir.name}:${f.name.slice(0, -3)}`);
+      }
+    }
   }
   return names;
 }
@@ -51,6 +62,10 @@ describe('front-door docs name only shipped skills', () => {
     expect(driftedCommands('See docs/skills.md, ~/.claude/skills/gstack, https://x.com/garrytan and /usr/local/bin/bun or /tmp/a.txt.', known)).toEqual([]);
     expect(driftedCommands('Run `/review`, then (/qa).', known)).toEqual([]);
     expect(driftedCommands('Install with `/plugin marketplace add garrytan/gstack`.', known)).toEqual([]);
+    const withPlugin = new Set([...known, 'gstack:gstack-setup']);
+    expect(driftedCommands('Run `/gstack:gstack-setup` inside Claude Code.', withPlugin)).toEqual([]);
+    expect(driftedCommands('Run `/gstack:missing-cmd` inside Claude Code.', withPlugin)).toEqual(['1: /gstack:missing-cmd']);
+    expect(driftedCommands('Use /cso: the security officer.', known)).toEqual(['1: /cso']);
   });
 
   // Value: protects=README and why-gstack never advertise a skill that no longer ships;

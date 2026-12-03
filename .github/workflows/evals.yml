@@ -236,7 +236,7 @@ jobs:
         run: |
           base="${BASE_SHA:-origin/${DEFAULT_BRANCH}}"
           ref="$base" file=.gstack/ship-policy.json policy=null
-          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
+          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
           listed=$(git ls-tree --full-tree "$ref" -- "$file") || read_failed "git ls-tree failed"
           if [ -n "$listed" ]; then
             for try in 1 2 3; do

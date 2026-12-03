@@ -302,7 +302,7 @@ went stale and conflicting, and started to look like junk.
   from GitHub and refuses while any is open, or while an issue in a working state (anything
   open but Backlog or Needs you) is still on the thread. It fails closed: stale, truncated or
   unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
-  refuse too ([troubleshooting](../../docs/troubleshooting.md#archive-reads-stale)).
+  refuse too ([troubleshooting](troubleshooting.md#archive-reads-stale)).
   Every run prints a handoff stub (each open PR's branch, head and CI at that head, and the
   open issues) to paste into a successor brief. When an issue list has more than one page,
   read every page into `issues`.
@@ -666,7 +666,7 @@ commits. Each PR merges at its own green head, and versions are set at release
    [the check](#no-orphaned-work).
 3. Release: before each regular stable cut (Monday and Thursday, 14:00 UTC), and in the same
    turn it lands a PR whose fragment carries `important:` (the READY says `rides the daily
-   cut`; [releases.md](../../docs/releases.md#the-daily-check)), the Captain runs
+   cut`; [release-cut.md](release-cut.md#the-daily-check)), the Captain runs
    `gstack-release-stamp open`, waits for the release PR's checks, then lands it with
    `gstack-ship-queue land --pr <n> --pin <head>` (no /gstack-ship receipt or READY note needed for a
    `release/<version>` head). The cut then tags the new version
@@ -681,7 +681,7 @@ What to do with each refusal (nothing was merged unless the code says so):
 | `QUEUE_RECEIPT_MISSING` / `QUEUE_RECEIPT_STALE` | lane | /gstack-ship at the pin |
 | `QUEUE_NOT_READY` | lane, or Captain | no READY note: `ready --pr <n> --no-screen` at the pin; `merge: train`: use the train; closed or retargeted PR: as named |
 | `QUEUE_LAND_CHECKS` | Captain, then lane | pending: `gstack-pr-wait <n> --until green` and rerun; red: back to the lane (rule 16 rerun for a flaky case); missing: dispatch the workflow on the branch |
-| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](../../docs/troubleshooting.md#queue-land-merged-checks)) |
+| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](troubleshooting.md#queue-land-merged-checks)) |
 | `QUEUE_LAND_NOT_CLEAN` | lane, or Captain | `CONFLICTING`, or the pin conflicts with main's tip on a stale base: the lane merges main (rule 19), /gstack-ship, `ready`; `UNKNOWN`: rerun in a minute |
 | `QUEUE_TRAIN_FROZEN` / `QUEUE_LAND_LOCKED` | Captain | finish the repair or the holder first. land takes over a lock whose land exited or expired by itself; a lock it refuses says why: a land still running (wait, or stop the process it names if stuck), another machine's land (rerun after the expiry it prints, or `--break-lock` once you know that land stopped), or a deliberate hold (release it as the `LOCK:` line says) |
 | `QUEUE_TRAIN_UNTRUSTED` | Captain | a fork head; rewrite on a crew branch |

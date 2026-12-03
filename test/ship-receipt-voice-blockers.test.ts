@@ -53,7 +53,7 @@ describe('GST-3075: the receipt counts the voices\' blockers and refuses one sti
     expect(loop).toMatchObject({ passes: 1, blocking_found: 1, rounds: 1, open: [FP] });
     expect(w.status).toBe(EXIT.refused);
     expect(w.err).toContain('(RECEIPT_BLOCKER_OPEN; ');
-    expect(w.err).toContain('docs/troubleshooting.md#receipt-blocker-open)');
+    expect(w.err).toContain('crew/docs/troubleshooting.md#receipt-blocker-open)');
     expect(w.err).toContain(FP);
     expect(w.out).toBe('');
     expect(body).toBe('## Summary\n');

@@ -74,7 +74,7 @@ same `thread.get`; when Capy reports only `cost.dollars`, the checked-in phase a
 costs, including the full-context re-bill after a gap over five minutes (about 40x a cached call,
 handoffs/GSTA-167/cache-probe.md). The first credits reading is the baseline; the `BUDGET:`,
 `BUDGET_FINAL:` and record-block lines print `credits=<used>` once one exists, and a reading below
-the last is refused like a token reading ([BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected)).
+the last is refused like a token reading ([BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected)).
 A successor thread's readings open a new epoch for credits as well as tokens
 ([Successor handoff](#successor-handoff)).
 
@@ -170,7 +170,7 @@ children it launched; you never pass `--reading`.
 
 **Anywhere else.** `--meter estimate` projects with the calibration and prints `meter=estimate`.
 With a cap set and no readable meter, start refuses
-([BUDGET_METER_UNAVAILABLE](troubleshooting.md#budget-meter-unavailable)).
+([BUDGET_METER_UNAVAILABLE](../crew/docs/troubleshooting.md#budget-meter-unavailable)).
 
 ## The BUDGET line
 
@@ -197,7 +197,7 @@ an incomplete close and a child's return; /gstack-ship's real terminal line stay
 ## Dispatches
 
 Under a cap, `gstack-review-log --start` refuses a dispatch without an unspent, one-shot
-reservation ([BUDGET_CHECK_SKIPPED](troubleshooting.md#budget-check-skipped)):
+reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped)):
 
 ```bash
 gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading <n>
@@ -260,7 +260,7 @@ line prints `call`, `call_floor` and `above_floor`, so each verdict can be check
    `/gstack-ship --continue <brief>` (`/gstack-ship` under `skill_prefix: true`; see
    [unattended.md](unattended.md#starting-a-child-agent-type-the-skill-first)).
 3. The child runs `verify-handoff` first; a moved pin refuses
-   ([HANDOFF_PIN_MOVED](troubleshooting.md#handoff-pin-moved)). It admits against its sub-cap
+   ([HANDOFF_PIN_MOVED](../crew/docs/troubleshooting.md#handoff-pin-moved)). It admits against its sub-cap
    with child_used = its own counter's reading − its reading at `verify-handoff` (a parent-metered
    Capy child takes no reading, never delegates on an unknown charge, and returns `METER: parent`,
    so `reconcile` charges the parent's counter delta since `handoff`) and is the only
@@ -346,7 +346,7 @@ epoch's baseline, or it would count the thread's whole counter as the run's use.
 mirrored to a private Drive checkpoint (`GSTACK_SHIP_BUDGET_CHECKPOINT_DIR`, else the
 project-user Drive folder on Capy) bound to the run id and their hashes, so after a machine
 change `resume --run <id>` restores both. A corrupt ledger
-([BUDGET_LEDGER_INVALID](troubleshooting.md#budget-ledger-invalid)) is rebuilt from the
+([BUDGET_LEDGER_INVALID](../crew/docs/troubleshooting.md#budget-ledger-invalid)) is rebuilt from the
 record's block with `--rebuild-from-record`; open reservations are then charged as unknown.
 
 ### A stopped run whose ledger is closed
@@ -395,7 +395,7 @@ spend on the previous counter, so settle it with `settle --reservation <id> --di
 on that counter once they finish, then resume. `resume --rebuild-from-record` takes the same flags: with the ledger intact it opens the
 epoch as above, and a rebuilt ledger starts at the successor's readings with the record's `used` and
 `credits` carried. Within one epoch nothing changes: a reading below the last is still refused
-([BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected)), and the same thread resumes
+([BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected)), and the same thread resumes
 without `--meter-source` (or with the source the run recorded).
 
 ## Calibration
@@ -448,11 +448,11 @@ stop rules) before claiming a saving from the cap or from delegation.
 
 ## Result codes
 
-[BUDGET_CAP_REACHED](troubleshooting.md#budget-cap-reached) ·
-[BUDGET_READING_MISSING](troubleshooting.md#budget-reading-missing) ·
-[METER_SCOPE_PARENT](troubleshooting.md#meter-scope-parent) ·
-[BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected) ·
-[BUDGET_METER_UNAVAILABLE](troubleshooting.md#budget-meter-unavailable) ·
-[BUDGET_LEDGER_INVALID](troubleshooting.md#budget-ledger-invalid) ·
-[BUDGET_CHECK_SKIPPED](troubleshooting.md#budget-check-skipped) ·
-[HANDOFF_PIN_MOVED](troubleshooting.md#handoff-pin-moved)
+[BUDGET_CAP_REACHED](../crew/docs/troubleshooting.md#budget-cap-reached) ·
+[BUDGET_READING_MISSING](../crew/docs/troubleshooting.md#budget-reading-missing) ·
+[METER_SCOPE_PARENT](../crew/docs/troubleshooting.md#meter-scope-parent) ·
+[BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected) ·
+[BUDGET_METER_UNAVAILABLE](../crew/docs/troubleshooting.md#budget-meter-unavailable) ·
+[BUDGET_LEDGER_INVALID](../crew/docs/troubleshooting.md#budget-ledger-invalid) ·
+[BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped) ·
+[HANDOFF_PIN_MOVED](../crew/docs/troubleshooting.md#handoff-pin-moved)

@@ -1,6 +1,6 @@
 name: Stable release
 # Tags the newest green commit on main as v<VERSION>, publishes the GitHub
-# Release, and fast-forwards refs/heads/stable to it (docs/releases.md). Team
+# Release, and fast-forwards refs/heads/stable to it (crew/docs/release-cut.md). Team
 # installs follow stable, so this is the only thing that moves them. Runs
 # every day at 14:00 UTC as the daily check (crew/scripts/release-cadence.ts, R74):
 # it cuts when a gated change stable lacks carries an important: changelog
@@ -50,7 +50,7 @@ on:
         type: string
         default: ''
       benchmark_waiver:
-        description: 'Hand cut past a weekly benchmark HOLD: why the measured drop is accepted or explained; written to the tag message (docs/releases.md#weekly-benchmark); not with daily'
+        description: 'Hand cut past a weekly benchmark HOLD: why the measured drop is accepted or explained; written to the tag message (crew/docs/release-cut.md#weekly-benchmark); not with daily'
         type: string
         default: ''
       daily:

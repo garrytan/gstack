@@ -508,13 +508,6 @@ Also when running targeted E2E tests to debug failures:
 - Never `pkill` running eval processes and restart — you lose results and waste money
 - One clean run beats three killed-and-restarted runs
 
-## Publishing native OpenClaw skills to ClawHub
-
-Native OpenClaw skills live in `openclaw/skills/gstack-openclaw-*/SKILL.md`.
-The command is `clawhub publish` (NOT `clawhub skill publish`) — full
-workflow, auth, and verification:
-[docs/OPENCLAW_PUBLISHING.md](docs/OPENCLAW_PUBLISHING.md).
-
 ## Deploying to the active skill
 
 The active skill lives at `~/.claude/skills/gstack/`. After making changes:

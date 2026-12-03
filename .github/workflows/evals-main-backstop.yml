@@ -11,7 +11,7 @@ name: Main backstop gate
 # The verdict is published on the commit as the main-backstop check run
 # (success when a green train covers the tree or the backstop gated it green,
 # neutral when the push was superseded or deferred, failure when it froze the
-# queue or could not finish); the stable release reads it (docs/releases.md).
+# queue or could not finish); the stable release reads it (crew/docs/release-cut.md).
 #
 # Once main's policy declares a `release_gate` block, the release gate
 # (release-gate.yml, every 8 hours) gates main instead and this backstop stands
@@ -54,7 +54,7 @@ jobs:
         id: policy
         run: |
           ref="$GITHUB_SHA" file=.gstack/ship-policy.json policy=null
-          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
+          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
           listed=$(git ls-tree --full-tree "$ref" -- "$file") || read_failed "git ls-tree failed"
           if [ -n "$listed" ]; then
             for try in 1 2 3; do

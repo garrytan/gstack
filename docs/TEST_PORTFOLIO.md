@@ -31,7 +31,7 @@ These are distinct scenario dimensions, not repeated work to delete.
 
 A captured paid failure becomes one row (a `describe` block or table entry) in its detector's owner test,
 never a new per-incident file; `test/test-of-test-ratchet.test.ts` enforces this. Owners after the
-2026-09 audit ([evidence](test-audit-2026-09.md)):
+2026-09 audit ([evidence](archive/test-audit-2026-09.md)):
 
 | Detector | Owner test |
 | --- | --- |

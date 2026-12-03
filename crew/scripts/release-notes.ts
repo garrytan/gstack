@@ -1,5 +1,5 @@
 /**
- * Release notes for a cut (crew/scripts/release-cut.ts, docs/releases.md#release-notes): every change in the
+ * Release notes for a cut (crew/scripts/release-cut.ts, crew/docs/release-cut.md#release-notes): every change in the
  * CHANGELOG versions a release ships, one line each, grouped under What's new, Fixes and Changes for
  * maintainers, with a link to the pull request that made it.
  *

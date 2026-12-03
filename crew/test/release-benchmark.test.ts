@@ -1,5 +1,5 @@
 /**
- * release-benchmark (free): the stable cut reads gstack-evals' weekly benchmark records (docs/releases.md#weekly-benchmark).
+ * release-benchmark (free): the stable cut reads gstack-evals' weekly benchmark records (crew/docs/release-cut.md#weekly-benchmark).
  * Records here have the shape gstack-evals' lanes/weekly-stable/read.ts weekRecord writes (schema 1). The newest record
  * by run start that is not INCOMPLETE decides; a HOLD never goes stale; with the hold switched on, urgent cuts pass, a
  * regular cut waits, the 7-day forced cut goes red and a hand cut is refused (Garry's "Do it", 2026-11-23).

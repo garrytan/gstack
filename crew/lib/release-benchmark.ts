@@ -1,5 +1,5 @@
 /**
- * release-benchmark: the stable cut reads gstack-evals' weekly benchmark (docs/releases.md#weekly-benchmark).
+ * release-benchmark: the stable cut reads gstack-evals' weekly benchmark (crew/docs/release-cut.md#weekly-benchmark).
  * Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" gstack-evals measures the release
  * candidate against stable and no gstack every Friday night (from 22:00 UTC) and publishes weekly.json on a GitHub release tagged
  * weekly-<yyyy>-w<nn> (-r<k> for a re-measure or correction; lanes/weekly-stable in garrytan/gstack-evals). The
@@ -99,12 +99,12 @@ export function benchmarkStatus(o: { read: Records; git: Git; candidate: string;
   }
   const held = r.candidate.sha;
   if (!o.git(['cat-file', '-e', held + '^{commit}']).ok) return { state: 'unreadable', line: 'BENCHMARK: unreadable (the held commit ' + held.slice(0, 12) + ' is not in this clone) ' + summary(r) + mode, record: r };
-  if (o.stable && o.git(['merge-base', '--is-ancestor', held, o.stable]).ok) return { state: 'clear', line: 'BENCHMARK: ' + summary(r) + '; the held commit is already on stable, so GStack Minder picks fix-forward or rollback (docs/releases.md#rolling-stable-back)' + later + mode, record: r };
+  if (o.stable && o.git(['merge-base', '--is-ancestor', held, o.stable]).ok) return { state: 'clear', line: 'BENCHMARK: ' + summary(r) + '; the held commit is already on stable, so GStack Minder picks fix-forward or rollback (crew/docs/release-cut.md#rolling-stable-back)' + later + mode, record: r };
   if (!o.git(['merge-base', '--is-ancestor', held, o.candidate]).ok) return { state: 'clear', line: 'BENCHMARK: ' + summary(r) + '; the candidate ' + o.candidate.slice(0, 12) + ' does not contain the held commit' + later + mode, record: r };
   return { state: 'hold', line: 'BENCHMARK: ' + summary(r) + later + mode, record: r };
 }
 
-const WAIVE = "a later weekly record on a newer commit replaces the HOLD; or revert, or cut by hand: gh workflow run weekly-release.yml -f ref=<sha> -f benchmark_waiver='<why>' -f dry_run=false (docs/releases.md#weekly-benchmark)";
+const WAIVE = "a later weekly record on a newer commit replaces the HOLD; or revert, or cut by hand: gh workflow run weekly-release.yml -f ref=<sha> -f benchmark_waiver='<why>' -f dry_run=false (crew/docs/release-cut.md#weekly-benchmark)";
 
 /**
  * What the cut does about the status (Garry's "Do it", 2026-11-23: A1 to E1). trigger is the daily check's trigger,

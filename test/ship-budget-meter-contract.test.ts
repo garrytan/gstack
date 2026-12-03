@@ -34,11 +34,12 @@ describe('the Capy meter is the agent\'s own jam counter', () => {
   // Value: protects=every place that tells the agent how to read the meter names its own jam, so prose and contract agree; fails_when=a section, the Capy skill, docs/ship-budget.md or the troubleshooting fix still reads thread_id "this";
   //   why_new=the contract test above reads only lib; seam=none; no_claim=the agent finds its jam id
   test('the budget prose reads the agent\'s own jam counter, never thread_id "this"', () => {
-    for (const rel of ['ship/sections/budget-handoff.md.tmpl', 'capy/skill/gstack/SKILL.md', 'docs/ship-budget.md', 'docs/troubleshooting.md']) {
+    for (const rel of ['ship/sections/budget-handoff.md.tmpl', 'capy/skill/gstack/SKILL.md', 'docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
       const text = read(rel);
       expect(text, rel).not.toContain('thread_id: "this"');
       expect(text, rel).toMatch(/thread_id: "<(?:this agent's|your) own jam id>"/);
     }
+    expect(read('docs/troubleshooting.md'), 'docs/troubleshooting.md').not.toContain('thread_id: "this"');
     const capy = read('capy/skill/gstack/SKILL.md');
     expect(capy.slice(capy.indexOf('Token caps on /gstack-ship'), capy.indexOf('/ship reviewers on Capy'))).toMatch(/own jam id/);
   });

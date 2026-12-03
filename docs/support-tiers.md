@@ -10,7 +10,7 @@ gstack has two support tiers. Full support gets the whole test suite, paid evals
 
 ## Minimal support
 
-- **Windows** (Git Bash or MSYS): with a default Git for Windows install, `./setup` installs, and the core skills start without errors. The core skills are `/gstack-ship`, `/review`, `/qa-only` and `/browse` on gstack's own browser. One required CI job, `windows-smoke`, checks this on every pull request (see Windows CI below).
+- **Windows** (Git Bash or MSYS): with a default Git for Windows install, `./setup` installs Core-10 and the `windows-smoke` check verifies setup plus `bin/gstack-skill-start` for Core-10 skills `/gstack-ship` and `/review` alongside opt-in `/qa-only` (`dev-tools` pack) and `/browse` (`browser` pack, on gstack's own browser). That one required CI job runs on every pull request (see Windows CI below).
 - **Gemini models:** the core workflows run to the end without errors when Gemini is the host agent or a reviewer. We check this by hand or with one cheap smoke run, not with an eval cell.
 
 That is the whole promise. Other skills, non-default shell settings and speed are not covered.

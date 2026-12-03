@@ -261,6 +261,6 @@ describe('/gstack-ship Step 11: the Codex block\'s closing OUTSIDE_STATUS line (
     const file = path.join(p.out, 'outside-voice.json');
     fs.writeFileSync(file, '{"stale":true}\n');
     const v = dispatch(['verify', '--ledger', p.ledger, '--outside-voice-out', file]);
-    expect([v.status, v.stdout, fs.existsSync(file)]).toEqual([1, expect.stringContaining('docs/troubleshooting.md#outside-voice-record-withheld'), false]);
+    expect([v.status, v.stdout, fs.existsSync(file)]).toEqual([1, expect.stringContaining('crew/docs/troubleshooting.md#outside-voice-record-withheld'), false]);
   }, 60_000);
 });

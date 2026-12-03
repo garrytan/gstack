@@ -1,5 +1,5 @@
 /**
- * release-cadence (free): the daily stable check (docs/releases.md#the-daily-check, R74). decideDaily is
+ * release-cadence (free): the daily stable check (crew/docs/release-cut.md#the-daily-check, R74). decideDaily is
  * the decision table; importantChanges reads important: fragments from the commits that added them;
  * planDaily wires both to planRelease against a real git origin with gh faked.
  */

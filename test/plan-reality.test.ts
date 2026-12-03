@@ -259,7 +259,7 @@ describe('rendered templates carry the contract', () => {
     expect(pregate).toContain('`incomplete`');
   });
   test('the two result codes have troubleshooting anchors', () => {
-    const doc = read('docs/troubleshooting.md');
+    const doc = read('crew/docs/troubleshooting.md');
     for (const code of ['REALITY_ROW_MISSING', 'REALITY_RECEIPT_MISSING'] as const) {
       expect(doc).toContain(`<a id="${RESULT_CODES[code].anchor}"></a>`);
     }
@@ -334,7 +334,7 @@ describe('field wave item 12: a receipt per measured number, the rule text for a
   });
 
   test('false-positive bound: the field-wave plan itself raises only a small, pinned count', () => {
-    const text = fs.readFileSync(path.join(ROOT, 'docs', 'designs', 'GSTACK_FIELD_WAVE_2026_10_12.md'), 'utf8');
+    const text = fs.readFileSync(path.join(ROOT, 'docs', 'archive', 'GSTACK_FIELD_WAVE_2026_10_12.md'), 'utf8');
     const r = checkPlanReality(extractHeading(text, 'Implementation plan')!);
     expect(r.unquoted).toEqual([]);
     expect(r.unreceipted_numbers.length).toBeGreaterThan(0);

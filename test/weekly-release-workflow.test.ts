@@ -1,5 +1,5 @@
 /**
- * weekly-release.yml ("Stable release", free): the daily check's wiring (docs/releases.md#the-daily-check). The
+ * weekly-release.yml ("Stable release", free): the daily check's wiring (crew/docs/release-cut.md#the-daily-check). The
  * cut job runs only off main, for the schedule and a dispatch, with the token
  * scoped to the tag, the stable branch and the release; a pull request that
  * touches the release tooling runs the dry run against main read-only; a

@@ -94,6 +94,12 @@ export interface MarkdownSkillRow {
   missingForced: string[];
   invokedBytes: number;
   invokedTokens: number;
+  fullRunBytes: number;
+  fullRunTokens: number;
+  fullRunExtraSections: number;
+  fullRunExtraRefs: number;
+  fullRunExtraBytes: number;
+  fullRunExtraTokens: number;
   reRead10Tokens: number;
   reRead25Tokens: number;
   measured: MeasuredSkillEntry | null;
@@ -108,6 +114,11 @@ export interface PackSummary {
   medianInvokedTokens: number;
   maxInvokedTokens: number;
   maxInvokedSkill: string | null;
+  fullRunBytes: number;
+  fullRunTokens: number;
+  medianFullRunTokens: number;
+  maxFullRunTokens: number;
+  maxFullRunSkill: string | null;
 }
 
 export interface ContextBillTableData {
@@ -131,6 +142,7 @@ export interface ContextBillTableData {
   optInSummary: PackSummary;
   totalSummary: PackSummary;
   topHeavy: MarkdownSkillRow[];
+  topHeavyFullRun: MarkdownSkillRow[];
   footnotes: HistoricalFootnote[];
 }
 
@@ -355,6 +367,8 @@ function summarizeRows(rows: readonly MarkdownSkillRow[]): PackSummary {
   const passiveTokens = rows.reduce((n, r) => n + r.passiveTokens, 0);
   const invokedBytes = rows.reduce((n, r) => n + r.invokedBytes, 0);
   const invokedTokens = rows.reduce((n, r) => n + r.invokedTokens, 0);
+  const fullRunBytes = rows.reduce((n, r) => n + r.fullRunBytes, 0);
+  const fullRunTokens = rows.reduce((n, r) => n + r.fullRunTokens, 0);
   if (count === 0) {
     return {
       count: 0,
@@ -365,18 +379,35 @@ function summarizeRows(rows: readonly MarkdownSkillRow[]): PackSummary {
       medianInvokedTokens: 0,
       maxInvokedTokens: 0,
       maxInvokedSkill: null,
+      fullRunBytes: 0,
+      fullRunTokens: 0,
+      medianFullRunTokens: 0,
+      maxFullRunTokens: 0,
+      maxFullRunSkill: null,
     };
   }
   const sortedInv = [...rows].sort((a, b) => a.invokedTokens - b.invokedTokens || cmpPosix(a.id, b.id));
+  const sortedFull = [...rows].sort((a, b) => a.fullRunTokens - b.fullRunTokens || cmpPosix(a.id, b.id));
   const mid = Math.floor(count / 2);
   const medianInvokedTokens =
     count % 2 === 1
       ? sortedInv[mid].invokedTokens
       : Math.round((sortedInv[mid - 1].invokedTokens + sortedInv[mid].invokedTokens) / 2);
+  const medianFullRunTokens =
+    count % 2 === 1
+      ? sortedFull[mid].fullRunTokens
+      : Math.round((sortedFull[mid - 1].fullRunTokens + sortedFull[mid].fullRunTokens) / 2);
   const heaviest = rows.reduce((best, r) =>
     r.invokedTokens > best.invokedTokens ||
     (r.invokedTokens === best.invokedTokens &&
       (r.invokedBytes > best.invokedBytes || (r.invokedBytes === best.invokedBytes && cmpPosix(r.id, best.id) < 0)))
+      ? r
+      : best,
+  );
+  const heaviestFull = rows.reduce((best, r) =>
+    r.fullRunTokens > best.fullRunTokens ||
+    (r.fullRunTokens === best.fullRunTokens &&
+      (r.fullRunBytes > best.fullRunBytes || (r.fullRunBytes === best.fullRunBytes && cmpPosix(r.id, best.id) < 0)))
       ? r
       : best,
   );
@@ -389,6 +420,11 @@ function summarizeRows(rows: readonly MarkdownSkillRow[]): PackSummary {
     medianInvokedTokens,
     maxInvokedTokens: heaviest.invokedTokens,
     maxInvokedSkill: heaviest.displayName,
+    fullRunBytes,
+    fullRunTokens,
+    medianFullRunTokens,
+    maxFullRunTokens: heaviestFull.fullRunTokens,
+    maxFullRunSkill: heaviestFull.displayName,
   };
 }
 
@@ -512,6 +548,11 @@ export function buildContextBillTableData(
       ...skill.forcedRefs.filter((r) => r.missing).map((r) => r.path),
     ];
     const invokedTokens = Math.round(skill.invokedTokens);
+    const fullRunTokens = Math.round(skill.fullRunTokens);
+    const fullRunExtraSections = skill.fullRunExtraRefs.filter((r) => r.kind === "section").length;
+    const fullRunExtraRefs = skill.fullRunExtraRefs.filter((r) => r.kind === "ref").length;
+    const fullRunExtraBytes = Math.max(0, skill.fullRunBytes - skill.invokedBytes);
+    const fullRunExtraTokens = Math.max(0, fullRunTokens - invokedTokens);
     return {
       id,
       skillName,
@@ -528,6 +569,12 @@ export function buildContextBillTableData(
       missingForced,
       invokedBytes: skill.invokedBytes,
       invokedTokens,
+      fullRunBytes: skill.fullRunBytes,
+      fullRunTokens,
+      fullRunExtraSections,
+      fullRunExtraRefs,
+      fullRunExtraBytes,
+      fullRunExtraTokens,
       reRead10Tokens: invokedTokens * RE_READ_TURNS[0],
       reRead25Tokens: invokedTokens * RE_READ_TURNS[1],
       measured: lookupMeasured(measuredIndex, id, skillName),
@@ -580,6 +627,9 @@ export function buildContextBillTableData(
     optInSummary: summarizeRows(optInRows),
     totalSummary: summarizeRows(rows),
     topHeavy: rows.slice(0, 10),
+    topHeavyFullRun: [...rows]
+      .sort((a, b) => b.fullRunTokens - a.fullRunTokens || b.fullRunBytes - a.fullRunBytes || cmpPosix(a.id, b.id))
+      .slice(0, 10),
     footnotes: loadedMeasured.ledger?.footnotes ?? [],
   };
 }
@@ -644,17 +694,29 @@ function formatInvokedBreakdown(row: MarkdownSkillRow, exact: boolean): string {
   return parts.length ? `${base}; ${parts.join(", ")}` : base;
 }
 
+function formatFullRunBreakdown(row: MarkdownSkillRow, exact: boolean): string {
+  const parts: string[] = [];
+  if (row.fullRunExtraSections > 0) {
+    parts.push(`+${row.fullRunExtraSections} ${row.fullRunExtraSections === 1 ? "section" : "sections"}`);
+  }
+  if (row.fullRunExtraRefs > 0) {
+    parts.push(`+${row.fullRunExtraRefs} ${row.fullRunExtraRefs === 1 ? "ref" : "refs"}`);
+  }
+  const base = fmtSizeCell(row.fullRunBytes, row.fullRunTokens, exact);
+  return parts.length ? `${base}; ${parts.join(", ")}` : base;
+}
+
 function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   const { exact } = data;
   const lines: string[] = [
     "# Per-skill context bill",
     "",
-    "Per-skill entry-file token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, " +
-      "entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references; excludes deferred `sections/*.md` loaded after entry), entry-file cumulative cached " +
-      "re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
+    "Per-skill token cost for every shipped top-level Claude-host gstack skill (non-Claude-host-only skills such as `/claude-code` have no top-level `SKILL.md` here): passive frontmatter loaded at session start, " +
+      "entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), **Full run** (entry payload plus all remaining `sections/**/*.md` and transitively referenced in-skill `.md` files read during execution, deduplicated), " +
+      "entry-file cumulative cached re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
     "",
-    "Generated deterministically by `bin/gstack-context-bill --write docs/context-bill.md` and verified in CI by " +
-      "`bin/gstack-context-bill --check docs/context-bill.md`.",
+    "Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md` and verified in CI by " +
+      "`bun --no-env-file --config=/dev/null bin/gstack-context-bill --check docs/context-bill.md`.",
     "",
   ];
   const tokenLine = exact
@@ -675,12 +737,14 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
     const s = data.totalSummary;
     const heaviest =
       s.maxInvokedSkill !== null ? `${fmtTokExactness(s.maxInvokedTokens, exact)} (${s.maxInvokedSkill})` : "—";
+    const heaviestFull =
+      s.maxFullRunSkill !== null ? `${fmtTokExactness(s.maxFullRunTokens, exact)} (${s.maxFullRunSkill})` : "—";
     lines.push(
       `## Selection summary (filtered to ${formatCodeSpan(data.filteredSkill)})`,
       "",
-      "| Scope | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |",
-      "|---|---:|---:|---:|---:|---:|",
-      `| **Selected skill** | ${s.count} | ${fmtSizeCell(s.passiveBytes, s.passiveTokens, exact)} | ${fmtSizeCell(s.invokedBytes, s.invokedTokens, exact)} | ${s.count ? fmtTokExactness(s.medianInvokedTokens, exact) : "—"} | ${heaviest} |`,
+      "| Scope | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|",
+      `| **Selected skill** | ${s.count} | ${fmtSizeCell(s.passiveBytes, s.passiveTokens, exact)} | ${fmtSizeCell(s.invokedBytes, s.invokedTokens, exact)} | ${s.count ? fmtTokExactness(s.medianInvokedTokens, exact) : "—"} | ${heaviest} | ${fmtSizeCell(s.fullRunBytes, s.fullRunTokens, exact)} | ${heaviestFull} |`,
       "",
     );
     return lines;
@@ -689,8 +753,8 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   lines.push(
     "## Summary totals",
     "",
-    "| Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |",
-    "|---|---:|---:|---:|---:|---:|",
+    "| Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |",
+    "|---|---:|---:|---:|---:|---:|---:|---:|",
   );
   const summaryRows: [string, PackSummary][] = [
     ["**Core (`core`)**", data.coreSummary],
@@ -700,8 +764,10 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
   for (const [label, s] of summaryRows) {
     const heaviest =
       s.maxInvokedSkill !== null ? `${fmtTokExactness(s.maxInvokedTokens, exact)} (${s.maxInvokedSkill})` : "—";
+    const heaviestFull =
+      s.maxFullRunSkill !== null ? `${fmtTokExactness(s.maxFullRunTokens, exact)} (${s.maxFullRunSkill})` : "—";
     lines.push(
-      `| ${label} | ${s.count} | ${fmtSizeCell(s.passiveBytes, s.passiveTokens, exact)} | ${fmtSizeCell(s.invokedBytes, s.invokedTokens, exact)} | ${s.count ? fmtTokExactness(s.medianInvokedTokens, exact) : "—"} | ${heaviest} |`,
+      `| ${label} | ${s.count} | ${fmtSizeCell(s.passiveBytes, s.passiveTokens, exact)} | ${fmtSizeCell(s.invokedBytes, s.invokedTokens, exact)} | ${s.count ? fmtTokExactness(s.medianInvokedTokens, exact) : "—"} | ${heaviest} | ${fmtSizeCell(s.fullRunBytes, s.fullRunTokens, exact)} | ${heaviestFull} |`,
     );
   }
   lines.push("");
@@ -740,15 +806,39 @@ function renderTopHeavySection(data: ContextBillTableData): string[] {
   const lines: string[] = [
     `## Top ${data.topHeavy.length} heaviest invoked bodies`,
     "",
-    "| Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | 10-turn re-read | 25-turn re-read |",
-    "|---:|---|---|---:|---:|---:|---:|---:|",
+    "| Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | Full run | 10-turn re-read | 25-turn re-read |",
+    "|---:|---|---|---:|---:|---:|---:|---:|---:|",
   ];
   data.topHeavy.forEach((r, idx) => {
     const forcedBytes = r.preambleBytes + r.forcedRefsBytes;
     const forcedTokens = r.preambleTokens + r.forcedRefsTokens;
     const forcedCell = forcedBytes > 0 ? fmtSizeCell(forcedBytes, forcedTokens, exact) : "0 B (0 tok)";
     lines.push(
-      `| ${idx + 1} | ${r.displayName} | ${r.pack} | ${fmtSizeCell(r.skillMdBytes, r.skillMdTokens, exact)} | ${forcedCell} | ${fmtSizeCell(r.invokedBytes, r.invokedTokens, exact)} | ${fmtTokExactness(r.reRead10Tokens, exact)} | ${fmtTokExactness(r.reRead25Tokens, exact)} |`,
+      `| ${idx + 1} | ${r.displayName} | ${r.pack} | ${fmtSizeCell(r.skillMdBytes, r.skillMdTokens, exact)} | ${forcedCell} | ${fmtSizeCell(r.invokedBytes, r.invokedTokens, exact)} | ${fmtSizeCell(r.fullRunBytes, r.fullRunTokens, exact)} | ${fmtTokExactness(r.reRead10Tokens, exact)} | ${fmtTokExactness(r.reRead25Tokens, exact)} |`,
+    );
+  });
+  lines.push("");
+  return lines;
+}
+
+function renderTopHeavyFullRunSection(data: ContextBillTableData): string[] {
+  const { exact } = data;
+  const lines: string[] = [
+    `## Top ${data.topHeavyFullRun.length} heaviest full runs`,
+    "",
+    "Ranked by full-run tokens descending: entry-file invoked body plus all remaining `sections/**/*.md` and transitively referenced in-skill `.md` files (deduplicated; see [Methodology](#methodology)).",
+    "",
+    "| Rank | Skill | Pack | Invoked body | Additional sections & refs | Full run |",
+    "|---:|---|---|---:|---:|---:|",
+  ];
+  data.topHeavyFullRun.forEach((r, idx) => {
+    const extraCount = r.fullRunExtraSections + r.fullRunExtraRefs;
+    const extraCell =
+      extraCount > 0
+        ? `${fmtSizeCell(r.fullRunExtraBytes, r.fullRunExtraTokens, exact)} (${extraCount} ${extraCount === 1 ? "file" : "files"})`
+        : "0 B (0 tok)";
+    lines.push(
+      `| ${idx + 1} | ${r.displayName} | ${r.pack} | ${fmtSizeCell(r.invokedBytes, r.invokedTokens, exact)} | ${extraCell} | ${fmtSizeCell(r.fullRunBytes, r.fullRunTokens, exact)} |`,
     );
   });
   lines.push("");
@@ -772,10 +862,12 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
     tableHeading,
     "",
     "Sorted by invoked body tokens descending (tie-broken by invoked bytes descending, then skill folder name). " +
-      `Cumulative re-read columns apply \`invoked_tokens × ${RE_READ_TURNS[0]}\` and \`invoked_tokens × ${RE_READ_TURNS[1]}\` to the entry-file invoked body only (excluding subsequent \`sections/*.md\` files loaded after skill entry, whether conditional or required once a workflow starts).`,
+      "`Invoked body` measures the entry payload (`SKILL.md` + forced `sections/preamble.md` + eager `references/*.md`). " +
+      "`Full run` adds every remaining `sections/**/*.md` in the skill folder plus every other in-skill `.md` file transitively referenced outside fenced code blocks (excluding `test/` fixtures and foreign host files, deduplicated by real path). " +
+      `Cumulative re-read columns apply \`invoked_tokens × ${RE_READ_TURNS[0]}\` and \`invoked_tokens × ${RE_READ_TURNS[1]}\` to the entry-file invoked body only.`,
     "",
-    "| Skill | Pack | Passive frontmatter | Invoked body | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |",
-    "|---|---|---:|---:|---:|---:|---|",
+    "| Skill | Pack | Passive frontmatter | Invoked body | Full run | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |",
+    "|---|---|---:|---:|---:|---:|---:|---|",
   ];
   for (const r of rows) {
     let deltaCell = PENDING_DELTA_TEXT;
@@ -790,7 +882,7 @@ function renderSkillsAndNotes(data: ContextBillTableData): string[] {
       }
     }
     lines.push(
-      `| ${r.displayName} | ${r.pack} | ${fmtSizeCell(r.passiveBytes, r.passiveTokens, exact)} | ${formatInvokedBreakdown(r, exact)} | ${fmtTokExactness(r.reRead10Tokens, exact)} | ${fmtTokExactness(r.reRead25Tokens, exact)} | ${deltaCell} |`,
+      `| ${r.displayName} | ${r.pack} | ${fmtSizeCell(r.passiveBytes, r.passiveTokens, exact)} | ${formatInvokedBreakdown(r, exact)} | ${formatFullRunBreakdown(r, exact)} | ${fmtTokExactness(r.reRead10Tokens, exact)} | ${fmtTokExactness(r.reRead25Tokens, exact)} | ${deltaCell} |`,
     );
   }
   lines.push("", "## Measured eval notes", "");
@@ -845,7 +937,8 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "## Methodology",
     "",
     "- **Passive frontmatter:** exact UTF-8 byte length of each skill's YAML `--- ... ---` frontmatter block loaded into the host skill scanner at session start. Excludes each host's own per-skill XML/JSON wrapper, which varies by client.",
-    "- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. Measures the entry-file payload only: subsequent `sections/*.md` and `references/*.md` files loaded during execution — whether conditional (such as mode/surface branches in `/office-hours` and `/qa`) or required once a workflow begins (such as `plan-ceo-review/sections/review-sections.md`, `plan-eng-review/sections/review-sections.md`, and `review/sections/full-workflow.md`) — are excluded from this column and its multi-turn projections.",
+    "- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. Measures the entry-file payload only; deferred workflow files appear in the `Full run` column.",
+    "- **Full run:** deterministic in-skill ceiling computed as `unique(SKILL.md ∪ forced_preamble ∪ eager_refs ∪ sections/**/*.md ∪ transitive_in_skill_refs)`. Starts from the entry payload, adds every remaining `sections/**/*.md` file inside the skill directory, and then transitively includes every other in-skill `.md` file whose skill-relative path appears outside fenced code blocks in any already-included file (such as `review/checklist.md`, `review/specialists/*.md`, `ship/DRIVER.md`, `qa/templates/*.md`, and `digital-twin/references/*.md`). Deduplicates by canonical real path so `sections/preamble.md` and eager references are never double-counted, and excludes `test/`/`tests/` fixture folders and root foreign-host files (`AGENTS.md`, etc.). Conditional branches may load a subset in a given session; cross-skill reads (for example `/gstack-ship` loading `review/checklist.md` and `review/specialists/*.md`, or `/autoplan` invoking phase skills) and the opt-in shared `references/preamble-full.md` stay under their owning skill or shared doc rather than double-counting across rows.",
     `- **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (${divisorList}, fallback /${TOKEN_DIVISOR}; binary units \`1 KB = 1,024 B\`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±${data.tokenEstimateErrorPct || 40}% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing \`--exact\` replaces estimates with live Anthropic \`count_tokens\` counts and drops the \`~\` prefix.`,
     `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded entry-file invoked token count). Once a skill loads into conversation context, every later turn re-sends that entry body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. These projections cover the entry-file invoked body only, not full-conversation cost after workflow sections load; real session spend also includes any \`sections/*.md\` and \`references/*.md\` read during execution (conditional or required once a workflow begins) and varies with cache hit rates and compaction timing.`,
     `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the Core-10 list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,
@@ -854,10 +947,10 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "### Regenerating and checking",
     "",
     "```bash",
-    "bun bin/gstack-context-bill --markdown                     # print table to stdout",
-    "bun bin/gstack-context-bill --write docs/context-bill.md   # regenerate docs/context-bill.md",
-    "bun bin/gstack-context-bill --check docs/context-bill.md   # exit 1 if docs/context-bill.md drifted",
-    "bun bin/gstack-context-bill --exact --markdown             # opt-in live Anthropic count_tokens",
+    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --markdown                     # print table to stdout",
+    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md   # regenerate docs/context-bill.md",
+    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --check docs/context-bill.md   # exit 1 if docs/context-bill.md drifted",
+    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --exact --markdown             # opt-in live Anthropic count_tokens",
     "```",
     "",
   ];
@@ -868,6 +961,7 @@ export function renderContextBillMarkdownFromData(data: ContextBillTableData): s
   return [
     ...renderHeaderAndSummary(data),
     ...(data.topHeavy.length > 1 ? renderTopHeavySection(data) : []),
+    ...(data.topHeavyFullRun.length > 1 ? renderTopHeavyFullRunSection(data) : []),
     ...renderSkillsAndNotes(data),
     ...renderMethodologySection(data),
   ].join("\n");
