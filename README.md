@@ -51,14 +51,14 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.cl
 
 Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack`.
 
-If you install the opt-in `browser` pack (`./setup --add-include browse`, or `./setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
+If you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --add-include browse`, or `~/.claude/skills/gstack/setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
 
 ```
 ## gstack
 Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
 ```
 
-`./setup` installs the Core-10 skills plus `/gstack-upgrade` by default; add the rest with `./setup --pack <name>` or `./setup --pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
+`./setup` installs the Core-10 skills plus `/gstack-upgrade` by default; add the rest anytime with `~/.claude/skills/gstack/setup --pack <name>` or `~/.claude/skills/gstack/setup --pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
 
 New installs follow `stable`. Team mode, channels, platform notes and hooks live in [docs/install.md](docs/install.md). Codex CLI now has full support; other agents live in [docs/hosts.md](docs/hosts.md). Uninstall steps live in [docs/uninstall.md](docs/uninstall.md).
 
@@ -100,13 +100,13 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`gstack-config set p
 To add the opt-in sprint skills without changing any packs you already saved:
 
 ```bash
-./setup --add-include plan-design-review,build-check,land-and-deploy,retro,guard
+~/.claude/skills/gstack/setup --add-include plan-design-review,build-check,land-and-deploy,retro,guard
 ```
 
 Or set your full active opt-in pack list with `--pack` (replaces saved `skill_packs`; include `browser` if you also enabled it above):
 
 ```bash
-./setup --pack design,release,ops,dev-tools   # or ./setup --pack full for every pack
+~/.claude/skills/gstack/setup --pack design,release,ops,dev-tools   # or ~/.claude/skills/gstack/setup --pack full for every pack
 ```
 
 The plan reviews have not shown a measured gain yet, and the tests so far left them little room to show one ([what we learned](https://github.com/garrytan/gstack-evals#what-we-learned)). Use them for the thinking they force.

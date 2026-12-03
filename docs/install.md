@@ -31,15 +31,15 @@ The other 52 specialized skills stay in the repository (63 leaf skills total in 
 | `full` | all 63 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
 
 ```bash
-./setup                                  # default Core-10 + /gstack-upgrade
-./setup --add-include digital-twin       # add opt-in skills without replacing saved packs/includes
-./setup --pack design,browser            # set the complete saved opt-in pack list (replaces skill_packs)
-./setup --pack full                      # enable every pack in the registry (63 entries)
-./setup --include codex,retro            # replace saved single-skill includes ("" clears)
-GSTACK_SKILL_PACKS=design ./setup        # one-shot override without changing saved config
+~/.claude/skills/gstack/setup                            # default Core-10 + /gstack-upgrade
+~/.claude/skills/gstack/setup --add-include digital-twin # add opt-in skills without replacing saved packs/includes
+~/.claude/skills/gstack/setup --pack design,browser      # set the complete saved opt-in pack list (replaces skill_packs)
+~/.claude/skills/gstack/setup --pack full                # enable every pack in the registry (63 entries)
+~/.claude/skills/gstack/setup --include codex,retro      # replace saved single-skill includes ("" clears)
+GSTACK_SKILL_PACKS=design ~/.claude/skills/gstack/setup  # one-shot override without changing saved config
 ```
 
-`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `./setup --pack core` prunes opt-in symlinks cleanly while leaving user-owned skills untouched. See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
+`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a Core-10-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
 
 ## Which updates you get
 
@@ -145,7 +145,7 @@ Paste its output into bug reports.
 [docs/troubleshooting.md](troubleshooting.md): every gate message gstack
 prints, what it means, what was kept, and the command that fixes it.
 
-**Claude says it can't see the skills?** Check that they are installed (`ls ~/.claude/skills`) and restart Claude Code; it lists every installed skill with its description, so CLAUDE.md does not need to enumerate them (a pasted list goes stale with each release). If a specific skill is missing, check whether it lives in an opt-in pack (`./setup` installs Core-10 plus `/gstack-upgrade` by default; add packs with `./setup --pack <name>` or a single skill with `./setup --add-include <skill>`). Your project's `CLAUDE.md` needs no `## gstack` section unless you install the opt-in `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), in which case it only needs the browsing rule:
+**Claude says it can't see the skills?** Check that they are installed (`ls ~/.claude/skills`) and restart Claude Code; it lists every installed skill with its description, so CLAUDE.md does not need to enumerate them (a pasted list goes stale with each release). If a specific skill is missing, check whether it lives in an opt-in pack (`./setup` installs Core-10 plus `/gstack-upgrade` by default; add packs with `~/.claude/skills/gstack/setup --pack <name>` or a single skill with `~/.claude/skills/gstack/setup --add-include <skill>`). Your project's `CLAUDE.md` needs no `## gstack` section unless you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --pack browser` or `~/.claude/skills/gstack/setup --add-include browse`), in which case it only needs the browsing rule:
 
 ```
 ## gstack
