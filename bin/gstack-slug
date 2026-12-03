@@ -725,13 +725,33 @@ _checkpoint_fields() {
        END { printf "%s\037%s\n", rem, root }' "$1" 2>/dev/null || true
 }
 
+# _checkpoint_fields for every path read from stdin, in one awk: prints
+# "<remote>\037<project_root>\037<path>" per non-empty line. An awk per file
+# cost ~40 ms each where process spawns are slow (Git Bash on Windows).
+_checkpoint_fields_batch() {
+  awk '$0 == "" { next }
+       { f = $0; rem = ""; root = ""; r = 0; p = 0; n = 0
+         while ((getline l < f) > 0) {
+           if (++n == 1) { if (l != "---") break; continue }
+           if (l == "---") break
+           if (l ~ /^remote:/ && !r) { v = l; sub(/^remote:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); rem = v; r = 1 }
+           if (l ~ /^project_root:/ && !p) { v = l; sub(/^project_root:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); root = v; p = 1 }
+         }
+         close(f)
+         printf "%s\037%s\037%s\n", rem, root, f }'
+}
+
 # Sets _ck_status: match | match-root (same remote, different root: info only)
 # | foreign | unstamped (checkpoint written before identity stamping existed).
 _classify_checkpoint() {
-  local fields r root
+  local fields
   fields=$(_checkpoint_fields "$1")
-  r="${fields%%$'\037'*}"
-  root="${fields#*$'\037'}"
+  _classify_fields "${fields%%$'\037'*}" "${fields#*$'\037'}"
+}
+
+# _classify_checkpoint from already-read fields: $1 remote, $2 project_root.
+_classify_fields() {
+  local r="$1" root="$2"
   if [[ -n "$ID_REMOTE" && -n "$r" ]]; then
     if [[ "$r" != "$ID_REMOTE" ]]; then _ck_status=foreign
     elif [[ -n "$root" && "$root" != "$ID_ROOT" ]]; then _ck_status=match-root
@@ -864,9 +884,9 @@ case "$MODE" in
     ;;
 
   classify)
-    while IFS= read -r ck_file || [[ -n "$ck_file" ]]; do
+    _checkpoint_fields_batch | while IFS=$'\037' read -r ck_r ck_root ck_file; do
       [[ -n "$ck_file" ]] || continue
-      _classify_checkpoint "$ck_file"
+      _classify_fields "$ck_r" "$ck_root"
       printf '%s\t%s\n' "$_ck_status" "$ck_file"
     done
     ;;
@@ -937,7 +957,9 @@ case "$MODE" in
     while IFS= read -r f || [[ -n "$f" ]]; do
       [[ -n "$f" ]] || continue
       if [[ -n "$NT_FIRST" ]]; then
-        nb=$(basename "$f"); fb=$(basename "$NT_FIRST")
+        # Parameter expansion, not basename: two spawns per file cost ~20 s for
+        # 200 files where process spawns are slow (Git Bash on Windows).
+        nb="${f##*/}"; fb="${NT_FIRST##*/}"
         [[ "${nb:0:15}" > "${fb:0:15}" ]] || continue
       fi
       IFS=$'\037' read -r b root wt title <<<"$(_checkpoint_meta "$f")"
