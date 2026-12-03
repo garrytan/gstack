@@ -1,6 +1,6 @@
 # Skill Deep Dives
 
-Detailed guides for every gstack skill — philosophy, workflow, and examples.
+Overview of all 63 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for 47 skills below (4 sub-skills are covered inside `#qa` and `#browse`, and the remaining 12 link directly to their `SKILL.md` reference).
 
 ## Default install (Core-10) and opt-in packs
 
@@ -47,7 +47,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | Skill | Evidence | Your specialist | What they do |
 |-------|----------|----------------|--------------|
 | [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Six forcing questions that reframe your product before you write code. Pushes back on your framing, challenges premises, generates implementation alternatives. Design doc feeds into every downstream skill. |
-| [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Backlog-ready output that downstream skills can pick up. Optional agent spawn at the end. |
+| [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
 | [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Rethink the problem. Find the 10-star product hiding inside the request. Four modes: Expansion, Selective Expansion, Hold Scope, Reduction. |
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
@@ -78,7 +78,6 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
-| [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
 | [`/learn`](#learn) | untested | **Memory** | Manage what gstack learned across sessions. Review, search, prune, and export project-specific patterns and preferences. `/learn taste` turns the UI corrections you made this session into DESIGN.md rules you approve. |
 | [`/context-save`](../context-save/SKILL.md) | untested | **Save State** | Save working context (git state, decisions, remaining work) so any future session can resume. |
 | [`/context-restore`](../context-restore/SKILL.md) | untested | **Restore State** | Resume from a saved context, even across Conductor workspace handoffs. |

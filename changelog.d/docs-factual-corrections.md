@@ -1,0 +1,5 @@
+- Fixed stale documentation and broken links across the review checklist, testing guides, skill catalog, Claude plugin guide, browser reference, install guide, and design review notes:
+  - Replaced the removed `/investigate` flake-recipe reference in `review/checklist.md` with inline timing-flake diagnosis guidance.
+  - Updated `CONTRIBUTING.md` and `docs/TESTING_INTERNALS.md` to describe the real Playwright Chromium gate in `test/dom-dump-hygiene.test.ts` (removing references to the nonexistent `GSTACK_DOM_DUMP_HYGIENE` variable) and fixed `test/eval-store.test.ts` to `test/helpers/eval-store.test.ts`.
+  - Removed the duplicate `/spec` row in `docs/skills.md` and updated its introduction to accurately describe the 63 skills and 47 deep-dive sections.
+  - Re-verified repository counts in `docs/claude-plugin.md` against current `main`, removed deleted `browse/src/sidebar-utils.ts` entries from `BROWSER.md`, deduplicated the `stable` channel cadence paragraph in `docs/install.md`, and converted 84 absolute `/workspace/gstack/` links in `docs/designs/multi-agent-wave-2026-10-10/{ceo,dx,eng}-outside.md` to working relative links.

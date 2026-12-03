@@ -6515,8 +6515,11 @@ can take a partial list as the complete set. Inside a gstack checkout the
 doctor skips gstack's own `CLAUDE.md`, which is its development guide, and
 names it as skipped in the `ok` line (#4324).
 
-**Fix.** Replace the section with the short block the doctor prints (no skill
-list; keep any other gstack rules you wrote yourself):
+**Fix.** Remove the pasted skill list from that section (keep any other gstack
+rules you wrote yourself). If you have the opt-in `browser` pack installed
+(`./setup --pack browser` or `./setup --add-include browse`), keep only the
+short browsing rule the doctor prints; on a default Core-10 install without
+`/browse`, you can remove the `## gstack` section altogether:
 
 ```
 ## gstack

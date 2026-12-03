@@ -205,13 +205,13 @@ resolve_install_dir
 
 ## Step 4: Next steps for the user
 
-1. Tell the user that gstack is installed with the default Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) and show the active state root printed by `gstack-paths --explain`. Mention that specialized packs (`design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full`) can be added anytime with `./setup --pack <name>` or single skills with `./setup --include <skill>`.
+1. Tell the user that gstack is installed with the default Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade`, and show the active state root printed by `gstack-paths --explain`. Mention that specialized packs (`design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full`) can be enabled anytime by reusing Step 2's shell prelude (unsetting `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` and calling `resolve_install_dir` so `CLAUDE_CONFIG_DIR`, `HOME`, and Windows `USERPROFILE` resolve safely — never run bare `./setup` in an application repository): run `( cd -- "${INSTALL_DIR:?run resolve_install_dir first}" && ./setup --add-include <skill> )` to add a single skill without replacing saved packs, or `( cd -- "${INSTALL_DIR:?run resolve_install_dir first}" && ./setup --pack <name> )` to set the active pack list.
 2. Let them know they can restart Claude Code if the newly linked skills do not appear in the slash-command menu yet.
-3. Ask whether they also want to add gstack's two-line browsing rule to the current repository's `CLAUDE.md`:
+3. Only if the user also installs `/browse` using that same Step 2 `resolve_install_dir` prelude (`( cd -- "${INSTALL_DIR:?run resolve_install_dir first}" && ./setup --add-include browse )` or `( cd -- "${INSTALL_DIR:?run resolve_install_dir first}" && ./setup --pack browser )`), ask whether they want to add gstack's two-line browsing rule to the current repository's `CLAUDE.md`:
 
 ```markdown
 ## gstack
 Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
 ```
 
-Do not edit `CLAUDE.md` unless the user confirms.
+Do not edit `CLAUDE.md` unless the user confirms, and skip this browsing rule on a default Core-10 install where `/browse` is not installed.
