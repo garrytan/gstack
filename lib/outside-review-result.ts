@@ -198,13 +198,96 @@ function plainReview(text: string): string {
   return text.split(/\r?\n/).map(line => line.replace(/^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?/, '').replace(/[*_`]/g, '')).join('\n');
 }
 
+const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+const BARE_RECOMMENDATION_PLACEHOLDER = /^(?:none|n\/a|na|nil|null|tbd|todo|unknown|ok|okay|lgtm|pass(?:ed)?|clean|ready|looks?\s+good(?:\s+to\s+me)?|no[_\s]+findings?)$/i;
+const BARE_NO_FINDINGS_LINE = /^(?:(?:there\s+(?:are|were)\s+)?no\s+(?:actionable\s+|blocking\s+|critical\s+|new\s+|significant\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?|concerns?|errors?)\b|nothing\s+to\s+report\b|i\s+(?:found\s+no|did\s+not\s+find|didn['\u2019]t\s+find)\s+(?:any\s+)?(?:actionable\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?)\b)/i;
+const FILLER_FRAGMENT = /^(?:ok|okay|yes|no|now|please|thanks|overall|summary|conclusion|none|n\/a|na|tbd|todo|unknown|lgtm|clean|pass|it|this|that|so)$/i;
+const NON_REASON_FRAGMENT = /^(?:(?:ship|merge|approve|fix|do|apply|land|drop|skip|revert|hold|block|keep|use)\s+(?:it|this|that|now|as-is|please)|see\s+(?:above|below|details|notes|findings?|comments?)|as\s+(?:above|below|noted|discussed)|no\s+changes?|looks?\s+good)$/i;
+const SPACED_CAUSAL = /(?<![\p{L}\p{M}])(?:because|since|due\s+to|given\s+that|so\s+that|in\s+order\s+to|otherwise|to\s+prevent|to\s+avoid|потому\s+что|так\s+как|поскольку|ибо|из-за|ввиду|вследствие|по\s+причине|чтобы|тому\s+що|оскільки|через\s+те\s+що|щоб|ponieważ|dlatego\s+że|gdyż|ze\s+względu\s+na|żeby|protože|pretože|jelikož|neboť|kvůli|защото|тъй\s+като|zato\s+što|budući\s+da|porque|ya\s+que|já\s+que|dado\s+que|puesto\s+que|visto\s+que|debido\s+a|devido\s+a|pois|parce\s+que|puisque|en\s+raison|afin\s+de|pour\s+éviter|perché|perche|poiché|poiche|siccome|a\s+causa\s+di|pentru\s+că|pentru\s+ca|deoarece|fiindcă|fiindca|întrucât|intrucat|weil|denn|wegen|aufgrund|damit|omdat|aangezien|doordat|vanwege|eftersom|för\s+att|fordi|ettersom|på\s+grund\s+av|çünkü|cunku|zira|nedeniyle|sebebiyle|dolayı|dolayi|mert|mivel|koska|vuoksi|karena|kerana|sebab|akibat|bởi\s+vì|vì|để\s+tránh|επειδή|γιατί|καθώς|λόγω|بسبب|نظرا|نظرًا|מכיוון|בגלל|משום|כי|क्योंकि|चूंकि|के\s+कारण|ताकि|کیونکہ)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])(?:parce\s+qu['\u2019]|puisqu['\u2019]|afin\s+d['\u2019]|لأن)/giu;
+const UNSPACED_CAUSAL = /因为|因為|由于|由於|以免|因此|所以|ため|ので|だから|理由は|때문에|때문|므로|니까|เพราะ|เนื่องจาก/gu;
+const STRONG_CLAUSE_SEP = /(?:\s+[\u2014\u2013\u2015-]\s+|[\u2014\u2013\u2015]|--|[;；؛]|:\s+|：|[.!?]\s+|[。！？])/gu;
+const COMMA_CLAUSE_SEP = /(?:,\s+|[，、،])/gu;
+const PARENTHETICAL = /[（(]([^()（）]+)[)）]/g;
+const RECOMMENDATION_LINE = /^Recommendation[\t ]*[:\uFF1A][\t ]*([^\r\n]+)$/gim;
+
+const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
+const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+const wordCount = (s: string) => (s.match(/[\p{L}\p{M}]+/gu) ?? []).length;
+const unspacedCount = (s: string) => (s.match(UNSPACED_SCRIPT) ?? []).length;
+
+/**
+ * A completion recommendation needs both an action and a reason, in any language (#5039).
+ * Accepts causal connectors (spaced or unspaced scripts) or two-clause punctuation splits
+ * (parenthetical, dash, colon/semicolon, sentence break, comma), while rejecting empty lines,
+ * placeholders, bare actions of any length, bare no-findings statements, and `Verdict:` lines.
+ */
+function hasRecommendationRationale(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || /^(?:verdict|status)[\t ]*[:\uFF1A]/i.test(trimmed)) return false;
+  const core = trimmed.replace(/^(?:\[?P[0-3]\]?|critical|high|medium|low)[\t ]*[:\uFF1A][\t ]*/i, '').trim().slice(0, 2000);
+  const normalized = stripEdgePunct(core);
+  if (!normalized || letterCount(normalized) < 2 || BARE_RECOMMENDATION_PLACEHOLDER.test(normalized)) return false;
+
+  const isBareNoFindings = (s: string) => BARE_NO_FINDINGS_LINE.test(stripEdgePunct(s));
+  const isFiller = (s: string) => FILLER_FRAGMENT.test(stripEdgePunct(s));
+  const isNonReason = (s: string) => isFiller(s) || NON_REASON_FRAGMENT.test(stripEdgePunct(s));
+  const substantive = (s: string, minWords: number) => !isNonReason(s) && (wordCount(s) >= minWords || unspacedCount(s) >= 4);
+
+  for (const re of [SPACED_CAUSAL, UNSPACED_CAUSAL]) {
+    let checked = 0;
+    for (const m of core.matchAll(re)) {
+      if (++checked > 16) break;
+      const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+      if (letterCount(left) >= 1 && letterCount(right) >= 2 && !isFiller(left) && !isNonReason(right)) return true;
+    }
+  }
+
+  let checked = 0;
+  for (const m of core.matchAll(PARENTHETICAL)) {
+    if (++checked > 16) break;
+    const inner = m[1]!;
+    const outer = `${core.slice(0, m.index)} ${core.slice(m.index! + m[0].length)}`.trim();
+    if (letterCount(outer) >= 1 && !isFiller(outer) && !isBareNoFindings(outer) && substantive(inner, 2)) return true;
+  }
+
+  checked = 0;
+  for (const m of core.matchAll(STRONG_CLAUSE_SEP)) {
+    if (++checked > 16) break;
+    const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+    if (letterCount(left) < 1 || letterCount(right) < 2 || isFiller(left) || isFiller(right)) continue;
+    if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
+    if (substantive(right, 2)) return true;
+  }
+
+  checked = 0;
+  for (const m of core.matchAll(COMMA_CLAUSE_SEP)) {
+    if (++checked > 16) break;
+    const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+    if (letterCount(left) < 1 || isFiller(left)) continue;
+    if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
+    if (substantive(right, 3)) return true;
+  }
+
+  return false;
+}
+
+function hasRecommendation(text: string): boolean {
+  for (const m of text.matchAll(RECOMMENDATION_LINE)) {
+    if (hasRecommendationRationale(m[1]!)) return true;
+  }
+  return false;
+}
+
 /**
  * A `## Recommendation` heading and the prose line under it are the same marker as an inline `Recommendation:` line (#3980).
- * Only the completion check and the no-findings conclusion read this view: a `P1:` or `Verdict:` line under the heading stays
- * at line start for the severity and verdict parsers.
+ * Only the completion check reads this view: a `P1:` or `Verdict:` line under the heading stays at line start for the
+ * severity and verdict parsers.
  */
 function recommendationHeading(text: string): string {
-  return text.replace(/^[\t ]*#{1,6}[\t ]+Recommendation[\t ]*:?[\t ]*\r?\n(?:[\t ]*\r?\n)*(?![\t ]*(?:[#>]|[-+*][\t ]))(?=[^\r\n]*\bbecause\b)[\t ]*(\S[^\r\n]*)/gim, 'Recommendation: $1');
+  return text.replace(
+    /^[\t ]*#{1,6}[\t ]+Recommendation[\t ]*[:\uFF1A]?[\t ]*\r?\n(?:[\t ]*\r?\n)*(?![\t ]*(?:[#>]|[-+*][\t ]))[\t ]*(\S[^\r\n]*)/gim,
+    (full, line: string) => hasRecommendationRationale(plainReview(line)) ? `Recommendation: ${line}` : full,
+  );
 }
 
 /**
@@ -308,7 +391,7 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
     const score = Number(scores[0]![1]);
     return { ...result(score >= 7 ? 'clean' : 'findings'), score };
   }
-  if ((input.gate === 'review' || input.gate === 'proposal') && ![plain, plainReview(marked)].some(text => /^Recommendation:[\t ]*[^\r\n]+\bbecause\b[\t ]*\S[^\r\n]+$/im.test(text))) {
+  if ((input.gate === 'review' || input.gate === 'proposal') && ![plain, plainReview(marked)].some(hasRecommendation)) {
     return result('unavailable', 'missing_markers', 'missing review completion recommendation');
   }
   if (!reviewed) return result(blocking ? 'findings' : 'clean');

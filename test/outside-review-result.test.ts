@@ -703,3 +703,200 @@ describe('the final Codex failure decides the cause, and only a 402 status is a 
     }
   });
 });
+
+// #5039: outside reviewers answering in another language keep the English marker keys
+// (Severity:, Recommendation:, VERDICT:) while writing the recommendation prose in
+// the user's language. The parser must accept any reasoned recommendation regardless
+// of language while rejecting bare, empty, or boilerplate recommendations.
+describe('non-English and non-because recommendations (#5039)', () => {
+  test('issue #5039 Russian repro classifies as findings (exit 3) instead of missing_markers (exit 1)', () => {
+    const ruFindings = [
+      '1. **Severity: High.** Guard drops state on retry.',
+      'Recommendation: <action> потому что <reason>.',
+      '',
+      'VERDICT: FINDINGS',
+    ].join('\n');
+    const inProc = classifyOutsideReview({ text: ruFindings, gate: 'review' });
+    expect([inProc.verdict, inProc.findings.highest, inProc.reason]).toEqual(['findings', 'P1', undefined]);
+
+    const r = cli(['--label', 'Codex outside review', '--exit', '0', 'review', file(ruFindings)]);
+    expect(r.status).toBe(3);
+    expect(r.stdout).toBe('VERDICT: findings\nFINDINGS: P1\n');
+
+    const ruClean = 'Проблем не найдено.\nRecommendation: Одобрить изменения, потому что все инварианты сохранены.\nVERDICT: CLEAN';
+    const clean = cli(['--label', 'Codex outside review', '--exit', '0', 'review', file(ruClean)]);
+    expect(clean.status).toBe(0);
+    expect(clean.stdout).toBe('VERDICT: clean\nFINDINGS: none\n');
+
+    // Non-English recommendations keep verdict and severity invariants intact.
+    const noVerdict = classifyOutsideReview({ text: 'Recommendation: Одобрить изменения, потому что регрессий нет.', gate: 'review' });
+    expect([noVerdict.verdict, noVerdict.reason]).toEqual(['unverified', 'missing_verdict']);
+    const advisory = classifyOutsideReview({ text: 'Severity: Low. Мелкое замечание.\nRecommendation: Одобрить изменения, потому что критических проблем нет.\nVERDICT: FINDINGS', gate: 'review' });
+    expect([advisory.verdict, advisory.findings.highest]).toEqual(['clean', 'P3']);
+    const blockerWithClean = classifyOutsideReview({ text: 'Severity: High. Потеря данных.\nRecommendation: Одобрить изменения, потому что регрессий нет.\nVERDICT: CLEAN', gate: 'review' });
+    expect([blockerWithClean.verdict, blockerWithClean.findings.highest]).toEqual(['findings', 'P1']);
+  });
+
+  test('accepts reasoned recommendations across languages, scripts, connectors, and punctuation', () => {
+    const valid: string[] = [
+      // Russian (connectors, punctuation, heading)
+      'Recommendation: Исправить guard потому что он теряет состояние при повторе.',
+      'Recommendation: Принять изменения, так как все проверки проходят.',
+      'Recommendation: Исправить парсер, поскольку он пропускает пустые строки.',
+      'Recommendation: Одобрить — критических проблем не найдено.',
+      'Recommendation: Одобрить: критических проблем не найдено.',
+      '## Recommendation\n\nИсправить guard, потому что он теряет состояние при повторе.',
+      // Chinese (Simplified & Traditional, full-width colon, unpunctuated, heading)
+      'Recommendation: 修复重试逻辑，因为它在429错误下会耗尽工作池。',
+      'Recommendation: 修复重试逻辑因为它在429错误下会耗尽工作池。',
+      'Recommendation：批准此變更，因為未發現嚴重問題。',
+      'Recommendation: 合并此更改（未发现回归问题）。',
+      '## Recommendation\n\n修复重试逻辑，因为它在429错误下会耗尽工作池。',
+      // Japanese (two sentences, comma, parens, unpunctuated, full-width colon)
+      'Recommendation: 現状のままマージしてください。重大な問題が見つからなかったためです。',
+      'Recommendation: 重大な回帰がないため、このままマージして問題ありません。',
+      'Recommendation: 状態が失われるためガードを修正してください。',
+      'Recommendation: ガードを修正する（リトライ時に状態が失われるため）。',
+      'Recommendation: マージ推奨：すべての不変条件が維持されているため。',
+      // Korean (two sentences, connectors, em-dash)
+      'Recommendation: 재시도 로직을 수정하세요. 429 오류 시 워커 풀이 고갈되기 때문입니다.',
+      'Recommendation: 심각한 문제가 없기 때문에 현재 상태로 병합하세요.',
+      'Recommendation: 429 오류로 워커 풀이 고갈되므로 재시도 로직을 수정하세요.',
+      'Recommendation: 현재 상태로 병합 — 모든 호출자가 불변식을 보장함.',
+      // European languages (Spanish, French w/ apostrophe & space-colon, German, Portuguese, Italian, Polish, Ukrainian, Dutch, Turkish)
+      'Recommendation: Corregir la validación porque pierde datos al reintentar.',
+      'Recommendation: Aprobar tal cual, ya que no hay regresiones.',
+      "Recommendation : Corriger le garde parce qu'il perd des données.",
+      'Recommendation: Approuver puisque tous les invariants sont préservés.',
+      'Recommendation: Den Guard reparieren, weil er bei Wiederholungen Daten verliert.',
+      'Recommendation: Freigeben, da keine Regressionen gefunden wurden.',
+      'Recommendation: Aprovar pois nenhuma regressão foi encontrada.',
+      'Recommendation: Correggere il guard perché perde dati al retry.',
+      'Recommendation: Poprawić guard, ponieważ gubi stan przy ponowieniu.',
+      'Recommendation: Виправити guard, тому що він втрачає стан.',
+      'Recommendation: Keur goed omdat er geen regressies zijn gevonden.',
+      'Recommendation: Korumayı düzeltin çünkü yeniden denemede veri kaybediyor.',
+      // Arabic (pronoun-suffixed لأن), Hindi/Devanagari (combining marks), Vietnamese, Indonesian, Thai (unspaced)
+      'Recommendation: إصلاح الحارس لأنه يفقد البيانات عند إعادة المحاولة.',
+      'Recommendation: गार्ड को ठीक करें क्योंकि यह रीट्राई पर डेटा खो देता है।',
+      'Recommendation: Sửa bộ bảo vệ vì nó làm mất trạng thái khi thử lại.',
+      'Recommendation: Perbaiki guard karena kehilangan data saat retry.',
+      'Recommendation: แก้ไข guard เพราะทำให้ข้อมูลหายเมื่อลองใหม่',
+      // Single-letter A/B choices (design / plan workflows)
+      'Recommendation: A because navigation stays visible.',
+      'Recommendation: B — keeps the primary nav visible.',
+      'Recommendation: A (navigation stays visible).',
+      'Recommendation: A, navigation stays visible throughout.',
+      // Unlisted language via structural punctuation (Swahili)
+      'Recommendation: Rekebisha guard — inapoteza data wakati wa kujaribu tena.',
+      'Recommendation: Rekebisha guard, inapoteza data wakati wa kujaribu tena.',
+      // English without literal "because"
+      'Recommendation: Fix the retry loop since it exhausts workers under 429s.',
+      'Recommendation: Ship as-is — current callers already enforce the invariant.',
+      'Recommendation: Ship as-is; no blocking defects were found.',
+      'Recommendation: Fix queue.ts:78: unbounded retry exhausts worker pool.',
+      'Recommendation: Fix the guard. It drops state on retry.',
+      'Recommendation: Fix the guard (it drops state on retry).',
+      'Recommendation: Fix the retry loop to prevent worker pool exhaustion under 429s.',
+      // Markdown formatting around non-English marker
+      '**Recommendation:** Исправить guard потому что он теряет состояние.',
+      '`Recommendation: 修复重试逻辑，因为它在429错误下会耗尽工作池。`',
+      '- Recommendation: Corregir la validación porque pierde datos.',
+      '### Recommendation: Den Guard reparieren weil er Daten verliert.',
+    ];
+    for (const line of valid) {
+      const reviewResult = classifyOutsideReview({ text: `${line}\nVERDICT: CLEAN`, gate: 'review' });
+      expect({ line, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ line, verdict: 'clean', reason: undefined });
+      const proposalResult = classifyOutsideReview({ text: line, gate: 'proposal' });
+      expect({ line, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ line, verdict: 'clean', reason: undefined });
+    }
+  });
+
+  test('still rejects empty, bare, unreasoned, boilerplate, and malformed recommendations', () => {
+    const invalid: string[] = [
+      // Empty / whitespace / punctuation
+      'Recommendation:',
+      'Recommendation:   ',
+      'Recommendation: ...',
+      'Recommendation: —',
+      // Placeholders / boilerplate
+      'Recommendation: none',
+      'Recommendation: N/A',
+      'Recommendation: TBD',
+      'Recommendation: LGTM',
+      'Recommendation: ok',
+      'Recommendation: Looks good to me.',
+      // Bare English actions with no reason
+      'Recommendation: proceed',
+      'Recommendation: approve',
+      'Recommendation: Ship as-is.',
+      'Recommendation: Fix the guard.',
+      'Recommendation: Merge this pull request.',
+      'Recommendation: Do not merge this pull request.',
+      'Recommendation: Please go ahead and use the first design option.',
+      'Recommendation: Merge this pull request into main right now. See above.',
+      'Recommendation: Ship this change directly to production without making any further edits.',
+      // Bare non-English actions with no reason
+      'Recommendation: Одобрить.',
+      'Recommendation: Исправить guard.',
+      'Recommendation: Принять этот PR без правок.',
+      'Recommendation: Aprobar sin cambios.',
+      'Recommendation: 批准。',
+      'Recommendation: 合并此更改。',
+      'Recommendation: 合并这个拉取请求。',
+      'Recommendation: そのままマージ。',
+      'Recommendation: 그대로 병합하세요.',
+      // Connector missing action or reason
+      'Recommendation: because it loses data.',
+      'Recommendation: fix it because',
+      'Recommendation: fix it because TBD.',
+      'Recommendation: потому что теряет данные.',
+      'Recommendation: исправить потому что',
+      // Bare no-findings statements
+      'Recommendation: No issues found.',
+      'Recommendation: No issues found in the change.',
+      'Recommendation: No actionable regressions were identified in the staged or unstaged changes.',
+      'Recommendation: Overall, no issues found.',
+      'Recommendation: No issues found. Nothing to report.',
+      '## Recommendation\n\nNo issues found in the change.',
+      // Punctuation / marker traps
+      'Recommendation: Ship, please.',
+      'Recommendation: Fix foo.ts, bar.ts.',
+      'Recommendation: Fix queue.ts:78.',
+      'Recommendation: Fix the guard (now).',
+      'Recommendation: Fix queue.ts (line 78).',
+      'Recommendation: Ship — ok.',
+      'Recommendation: Action: approve',
+      'Recommendation: Merge. Ship it.',
+      'Recommendation: Fix the guard (see above).',
+      'Recommendation: Fix the guard; see below.',
+      'Recommendation: Ship as-is — looks good.',
+      'Recommendation: Fix it because see above.',
+      'Recommendation: Verdict: not ready',
+      '## Recommendation\n\nP1: data loss.',
+      // Cross-language short-word non-causal collision traps
+      'Recommendation: Corrigir validação da API.',
+      'Recommendation: Do not merge this.',
+      'Recommendation: Fix the car.',
+    ];
+    for (const line of invalid) {
+      const reviewResult = classifyOutsideReview({ text: `Severity: Low. Nit.\n${line}\nVERDICT: CLEAN`, gate: 'review' });
+      expect({ line, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ line, verdict: 'unavailable', reason: 'missing_markers' });
+      const proposalResult = classifyOutsideReview({ text: line, gate: 'proposal' });
+      expect({ line, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ line, verdict: 'unavailable', reason: 'missing_markers' });
+    }
+  });
+
+  test('rejects pathological repeated-punctuation recommendation lines in linear time', () => {
+    const pathological = `Recommendation: ${', '.repeat(2000)}${' — '.repeat(2000)}${'() '.repeat(2000)}x`;
+    const started = performance.now();
+    const result = classifyOutsideReview({ text: `${pathological}\nVERDICT: CLEAN`, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(result.verdict).toBe('unavailable');
+    expect(result.reason).toBe('missing_markers');
+  });
+});

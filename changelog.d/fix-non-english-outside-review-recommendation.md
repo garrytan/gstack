@@ -1,0 +1,1 @@
+- Fixed cross-model review parsing when the reviewer responds in a non-English language (#5039): completion checks on `Recommendation:` lines and `## Recommendation` headings now accept reasoned recommendations across languages and punctuation styles instead of requiring the literal English word `because`, while still rejecting empty, bare, or unreasoned recommendations.
