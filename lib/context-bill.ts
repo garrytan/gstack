@@ -613,6 +613,14 @@ function safeChildDir(base: string, name: string): string | undefined {
   return realDirectory(candidate);
 }
 
+function readDirEntriesSafe(dir: string): fs.Dirent[] {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
 function buildSkillSourceContext(root: string, stateRoot: string = resolveStateRoot()): SkillSourceContext {
   const resolved = path.resolve(root);
   const rootReal = tryRealpath(resolved);
@@ -622,32 +630,24 @@ function buildSkillSourceContext(root: string, stateRoot: string = resolveStateR
   const renderHostDirs: string[] = [];
   if (render) {
     renderHostDirs.push(render);
-    try {
-      for (const entry of fs.readdirSync(render, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
-        const hostDir = realDirectory(path.join(render, entry.name));
-        if (!hostDir) continue;
-        if (entry.name === "installs") {
-          try {
-            for (const inst of fs.readdirSync(hostDir, { withFileTypes: true })) {
-              if (!inst.isDirectory() || inst.isSymbolicLink() || inst.name.startsWith(".")) continue;
-              const instDir = realDirectory(path.join(hostDir, inst.name));
-              if (!instDir) continue;
-              renderHostDirs.push(instDir);
-              const codexSkills = realDirectory(path.join(instDir, ".agents", "skills"));
-              if (codexSkills) renderHostDirs.push(codexSkills);
-            }
-          } catch {
-            // Unreadable installs directory leaves per-install roots empty.
-          }
-          continue;
+    for (const entry of readDirEntriesSafe(render)) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+      const hostDir = realDirectory(path.join(render, entry.name));
+      if (!hostDir) continue;
+      if (entry.name === "installs") {
+        for (const inst of readDirEntriesSafe(hostDir)) {
+          if (!inst.isDirectory() || inst.isSymbolicLink() || inst.name.startsWith(".")) continue;
+          const instDir = realDirectory(path.join(hostDir, inst.name));
+          if (!instDir) continue;
+          renderHostDirs.push(instDir);
+          const codexSkills = realDirectory(path.join(instDir, ".agents", "skills"));
+          if (codexSkills) renderHostDirs.push(codexSkills);
         }
-        renderHostDirs.push(hostDir);
-        const hostCodexSkills = realDirectory(path.join(hostDir, ".agents", "skills"));
-        if (hostCodexSkills) renderHostDirs.push(hostCodexSkills);
+        continue;
       }
-    } catch {
-      // Unreadable render directory leaves host subdirs empty.
+      renderHostDirs.push(hostDir);
+      const hostCodexSkills = realDirectory(path.join(hostDir, ".agents", "skills"));
+      if (hostCodexSkills) renderHostDirs.push(hostCodexSkills);
     }
   }
   const devRenderedDir = checkout ? realDirectory(path.join(checkout, ".claude", "gstack-rendered")) : undefined;
