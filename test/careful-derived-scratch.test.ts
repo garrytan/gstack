@@ -9,10 +9,11 @@ const CAREFUL_SCRIPT = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
 
 const HOOK_SPAWN_TIMEOUT_MS = 25_000;
 
-function runCareful(command: string): { exitCode: number; output: any; raw: string } {
+function runCareful(command: string, toolName?: string): { exitCode: number; output: any; raw: string } {
   const started = performance.now();
+  const payload = toolName ? { tool_name: toolName, tool_input: { command } } : { tool_input: { command } };
   const result = spawnSync('bash', [CAREFUL_SCRIPT], {
-    input: JSON.stringify({ tool_input: { command } }),
+    input: JSON.stringify(payload),
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env },
     timeout: HOOK_SPAWN_TIMEOUT_MS,
@@ -378,6 +379,20 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     ['partial quote on rm target fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf ""$D', 'ask'],
   ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
+  });
+
+  test('PowerShell and non-Bash tool_name payloads fail closed to ask while Bash allows', () => {
+    const decideWithTool = (command: string, toolName: string) => {
+      const { exitCode, output } = runCareful(command, toolName);
+      expect(exitCode).toBe(0);
+      return (output.hookSpecificOutput?.permissionDecision as 'ask' | 'deny' | undefined) ?? 'allow';
+    };
+    expect(decideWithTool('S=/tmp/x; D=$S/a; rm $D', 'PowerShell')).toBe('ask');
+    expect(decideWithTool('S=/tmp/x; D=$S/a; rm -rf $D', 'PowerShell')).toBe('ask');
+    expect(decideWithTool('S=/tmp/x; D=$S/a; rm --recursive $D', 'PowerShell')).toBe('ask');
+    expect(decideWithTool('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done', 'PowerShell')).toBe('ask');
+    expect(decideWithTool('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done', 'UnknownShell')).toBe('ask');
+    expect(decideWithTool('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done', 'Bash')).toBe('allow');
   });
 
   test('live bash expansion confirms m=(..) and "$BASE"_DIR escape scratch and stay blocked', () => {

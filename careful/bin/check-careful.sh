@@ -257,7 +257,7 @@ function is_shell_managed(v) {
   if (v == "BUFFER" || v == "LBUFFER" || v == "RBUFFER" || v == "PREBUFFER" || v == "KEYMAP" || v == "KEYS" || v == "LASTSEARCH" || v == "NUMERIC") return 1
   if (v == "psvar" || v == "manpath" || v == "mailpath" || v == "module_path" || v == "infopath" || v == "fignore" || v == "watch" || v == "prompt" || v == "signals" || v == "widgets" || v == "parameters") return 1
   if (v == "aliases" || v == "galiases" || v == "saliases" || v == "builtins" || v == "commands" || v == "functions" || v == "options" || v == "history" || v == "historywords" || v == "histchars" || v == "keymaps" || v == "modules" || v == "nameddirs" || v == "patchars" || v == "reswords" || v == "sysparams" || v == "termcap" || v == "terminfo" || v == "userdirs" || v == "usergroups") return 1
-  if (v ~ /^(BASH|COMP_|READLINE_|LC_|ZSH_|zsh_|PS[0-9]$|PROMPT|dis_|func|job)/) return 1
+  if (v ~ /^PS[0-9]$/ || v ~ /^(BASH|COMP_|READLINE_|LC_|ZSH_|zsh_|PROMPT|dis_|func|job)/) return 1
   return 0
 }
 function strip_q(s) { gsub(sq, "", s); gsub(dq, "", s); return s }
@@ -297,7 +297,7 @@ function check_suffix_syntax(s,    p, n, c, rest) {
     if (c == "$") {
       rest = substr(s, p)
       if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) { p += RLENGTH; continue }
-      if (match(rest, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/)) { p += RLENGTH; continue }
+      if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) { p += RLENGTH; continue }
       return 0
     }
     if (c !~ /^[A-Za-z0-9._\/@+,%=-]$/) return 0
@@ -315,7 +315,7 @@ function parse_derived(rhs,    n, par, suf) {
   if (match(rhs, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
     par = substr(rhs, 2, RLENGTH - 1)
     suf = substr(rhs, RLENGTH + 1)
-  } else if (match(rhs, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/)) {
+  } else if (match(rhs, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
     par = substr(rhs, 3, RLENGTH - 3)
     suf = substr(rhs, RLENGTH + 1)
   } else {
@@ -333,7 +333,7 @@ function replace_vars_x(s,    p, n, c, rest, out) {
     if (c == "$") {
       rest = substr(s, p)
       if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) { out = out "X"; p += RLENGTH; continue }
-      if (match(rest, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/)) { out = out "X"; p += RLENGTH; continue }
+      if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) { out = out "X"; p += RLENGTH; continue }
     }
     out = out c; p++
   }
@@ -357,7 +357,7 @@ function check_suffix_vars(s, u_pos, u_lpath,    p, n, c, rest, v, ok) {
       rest = substr(s, p)
       if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
         v = substr(rest, 2, RLENGTH - 1); p += RLENGTH
-      } else if (match(rest, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/)) {
+      } else if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
         v = substr(rest, 3, RLENGTH - 3); p += RLENGTH
       } else {
         return 0
@@ -404,7 +404,7 @@ function prescan(s,    p, n, c, nx, rest, after, q) {
       nx = substr(s, p + 1, 1)
       if (nx == "{") {
         rest = substr(s, p + 2)
-        if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*(:[?])?\}/)) {
+        if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*(:[?])?[}]/)) {
           p += 2 + RLENGTH; continue
         }
         return 0
@@ -611,6 +611,7 @@ END {
 _RX_SCRATCH_PLAIN='^[$]([A-Za-z_][A-Za-z0-9_]*)(/.*)?$'
 _RX_SCRATCH_BRACE='^[$][{]([A-Za-z_][A-Za-z0-9_]*)(:[?])?[}](/.*)?$'
 _careful_resolve_scratch() {
+  case "$TOOL_NAME" in ''|Bash) ;; *) return 1 ;; esac
   [ "${#CMD}" -le 4096 ] || return 1
   local t="$1" name="" rest="" key="" out=""
   if [[ $t =~ $_RX_SCRATCH_PLAIN ]]; then
