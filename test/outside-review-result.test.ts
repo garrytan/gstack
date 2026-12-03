@@ -860,6 +860,11 @@ describe('non-English and non-because recommendations (#5039)', () => {
       'Recommendation: Fix queue.ts (line 78).',
       'Recommendation: Ship — ok.',
       'Recommendation: Action: approve',
+      'Recommendation: Merge. Ship it.',
+      'Recommendation: Fix the guard (see above).',
+      'Recommendation: Fix the guard; see below.',
+      'Recommendation: Ship as-is — looks good.',
+      'Recommendation: Fix it because see above.',
       'Recommendation: Verdict: not ready',
       '## Recommendation\n\nP1: data loss.',
       // Cross-language short-word non-causal collision traps

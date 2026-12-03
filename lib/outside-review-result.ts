@@ -202,6 +202,7 @@ const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p
 const BARE_RECOMMENDATION_PLACEHOLDER = /^(?:none|n\/a|na|nil|null|tbd|todo|unknown|ok|okay|lgtm|pass(?:ed)?|clean|ready|looks?\s+good(?:\s+to\s+me)?|no[_\s]+findings?)$/i;
 const BARE_NO_FINDINGS_LINE = /^(?:(?:there\s+(?:are|were)\s+)?no\s+(?:actionable\s+|blocking\s+|critical\s+|new\s+|significant\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?|concerns?|errors?)\b|nothing\s+to\s+report\b|i\s+(?:found\s+no|did\s+not\s+find|didn['\u2019]t\s+find)\s+(?:any\s+)?(?:actionable\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?)\b)/i;
 const FILLER_FRAGMENT = /^(?:ok|okay|yes|no|now|please|thanks|overall|summary|conclusion|none|n\/a|na|tbd|todo|unknown|lgtm|clean|pass|it|this|that|so)$/i;
+const NON_REASON_FRAGMENT = /^(?:(?:ship|merge|approve|fix|do|apply|land|drop|skip|revert|hold|block|keep|use)\s+(?:it|this|that|now|as-is|please)|see\s+(?:above|below|details|notes|findings?|comments?)|as\s+(?:above|below|noted|discussed)|no\s+changes?|looks?\s+good)$/i;
 const SPACED_CAUSAL = /(?<![\p{L}\p{M}])(?:because|since|due\s+to|given\s+that|so\s+that|in\s+order\s+to|otherwise|to\s+prevent|to\s+avoid|потому\s+что|так\s+как|поскольку|ибо|из-за|ввиду|вследствие|по\s+причине|чтобы|тому\s+що|оскільки|через\s+те\s+що|щоб|ponieważ|dlatego\s+że|gdyż|ze\s+względu\s+na|żeby|protože|pretože|jelikož|neboť|kvůli|защото|тъй\s+като|zato\s+što|budući\s+da|porque|ya\s+que|já\s+que|dado\s+que|puesto\s+que|visto\s+que|debido\s+a|devido\s+a|pois|parce\s+que|puisque|en\s+raison|afin\s+de|pour\s+éviter|perché|perche|poiché|poiche|siccome|a\s+causa\s+di|pentru\s+că|pentru\s+ca|deoarece|fiindcă|fiindca|întrucât|intrucat|weil|denn|wegen|aufgrund|damit|omdat|aangezien|doordat|vanwege|eftersom|för\s+att|fordi|ettersom|på\s+grund\s+av|çünkü|cunku|zira|nedeniyle|sebebiyle|dolayı|dolayi|mert|mivel|koska|vuoksi|karena|kerana|sebab|akibat|bởi\s+vì|vì|để\s+tránh|επειδή|γιατί|καθώς|λόγω|بسبب|نظرا|نظرًا|מכיוון|בגלל|משום|כי|क्योंकि|चूंकि|के\s+कारण|ताकि|کیونکہ)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])(?:parce\s+qu['\u2019]|puisqu['\u2019]|afin\s+d['\u2019]|لأن)/giu;
 const UNSPACED_CAUSAL = /因为|因為|由于|由於|以免|因此|所以|ため|ので|だから|理由は|때문에|때문|므로|니까|เพราะ|เนื่องจาก/gu;
 const STRONG_CLAUSE_SEP = /(?:\s+[\u2014\u2013\u2015-]\s+|[\u2014\u2013\u2015]|--|[;；؛]|:\s+|：|[.!?]\s+|[。！？])/gu;
@@ -230,14 +231,15 @@ function hasRecommendationRationale(raw: string): boolean {
 
   const isBareNoFindings = (s: string) => BARE_NO_FINDINGS_LINE.test(stripEdgePunct(s));
   const isFiller = (s: string) => FILLER_FRAGMENT.test(stripEdgePunct(s));
-  const substantive = (s: string, minWords: number) => !isFiller(s) && (wordCount(s) >= minWords || unspacedCount(s) >= 4);
+  const isNonReason = (s: string) => isFiller(s) || NON_REASON_FRAGMENT.test(stripEdgePunct(s));
+  const substantive = (s: string, minWords: number) => !isNonReason(s) && (wordCount(s) >= minWords || unspacedCount(s) >= 4);
 
   for (const re of [SPACED_CAUSAL, UNSPACED_CAUSAL]) {
     let checked = 0;
     for (const m of core.matchAll(re)) {
       if (++checked > 16) break;
       const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
-      if (letterCount(left) >= 2 && letterCount(right) >= 2 && !isFiller(left) && !isFiller(right)) return true;
+      if (letterCount(left) >= 2 && letterCount(right) >= 2 && !isFiller(left) && !isNonReason(right)) return true;
     }
   }
 
