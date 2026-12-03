@@ -666,16 +666,16 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
   if (is_obfuscated_cmd(cw[k])) { abort = 1; nw = 0; return }
   cmdw = cw[k]
   if (substr(cmdw, 1, 1) == bs) cmdw = substr(cmdw, 2)
-  # Reject meta-programming, dynamic-assignment, keyword-wrapper, and shadowing commands completely
-  if (cmdw == "eval" || cmdw == "source" || cmdw == "." || cmdw == "alias" || cmdw == "unalias" || cmdw == "hash" || cmdw == "enable" || cmdw == "shopt" || cmdw == "trap" || cmdw == "coproc" || cmdw == "getopts" || cmdw == "fc" || cmdw == "bind" || cmdw == "function" || cmdw == "let" || cmdw == "mapfile" || cmdw == "readarray" || cmdw == "compgen" || cmdw == "complete" || cmdw == "compopt" || cmdw == "time" || cmdw == "select") {
+  # Reject meta-programming, dynamic-assignment, keyword-wrapper, readonly, and shadowing commands completely
+  if (cmdw == "eval" || cmdw == "source" || cmdw == "." || cmdw == "alias" || cmdw == "unalias" || cmdw == "hash" || cmdw == "enable" || cmdw == "shopt" || cmdw == "trap" || cmdw == "coproc" || cmdw == "getopts" || cmdw == "fc" || cmdw == "bind" || cmdw == "function" || cmdw == "let" || cmdw == "mapfile" || cmdw == "readarray" || cmdw == "compgen" || cmdw == "complete" || cmdw == "compopt" || cmdw == "time" || cmdw == "select" || cmdw == "readonly") {
     abort = 1; nw = 0; return
   }
-  # Declaration builtins (export, readonly, declare, typeset, local): fail closed on any non-literal/quoted/dynamic arg or integer/nameref/array/function attr
-  if (cmdw == "export" || cmdw == "readonly" || cmdw == "local" || cmdw == "declare" || cmdw == "typeset") {
+  # Declaration builtins (export, declare, typeset, local): fail closed on non-literal/quoted/dynamic arg or readonly/integer/nameref/array/function attr
+  if (cmdw == "export" || cmdw == "local" || cmdw == "declare" || cmdw == "typeset") {
     is_local = (cmdw == "local"); decl_unsafe = 0
     j = k + 1
     while (j <= ncw && cw[j] ~ /^[-+][A-Za-z]+$/) {
-      if (cw[j] ~ /[nfiaA]/) { abort = 1; nw = 0; return }
+      if (cw[j] ~ /[nfiaAr]/) { abort = 1; nw = 0; return }
       if (cw[j] ~ /[lu]/) decl_unsafe = 1
       j++
     }
@@ -695,7 +695,7 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
     if (na > 0 && !had_redir && !is_local && start_a == 1 && can_commit(end_op)) commit_assigns(cur_s, 1)
     nw = 0; return
   }
-  # Variable-mutating builtins: fail closed on any non-literal/quoted/dynamic target or option
+  # Variable-mutating builtins: fail closed on non-literal/quoted/dynamic target, shell-managed var, or dynamic option
   if (cmdw == "unset") {
     opt_done = 0
     for (j = k + 1; j <= ncw; j++) {
@@ -703,16 +703,20 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
       if (!opt_done && arg == "--") { opt_done = 1; continue }
       if (!opt_done && arg ~ /^-[fv]+$/) continue
       if (!opt_done && arg ~ /^-/) { abort = 1; nw = 0; return }
-      if (is_ident(arg)) { tainted[arg] = 1; poisoned[arg] = 1 }
-      else { abort = 1; nw = 0; return }
+      if (is_ident(arg)) {
+        if (is_shell_managed(arg)) { abort = 1; nw = 0; return }
+        tainted[arg] = 1; poisoned[arg] = 1
+      } else { abort = 1; nw = 0; return }
     }
   } else if (cmdw == "read") {
     skip_next = 0; read_vars = 0; opt_done = 0
     for (j = k + 1; j <= ncw; j++) {
       arg = cw[j]
       if (skip_next == 2) {
-        if (is_ident(arg)) { tainted[arg] = 1; poisoned[arg] = 1; read_vars++ }
-        else { abort = 1; nw = 0; return }
+        if (is_ident(arg)) {
+          if (is_shell_managed(arg)) { abort = 1; nw = 0; return }
+          tainted[arg] = 1; poisoned[arg] = 1; read_vars++
+        } else { abort = 1; nw = 0; return }
         skip_next = 0; continue
       }
       if (skip_next == 1) { skip_next = 0; continue }
@@ -721,14 +725,17 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
         if (arg ~ /^-[ers]*a$/) { skip_next = 2; continue }
         if (arg ~ /^-[ers]*a[A-Za-z_][A-Za-z0-9_]*$/) {
           av = arg; sub(/^-[ers]*a/, "", av)
+          if (is_shell_managed(av)) { abort = 1; nw = 0; return }
           tainted[av] = 1; poisoned[av] = 1; read_vars++; continue
         }
         if (arg ~ /^-[ers]*[dinNptu]$/) { skip_next = 1; continue }
         if (arg ~ /^-[ers]+$/) continue
         abort = 1; nw = 0; return
       }
-      if (is_ident(arg)) { tainted[arg] = 1; poisoned[arg] = 1; read_vars++ }
-      else { abort = 1; nw = 0; return }
+      if (is_ident(arg)) {
+        if (is_shell_managed(arg)) { abort = 1; nw = 0; return }
+        tainted[arg] = 1; poisoned[arg] = 1; read_vars++
+      } else { abort = 1; nw = 0; return }
     }
     if (read_vars == 0) { tainted["REPLY"] = 1; poisoned["REPLY"] = 1 }
   } else if (cmdw == "printf") {
@@ -737,13 +744,13 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
       arg = cw[j]
       if (!opt_done && arg == "--") { opt_done = 1; break }
       if (!opt_done && arg == "-v") {
-        if (j >= ncw || !is_ident(cw[j + 1])) { abort = 1; nw = 0; return }
+        if (j >= ncw || !is_ident(cw[j + 1]) || is_shell_managed(cw[j + 1])) { abort = 1; nw = 0; return }
         tainted[cw[j + 1]] = 1; poisoned[cw[j + 1]] = 1
         j++; continue
       }
       if (!opt_done && substr(arg, 1, 2) == "-v") {
         av = substr(arg, 3)
-        if (!is_ident(av)) { abort = 1; nw = 0; return }
+        if (!is_ident(av) || is_shell_managed(av)) { abort = 1; nw = 0; return }
         tainted[av] = 1; poisoned[av] = 1
         continue
       }
@@ -765,15 +772,48 @@ function flush_cmd(end_op,    j, k, ncw, cw, had_redir, start_a, has_cmd, is_loc
       }
     }
   }
+  if (cmdw == "test" || cmdw == "[" || cmdw == "[[") {
+    for (j = k + 1; j <= ncw; j++) {
+      if (cw[j] == "-v" || cw[j] == "-R" || (index(cw[j], "[") > 0 && index(cw[j], "=") > 0)) {
+        abort = 1; nw = 0; return
+      }
+    }
+  }
   if (cmdw == "[[") in_dbracket = 1
   if (in_dbracket) {
     for (j = 1; j <= ncw; j++) {
-      if (cw[j] == "-eq" || cw[j] == "-ne" || cw[j] == "-lt" || cw[j] == "-le" || cw[j] == "-gt" || cw[j] == "-ge") {
+      if (cw[j] == "-v" || cw[j] == "-R" || cw[j] == "-eq" || cw[j] == "-ne" || cw[j] == "-lt" || cw[j] == "-le" || cw[j] == "-gt" || cw[j] == "-ge") {
         abort = 1; nw = 0; return
       }
       if (cw[j] == "]]") in_dbracket = 0
     }
   }
+  # Fail closed if target is referenced before definition, outside dominating scope, or with unquoted brace expansion
+  for (j = start_a; j <= ncw; j++) {
+    if (word_refs_target(cw[j])) {
+      if (def_kind[target] == "" || !scope_dom(def_scope[target], cur_s) || has_unquoted_brace(cw[j])) {
+        bad_target_ref = 1
+      }
+    }
+  }
+  # Walk past command wrappers and fail closed on an obfuscated/dynamic command word (e.g. sudo $RM, env "$RM", nice $(echo rm), sudo r$@m)
+  while (k <= ncw) {
+    if (is_obfuscated_cmd(cw[k])) { abort = 1; nw = 0; return }
+    cmdw = cw[k]
+    if (substr(cmdw, 1, 1) == bs) cmdw = substr(cmdw, 2)
+    if (cmdw == "sudo" || cmdw == "doas" || cmdw == "env" || cmdw == "command" || cmdw == "builtin" || cmdw == "exec" || cmdw == "nice" || cmdw == "nohup" || cmdw == "timeout" || cmdw == "xargs" || cmdw == "stdbuf" || cmdw == "ionice" || cmdw == "flock") {
+      k++
+      while (k <= ncw) {
+        if (cw[k] == "--") { k++; break }
+        if (cw[k] ~ /^-[ugChprtTUsnioeILPdaCS]$/) { k += 2; continue }
+        if (cw[k] ~ /^-/ || cw[k] ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/ || cw[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
+        break
+      }
+      continue
+    }
+    break
+  }
+  if (k <= ncw && is_obfuscated_cmd(cw[k])) { abort = 1; nw = 0; return }
   # Record delete target references whenever ANY word in the statement has delete-verb basename
   # (catches arbitrary wrappers and value-taking wrapper flags like sudo -u root, stdbuf -o0, timeout -s KILL 5)
   has_cmd = 0
@@ -1012,7 +1052,7 @@ END {
     visited[cur] = 1
     if (any_assign[cur] != 1 || tainted[cur] || def_kind[cur] == "") exit 0
     if (def_kind[cur] == "mktemp") {
-      if (any_assign["TMPDIR"] > 0 || !check_suffix_vars(accum) || has_dot_seg(accum) || has_dot_seg(strip_vars(accum))) exit 0
+      if (any_assign["TMPDIR"] > 0 || tainted["TMPDIR"] || poisoned["TMPDIR"] || !check_suffix_vars(accum) || has_dot_seg(accum) || has_dot_seg(strip_vars(accum))) exit 0
       print "OK"; exit 0
     }
     if (def_kind[cur] == "lit") {

@@ -1613,6 +1613,25 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     ["use-before-def behind flock", "flock /tmp/l rm -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
     ["use-before-def behind xargs -I {}", "xargs -I {} rm -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
     ["use-before-def behind sudo with quoted rm", "sudo -u root 'rm' -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    // Pass-2 security review regressions: wrapper obfuscated verbs, readonly silent fail, test -v arithmetic, TMPDIR/PATH taint
+    ["dynamic delete verb behind sudo", "sudo $RM -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["dynamic delete verb behind sudo -u root", "sudo -u root $RM -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["dynamic delete verb behind env", "env \"$RM\" -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["braced dynamic delete verb behind sudo", "sudo ${RM} -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["command substitution delete verb behind nice", "nice $(echo rm) -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["dynamic delete verb behind xargs", "xargs $RM -rf \"$D/etc\" </dev/null; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["obfuscated r$@m verb behind sudo", "sudo r$@m -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["obfuscated r${X:?}m verb behind sudo", "sudo r${X:?}m -rf \"$D/etc\"; S=/var/tmp/x; D=$S/sub; rm -rf \"$D\"", "ask"],
+    ["readonly parent causing silent export failure", "readonly S; export S=/var/tmp/x; export D=$S/etc; rm -rf \"$D\"", "ask"],
+    ["readonly target causing silent export failure", "readonly D; S=/var/tmp/x; export D=$S/sub; rm -rf \"$D/etc\"", "ask"],
+    ["declare -r target causing silent declare failure", "declare -r D; S=/var/tmp/x; declare D=$S/sub; rm -rf \"$D/etc\"", "ask"],
+    ["typeset -r parent causing silent export failure", "typeset -r S; export S=/var/tmp/x; export D=$S/etc; rm -rf \"$D\"", "ask"],
+    ["test -v array subscript arithmetic side effect", "S=/var/tmp/x; D=$S/sub; test -v 'a[D=0]'; rm -rf \"$D\"", "ask"],
+    ["bracket -v array subscript arithmetic side effect", "S=/var/tmp/x; D=$S/sub; [ -v 'a[S=0]' ]; rm -rf \"$D\"", "ask"],
+    ["double-bracket -v array subscript arithmetic side effect", "S=/var/tmp/x; D=$S/sub; [[ -v a[D=0] ]]; rm -rf \"$D\"", "ask"],
+    ["double-bracket chained -v array subscript arithmetic", "S=/var/tmp/x; D=$S/sub; [[ -n x && -v a[D=0] ]]; rm -rf \"$D\"", "ask"],
+    ["printf -v overwriting TMPDIR before mktemp", "printf -v TMPDIR /etc; T=$(mktemp -d); D=$T/sub; rm -rf \"$D\"", "ask"],
+    ["printf -v overwriting PATH before mktemp", "printf -v PATH /tmp/evil; T=$(mktemp -d); D=$T/sub; rm -rf \"$D\"", "ask"],
   ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
   });
