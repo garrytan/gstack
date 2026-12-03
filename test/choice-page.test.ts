@@ -187,6 +187,16 @@ describe('bin/gstack-choice-page', () => {
     expect(leak.err).toContain('(CHOICE_PAGE_LEAK)');
     expect(fs.existsSync(path.join(d, 'leak.html'))).toBe(false);
   });
+
+  test('choice-pages docs live in docs/choice-pages.md after removing bin/gstack-owner-answers and lib/owner-answers.ts', () => {
+    expect(fs.existsSync(path.join(ROOT, 'bin/gstack-owner-answers'))).toBe(false);
+    expect(fs.existsSync(path.join(ROOT, 'lib/owner-answers.ts'))).toBe(false);
+    const doc = fs.readFileSync(path.join(ROOT, 'docs/choice-pages.md'), 'utf8');
+    expect(doc).toContain('<a id="choice-pages"></a>');
+    for (const caller of ['bin/gstack-choice-page', 'bin/gstack-owner-brief', 'crew/docs/captain.md']) {
+      expect(fs.readFileSync(path.join(ROOT, caller), 'utf8')).toContain('docs/choice-pages.md#choice-pages');
+    }
+  });
 });
 
 const CHROMIUM = process.env.GSTACK_CHROMIUM_PATH || (() => { try { return chromium.executablePath(); } catch { return ''; } })();
