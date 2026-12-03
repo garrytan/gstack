@@ -97,13 +97,16 @@ Call the util once per bump level (micro, patch, minor, major) so the user sees
 what each level would claim.
 
 ```bash
+LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1
 for LEVEL in micro patch minor major; do
   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
     --base "$BASE_BRANCH" \
     --bump "$LEVEL" \
     --current-version "$BASE_VERSION" \
-    > "/tmp/landing-$LEVEL.json" 2>/dev/null || echo '{"offline":true}' > "/tmp/landing-$LEVEL.json"
+    > "$LANDING_DIR/$LEVEL.json" 2>/dev/null \
+    || echo '{"offline":true}' > "$LANDING_DIR/$LEVEL.json"
 done
+echo "LANDING_DIR: $LANDING_DIR"
 ```
 
 ---
@@ -112,7 +115,8 @@ done
 
 Build a single table output. Use the `patch`-level JSON as canonical for
 queue + siblings (they're identical across bump levels; only `.version`
-differs).
+differs). Read the four files from the `LANDING_DIR` Step 3 printed (each
+block runs in a new shell).
 
 Use `jq` to extract:
 - `.host` — github | gitlab | unknown
