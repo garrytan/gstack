@@ -1,6 +1,0 @@
-**Reorganized the troubleshooting and release guides, added a Core-10 first-sprint tutorial, archived old planning logs, and removed internal tracking codes from user docs.**
-
-- Split `docs/troubleshooting.md` so Quick answers, `gstack-doctor`, setup, browser, and Windows fixes sit at the top of the page, while maintainer automation, queue, and budget codes live in `crew/docs/troubleshooting.md`; updated every code emitter and added a test that checks every emitted anchor resolves in its target file.
-- Reordered `docs/releases.md` to lead with update channels (`stable` vs. `main`) and upgrading, and moved the maintainer release-cut runbook to `crew/docs/release-cut.md`.
-- Added `docs/tutorial-first-sprint.md` walking through a complete Core-10 cycle (`./setup` → `/office-hours` → `/review` → `/qa` → `/gstack-ship`) and indexed it first under tutorials in `docs/README.md` alongside `docs/weekly/README.md`.
-- Removed the obsolete `docs/OPENCLAW_PUBLISHING.md`, moved dated audit and planning logs into `docs/archive/` with working relative links, and removed internal tracking codes and owner-specific phrasing from `docs/skills.md`, `docs/model-policy.md`, `docs/hosts.md`, `docs/install.md`, `docs/loadouts.md`, and `docs/first-use-check.md`.
