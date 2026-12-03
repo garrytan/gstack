@@ -261,7 +261,7 @@
       "name": "digital-twin",
       "dir": "digital-twin",
       "pack": "dev-tools",
-      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: e2e for api, e2e for webhook, digital twin. (gstack)",
+      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: e2e test for api, digital twin. (gstack)",
       "path": "digital-twin/SKILL.md",
       "template_path": "digital-twin/SKILL.md.tmpl"
     },

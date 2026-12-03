@@ -1311,10 +1311,12 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
     (nounPhrase(trigger) || outOfOrder(trigger) || (longPrompt && !isBugMatch(trigger))
       || missingLeadingStopword(trigger) || hasPastTenseOnlyMatch(trigger) || hasInflectedOnlyVerb(trigger))
     && !asksForWork(window, trigger, threshold);
-  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
+  const nonTestTwin = (c: RouteCandidate) =>
+    c.gstack && baseName(c.skill) === 'digital-twin' && !/\b(?:tests?|testing|e2e|end[- ]to[- ]end|twins?|fakes?|verify|verifying)\b/i.test(window);
+  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && mentionOnly(c.trigger));
   const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
   const asked = mentioned.length ? scoreRequest(parts, routed.map(rescored)) : candidates;
-  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && asked.findIndex(o => o.skill === c.skill) === i)
+  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && asked.findIndex(o => o.skill === c.skill) === i)
     .slice(0, MAX_ROUTES);
   if (routes.length) return { route: routes[0], routes, candidates };
   return { route: null, reason: mentioned.length ? 'mention' : 'below-threshold', candidates };

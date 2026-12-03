@@ -64,6 +64,9 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     expect(rendered).toContain('Required Completion Gate');
     expect(rendered).toContain('~/.claude/skills/gstack/bin/gstack-e2e-receipt run');
     expect(rendered).toContain('without `.gstack/e2e.json`');
+    expect(rendered).toContain('twins>=1');
+    expect(rendered).toContain('Never treat `--advisory` exit 0 as a pass');
+    expect(rendered).toContain('RECEIPT_PATH=$(printf');
     expect(rendered).toContain('--advisory');
     expect(rendered).toContain('E2E_RECEIPT:');
     expect(rendered).toContain('RECEIPT_PATH');
@@ -137,8 +140,13 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
       'Write headless e2e tests for our GitHub and Slack API integration without live credentials.',
       'Build e2e tests for our Stripe webhook handler without live keys.',
       'Write end-to-end tests for our external billing API without live keys.',
+      'Write end-to-end tests for our billing worker without live keys.',
+      'Build an E2E test for OAuth login without live keys.',
+      'Write E2E tests for our email notification worker without live keys.',
       'Can you test our webhook delivery end-to-end against a local fake?',
       'Please use a digital twin to verify third-party API contract drift.',
+      'Add an e2e test for webhook delivery from Stripe.',
+      'Test our Stripe billing integration without live keys.',
     ];
     for (const p of positivePrompts) {
       expect(routePrompt(p, allRouted).route?.skill, p).toBe('digital-twin');
@@ -147,6 +155,9 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     }
 
     const negativePrompts = [
+      'build an end-to-end pipeline for API data ingestion',
+      'the e2e for the api is broken, can you fix it',
+      'Document end-to-end encryption for the API',
       'add a unit test for the webhook parser',
       'Please add a unit test for the webhook parser.',
       'write a test for the webhook',
@@ -159,11 +170,16 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
       'Add unit tests for the sorting algorithm and edge cases.',
       'Fix the failing unit test in utils/math.test.ts.',
       'Fix the failing webhook signature test.',
+      'Fix the broken end-to-end test in tests/e2e/login.spec.ts.',
+      'Fix the broken webhook e2e test in tests/stripe.test.ts.',
       'Update the CSS padding and button color on the settings page.',
       'Add a webhook that posts to Slack when a deploy finishes.',
       'Run the unit tests for our API client.',
       'Call the external api to fetch user profiles.',
       'Use a digital clock widget in the header.',
+      'Write a browser e2e test for our signup page UI.',
+      'Please document how Azure Digital Twins ingests IoT sensor telemetry.',
+      'Please run without a live key.',
     ];
     for (const p of negativePrompts) {
       expect(routePrompt(p, allRouted).route?.skill, `negative: ${p}`).not.toBe('digital-twin');
@@ -171,10 +187,29 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
   });
 
   test('bin/gstack-e2e-receipt run works without .gstack/e2e.json on clean and uncommitted (--advisory) repos', () => {
-    const repo = mktemp('gstack-dt-no-cfg-');
-    const outDir = mktemp('gstack-dt-out-');
-    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.test' };
+    const repo = fs.realpathSync(mktemp('gstack-dt-no-cfg-'));
+    const outDir = fs.realpathSync(mktemp('gstack-dt-out-'));
+    // Strip caller GIT_* selectors and CI/GITHUB_ACTIONS so the fixture stays isolated and deterministic.
+    const cleanEnv: Record<string, string | undefined> = { ...process.env };
+    for (const key of Object.keys(cleanEnv)) {
+      if (key.startsWith('GIT_') || key === 'CI' || key === 'GITHUB_ACTIONS') delete cleanEnv[key];
+    }
+    const localEnv = { ...cleanEnv, GIT_OPTIONAL_LOCKS: '0' };
+    const gitEnv = {
+      ...localEnv,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 't@example.test',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 't@example.test',
+    };
     expect(spawnSync('git', ['init', '-q'], { cwd: repo, env: gitEnv, timeout: 10_000 }).status).toBe(0);
+    const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, env: gitEnv, encoding: 'utf8', timeout: 10_000 });
+    expect(topRes.status).toBe(0);
+    expect(fs.realpathSync(topRes.stdout.trim())).toBe(repo);
+    const idxRes = spawnSync('git', ['rev-parse', '--git-path', 'index'], { cwd: repo, env: gitEnv, encoding: 'utf8', timeout: 10_000 });
+    expect(idxRes.status).toBe(0);
+    const resolvedIdx = path.resolve(repo, idxRes.stdout.trim());
+    expect(resolvedIdx.startsWith(repo + path.sep), `index path ${resolvedIdx} must stay inside ${repo}`).toBe(true);
     fs.mkdirSync(path.join(repo, 'tests', 'contracts', 'billing'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'tests', 'contracts', 'billing', 'charge.json'), '{"type":"object"}\n');
     const driver = path.join(repo, 'tests', 'run-e2e.ts');
@@ -198,11 +233,6 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
       ].join('\n') + '\n',
     );
     expect(fs.existsSync(path.join(repo, '.gstack', 'e2e.json'))).toBe(false);
-
-    // Scrub CI/GITHUB_ACTIONS so the receipt deterministically runs in local observed mode even on CI runners.
-    const localEnv = { ...process.env };
-    delete localEnv.CI;
-    delete localEnv.GITHUB_ACTIONS;
 
     // Uncommitted tree with --advisory still emits observed receipt and exits 0.
     const dirtyRes = spawnSync(
