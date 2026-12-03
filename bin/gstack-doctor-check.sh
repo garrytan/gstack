@@ -35,7 +35,12 @@ _dc_host_rows=""   # cached _gstack_status_rows
 _dc_has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
 
 # _dc_url CODE — the (CODE; docs anchor) suffix for a FAIL row.
-_dc_url() { printf '(%s; %s#%s)' "$1" "$DOCS" "$(gstack_result_anchor "$1")"; }
+_dc_url() {
+  local _doc _base
+  _doc=$(gstack_result_doc "$1" 2>/dev/null || echo "docs/troubleshooting.md")
+  _base="${DOCS%/docs/troubleshooting.md}"
+  printf '(%s; %s/%s#%s)' "$1" "$_base" "$_doc" "$(gstack_result_anchor "$1")"
+}
 
 # _dc_row STATUS ID DETAIL [FIX] [CODE] — record and (in text mode) print one
 # row. WARN never fails the run: its FIX is printed as given, so a row whose

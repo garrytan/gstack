@@ -50,7 +50,7 @@ export const CASE_CI_EXCLUDE: Record<string, { reason: string; tracking: string 
 
 /**
  * Paid-eval verdict policy, pre-registered (v1 approved 2026-09-29; v2
- * approved 2026-10-04, D1 of docs/test-audit-2026-10.md; v3 approved
+ * approved 2026-10-04, D1 of docs/archive/test-audit-2026-10.md; v3 approved
  * 2026-10-06, the judge median gate). Frozen before the
  * census: any change after seeing census results needs Garry's re-approval
  * and a fresh census, and bumps `version` (every trial record carries it as

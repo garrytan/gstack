@@ -1,41 +1,146 @@
-/** INV-1: every gate reason code users can see has a section in docs/troubleshooting.md. */
+/** INV-1: every gate reason code and emitted troubleshooting anchor resolves in its target doc. */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { anchorsOf } from '../lib/doc-links';
 import { GATE_OUTCOMES, gateOutcomeLine, type GateReason } from '../lib/gate-outcomes';
-import { RESULT_CODES, resultCodeSuffix, resultLine } from '../lib/result-codes';
+import {
+  RESULT_CODES,
+  resultCodeDocPath,
+  resultCodeSuffix,
+  resultLine,
+  type ResultCodeName,
+  type TroubleshootingDocPath,
+} from '../lib/result-codes';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const doc = fs.readFileSync(path.join(ROOT, 'docs/troubleshooting.md'), 'utf8');
-const anchors = new Set([...doc.matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]));
+const MOVED_COMPAT_RE = /<!-- gstack:moved-crew-anchors:start -->[\s\S]*?<!-- gstack:moved-crew-anchors:end -->/g;
+const RAW_USER_DOC = fs.readFileSync(path.join(ROOT, 'docs/troubleshooting.md'), 'utf8');
+const DOC_TEXT: Record<TroubleshootingDocPath, string> = {
+  'docs/troubleshooting.md': RAW_USER_DOC.replace(MOVED_COMPAT_RE, ''),
+  'crew/docs/troubleshooting.md': fs.readFileSync(path.join(ROOT, 'crew/docs/troubleshooting.md'), 'utf8'),
+};
+const EXPLICIT_ANCHORS: Record<TroubleshootingDocPath, Set<string>> = {
+  'docs/troubleshooting.md': new Set([...DOC_TEXT['docs/troubleshooting.md'].matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]!)),
+  'crew/docs/troubleshooting.md': new Set([...DOC_TEXT['crew/docs/troubleshooting.md'].matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]!)),
+};
 
-describe('docs/troubleshooting.md anchors', () => {
+const EMITTER_ANCHOR_RE =
+  /(?:https:\/\/github\.com\/garrytan\/gstack\/blob\/main\/)?((?:crew\/)?docs\/(?:troubleshooting|autoplan-guard-troubleshooting)\.md)#([a-z0-9-]+)/g;
+
+const BASE_EMITTER_ROOTS = [
+  'setup',
+  'setup.ps1',
+  'bin',
+  'lib',
+  'crew/bin',
+  'crew/lib',
+  'crew/scripts',
+  'browse/src',
+  'autoplan/bin',
+  'design/src',
+  'scripts',
+  'hosts',
+  '.github',
+] as const;
+
+function skillEmitterFiles(rootDir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = entry.name;
+    const tmpl = path.join(dir, 'SKILL.md.tmpl');
+    if (!fs.existsSync(path.join(rootDir, tmpl))) continue;
+    out.push(tmpl);
+    const md = path.join(dir, 'SKILL.md');
+    if (fs.existsSync(path.join(rootDir, md))) out.push(md);
+    const secDir = path.join(rootDir, dir, 'sections');
+    if (fs.existsSync(secDir) && fs.statSync(secDir).isDirectory()) {
+      for (const f of fs.readdirSync(secDir)) {
+        if (f.endsWith('.md') || f.endsWith('.tmpl')) out.push(path.join(dir, 'sections', f));
+      }
+    }
+  }
+  return out;
+}
+
+function collectMissingEmitterAnchors(
+  sourceText: string,
+  sourceLabel: string,
+  targetAnchors: ReadonlyMap<string, ReadonlySet<string>>,
+): { linked: number; missing: string[] } {
+  let linked = 0;
+  const missing: string[] = [];
+  for (const m of sourceText.matchAll(EMITTER_ANCHOR_RE)) {
+    linked++;
+    const targetDoc = m[1]!;
+    const anchor = m[2]!;
+    const valid = targetAnchors.get(targetDoc);
+    if (!valid || !valid.has(anchor)) {
+      missing.push(`${sourceLabel} -> ${targetDoc}#${anchor}`);
+    }
+  }
+  return { linked, missing };
+}
+
+function walkFiles(rootDir: string, relRoots: readonly string[]): string[] {
+  const out: string[] = [];
+  const walk = (rel: string): void => {
+    const full = path.join(rootDir, rel);
+    if (!fs.existsSync(full)) return;
+    const st = fs.statSync(full);
+    if (st.isFile()) {
+      out.push(rel);
+      return;
+    }
+    for (const entry of fs.readdirSync(full)) {
+      if (entry === 'node_modules' || entry === 'dist') continue;
+      walk(path.join(rel, entry));
+    }
+  };
+  for (const r of relRoots) walk(r);
+  return out;
+}
+
+describe('troubleshooting anchors (docs/troubleshooting.md and crew/docs/troubleshooting.md)', () => {
+  test('Quick answers sits near the top of docs/troubleshooting.md', () => {
+    const lines = DOC_TEXT['docs/troubleshooting.md'].split('\n');
+    const quickLine = lines.findIndex(l => l === '## Quick answers') + 1;
+    expect(quickLine).toBeGreaterThan(0);
+    expect(quickLine).toBeLessThan(100);
+  });
+
   for (const [code, outcome] of Object.entries(GATE_OUTCOMES)) {
-    test(`${code} → #${outcome.anchor}`, () => {
-      expect(anchors.has(outcome.anchor)).toBe(true);
-      // The anchor introduces a section: the next line is its heading.
+    test(`${code} → docs/troubleshooting.md#${outcome.anchor}`, () => {
+      const doc = DOC_TEXT['docs/troubleshooting.md'];
+      expect(EXPLICIT_ANCHORS['docs/troubleshooting.md'].has(outcome.anchor)).toBe(true);
       const after = doc.slice(doc.indexOf(`<a id="${outcome.anchor}"></a>`)).split('\n')[1] ?? '';
       expect(after).toMatch(/^#{2,4} /);
     });
   }
 
-  // B0: lib/result-codes.ts is the sibling table for the unattended workflow
-  // commands; its codes are an enumerated list (ARTIFACT_* spelled out, never
-  // a wildcard) and each has a section here, same rule as the gate outcomes.
   for (const [code, row] of Object.entries(RESULT_CODES)) {
-    test(`result code ${code} → #${row.anchor}`, () => {
+    const docPath = resultCodeDocPath(code as ResultCodeName);
+    test(`result code ${code} → ${docPath}#${row.anchor}`, () => {
       expect(code).toMatch(/^[A-Z][A-Z0-9_]+$/);
-      expect(anchors.has(row.anchor)).toBe(true);
+      const doc = DOC_TEXT[docPath];
+      expect(EXPLICIT_ANCHORS[docPath].has(row.anchor)).toBe(true);
       const after = doc.slice(doc.indexOf(`<a id="${row.anchor}"></a>`)).split('\n')[1] ?? '';
       expect(after).toMatch(/^#{2,4} /);
       expect(row.fix.trim().length).toBeGreaterThan(0);
-      expect(resultCodeSuffix(code as keyof typeof RESULT_CODES)).toBe(`(${code}; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#${row.anchor})`);
+      expect(resultCodeSuffix(code as ResultCodeName)).toBe(
+        `(${code}; https://github.com/garrytan/gstack/blob/main/${docPath}#${row.anchor})`,
+      );
     });
   }
 
-  test('anchors are unique and every outcome has a fix action', () => {
-    const all = [...doc.matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]);
-    expect(new Set(all).size).toBe(all.length);
+  test('anchors are globally unique across user and crew troubleshooting docs and every outcome has a fix', () => {
+    const userAll = [...DOC_TEXT['docs/troubleshooting.md'].matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]!);
+    const crewAll = [...DOC_TEXT['crew/docs/troubleshooting.md'].matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]!);
+    expect(new Set(userAll).size).toBe(userAll.length);
+    expect(new Set(crewAll).size).toBe(crewAll.length);
+    const overlap = userAll.filter(a => EXPLICIT_ANCHORS['crew/docs/troubleshooting.md'].has(a));
+    expect(overlap).toEqual([]);
     const codes = [...Object.values(GATE_OUTCOMES), ...Object.values(RESULT_CODES)].map(o => o.anchor);
     expect(new Set(codes).size).toBe(codes.length);
     for (const outcome of Object.values(GATE_OUTCOMES)) expect(outcome.fix.trim().length).toBeGreaterThan(0);
@@ -48,43 +153,77 @@ describe('docs/troubleshooting.md anchors', () => {
     expect(resultLine('review-log', 'REVIEW_STATUS_MISMATCH')).toMatch(/; fix: .+ \(REVIEW_STATUS_MISMATCH\)$/);
   });
 
-  test('every docs/troubleshooting.md#anchor that setup or a bin script prints exists', () => {
-    const sources = ['setup', ...fs.readdirSync(path.join(ROOT, 'bin')).map(f => `bin/${f}`)]
-      .filter(f => fs.statSync(path.join(ROOT, f)).isFile());
-    const linked = sources.flatMap(f => [...fs.readFileSync(path.join(ROOT, f), 'utf8').matchAll(/troubleshooting\.md#([a-z0-9-]+)/g)]
-      .map(m => `${f} -> #${m[1]}`));
-    expect(linked.length).toBeGreaterThan(0);
-    expect(linked.filter(l => !anchors.has(l.split('#')[1]!))).toEqual([]);
-  });
-
-  // CEO-7 / ENG-15: messages print relative links or full GitHub URLs; both
-  // resolve against the docs in this working tree, so a new anchor never fails
-  // before it reaches main.
-  test('every docs/<guide>.md#anchor linked from shipped code (relative or full URL) exists in the working tree', () => {
-    const roots = ['setup', 'bin', 'lib', 'crew/bin', 'crew/lib', 'browse/src', 'autoplan/bin', 'scripts/resolvers', 'hosts'];
-    const files = roots.flatMap(function walk(rel: string): string[] {
-      const full = path.join(ROOT, rel);
-      if (!fs.existsSync(full)) return [];
-      if (fs.statSync(full).isFile()) return [rel];
-      return fs.readdirSync(full).filter(f => f !== 'node_modules').flatMap(f => walk(path.join(rel, f)));
-    });
-    const docAnchors = (doc: string) => {
-      const text = fs.readFileSync(path.join(ROOT, 'docs', doc), 'utf8');
-      return new Set([...text.matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)].map(m => m[1]));
-    };
-    const cache = new Map<string, Set<string | undefined>>();
+  test('every emitted troubleshooting anchor across the entire codebase resolves to a real anchor in its target file', () => {
+    const targetAnchors = new Map<string, Set<string>>([
+      ['docs/troubleshooting.md', anchorsOf(DOC_TEXT['docs/troubleshooting.md'])],
+      ['crew/docs/troubleshooting.md', anchorsOf(DOC_TEXT['crew/docs/troubleshooting.md'])],
+      [
+        'docs/autoplan-guard-troubleshooting.md',
+        anchorsOf(fs.readFileSync(path.join(ROOT, 'docs/autoplan-guard-troubleshooting.md'), 'utf8')),
+      ],
+    ]);
+    const files = [...new Set([...walkFiles(ROOT, BASE_EMITTER_ROOTS), ...skillEmitterFiles(ROOT)])];
     const missing: string[] = [];
     let linked = 0;
     for (const file of files) {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      for (const m of text.matchAll(/(?:https:\/\/github\.com\/garrytan\/gstack\/blob\/main\/)?docs\/((?:troubleshooting|autoplan-guard-troubleshooting)\.md)#([a-z0-9-]+)/g)) {
-        linked++;
-        if (!cache.has(m[1]!)) cache.set(m[1]!, docAnchors(m[1]!));
-        if (!cache.get(m[1]!)!.has(m[2]!)) missing.push(`${file} -> ${m[1]}#${m[2]}`);
+      const res = collectMissingEmitterAnchors(text, file, targetAnchors);
+      linked += res.linked;
+      missing.push(...res.missing);
+    }
+    expect(linked).toBeGreaterThan(50);
+    expect(missing).toEqual([]);
+  });
+
+  test('emitter anchor check rejects a moved crew anchor that still points at docs/troubleshooting.md', () => {
+    const targetAnchors = new Map<string, Set<string>>([
+      ['docs/troubleshooting.md', anchorsOf(DOC_TEXT['docs/troubleshooting.md'])],
+      ['crew/docs/troubleshooting.md', anchorsOf(DOC_TEXT['crew/docs/troubleshooting.md'])],
+    ]);
+    const bad = collectMissingEmitterAnchors(
+      'See https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#queue-not-ready and docs/troubleshooting.md#nonexistent-code',
+      'fixture.ts',
+      targetAnchors,
+    );
+    expect(bad.linked).toBe(2);
+    expect(bad.missing).toEqual([
+      'fixture.ts -> docs/troubleshooting.md#queue-not-ready',
+      'fixture.ts -> docs/troubleshooting.md#nonexistent-code',
+    ]);
+    const good = collectMissingEmitterAnchors(
+      'See https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#queue-not-ready and docs/troubleshooting.md#bun-too-old',
+      'fixture.ts',
+      targetAnchors,
+    );
+    expect(good.linked).toBe(2);
+    expect(good.missing).toEqual([]);
+  });
+
+  test('every moved crew anchor has a compatibility redirect in docs/troubleshooting.md', () => {
+    const compatBlock = RAW_USER_DOC.match(MOVED_COMPAT_RE)?.[0] ?? '';
+    expect(compatBlock.length).toBeGreaterThan(0);
+    const missing: string[] = [];
+    for (const anchor of EXPLICIT_ANCHORS['crew/docs/troubleshooting.md']) {
+      const expected = `<a id="${anchor}"></a>[\`${anchor}\`](../crew/docs/troubleshooting.md#${anchor})`;
+      if (!compatBlock.includes(expected)) missing.push(anchor);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  test('every relative markdown link in both troubleshooting docs resolves on disk (including wrapped links)', () => {
+    const broken: string[] = [];
+    for (const docPath of ['docs/troubleshooting.md', 'crew/docs/troubleshooting.md'] as const) {
+      const raw = fs.readFileSync(path.join(ROOT, docPath), 'utf8').replace(/^\`\`\`[\s\S]*?^\`\`\`/gm, '');
+      for (const m of raw.matchAll(/\[[^\]]+\]\(([^)\s]+)\)/g)) {
+        const target = m[1]!;
+        if (/^(https?:|mailto:|#)/.test(target)) continue;
+        const [rel] = target.split('#');
+        if (!rel) continue;
+        const resolved = path.resolve(ROOT, path.dirname(docPath), rel);
+        if (!fs.existsSync(resolved)) broken.push(`${docPath} -> ${target}`);
       }
     }
-    expect(linked).toBeGreaterThan(5);
-    expect(missing).toEqual([]);
+    expect(broken).toEqual([]);
   });
 
   test('outcome lines follow the not run / unavailable / unverified shapes', () => {

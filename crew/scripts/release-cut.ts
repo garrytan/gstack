@@ -2,7 +2,7 @@
 /**
  * release-cut: tag the newest green commit on main as v<VERSION>, publish a
  * GitHub Release whose notes list that span's CHANGELOG changes (release-notes.ts), and
- * fast-forward refs/heads/stable to it (docs/releases.md). Run by
+ * fast-forward refs/heads/stable to it (crew/docs/release-cut.md). Run by
  * .github/workflows/weekly-release.yml ("Stable release") every day at 14:00
  * UTC with --daily (the daily check, crew/scripts/release-cadence.ts: an important
  * change after 24 h, a forced cut at 7 days, the regular cut on Monday and

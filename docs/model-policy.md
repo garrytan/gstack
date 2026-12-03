@@ -330,8 +330,8 @@ set, because a higher effort would spend the time the gate is sized for.
 
 The core checklist, the Red Team, the native adversarial pass and the
 fix-check run at `full` effort, the lane's reasoning. Specialists run at
-`medium`, reasoning medium on the same model (GSTA-167 part 3: the no-loss
-controls C and C2 ran them there); light's batched specialist carries the Red
+`medium`, reasoning medium on the same model (verified in no-loss evaluation
+controls); light's batched specialist carries the Red
 Team prompt and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
 `codex_effort` above). Only work that cannot block runs `light`, the same
 model at a medium or low setting and never a cheaper model family: the coverage,

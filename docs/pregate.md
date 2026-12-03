@@ -4,8 +4,8 @@
 multi-agent wave kept paying remote gates to find (stale generated files, a
 scratch script at the repo root, a nightly-only test still asserting an old
 constant, a Windows-only change merged with its lane unrun, a `| tail`-hidden
-failure). Plan: `docs/designs/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
-Result codes: [docs/troubleshooting.md](troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
+failure). Plan: `docs/archive/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
+Result codes: [docs/troubleshooting.md](../crew/docs/troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
 
 Three bins, all over `lib/`:
 
@@ -31,7 +31,7 @@ when the base has none): a new `dependencies` glob with at least one test, or
 more tests on a glob the trusted policy already maps. A removed or shrunk glob,
 a new `[]` declaration, or any other key that differs (runner, guards, warn,
 allowlist, timeouts, the remote gate, ...) refuses the run with
-[`PREGATE_HEAD_POLICY_LOOSENS`](troubleshooting.md#pregate-head-policy-loosens).
+[`PREGATE_HEAD_POLICY_LOOSENS`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens).
 A branch behind its base is measured from the copy at its merge base and runs
 the base tip's policy plus its additions. With no trusted policy at all, the
 head file is a bootstrap and runs as written. `.gstack/generated.json` is still
@@ -39,7 +39,7 @@ read from the branch under `--policy-from head`. So an allowlist entry or a
 `[]` declaration a branch adds counts only once it is on the base, and a lane it
 adds counts on the base policy only once it lands; `PREGATE_NO_LANE`'s fix line
 says so when the branch edits the file
-([troubleshooting](troubleshooting.md#pregate-no-lane-own-policy)).
+([troubleshooting](../crew/docs/troubleshooting.md#pregate-no-lane-own-policy)).
 <a id="accept-head-policy"></a>/gstack-ship's reruns on the final tree (`gstack-ship-release accept`, and `finish`
 when it reruns the whole pregate on the stamped tree) choose the policy themselves
 (GST-1595). When the branch's `pregate.json` differs from the copy it forked from
@@ -679,7 +679,7 @@ run, `pregate.json/remote_gate` (the declared command) or
 `<state root>/projects/<slug>/pregate/remote-files/` and named by its content,
 writes the selected files to `~/.pregate-files.txt` on the VM and the runner
 reads them from there; the list never goes on the command line, which reaches
-the VM as one argument, see [arg-limit](troubleshooting.md#arg-limit)). Without either, the tier runs locally under
+the VM as one argument, see [arg-limit](../crew/docs/troubleshooting.md#arg-limit)). Without either, the tier runs locally under
 the supervision above. Close the obligation one of four ways:
 
 - by default, when the base declares `remote_gate_runs`, let CI clear it: the
@@ -1024,7 +1024,7 @@ background processes included, stays in that step: GitHub holds the step open
 until its output closes. A line a test prints, even a well-formed one with a
 real `tree.json`, is either a second line or a line outside the step, and
 refuses
-([`CI_CARRY_TREE_LOG_UNBOUND`](troubleshooting.md#ci-carry-tree-log-unbound)).
+([`CI_CARRY_TREE_LOG_UNBOUND`](../crew/docs/troubleshooting.md#ci-carry-tree-log-unbound)).
 The decoded `tree.json` is capped at 8 MiB like an artifact, and every check
 below runs on it unchanged. The step prints the `tree.json` the job wrote, so
 it trusts that file exactly as much as the upload step does. The carry then says where `tree.json` came from:
@@ -2395,7 +2395,7 @@ failure the branch caused carries `cause: "diff"` (`PREGATE_LANE_FAILED`,
 | Kind | Evidence |
 |---|---|
 | `missing-binary` | exit 127, `command not found`, a spawn `ENOENT`, a runner tool `not on PATH` (dart, flutter, cargo, a package manager, `python3`, or `pytest` when python3 cannot import it), Playwright's browsers not installed |
-| `arg-limit` | `E2BIG`, `Argument list too long`: a command line or environment over the system's limit. gstack splits a lane's file list to stay under it, so this is a gstack bug to report ([troubleshooting](troubleshooting.md#arg-limit)) |
+| `arg-limit` | `E2BIG`, `Argument list too long`: a command line or environment over the system's limit. gstack splits a lane's file list to stay under it, so this is a gstack bug to report ([troubleshooting](../crew/docs/troubleshooting.md#arg-limit)) |
 | `network` | `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `Could not resolve host`, `fetch failed`, a TLS handshake or certificate failure |
 | `quota` | `quota`, `429 Too Many Requests`, `rate limit`, `insufficient_quota` (a vCPU quota on the remote backend) |
 | `disk` | `ENOSPC`, `No space left on device`, `EDQUOT` |
@@ -2706,7 +2706,7 @@ itself is skipped by head sha or `--pr`). A PR listing 100 files is truncated
 by GitHub, so its full list is fetched with `gh api --paginate`. A failed
 query, 1000 listed PRs or an unfetchable file list is
 `MIGRATION_COLLISION: unknown (...)`, which blocks `not-needed`
-([`MIGRATION_COLLISION`](troubleshooting.md#migration-collision)).
+([`MIGRATION_COLLISION`](../crew/docs/troubleshooting.md#migration-collision)).
 
 <a id="gbrain-worked-configs"></a>
 ## gbrain worked configs

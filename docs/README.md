@@ -10,6 +10,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 
 | Page | Type | What it covers |
 |---|---|---|
+| [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (Core-10 default) through `/office-hours` → `/review` → `/qa` → `/gstack-ship`. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
 | [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
@@ -20,7 +21,9 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Support tiers](support-tiers.md) | reference | Full support (macOS, Linux, Claude, OpenAI) vs minimal support (Windows, Gemini) and what each tier promises. |
 | [Skill deep dives](skills.md) | reference | Philosophy, workflows, and examples for every gstack skill, including review-bot triage. |
 | [Per-skill context bill](context-bill.md) | reference | Passive frontmatter, invoked body, full-run tokens (entry plus every section and in-skill reference), 10-turn and 25-turn cached re-read tokens, and counted eval deltas vs plain Opus for every shipped top-level skill. |
-| [Troubleshooting gstack messages](troubleshooting.md) | reference | Lookup table of every status, warning, and error message gstack prints, with cause and fix. |
+| [Releases and update channels](releases.md) | reference | Choose between `stable` and `main`, switch update channels, and upgrade gstack across hosts (maintainer release-cut runbook lives in [`crew/docs/release-cut.md`](../crew/docs/release-cut.md)). |
+| [Weekly "Three things that changed" digest](weekly/README.md) | reference | Plain-English weekly highlights of user-visible gstack changes and format rules for `docs/weekly/`. |
+| [Troubleshooting gstack messages](troubleshooting.md) | reference | Quick answers, doctor checks, setup, browser, Windows, and everyday skill messages (crew, pre-gate, ship-queue, and field-wave codes live in [`crew/docs/troubleshooting.md`](../crew/docs/troubleshooting.md)). |
 | [/autoplan publication guard troubleshooting](autoplan-guard-troubleshooting.md) | how-to | Diagnose and recover from `/autoplan` publication-guard warnings, denials, and fallback paths. |
 | [Proactive skill suggestions](proactive.md) | explanation | How gstack detects workflow stages and suggests matching skills, and how the `proactive` setting controls it. |
 | [Voice input aliases](voice-input.md) | reference | Speech-to-text aliases (`voice-triggers:`) across skills and how Claude Code vs other hosts match them. |
@@ -68,7 +71,8 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |
 | [Review policy](review-policy.md) | reference | Canonical blocking floor, review depth by diff class, convergence rules, and ship receipts. |
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
-| [Releases and update channels](releases.md) | reference | Direct merges, `changelog.d/` fragments, release PRs, the `stable` channel, and daily or security cuts. |
+| [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
+| [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, security/regression cuts, weekly benchmark holds, and rollbacks. |
 | [/gstack-ship token budget and handoffs](ship-budget.md) | reference | Token caps (`--token-cap`), observe-mode metering, and fresh-context segment handoffs. |
 | [Unattended runs: artifact contract](unattended.md) | reference | Contract for `GSTACK_SESSION_KIND=unattended` runs driven by a parent agent or CI workflow. |
 | [Working across agent systems](working-across-agent-systems.md) | how-to | Coordinate multiple agent platforms on one repository using one sender per boundary and PR-based replies. |
@@ -82,7 +86,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Eval call plans](eval-calls.md) | reference | Commit and price paid-gate call plans (`gstack-eval-plan price-gate`) before approving spend. |
 | [Eval model rules (`.gstack/eval-models.json`)](eval-models.md) | reference | Repository allow/deny and model-family rules enforced across paid eval commands. |
 
-Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Running a Captain crew](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md).
+Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Running a Captain crew](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md) · [Crew troubleshooting](../crew/docs/troubleshooting.md) · [Release-cut runbook](../crew/docs/release-cut.md).
 
 ## Maintain gstack
 
@@ -95,13 +99,10 @@ Contribute to gstack itself: repository layout, host configs, browser internals,
 | [CHANGELOG and VERSION style](CHANGELOG_STYLE.md) | how-to | Versioning invariants, `changelog.d/<branch-slug>.md` fragment rules, and user-facing release-note style. |
 | [Adding a new host](ADDING_A_HOST.md) | how-to | Add and certify a new AI coding agent host using the declarative `hosts/` config system. |
 | [Browser, sidebar, and server internals](BROWSER_INTERNALS.md) | reference | Internals of gstack's fallback `browse` daemon, GStack Browser, and Chrome sidebar extension. |
-| [Publishing OpenClaw skills to ClawHub](OPENCLAW_PUBLISHING.md) | how-to | Package and publish native OpenClaw skill bundles to ClawHub. |
 | [Testing internals](TESTING_INTERNALS.md) | reference | Hermetic E2E environment keys, sharded test runners, flake ledger, mutation reports, and remote runners. |
 | [Test portfolio](TEST_PORTFOLIO.md) | reference | Coverage ownership map across unit, integration, detector, and E2E suites. |
 | [Test value bar](test-value-bar.md) | explanation | Authoring gate and value bar defining when a test earns its place and what counts as a prompt-byte contract. |
 | [Test impact (traced reuse keys)](test-impact.md) | reference | Traced reuse keys (`scripts/test-impact.ts`) for skipping unchanged free tests safely. |
-| [Test audit 2026-09](test-audit-2026-09.md) | reference | Evidence log for the September 2026 test-reduction and consolidation pass. |
-| [Test, eval, and CI audit — October 2026](test-audit-2026-10.md) | reference | Evidence log and decision memo for the October 2026 test, eval, and CI audit. |
 | [Overlay benchmark behavior contract](OVERLAY_BENCHMARK_CONTRACT.md) | reference | Behavior contract v4 for paid model-overlay benchmark fixtures and comparative reporting rules. |
 | [gstack inventory](inventory.md) | reference | Generated inventory of every skill and shared part, its per-run token load, and its evidence status. |
 | [Module loadouts](loadouts.md) | reference | Module loadout definitions (`modules/loadouts.json`), model rungs, and commands for leaner skill renders. |
@@ -115,7 +116,7 @@ Also at the repository root: [Architecture](../ARCHITECTURE.md) · [Contributing
 
 ### Subdirectories and archives
 
-Three subdirectories under `docs/` hold maintainer research, eval records, and historical design documents (none of these are required by `test/docs-index.test.ts` to keep wave archives and future subdirectories low-friction):
+Four subdirectories under `docs/` hold maintainer research, eval records, design documents, and historical archives (none of these are required by `test/docs-index.test.ts` to keep wave archives and future subdirectories low-friction):
 
 <details><summary><code>docs/evals/</code> — eval preregistrations, replay results, and detector records (15 pages)</summary>
 
@@ -148,7 +149,7 @@ Three subdirectories under `docs/` hold maintainer research, eval records, and h
 
 </details>
 
-<details><summary><code>docs/designs/</code> — design documents, wave plans, and archived records (45 pages)</summary>
+<details><summary><code>docs/designs/</code> — architecture and feature design documents (27 pages)</summary>
 
 | Page | Type | What it covers |
 |---|---|---|
@@ -161,42 +162,51 @@ Three subdirectories under `docs/` hold maintainer research, eval records, and h
 | [Design Shotgun](designs/DESIGN_SHOTGUN.md) | explanation | Design for the browser-to-agent visual exploration loop. |
 | [Design Tools v1](designs/DESIGN_TOOLS_V1.md) | explanation | Design for the `design` binary and visual generation workflow. |
 | [Fix #1671 Profile Migration](designs/FIX_1671_PROFILE_MIGRATION.md) | explanation | Root cause and migration design for `/office-hours` session counting. |
-| [Fix Wave 2026-10-06](designs/FIX_WAVE_2026_10_06.md) | reference | October 6, 2026 fix wave: macOS Codex fixes, shell safety, and honest failures. |
-| [Fix Wave 2026-10-12](designs/FIX_WAVE_2026_10_12.md) | reference | October 12, 2026 fix wave: install honesty, unattended autoplan, and queue-aware shipping. |
-| [Fix Wave 2026-10-15](designs/FIX_WAVE_2026_10_15.md) | reference | October 15, 2026 prioritized open PR and issue fix wave. |
-| [Follow-up Wave 2026-10-07](designs/FOLLOWUP_WAVE_2026_10_07.md) | reference | October 7, 2026 follow-up wave: autoplan compatibility, long sessions, quieter guards. |
 | [GCompaction (tabled)](designs/GCOMPACTION.md) | explanation | Tabled compaction design and architecture exploration. |
 | [GStack Browser v0](designs/GSTACK_BROWSER_V0.md) | explanation | Initial architecture for the AI-native development browser. |
-| [Field Wave 2026-10-12](designs/GSTACK_FIELD_WAVE_2026_10_12.md) | reference | October 12, 2026 field wave: upgrades, closable unattended runs, and plan-to-gate obligations. |
 | [gstack on Capy (Phase 2 switch)](designs/GSTACK_ON_CAPY.md) | explanation | Cost analysis and Phase 2 switch design for crew pull requests on Capy. |
 | [Honest Work and Gate Integrity](designs/HONEST_WORK_GATE_INTEGRITY.md) | explanation | Design for honest reporting and gate integrity across base skills. |
 | [Impeccable Interop](designs/IMPECCABLE_INTEROP.md) | explanation | Interop record for the design anti-pattern catalog, detector, and open `DESIGN.md` format. |
 | [ML Prompt Injection Killer](designs/ML_PROMPT_INJECTION_KILLER.md) | explanation | Design for layered ML prompt-injection detection. |
-| [Multi-Agent Wave 2026-10-10](designs/MULTI_AGENT_WAVE_2026_10_10.md) | reference | October 10, 2026 multi-agent reliability and cheap-first gate wave. |
 | [Pacing Updates v0](designs/PACING_UPDATES_V0.md) | explanation | Design for progress pacing updates during long runs. |
 | [Plan Tuning v0](designs/PLAN_TUNING_V0.md) | explanation | Initial design for `/plan-tune`. |
 | [Plan Tuning v1](designs/PLAN_TUNING_V1.md) | explanation | Revised design for `/plan-tune`. |
-| [Reliability Follow-ups 2026-10](designs/RELIABILITY_FOLLOWUPS_2026_10.md) | reference | October 4, 2026 reliability wave covering headroom, eval verdicts, and host gaps. |
 | [Self-Learning Infrastructure v0](designs/SELF_LEARNING_V0.md) | explanation | Architecture for cross-session project learnings. |
 | [Session Intelligence Layer](designs/SESSION_INTELLIGENCE.md) | explanation | Design for session intelligence and telemetry summarization. |
-| [Severe Fix Wave 2026-10](designs/SEVERE_FIX_WAVE_2026_10.md) | reference | October 3, 2026 severe fix wave: no silent failures and full host coverage. |
 | [Sidebar Message Flow](designs/SIDEBAR_MESSAGE_FLOW.md) | reference | Message flow architecture for the Chrome sidebar extension. |
 | [Skill Eval Contract](designs/SKILL_EVAL_CONTRACT.md) | reference | Requirements contract between gstack and the shared skill eval harness. |
 | [Slate Host Integration](designs/SLATE_HOST.md) | explanation | Research and design doc for Slate host support. |
 | [Slop-Scan for Review and Ship](designs/SLOP_SCAN_FOR_REVIEW_SHIP.md) | explanation | Design for integrating `slop-scan` checks into `/review` and `/gstack-ship`. |
 | [/sync-gbrain Batch Ingest Migration](designs/SYNC_GBRAIN_BATCH_INGEST.md) | explanation | Migration design for batch ingest in `/sync-gbrain`. |
-| [Field List 2 Plan (2026-10-16)](designs/field-list-2-2026-10-16/PLAN.md) | reference | October 16, 2026 cross-repo requirements plan. |
-| [Field List 2 Round-2 Obligations](designs/field-list-2-2026-10-16/ROUND2-OBLIGATIONS.md) | reference | Round-2 review findings and build obligations for Field List 2. |
-| [Fork-Port Residual Report (2026-09)](designs/fork-port-residual-2026-09/REPORT.md) | reference | Evaluation report of residual upstream fork commits. |
-| [Fork-Port Residual Provenance (2026-09)](designs/fork-port-residual-2026-09/SHAS.md) | reference | Commit SHA provenance table for the fork-port residual audit. |
 | [Gate-Diff Calibration](designs/gate-diff-calibration.md) | reference | Tool inventory and calibration over 50 merged PRs. |
-| [Multi-Agent Wave Review: CEO Native](designs/multi-agent-wave-2026-10-10/ceo-native.md) | reference | Archived native CEO review transcript from the October 10, 2026 wave. |
-| [Multi-Agent Wave Review: CEO Outside](designs/multi-agent-wave-2026-10-10/ceo-outside.md) | reference | Archived outside-voice CEO review transcript from the October 10, 2026 wave. |
-| [Multi-Agent Wave Review: DX Native](designs/multi-agent-wave-2026-10-10/dx-native.md) | reference | Archived native DX review transcript from the October 10, 2026 wave. |
-| [Multi-Agent Wave Review: DX Outside](designs/multi-agent-wave-2026-10-10/dx-outside.md) | reference | Archived outside-voice DX review transcript from the October 10, 2026 wave. |
-| [Multi-Agent Wave Review: Eng Native](designs/multi-agent-wave-2026-10-10/eng-native.md) | reference | Archived native engineering review transcript from the October 10, 2026 wave. |
-| [Multi-Agent Wave Review: Eng Outside](designs/multi-agent-wave-2026-10-10/eng-outside.md) | reference | Archived outside-voice engineering review transcript from the October 10, 2026 wave. |
 | [gstack v2 Plan](designs/v2_PLAN.md) | explanation | Architecture plan for keeping gstack lightweight as an opinionated skill pack. |
+
+</details>
+
+<details><summary><code>docs/archive/</code> — historical wave plans, review transcripts, and test audits (20 pages)</summary>
+
+| Page | Type | What it covers |
+|---|---|---|
+| [Test audit 2026-09](archive/test-audit-2026-09.md) | reference | Evidence log for the September 2026 test-reduction and consolidation pass. |
+| [Test, eval, and CI audit — October 2026](archive/test-audit-2026-10.md) | reference | Evidence log and decision memo for the October 2026 test, eval, and CI audit. |
+| [Fix Wave 2026-10-06](archive/FIX_WAVE_2026_10_06.md) | reference | October 6, 2026 fix wave: macOS Codex fixes, shell safety, and honest failures. |
+| [Fix Wave 2026-10-12](archive/FIX_WAVE_2026_10_12.md) | reference | October 12, 2026 fix wave: install honesty, unattended autoplan, and queue-aware shipping. |
+| [Fix Wave 2026-10-15](archive/FIX_WAVE_2026_10_15.md) | reference | October 15, 2026 prioritized open PR and issue fix wave. |
+| [Follow-up Wave 2026-10-07](archive/FOLLOWUP_WAVE_2026_10_07.md) | reference | October 7, 2026 follow-up wave: autoplan compatibility, long sessions, quieter guards. |
+| [Field Wave 2026-10-12](archive/GSTACK_FIELD_WAVE_2026_10_12.md) | reference | October 12, 2026 field wave: upgrades, closable unattended runs, and plan-to-gate obligations. |
+| [Multi-Agent Wave 2026-10-10](archive/MULTI_AGENT_WAVE_2026_10_10.md) | reference | October 10, 2026 multi-agent reliability and cheap-first gate wave. |
+| [Reliability Follow-ups 2026-10](archive/RELIABILITY_FOLLOWUPS_2026_10.md) | reference | October 4, 2026 reliability wave covering headroom, eval verdicts, and host gaps. |
+| [Severe Fix Wave 2026-10](archive/SEVERE_FIX_WAVE_2026_10.md) | reference | October 3, 2026 severe fix wave: no silent failures and full host coverage. |
+| [Field List 2 Plan (2026-10-16)](archive/field-list-2-2026-10-16/PLAN.md) | reference | October 16, 2026 cross-repo requirements plan. |
+| [Field List 2 Round-2 Obligations](archive/field-list-2-2026-10-16/ROUND2-OBLIGATIONS.md) | reference | Round-2 review findings and build obligations for Field List 2. |
+| [Fork-Port Residual Report (2026-09)](archive/fork-port-residual-2026-09/REPORT.md) | reference | Evaluation report of residual upstream fork commits. |
+| [Fork-Port Residual Provenance (2026-09)](archive/fork-port-residual-2026-09/SHAS.md) | reference | Commit SHA provenance table for the fork-port residual audit. |
+| [Multi-Agent Wave Review: CEO Native](archive/multi-agent-wave-2026-10-10/ceo-native.md) | reference | Archived native CEO review transcript from the October 10, 2026 wave. |
+| [Multi-Agent Wave Review: CEO Outside](archive/multi-agent-wave-2026-10-10/ceo-outside.md) | reference | Archived outside-voice CEO review transcript from the October 10, 2026 wave. |
+| [Multi-Agent Wave Review: DX Native](archive/multi-agent-wave-2026-10-10/dx-native.md) | reference | Archived native DX review transcript from the October 10, 2026 wave. |
+| [Multi-Agent Wave Review: DX Outside](archive/multi-agent-wave-2026-10-10/dx-outside.md) | reference | Archived outside-voice DX review transcript from the October 10, 2026 wave. |
+| [Multi-Agent Wave Review: Eng Native](archive/multi-agent-wave-2026-10-10/eng-native.md) | reference | Archived native engineering review transcript from the October 10, 2026 wave. |
+| [Multi-Agent Wave Review: Eng Outside](archive/multi-agent-wave-2026-10-10/eng-outside.md) | reference | Archived outside-voice engineering review transcript from the October 10, 2026 wave. |
 
 </details>
 

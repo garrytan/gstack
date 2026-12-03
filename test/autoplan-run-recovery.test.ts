@@ -249,7 +249,7 @@ describe('recovery', () => {
 });
 
 describe('the wave plan through the loop', () => {
-  test('docs/designs/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → dx → eng with the fixture reviewer and validates', () => {
+  test('docs/archive/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → dx → eng with the fixture reviewer and validates', () => {
     const dir = path.join(TMP, 'wave');
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, 'run');

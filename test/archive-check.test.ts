@@ -249,7 +249,7 @@ describe('landed (issue close on land)', () => {
 describe('result codes', () => {
   // Value: protects=every code the check prints has a summary, fix and troubleshooting anchor; fails_when=a code prints with no recovery
   test('archive codes are registered with anchors', () => {
-    const doc = fs.readFileSync(path.join(import.meta.dir, '..', 'docs', 'troubleshooting.md'), 'utf8');
+    const doc = fs.readFileSync(path.join(import.meta.dir, '..', 'crew', 'docs', 'troubleshooting.md'), 'utf8');
     for (const code of ['ARCHIVE_READS_STALE', 'ARCHIVE_READS_UNPARSED', 'ARCHIVE_THREAD_MISMATCH', 'ARCHIVE_PR_NOT_MERGED', 'ARCHIVE_GH_READ_FAILED', 'ARCHIVE_PR_STATE_UNKNOWN', 'ARCHIVE_POLICY_UNREADABLE'] as const) {
       const row = (RESULT_CODES as Record<string, { anchor: string }>)[code];
       expect(row?.anchor).toBeTruthy();

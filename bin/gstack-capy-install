@@ -86,12 +86,18 @@ MODEL_SOURCE=model-flag
 [ -z "$PROJECT" ] || { _given=$PROJECT; PROJECT=$(CDPATH= cd -- "$_given" 2>/dev/null && { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }) || { echo "gstack-capy-install: --project takes a directory path; '$_given' is not a directory (pass the project checkout's path, not a repo slug)" >&2; exit 2; }; }
 
 say() { echo "gstack-capy-install: $*"; }
+_ci_doc_url() {
+  local _doc _base
+  _doc=$(gstack_result_doc "$1" 2>/dev/null || echo "docs/troubleshooting.md")
+  _base="${DOCS%/docs/troubleshooting.md}"
+  printf '%s/%s#%s' "$_base" "$_doc" "$(gstack_result_anchor "$1" 2>/dev/null || echo "$2")"
+}
 stop() { # CODE MESSAGE FIX — print and exit 3 before ./setup
-  echo "gstack-capy-install: $2; fix: $3 ($1; $DOCS#$(gstack_result_anchor "$1" 2>/dev/null || echo capy-install-preflight-failed))" >&2
+  echo "gstack-capy-install: $2; fix: $3 ($1; $(_ci_doc_url "$1" capy-install-preflight-failed))" >&2
   exit 3
 }
 # Result-code anchors come from the generated table (lib/result-codes.ts).
-. "$SELF/bin/gstack-doctor-components.sh" 2>/dev/null || { gstack_result_anchor() { return 1; }; gstack_doctor_install_profile() { return 1; }; }
+. "$SELF/bin/gstack-doctor-components.sh" 2>/dev/null || { gstack_result_anchor() { return 1; }; gstack_result_doc() { echo "docs/troubleshooting.md"; }; gstack_doctor_install_profile() { return 1; }; }
 PROFILE=0; [ -n "$FOR" ] && gstack_doctor_install_profile "$FOR" && PROFILE=1
 now() { date +%s; }
 T0=$(now); ORIG_PWD=$(pwd)
@@ -702,7 +708,7 @@ fi
 case "$TRAILER" in "gstack: ok "*)
   if [ -n "$BLOCKED" ]; then
     OUT="$OUT
-WARN behind — installed $INSTALLED is ${GSTACK_CAPY_BEHIND:-?} commits behind origin (latest ${GSTACK_CAPY_BEHIND_TO:-unknown}) and the session-start upgrade was skipped: $BLOCKED_REASON; fix: $BLOCKED_FIX ($BLOCKED_CODE; $DOCS#$(gstack_result_anchor "$BLOCKED_CODE" 2>/dev/null || echo upgrade-skipped))"
+WARN behind — installed $INSTALLED is ${GSTACK_CAPY_BEHIND:-?} commits behind origin (latest ${GSTACK_CAPY_BEHIND_TO:-unknown}) and the session-start upgrade was skipped: $BLOCKED_REASON; fix: $BLOCKED_FIX ($BLOCKED_CODE; $(_ci_doc_url "$BLOCKED_CODE" upgrade-skipped))"
   fi
   [ -n "$NOTES" ] && TRAILER="$TRAILER ($NOTES)" ;;
 esac

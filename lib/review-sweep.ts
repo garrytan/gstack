@@ -249,7 +249,7 @@ export function foundLines(stage: Stage, attempt: number, found: readonly Found[
     const unsafe = control(f.path) || control(f.remote ?? '');
     const shown = unsafe ? JSON.stringify(f.path) : q(f.path);
     return [
-      `FETCH_VIOLATION: stage=${stage} attempt=${attempt} kind=${f.kind} path=${shown}${f.remote ? ` remote=${unsafe ? JSON.stringify(f.remote) : f.remote}` : ''} bytes=${f.bytes ?? 'unknown'} readers=${readers.join(',')} (attributed to the stage: Capy exposes no reader id; docs/troubleshooting.md#fetch-violation)`,
+      `FETCH_VIOLATION: stage=${stage} attempt=${attempt} kind=${f.kind} path=${shown}${f.remote ? ` remote=${unsafe ? JSON.stringify(f.remote) : f.remote}` : ''} bytes=${f.bytes ?? 'unknown'} readers=${readers.join(',')} (attributed to the stage: Capy exposes no reader id; crew/docs/troubleshooting.md#fetch-violation)`,
       `KEEP: ${shown} (no transcript attributes it to a reader: inspect it and leave it alone)`,
     ];
   });
@@ -271,7 +271,7 @@ export function ignoredLines(stage: Stage, attempt: number, ignored: readonly Ig
  */
 export function rerunBlocked(stage: Stage, s: StageSweep): string[] {
   const kept = (s.history ?? []).flatMap(h => (h.end?.found ?? []).map(f => ({ f, attempt: h.attempt }))).filter(({ f }) => fs.existsSync(f.path));
-  return kept.map(({ f, attempt }) => `FETCH_RERUN_BLOCKED: stage=${stage} attempt=${s.attempt} path=${shownPath(f.path)} (attempt ${attempt} found it and it still exists, so no rerun reader starts beside it and verify refuses; stop and report the path to your Captain, and leave it alone; docs/troubleshooting.md#fetch-rerun-blocked)`);
+  return kept.map(({ f, attempt }) => `FETCH_RERUN_BLOCKED: stage=${stage} attempt=${s.attempt} path=${shownPath(f.path)} (attempt ${attempt} found it and it still exists, so no rerun reader starts beside it and verify refuses; stop and report the path to your Captain, and leave it alone; crew/docs/troubleshooting.md#fetch-rerun-blocked)`);
 }
 
 /**

@@ -5,7 +5,7 @@ the per-PR round count ([review-policy.md](../review-policy.md#rounds-per-pull-r
 
 ## Question
 Once a pull request has had a full review round, design A sends each new head to one scoped re-check reader that
-sees only what changed since the last reviewed head (the [carry re-check](../troubleshooting.md#receipt-carry-recheck)
+sees only what changed since the last reviewed head (the [carry re-check](../../crew/docs/troubleshooting.md#receipt-carry-recheck)
 packet), instead of a fresh full round. Does that reader still find the blocking faults that review fixes create
 after round 1, and stay quiet on heads that had none?
 
