@@ -9,7 +9,7 @@
  * recover) and none otherwise, waiting HISTORY_READ_BACKOFF_SECONDS (default 2)
  * times the attempt between tries. Every other failure throws
  * HISTORY_READ_FAILED instead of reading as absent
- * (docs/troubleshooting.md#history-read-failed).
+ * (crew/docs/troubleshooting.md#history-read-failed).
  */
 import { spawnSync } from './spawn-sync';
 
@@ -24,7 +24,7 @@ export function readHistoryFile(repoRoot: string, ref: string, file: string): st
   const git = (args: string[]) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   const fail = (cause: string) => {
     const version = git(['--version']).stdout?.trim() || 'git version unknown';
-    return new HistoryReadError(`cannot read ${file} at ${ref}. ${cause} (${version}). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)`);
+    return new HistoryReadError(`cannot read ${file} at ${ref}. ${cause} (${version}). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)`);
   };
   const firstLine = (r: ReturnType<typeof git>) => (r.stderr ?? '').split('\n')[0] || r.error?.message || `exit ${r.status}`;
   let shown = git(['show', `${ref}:${file}`]);

@@ -259,7 +259,7 @@ The PR lane (`evals.yml`) uses the same 420-second budget and per-slice ceilings
 ### Prose pins (D2)
 
 D2 is approved: the prompt-byte contract in
-[test-value-bar.md](test-value-bar.md) covers machine-read tokens only, and
+[test-value-bar.md](../test-value-bar.md) covers machine-read tokens only, and
 sentence pins in 55 free test files became structural checks through
 `test/helpers/prompt-structure.ts`. A sentence pin here is a 40-or-more-character
 English string literal, or a prose regex of five or more words, asserted against

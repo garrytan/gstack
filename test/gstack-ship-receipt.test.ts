@@ -181,7 +181,7 @@ describe('gstack-ship-receipt result (/ship terminal line, GBRA-108)', () => {
     const stale = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '6'], env);
     expect(stale.status).toBe(EXIT.refused);
     expect(stale.out.trim()).toBe('GSTACK_RESULT: skill=ship status=refused run=-');
-    expect(stale.err).toMatch(new RegExp(`PR #6's ship receipt is for bbbbbbbbbbbb, not the head ${head.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#queue-receipt-stale\\)`));
+    expect(stale.err).toMatch(new RegExp(`PR #6's ship receipt is for bbbbbbbbbbbb, not the head ${head.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE; https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#queue-receipt-stale\\)`));
     const missing = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '7', '--json'], env);
     expect(missing.status).toBe(EXIT.refused);
     expect(JSON.parse(missing.out)).toMatchObject({ skill: 'ship', status: 'refused', run: '-', code: 'QUEUE_RECEIPT_MISSING' });
@@ -338,7 +338,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     expect(changed.status).toBe(EXIT.refused);
     expect(changed.out.trim()).toBe('CARRY: refused (RECEIPT_CARRY_PRODUCT_CHANGED)\nGSTACK_RESULT: skill=ship status=refused run=-');
     expect(changed.err).toContain(`product diff changed between ${head.slice(0, 12)} and ${repo.git('rev-parse', 'HEAD').slice(0, 12)}: src/app.ts`);
-    expect(changed.err).toContain('(RECEIPT_CARRY_PRODUCT_CHANGED; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#receipt-carry-product-changed)');
+    expect(changed.err).toContain('(RECEIPT_CARRY_PRODUCT_CHANGED; https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#receipt-carry-product-changed)');
     expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.head).toBe(head);
   });
 

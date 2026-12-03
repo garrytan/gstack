@@ -260,7 +260,7 @@ describe('gstack-issue-links (bin): related PRs, flake validation, lookup failur
     expect(failed.status).toBe(EXIT.ok);
     expect(JSON.parse(failed.out)).toMatchObject({ fixes: [14], unavailable: ['open PRs closing #14: HTTP 502: Bad Gateway (https://api.github.com/graphql)'] });
     expect(failed.err).toContain('gstack-issue-links: gstack-issue-links could not read');
-    expect(failed.err).toContain('(ISSUE_LOOKUP_FAILED; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#issue-lookup-failed)');
+    expect(failed.err).toContain('(ISSUE_LOOKUP_FAILED; https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#issue-lookup-failed)');
     const noRepo = ghShim(repo, { repo: null, issues: { '14': { title: 't', body: 'b', comments: [] } } });
     const r = runBin(repo, 'gstack-issue-links', ['--base', 'main', '--ci-run', '123456', '--json'], noRepo);
     expect(JSON.parse(r.out)).toMatchObject({ flakes: [], unavailable: ['repository: no git remotes found'] });
@@ -289,7 +289,7 @@ describe('gstack-issue-links (bin): related PRs, flake validation, lookup failur
     const refused = runBin(repo, 'gstack-ship-receipt', args, env);
     expect(refused.status).toBe(EXIT.fail);
     expect(refused.err).toContain(`— ${body} lacks "Related: #7 (@alice)"; fix: `);
-    expect(refused.err).toContain('(ISSUE_LINKS_MISSING; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#issue-links-missing)');
+    expect(refused.err).toContain('(ISSUE_LINKS_MISSING; https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#issue-links-missing)');
     expect(fs.readFileSync(body, 'utf8').startsWith('## Summary')).toBe(true);
     fs.appendFileSync(body, 'Related: #7 (@alice)\n');
     const ok = runBin(repo, 'gstack-ship-receipt', args, env);

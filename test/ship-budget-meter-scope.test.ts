@@ -174,7 +174,7 @@ describe('meter scope (GST-467)', () => {
     expect(bad.code).toBe(2);
     expect(bad.err).toContain('--meter-scope');
     expect(RESULT_CODES.METER_SCOPE_PARENT.fix).toContain('--meter-scope tree');
-    expect(fs.readFileSync(path.join(ROOT, 'docs/troubleshooting.md'), 'utf8')).toContain(`<a id="${RESULT_CODES.METER_SCOPE_PARENT.anchor}"></a>`);
+    expect(fs.readFileSync(path.join(ROOT, 'crew/docs/troubleshooting.md'), 'utf8')).toContain(`<a id="${RESULT_CODES.METER_SCOPE_PARENT.anchor}"></a>`);
   });
 
   // Value: protects=the Capy skill has the thread that owns the PR run /ship and read its own counter, and the docs say how a subagent's reading is scoped and where exact cost comes from; fails_when=the skill drops the own-thread reading, sends /ship back to a subagent, or docs/ship-budget.md drops --meter-scope tree or the root-replay pointer;

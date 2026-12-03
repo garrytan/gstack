@@ -1,6 +1,6 @@
 # Multi-agent wave: incident-to-test map
 
-Each incident from the gbrain feedback (docs/designs/MULTI_AGENT_WAVE_2026_10_10.md,
+Each incident from the gbrain feedback (docs/archive/MULTI_AGENT_WAVE_2026_10_10.md,
 Validation 1) becomes a fixture or scripted scenario here, named by plan section
 and incident, and a test shows the tool catching it or producing the artifact.
 Later PRs of the wave append their rows; a row is never removed.

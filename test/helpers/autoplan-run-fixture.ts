@@ -10,7 +10,7 @@ import * as path from 'node:path';
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const AUTOPLAN = path.join(ROOT, 'bin', 'gstack-autoplan');
 export const REVIEWER = path.join(ROOT, 'test', 'fixtures', 'multi-agent-wave', 'fixture-reviewer.ts');
-export const WAVE_PLAN = path.join(ROOT, 'docs', 'designs', 'MULTI_AGENT_WAVE_2026_10_10.md');
+export const WAVE_PLAN = path.join(ROOT, 'docs', 'archive', 'MULTI_AGENT_WAVE_2026_10_10.md');
 
 export const SMALL_PLAN = `# Retry backoff for the webhook worker
 

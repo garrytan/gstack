@@ -4,7 +4,7 @@
  * publishes notes from the CHANGELOG headlines; a hotfix --ref promotes a
  * named main commit; stable never moves backwards; a frozen queue, a pending
  * check run or a red one keeps a commit out; a cut that stopped half-way is
- * finished by the next run (docs/releases.md).
+ * finished by the next run (crew/docs/release-cut.md).
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';

@@ -145,7 +145,7 @@ Not every workflow writes this line or a run directory today:
 Every workflow command shares one exit table: `0` ok, `1` fail, `2` usage,
 `3` refused or needs a flag. Error lines end with a result code in parentheses,
 for example `findings.jsonl:12: ... (ARTIFACT_SCHEMA)`; each code has an anchor
-in [troubleshooting.md](troubleshooting.md#unattended-runs-and-artifacts) with
+in [troubleshooting.md](../crew/docs/troubleshooting.md#unattended-runs-and-artifacts) with
 a `fix:` clause. Grep the code, not the prose.
 
 <a id="ship-evidence"></a>
@@ -216,10 +216,10 @@ PUSH: failed reason=<code>
 `pushed` means this run's `git push` updated the branch; `already_pushed`
 means the remote branch already pointed at HEAD, so nothing was sent. `failed`
 means nothing was pushed, with one of three codes:
-[`PUSH_REFUSED`](troubleshooting.md#push-refused) (a check stopped it before
-`git push` ran), [`PUSH_REJECTED`](troubleshooting.md#push-rejected)
+[`PUSH_REFUSED`](../crew/docs/troubleshooting.md#push-refused) (a check stopped it before
+`git push` ran), [`PUSH_REJECTED`](../crew/docs/troubleshooting.md#push-rejected)
 (non-fast-forward, or the remote refused the update) and
-[`PUSH_GIT_FAILED`](troubleshooting.md#push-git-failed) (git could not read
+[`PUSH_GIT_FAILED`](../crew/docs/troubleshooting.md#push-git-failed) (git could not read
 the remote, or `git push` failed on authentication, a hook or the network).
 The line is the last one printed, after any `STOP:` or `NEXT:` line, on
 stdout (stderr for a usage error), and the exit status keeps its meaning: 0
@@ -329,7 +329,7 @@ difference passed a scoped review. `CARRY: current` means nothing moved.
 lines into reviewed hunks (moved context next to unchanged hunks carries). Carry without `--dry-run` writes the packet the
 refusal names (a dry run writes none), one scoped reader reads it, and a
 clean record reruns carry with `--scoped-review <record.json>`
-([troubleshooting](troubleshooting.md#receipt-carry-scoped-review)). `CARRY: refused (RECEIPT_CARRY_PRODUCT_CHANGED)`,
+([troubleshooting](../crew/docs/troubleshooting.md#receipt-carry-scoped-review)). `CARRY: refused (RECEIPT_CARRY_PRODUCT_CHANGED)`,
 `(RECEIPT_CARRY_TREE_MISMATCH)` or `(RECEIPT_CARRY_REFUSED)` with the refused
 result line means the product diff changed, or history was rewritten onto a
 tree no review saw, so /gstack-ship runs again;
@@ -417,7 +417,7 @@ owner's own words: nothing a person wrote leaves without their click (GST-1243).
   `OWNER_WORDS: <file> dropped=<n> redacted=<m>` line names each changed file.
 - **Refusal.** Export never rewrites code in plan.md, so a quote or rendering
   inside a code span or fence there stops the export with
-  [`ARTIFACT_OWNER_WORDS`](troubleshooting.md#artifact-owner-words), file:line
+  [`ARTIFACT_OWNER_WORDS`](../crew/docs/troubleshooting.md#artifact-owner-words), file:line
   and exit 3, and nothing is written. The error never prints the words.
   `gstack-artifact validate --public <pub> --private <dir>/run.json` runs the
   same scan, renderings included, on an existing copy.
@@ -796,7 +796,7 @@ or unreadable diff (`unavailable`) and a crash (`failed reason=internal_error`);
 `RUN_NOT_INITIALIZED`, `PHASE_NOT_AWAITING`, `ATTEMPT_MISMATCH`,
 `RESULT_RECEIPT_MISSING`, `RESULT_FINDINGS_MISSING`, `MODEL_FAMILY_CONFLICT`,
 `SPEND_CAP_EXCEEDED`, `CONSENSUS_MISSING`, `OUTSIDE_RUNNER_UNAVAILABLE`
-(anchors in [troubleshooting.md](troubleshooting.md)).
+(anchors in [crew/docs/troubleshooting.md](../crew/docs/troubleshooting.md)).
 
 ### Hand-run records, revised plans and admission
 

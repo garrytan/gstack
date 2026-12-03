@@ -8,7 +8,7 @@ commit and inputs it was computed from, and one line per call purpose with its
 model and token counts. `gstack-eval-plan price-gate` reads that file, checks
 that it still describes what is being approved, prices it from
 `lib/pricing.ts`, and writes a receipt. Plan: field wave CD2
-(`docs/designs/GSTACK_FIELD_WAVE_2026_10_12.md`, gate decision d5b as amended).
+(`docs/archive/GSTACK_FIELD_WAVE_2026_10_12.md`, gate decision d5b as amended).
 
 ```bash
 gstack-eval-plan price-gate --gate-file <file> --cap-usd 20 [--smoke-cap-usd 2] [--plan-file <file>]
@@ -187,8 +187,8 @@ HEAD, commit the plan file on its own commit, and set
 - `gstack-eval-plan dry-run --cap <usd>` runs the same reservation-fits-cap
   check for an eval's arms: one call (the largest row's input plus the output
   budget), priced, must fit under the cap.
-- Result codes: [EVAL_GATE_UNPRICED](troubleshooting.md#eval-gate-unpriced),
-  [EVAL_GATE_OVER_CAP](troubleshooting.md#eval-gate-over-cap),
-  [EVAL_PLAN_STALE](troubleshooting.md#eval-plan-stale),
-  [EVAL_PRICE_MISSING](troubleshooting.md#eval-price-missing),
-  [EVAL_DRY_RUN_FAILED](troubleshooting.md#eval-dry-run-failed).
+- Result codes: [EVAL_GATE_UNPRICED](../crew/docs/troubleshooting.md#eval-gate-unpriced),
+  [EVAL_GATE_OVER_CAP](../crew/docs/troubleshooting.md#eval-gate-over-cap),
+  [EVAL_PLAN_STALE](../crew/docs/troubleshooting.md#eval-plan-stale),
+  [EVAL_PRICE_MISSING](../crew/docs/troubleshooting.md#eval-price-missing),
+  [EVAL_DRY_RUN_FAILED](../crew/docs/troubleshooting.md#eval-dry-run-failed).

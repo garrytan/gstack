@@ -232,8 +232,8 @@ function clearOnGreen(o: BackstopOptions, c: { git: Git; repoKey: string; run: R
     return { ...f, cleared_at: at, cleared_by: `repair #${f.repair!.pr}; backstop ${c.run.id} green on ${o.sha}`, updated_at: at };
   });
   if (out.state === 'none') return { action: 'gated', lines };
-  if (out.state === 'failed') { lines.push(`BACKSTOP: green, but the freeze stands: ${out.detail}; gate this main again with ${rerunCommand(o)} (docs/troubleshooting.md#backstop-freeze-stands)`); return { action: 'failed', lines }; }
-  if (out.state === 'unchanged') { lines.push(`BACKSTOP: green, but the freeze stands: ${why}; once that is fixed, gate this main again with ${rerunCommand(o)} (docs/troubleshooting.md#backstop-freeze-stands)`); return { action: 'gated', lines }; }
+  if (out.state === 'failed') { lines.push(`BACKSTOP: green, but the freeze stands: ${out.detail}; gate this main again with ${rerunCommand(o)} (crew/docs/troubleshooting.md#backstop-freeze-stands)`); return { action: 'failed', lines }; }
+  if (out.state === 'unchanged') { lines.push(`BACKSTOP: green, but the freeze stands: ${why}; once that is fixed, gate this main again with ${rerunCommand(o)} (crew/docs/troubleshooting.md#backstop-freeze-stands)`); return { action: 'gated', lines }; }
   lines.push(`BACKSTOP: freeze cleared (${out.record.cleared_by})`);
   return { action: 'gated', lines };
 }

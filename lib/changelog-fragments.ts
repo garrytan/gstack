@@ -16,7 +16,7 @@ export const FRAGMENT_README = 'README.md';
 export const MAX_FRAGMENT_BYTES = 64 * 1024;
 const BUMP_RANK: Record<Bump, number> = { micro: 0, patch: 1, minor: 2, major: 3 };
 
-/** Why a change must reach stable within a day (docs/releases.md#the-daily-check): the fragment's `important:` field. */
+/** Why a change must reach stable within a day (crew/docs/release-cut.md#the-daily-check): the fragment's `important:` field. */
 export const IMPORTANCE = ['security', 'regression', 'data-loss', 'blocker'] as const;
 export type Importance = (typeof IMPORTANCE)[number];
 
