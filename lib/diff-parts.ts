@@ -19,6 +19,8 @@ import { resolveStateRoot } from './state-root';
 export const DIFF_PART_BYTES = 64 * 1024 * 1024;
 export const DIFF_LINE_CHUNK_BYTES = 1024 * 1024;
 const HEADER = Buffer.from('\ndiff --');
+const STALE_MS = 60 * 60 * 1000;
+const sweptFallbacks = new Set<string>();
 
 export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }
 export type DiffRead = { ok: true } | { ok: false; why: string };
@@ -27,21 +29,49 @@ export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: stri
 const spawnWhy = (r: ReturnType<typeof spawnSync>) =>
   r.error?.message ?? (r.status === null ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr ?? '').trim().split('\n').pop() ?? ''}`);
 
-/** A private 0700 scratch directory in TMPDIR, else under gstack's absolute state root when it lies outside `run.cwd`. */
+/** `p` with symlinks resolved through its deepest existing ancestor. */
+function realPath(p: string): string {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync(abs); } catch { /* not created yet */ }
+  const parent = path.dirname(abs);
+  return parent === abs ? abs : path.join(realPath(parent), path.basename(abs));
+}
+
+/** Is `dir` an absolute path outside `root` once symlinks are resolved (another Windows drive counts as outside)? */
+function outsideOf(dir: string, root: string): boolean {
+  if (!path.isAbsolute(dir)) return false;
+  const rel = path.relative(realPath(root), realPath(dir));
+  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+}
+
+/** Remove `gstack-diff-*` directories older than an hour that killed readers left in gstack's own fallback, once per process. */
+function sweepStale(base: string): void {
+  if (sweptFallbacks.has(base)) return;
+  sweptFallbacks.add(base);
+  const cutoff = Date.now() - STALE_MS;
+  let names: string[] = [];
+  try { names = fs.readdirSync(base); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith('gstack-diff-')) continue;
+    const p = path.join(base, name);
+    try { if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true }); } catch { /* raced or busy */ }
+  }
+}
+
+/** A private 0700 scratch directory in TMPDIR, else under gstack's state root; a base inside `run.cwd` is never used. */
 function mkDiffDir(run: DiffRun): { ok: true; dir: string } | { ok: false; why: string } {
   let why = 'cannot create temp dir';
   const fallback = path.join(resolveStateRoot(), 'tmp');
-  const inCwd = !path.relative(path.resolve(run.cwd), fallback).startsWith('..');
-  const bases = path.isAbsolute(fallback) && !inCwd ? [os.tmpdir(), fallback] : [os.tmpdir()];
-  for (const base of bases) {
+  for (const base of [os.tmpdir(), fallback]) {
+    if (!outsideOf(base, run.cwd)) { why = `${base} is not an absolute path outside ${run.cwd}`; continue; }
     let dir: string | undefined;
     try {
-      if (base === fallback) fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+      if (base === fallback) { fs.mkdirSync(base, { recursive: true, mode: 0o700 }); sweepStale(base); }
       dir = fs.mkdtempSync(path.join(base, 'gstack-diff-'));
       fs.chmodSync(dir, 0o700);
       return { ok: true, dir };
     } catch (e) {
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      if (dir) try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
       why = (e as Error).message.split('\n')[0] || why;
     }
   }
@@ -59,7 +89,7 @@ function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: str
     try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
     if (r.error || r.status !== 0) return { ok: false, why: spawnWhy(r) };
     return read(file);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
 }
 
 /** Run `git <args>` and hand each part of its stdout to `each` in order; a git that did not finish (an exit, a kill, a timeout) is not ok. */
