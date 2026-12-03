@@ -79,6 +79,8 @@ jobs:
         shell: bash
 
       - name: Install dependencies
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
         shell: bash
 

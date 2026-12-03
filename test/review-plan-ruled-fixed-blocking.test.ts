@@ -132,6 +132,9 @@ describe('gstack-review-plan schedules targeted when all changed paths are ruled
       delete process.env.GSTACK_APPROVALS_DIR;
       expect(ruledCarries(repo.work, 'main', passHead, ran, excluded)).toBe(true);
       expect(ruledChangeSince(repo.work, passHead, head, 'main', [], excluded)?.map(n => n.finding)).toEqual(['edit:src/util.ts']);
-    } finally { process.env = savedEnv; }
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+      for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
+    }
   });
 });
