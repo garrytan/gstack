@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { createCandidateScanner, EMPTY_PROJECT_CONFIG, scanCandidate } from '../lib/gate-diff/index';
-import { diffRange, diffRangePaths, diffRangeStream, diffWorkingTree, diffWorkingTreePaths, diffWorkingTreeStream } from '../lib/gate-diff/git';
+import { diffRangePaths, diffRangeStream, diffWorkingTreePaths, diffWorkingTreeStream, parseUnifiedDiff } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, hydrateRemoved } from '../lib/review-collect';
 import { depthOfCommitInput } from '../lib/review-depth';
 import { reviewExclude } from '../lib/review-exclude';
@@ -40,8 +40,10 @@ const cleanEnv = (extra: Record<string, string> = {}) => ({
 
 function makeRepo(baseFiles: Record<string, string | Buffer>) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-large-')));
-  dirs.push(dir);
-  const env = cleanEnv();
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rc-large-home-')));
+  const stateRoot = path.join(home, '.gstack');
+  dirs.push(dir, home);
+  const env = cleanEnv({ HOME: home, GSTACK_HOME: stateRoot, GSTACK_STATE_ROOT: stateRoot });
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
@@ -150,14 +152,19 @@ describe('streaming large pure-deletion diffs without ENOBUFS', () => {
     const pid = targetedPatchId(r.dir, r.baseSha);
     expect(pid).toMatch(/^[0-9a-f]{40}$/);
 
-    // gate-diff streaming matches non-streaming scanCandidate exactly.
+    // gate-diff streaming matches independent parseUnifiedDiff + scanCandidate exactly.
+    const rawPatch = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '-U0', r.baseSha, head], {
+      cwd: r.dir, encoding: 'utf8', env: r.env, timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(rawPatch.status).toBe(0);
+    const independent = scanCandidate({ commits: [], project: EMPTY_PROJECT_CONFIG, specIsTestPath: false, candidate: 'c', artifact: '/tmp/a', files: parseUnifiedDiff(rawPatch.stdout) });
     const baseInput = { commits: [], project: EMPTY_PROJECT_CONFIG, specIsTestPath: false, candidate: 'c', artifact: '/tmp/a' };
     const streamed = createCandidateScanner({ ...baseInput, allPaths: diffWorkingTreePaths(r.baseSha, r.dir) });
     diffWorkingTreeStream(r.baseSha, r.dir, streamed.addFile);
-    expect(streamed.finish()).toEqual(scanCandidate({ ...baseInput, files: diffWorkingTree(r.baseSha, r.dir) }));
+    expect(streamed.finish()).toEqual(independent);
     const streamedRange = createCandidateScanner({ ...baseInput, allPaths: diffRangePaths(r.baseSha, head, r.dir) });
     diffRangeStream(r.baseSha, head, r.dir, streamedRange.addFile);
-    expect(streamedRange.finish()).toEqual(scanCandidate({ ...baseInput, files: diffRange(r.baseSha, head, r.dir) }));
+    expect(streamedRange.finish()).toEqual(independent);
   }, 60_000);
 });
 
@@ -348,5 +355,42 @@ exec '${realGit}' "$@"
     } finally {
       process.env.PATH = savedPath;
     }
+
+    // Prove hydrateRemoved fails closed when a deferred path disappears from the working tree before hydration.
+    const liveDef = collectLive(r.dir, 'main', { deferExcludedDeletes: true });
+    expect(liveDef.deferredRemoved).toEqual(['docs/benchmarks/t.jsonl']);
+    r.git('checkout', 'main', '--', 'docs/benchmarks/t.jsonl');
+    expect(hydrateRemoved(r.dir, [liveDef.mergeBase!], liveDef, undefined)).toBe(false);
+    expect(liveDef.errors.map(e => e.code)).toEqual(['numstat_failed']);
+    expect(liveDef.errors[0]!.detail).toContain('deferred path missing during hydration');
+  }, 60_000);
+
+  // Value: protects=gstack-gate-diff --format summary omits hunk bodies on stdout while preserving GATE_SUMMARY,
+  //   tagged path JSONL, and full hunk bodies in the artifact; fails_when=review-plan or ship-receipt pipes >64 MiB of
+  //   test/snapshot hunk bodies over stdout; seam=bin/gstack-gate-diff --format summary
+  test('gstack-gate-diff --format summary omits hunk bodies on stdout while keeping full bodies in the artifact', () => {
+    const r = makeRepo({
+      'test/sample.test.ts': "test('works', () => { expect(1).toBe(1); });\n",
+    });
+    r.commit({
+      'test/sample.test.ts': "test.skip('works', () => { expect(1).toBe(1); });\n",
+    }, 'skip test');
+    const sum = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(BIN_DIR, 'gstack-gate-diff'), 'main', '--format', 'summary'], {
+      cwd: r.dir, encoding: 'utf8', env: r.env, timeout: 60_000,
+    });
+    expect(sum.status, sum.stderr).toBe(0);
+    const lines = sum.stdout.trimEnd().split('\n');
+    expect(lines[0]).toMatch(/^GATE_SUMMARY: .*tagged=\{RH-1:1\}/);
+    expect(lines.length).toBe(2);
+    const rec = JSON.parse(lines[1]!);
+    expect(rec.path).toBe('test/sample.test.ts');
+    expect(rec.tags).toEqual(['RH-1']);
+    expect(rec.old).toBeUndefined();
+    expect(rec.new).toBeUndefined();
+    const artMatch = /artifact=(\S+)/.exec(lines[0]!);
+    expect(artMatch).not.toBeNull();
+    const artRec = JSON.parse(fs.readFileSync(artMatch![1]!, 'utf8').trim());
+    expect(artRec.old).toContain("test('works', () => { expect(1).toBe(1); });");
+    expect(artRec.new).toContain("test.skip('works', () => { expect(1).toBe(1); });");
   }, 60_000);
 });

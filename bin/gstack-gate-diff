@@ -37,7 +37,7 @@ import {
 } from '../lib/gate-diff/git';
 import { baseContainsHead, noDefaultBaseLine } from '../lib/default-base';
 import { resultLine } from '../lib/result-codes';
-import { renderDiagnostics, renderJsonl, renderJsonlBody, renderTable } from '../lib/gate-diff/render';
+import { renderDiagnostics, renderSummaryJsonl, renderSummaryLine, renderTable, toJsonRecord } from '../lib/gate-diff/render';
 import { resolveStateRoot } from '../lib/state-root';
 import { runScriptSync, wtreeFingerprint } from '../lib/script-invocation';
 
@@ -58,7 +58,7 @@ or a tool failure (GATE_ERROR=internal). Full jsonl artifact path is in the summ
 
 interface Args {
   base?: string;
-  format: 'table' | 'jsonl';
+  format: 'table' | 'jsonl' | 'summary';
   commit?: string;
   head?: string;
   help: boolean;
@@ -71,11 +71,11 @@ function parseArgs(argv: string[]): Args | string {
     if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--format') {
       const v = argv[++i];
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v ?? '')}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v ?? '')}`;
       args.format = v;
     } else if (a.startsWith('--format=')) {
       const v = a.slice(9);
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v)}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v)}`;
       args.format = v;
     } else if (a === '--commit') {
       const v = argv[++i];
@@ -113,9 +113,14 @@ function artifactDir(cwd: string): string {
   return path.join(base, 'projects', projectSlug(cwd), 'gate-diff');
 }
 
-function writeArtifact(file: string, body: string): void {
+function writeArtifact(file: string, hunks: readonly import('../lib/gate-diff/types').ListedHunk[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, body, { mode: 0o600 });
+  const fd = fs.openSync(file, 'w', 0o600);
+  try {
+    for (const h of hunks) fs.writeSync(fd, JSON.stringify(toJsonRecord(h)) + '\n');
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.chmodSync(file, 0o600);
 }
 
@@ -217,9 +222,14 @@ function main(argv: string[]): number {
   });
   streamFiles(scanner.addFile);
   const result = scanner.finish();
-  writeArtifact(artifact, renderJsonlBody(result));
+  writeArtifact(artifact, result.hunks);
   for (const line of renderDiagnostics(result)) console.error(line);
-  process.stdout.write(parsed.format === 'jsonl' ? renderJsonl(result) : renderTable(result));
+  if (parsed.format === 'jsonl') {
+    process.stdout.write(renderSummaryLine(result.summary) + '\n');
+    for (const h of result.hunks) process.stdout.write(JSON.stringify(toJsonRecord(h)) + '\n');
+  } else {
+    process.stdout.write(parsed.format === 'summary' ? renderSummaryJsonl(result) : renderTable(result));
+  }
   return 0;
 }
 

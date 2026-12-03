@@ -61,6 +61,13 @@ export function renderJsonl(r: ScanResult): string {
   return renderSummaryLine(r.summary) + '\n' + renderJsonlBody(r);
 }
 
+/** GATE_SUMMARY line plus compact `{ id, path, tags }` JSONL for tagged hunks only (no hunk line bodies). */
+export function renderSummaryJsonl(r: ScanResult): string {
+  const out = [renderSummaryLine(r.summary)];
+  for (const h of r.hunks) if (h.tags.length) out.push(JSON.stringify({ id: h.id, path: h.path, tags: h.tags }));
+  return out.join('\n') + '\n';
+}
+
 /** stderr diagnostics: unsupported paths and a bounded unmatched list. */
 export function renderDiagnostics(r: ScanResult, cap = 50): string[] {
   const out: string[] = [];

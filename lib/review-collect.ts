@@ -111,6 +111,9 @@ interface PatchState {
   stampSeen: Set<string>;
   stampNonVersion: Set<string>;
   removedOnly?: boolean;
+  deferRemoved?: ReadonlySet<string>;
+  deferredSeen?: Set<string>;
+  seenPaths?: Set<string>;
 }
 
 /** Stream one `git diff -U0` selection through a private file (no pipe maxBuffer) into `state`. */
@@ -127,13 +130,19 @@ function streamPatch(root: string, range: readonly string[], pathspecs: readonly
         if (line.startsWith('--- ')) minus = line === '--- /dev/null' ? '' : headerPath(line.slice(4));
         else if (line.startsWith('+++ ')) {
           cur = line === '+++ /dev/null' ? minus : headerPath(line.slice(4));
-          if (!state.removedOnly && cur && !scratch(cur)) { state.added[cur] ??= []; if (!minus) state.created.push(cur); }
+          if (cur && !scratch(cur)) {
+            state.seenPaths?.add(cur);
+            if (!state.removedOnly) { state.added[cur] ??= []; if (!minus) state.created.push(cur); }
+          }
         }
         else if (line.startsWith('@@')) inHunk = true;
         return;
       }
       if (!cur || scratch(cur) || line.startsWith('@@')) return;
-      if (line[0] === '-') (state.removed[cur] ??= []).push(line.slice(1));
+      if (line[0] === '-') {
+        if (!state.removedOnly && state.deferRemoved?.has(cur)) state.deferredSeen?.add(cur);
+        else (state.removed[cur] ??= []).push(line.slice(1));
+      }
       if (state.removedOnly) return;
       if (line[0] === '+') (state.added[cur] ??= []).push(line.slice(1));
       if (cur.endsWith('package.json') && (line[0] === '+' || line[0] === '-')) {
@@ -159,35 +168,29 @@ function literalChunks(paths: readonly string[]): string[][] {
 }
 
 /**
- * Partition changed paths matched by valid base `review_exclude_paths` into pure-deletion regular text files whose `-` lines
- * can be deferred until reviewExclude decides whether any are kept, and matched paths that still must be streamed now (any
- * file with added lines, binary/attribute-binary, executable, symlink, submodule, or package.json). Returns null whenever the
- * optimization does not apply or cannot be evaluated cleanly, so readDiff streams the full diff instead.
+ * Identify plain-regular pure-deletion text files matched by valid base `review_exclude_paths` whose `-` lines can be skipped
+ * during the single unfiltered `git diff -U0` stream and hydrated on demand only if `reviewExclude` keeps them. Every file's
+ * `+` lines are still streamed live (no pathspec skipping and no synthetic empty `added`), and paths that cannot round-trip
+ * through UTF-8 (`\uFFFD`) or contain newlines are never deferred so literal re-reads stay exact.
  */
-function selectDeferrableDeletes(root: string, range: readonly string[], patterns: readonly string[], pureDeleteText: ReadonlySet<string>): { defer: string[]; mustRead: string[]; excludeSpecs: string[] } | null {
+function selectDeferrableDeletes(root: string, range: readonly string[], patterns: readonly string[], pureDeleteText: ReadonlySet<string>): Set<string> | null {
   if (!patterns.length || !pureDeleteText.size) return null;
   const globSpecs = patterns.map(p => `:(top,glob)${p}`);
-  const excludeSpecs = patterns.map(p => `:(top,exclude,glob)${p}`);
-  if (excludeSpecs.reduce((n, s) => n + Buffer.byteLength(s) + 1, 0) > EXCLUDE_ARG_MAX_BYTES) return null;
+  if (globSpecs.reduce((n, s) => n + Buffer.byteLength(s) + 1, 0) > EXCLUDE_ARG_MAX_BYTES) return null;
   const raw = git(root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', ...range, '--', ...globSpecs]);
   if (!raw.ok) return null;
   const parts = raw.out.split('\0');
-  const defer: string[] = [];
-  const mustRead: string[] = [];
-  const seen = new Set<string>();
+  const defer = new Set<string>();
   for (let k = 0; k + 1 < parts.length; k += 2) {
     const meta = parts[k]!;
     const p = parts[k + 1]!;
-    if (!p || seen.has(p)) continue;
-    if (!meta.startsWith(':') || p.includes('\n')) return null;
-    seen.add(p);
-    if (scratch(p)) continue;
+    if (!p || !meta.startsWith(':') || scratch(p)) continue;
+    if (p.includes('\n') || p.includes('\uFFFD')) continue;
     const [oldMode, newMode, , , st] = meta.slice(1).split(' ');
     const plainRegular = oldMode === '100644' && (newMode === '000000' || newMode === '100644') && (st === 'D' || st === 'M');
-    if (plainRegular && pureDeleteText.has(p) && !p.endsWith('package.json')) defer.push(p);
-    else mustRead.push(p);
+    if (plainRegular && pureDeleteText.has(p) && !p.endsWith('package.json')) defer.add(p);
   }
-  return defer.length ? { defer: defer.sort(), mustRead, excludeSpecs } : null;
+  return defer.size ? defer : null;
 }
 
 function baseExcludePatterns(root: string, baseSha: string | null, ref: string): string[] {
@@ -219,36 +222,32 @@ function readDiff(root: string, range: string[], errors: DepthError[], excludeSo
   }
   const statusParts = status.out.split('\0');
   const deleted = statusParts.flatMap((s, k) => (s === 'D' && statusParts[k + 1] ? [statusParts[k + 1]!] : [])).filter(p => !scratch(p));
-  const state: PatchState = { added: {}, removed: {}, created: [], stampSeen: new Set(), stampNonVersion: new Set() };
   if (!perPath.length) return { perPath, deleted, stampOnly: [], created: [], added: {}, removed: {} };
   const tmpBase = gitDiffTmpBase(root);
   const excludePatterns = excludeSource && pureDeleteText.size ? baseExcludePatterns(root, excludeSource.baseSha, excludeSource.ref) : [];
-  const deferred = selectDeferrableDeletes(root, range, excludePatterns, pureDeleteText);
-  const fail = (why: string) => { errors.push({ code: 'numstat_failed', detail: oneLine(why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' }); return empty; };
-  if (deferred) {
-    const outside = streamPatch(root, range, ['--', ':(top)', ...deferred.excludeSpecs], state, chunkBytes, tmpBase);
-    if (!outside.ok) return fail(outside.why);
-    for (const chunk of literalChunks(deferred.mustRead)) {
-      const inside = streamPatch(root, range, ['--', ...chunk], state, chunkBytes, tmpBase);
-      if (!inside.ok) return fail(inside.why);
-    }
-    for (const p of deferred.defer) state.added[p] ??= [];
-  } else {
-    const whole = streamPatch(root, range, [], state, chunkBytes, tmpBase);
-    if (!whole.ok) return fail(whole.why);
+  const deferRemoved = selectDeferrableDeletes(root, range, excludePatterns, pureDeleteText);
+  const deferredSeen = deferRemoved ? new Set<string>() : undefined;
+  const state: PatchState = { added: {}, removed: {}, created: [], stampSeen: new Set(), stampNonVersion: new Set(), ...(deferRemoved ? { deferRemoved, deferredSeen } : {}) };
+  const whole = streamPatch(root, range, [], state, chunkBytes, tmpBase);
+  if (!whole.ok) {
+    errors.push({ code: 'numstat_failed', detail: oneLine(whole.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
+    return empty;
   }
   const stampOnly = perPath.map(e => e.path).filter(p => p.endsWith('package.json') && state.stampSeen.has(p) && !state.stampNonVersion.has(p));
-  return { perPath, deleted, stampOnly, created: state.created, added: state.added, removed: state.removed, ...(deferred ? { deferredRemoved: deferred.defer } : {}) };
+  const deferredRemoved = deferredSeen?.size ? [...deferredSeen].sort() : undefined;
+  return { perPath, deleted, stampOnly, created: state.created, added: state.added, removed: state.removed, ...(deferredRemoved ? { deferredRemoved } : {}) };
 }
 
 /**
  * Fill `collected.removed` for any deferred pure-deletion paths that `reviewExclude` did not exclude (kept files, fallback, or
- * inactive exclusion). Returns false (and appends a `numstat_failed` error) if git fails to stream the needed paths.
+ * inactive exclusion). Returns false (and appends a `numstat_failed` error) if git fails or any requested path is missing from
+ * the hydration stream.
  */
 export function hydrateRemoved(root: string, range: readonly string[], collected: Collected, excluded?: ReadonlySet<string>, chunkBytes = DIFF_LINE_CHUNK_BYTES): boolean {
   const need = (collected.deferredRemoved ?? []).filter(p => !excluded?.has(p));
   if (!need.length) { collected.deferredRemoved = []; return true; }
-  const state: PatchState = { added: collected.added, removed: collected.removed, created: collected.created, stampSeen: new Set(), stampNonVersion: new Set(), removedOnly: true };
+  const seenPaths = new Set<string>();
+  const state: PatchState = { added: collected.added, removed: collected.removed, created: collected.created, stampSeen: new Set(), stampNonVersion: new Set(), removedOnly: true, seenPaths };
   const tmpBase = gitDiffTmpBase(root);
   for (const chunk of literalChunks(need)) {
     const r = streamPatch(root, range, ['--', ...chunk], state, chunkBytes, tmpBase);
@@ -256,6 +255,11 @@ export function hydrateRemoved(root: string, range: readonly string[], collected
       collected.errors.push({ code: 'numstat_failed', detail: oneLine(r.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
       return false;
     }
+  }
+  const missing = need.filter(p => !seenPaths.has(p));
+  if (missing.length) {
+    collected.errors.push({ code: 'numstat_failed', detail: oneLine(`deferred path missing during hydration: ${missing[0]}`), input: `git diff -U0 ${range.join(' ')}`, repair: 'ensure the working tree did not change mid-plan and rerun' });
+    return false;
   }
   collected.deferredRemoved = [];
   return true;
