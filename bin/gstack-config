@@ -109,15 +109,14 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #       users who never enter plan mode
 #                           # Applies on the next ./setup run. Unknown values
 #                           # default to "on" with a warning.
-# operational_learnings: on # on  = skills log operational learnings to
-#                           #       ~/.gstack/projects/<slug>/learnings.jsonl
-#                           # off = rendered skills omit Operational
-#                           #       Self-Improvement and Capture Learnings
-#                           #       sections, and gstack-learnings-log skips
-#                           #       operational and non-user-stated writes
-#                           # Applies immediately to runtime writes and on the
-#                           # next ./setup run for rendered skills. Unknown
-#                           # values default to "on" with a warning.
+# operational_learnings: on
+#   on  = skills log operational learnings to ~/.gstack/projects/<slug>/learnings.jsonl
+#   off = rendered skills omit Operational Self-Improvement and Capture Learnings
+#         sections, and gstack-learnings-log skips operational, automatic, and
+#         non-/learn writes (explicit /learn user-stated non-operational entries keep working)
+#   Applies immediately to runtime writes and on the next ./setup run for rendered
+#   skills. Unknown values passed to `set` default to "on" with a warning;
+#   unrecognized values hand-edited in config.yaml fail closed as "off".
 #
 # ─── Artifacts sync (renamed from gbrain_sync_mode in v1.27.0.0) ─────
 # artifacts_sync_mode: off  # off | artifacts-only | full
@@ -760,9 +759,18 @@ $_gstack_legacy_root"
         echo "gstack-config: $KEY is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set $KEY <value> (or remove that line) (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing)" >&2
         printf 'unreadable'; exit 2
       fi
-      if [ "$KEY" = "operational_learnings" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
-        echo "gstack-config: operational_learnings is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set operational_learnings on|off (or remove that line)" >&2
-        printf 'unreadable'; exit 2
+      if [ "$KEY" = "operational_learnings" ]; then
+        _op_norm="${VALUE%%#*}"
+        _op_norm="${_op_norm#"${_op_norm%%[![:space:]]*}"}"
+        _op_norm="${_op_norm%"${_op_norm##*[![:space:]]}"}"
+        _op_lc=$(printf '%s' "$_op_norm" | tr '[:upper:]' '[:lower:]')
+        case "$_op_lc" in
+          on|off) VALUE="$_op_lc" ;;
+          *)
+            echo "gstack-config: operational_learnings is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set operational_learnings on|off (or remove that line)" >&2
+            printf 'unreadable'; exit 2
+            ;;
+        esac
       fi
       printf '%s' "$VALUE"
       exit 0
@@ -784,8 +792,11 @@ $_gstack_legacy_root"
       if ! VALUE=$(lookup_default "$KEY"); then
         exit 1
       fi
-    elif [ "$KEY" = "operational_learnings" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
-      _op_lc=$(printf '%s' "$VALUE" | tr '[:upper:]' '[:lower:]')
+    elif [ "$KEY" = "operational_learnings" ]; then
+      _op_norm="${VALUE%%#*}"
+      _op_norm="${_op_norm#"${_op_norm%%[![:space:]]*}"}"
+      _op_norm="${_op_norm%"${_op_norm##*[![:space:]]}"}"
+      _op_lc=$(printf '%s' "$_op_norm" | tr '[:upper:]' '[:lower:]')
       case "$_op_lc" in
         on|off) VALUE="$_op_lc" ;;
         *)

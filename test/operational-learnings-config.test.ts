@@ -245,18 +245,25 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
     expect(JSON.parse(linesAfter[1]!).key).toBe('k5');
   });
 
-  test('gstack-learnings-log and gstack-config fail closed on hand-edited invalid or unreadable config.yaml', () => {
+  test('gstack-learnings-log and gstack-config normalize case/comments consistently and fail closed on invalid or unreadable config.yaml', () => {
     const cfgPath = path.join(tmpHome, 'config.yaml');
-    // Hand-edited uppercase OFF normalizes to off in get, and get --stored flags it unreadable
+    // Hand-edited uppercase OFF normalizes consistently to off in both get and get --stored
     fs.writeFileSync(cfgPath, 'operational_learnings: OFF\n');
     expect(runCfg(['get', 'operational_learnings']).stdout).toBe('off');
     const storedOff = runCfg(['get', '--stored', 'operational_learnings']);
-    expect(storedOff.status).toBe(2);
-    expect(storedOff.stdout).toBe('unreadable');
+    expect(storedOff.status).toBe(0);
+    expect(storedOff.stdout).toBe('off');
     const skippedUpper = runLearnLog('{"skill":"qa","type":"operational","key":"k-upper","insight":"blocked","confidence":8,"source":"observed"}');
     expect(skippedUpper.status, skippedUpper.stderr).toBe(0);
-    expect(skippedUpper.stderr).toContain('operational_learnings=unreadable');
+    expect(skippedUpper.stderr).toContain('operational_learnings=off');
     expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
+
+    // Inline comment + mixed case On reads consistently as on in both get and get --stored
+    fs.writeFileSync(cfgPath, 'operational_learnings: On # uncommented example\n');
+    expect(runCfg(['get', 'operational_learnings']).stdout).toBe('on');
+    const storedOn = runCfg(['get', '--stored', 'operational_learnings']);
+    expect(storedOn.status).toBe(0);
+    expect(storedOn.stdout).toBe('on');
 
     // Hand-edited false warns and fails closed to off in get, and skips in learnings-log
     fs.writeFileSync(cfgPath, 'operational_learnings: false\n');

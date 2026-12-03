@@ -243,8 +243,12 @@ function omitDisabledSkills(content: string, disabled: string[]): string {
   return routed.replace('\n## Route first\n', `\n## Route first\n\nDisabled on this install (never invoke or suggest them): ${names}.\n`);
 }
 
-/** Repoint only Claude section links (and full-preamble reference links under an explicit --link-root), retaining global bin/browse/doc paths. */
-function rewriteSectionBase(content: string, linkRoot: string | null, explicitLinkRoot: string | null = null): string {
+/** Repoint Claude section links (and full-preamble reference links when stripped under an explicit --link-root), retaining global bin/browse/doc paths. */
+function rewriteSectionBase(
+  content: string,
+  linkRoot: string | null,
+  preambleRefLinkRoot: string | null = null,
+): string {
   let out = content;
   if (linkRoot) {
     // Callback replacement preserves literal $ sequences in configured paths.
@@ -253,10 +257,10 @@ function rewriteSectionBase(content: string, linkRoot: string | null, explicitLi
       (_m, p1: string) => `${linkRoot}/${p1}`,
     );
   }
-  if (explicitLinkRoot) {
+  if (preambleRefLinkRoot) {
     out = out.replace(
       /~\/\.claude\/skills\/gstack\/(references\/preamble-full\.md)/g,
-      (_m, p1: string) => `${explicitLinkRoot}/${p1}`,
+      (_m, p1: string) => `${preambleRefLinkRoot}/${p1}`,
     );
   }
   return out;
@@ -840,7 +844,8 @@ function processExternalHost(
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot) : applyHostRewrites(content, hostConfig);
+  const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
   const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
   if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
@@ -929,7 +934,7 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   }
 
   // --out-dir: repoint section-base paths to the out-dir (no-op otherwise).
-  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot);
+  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), currentHostConfig, options.installRoot);
 
@@ -999,7 +1004,7 @@ function processSectionTemplate(
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
-    content = rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot);
+    content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   }
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
 
