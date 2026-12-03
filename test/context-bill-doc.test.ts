@@ -859,6 +859,8 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
           "!`bin/gstack-skill-load preamble ship/sections/preamble.md`",
           "Read `sections/workflow.md` before shipping.",
           "See `checklist.md.tmpl` for source notes.",
+          "Do not confuse `review/other-only.md` or `../other-only.md` with a local file.",
+          "Also check `ship/local-prefixed.md` and `./dot-prefixed.md`.",
           "```bash",
           "cat fenced-only.md",
           "```",
@@ -874,6 +876,9 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       fs.writeFileSync(path.join(shipDir, "templates", "report.md"), "Report template.\n");
       fs.mkdirSync(path.join(shipDir, "test", "fixtures"), { recursive: true });
       fs.writeFileSync(path.join(shipDir, "test", "fixtures", "sample.md"), "Test fixture excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "local-prefixed.md"), "Prefixed with own skill name.\n");
+      fs.writeFileSync(path.join(shipDir, "dot-prefixed.md"), "Prefixed with dot-slash.\n");
+      fs.writeFileSync(path.join(shipDir, "other-only.md"), "Must not match review/other-only.md or ../other-only.md.\n");
       fs.writeFileSync(path.join(shipDir, "fenced-only.md"), "Fenced-only doc excluded.\n");
       fs.writeFileSync(path.join(shipDir, "unreferenced.md"), "Unreferenced doc excluded.\n");
       fs.writeFileSync(path.join(shipDir, "AGENTS.md"), "Foreign host file excluded.\n");
@@ -882,6 +887,8 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const shipSkill = bill.skills.find((s) => s.name === "ship")!;
       expect(shipSkill.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
         ["checklist.md", "ref"],
+        ["dot-prefixed.md", "ref"],
+        ["local-prefixed.md", "ref"],
         ["references/guide.md", "ref"],
         ["sections/workflow.md", "section"],
         ["templates/report.md", "ref"],
@@ -889,6 +896,8 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const expectedExtraBytes =
         fs.statSync(path.join(shipDir, "sections", "workflow.md")).size +
         fs.statSync(path.join(shipDir, "checklist.md")).size +
+        fs.statSync(path.join(shipDir, "dot-prefixed.md")).size +
+        fs.statSync(path.join(shipDir, "local-prefixed.md")).size +
         fs.statSync(path.join(shipDir, "references", "guide.md")).size +
         fs.statSync(path.join(shipDir, "templates", "report.md")).size;
       expect(shipSkill.fullRunBytes).toBe(shipSkill.invokedBytes + expectedExtraBytes);
@@ -896,7 +905,7 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const data = buildContextBillTableData(bill);
       const row = data.rows.find((r) => r.id === "ship")!;
       expect(row.fullRunExtraSections).toBe(1);
-      expect(row.fullRunExtraRefs).toBe(3);
+      expect(row.fullRunExtraRefs).toBe(5);
 
       // Under --exact --markdown, all approved full-run files are sent and priced cleanly.
       const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
@@ -915,15 +924,22 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(code).toBe(0);
       expect(out.text()).toContain("**Token mode:** Exact");
       expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
-      expect(out.text()).toContain("; +1 section, +3 refs");
+      expect(out.text()).toContain("; +1 section, +5 refs");
 
-      // Escaping symlink inside sections/ is refused by exactSendSetForMarkdown and never sent.
+      // Escaping symlink inside sections/ is excluded from the bill (and chained refs) and refused by exactSendSetForMarkdown.
       if (process.platform !== "win32") {
         const outsideSecret = path.join(tmp, "secret.md");
-        fs.writeFileSync(outsideSecret, "OUTSIDE SECRET\n");
+        fs.writeFileSync(outsideSecret, "OUTSIDE SECRET referencing `chained-via-escape.md`.\n");
+        fs.writeFileSync(path.join(shipDir, "chained-via-escape.md"), "Chained only via escaping symlink.\n");
         fs.symlinkSync(outsideSecret, path.join(shipDir, "sections", "escape.md"));
+        const billWithEscape = buildBill(repo);
+        const shipWithEscape = billWithEscape.skills.find((s) => s.name === "ship")!;
+        expect(shipWithEscape.fullRunExtraRefs.map((r) => r.path)).not.toContain("sections/escape.md");
+        expect(shipWithEscape.fullRunExtraRefs.map((r) => r.path)).not.toContain("chained-via-escape.md");
+        expect(shipWithEscape.fullRunBytes).toBe(shipSkill.fullRunBytes);
         const send = exactSendSetForMarkdown(repo);
         expect(send.files.some((f) => f.path.endsWith("escape.md"))).toBe(false);
+        expect(send.files.some((f) => f.path.endsWith("chained-via-escape.md"))).toBe(false);
         expect(send.refused.some((f) => f.path.endsWith("escape.md"))).toBe(true);
       }
     });

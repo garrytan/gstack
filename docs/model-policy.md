@@ -373,7 +373,7 @@ The catalog decides which model gstack recommends for roles; `model-overlays/`
 holds optional setup-time behavioral nudges matched to whichever model a user
 already runs (through `./setup --claude-model` or `~/.codex/config.toml`).
 
-Four overlays for models no longer in the recommended tier table stay in
+Five overlays for models no longer in the recommended tier table stay in
 `model-overlays/` for backwards compatibility and active contracts:
 
 - **`model-overlays/opus-4-7.md`** — kept for existing installs with
@@ -381,6 +381,9 @@ Four overlays for models no longer in the recommended tier table stay in
   behavior benchmark contract (`docs/OVERLAY_BENCHMARK_CONTRACT.md`).
 - **`model-overlays/opus-4-8.md`** — kept for existing installs with
   `claude_overlay_model` pinned to Opus 4.8 and module-loadout compatibility.
+- **`model-overlays/sonnet-5.md`** — kept for existing installs with
+  `claude_overlay_model` pinned to `claude-sonnet-5` (`CLAUDE_OVERLAY_MODELS`
+  in `scripts/models.ts`).
 - **`model-overlays/gpt-5.4.md`** — kept for Codex users whose `config.toml`
   sets `gpt-5.4`, `gpt-5.4-mini`, or `gpt-5.4-turbo`, and as the
   `{{INHERIT:gpt}}` overlay inheritance fixture.

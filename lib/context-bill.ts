@@ -554,8 +554,27 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function textMentionsRelPath(strippedText: string, relPosix: string): boolean {
-  const re = new RegExp("(?:^|[\x60\"'(\\s/])" + escapeRegExp(relPosix) + "(?=$|[\x60\"')\\s,;:#]|\\.(?!\\w))");
+function textMentionsRelPath(
+  strippedText: string,
+  relPosix: string,
+  skillNames: readonly string[] = [],
+): boolean {
+  const escapedRel = escapeRegExp(relPosix);
+  const namePrefixes: string[] = [];
+  for (const raw of skillNames) {
+    const n = raw.trim();
+    if (!n) continue;
+    const esc = escapeRegExp(n);
+    namePrefixes.push(`${esc}/`);
+    if (!n.startsWith("gstack-")) namePrefixes.push(`gstack-${esc}/`);
+  }
+  const uniquePrefixes = [...new Set(namePrefixes)];
+  const bare = `(?:^|[\x60"'(\\s])(?:\\./)?${escapedRel}`;
+  const prefixed =
+    uniquePrefixes.length > 0
+      ? `|(?:^|[\x60"'(\\s/])(?:${uniquePrefixes.join("|")})${escapedRel}`
+      : "";
+  const re = new RegExp(`(?:${bare}${prefixed})(?=$|[\x60"')\\s,;:#]|\\.(?!\\w))`);
   return re.test(strippedText);
 }
 
@@ -586,6 +605,7 @@ function tryRealpath(filePath: string): string {
  */
 function collectFullRunExtraRefs(
   skillDir: string,
+  skillName: string,
   skillMdPath: string,
   skillMdText: string,
   forcedPreamble: RefEntry | null,
@@ -595,6 +615,8 @@ function collectFullRunExtraRefs(
   isRootRouter: boolean,
 ): FullRunRefEntry[] {
   if (isRootRouter) return [];
+  const skillRealDir = tryRealpath(skillDir);
+  const skillNames = [...new Set([skillName, normalizeSkillKey(skillName), path.basename(skillDir)])];
   const seenReal = new Set<string>([tryRealpath(skillMdPath)]);
   const newTexts: string[] = [stripMarkdownFences(skillMdText)];
 
@@ -617,6 +639,7 @@ function collectFullRunExtraRefs(
     const rel = path.relative(skillDir, w.path).split(path.sep).join("/");
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
     if (isExcludedFromFullRun(rel)) continue;
+    if (!encloses(skillRealDir, w.real)) continue;
     if (seenReal.has(w.real)) continue;
     if (rel.startsWith("sections/")) sectionCandidates.push({ walked: w, rel });
     else otherCandidates.push({ walked: w, rel });
@@ -645,7 +668,7 @@ function collectFullRunExtraRefs(
     const nextRemaining: typeof remaining = [];
     for (const item of remaining) {
       if (seenReal.has(item.walked.real)) continue;
-      if (textMentionsRelPath(corpus, item.rel)) {
+      if (textMentionsRelPath(corpus, item.rel, skillNames)) {
         seenReal.add(item.walked.real);
         const bytes = bytesOf(item.walked.real) ?? item.walked.size;
         extra.push({
@@ -708,6 +731,7 @@ export function parseSkill(
     isRootRouter ?? (relToRoot === "_gstack-command" || (relToRoot === "" && fm.name === "gstack"));
   const fullRunExtraRefs = collectFullRunExtraRefs(
     skillDir,
+    name,
     skillMdPath,
     text,
     forcedPreamble,
@@ -1661,7 +1685,7 @@ export function exactSendSetForMarkdown(
         const nextFrontier: string[] = [];
         const nextRemaining: typeof remaining = [];
         for (const item of remaining) {
-          if (textMentionsRelPath(corpus, item.rel)) {
+          if (textMentionsRelPath(corpus, item.rel, skillNames)) {
             const approved = considerFile(item.walked.path, false, (real) =>
               uniqueSourceRoots.some((r) => encloses(r, real)),
             );
