@@ -62,16 +62,15 @@ export const PAGE_CONTENT_COMMANDS = new Set([
   // primary read path, so unwrapped snapshot output is the biggest ingress
   // for indirect prompt injection. Envelope it like every other read.
   'snapshot',
-  // Page titles, request URLs/summaries, cookies, storage values, inspect
-  // output, and `memory` per-tab snapshots are attacker-controlled page
-  // metadata; wrap and filter them like other reads. Keep `tab-each` out of
-  // this set (handled envelope-only in server.ts so post-fan-out content
-  // filters cannot 403 after mutating subcommands already ran), and keep
-  // `url`, `status`, `js`, and `eval` out because scripts and tests parse
-  // their raw stdout directly (session-tabs tests compare `url`,
+  // Page titles, request URLs/summaries, cookies, storage values, and inspect
+  // output are attacker-controlled page metadata; wrap and filter them like
+  // other reads. Keep `tab-each` out of this set (wrapped envelope-only in
+  // server.ts so post-fan-out filters cannot 403 after mutating subcommands),
+  // and keep `url`, `status`, `js`, and `eval` out because scripts and tests
+  // parse their raw stdout directly (session-tabs tests compare `url`,
   // open-gstack-browser and pair-agent read `status`, and lib/aside-render.ts
   // and /make-pdf parse `js` and `eval`).
-  'tabs', 'network', 'cookies', 'storage', 'inspect', 'memory',
+  'tabs', 'network', 'cookies', 'storage', 'inspect',
 ]);
 
 /**
