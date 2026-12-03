@@ -14,8 +14,10 @@ import {
 } from '../lib/result-codes';
 
 const ROOT = path.resolve(import.meta.dir, '..');
+const MOVED_COMPAT_RE = /<!-- gstack:moved-crew-anchors:start -->[\s\S]*?<!-- gstack:moved-crew-anchors:end -->/g;
+const RAW_USER_DOC = fs.readFileSync(path.join(ROOT, 'docs/troubleshooting.md'), 'utf8');
 const DOC_TEXT: Record<TroubleshootingDocPath, string> = {
-  'docs/troubleshooting.md': fs.readFileSync(path.join(ROOT, 'docs/troubleshooting.md'), 'utf8'),
+  'docs/troubleshooting.md': RAW_USER_DOC.replace(MOVED_COMPAT_RE, ''),
   'crew/docs/troubleshooting.md': fs.readFileSync(path.join(ROOT, 'crew/docs/troubleshooting.md'), 'utf8'),
 };
 const EXPLICIT_ANCHORS: Record<TroubleshootingDocPath, Set<string>> = {
@@ -195,6 +197,33 @@ describe('troubleshooting anchors (docs/troubleshooting.md and crew/docs/trouble
     );
     expect(good.linked).toBe(2);
     expect(good.missing).toEqual([]);
+  });
+
+  test('every moved crew anchor has a compatibility redirect in docs/troubleshooting.md', () => {
+    const compatBlock = RAW_USER_DOC.match(MOVED_COMPAT_RE)?.[0] ?? '';
+    expect(compatBlock.length).toBeGreaterThan(0);
+    const missing: string[] = [];
+    for (const anchor of EXPLICIT_ANCHORS['crew/docs/troubleshooting.md']) {
+      const expected = `<a id="${anchor}"></a>[\`${anchor}\`](../crew/docs/troubleshooting.md#${anchor})`;
+      if (!compatBlock.includes(expected)) missing.push(anchor);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  test('every relative markdown link in both troubleshooting docs resolves on disk (including wrapped links)', () => {
+    const broken: string[] = [];
+    for (const docPath of ['docs/troubleshooting.md', 'crew/docs/troubleshooting.md'] as const) {
+      const raw = fs.readFileSync(path.join(ROOT, docPath), 'utf8').replace(/^\`\`\`[\s\S]*?^\`\`\`/gm, '');
+      for (const m of raw.matchAll(/\[[^\]]+\]\(([^)\s]+)\)/g)) {
+        const target = m[1]!;
+        if (/^(https?:|mailto:|#)/.test(target)) continue;
+        const [rel] = target.split('#');
+        if (!rel) continue;
+        const resolved = path.resolve(ROOT, path.dirname(docPath), rel);
+        if (!fs.existsSync(resolved)) broken.push(`${docPath} -> ${target}`);
+      }
+    }
+    expect(broken).toEqual([]);
   });
 
   test('outcome lines follow the not run / unavailable / unverified shapes', () => {

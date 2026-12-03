@@ -362,7 +362,7 @@ Historical measurements from 2026-09-21:
 | Local complete free suite | All 993 files, six workers | 4m 35s |
 | Complete Linux CI | All 993 files, 20 isolated runners | 1m 40s across test steps; 3m 7s including setup and aggregation |
 
-After the 2026-09-29 test audit ([evidence](docs/test-audit-2026-09.md)):
+After the 2026-09-29 test audit ([evidence](docs/archive/test-audit-2026-09.md)):
 
 | Run | Coverage | Elapsed |
 |---|---|---|

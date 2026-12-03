@@ -106,4 +106,5 @@ Both paths fast-forward to your configured channel ref (`origin/stable` or `orig
 
 ## For maintainers
 
+<a id="weekly-benchmark"></a><a id="release-notes"></a>
 The release-cut runbook — including [what a release is](../crew/docs/release-cut.md#what-a-release-is), [release notes](../crew/docs/release-cut.md#release-notes), [the daily check](../crew/docs/release-cut.md#the-daily-check), [the 72-hour floor](../crew/docs/release-cut.md#the-72-hour-floor), [security](../crew/docs/release-cut.md#security-releases) and [regression](../crew/docs/release-cut.md#regression-releases) cuts, [weekly benchmark](../crew/docs/release-cut.md#weekly-benchmark) holding, [manual hotfix cuts](../crew/docs/release-cut.md#cutting-a-release-by-hand-hotfixes), [dry runs](../crew/docs/release-cut.md#dry-runs), [rolling stable back](../crew/docs/release-cut.md#rolling-stable-back), and [outcome codes](../crew/docs/release-cut.md#outcomes) — lives in [crew/docs/release-cut.md](../crew/docs/release-cut.md).

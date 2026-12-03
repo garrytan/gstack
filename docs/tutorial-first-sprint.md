@@ -18,10 +18,10 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.cl
 
 Bare `./setup` installs the **Core-10** workflow skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` so startup context stays small. Using Codex or another agent instead of Claude Code? Clone to `~/gstack` and run `./setup --host codex` (or your host name from [hosts.md](hosts.md)).
 
-Confirm the install is healthy without making any API call:
+From the checkout where `./setup` just finished, confirm the install is healthy without making any API call:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-doctor
+./bin/gstack-doctor
 ```
 
 Every core row (`install`, `state root`, `bun`, `hooks`) should report `ok` (or `not configured` for optional extras you have not set up yet). Restart Claude Code so it picks up the newly registered skills.

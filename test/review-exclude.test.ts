@@ -389,7 +389,7 @@ describe('the receipt binds the selection the reviewers read', () => {
     const doc = (rel: string) => fs.readFileSync(path.join(import.meta.dir, '..', rel), 'utf8').replace(/\s+/g, ' ');
     const claims = {
       help: runBin(repo, 'gstack-ship-receipt', ['--help']).out.replace(/\s+/g, ' '),
-      troubleshooting: doc('docs/troubleshooting.md'),
+      troubleshooting: doc('crew/docs/troubleshooting.md'),
       shipPolicy: doc('docs/ship-policy.md'),
       queue: excludeMismatch({ state: 'none' }, { review_exclude: { digest: expected } } as any, repo.git('rev-parse', 'HEAD'), 'origin/main')!,
     };

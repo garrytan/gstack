@@ -1250,7 +1250,7 @@ five largest top-level folders (`top=<dir>:<bytes>`) and the base policy commit.
   add [`review_content_patterns`](../../docs/ship-policy.md#review-content-patterns) for it. Files kept only for a secret line already count as their
   excerpts ([secret-line excerpts](../../docs/ship-policy.md#secret-line-excerpts)), and so
   do allowlisted data files kept only for gate tags ([gate-tagged data
-  excerpts](ship-policy.md#gate-tagged-data-excerpts)); one in `DIFF_KEEP:` is
+  excerpts](../../docs/ship-policy.md#gate-tagged-data-excerpts)); one in `DIFF_KEEP:` is
   kept for another reason, and one the excerpt could not be built for moves to
   the reader's keep command and counts whole. The line's `files=` field and the
   fix name the largest files left; a name holding a space, a comma or a colon is
@@ -2104,7 +2104,7 @@ tree only in the repo's stamp rule (`.gstack/ship-policy.json` on the base
 branch: `stamp_files`, `stamp_patterns`, `release_outputs`, the built-in
 version, manifest, lockfile and CHANGELOG forms), judged by the tree receipt's own classifier on a
 `git diff` of the two trees ([the gate ran ahead of the
-stamp](pregate.md#remote-gate-stamp-only)). The refusal line then says `and the
+stamp](../../docs/pregate.md#remote-gate-stamp-only)). The refusal line then says `and the
 trees differ beyond the stamp rule of <policy>: <path> (<rule>: <why>, line
 <n>)`, and the path it names is the one that is not a stamp: a file outside
 `stamp_files`, or a stamp file with a hunk that is not the old → new rewrite.
