@@ -13,8 +13,8 @@ Generated deterministically by `bin/gstack-context-bill --write docs/context-bil
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body |
 |---|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 89.1 KB (~21,843 tok) | ~2,733 tok | ~2,746 tok (`/office-hours`) |
-| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,511 tok) | 1.1 MB (~279,108 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) |
-| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,696 tok) | 1.2 MB (~300,951 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) |
+| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,511 tok) | 1.1 MB (~279,231 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) |
+| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,696 tok) | 1.2 MB (~301,074 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,440 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,511 tok, 75%).
 
@@ -52,7 +52,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/design-shotgun` | opt-in | 1.1 KB (~284 tok) | 33.6 KB (~8,202 tok); +1.4 KB preamble | ~82,020 tok | ~205,050 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.7 KB (~7,991 tok); +1.4 KB preamble | ~79,910 tok | ~199,775 tok | pending counted run |
 | `/codex` | opt-in | 395 B (~99 tok) | 32.0 KB (~7,800 tok); +1.4 KB preamble | ~78,000 tok | ~195,000 tok | pending counted run |
-| `/spec` | opt-in | 487 B (~122 tok) | 30.5 KB (~7,454 tok); +1.4 KB preamble | ~74,540 tok | ~186,350 tok | pending counted run |
+| `/spec` | opt-in | 487 B (~122 tok) | 31.0 KB (~7,577 tok); +1.4 KB preamble | ~75,770 tok | ~189,425 tok | pending counted run |
 | `/design-html` | opt-in | 449 B (~113 tok) | 30.1 KB (~7,341 tok); +1.4 KB preamble | ~73,410 tok | ~183,525 tok | pending counted run |
 | `/browse` | opt-in | 441 B (~111 tok) | 28.8 KB (~7,016 tok) | ~70,160 tok | ~175,400 tok | pending counted run |
 | `/eval-plan` | opt-in | 487 B (~122 tok) | 27.9 KB (~6,811 tok); +1.4 KB preamble | ~68,110 tok | ~170,275 tok | pending counted run |
