@@ -22,10 +22,28 @@ const LEVELS = ['micro', 'patch', 'minor', 'major'] as const;
 
 const tempRoots: string[] = [];
 
+function restoreWritable(target: string): void {
+  if (process.platform === 'win32' || !fs.existsSync(target)) return;
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isDirectory()) {
+      fs.chmodSync(target, 0o700);
+      for (const entry of fs.readdirSync(target)) {
+        restoreWritable(path.join(target, entry));
+      }
+    }
+  } catch {
+    // Best-effort cleanup helper.
+  }
+}
+
 afterEach(() => {
   while (tempRoots.length > 0) {
     const dir = tempRoots.pop();
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    if (dir) {
+      restoreWritable(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -62,6 +80,15 @@ import * as fs from 'node:fs';
 
 const marker = process.env.GSTACK_TEST_MARKER;
 if (marker) fs.appendFileSync(marker, 'called\\n');
+
+if (process.env.GSTACK_TEST_LOCK_DIR === '1' && process.env.TMPDIR) {
+  for (const name of fs.readdirSync(process.env.TMPDIR)) {
+    if (name.startsWith('gstack-landing.')) {
+      fs.chmodSync(process.env.TMPDIR + '/' + name, 0o500);
+    }
+  }
+  process.exit(0);
+}
 
 if (process.env.GSTACK_TEST_STUB_FAIL === '1') {
   process.exit(1);
@@ -155,6 +182,8 @@ describe('/landing-report private per-run temporary directory', () => {
 
     const step4 = extractSection(skill, '## Step 4: Render the dashboard');
     expect(step4).toContain('LANDING_DIR');
+    expect(step4).toContain('[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]');
+    expect(step4).toContain('rm -r -- "${DIR:?}"');
     for (const level of LEVELS) {
       expect(step4).toContain(`${level}.json`);
     }
@@ -285,6 +314,21 @@ describe('/landing-report private per-run temporary directory', () => {
       expect(data.run).toBe('spaced');
       expect(data.bump).toBe(level);
     }
+  });
+
+  test('fails closed and omits LANDING_DIR when writing a level output and its fallback both fail', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const snippet = extractStep3Bash(fs.readFileSync(SKILL_PATH, 'utf-8'));
+    const sandbox = createSandbox();
+
+    const res = spawnSync('bash', ['-c', snippet], {
+      env: buildStep3Env(sandbox, { GSTACK_TEST_LOCK_DIR: '1' }),
+      encoding: 'utf-8',
+      timeout: 15_000,
+    });
+
+    expect(res.status).not.toBe(0);
+    expect(res.stdout).not.toContain('LANDING_DIR:');
   });
 
   test('offline fallback writes to private LANDING_DIR when gstack-next-version fails', () => {
