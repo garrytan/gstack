@@ -150,8 +150,8 @@ describe('/landing-report private per-run temporary directory', () => {
 
     expect(tmpl).not.toContain('/tmp/landing-');
     expect(skill).not.toContain('/tmp/landing-');
-    expect(tmpl).toContain('mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX"');
-    expect(skill).toContain('mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX"');
+    expect(tmpl).toContain('LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1');
+    expect(skill).toContain('LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1');
 
     const step4 = extractSection(skill, '## Step 4: Render the dashboard');
     expect(step4).toContain('LANDING_DIR');
@@ -200,14 +200,14 @@ describe('/landing-report private per-run temporary directory', () => {
     }
   });
 
-  test('concurrent runs do not clobber each other or follow pre-planted symlinks', async () => {
+  test('concurrent runs create fresh non-symlink 0700 dirs and isolated files', async () => {
     const snippet = extractStep3Bash(fs.readFileSync(SKILL_PATH, 'utf-8'));
     const sandbox = createSandbox();
 
     const victimPath = path.join(sandbox.tmpDir, 'victim.txt');
     fs.writeFileSync(victimPath, 'untouched', 'utf-8');
     if (process.platform !== 'win32') {
-      fs.symlinkSync(victimPath, path.join(sandbox.tmpDir, 'landing-patch.json'));
+      fs.symlinkSync(victimPath, path.join(sandbox.tmpDir, 'gstack-landing.decoy0'));
     }
 
     const [runA, runB] = await Promise.all([
@@ -223,12 +223,22 @@ describe('/landing-report private per-run temporary directory', () => {
     expect(dirA).not.toBe(dirB);
     expect(fs.readFileSync(victimPath, 'utf-8')).toBe('untouched');
 
+    const canonicalTmp = fs.realpathSync(sandbox.tmpDir);
     for (const [dir, tag] of [[dirA, 'conc-a'], [dirB, 'conc-b']] as const) {
+      expect(fs.realpathSync(path.dirname(dir))).toBe(canonicalTmp);
+      expect(path.basename(dir)).toMatch(/^gstack-landing\./);
+      const dirStat = fs.lstatSync(dir);
+      expect(dirStat.isSymbolicLink()).toBe(false);
+      expect(dirStat.isDirectory()).toBe(true);
       if (process.platform !== 'win32') {
-        expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+        expect(dirStat.mode & 0o777).toBe(0o700);
       }
       for (const level of LEVELS) {
-        const data = JSON.parse(fs.readFileSync(path.join(dir, `${level}.json`), 'utf-8'));
+        const filePath = path.join(dir, `${level}.json`);
+        const fileStat = fs.lstatSync(filePath);
+        expect(fileStat.isSymbolicLink()).toBe(false);
+        expect(fileStat.isFile()).toBe(true);
+        const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
         expect(data.run).toBe(tag);
         expect(data.bump).toBe(level);
       }
