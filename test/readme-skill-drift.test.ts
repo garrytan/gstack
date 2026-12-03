@@ -17,7 +17,7 @@ const REMOVED_LINE = /\b(removed|deleted|cut)\b/i;
 export function slashCommands(text: string): { name: string; line: number; removed: boolean }[] {
   const out: { name: string; line: number; removed: boolean }[] = [];
   text.split('\n').forEach((l, i) => {
-    for (const m of l.matchAll(/(?:^|[\s(\[`'"])\/([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)(?![\w/:-]|\.\w)/g)) out.push({ name: m[1]!, line: i + 1, removed: REMOVED_LINE.test(l) });
+    for (const m of l.matchAll(/(?:^|[\s(\[`'"])\/([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)(?![\w/-]|:[a-z]|\.\w)/g)) out.push({ name: m[1]!, line: i + 1, removed: REMOVED_LINE.test(l) });
   });
   return out;
 }
@@ -65,6 +65,7 @@ describe('front-door docs name only shipped skills', () => {
     const withPlugin = new Set([...known, 'gstack:gstack-setup']);
     expect(driftedCommands('Run `/gstack:gstack-setup` inside Claude Code.', withPlugin)).toEqual([]);
     expect(driftedCommands('Run `/gstack:missing-cmd` inside Claude Code.', withPlugin)).toEqual(['1: /gstack:missing-cmd']);
+    expect(driftedCommands('Use /cso: the security officer.', known)).toEqual(['1: /cso']);
   });
 
   // Value: protects=README and why-gstack never advertise a skill that no longer ships;
