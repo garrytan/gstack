@@ -1273,6 +1273,10 @@ async function handleCommandInternalImpl(
         // Root token: basic wrapping (backward compat, Decision 2)
         result = command === 'cookies' ? wrapUntrustedContent(result, 'cookies (browser context)') : wrapUntrustedContent(result, browserManager.getCurrentUrl());
       }
+    } else if (command === 'tab-each') {
+      // Tab titles and URLs are page-controlled. Envelope only: a filter
+      // here would 403 after `tab-each goto` already moved every tab.
+      result = wrapUntrustedContent(result, 'tab-each (all open tabs)');
     }
 
     // Activity: emit command_end (skipped for chain subcommands)
