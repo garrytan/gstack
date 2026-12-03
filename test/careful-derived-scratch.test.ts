@@ -43,37 +43,24 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
   test.each([
     ['issue #5036 exact repro', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done'],
     ['quoted and braced loop form', 'S="/var/tmp/dev/job-abc"; for m in a b; do D="${S}/m-${m}"; rm -rf "${D}"; done'],
-    ['multiline loop with work and subshell before delete', 'S=/var/tmp/dev/job-abc\nfor m in a b; do\n  D="$S/m-$m"\n  mkdir -p "$D"\n  (cd "$D" && true)\n  rm -rf "$D"\ndone'],
+    ['multiline loop with work before delete', 'S=/var/tmp/dev/job-abc\nfor m in a b; do\n  D="$S/m-$m"\n  mkdir -p "$D"\n  rm -rf "$D"\ndone'],
     ['for loop with newline before do', 'S=/var/tmp/dev/job-abc; for m in a b;\ndo\n  D=$S/m-$m\n  rm -rf $D\ndone'],
     ['nested for loops with safe word lists', 'S=/var/tmp/dev/job-abc; for a in 1 2; do for b in x y; do D=$S/$a-$b; rm -rf $D; done; done'],
     ['for loop variable in rm target suffix', 'S=/var/tmp/dev/job-abc; D=$S/sub; for m in a b; do rm -rf "$D/$m"; done'],
+    ['for loop variable in rm target suffix with redirect on do line', 'S=/var/tmp/dev/job-abc; D=$S/sub; for m in a b; do rm -rf "$D/$m" 2>/dev/null; done'],
     ['/tmp derived variable', 'S=/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
     ['/private/tmp derived variable', 'S=/private/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
     ['/private/var/tmp derived variable', 'S=/private/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
-    ['mktemp -d derived variable in loop', 'T=$(mktemp -d); for m in a b; do D=$T/m-$m; rm -rf "$D"; done'],
-    ['quoted mktemp /var/tmp template derived variable', 'T="$(mktemp -d /var/tmp/job.XXXXXX)"; D="$T/sub"; rm -rf "$D"'],
-    ['mktemp -p /var/tmp derived variable', 'T=$(mktemp -d -p /var/tmp); D=$T/work; rm -rf "$D"'],
     ['depth 4 chain (D -> C -> B -> A)', 'A=/var/tmp/r; B=$A/1; C=$B/2; D=$C/3; rm -rf "$D"'],
     ['target with safe literal subpath after derived var', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "$D/out"'],
     ['guarded parameter expansion on derived var', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "${D:?}"'],
     ['guarded parameter expansion with subpath', 'S=/var/tmp/dev/job-abc; D=$S/m-1; rm -rf "${D:?}/out"'],
-    ['&& chain dominating the delete', 'S=/var/tmp/dev/job-abc && D=$S/sub && rm -rf "$D"'],
-    ['mktemp && chain dominating the delete', 'T=$(mktemp -d) && D=$T/sub && rm -rf "$D"'],
     ['direct alias of scratch subpath', 'S=/var/tmp/dev/job-abc; D=$S; rm -rf "$D"'],
-    ['exported scratch root', 'export S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
-    ['declare -x scratch root', 'declare -x S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
-    ['typeset -g scratch root', 'typeset -g S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
-    ['export bare scratch root after assignment', 'S=/var/tmp/dev/job-abc; export S; D=$S/sub; rm -rf "$D"'],
     ['non-recursive rm -f on derived var in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -f $D; done'],
     ['find -delete on derived var', 'S=/var/tmp/dev/job-abc; D=$S/sub; find "$D" -delete'],
     ['redirect on rm with derived var in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D 2>/dev/null; done'],
-    ['secondary variable with safe literal value', 'S=/var/tmp/dev/job-abc; M=foo; D=$S/m-$M; rm -rf $D'],
-    ['conditional rm after unconditional derived assignment in loop', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; if [ -d "$D" ]; then rm -rf "$D"; fi; done'],
-    ['bundled mktemp -dp /var/tmp derived variable', 'T=$(mktemp -dp /var/tmp); D=$T/work; rm -rf "$D"'],
+    ['secondary variable with safe literal value (dot-safe component)', 'S=/var/tmp/dev/job-abc; M=v1.2-foo; D=$S/m-$M; rm -rf $D'],
     ['multi-assignment without export evaluates left-to-right', 'S=/var/tmp/dev/job-abc D=$S/sub; rm -rf "$D"'],
-    ['set -euo pipefail before derived scratch chain', 'set -euo pipefail; S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"'],
-    ['printf output alongside derived scratch delete', 'S=/var/tmp/dev/job-abc; D=$S/sub; printf "%s\\n" "$D"; rm -rf "$D"'],
-    ['double-bracket directory test before derived delete', 'S=/var/tmp/dev/job-abc; D=$S/sub; [[ -d "$D" ]] && rm -rf "$D"'],
   ])('allows provably safe derived scratch delete: %s', (_label, command) => {
     expect(decide(command)).toBe('allow');
   });
@@ -326,6 +313,41 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     ['zsh multi-variable for loop overwriting target', 'S=/var/tmp/x; D=$S/sub; for a D in 1 /etc; do rm -rf "$D"; done', 'ask'],
     ['zsh set -A array assignment overwriting target', 'S=/var/tmp/x; D=$S/sub; set -A D /etc; rm -rf "$D"', 'ask'],
     ['set -o GLOB_SUBST enabling glob expansion on target', 'S=/var/tmp/x; D=$S/sub; set -o GLOB_SUBST; rm -rf "$D"', 'ask'],
+    // Narrow fail-closed grammar boundaries & Step 11 regressions (OV#1-OV#6, AN#1-AN#2)
+    ['suffix var with slash synthesizing .. traversal (OV#3)', 'S=/var/tmp/x; M=/; D=$S/x$M..$M..$M..$M/etc; rm -rf "$D"', 'ask'],
+    ['suffix var with bare dot synthesizing .. traversal (OV#3)', 'S=/var/tmp/x; M=.; D=$S/$M$M/etc; rm -rf "$D"', 'ask'],
+    ['suffix var with leading dot rejected (OV#3)', 'S=/var/tmp/x; M=.foo; D=$S/$M; rm -rf "$D"', 'ask'],
+    ['suffix var with trailing dot rejected (OV#3)', 'S=/var/tmp/x; M=foo.; D=$S/$M; rm -rf "$D"', 'ask'],
+    ['suffix var with internal slash rejected (OV#3)', 'S=/var/tmp/x; M=a/b; D=$S/$M; rm -rf "$D"', 'ask'],
+    ['multiline continuation after && (OV#2)', 'false &&\nS=/var/tmp/x; D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['multiline continuation after || (OV#2)', 'true ||\nS=/var/tmp/x; D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['multiline continuation after | (OV#2)', 'echo ok |\nS=/var/tmp/x; D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['trailing & backgrounding earlier && assignment (OV#4)', 'S=/var/tmp/x && true &\nD=$S/sub; rm -rf "$D/"', 'ask'],
+    ['typeset -g unsupported on macOS bash 3.2 (OV#6)', 'typeset -g S=/var/tmp/x; D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['declare -g unsupported on macOS bash 3.2 (OV#6)', 'declare -g S=/var/tmp/x; D=$S/sub; rm -rf "$D/"', 'ask'],
+    ['export declaration fails closed in narrow grammar', 'export S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['declare -x fails closed in narrow grammar', 'declare -x S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['export bare scratch root fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc; export S; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['&& chain fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc && D=$S/sub && rm -rf "$D"', 'ask'],
+    ['mktemp derived chain fails closed without && guard (OV#1)', 'T=$(mktemp -d); D=$T/home; rm -rf "$D"', 'ask'],
+    ['mktemp derived chain in loop fails closed in narrow grammar', 'T=$(mktemp -d); for m in a b; do D=$T/m-$m; rm -rf "$D"; done', 'ask'],
+    ['quoted mktemp derived chain fails closed in narrow grammar', 'T="$(mktemp -d /var/tmp/job.XXXXXX)"; D="$T/sub"; rm -rf "$D"', 'ask'],
+    ['mktemp -p derived chain fails closed in narrow grammar', 'T=$(mktemp -d -p /var/tmp); D=$T/work; rm -rf "$D"', 'ask'],
+    ['mktemp && derived chain fails closed in narrow grammar', 'T=$(mktemp -d) && D=$T/sub && rm -rf "$D"', 'ask'],
+    ['bundled mktemp -dp derived chain fails closed in narrow grammar', 'T=$(mktemp -dp /var/tmp); D=$T/work; rm -rf "$D"', 'ask'],
+    ['if conditional fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; if [ -d "$D" ]; then rm -rf "$D"; fi; done', 'ask'],
+    ['multiline loop with subshell fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc\nfor m in a b; do\n  D="$S/m-$m"\n  mkdir -p "$D"\n  (cd "$D" && true)\n  rm -rf "$D"\ndone', 'ask'],
+    ['set -euo pipefail fails closed in narrow grammar', 'set -euo pipefail; S=/var/tmp/dev/job-abc; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['printf fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc; D=$S/sub; printf "%s\\n" "$D"; rm -rf "$D"', 'ask'],
+    ['double-bracket test fails closed in narrow grammar', 'S=/var/tmp/dev/job-abc; D=$S/sub; [[ -d "$D" ]] && rm -rf "$D"', 'ask'],
+    ['read-only bash BASHPID variable (AN#2)', 'BASHPID=/var/tmp/x; D=$BASHPID/sub; rm -rf "$D"', 'ask'],
+    ['read-only bash BASH variable (AN#2)', 'BASH=/var/tmp/x; D=$BASH/sub; rm -rf "$D"', 'ask'],
+    ['read-only bash BASHOPTS variable (AN#2)', 'BASHOPTS=/var/tmp/x; D=$BASHOPTS/sub; rm -rf "$D"', 'ask'],
+    ['read-only bash SHELLOPTS variable (AN#2)', 'SHELLOPTS=/var/tmp/x; D=$SHELLOPTS/sub; rm -rf "$D"', 'ask'],
+    ['read-only zsh TTYIDLE variable (AN#2)', 'TTYIDLE=/var/tmp/x; D=$TTYIDLE/sub; rm -rf "$D"', 'ask'],
+    ['single-quoted $D target beside double-quoted target', "S=/var/tmp/x; D=$S/sub; rm -rf \"$D/a\" '$D/b'", 'ask'],
+    ['dot-source command fails closed', 'S=/var/tmp/x; D=$S/sub; . /tmp/evil; rm -rf "$D"', 'ask'],
+    ['source builtin fails closed', 'S=/var/tmp/x; D=$S/sub; source /tmp/evil; rm -rf "$D"', 'ask'],
   ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
   });
@@ -349,6 +371,21 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     expect(envProbe.status).toBe(0);
     expect(envProbe.stdout).toBe('/var/tmp/x/m-/../../../etc');
     expect(decide('S=/var/tmp/x; D=$S/m-$m; rm -rf $D')).toBe('ask');
+
+    const slashProbe = spawnSync('bash', ['-c', 'S=/var/tmp/x; M=/; D=$S/x$M..$M..$M..$M/etc; printf "%s" "$D"'], { encoding: 'utf-8', timeout: 5000 });
+    expect(slashProbe.status).toBe(0);
+    expect(slashProbe.stdout).toBe('/var/tmp/x/x/../../..//etc');
+    expect(decide('S=/var/tmp/x; M=/; D=$S/x$M..$M..$M..$M/etc; rm -rf "$D"')).toBe('ask');
+
+    const dotProbe = spawnSync('bash', ['-c', 'S=/var/tmp/x; M=.; D=$S/$M$M/etc; printf "%s" "$D"'], { encoding: 'utf-8', timeout: 5000 });
+    expect(dotProbe.status).toBe(0);
+    expect(dotProbe.stdout).toBe('/var/tmp/x/../etc');
+    expect(decide('S=/var/tmp/x; M=.; D=$S/$M$M/etc; rm -rf "$D"')).toBe('ask');
+
+    const bashpidProbe = spawnSync('bash', ['-c', 'BASHPID=/var/tmp/x; D=$BASHPID/sub; printf "%s" "$D"'], { encoding: 'utf-8', timeout: 5000 });
+    expect(bashpidProbe.status).toBe(0);
+    expect(bashpidProbe.stdout).toMatch(/^[0-9]+\/sub$/);
+    expect(decide('BASHPID=/var/tmp/x; D=$BASHPID/sub; rm -rf "$D"')).toBe('ask');
   });
 
   test('live zsh expansion confirms allowed derived scratch chains stay under scratch while zsh-specific escapes are blocked', () => {
@@ -400,17 +437,40 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     expect(decide(bigCmd)).toBe('deny');
     if (process.platform !== 'win32') expect(performance.now() - startedDirect).toBeLessThan(4000);
 
-    // Sub-cap (14 KB) command with 12 distinct $-suffixed targets exercises the linear scanner, name|rest cache, and 8-call cap
-    const subCapBody = 'x = 1\n'.repeat(Math.floor((14 * 1024) / 6));
+    // Sub-cap (~3.5 KB, under the 4 KB cap) command with 12 distinct $-suffixed targets exercises the linear scanner and 8-call cap
+    const subCapBody = 'x = 1\n'.repeat(Math.floor((3.5 * 1024) / 6));
     const twelveTargets = Array.from({ length: 12 }, (_, i) => `"$D/$m-${i}"`).join(' ');
     const subCapCmd = `S=/tmp/x; D=$S/a; python3 -c '${subCapBody}'; for m in a b; do rm -rf ${twelveTargets}; done; rm -rf /`;
     const startedSubCap = performance.now();
     expect(decide(subCapCmd)).toBe('deny');
     if (process.platform !== 'win32') expect(performance.now() - startedSubCap).toBeLessThan(4000);
 
-    // Commands above the 16 KB cap fail closed to ask (base behavior) rather than running unbounded awk passes
-    const bigSafe = `S=/tmp/x; D=$S/a; python3 -c '${bigBody}'; rm -rf "$D"`;
-    expect(decide(bigSafe)).toBe('ask');
+    // AN#1 regression: deep && chain (2,600 links, 8 targets, <16 KB) fails closed instantly on '&' and never drops HIGH deny
+    const eightTargets = Array.from({ length: 8 }, (_, i) => `"$D/$v${i}"`).join(' ');
+    const deepAndChain = Array.from({ length: 2600 }, () => 'true').join('&&');
+    const deepAndCmd = `S=/tmp/x; D=$S/a; rm -rf ${eightTargets}; ${deepAndChain}; rm -rf /`;
+    const startedDeep = performance.now();
+    expect(decide(deepAndCmd)).toBe('deny');
+    if (process.platform !== 'win32') expect(performance.now() - startedDeep).toBeLessThan(2000);
+
+    // Commands above the 4 KB cap fail closed to ask (base behavior) rather than running awk
+    const overCapBody = 'echo ok\n'.repeat(600);
+    const overCapSafe = `S=/tmp/x; D=$S/a; ${overCapBody}rm -rf "$D"`;
+    expect(overCapSafe.length).toBeGreaterThan(4096);
+    expect(decide(overCapSafe)).toBe('ask');
+
+    // End-to-end check on the deep && payload through the shipped every-session wrapper (8s timeout budget)
+    const wrapperPath = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
+    const startedDeepWrap = performance.now();
+    const wrappedDeep = spawnSync(process.execPath, [wrapperPath], {
+      input: JSON.stringify({ tool_input: { command: deepAndCmd } }),
+      encoding: 'utf-8',
+      env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', GSTACK_DESTRUCTIVE_GUARD: 'on' },
+      timeout: 15_000,
+    });
+    expect(wrappedDeep.status).toBe(0);
+    expect(JSON.parse(wrappedDeep.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+    if (process.platform !== 'win32') expect(performance.now() - startedDeepWrap).toBeLessThan(3000);
 
     // End-to-end check through the shipped every-session wrapper (8s timeout budget)
     const wrapper = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
