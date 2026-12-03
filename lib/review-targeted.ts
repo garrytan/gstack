@@ -18,6 +18,7 @@
  * alone hit 43 (the precision gate allows 25), and those paths already get full depth.
  */
 import { spawnSync } from './spawn-sync';
+import { gitDiffPatchId, gitDiffTmpBase } from './diff-parts';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -84,11 +85,10 @@ export function targetedBriefSha(file = TARGETED_BRIEF_FILE): string {
  * or unreadable diff; neither proves what a reader read. Not the receipt's product_patch_id (that leaves tests out).
  */
 export function targetedPatchId(root: string, mergeBase: string): string {
-  const git = (args: string[], input?: string) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, input, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+  const git = (args: string[]) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (git(['diff', '--quiet', 'HEAD', '--']).status !== 0 || git(['ls-files', '--others', '--exclude-standard']).stdout?.trim()) return 'uncommitted';
-  const diff = git(['diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD']);
-  if (diff.status !== 0 || !diff.stdout.trim()) return 'none';
-  return git(['patch-id', '--verbatim'], diff.stdout).stdout?.trim().split(/\s+/)[0] || 'none';
+  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD'], { cwd: root, timeout: 60_000, tmpBase: gitDiffTmpBase(root) });
+  return res.ok && res.patchId ? res.patchId : 'none';
 }
 
 /** What a targeted render records: the patch the reader reads and the commit it sits on, which receipt write binds to its product patch. */

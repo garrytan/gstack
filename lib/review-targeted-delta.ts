@@ -11,6 +11,7 @@
  * binary, and that change is not plain docs. Anything else keeps `done` with the reason.
  */
 import { spawnSync } from './spawn-sync';
+import { gitDiffPatchId, gitDiffTmpBase } from './diff-parts';
 import { comparePath, touchedPaths } from './ship-patch';
 import { docsChangeSince, targetedClassesSince } from './ship-receipt-depth';
 
@@ -22,10 +23,11 @@ const gitIn = (root: string) => (args: string[], input?: string) => {
   return r.status === 0 ? r.stdout : null;
 };
 /** The targeted patch-id at `read` (its committed diff against its merge base with `base`), as the TARGETED line prints it. */
-function patchAt(git: ReturnType<typeof gitIn>, base: string, read: string): string | undefined {
+function patchAt(root: string, git: ReturnType<typeof gitIn>, base: string, read: string): string | undefined {
   const readBase = git(['merge-base', base, read])?.trim();
-  const diff = readBase ? git(['diff', '--no-color', '--no-ext-diff', readBase, read]) : null;
-  return diff?.trim() ? git(['patch-id', '--verbatim'], diff)?.trim().split(/\s+/)[0] : undefined;
+  if (!readBase) return undefined;
+  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', readBase, read], { cwd: root, timeout: 60_000, tmpBase: gitDiffTmpBase(root) });
+  return res.ok && res.patchId ? res.patchId : undefined;
 }
 
 /**
@@ -37,7 +39,7 @@ export function ruledCarries(root: string, base: string, rangeBase: string, ran:
   const git = gitIn(root);
   const read = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
   const head = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])?.trim();
-  if (!read || !head || patchAt(git, base, read) !== ran) return false;
+  if (!read || !head || patchAt(root, git, base, read) !== ran) return false;
   const skip = excluded?.size ? [...excluded] : [];
   if (docsChangeSince(root, read, head, base, skip)?.verdict === 'claim') return false;
   return targetedClassesSince(root, read, head, base, excluded)?.length === 0;
@@ -53,7 +55,7 @@ export function targetedDelta(root: string, base: string, rangeBase: string, ran
   const readBase = git(['merge-base', base, read])?.trim();
   const headBase = git(['merge-base', base, head])?.trim();
   if (!readBase || !headBase) return skip(`no merge base with ${base}`);
-  const readPatch = patchAt(git, base, read);
+  const readPatch = patchAt(root, git, base, read);
   if (!readPatch || readPatch !== ran) return skip(`--targeted-ran ${ran} is not the targeted patch at range_base ${read.slice(0, 12)} (${readPatch ?? 'unreadable'}), so it does not say what the reader read`);
   const before = touchedPaths(root, readBase, read);
   const now = touchedPaths(root, headBase, head);
