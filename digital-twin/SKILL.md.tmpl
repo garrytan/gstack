@@ -3,10 +3,13 @@ name: digital-twin
 preamble-tier: 1
 version: 0.1.0
 description: |
-  Headless end-to-end tests with local, contract-checked fakes of external APIs
-  (Stripe, Slack, GitHub, OAuth). Use when mocking APIs, testing webhooks, or
-  preventing mock drift. (gstack)
-codex_default_prompt: "Use $digital-twin to build contract-backed local service fakes and observed headless end-to-end tests with loopback-only BASE_URL guards."
+  Use when testing or verifying external APIs, webhooks, OAuth, billing, email,
+  workers, or multi-service integration/E2E flows without live keys or mocks.
+  Builds contract-checked local HTTP fakes ("digital twins") for third-party
+  services (Stripe, Slack, GitHub, Linear, auth, email, queues) with loopback-only
+  guards and verified gstack-e2e-receipt proof. Skip for pure unit/algorithm tests
+  or browser UI checks. (gstack)
+codex_default_prompt: "Use $digital-twin to build contract-backed local service fakes with loopback-only BASE_URL guards and verify the E2E suite with gstack-e2e-receipt."
 allowed-tools:
   - Bash
   - Read
@@ -16,67 +19,68 @@ allowed-tools:
   - Glob
   - AskUserQuestion
 triggers:
-  - mock stripe
-  - test webhooks
-  - integration test external api
-  - local service fake
+  - e2e test for api
   - digital twin
-  - headless e2e
-  - verify twin drift
+  - tests without a live key
+  - e2e test a webhook twin
+  - end-to-end test a webhook fake
 ---
 
 {{PREAMBLE}}
 
 # /digital-twin — Contract-Backed Headless E2E & Local Service Fakes
 
-Build deterministic headless end-to-end tests for external APIs (Stripe, Slack, GitHub, Linear, OAuth, email) using contract-checked local HTTP fakes ("digital twins") and observed receipts.
+Build deterministic headless E2E tests for external APIs, webhooks, OAuth, billing, email, queues, and workers using contract-checked local HTTP fakes ("digital twins") and observed receipts.
+
+**Required Completion Gate (Non-Optional):** Do NOT claim a digital-twin E2E task complete until you run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run` over your twin suite (Step 5) and confirm its `E2E_RECEIPT:` line reports `twins>=1` covering every claimed service, `scenarios>=1` with 0 failures, `violations=0`, and `status=pass`. Never treat `--advisory` exit 0 as a pass (`--advisory` exits 0 even on failures; on an uncommitted tree, report `inconclusive reason=E2E_TREE_DIRTY` as provisional until committed). Report the verbatim `E2E_RECEIPT:` line and `RECEIPT_PATH`. Running `bun test`, `pytest`, `npm test`, or `go test` directly without `gstack-e2e-receipt` is incomplete.
 
 ## 1. Boundaries (What Stays Mandatory)
 
-Use digital twins for **multi-service external-API, webhook, worker, and CLI boundaries**. Never replace fast unit tests or code review with E2E alone:
+Use twins for **external-API, webhook, worker, and CLI boundaries** — never to replace unit tests or review:
 
-- **Keep fast behavior/invariant/security unit tests:** parsers, auth/privacy boundaries, path confinement, Unicode normalization, concurrency races, state machines, and storage invariants. Local twins miss pure local guard bugs.
-- **Keep observable external-boundary assertions:** "at-most-once payment debit", "zero outbound sends without consent", webhook signature checks, and retry idempotency.
-- **Reject internal mock choreography:** never assert private helper names, call order, or debug log strings that break on behavior-preserving refactors.
-- **Keep code review and thin live smoke:** E2E receipts supplement `/review` and live canary/first-use checks; they waive neither.
+- **Keep fast unit/invariant/security tests:** parsers, auth/privacy, path confinement, Unicode, concurrency, state machines, storage.
+- **Assert observable external outcomes:** at-most-once debits, zero unauthorized sends, HMAC verification, retry idempotency.
+- **Reject internal mock choreography:** never assert private helpers, call order, or debug logs.
+- **Keep `/review` and thin live smoke:** E2E receipts supplement both and waive neither.
 
 ## 2. Boundary Support Matrix
 
 | Surface | Local Digital Twin Coverage | Still Needs Sandbox / Browser Check |
 |---|---|---|
-| REST/GraphQL wire requests & headers | Strong (status, auth headers, form vs JSON, schema) | Unannounced upstream schema changes, live quotas |
-| Signed webhooks, replay & idempotency | Strong (HMAC signatures, duplicates, reordering) | Production webhook TLS, live retry backoff |
-| Rate limits (`429`), `Retry-After`, retries | Strong (deterministic fault injection & backoff) | Real provider rate-limit tiers and burst windows |
-| Hosted OAuth UI, 3DS, redirects, TLS/H2, fraud | Not covered (declare in `no_claim`) | Thin sandbox, browser, or live smoke required |
+| REST/GraphQL wire requests & headers | Strong (status, auth, form/JSON, schema) | Upstream schema drift, live quotas |
+| Signed webhooks, replay & idempotency | Strong (HMAC, duplicates, reordering) | Production TLS, live retry timing |
+| Rate limits (`429`), `Retry-After`, retries | Strong (fault injection & backoff) | Real provider rate-limit tiers |
+| Hosted OAuth UI, 3DS, redirects, TLS, fraud | Not covered (declare in `no_claim`) | Thin sandbox, browser, or live smoke |
 
-## 3. Tool-Selection Router (Buy / Route Before Build)
+## 3. Tool-Selection Router (Buy Before Build)
 
-Pick the highest tier that fits before writing custom twin code:
+1. **Tier 1 — Official simulator:** `stripe-mock`, Stripe CLI (`trigger`/`listen`), Supabase/Firebase/LocalStack.
+2. **Tier 2 — Spec-driven proxy:** Prism, WireMock, Microcks, or Pact with a pinned spec under `tests/contracts/<service>/`.
+3. **Tier 3 — Synthetic cassettes:** MSW, Polly.js, or vcrpy for read-heavy APIs; synthetic keys only (refuse `sk_live_*`) with allowlist PII projection.
+4. **Tier 4 — Lightweight local HTTP twin:** Minimal local server for stateful, HMAC webhook, or fault-injection gaps.
 
-1. **Tier 1 — Official simulator/emulator:** `stripe-mock`, Stripe CLI (`trigger`/`listen`), Supabase/Firebase/LocalStack emulators.
-2. **Tier 2 — Spec-driven proxy/contract tool:** Stoplight Prism, WireMock, Microcks, or Pact driven by a pinned bundled OpenAPI/JSON Schema under `tests/contracts/<service>/`.
-3. **Tier 3 — Synthetic allowlist-projected cassettes:** MSW, Polly.js, or vcrpy for read-heavy APIs. Record only from synthetic/sandbox accounts (refuse `sk_live_*`) with pre-write allowlist projection so customer PII never enters `tests/contracts/`.
-4. **Tier 4 — Lightweight local HTTP twin (stateful/webhook gaps only):** Minimal local HTTP server only when Tiers 1–3 cannot model state, HMAC webhooks, or fault injection.
-
-Read on demand when needed (do not preload both up front):
-- Provider recipes, RFC 9457 format, `$GSTACK_E2E_OBS_DIR` NDJSON schema: `~/.claude/skills/gstack/digital-twin/references/tool-recipes.md`
-- Offline `$ref` bundling, PII projection, `no_claim` checklist, parity refresh: `~/.claude/skills/gstack/digital-twin/references/contract-honesty.md`
+Read on demand (do not preload both):
+- Provider recipes, RFC 9457, `$GSTACK_E2E_OBS_DIR` NDJSON schema: `~/.claude/skills/gstack/digital-twin/references/tool-recipes.md`
+- Offline `$ref` bundling, PII projection, `no_claim`, parity refresh: `~/.claude/skills/gstack/digital-twin/references/contract-honesty.md`
 
 ## 4. Mandatory Twin Engineering & Safety Rules
 
-1. **Mandatory loopback-only `BASE_URL` confinement (fail closed):** Wire twins via standard `BASE_URL` env vars or injected SDK transport (never prod-only test hacks). Fail closed unless the URL is an `http://` loopback origin (`127.0.0.1`, `localhost`, or `[::1]`, no credentials), blocking credential exfiltration and accidental live calls.
-2. **Ephemeral `127.0.0.1:0` port binding & response-time clock:** Bind `127.0.0.1:0`, print `TWIN_READY service=<s> url=<u>`, and set an idle-exit deadline so unattended runs never collide or hang. Compute relative `Retry-After` HTTP-date headers **at twin response time** (`new Date(Date.now() + deltaMs).toUTCString()`), never pre-computed before suite start.
-3. **Strict contracts & RFC 9457 rejections:** Validate against repo-relative contracts under `tests/contracts/<service>/`. Return HTTP `422` (schema mismatch) or `501` (unknown route) with `application/problem+json` (`type`, `title`, `status`, `detail`, `pointer`, `fix`).
-4. **Outbound isolation:** Use synthetic credentials (`sk_test_*`, refuse `sk_live_*`) and runner-scoped outbound isolation so miswired clients cannot hit live providers.
-5. **Observed telemetry:** Append `twin_meta`, `twin_request`, `twin_violation`, `twin_unmatched`, `scenario`, and `run_meta` (`no_claim`, `live_smoke`) NDJSON to `$GSTACK_E2E_OBS_DIR`. Claimed twins must observe `requests_observed >= 1` (`E2E_TWIN_UNUSED` otherwise).
+1. **Loopback-only `BASE_URL` (fail closed):** Wire twins via `BASE_URL` env vars or injected transport; fail closed unless plain `http://` loopback (`127.0.0.1`, `localhost`, `[::1]`, no credentials).
+2. **Ephemeral `127.0.0.1:0` port & response-time clock:** Bind `127.0.0.1:0`, print `TWIN_READY service=<s> url=<u>`, set an idle-exit timer, and compute `Retry-After` HTTP-date **at response time** (`new Date(Date.now() + deltaMs).toUTCString()`).
+3. **Strict contracts & RFC 9457:** Validate against `tests/contracts/<service>/`; return `422` (schema) or `501` (unknown route) as `application/problem+json` (`type`, `title`, `status`, `detail`, `pointer`, `fix`).
+4. **Outbound isolation:** Synthetic credentials (`sk_test_*`, refuse `sk_live_*`) and runner-scoped outbound isolation.
+5. **Observed telemetry (`$GSTACK_E2E_OBS_DIR`):** Append NDJSON to `<service>.ndjson` / `scenarios.ndjson`: `twin_meta` (loopback `base_url`, `strict_contract_validation: true`, repo-relative `contract_manifest` with `sha256: ""`), `twin_request` (`requests_observed >= 1`, else `E2E_TWIN_UNUSED`), `twin_violation`/`twin_unmatched`, `scenario` (`id`, `status`), and `run_meta` (non-empty `no_claim`, `live_smoke`). Schema: `references/tool-recipes.md`.
 
-## 5. Run, Verify & Ship Integration
+## 5. Required Verification — Run `gstack-e2e-receipt` Before Finishing
+
+Run `gstack-e2e-receipt run` **without `.gstack/e2e.json`** via `-- <test-cmd>` (replace `bun test tests/e2e/` with `pytest`, `npm test`, `go test`, etc.). Without config, `required_twins` and `expected_scenarios` are empty, so confirm the receipt lists every claimed service (`twins>=1`) and scenario. Use `--advisory` only while iterating uncommitted; on a clean committed tree, omit it, capture `RECEIPT_PATH`, and run `verify` + `summarize`:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-e2e-receipt demo                                        # offline pass -> drift -> pass
-~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- bun test tests/e2e # observed run + chunked secret scan
-~/.claude/skills/gstack/bin/gstack-e2e-receipt verify "$RECEIPT_PATH" --head HEAD          # consistency digest + contract check
-~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD       # safe PR Markdown summary
+OUT=$(~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- bun test tests/e2e/) || { printf '%s\n' "$OUT"; exit 1; } # add --advisory if uncommitted
+printf '%s\n' "$OUT"
+RECEIPT_PATH=$(printf '%s\n' "$OUT" | sed -n 's/^RECEIPT_PATH: //p')
+~/.claude/skills/gstack/bin/gstack-e2e-receipt verify "$RECEIPT_PATH" --head HEAD
+~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD
 ```
 
-Opt into `/gstack-ship` test verification by committing `.gstack/e2e.json` (`enforce: "advisory"` default, or `"fail-closed"` as a blocking `--lane` mapped in `.gstack/pregate.json` `ship_lanes_from`). Track per-service `contract_parity` (sandbox-refresh/Pact/spec-diff) separately from app-level `live_smoke`; `self-reported` imports never pass.
+To opt into `/gstack-ship` verification, commit `.gstack/e2e.json`: `{"schema_version":1,"enforce":"advisory","suites":{"e2e-twins":{"argv":[...],"required_twins":[...]}}}` (or `enforce: "fail-closed"` with `.gstack/pregate.json` `ship_lanes_from`). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.

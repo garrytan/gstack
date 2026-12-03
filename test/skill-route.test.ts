@@ -94,14 +94,14 @@ describe('scorer', () => {
   test('plain prompts that are not bug reports, reviews, QA or checks route nowhere', () => {
     const bugfix = { name: 'build-check', file: '', frontmatter: '', triggers: ['fix this bug', 'reproduce the bug in a test'] };
     const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
-    expect(routed.map(s => s.name).sort()).toEqual(['build-check', 'qa', 'review']);
+    expect(routed.map(s => s.name).sort()).toEqual(['build-check', 'digital-twin', 'qa', 'review']);
     const plain = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-plain-prompts.txt'), 'utf8').split('\n').filter(l => l && !l.startsWith('#'));
     expect(plain.length).toBe(60);
     expect(plain.filter(p => routePrompt(p, [bugfix, ...fixtureSkills, ...routed]).route)).toEqual([]);
   });
 
-  test('only the three discovery targets route; another installed skill with a matching trigger does not', () => {
-    expect(ROUTED_SKILLS).toEqual(['review', 'qa', 'build-check']);
+  test('only the four discovery targets route; another installed skill with a matching trigger does not', () => {
+    expect(ROUTED_SKILLS).toEqual(['review', 'qa', 'build-check', 'digital-twin']);
     const ship = { name: 'ship', file: '', frontmatter: '', triggers: ['ship this branch'] };
     expect(scorePrompt('ship this branch', [ship])[0]).toMatchObject({ skill: 'ship', score: 1 });
     expect(routePrompt('ship this branch', [...fixtureSkills, ship])).toMatchObject({ route: null, reason: 'below-threshold' });
@@ -231,7 +231,7 @@ describe('installed skills beside gstack (GST-3123)', () => {
   const other = (name: string, triggers: string[]) => ({ name, file: '/skills/' + name + '/SKILL.md', frontmatter: '', triggers });
   const skill = (name: string, triggers: string[]) => '---\nname: ' + name + '\ndescription: A third-party skill.\ntriggers:\n' + triggers.map(t => '  - ' + t + '\n').join('') + '---\n# ' + name + '\n';
 
-  test('a non-gstack skill that lists triggers routes; gstack skills other than /review, /qa and /build-check still do not', () => {
+  test('a non-gstack skill that lists triggers routes; gstack skills outside ROUTED_SKILLS still do not', () => {
     const notes = other('notes', ['tidy the release notes']);
     const ship = { ...other('ship', ['ship this branch']), gstack: true };
     expect(routePrompt('please tidy the release notes', [notes]).route).toMatchObject({ skill: 'notes', gstack: false });

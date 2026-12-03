@@ -13,10 +13,10 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 89.1 KB (~21,843 tok) | ~2,733 tok | ~2,746 tok (`/office-hours`) | 1.1 MB (~304,617 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,511 tok) | 1.1 MB (~279,108 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) | 1.7 MB (~438,478 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,696 tok) | 1.2 MB (~300,951 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) | 2.8 MB (~743,095 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,519 tok) | 1.1 MB (~279,186 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) | 1.7 MB (~438,556 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,704 tok) | 1.2 MB (~301,029 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) | 2.9 MB (~743,173 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,440 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,511 tok, 75%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,448 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,519 tok, 75%).
 
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 423 B (~106 tok) passive, 14.2 KB (~3,461 tok) body (tracked separately from the 62 top-level skills).
 
@@ -107,7 +107,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/diagram` | opt-in | 546 B (~137 tok) | 10.9 KB (~2,641 tok) | 10.9 KB (~2,641 tok) | ~26,410 tok | ~66,025 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 10.3 KB (~2,526 tok); +1.4 KB preamble | 10.3 KB (~2,526 tok) | ~25,260 tok | ~63,150 tok | pending counted run |
-| `/digital-twin` | opt-in | 535 B (~134 tok) | 8.6 KB (~2,090 tok) | 18.4 KB (~4,515 tok); +2 refs | ~20,900 tok | ~52,250 tok | pending counted run |
+| `/digital-twin` | opt-in | 566 B (~142 tok) | 8.9 KB (~2,168 tok) | 18.7 KB (~4,593 tok); +2 refs | ~21,680 tok | ~54,200 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 7.8 KB (~1,916 tok); +1.4 KB preamble | 7.8 KB (~1,916 tok) | ~19,160 tok | ~47,900 tok | pending counted run |
 | `/ios-sync` | opt-in | 482 B (~121 tok) | 7.2 KB (~1,789 tok); +1.4 KB preamble | 7.2 KB (~1,789 tok) | ~17,890 tok | ~44,725 tok | pending counted run |
