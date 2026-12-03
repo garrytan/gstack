@@ -43,6 +43,8 @@ jobs:
         with:
           node-version: 24.18.0
       - name: Install pinned dependencies
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
       - name: Build the qualified Node server inputs
         run: bash browse/scripts/build-node-server.sh
@@ -78,6 +80,8 @@ jobs:
           git config --global init.defaultBranch main
         shell: bash
       - name: Install pinned dependencies
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
       - name: Build server-node.mjs (required by Windows browse path)
         run: bash browse/scripts/build-node-server.sh

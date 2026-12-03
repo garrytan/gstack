@@ -33,25 +33,26 @@ LOG="$STATE/analytics/session-update.log"
 PS="${GSTACK_E2E_POWERSHELL:-powershell.exe}"
 w() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 dump_updater_state() {
-  echo "--- updater state" >&2
-  echo "INSTALL_HEAD=$(git -C "$INSTALL" rev-parse --short HEAD 2>/dev/null || echo missing)" >&2
-  [ ! -d "$STATE" ] || { echo "STATE_ENTRIES:" && ls -la "$STATE"; } >&2
-  if [ -d "$STATE/.setup-lock" ]; then
-    lock_pid=$(cat "$STATE/.setup-lock/pid" 2>/dev/null || true)
-    lock_alive=no
-    [ -z "$lock_pid" ] || ! kill -0 "$lock_pid" 2>/dev/null || lock_alive=yes
-    echo "SETUP_LOCK=present pid=${lock_pid:-none} alive=$lock_alive" >&2
-  else
-    echo "SETUP_LOCK=absent" >&2
-  fi
-  [ ! -f "$STATE/config.yaml" ] || { echo "--- config.yaml" && cat "$STATE/config.yaml"; } >&2
-  [ ! -d "$STATE/analytics" ] || { echo "ANALYTICS_ENTRIES:" && ls -la "$STATE/analytics"; } >&2
-  tmp_root="${TMPDIR:-/tmp}"
-  hooks_dirs=$(ls -d "$tmp_root"/gstack-session-hooks-* 2>/dev/null || true)
-  [ -z "$hooks_dirs" ] || printf 'HOOKS_TMP_DIRS:
-%s
-' "$hooks_dirs" >&2
-  [ ! -f "$LOG" ] || { echo "--- updater log" && cat "$LOG"; } >&2
+  (
+    set +e
+    echo "--- updater state" >&2
+    echo "INSTALL_HEAD=$(git -C "$INSTALL" rev-parse --short HEAD 2>/dev/null || echo missing)" >&2
+    [ ! -d "$STATE" ] || { echo "STATE_ENTRIES:" && ls -la "$STATE"; } >&2
+    if [ -d "$STATE/.setup-lock" ]; then
+      lock_pid=$(cat "$STATE/.setup-lock/pid" 2>/dev/null || true)
+      lock_alive=no
+      [ -z "$lock_pid" ] || ! kill -0 "$lock_pid" 2>/dev/null || lock_alive=yes
+      echo "SETUP_LOCK=present pid=${lock_pid:-none} posix_alive=$lock_alive" >&2
+    else
+      echo "SETUP_LOCK=absent" >&2
+    fi
+    [ ! -f "$STATE/config.yaml" ] || { echo "--- config flags" && grep -E '^(auto_upgrade|skill_prefix):' "$STATE/config.yaml"; } >&2
+    [ ! -d "$STATE/analytics" ] || { echo "ANALYTICS_ENTRIES:" && ls -la "$STATE/analytics"; } >&2
+    tmp_root="${TMPDIR:-/tmp}"
+    hooks_dirs=$(ls -d "$tmp_root"/gstack-session-hooks-* 2>/dev/null || true)
+    [ -z "$hooks_dirs" ] || printf 'HOOKS_TMP_DIRS:\n%s\n' "$hooks_dirs" >&2
+    [ ! -f "$LOG" ] || { echo "--- updater log" && cat "$LOG"; } >&2
+  )
 }
 die() { echo "FAIL: $*" >&2; dump_updater_state; exit 1; }
 case_ok() { echo "$1" >> "$T/cases"; echo "CASE OK: $1"; }

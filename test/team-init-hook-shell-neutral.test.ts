@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { collectFreeTestFiles } from '../scripts/test-free-shards';
 import { warmFirstExec } from './helpers/warm-first-exec';
 
 const TEAM_INIT = fs.readFileSync(new URL('../bin/gstack-team-init', import.meta.url), 'utf-8');
@@ -77,18 +78,27 @@ describe('required team hook: shell-neutral registration', () => {
     const repoRoot = path.resolve(import.meta.dir, '..');
     const offenders: string[] = [];
     const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    const assignRe = /(?:^|[^\w$])process\.env\s*=[^=]/;
+    const assignRe = /(?:^|[^\w$])process\.env\s*=(?!=)/;
+    const envRef = 'process' + '.env';
+    expect(assignRe.test(`${envRef} = saved;`)).toBe(true);
+    expect(assignRe.test(`${envRef} =`)).toBe(true);
+    expect(assignRe.test(`${envRef}.FOO = "bar";`)).toBe(false);
+    expect(assignRe.test(`${envRef} === saved`)).toBe(false);
+    const files = new Set<string>(collectFreeTestFiles(repoRoot).map(f => path.join(repoRoot, f)));
     for (const relDir of ['test', path.join('browse', 'test')]) {
       const absDir = path.join(repoRoot, relDir);
       if (!fs.existsSync(absDir)) continue;
       for (const entry of fs.readdirSync(absDir, { recursive: true }).map(String)) {
-        if (!entry.endsWith('.ts') && !entry.endsWith('.tsx')) continue;
+        if (!/\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/.test(entry)) continue;
         const full = path.join(absDir, entry);
-        if (!fs.statSync(full).isFile()) continue;
-        const cleaned = stripComments(fs.readFileSync(full, 'utf8'));
-        for (const [idx, line] of cleaned.split('\n').entries()) {
-          if (assignRe.test(line)) offenders.push(`${path.join(relDir, entry)}:${idx + 1}: ${line.trim()}`);
-        }
+        if (fs.statSync(full).isFile()) files.add(full);
+      }
+    }
+    for (const full of files) {
+      const rel = path.relative(repoRoot, full);
+      const cleaned = stripComments(fs.readFileSync(full, 'utf8'));
+      for (const [idx, line] of cleaned.split('\n').entries()) {
+        if (assignRe.test(line)) offenders.push(`${rel}:${idx + 1}: ${line.trim()}`);
       }
     }
     expect(offenders).toEqual([]);

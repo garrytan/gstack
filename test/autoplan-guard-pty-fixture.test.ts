@@ -258,6 +258,16 @@ test('the journal reader counts distinct reviewer hand-backs alongside task-noti
     // Two task-notifications with no hand-back messages keep counting as 2.
     fs.writeFileSync(path.join(dir, 's.jsonl'), [taskNote('toolu_ceo'), taskNote('toolu_design')].join('\n') + '\n');
     expect(s.noticeEvidence().notices).toBe(2);
+
+    // With real launch tool_results, hand-backs and task-notifications correlate by tool_use_id:
+    // mixed CEO hand-back + Design task-notification counts as 2, duplicate same-agent counts as 1,
+    // and an unlaunched sender is ignored.
+    const launched = (toolId: string, agent: string) => row({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: `Async agent launched successfully.\nagentId: ${agent}` }] });
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [launched('toolu_ceo', 'a1'), launched('toolu_design', 'a2'), handBack('a1'), taskNote('toolu_design')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(2);
+
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [launched('toolu_ceo', 'a1'), launched('toolu_design', 'a2'), handBack('a1'), taskNote('toolu_ceo'), handBack('stray')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(1);
   } finally { s.cleanup(); }
 });
 

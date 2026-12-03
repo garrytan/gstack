@@ -358,9 +358,32 @@ console.log(close);
         const rs = rows(f), ok = new Set(blocks(rs, 'tool_result').filter(b => !b.is_error).map(b => b.tool_use_id));
         return blocks(rs, 'tool_use').filter(b => b.name === 'Read' && ok.has(b.id)).map(b => String(b.input?.file_path));
       });
-      const taskNotices = parent.filter(r => r.origin?.kind === 'task-notification').length;
-      const handBackAgents = new Set(parent.map(handBackAgent).filter((id): id is string => id !== undefined));
-      return { notices: Math.max(taskNotices, handBackAgents.size), afterNotice, reviewerReads };
+      const agentToToolUse = new Map<string, string>();
+      for (const b of blocks(parent, 'tool_result')) {
+        const t = text(b.content);
+        if (!/^Async agent launched/.test(t.trimStart())) continue;
+        const id = /agentId: ([A-Za-z0-9_-]+)/.exec(t)?.[1];
+        if (id && typeof b.tool_use_id === 'string') agentToToolUse.set(id, b.tool_use_id);
+      }
+      let notices: number;
+      if (agentToToolUse.size > 0) {
+        const completed = new Set<string>();
+        const launchedTools = new Set(agentToToolUse.values());
+        for (const r of parent) {
+          if (r.origin?.kind === 'task-notification') {
+            const toolId = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(text(r.message?.content))?.[1];
+            if (toolId && launchedTools.has(toolId)) completed.add(toolId);
+          }
+          const agent = handBackAgent(r);
+          if (agent && agentToToolUse.has(agent)) completed.add(agentToToolUse.get(agent)!);
+        }
+        notices = completed.size;
+      } else {
+        const taskNotices = parent.filter(r => r.origin?.kind === 'task-notification').length;
+        const handBackAgents = new Set(parent.map(handBackAgent).filter((id): id is string => id !== undefined));
+        notices = Math.max(taskNotices, handBackAgents.size);
+      }
+      return { notices, afterNotice, reviewerReads };
     },
     readLog: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
     cleanup: () => fs.rmSync(base, { recursive: true, force: true }),
