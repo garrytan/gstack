@@ -217,10 +217,9 @@ const unspacedCount = (s: string) => (s.match(UNSPACED_SCRIPT) ?? []).length;
 
 /**
  * A completion recommendation needs both an action and a reason, in any language (#5039).
- * Accepts causal connectors (spaced or unspaced scripts), two-clause punctuation splits
- * (dash, colon/semicolon, sentence break, comma, parenthetical), or a substantive single
- * sentence in an unlisted language, while rejecting empty lines, placeholders, bare actions,
- * bare no-findings statements, and `Verdict:` lines.
+ * Accepts causal connectors (spaced or unspaced scripts) or two-clause punctuation splits
+ * (parenthetical, dash, colon/semicolon, sentence break, comma), while rejecting empty lines,
+ * placeholders, bare actions of any length, bare no-findings statements, and `Verdict:` lines.
  */
 function hasRecommendationRationale(raw: string): boolean {
   const trimmed = raw.trim();
@@ -239,7 +238,7 @@ function hasRecommendationRationale(raw: string): boolean {
     for (const m of core.matchAll(re)) {
       if (++checked > 16) break;
       const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
-      if (letterCount(left) >= 2 && letterCount(right) >= 2 && !isFiller(left) && !isNonReason(right)) return true;
+      if (letterCount(left) >= 1 && letterCount(right) >= 2 && !isFiller(left) && !isNonReason(right)) return true;
     }
   }
 
@@ -248,14 +247,14 @@ function hasRecommendationRationale(raw: string): boolean {
     if (++checked > 16) break;
     const inner = m[1]!;
     const outer = `${core.slice(0, m.index)} ${core.slice(m.index! + m[0].length)}`.trim();
-    if (letterCount(outer) >= 2 && !isFiller(outer) && !isBareNoFindings(outer) && substantive(inner, 2)) return true;
+    if (letterCount(outer) >= 1 && !isFiller(outer) && !isBareNoFindings(outer) && substantive(inner, 2)) return true;
   }
 
   checked = 0;
   for (const m of core.matchAll(STRONG_CLAUSE_SEP)) {
     if (++checked > 16) break;
     const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
-    if (letterCount(left) < 2 || letterCount(right) < 2 || isFiller(left) || isFiller(right)) continue;
+    if (letterCount(left) < 1 || letterCount(right) < 2 || isFiller(left) || isFiller(right)) continue;
     if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
     if (substantive(right, 2)) return true;
   }
@@ -264,13 +263,12 @@ function hasRecommendationRationale(raw: string): boolean {
   for (const m of core.matchAll(COMMA_CLAUSE_SEP)) {
     if (++checked > 16) break;
     const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
-    if ((letterCount(left) < 4 && unspacedCount(left) < 2) || isFiller(left)) continue;
+    if (letterCount(left) < 1 || isFiller(left)) continue;
     if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
     if (substantive(right, 3)) return true;
   }
 
-  if (isBareNoFindings(normalized)) return false;
-  return wordCount(core) >= 8 || unspacedCount(core) >= 24;
+  return false;
 }
 
 function hasRecommendation(text: string): boolean {

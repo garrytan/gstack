@@ -782,8 +782,14 @@ describe('non-English and non-because recommendations (#5039)', () => {
       'Recommendation: Sửa bộ bảo vệ vì nó làm mất trạng thái khi thử lại.',
       'Recommendation: Perbaiki guard karena kehilangan data saat retry.',
       'Recommendation: แก้ไข guard เพราะทำให้ข้อมูลหายเมื่อลองใหม่',
-      // Unlisted language (Swahili, unpunctuated)
-      'Recommendation: Rekebisha guard kwa sababu inapoteza data wakati wa kujaribu tena.',
+      // Single-letter A/B choices (design / plan workflows)
+      'Recommendation: A because navigation stays visible.',
+      'Recommendation: B — keeps the primary nav visible.',
+      'Recommendation: A (navigation stays visible).',
+      'Recommendation: A, navigation stays visible throughout.',
+      // Unlisted language via structural punctuation (Swahili)
+      'Recommendation: Rekebisha guard — inapoteza data wakati wa kujaribu tena.',
+      'Recommendation: Rekebisha guard, inapoteza data wakati wa kujaribu tena.',
       // English without literal "because"
       'Recommendation: Fix the retry loop since it exhausts workers under 429s.',
       'Recommendation: Ship as-is — current callers already enforce the invariant.',
@@ -829,6 +835,9 @@ describe('non-English and non-because recommendations (#5039)', () => {
       'Recommendation: Fix the guard.',
       'Recommendation: Merge this pull request.',
       'Recommendation: Do not merge this pull request.',
+      'Recommendation: Please go ahead and use the first design option.',
+      'Recommendation: Merge this pull request into main right now. See above.',
+      'Recommendation: Ship this change directly to production without making any further edits.',
       // Bare non-English actions with no reason
       'Recommendation: Одобрить.',
       'Recommendation: Исправить guard.',
