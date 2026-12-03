@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { newestModel } from '../lib/model-families';
 import { ALL_MODEL_NAMES, CLAUDE_OVERLAY_MODELS, type ClaudeOverlay, type ClaudeOverlayError, resolveClaudeOverlay } from '../scripts/models';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -45,7 +46,9 @@ describe('resolveClaudeOverlay', () => {
     if (!('error' in result)) return;
     expect(result.error.kind).toBe(kind);
     for (const part of [result.error.problem, result.error.cause, result.error.fix]) expect(part.length).toBeGreaterThan(10);
-    expect(result.error.fix).toContain('claude');
+    expect(result.error.fix).toContain(newestModel('opus'));
+    expect(result.error.fix).not.toContain('claude-opus-4-8');
+    if (kind === 'unknown') expect(result.error.fix).toContain(newestModel('sonnet'));
   });
 
   test('every Claude overlay is a known model with an overlay file', () => {
