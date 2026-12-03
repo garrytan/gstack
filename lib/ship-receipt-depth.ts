@@ -21,7 +21,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead } from './default-base';
 import type { ShipReceipt } from './headless-artifacts';
-import { collectCommit } from './review-collect';
+import { collectCommit, hydrateRemoved } from './review-collect';
 import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, type ExcludeRecord, type Exclusion } from './review-exclude';
 import { SHIP_POLICY_PATH, isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
@@ -115,19 +115,20 @@ export function receiptReviewAtHead(repoRoot: string, base: string, binDir: stri
   const baseRev = baseSha.ok ? baseSha.out : branch;
   const ref = baseSha.ok ? `origin/${branch}` : branch;
   const sha = baseSha.ok ? baseSha.out : (git(repoRoot, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]).out || null);
-  const c = collectCommit(repoRoot, baseRev, head);
+  const c = collectCommit(repoRoot, baseRev, head, { deferExcludedDeletes: true });
   const scope = scopeOfRange(repoRoot, binDir, baseRev, head);
   const { declares, review } = basePolicy(repoRoot, ref, sha);
   let tagged: number | null = 0;
   let paths: Set<string> | null = declares ? new Set() : null;
   if (declares || gateScanNeeded(c.paths, c.root)) {
     const atHead = git(repoRoot, ['rev-parse', 'HEAD']).out === head && git(repoRoot, ['diff', '--quiet', 'HEAD', '--']).ok;
-    const g = atHead ? runScriptSync(path.join(binDir, 'gstack-gate-diff'), [baseRev, ...(declares ? ['--format', 'jsonl'] : [])], { cwd: repoRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }) : null;
+    const g = atHead ? runScriptSync(path.join(binDir, 'gstack-gate-diff'), [baseRev, '--format', 'summary'], { cwd: repoRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }) : null;
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g?.stdout ?? '');
     tagged = g?.status === 0 && m ? m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0) : null;
     paths = declares && tagged !== null ? taggedPaths(g?.stdout ?? '') : null;
   }
   const exclude = exclusionAt(repoRoot, ref, sha, head, c, paths, 'gstack-ship-receipt');
+  if (c.mergeBase) hydrateRemoved(repoRoot, [c.mergeBase, head], c, exclude.state === 'active' ? exclude.excluded : undefined);
   const d = depthOfCommitInput({ ...c, scope, gateTagged: tagged, ...riskPathsOf(review), declared, ...(exclude.state === 'active' ? { excluded: exclude.excluded } : {}) });
   return { depth: { depth: d.depth, class: d.class, runtime_lines: d.runtimeLines, rules: d.rules, base: baseRev, registry: c.registry.sha, gate_scan: { tagged, head }, reasons: d.reasons.slice(0, 12), risk: d.risk, mode: modeFor(d.depth, review), ...(d.declared.length ? { declared: d.declared, detected: d.detected } : {}) }, exclude, tagged: paths, frontend: scope.SCOPE_FRONTEND === 'true' };
 }
@@ -229,9 +230,11 @@ interface HeadInputs { baseSha: { ok: boolean; out: string }; c: ReturnType<type
 function headInputs(root: string, baseRef: string, head: string, r?: ShipReceipt, merged = false): HeadInputs {
   const baseSha = baseCommit(root, baseRef);
   const baseRev = baseSha.ok ? baseSha.out : baseRef;
-  const c = collectCommit(root, baseRev, head);
+  const c = collectCommit(root, baseRev, head, { deferExcludedDeletes: true });
   const tagged = r && boundScan(r, head) !== null ? new Set(r.review_exclude?.gate_tagged ?? []) : null;
-  return { baseSha, c, scope: scopeOfRange(root, BIN_DIR, baseRev, head, merged), x: exclusionAt(root, baseRef, baseSha.ok ? baseSha.out : null, head, c, tagged, 'gstack-ship-queue') };
+  const x = exclusionAt(root, baseRef, baseSha.ok ? baseSha.out : null, head, c, tagged, 'gstack-ship-queue');
+  if (c.mergeBase) hydrateRemoved(root, [c.mergeBase, head], c, x.state === 'active' ? x.excluded : undefined);
+  return { baseSha, c, scope: scopeOfRange(root, BIN_DIR, baseRev, head, merged), x };
 }
 
 /** The targeted classes of the head's range under the exclusion its review read: excluded paths name no class, as gstack-review-plan reads them (GST-1900). */
@@ -330,7 +333,7 @@ function ruledExcludeBinds(root: string, base: string, head: string, review: { e
       const tree = run(['read-tree', head]).ok && run(['update-index', '-z', '--index-info'], entries).ok ? run(['write-tree']) : { ok: false, out: '' };
       const c = tree.ok ? run(['commit-tree', '--no-gpg-sign', tree.out, '-p', head, '-m', 'gstack-ship-receipt: HEAD before ruled edits']) : tree;
       if (!c.ok) continue;
-      const before = exclusionAt(root, ref, sha, c.out, collectCommit(root, sha ?? ref, c.out), review.tagged, 'gstack-ship-receipt');
+      const before = exclusionAt(root, ref, sha, c.out, collectCommit(root, sha ?? ref, c.out, { deferExcludedDeletes: true }), review.tagged, 'gstack-ship-receipt');
       const changedRuled = revEntries.filter(([p, e]) => e !== headEntries.get(p)).map(([p]) => p);
       if (!changedRuled.length) continue;
       const pathsOf = (s: Exclusion) => (s.state === 'active' ? [...s.excluded, ...s.kept.map(k => k.path)] : []);
@@ -438,7 +441,7 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
       if (!c.ok) return no(`git could not build HEAD with ${files.join(',')} reset to before the audit`);
       reset = c.out;
     } finally { fs.rmSync(index, { force: true }); }
-    const before = exclusionAt(root, ref, sha, reset, collectCommit(root, sha ?? ref, reset), review.tagged, 'gstack-ship-receipt');
+    const before = exclusionAt(root, ref, sha, reset, collectCommit(root, sha ?? ref, reset, { deferExcludedDeletes: true }), review.tagged, 'gstack-ship-receipt');
     if (before.state !== 'active') return no(`the selection with ${files.join(',')} reset to before the audit cannot be read`);
     if (!carryExcludeBinds(before, { review_exclude: reviewedRecord(root, base, before, given) })) return { retry: true, ...no(`the reviewed digest ${short(given)} is not the selection HEAD has with the files under review_exclude_paths that changed since the snapshot reset to ${pre ? 'their --docs-pre content' : short(at)}${left.size ? ` and the files audit ${carried.map(e => e.audit_id).join(',')} edited reset to before that audit` : ''} (${short(before.record.digest)}), so more than the docs audit changed what the reviewers read`) };
     const late = (why: string) => ({ ...no(why), matched: true as const });
@@ -630,7 +633,7 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   const at = headInputs(root, from, since, undefined, true);
   let gateTagged: number | null = 0;
   if (carried.length || gateScanNeeded(at.c.paths, at.c.root)) {
-    const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+    const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since, '--format', 'summary'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
     if (g.status !== 0 || !m) return null;
     gateTagged = m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0);

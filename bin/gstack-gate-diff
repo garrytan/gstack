@@ -30,14 +30,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { scanCandidate, parseGateIntegrityBlock, specDirectoryHoldsSpecs, type FileDiff, type CommitInfo } from '../lib/gate-diff/index';
+import { createCandidateScanner, parseGateIntegrityBlock, specDirectoryHoldsSpecs, type FileDiff, type CommitInfo } from '../lib/gate-diff/index';
 import {
-  baseNote, commitInfo, commitsInRange, defaultBase, diffCommit, diffRange, diffWorkingTree, firstParent, headSha, mergeBase, noBaseFix, readClaudeMd, repoRoot,
-  resolveBase, resolvesToCommit, treePaths, untrackedAsAdded,
+  baseNote, commitInfo, commitsInRange, defaultBase, diffCommitPaths, diffCommitStream, diffRangePaths, diffRangeStream, diffWorkingTreePaths, diffWorkingTreeStream, firstParent, headSha, mergeBase, noBaseFix, readClaudeMd, repoRoot,
+  resolveBase, resolvesToCommit, treePaths, untrackedAsAdded, untrackedPaths,
 } from '../lib/gate-diff/git';
 import { baseContainsHead, noDefaultBaseLine } from '../lib/default-base';
 import { resultLine } from '../lib/result-codes';
-import { renderDiagnostics, renderJsonl, renderJsonlBody, renderTable } from '../lib/gate-diff/render';
+import { renderDiagnostics, renderSummaryJsonl, renderSummaryLine, renderTable, toJsonRecord } from '../lib/gate-diff/render';
 import { resolveStateRoot } from '../lib/state-root';
 import { runScriptSync, wtreeFingerprint } from '../lib/script-invocation';
 
@@ -58,7 +58,7 @@ or a tool failure (GATE_ERROR=internal). Full jsonl artifact path is in the summ
 
 interface Args {
   base?: string;
-  format: 'table' | 'jsonl';
+  format: 'table' | 'jsonl' | 'summary';
   commit?: string;
   head?: string;
   help: boolean;
@@ -71,11 +71,11 @@ function parseArgs(argv: string[]): Args | string {
     if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--format') {
       const v = argv[++i];
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v ?? '')}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v ?? '')}`;
       args.format = v;
     } else if (a.startsWith('--format=')) {
       const v = a.slice(9);
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v)}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v)}`;
       args.format = v;
     } else if (a === '--commit') {
       const v = argv[++i];
@@ -113,9 +113,14 @@ function artifactDir(cwd: string): string {
   return path.join(base, 'projects', projectSlug(cwd), 'gate-diff');
 }
 
-function writeArtifact(file: string, body: string): void {
+function writeArtifact(file: string, hunks: readonly import('../lib/gate-diff/types').ListedHunk[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, body, { mode: 0o600 });
+  const fd = fs.openSync(file, 'w', 0o600);
+  try {
+    for (const h of hunks) fs.writeSync(fd, JSON.stringify(toJsonRecord(h)) + '\n');
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.chmodSync(file, 0o600);
 }
 
@@ -137,7 +142,8 @@ function main(argv: string[]): number {
     return 2;
   }
 
-  let files: FileDiff[];
+  let allPaths: string[];
+  let streamFiles: (addFile: (file: FileDiff) => void) => void;
   let commits: CommitInfo[];
   let candidate: string;
   let specIsTestPath: boolean;
@@ -151,7 +157,8 @@ function main(argv: string[]): number {
       process.stdout.write(`GATE_ERROR=no_base ref=${sha.slice(0, 12)}^ fix=${noBaseFix(`${sha}^`, root)}\n`);
       return 2;
     }
-    files = diffCommit(sha, root);
+    allPaths = diffCommitPaths(sha, root);
+    streamFiles = (addFile) => diffCommitStream(sha, root, addFile);
     const info = commitInfo(sha, root);
     commits = info ? [info] : [];
     candidate = sha.slice(0, 12);
@@ -189,12 +196,17 @@ function main(argv: string[]): number {
       return 2;
     }
     if (parsed.head) {
-      files = diffRange(mb, head, root);
+      allPaths = diffRangePaths(mb, head, root);
+      streamFiles = (addFile) => diffRangeStream(mb, head, root, addFile);
       commits = commitsInRange(mb, head, root, true);
       candidate = `${mb.slice(0, 12)}..${head.slice(0, 12)}`;
       specIsTestPath = specDirectoryHoldsSpecs(treePaths(root, head));
     } else {
-      files = [...diffWorkingTree(mb, root), ...untrackedAsAdded(root, root)];
+      allPaths = [...diffWorkingTreePaths(mb, root), ...untrackedPaths(root)];
+      streamFiles = (addFile) => {
+        diffWorkingTreeStream(mb, root, addFile);
+        for (const f of untrackedAsAdded(root, root)) addFile(f);
+      };
       commits = commitsInRange(mb, head, root);
       const fp = wtreeFingerprint({ cwd: root });
       if ('error' in fp) console.error(`gstack-gate-diff: working-tree fingerprint unavailable (${fp.error}); candidate recorded without it`);
@@ -204,13 +216,20 @@ function main(argv: string[]): number {
   }
 
   const artifact = path.join(artifactDir(root), `${candidate}.jsonl`);
-  const result = scanCandidate({
-    files, commits, candidate, artifact, specIsTestPath,
+  const scanner = createCandidateScanner({
+    allPaths, commits, candidate, artifact, specIsTestPath,
     project: parseGateIntegrityBlock(readClaudeMd(root)),
   });
-  writeArtifact(artifact, renderJsonlBody(result));
+  streamFiles(scanner.addFile);
+  const result = scanner.finish();
+  writeArtifact(artifact, result.hunks);
   for (const line of renderDiagnostics(result)) console.error(line);
-  process.stdout.write(parsed.format === 'jsonl' ? renderJsonl(result) : renderTable(result));
+  if (parsed.format === 'jsonl') {
+    process.stdout.write(renderSummaryLine(result.summary) + '\n');
+    for (const h of result.hunks) process.stdout.write(JSON.stringify(toJsonRecord(h)) + '\n');
+  } else {
+    process.stdout.write(parsed.format === 'summary' ? renderSummaryJsonl(result) : renderTable(result));
+  }
   return 0;
 }
 

@@ -28,7 +28,7 @@ import { resultLine } from '../lib/result-codes';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
-import { collectCommit, collectLive, consumerScanCap, reviewPlanTimeoutMs } from '../lib/review-collect';
+import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { excludeLines, fallbackLine, reviewExclude, type Exclusion } from '../lib/review-exclude';
 import { isUnavailable } from '../lib/ship-policy';
 import { reviewPolicy } from '../lib/ship-policy-review';
@@ -152,7 +152,7 @@ function main(): number {
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
   const logged = last === 'full' ? loggedPasses(root) : null;
   if (logged && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
-  const collected = collectLive(root, base);
+  const collected = collectLive(root, base, { deferExcludedDeletes: true });
   if (collected.errors.length) {
     for (const e of collected.errors) process.stderr.write(`gstack-review-plan: git could not list the diff (${e.input}: ${e.detail}); fix: ${e.repair}; no plan is safer than a plan for an empty diff\n`);
     return EXIT.fail;
@@ -191,16 +191,20 @@ function main(): number {
   let tagged: Set<string> | null = null;
   let gateTagged: number | null;
   if (declares) {
-    const g = runGateDiff([diffBase, '--format', 'jsonl']);
+    const g = runGateDiff([diffBase, '--format', 'summary']);
     gateTagged = tagCount(g.stdout, g.status);
     tagged = gateTagged === null ? null : new Set((g.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }));
     if (flag('--gate-tagged') !== undefined) gateTagged = Number(flag('--gate-tagged'));
-  } else gateTagged = flag('--gate-tagged') !== undefined ? Number(flag('--gate-tagged')) : gateTagsOf([diffBase]);
+  } else gateTagged = flag('--gate-tagged') !== undefined ? Number(flag('--gate-tagged')) : gateTagsOf([diffBase, '--format', 'summary']);
   if (gateTagged !== null && !Number.isFinite(gateTagged)) gateTagged = null;
   const exclusion: Exclusion = !baseSha || !collected.mergeBase ? { state: 'none' } : reviewExclude({ root, baseSha, ref, mergeBase: collected.mergeBase, perPath: collected.perPath, added: collected.added, classRoot: root, gateTagged: tagged, context: 'gstack-review-plan', vendoredFetch: true });
   if (exclusion.state === 'refused') { for (const l of exclusion.lines) process.stderr.write(l + '\n'); return exclusion.code === 'REVIEW_DIFF_UNREADABLE' ? EXIT.fail : EXIT.refused; }
   if (exclusion.state === 'fallback') process.stderr.write(`gstack-review-plan: ${fallbackLine(exclusion, base)}\n`);
   const active = exclusion.state === 'active' ? exclusion : null;
+  if (collected.mergeBase && !hydrateRemoved(root, [collected.mergeBase], collected, active?.excluded)) {
+    for (const e of collected.errors) process.stderr.write(`gstack-review-plan: git could not list the diff (${e.input}: ${e.detail}); fix: ${e.repair}; no plan is safer than a plan for an empty diff\n`);
+    return EXIT.fail;
+  }
   const kept = <T,>(rec: Record<string, T>) => (active ? Object.fromEntries(Object.entries(rec).filter(([p]) => !active.excluded.has(p))) : rec);
   const exclusionInput = active ? { excluded: active.excluded, exclusion: { specs: active.specs, keep: active.keep } } : {};
   const force = flag('--force') === 'all' ? 'all' as const : list('--force');

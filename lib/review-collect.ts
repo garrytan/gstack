@@ -10,10 +10,20 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { DIFF_LINE_CHUNK_BYTES, gitDiffLines, gitDiffTmpBase } from './diff-parts';
 import { resolveBase, type ResolvedBase } from './gate-diff/git';
 import { GENERATED_PATH, parseRegistry } from './regen';
 import { RESULT_CODES } from './result-codes';
 import { BINARY_DATA_PATH, classifyPath, dataCandidate, svgCandidate, svgDrawing, type ClassInput, type DepthError, type PathLines, type RegistryInfo } from './review-depth';
+import { isUnavailable } from './ship-policy';
+import { loadPolicyAt } from './ship-policy-at';
+
+export interface CollectOptions {
+  /** Skip streaming `-` lines of pure-deletion plain files matched by valid base review_exclude_paths; callers hydrate any kept paths via hydrateRemoved. */
+  deferExcludedDeletes?: boolean;
+  /** Chunk size in bytes for streaming `git diff -U0` lines (default DIFF_LINE_CHUNK_BYTES; tests lower it to exercise chunk boundaries). */
+  diffChunkBytes?: number;
+}
 
 export interface Collected extends ClassInput {
   perPath: PathLines[];
@@ -27,6 +37,8 @@ export interface Collected extends ClassInput {
   added: Record<string, string[]>;
   /** Deleted lines per path, for the targeted classes (lib/review-targeted.ts). */
   removed: Record<string, string[]>;
+  /** Pure-deletion text paths matched by base review_exclude_paths whose removed lines were deferred until reviewExclude decides whether any are kept. */
+  deferredRemoved?: string[];
   diffLines: number;
   mergeBase: string | null;
   untracked: string[];
@@ -88,48 +100,169 @@ function headerPath(rest: string): string {
   return Buffer.from(out).toString('utf8').slice(2);
 }
 
-/** Numstat, deletions and the -U0 patch for `range` (`[mergeBase, head]` or `[mergeBase]` for the working tree). */
-function readDiff(root: string, range: string[], errors: DepthError[]): Pick<Collected, 'perPath' | 'deleted' | 'stampOnly' | 'created' | 'added' | 'removed'> {
-  const numstat = git(root, ['diff', '--numstat', '-z', '--no-renames', ...range]);
-  const status = git(root, ['diff', '--name-status', '-z', '--no-renames', '--diff-filter=D', ...range]);
-  const patch = git(root, ['diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', ...range]);
-  const empty = { perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {} };
-  for (const [r, what] of [[numstat, '--numstat'], [status, '--name-status'], [patch, '-U0']] as const) {
-    if (!r.ok) { errors.push({ code: 'numstat_failed', detail: oneLine(r.err || 'git diff failed'), input: `git diff ${what} ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' }); return empty; }
-  }
-  const perPath: PathLines[] = [];
-  for (const rec of numstat.out.split('\0').filter(Boolean)) {
-    const [a, d, ...rest] = rec.split('\t');
-    const p = rest.join('\t');
-    if (!scratch(p)) perPath.push({ path: p, lines: (Number(a) || 0) + (Number(d) || 0), binary: a === '-' && d === '-' });
-  }
-  const statusParts = status.out.split('\0');
-  const deleted = statusParts.flatMap((s, k) => (s === 'D' && statusParts[k + 1] ? [statusParts[k + 1]!] : [])).filter(p => !scratch(p));
-  const added: Record<string, string[]> = {};
-  const removed: Record<string, string[]> = {};
-  const changed: Record<string, string[]> = {};
-  const created: string[] = [];
+const STAMP_VERSION_LINE = /^[+-]\s*"version"\s*:\s*"[^"]*"\s*,?\s*$/;
+const EXCLUDE_ARG_MAX_BYTES = 24_000;
+const DIFF_PATCH_TIMEOUT_MS = 120_000;
+
+interface PatchState {
+  added: Record<string, string[]>;
+  removed: Record<string, string[]>;
+  created: string[];
+  stampSeen: Set<string>;
+  stampNonVersion: Set<string>;
+  removedOnly?: boolean;
+  deferRemoved?: ReadonlySet<string>;
+  deferredSeen?: Set<string>;
+  seenPaths?: Set<string>;
+}
+
+/** Stream one `git diff -U0` selection through a private file (no pipe maxBuffer) into `state`. */
+function streamPatch(root: string, range: readonly string[], pathspecs: readonly string[], state: PatchState, chunkBytes: number, tmpBase?: string) {
   let cur = '';
   let minus = '';
   let inHunk = false;
-  for (const line of patch.out.split('\n')) {
-    if (line.startsWith('diff --git ')) { inHunk = false; cur = ''; minus = ''; continue; }
-    if (!inHunk) {
-      if (line.startsWith('--- ')) minus = line === '--- /dev/null' ? '' : headerPath(line.slice(4));
-      else if (line.startsWith('+++ ')) {
-        cur = line === '+++ /dev/null' ? minus : headerPath(line.slice(4));
-        if (cur && !scratch(cur)) { added[cur] ??= []; if (!minus) created.push(cur); }
+  return gitDiffLines(
+    ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', ...range, ...pathspecs],
+    { cwd: root, timeout: DIFF_PATCH_TIMEOUT_MS, tmpBase },
+    line => {
+      if (line.startsWith('diff --git ')) { inHunk = false; cur = ''; minus = ''; return; }
+      if (!inHunk) {
+        if (line.startsWith('--- ')) minus = line === '--- /dev/null' ? '' : headerPath(line.slice(4));
+        else if (line.startsWith('+++ ')) {
+          cur = line === '+++ /dev/null' ? minus : headerPath(line.slice(4));
+          if (cur && !scratch(cur)) {
+            state.seenPaths?.add(cur);
+            if (!state.removedOnly) { state.added[cur] ??= []; if (!minus) state.created.push(cur); }
+          }
+        }
+        else if (line.startsWith('@@')) inHunk = true;
+        return;
       }
-      else if (line.startsWith('@@')) inHunk = true;
-      continue;
+      if (!cur || scratch(cur) || line.startsWith('@@')) return;
+      if (line[0] === '-') {
+        if (!state.removedOnly && state.deferRemoved?.has(cur)) state.deferredSeen?.add(cur);
+        else (state.removed[cur] ??= []).push(line.slice(1));
+      }
+      if (state.removedOnly) return;
+      if (line[0] === '+') (state.added[cur] ??= []).push(line.slice(1));
+      if (cur.endsWith('package.json') && (line[0] === '+' || line[0] === '-')) {
+        state.stampSeen.add(cur);
+        if (!STAMP_VERSION_LINE.test(line)) state.stampNonVersion.add(cur);
+      }
+    },
+    chunkBytes,
+  );
+}
+
+function literalChunks(paths: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < paths.length;) {
+    const chunk: string[] = [];
+    for (let bytes = 0; i < paths.length && (!chunk.length || bytes + Buffer.byteLength(paths[i]!) + 16 <= CONSUMER_SCAN_PATHSPEC_BYTES); i++) {
+      chunk.push(`:(top,literal)${paths[i]!}`);
+      bytes += Buffer.byteLength(paths[i]!) + 16;
     }
-    if (!cur || scratch(cur) || line.startsWith('@@')) continue;
-    if (line[0] === '+') (added[cur] ??= []).push(line.slice(1));
-    if (line[0] === '-') (removed[cur] ??= []).push(line.slice(1));
-    if (line[0] === '+' || line[0] === '-') (changed[cur] ??= []).push(line);
+    chunks.push(chunk);
   }
-  const stampOnly = perPath.map(e => e.path).filter(p => p.endsWith('package.json') && !!changed[p]?.length && changed[p]!.every(l => /^[+-]\s*"version"\s*:\s*"[^"]*"\s*,?\s*$/.test(l)));
-  return { perPath, deleted, stampOnly, created, added, removed };
+  return chunks;
+}
+
+/**
+ * Identify plain-regular pure-deletion text files matched by valid base `review_exclude_paths` whose `-` lines can be skipped
+ * during the single unfiltered `git diff -U0` stream and hydrated on demand only if `reviewExclude` keeps them. Every file's
+ * `+` lines are still streamed live (no pathspec skipping and no synthetic empty `added`), and paths that cannot round-trip
+ * through UTF-8 (`\uFFFD`) or contain newlines are never deferred so literal re-reads stay exact.
+ */
+function selectDeferrableDeletes(root: string, range: readonly string[], patterns: readonly string[], pureDeleteText: ReadonlySet<string>): Set<string> | null {
+  if (!patterns.length || !pureDeleteText.size) return null;
+  const globSpecs = patterns.map(p => `:(top,glob)${p}`);
+  if (globSpecs.reduce((n, s) => n + Buffer.byteLength(s) + 1, 0) > EXCLUDE_ARG_MAX_BYTES) return null;
+  const raw = git(root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', ...range, '--', ...globSpecs]);
+  if (!raw.ok) return null;
+  const parts = raw.out.split('\0');
+  const defer = new Set<string>();
+  for (let k = 0; k + 1 < parts.length; k += 2) {
+    const meta = parts[k]!;
+    const p = parts[k + 1]!;
+    if (!p || !meta.startsWith(':') || scratch(p)) continue;
+    if (p.includes('\n') || p.includes('\uFFFD')) continue;
+    const [oldMode, newMode, , , st] = meta.slice(1).split(' ');
+    const plainRegular = oldMode === '100644' && (newMode === '000000' || newMode === '100644') && (st === 'D' || st === 'M');
+    if (plainRegular && pureDeleteText.has(p) && !p.endsWith('package.json')) defer.add(p);
+  }
+  return defer.size ? defer : null;
+}
+
+function baseExcludePatterns(root: string, baseSha: string | null, ref: string): string[] {
+  if (!baseSha) return [];
+  const load = loadPolicyAt(root, baseSha, ref);
+  if (isUnavailable(load) || load.errors.length || load.setAside) return [];
+  return load.policy.review_exclude_paths;
+}
+
+/** Numstat, deletions and the streamed -U0 patch for `range` (`[mergeBase, head]` or `[mergeBase]` for the working tree). */
+function readDiff(root: string, range: string[], errors: DepthError[], excludeSource?: { baseSha: string | null; ref: string }, chunkBytes = DIFF_LINE_CHUNK_BYTES): Pick<Collected, 'perPath' | 'deleted' | 'stampOnly' | 'created' | 'added' | 'removed' | 'deferredRemoved'> {
+  const numstat = git(root, ['diff', '--numstat', '-z', '--no-renames', ...range]);
+  const status = git(root, ['diff', '--name-status', '-z', '--no-renames', '--diff-filter=D', ...range]);
+  const empty = { perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {}, deferredRemoved: [] as string[] };
+  for (const [r, what] of [[numstat, '--numstat'], [status, '--name-status']] as const) {
+    if (!r.ok) { errors.push({ code: 'numstat_failed', detail: oneLine(r.err || 'git diff failed'), input: `git diff ${what} ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' }); return empty; }
+  }
+  const perPath: PathLines[] = [];
+  const pureDeleteText = new Set<string>();
+  for (const rec of numstat.out.split('\0').filter(Boolean)) {
+    const [a, d, ...rest] = rec.split('\t');
+    const p = rest.join('\t');
+    if (scratch(p)) continue;
+    const binary = a === '-' && d === '-';
+    const addN = Number(a) || 0;
+    const delN = Number(d) || 0;
+    perPath.push({ path: p, lines: addN + delN, binary });
+    if (!binary && a === '0' && /^\d+$/.test(d ?? '') && delN > 0) pureDeleteText.add(p);
+  }
+  const statusParts = status.out.split('\0');
+  const deleted = statusParts.flatMap((s, k) => (s === 'D' && statusParts[k + 1] ? [statusParts[k + 1]!] : [])).filter(p => !scratch(p));
+  if (!perPath.length) return { perPath, deleted, stampOnly: [], created: [], added: {}, removed: {} };
+  const tmpBase = gitDiffTmpBase(root);
+  const excludePatterns = excludeSource && pureDeleteText.size ? baseExcludePatterns(root, excludeSource.baseSha, excludeSource.ref) : [];
+  const deferRemoved = selectDeferrableDeletes(root, range, excludePatterns, pureDeleteText);
+  const deferredSeen = deferRemoved ? new Set<string>() : undefined;
+  const state: PatchState = { added: {}, removed: {}, created: [], stampSeen: new Set(), stampNonVersion: new Set(), ...(deferRemoved ? { deferRemoved, deferredSeen } : {}) };
+  const whole = streamPatch(root, range, [], state, chunkBytes, tmpBase);
+  if (!whole.ok) {
+    errors.push({ code: 'numstat_failed', detail: oneLine(whole.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
+    return empty;
+  }
+  const stampOnly = perPath.map(e => e.path).filter(p => p.endsWith('package.json') && state.stampSeen.has(p) && !state.stampNonVersion.has(p));
+  const deferredRemoved = deferredSeen?.size ? [...deferredSeen].sort() : undefined;
+  return { perPath, deleted, stampOnly, created: state.created, added: state.added, removed: state.removed, ...(deferredRemoved ? { deferredRemoved } : {}) };
+}
+
+/**
+ * Fill `collected.removed` for any deferred pure-deletion paths that `reviewExclude` did not exclude (kept files, fallback, or
+ * inactive exclusion). Returns false (and appends a `numstat_failed` error) if git fails or any requested path is missing from
+ * the hydration stream.
+ */
+export function hydrateRemoved(root: string, range: readonly string[], collected: Collected, excluded?: ReadonlySet<string>, chunkBytes = DIFF_LINE_CHUNK_BYTES): boolean {
+  const need = (collected.deferredRemoved ?? []).filter(p => !excluded?.has(p));
+  if (!need.length) { collected.deferredRemoved = []; return true; }
+  const seenPaths = new Set<string>();
+  const state: PatchState = { added: collected.added, removed: collected.removed, created: collected.created, stampSeen: new Set(), stampNonVersion: new Set(), removedOnly: true, seenPaths };
+  const tmpBase = gitDiffTmpBase(root);
+  for (const chunk of literalChunks(need)) {
+    const r = streamPatch(root, range, ['--', ...chunk], state, chunkBytes, tmpBase);
+    if (!r.ok) {
+      collected.errors.push({ code: 'numstat_failed', detail: oneLine(r.why || 'git diff failed'), input: `git diff -U0 ${range.join(' ')}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
+      return false;
+    }
+  }
+  const missing = need.filter(p => !seenPaths.has(p));
+  if (missing.length) {
+    collected.errors.push({ code: 'numstat_failed', detail: oneLine(`deferred path missing during hydration: ${missing[0]}`), input: `git diff -U0 ${range.join(' ')}`, repair: 'ensure the working tree did not change mid-plan and rerun' });
+    return false;
+  }
+  collected.deferredRemoved = [];
+  return true;
 }
 
 /** More data candidates than this keep every data file code: the consumer scan is not run. */
@@ -450,7 +583,7 @@ function result(diff: ReturnType<typeof readDiff>, extra: Pick<Collected, 'root'
 }
 
 /** The range `baseSha`...`headSha` from git objects alone; the registry is the base commit's, never the head's. */
-export function collectCommit(root: string, baseSha: string, headSha: string): Collected {
+export function collectCommit(root: string, baseSha: string, headSha: string, opts: CollectOptions = {}): Collected {
   const errors: DepthError[] = [];
   const registry = loadRegistryAt(root, baseSha);
   const mb = git(root, ['merge-base', baseSha, headSha]);
@@ -459,7 +592,8 @@ export function collectCommit(root: string, baseSha: string, headSha: string): C
     return result({ perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {} }, { root: [], registry, errors, mergeBase: null, untracked: [], consumed: 'all' });
   }
   const mergeBase = mb.out.trim();
-  const diff = readDiff(root, [mergeBase, headSha], errors);
+  const excludeSource = opts.deferExcludedDeletes ? { baseSha: registry.sha, ref: baseSha } : undefined;
+  const diff = readDiff(root, [mergeBase, headSha], errors, excludeSource, opts.diffChunkBytes);
   const tree = git(root, ['ls-tree', '-r', '--name-only', '-z', headSha]);
   const skillDirs = [...new Set(tree.out.split('\0').flatMap(p => /^([^/]+)\/SKILL\.md(\.tmpl)?$/.exec(p)?.[1] ?? []))].sort();
   const consumed = scanConsumers(root, [...diff.perPath.map(e => e.path), ...diff.deleted], [headSha, mergeBase], false, skillDirs, errors);
@@ -475,7 +609,7 @@ export function collectCommit(root: string, baseSha: string, headSha: string): C
  * origin/<base> when it shares history with HEAD, else the local branch; a remote-qualified base reads
  * refs/remotes/<base> only), untracked files counted per path; the registry is the base ref's commit.
  */
-export function collectLive(root: string, base: string): Collected {
+export function collectLive(root: string, base: string, opts: CollectOptions = {}): Collected {
   const errors: DepthError[] = [];
   const resolved = resolveBase(base, root, 'HEAD');
   const ref = resolved?.sha ?? base;
@@ -486,7 +620,8 @@ export function collectLive(root: string, base: string): Collected {
     return { ...result({ perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {} }, { root, registry, errors, mergeBase: null, untracked: [], consumed: 'all' }), base: resolved };
   }
   const mergeBase = mb.out.trim();
-  const diff = readDiff(root, [mergeBase], errors);
+  const excludeSource = opts.deferExcludedDeletes ? { baseSha: registry.sha, ref: resolved?.ref ?? base } : undefined;
+  const diff = readDiff(root, [mergeBase], errors, excludeSource, opts.diffChunkBytes);
   const others = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (!others.ok) errors.push({ code: 'numstat_failed', detail: oneLine(others.err || 'git ls-files failed'), input: 'git ls-files --others --exclude-standard', repair: 'run the command by hand and fix what git reports' });
   const untracked = others.out.split('\0').filter(p => p && !scratch(p)).sort();

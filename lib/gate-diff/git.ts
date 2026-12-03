@@ -14,6 +14,7 @@ import { spawnSync } from '../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultBaseBranch, type DefaultBase } from '../default-base';
+import { gitDiffLines, gitDiffTmpBase } from '../diff-parts';
 import type { CommitInfo, FileDiff, FileStatus, Hunk, Unsupported } from './types';
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -307,22 +308,75 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
   return splitSections(text).map(sectionToFile);
 }
 
-function decode(buf: Buffer): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(buf);
+function streamGitDiff(args: string[], cwd: string, onFile: (file: FileDiff) => void, timeoutMs = 120_000): void {
+  let cur: Section | null = null;
+  let inBody = false;
+  const r = gitDiffLines(
+    ['-c', 'core.quotePath=false', '--no-pager', ...args],
+    { cwd, timeout: timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, tmpBase: gitDiffTmpBase(cwd) },
+    (line) => {
+      if (line.startsWith('diff --git ')) {
+        if (cur) onFile(sectionToFile(cur));
+        cur = { headers: [line], body: [] };
+        inBody = false;
+        return;
+      }
+      if (!cur) return;
+      if (!inBody && line.startsWith('@@')) inBody = true;
+      if (inBody) cur.body.push(line);
+      else cur.headers.push(line);
+    },
+  );
+  if (!r.ok) throw new Error(`git diff failed: ${r.why}`);
+  if (cur) onFile(sectionToFile(cur));
+}
+
+function diffPaths(rangeArgs: string[], cwd: string): string[] {
+  const r = runGit(['diff', '-M', '--name-status', '-z', ...rangeArgs, '--'], cwd);
+  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
+  const parts = r.stdout.toString('utf-8').split('\0');
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; ) {
+    const st = parts[i++];
+    if (!st) break;
+    const p1 = parts[i++];
+    if (p1) out.push(p1);
+    if (st.startsWith('R') || st.startsWith('C')) {
+      const p2 = parts[i++];
+      if (p2) out.push(p2);
+    }
+  }
+  return out;
+}
+
+export function diffRangePaths(fromSha: string, toSha: string, cwd: string): string[] {
+  return diffPaths([fromSha, toSha], cwd);
+}
+
+export function diffRangeStream(fromSha: string, toSha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  streamGitDiff([...DIFF_FLAGS, fromSha, toSha, '--'], cwd, onFile);
 }
 
 /** fromSha → toSha from commit objects alone, never the working tree (with rename detection). */
 export function diffRange(fromSha: string, toSha: string, cwd: string): FileDiff[] {
-  const r = runGit([...DIFF_FLAGS, fromSha, toSha, '--'], cwd);
-  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
-  return parseUnifiedDiff(decode(r.stdout));
+  const files: FileDiff[] = [];
+  diffRangeStream(fromSha, toSha, cwd, (f) => files.push(f));
+  return files;
+}
+
+export function diffWorkingTreePaths(mergeBaseSha: string, cwd: string): string[] {
+  return diffPaths([mergeBaseSha], cwd);
+}
+
+export function diffWorkingTreeStream(mergeBaseSha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  streamGitDiff([...DIFF_FLAGS, mergeBaseSha, '--'], cwd, onFile);
 }
 
 /** merge-base → working tree (tracked changes, staged and unstaged, with rename detection). */
 export function diffWorkingTree(mergeBaseSha: string, cwd: string): FileDiff[] {
-  const r = runGit([...DIFF_FLAGS, mergeBaseSha, '--'], cwd);
-  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
-  return parseUnifiedDiff(decode(r.stdout));
+  const files: FileDiff[] = [];
+  diffWorkingTreeStream(mergeBaseSha, cwd, (f) => files.push(f));
+  return files;
 }
 
 /**
@@ -339,13 +393,23 @@ export function firstParent(sha: string, cwd: string): string | null {
   return resolvesToCommit(parent, cwd);
 }
 
-/** One commit's first-parent delta (root commits diff against the empty tree). Throws when the parent is missing. */
-export function diffCommit(sha: string, cwd: string): FileDiff[] {
+export function diffCommitPaths(sha: string, cwd: string): string[] {
   const parent = firstParent(sha, cwd);
   if (!parent) throw new Error(`first parent of ${sha} is not present (shallow history); fix: ${noBaseFix(`${sha}^`, cwd)}`);
-  const r = runGit([...DIFF_FLAGS, parent, sha, '--'], cwd);
-  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
-  return parseUnifiedDiff(decode(r.stdout));
+  return diffPaths([parent, sha], cwd);
+}
+
+export function diffCommitStream(sha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  const parent = firstParent(sha, cwd);
+  if (!parent) throw new Error(`first parent of ${sha} is not present (shallow history); fix: ${noBaseFix(`${sha}^`, cwd)}`);
+  streamGitDiff([...DIFF_FLAGS, parent, sha, '--'], cwd, onFile);
+}
+
+/** One commit's first-parent delta (root commits diff against the empty tree). Throws when the parent is missing. */
+export function diffCommit(sha: string, cwd: string): FileDiff[] {
+  const files: FileDiff[] = [];
+  diffCommitStream(sha, cwd, (f) => files.push(f));
+  return files;
 }
 
 export function untrackedPaths(cwd: string): string[] {
