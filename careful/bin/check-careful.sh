@@ -155,6 +155,7 @@ _CAREFUL_CWD="${_CAREFUL_CWD%/}"
 _TMPVARS=" "
 _SCRATCH_VAR_OK=" "
 _SCRATCH_VAR_BAD=" "
+_SCRATCH_CALLS=0
 _SCRATCH=0
 _CD_SEEN=0
 _CUR_DIR="$_CAREFUL_CWD"
@@ -330,19 +331,19 @@ function end_for_mode(allow_do) {
 function cancel_for_do() {
   if (expect_for_do != "") { poisoned[expect_for_do] = 1; expect_for_do = "" }
 }
-function has_var_ref(text, v,    p, rest, vl, nxt) {
+function has_var_ref(text, v,    vl, pos, nxt, s) {
   vl = length(v)
-  p = 1
-  while (p <= length(text)) {
-    rest = substr(text, p)
-    if (substr(rest, 1, 2) == "${" && substr(rest, 3, vl) == v) {
-      nxt = substr(rest, 3 + vl, 1)
-      if (nxt == "" || nxt !~ /[A-Za-z0-9_]/) return 1
-    } else if (substr(rest, 1, 1) == "$" && substr(rest, 2, vl) == v) {
-      nxt = substr(rest, 2 + vl, 1)
-      if (nxt == "" || nxt !~ /[A-Za-z0-9_]/) return 1
-    }
-    p++
+  s = text
+  while ((pos = index(s, "${" v)) > 0) {
+    nxt = substr(s, pos + 2 + vl, 1)
+    if (nxt == "" || nxt !~ /[A-Za-z0-9_]/) return 1
+    s = substr(s, pos + 2 + vl)
+  }
+  s = text
+  while ((pos = index(s, "$" v)) > 0) {
+    nxt = substr(s, pos + 1 + vl, 1)
+    if (nxt == "" || nxt !~ /[A-Za-z0-9_]/) return 1
+    s = substr(s, pos + 1 + vl)
   }
   return 0
 }
@@ -980,14 +981,14 @@ END {
       i++; continue
     }
     # Read one shell WORD
-    wstart = i; word = ""
+    wstart = i
     while (i <= n && !abort) {
       c = substr(cmd, i, 1)
       if (c == "(") { abort = 1; break }
       if (c == " " || c == "\t" || c == "\n" || c == ";" || c == "|" || c == ")") break
       if (c == "&") {
         if ((i > 1 && substr(cmd, i - 1, 1) ~ /[<>]/) || substr(cmd, i + 1, 1) == ">") {
-          word = word c; i++; continue
+          i++; continue
         }
         break
       }
@@ -997,7 +998,7 @@ END {
       if (substr(cmd, i, 3) == "$((" || substr(cmd, i, 2) == "$[" || c == bt) { abort = 1; break }
       if (c == bs) {
         if (i + 1 > n || substr(cmd, i + 1, 1) == "\n") { abort = 1; break }
-        word = word substr(cmd, i, 2); i += 2; continue
+        i += 2; continue
       }
       if (c == sq) {
         qstart = i; i++
@@ -1005,7 +1006,7 @@ END {
         if (i > n) { abort = 1; break }
         qbody = substr(cmd, qstart + 1, i - qstart - 1)
         if (has_var_ref(qbody, target)) bad_target_ref = 1
-        word = word substr(cmd, qstart, i - qstart + 1); i++; continue
+        i++; continue
       }
       if (c == dq) {
         qstart = i; i++
@@ -1024,19 +1025,14 @@ END {
         if (abort || i > n) { abort = 1; break }
         qbody = substr(cmd, qstart + 1, i - qstart - 1)
         if (has_del_word(qbody) && has_var_ref(qbody, target)) bad_target_ref = 1
-        word = word substr(cmd, qstart, i - qstart + 1); i++; continue
+        i++; continue
       }
-      if (substr(cmd, i, 2) == "$(") {
-        pstart = i; i = read_dollar_paren(cmd, n, i)
-        word = word substr(cmd, pstart, i - pstart); continue
-      }
-      if (substr(cmd, i, 2) == "${") {
-        pstart = i; i = read_dollar_brace(cmd, n, i)
-        word = word substr(cmd, pstart, i - pstart); continue
-      }
-      word = word c; i++
+      if (substr(cmd, i, 2) == "$(") { i = read_dollar_paren(cmd, n, i); continue }
+      if (substr(cmd, i, 2) == "${") { i = read_dollar_brace(cmd, n, i); continue }
+      i++
     }
     if (abort) break
+    word = substr(cmd, wstart, i - wstart)
     # Inside for/select header
     if (for_mode == 1) {
       if (word == "in") { for_mode = 2; for_words = 0; continue }
@@ -1151,7 +1147,8 @@ END {
 _RX_SCRATCH_PLAIN='^[$]([A-Za-z_][A-Za-z0-9_]*)(/.*)?$'
 _RX_SCRATCH_BRACE='^[$][{]([A-Za-z_][A-Za-z0-9_]*)(:[?][^}]*)?[}](/.*)?$'
 _careful_resolve_scratch() {
-  local t="$1" name="" rest="" out=""
+  [ "${#CMD_MEDIUM}" -le 16384 ] || return 1
+  local t="$1" name="" rest="" key="" out=""
   if [[ $t =~ $_RX_SCRATCH_PLAIN ]]; then
     name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
   elif [[ $t =~ $_RX_SCRATCH_BRACE ]]; then
@@ -1164,17 +1161,19 @@ _careful_resolve_scratch() {
   case "$CMD_MEDIUM" in *"${name}="*) ;; *) return 1 ;; esac
   case "$CMD_MEDIUM" in */tmp/*|*/var/tmp/*|*mktemp*) ;; *) return 1 ;; esac
   case "$rest" in
-    *'$'*) ;;
-    *)
-      case "$_SCRATCH_VAR_OK" in *" $name "*) return 0 ;; esac
-      case "$_SCRATCH_VAR_BAD" in *" $name "*) return 1 ;; esac ;;
+    *'$'*) key="${name}|${rest}" ;;
+    *) key="$name" ;;
   esac
+  case "$_SCRATCH_VAR_OK" in *" $key "*) return 0 ;; esac
+  case "$_SCRATCH_VAR_BAD" in *" $key "*) return 1 ;; esac
+  [ "$_SCRATCH_CALLS" -lt 8 ] || return 1
+  _SCRATCH_CALLS=$((_SCRATCH_CALLS + 1))
   out=$(printf '%s\n' "$CMD_MEDIUM" | awk -v target="$name" -v target_rest="$rest" "$_AWK_SCRATCH" 2>/dev/null) || out=""
   if [ "$out" = "OK" ]; then
-    case "$rest" in *'$'*) ;; *) _SCRATCH_VAR_OK="$_SCRATCH_VAR_OK$name " ;; esac
+    _SCRATCH_VAR_OK="$_SCRATCH_VAR_OK$key "
     return 0
   fi
-  case "$rest" in *'$'*) ;; *) _SCRATCH_VAR_BAD="$_SCRATCH_VAR_BAD$name " ;; esac
+  _SCRATCH_VAR_BAD="$_SCRATCH_VAR_BAD$key "
   return 1
 }
 

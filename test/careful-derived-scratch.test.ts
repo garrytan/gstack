@@ -390,4 +390,40 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     expect(safeProbe.stdout.trim().split('\n')).toEqual(['/var/tmp/dev/job-abc/m-a', '/var/tmp/dev/job-abc/m-b']);
     expect(decide('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done')).toBe('allow');
   });
+
+  test('large commands with many $-suffixed targets stay bounded and never drop HIGH deny under the 8s guard timeout', () => {
+    const bigBody = 'x = 1\n'.repeat(Math.floor((100 * 1024) / 6));
+    const tenTargets = Array.from({ length: 10 }, (_, i) => `"$D/$m-${i}"`).join(' ');
+    const bigCmd = `S=/tmp/x; D=$S/a; python3 -c '${bigBody}'; for m in a b; do rm -rf ${tenTargets}; done; rm -rf /`;
+
+    const startedDirect = performance.now();
+    expect(decide(bigCmd)).toBe('deny');
+    if (process.platform !== 'win32') expect(performance.now() - startedDirect).toBeLessThan(4000);
+
+    // Sub-cap (14 KB) command with 12 distinct $-suffixed targets exercises the linear scanner, name|rest cache, and 8-call cap
+    const subCapBody = 'x = 1\n'.repeat(Math.floor((14 * 1024) / 6));
+    const twelveTargets = Array.from({ length: 12 }, (_, i) => `"$D/$m-${i}"`).join(' ');
+    const subCapCmd = `S=/tmp/x; D=$S/a; python3 -c '${subCapBody}'; for m in a b; do rm -rf ${twelveTargets}; done; rm -rf /`;
+    const startedSubCap = performance.now();
+    expect(decide(subCapCmd)).toBe('deny');
+    if (process.platform !== 'win32') expect(performance.now() - startedSubCap).toBeLessThan(4000);
+
+    // Commands above the 16 KB cap fail closed to ask (base behavior) rather than running unbounded awk passes
+    const bigSafe = `S=/tmp/x; D=$S/a; python3 -c '${bigBody}'; rm -rf "$D"`;
+    expect(decide(bigSafe)).toBe('ask');
+
+    // End-to-end check through the shipped every-session wrapper (8s timeout budget)
+    const wrapper = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
+    const startedWrapper = performance.now();
+    const wrapped = spawnSync(process.execPath, [wrapper], {
+      input: JSON.stringify({ tool_input: { command: bigCmd } }),
+      encoding: 'utf-8',
+      env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', GSTACK_DESTRUCTIVE_GUARD: 'on' },
+      timeout: 15_000,
+    });
+    expect(wrapped.status).toBe(0);
+    const parsed = JSON.parse(wrapped.stdout.trim());
+    expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny');
+    if (process.platform !== 'win32') expect(performance.now() - startedWrapper).toBeLessThan(5000);
+  });
 });
