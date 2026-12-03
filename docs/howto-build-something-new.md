@@ -5,8 +5,12 @@ dialog, a row in a list), the agent usually makes one guess and ships it. You
 fix it by hand, the animation feels generic, the layout breaks on the first
 long name, and next week a new session makes the same mistakes again.
 
-This page is a five-step loop that fixes each of those. Every step is a mode
-of a gstack skill you already have, so there is nothing new to install.
+This page is a five-step loop that fixes each of those. Step 3 (`/qa`) is in
+the default Core-10 install; the design steps (`/design-shotgun`,
+`/design-motion`, `/design-review`) live in the opt-in `design` pack and
+`/learn` lives in `ops` (report-only `/qa-only` lives in `dev-tools`).
+
+> **Prerequisite:** Add these opt-in skills without replacing saved packs using `~/.claude/skills/gstack/setup --add-include design-shotgun,design-motion,design-review,learn` (or set your active pack list with `~/.claude/skills/gstack/setup --pack design,ops`).
 
 | Step | Say this | What you get |
 |---|---|---|
