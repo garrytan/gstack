@@ -134,11 +134,11 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     const coreOnly = allRouted.filter((s) => s.name !== 'digital-twin');
 
     const positivePrompts = [
-      'Test our Stripe checkout and webhook credit handler end-to-end without live keys.',
-      'Write integration tests for the external API client and webhook retries locally.',
       'Write headless e2e tests for our GitHub and Slack API integration without live credentials.',
-      'Mock external APIs for integration tests without hitting live Stripe.',
-      'Use a digital twin to verify third-party API contract drift.',
+      'Build e2e tests for our Stripe webhook handler without live keys.',
+      'Write end-to-end tests for our external billing API without live keys.',
+      'Can you test our webhook delivery end-to-end against a local fake?',
+      'Please use a digital twin to verify third-party API contract drift.',
     ];
     for (const p of positivePrompts) {
       expect(routePrompt(p, allRouted).route?.skill, p).toBe('digital-twin');
@@ -147,12 +147,23 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     }
 
     const negativePrompts = [
+      'add a unit test for the webhook parser',
+      'Please add a unit test for the webhook parser.',
+      'write a test for the webhook',
+      'Please write a test for the webhook.',
+      'mock an external api for my unit tests',
+      'Please mock an external api for my unit tests.',
+      'write unit tests for the external API client',
+      'Please write unit tests for the external API client.',
       'Write unit tests for the URL parser and date formatter.',
       'Add unit tests for the sorting algorithm and edge cases.',
       'Fix the failing unit test in utils/math.test.ts.',
+      'Fix the failing webhook signature test.',
       'Update the CSS padding and button color on the settings page.',
       'Add a webhook that posts to Slack when a deploy finishes.',
       'Run the unit tests for our API client.',
+      'Call the external api to fetch user profiles.',
+      'Use a digital clock widget in the header.',
     ];
     for (const p of negativePrompts) {
       expect(routePrompt(p, allRouted).route?.skill, `negative: ${p}`).not.toBe('digital-twin');
@@ -188,11 +199,16 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     );
     expect(fs.existsSync(path.join(repo, '.gstack', 'e2e.json'))).toBe(false);
 
+    // Scrub CI/GITHUB_ACTIONS so the receipt deterministically runs in local observed mode even on CI runners.
+    const localEnv = { ...process.env };
+    delete localEnv.CI;
+    delete localEnv.GITHUB_ACTIONS;
+
     // Uncommitted tree with --advisory still emits observed receipt and exits 0.
     const dirtyRes = spawnSync(
       process.execPath,
       [...bunIsolationArgs(), E2E_CLI, 'run', '--suite', 'e2e-twins', '--out', outDir, '--advisory', '--', process.execPath, driver],
-      { cwd: repo, encoding: 'utf8', timeout: 30_000 },
+      { cwd: repo, env: localEnv, encoding: 'utf8', timeout: 30_000 },
     );
     expect(dirtyRes.status, dirtyRes.stderr || dirtyRes.stdout).toBe(0);
     expect(dirtyRes.stdout).toContain('E2E_RECEIPT: inconclusive mode=observed');
@@ -205,7 +221,7 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     const cleanRes = spawnSync(
       process.execPath,
       [...bunIsolationArgs(), E2E_CLI, 'run', '--suite', 'e2e-twins', '--out', outDir, '--', process.execPath, driver],
-      { cwd: repo, encoding: 'utf8', timeout: 30_000 },
+      { cwd: repo, env: localEnv, encoding: 'utf8', timeout: 30_000 },
     );
     expect(cleanRes.status, cleanRes.stderr || cleanRes.stdout).toBe(0);
     expect(cleanRes.stdout).toContain('E2E_RECEIPT: pass mode=observed');
@@ -215,7 +231,7 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     const verifyRes = spawnSync(
       process.execPath,
       [...bunIsolationArgs(), E2E_CLI, 'verify', receiptMatch![1]!.trim(), '--head', 'HEAD'],
-      { cwd: repo, encoding: 'utf8', timeout: 30_000 },
+      { cwd: repo, env: localEnv, encoding: 'utf8', timeout: 30_000 },
     );
     expect(verifyRes.status, verifyRes.stderr || verifyRes.stdout).toBe(0);
     expect(verifyRes.stdout).toContain('E2E_RECEIPT: pass mode=observed');

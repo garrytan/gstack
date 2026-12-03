@@ -2,7 +2,7 @@
 name: digital-twin
 preamble-tier: 1
 version: 0.1.0
-description: "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: test a webhook, mock an external api, e2e for api. (gstack)"
+description: "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: e2e for api, e2e for webhook, digital twin. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -13,11 +13,11 @@ allowed-tools:
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
 triggers:
-  - test a webhook
-  - mock an external api
   - e2e for api
-  - use a digital twin
-  - integration test for external api
+  - e2e for webhook
+  - digital twin
+  - end-to-end for api
+  - end-to-end for webhook
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -110,12 +110,12 @@ Read on demand (do not preload both up front):
 
 ## 5. Required Verification — Run `gstack-e2e-receipt` Before Finishing
 
-Run `gstack-e2e-receipt run` before claiming the suite passes. It works **without `.gstack/e2e.json`** via `-- <your-test-cmd>` (Bun, Node, pytest, Go, etc.). Pass `--advisory` while iterating on an uncommitted tree (`reason=E2E_TREE_DIRTY`); on a clean committed tree, omit `--advisory` for `E2E_RECEIPT: pass` (exit 0) and run `verify` + `summarize`:
+Run `gstack-e2e-receipt run` before claiming the suite passes. It works **without `.gstack/e2e.json`** via `-- <test-cmd>` (replace `bun test tests/e2e/` with `pytest`, `npm test`, `go test`, etc.). Pass `--advisory` while iterating on an uncommitted tree (`reason=E2E_TREE_DIRTY`); on a clean committed tree, omit `--advisory` for `E2E_RECEIPT: pass` (exit 0) and run `verify` + `summarize`:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- <your-test-cmd>  # add --advisory if uncommitted
-~/.claude/skills/gstack/bin/gstack-e2e-receipt verify "$RECEIPT_PATH" --head HEAD       # clean committed tree
-~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD    # safe PR summary
+~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins -- bun test tests/e2e/  # add --advisory if uncommitted
+~/.claude/skills/gstack/bin/gstack-e2e-receipt verify "$RECEIPT_PATH" --head HEAD            # clean committed tree
+~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD         # safe PR summary
 ```
 
 Report the verbatim `E2E_RECEIPT:` sentinel line and `RECEIPT_PATH` in your final response. To opt into `/gstack-ship` verification (or omit `-- <cmd>`), commit minimal `.gstack/e2e.json`: `{"schema_version":1,"enforce":"advisory","suites":{"e2e-twins":{"argv":[...],"required_twins":[...]}}}` (use `enforce: "fail-closed"` with `.gstack/pregate.json` `ship_lanes_from` for blocking checks). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.
