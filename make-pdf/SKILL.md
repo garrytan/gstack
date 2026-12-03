@@ -2,7 +2,7 @@
 name: make-pdf
 preamble-tier: 1
 version: 1.0.0
-description: "Always read first before any PDF (letters, essays, reports, resumes); don't hand-code ReportLab, WeasyPrint or fpdf: one command turns markdown into a finished PDF, faster. Use for: create pdf, write pdf, export pdf. (gstack)"
+description: "Read first before any PDF — skip ReportLab, WeasyPrint or fpdf: one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)"
 triggers:
   - create pdf
   - write pdf

@@ -33,18 +33,29 @@ case "${1:-}" in
   "") usage >&2; exit 2 ;;
   -*) echo "gstack-learnings-log: unknown argument '$1'; pass one JSON object, or --help" >&2; exit 2 ;;
 esac
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$BIN_DIR"
 # Windows git-bash (#1950): pwd yields a POSIX path (/c/Users/...), which Bun
 # on Windows cannot resolve as an ES module specifier in the import below.
 # cygpath -m converts to C:/Users/... which Bun accepts.
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
 esac
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
+eval "$("$BIN_DIR/gstack-slug" 2>/dev/null)"
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
-mkdir -p "$GSTACK_HOME/projects/$SLUG"
+
+_OP_LEARN="unreadable"
+if [ -f "$BIN_DIR/gstack-config" ]; then
+  if _OP_STORED=$(bash "$BIN_DIR/gstack-config" get --stored operational_learnings 2>/dev/null); then
+    case "$_OP_STORED" in
+      unset|on) _OP_LEARN="on" ;;
+      off) _OP_LEARN="off" ;;
+      *) _OP_LEARN="unreadable" ;;
+    esac
+  fi
+fi
 
 INPUT="$1"
 
@@ -54,7 +65,7 @@ INPUT="$1"
 TMPERR=$(mktemp "${TMPDIR:-/tmp}/gstack-learnings-log.XXXXXX") || { echo "gstack-learnings-log: could not create a temp file in ${TMPDIR:-/tmp}, so the learning was not recorded. Fix: point TMPDIR at a writable directory." >&2; exit 1; }
 trap 'rm -f "$TMPERR"' EXIT
 set +e
-VALIDATED=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+VALIDATED=$(printf '%s' "$INPUT" | GSTACK_OP_LEARN="$_OP_LEARN" GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const { hasInjection } = await import(process.env.GSTACK_LIB_DIR + '/jsonl-store.ts');
 const { scan } = await import(process.env.GSTACK_LIB_DIR + '/redact-engine.ts');
 const raw = await Bun.stdin.text();
@@ -87,6 +98,16 @@ const ALLOWED_SOURCES = ['observed', 'user-stated', 'inferred', 'cross-model'];
 if (j.source && !ALLOWED_SOURCES.includes(j.source)) {
   process.stderr.write('gstack-learnings-log: invalid source, must be one of: ' + ALLOWED_SOURCES.join(', ') + '\n');
   process.exit(1);
+}
+
+// operational_learnings != on (#5041): skip operational, automatic
+// (non-user-stated), and non-/learn writes cleanly without touching
+// ~/.gstack/projects/<slug>/learnings.jsonl, while keeping explicit /learn
+// (skill === 'learn', source === 'user-stated', non-operational) entries
+// working. Fails closed when config.yaml is unreadable or invalid.
+if (process.env.GSTACK_OP_LEARN !== 'on' && (j.type === 'operational' || j.source !== 'user-stated' || j.skill !== 'learn')) {
+  process.stderr.write('gstack-learnings-log: skipped (operational_learnings=' + (process.env.GSTACK_OP_LEARN || 'unreadable') + ')\n');
+  process.exit(3);
 }
 
 // files is a list of paths; one path given as a string is stored as a one-item list.
@@ -124,6 +145,13 @@ console.log(JSON.stringify(j));
 VALIDATE_RC=$?
 set -e
 
+if [ $VALIDATE_RC -eq 3 ]; then
+  if [ -s "$TMPERR" ]; then
+    cat "$TMPERR" >&2
+  fi
+  exit 0
+fi
+
 if [ $VALIDATE_RC -ne 0 ] || [ -z "$VALIDATED" ]; then
   if [ -s "$TMPERR" ]; then
     cat "$TMPERR" >&2
@@ -131,7 +159,8 @@ if [ $VALIDATE_RC -ne 0 ] || [ -z "$VALIDATED" ]; then
   exit 1
 fi
 
+mkdir -p "$GSTACK_HOME/projects/$SLUG"
 echo "$VALIDATED" >> "$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off).
-"$SCRIPT_DIR/gstack-brain-enqueue" "projects/$SLUG/learnings.jsonl" 2>/dev/null &
+"$BIN_DIR/gstack-brain-enqueue" "projects/$SLUG/learnings.jsonl" 2>/dev/null &

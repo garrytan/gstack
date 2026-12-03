@@ -16,8 +16,10 @@
 # means the default `claude` overlay on the committed render.
 #
 # Callers set _PLAN_MODE_ARG to --plan-mode=off when gstack-config
-# plan_mode_preamble is off (#3168); empty or unset means on. The committed
-# files carry the preamble, so with it off the default install is rendered.
+# plan_mode_preamble is off (#3168), and _OP_LEARN_ARG to
+# --operational-learnings=off when operational_learnings is off (#5041);
+# empty or unset means on. The committed files carry both, so with either
+# off the default install is rendered.
 #
 # Callers set _LOADOUT_ARG with gstack_claude_loadout_arg (claude_loadout,
 # written by ./setup --loadout; GSTA-161): a non-full loadout is rendered
@@ -118,10 +120,11 @@ gstack_render_unlock() {
 gstack_claude_render_action() {
   local render_dir="$1" gbrain="$2" previous
   if [ "$gbrain" = ok ]; then _GSTACK_RENDER_ACTION=user; return 0; fi
-  if [ "$_GSTACK_OVERLAY" != claude ] || [ -n "${_PLAN_MODE_ARG:-}" ] || [ -n "${_LOADOUT_ARG:-}" ]; then _GSTACK_RENDER_ACTION=plain; return 0; fi
+  if [ "$_GSTACK_OVERLAY" != claude ] || [ -n "${_PLAN_MODE_ARG:-}" ] || [ -n "${_OP_LEARN_ARG:-}" ] || [ -n "${_LOADOUT_ARG:-}" ]; then _GSTACK_RENDER_ACTION=plain; return 0; fi
   previous="$(gstack_claude_overlay_field "$render_dir.overlay" overlay)"
   if [ "$gbrain" = unknown ] && [ "${previous:-claude}" = claude ] \
     && [ -z "$(gstack_claude_overlay_field "$render_dir.overlay" plan_mode)" ] \
+    && [ -z "$(gstack_claude_overlay_field "$render_dir.overlay" operational_learnings)" ] \
     && [ -z "$(gstack_claude_overlay_field "$render_dir.overlay" loadout)" ]; then
     _GSTACK_RENDER_ACTION=keep
   else
@@ -140,8 +143,8 @@ gstack_claude_render_plain() {
   local src="$1" RENDER_DIR="$2" RENDER_TMP out rc=0
   RENDER_TMP="$RENDER_DIR.tmp.$$"
   rm -rf "$RENDER_TMP"
-  _gstack_render_say "Rendering Claude skills with the $_GSTACK_OVERLAY overlay${_PLAN_MODE_ARG:+ and no plan-mode preamble}${_LOADOUT_ARG:+ and the ${_LOADOUT_ARG#--loadout=} loadout} into $RENDER_DIR (source checkout stays clean)..."
-  out="$(cd "$src" && _gstack_render_bun run gen:skill-docs --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
+  _gstack_render_say "Rendering Claude skills with the $_GSTACK_OVERLAY overlay${_PLAN_MODE_ARG:+ and no plan-mode preamble}${_OP_LEARN_ARG:+ and no operational learnings}${_LOADOUT_ARG:+ and the ${_LOADOUT_ARG#--loadout=} loadout} into $RENDER_DIR (source checkout stays clean)..."
+  out="$(cd "$src" && _gstack_render_bun run gen:skill-docs --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || out="$("$_GSTACK_RENDER_BIN/gstack-patch-names" "$RENDER_TMP" "$("$_GSTACK_RENDER_BIN/gstack-config" get skill_prefix 2>/dev/null || echo false)" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -rf "$RENDER_TMP"
@@ -193,6 +196,7 @@ gstack_claude_render_settle() {
       printf 'overlay=%s\nsource=%s\nmodel=%s\nversion=%s\ngbrain=%s\nrender=%s\nnames=%s\n' \
         "$served" "$_GSTACK_OVERLAY_SOURCE" "$_GSTACK_OVERLAY_ID" "${version:-unknown}" "$gbrain" "$render_kind" "${GSTACK_RENDER_NAMES:-}"
       [ "$render_kind" != user ] || [ -z "${_PLAN_MODE_ARG:-}" ] || printf 'plan_mode=off\n'
+      [ "$render_kind" != user ] || [ -z "${_OP_LEARN_ARG:-}" ] || printf 'operational_learnings=off\n'
       [ "$render_kind" != user ] || [ -z "${_LOADOUT_ARG:-}" ] || printf 'loadout=%s\n' "${_LOADOUT_ARG#--loadout=}"
     } > "$record.tmp.$$" && mv "$record.tmp.$$" "$record"
   fi

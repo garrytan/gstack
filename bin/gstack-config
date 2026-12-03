@@ -109,6 +109,14 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #       users who never enter plan mode
 #                           # Applies on the next ./setup run. Unknown values
 #                           # default to "on" with a warning.
+# operational_learnings: on
+#   on  = skills log operational learnings to ~/.gstack/projects/<slug>/learnings.jsonl
+#   off = rendered skills omit Operational Self-Improvement and Capture Learnings
+#         sections, and gstack-learnings-log skips operational, automatic, and
+#         non-/learn writes (explicit /learn user-stated non-operational entries keep working)
+#   Applies immediately to runtime writes and on the next ./setup run for rendered
+#   skills. Unknown values passed to `set` default to "on" with a warning;
+#   unrecognized values hand-edited in config.yaml fail closed as "off".
 #
 # ─── Artifacts sync (renamed from gbrain_sync_mode in v1.27.0.0) ─────
 # artifacts_sync_mode: off  # off | artifacts-only | full
@@ -345,6 +353,7 @@ lookup_default() {
     skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)
+    operational_learnings) echo "on" ;; # on | off — off stops ~/.gstack operational learning writes and omits those prompt sections on the next ./setup (#5041)
     claude_loadout) echo "lean" ;; # a modules/loadouts.json name — written by ./setup --loadout (docs/loadouts.md)
     codex_reviews) echo "enabled" ;;
     autoplan_shadow) echo "off" ;; # on | off — autoplan shadow mode, fixed at each run's first next (lib/autoplan-shadow.ts)
@@ -750,6 +759,19 @@ $_gstack_legacy_root"
         echo "gstack-config: $KEY is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set $KEY <value> (or remove that line) (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing)" >&2
         printf 'unreadable'; exit 2
       fi
+      if [ "$KEY" = "operational_learnings" ]; then
+        _op_norm="${VALUE%%#*}"
+        _op_norm="${_op_norm#"${_op_norm%%[![:space:]]*}"}"
+        _op_norm="${_op_norm%"${_op_norm##*[![:space:]]}"}"
+        _op_lc=$(printf '%s' "$_op_norm" | tr '[:upper:]' '[:lower:]')
+        case "$_op_lc" in
+          on|off) VALUE="$_op_lc" ;;
+          *)
+            echo "gstack-config: operational_learnings is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set operational_learnings on|off (or remove that line)" >&2
+            printf 'unreadable'; exit 2
+            ;;
+        esac
+      fi
       printf '%s' "$VALUE"
       exit 0
     fi
@@ -770,6 +792,18 @@ $_gstack_legacy_root"
       if ! VALUE=$(lookup_default "$KEY"); then
         exit 1
       fi
+    elif [ "$KEY" = "operational_learnings" ]; then
+      _op_norm="${VALUE%%#*}"
+      _op_norm="${_op_norm#"${_op_norm%%[![:space:]]*}"}"
+      _op_norm="${_op_norm%"${_op_norm##*[![:space:]]}"}"
+      _op_lc=$(printf '%s' "$_op_norm" | tr '[:upper:]' '[:lower:]')
+      case "$_op_lc" in
+        on|off) VALUE="$_op_lc" ;;
+        *)
+          echo "gstack-config: operational_learnings is '$VALUE' in $CONFIG_FILE, expected on or off (treating as off; fix: gstack-config set operational_learnings on|off)" >&2
+          VALUE="off"
+          ;;
+      esac
     fi
     printf '%s' "$VALUE"
     ;;
@@ -862,6 +896,10 @@ $_gstack_legacy_root"
     fi
     if [ "$KEY" = "plan_mode_preamble" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
       echo "Warning: plan_mode_preamble '$VALUE' not recognized. Valid values: on, off. Using on." >&2
+      VALUE="on"
+    fi
+    if [ "$KEY" = "operational_learnings" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
+      echo "Warning: operational_learnings '$VALUE' not recognized. Valid values: on, off. Using on." >&2
       VALUE="on"
     fi
     if [ "$KEY" = "artifacts_sync_mode" ] && [ "$VALUE" != "off" ] && [ "$VALUE" != "artifacts-only" ] && [ "$VALUE" != "full" ]; then
@@ -1176,6 +1214,9 @@ $_gstack_legacy_root"
     if [ "$KEY" = "plan_mode_preamble" ] && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
       printf 'gstack-config: plan_mode_preamble=%s applies on the next ./setup run. Apply now: cd %q && ./setup --refresh-registered\n' "$VALUE" "$(cd "$(dirname "$0")/.." && pwd)"
     fi
+    if [ "$KEY" = "operational_learnings" ] && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
+      printf 'gstack-config: operational_learnings=%s applies immediately to runtime writes and on the next ./setup run for rendered skills. Apply now: cd %q && ./setup --refresh-registered\n' "$VALUE" "$(cd "$(dirname "$0")/.." && pwd)"
+    fi
     ;;
   unset)
     KEY="${2:?Usage: gstack-config unset <key>}"
@@ -1200,7 +1241,7 @@ $_gstack_legacy_root"
     echo "# ─── Active values (including defaults for unset keys) ───"
     report_root_disagreement
     for KEY in proactive telemetry auto_upgrade update_check update_channel \
-               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble claude_loadout \
+               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
                timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
@@ -1226,7 +1267,7 @@ $_gstack_legacy_root"
   defaults)
     echo "# gstack-config defaults"
     for KEY in proactive telemetry auto_upgrade update_check update_channel \
-               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble claude_loadout \
+               skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
                timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
@@ -1260,6 +1301,8 @@ $_gstack_legacy_root"
     . "$SCRIPT_DIR/gstack-render-claude.sh" 2>/dev/null || { echo "$0: $SCRIPT_DIR/gstack-render-claude.sh is missing. fix: reinstall with ./setup or /gstack-upgrade" >&2; exit 1; }
     _PLAN_MODE_ARG=""
     [ "$("$0" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
+    _OP_LEARN_ARG=""
+    [ "$("$0" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
     gstack_claude_loadout_arg "$0"
     DETECT_BIN="$SCRIPT_DIR/gstack-gbrain-detect"
     DETECTION_FILE="$STATE_DIR/gbrain-detection.json"
@@ -1338,7 +1381,7 @@ $_gstack_legacy_root"
           RENDER_TMP="$RENDER_DIR.tmp.$$"
           rm -rf "$RENDER_TMP"
           _skill_prefix="$("$0" get skill_prefix 2>/dev/null || echo false)"
-          if ( cd "$INSTALL_DIR" && bun run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
+          if ( cd "$INSTALL_DIR" && bun run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
             && "$INSTALL_DIR/bin/gstack-patch-names" "$RENDER_TMP" "$_skill_prefix" >/dev/null ); then
             gstack_render_lock "$RENDER_DIR"
             _swap_in_render "$RENDER_DIR" "$RENDER_TMP"
@@ -1369,7 +1412,7 @@ $_gstack_legacy_root"
         # brain blocks, so removing gbrain keeps the chosen overlay.
         INSTALL_DIR="$HOME/.claude/skills/gstack"
         RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
-        if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
+        if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
           && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
           if ! command -v bun >/dev/null 2>&1; then
             echo "Skip: bun not on PATH — the Claude render at $RENDER_DIR was not refreshed. Install bun, then re-run 'gstack-config gbrain-refresh'."

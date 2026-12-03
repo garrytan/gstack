@@ -65,13 +65,17 @@ export interface GenerationOptions {
   gbrainDetected?: boolean;
   log?: (message: string) => void;
   planMode?: boolean;
+  operationalLearnings?: boolean;
   /** Module loadout (scripts/modules.ts selectModules); null/undefined = `full`. */
   modules?: ModuleFilter | null;
+  /** Explicit --link-root path (final serving root for swap-in renders, never a scratch --out-dir). */
+  explicitLinkRoot?: string | null;
 }
 
 interface RenderOptions {
   outputRoot: string;
   contentLinkRoot: string | null;
+  explicitLinkRoot: string | null;
   installRoot: string | null;
   disabledSkills: string[];
   model: Model | null;
@@ -80,6 +84,7 @@ interface RenderOptions {
   explainLevel: 'default' | 'terse';
   gbrainDetected: boolean;
   planMode: boolean;
+  operationalLearnings: boolean;
   modules: ModuleFilter | null;
   forceInlineSections?: boolean;
 }
@@ -154,6 +159,11 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
     throw new Error(`Unknown plan mode: ${planModeValue}. Use 'on' or 'off'.`);
   }
   const planMode = planModeValue === 'off' ? false : true;
+  const opLearnValue = value('--operational-learnings');
+  if (opLearnValue !== undefined && opLearnValue !== 'on' && opLearnValue !== 'off') {
+    throw new Error(`Unknown operational learnings mode: ${opLearnValue}. Use 'on' or 'off'.`);
+  }
+  const operationalLearnings = opLearnValue === 'off' ? false : true;
   const outDir = value('--out-dir');
   const linkRoot = value('--link-root');
   const disabledValue = value('--disabled-skills');
@@ -171,12 +181,13 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   // Swap-in callers use --link-root for the FINAL serving path (#2692).
   // Direct --out-dir callers retain their existing links into the render.
   return {
-    host, model, implicitModel: args.includes('--implicit-model'), catalogMode, explainLevel, planMode,
+    host, model, implicitModel: args.includes('--implicit-model'), catalogMode, explainLevel, planMode, operationalLearnings,
     dryRun: args.includes('--dry-run'),
     respectDetection: args.includes('--respect-detection'),
     outputRoot: outDir === undefined ? ROOT : path.resolve(outDir),
     contentLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot)
       : outDir !== undefined ? path.resolve(outDir) : null,
+    explicitLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot) : null,
     installRoot: installRoot ?? null,
     disabledSkills,
     modules,
@@ -232,14 +243,27 @@ function omitDisabledSkills(content: string, disabled: string[]): string {
   return routed.replace('\n## Route first\n', `\n## Route first\n\nDisabled on this install (never invoke or suggest them): ${names}.\n`);
 }
 
-/** Repoint only Claude section links, retaining global bin/browse/doc paths. */
-function rewriteSectionBase(content: string, linkRoot: string | null): string {
-  if (!linkRoot) return content;
-  // Callback replacement preserves literal $ sequences in configured paths.
-  return content.replace(
-    /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
-    (_m, p1: string) => `${linkRoot}/${p1}`,
-  );
+/** Repoint Claude section links (and full-preamble reference links when stripped under an explicit --link-root), retaining global bin/browse/doc paths. */
+function rewriteSectionBase(
+  content: string,
+  linkRoot: string | null,
+  preambleRefLinkRoot: string | null = null,
+): string {
+  let out = content;
+  if (linkRoot) {
+    // Callback replacement preserves literal $ sequences in configured paths.
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
+      (_m, p1: string) => `${linkRoot}/${p1}`,
+    );
+  }
+  if (preambleRefLinkRoot) {
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/(references\/preamble-full\.md)/g,
+      (_m, p1: string) => `${preambleRefLinkRoot}/${p1}`,
+    );
+  }
+  return out;
 }
 
 // HostPaths, HOST_PATHS, and TemplateContext imported from ./resolvers/types (line 7-8)
@@ -373,9 +397,9 @@ export function splitCatalogDescription(description: string): CatalogParts {
   return { lead, routingProse, voiceLine, hasGstackTag };
 }
 
-/** The when-to-use clause gets at most this many chars, and the whole trimmed description at most CATALOG_DESCRIPTION_MAX (test/catalog-budget.test.ts caps name + description at 260 bytes). */
+/** The when-to-use clause gets at most this many chars, and the whole trimmed description at most CATALOG_DESCRIPTION_MAX (test/catalog-budget.test.ts caps description at 160 chars and name + description at 260 bytes). */
 const CATALOG_WHEN_MAX = 64;
-const CATALOG_DESCRIPTION_MAX = 230;
+const CATALOG_DESCRIPTION_MAX = 160;
 
 /** Build the catalog-trimmed `description:` block: the lead, then the when-to-use clause when it fits and adds something. */
 export function buildTrimmedDescription(parts: CatalogParts, triggers: string[] = []): string {
@@ -383,7 +407,7 @@ export function buildTrimmedDescription(parts: CatalogParts, triggers: string[] 
   const suffix = parts.hasGstackTag ? ' (gstack)' : '';
   const room = Math.min(CATALOG_WHEN_MAX, CATALOG_DESCRIPTION_MAX - lead.length - suffix.length - 1);
   const sentence = triggerSentence(`${lead} ${parts.routingProse}`);
-  const when = room < 24 ? '' : triggerList(triggers, room) || (sentence && sentence !== lead ? cutWords(sentence, room) : '');
+  const when = room < 20 ? '' : triggerList(triggers, room) || (sentence && sentence !== lead ? cutWords(sentence, room) : '');
   return when ? `${lead} ${when}${suffix}` : `${lead}${suffix}`;
 }
 
@@ -751,7 +775,7 @@ function buildContext(
   const interactive = interactiveMatch ? interactiveMatch[1] === 'true' : undefined;
   return {
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
-    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
+    preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
     ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
   };
@@ -820,7 +844,8 @@ function processExternalHost(
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot) : applyHostRewrites(content, hostConfig);
+  const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
   const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
   if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
@@ -909,7 +934,7 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   }
 
   // --out-dir: repoint section-base paths to the out-dir (no-op otherwise).
-  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot);
+  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), currentHostConfig, options.installRoot);
 
@@ -979,7 +1004,7 @@ function processSectionTemplate(
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
-    content = rewriteSectionBase(content, options.contentLinkRoot);
+    content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   }
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
 
@@ -1014,6 +1039,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   const options: RenderOptions = {
     outputRoot: path.resolve(settings.outputRoot ?? ROOT),
     contentLinkRoot: settings.contentLinkRoot ?? null,
+    explicitLinkRoot: settings.explicitLinkRoot ?? null,
     installRoot: settings.installRoot ?? null,
     disabledSkills: settings.disabledSkills ?? [],
     model: settings.model ?? null,
@@ -1022,6 +1048,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     explainLevel: settings.explainLevel ?? 'default',
     gbrainDetected: settings.gbrainDetected ?? loadGbrainOverride(settings.respectDetection ?? false),
     planMode: settings.planMode ?? true,
+    operationalLearnings: settings.operationalLearnings ?? true,
     modules: settings.modules ?? null,
   };
   const hosts = settings.host === 'all' ? ALL_HOST_NAMES as Host[] : [settings.host ?? 'claude'];
@@ -1188,6 +1215,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           explainLevel: options.explainLevel,
           installRoot: options.installRoot,
           planMode: options.planMode,
+          operationalLearnings: options.operationalLearnings,
         };
         let refContent = generateFullPreambleReference(refCtx);
         if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig);
