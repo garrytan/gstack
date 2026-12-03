@@ -10,7 +10,7 @@ its slash command. The `proactive` config key says how far that goes.
 | `all` | Any installed skill whose purpose matches your request. | You use gstack on its own and want the whole sprint suggested. |
 | `off` | Nothing. gstack never suggests or auto-invokes a skill, not even by asking "want me to run /X?". | You type every command yourself. |
 
-> **Prerequisite for opt-in skills:** `proactive` only routes to installed skills. Default `./setup` installs Core-10 plus `/gstack-upgrade`; opt-in skills mentioned on this page (`/document-release` in `release`, `/plan-tune` in `dev-tools`) require `~/.claude/skills/gstack/setup --pack release,dev-tools` (or `--add-include document-release,plan-tune`, or `--pack full`).
+> **Prerequisite for opt-in skills:** `proactive` only routes to installed skills. Default `./setup` installs Core-10 plus `/gstack-upgrade`; add opt-in skills mentioned on this page (`/document-release` in `release`, `/plan-tune` in `dev-tools`) with `~/.claude/skills/gstack/setup --add-include document-release,plan-tune` (or set your active pack list with `--pack release,dev-tools` or `--pack full`).
 
 `true` and `false` still work as the older spellings of `all` and `off`, so a
 config written before the `core` default keeps its behavior; `gstack-skill-start`

@@ -51,7 +51,7 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.cl
 
 Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack`.
 
-If you install the opt-in `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), add the browsing rule to your project's `CLAUDE.md`:
+If you install the opt-in `browser` pack (`./setup --add-include browse`, or `./setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
 
 ```
 ## gstack
@@ -97,11 +97,16 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`gstack-config set p
 | `/land-and-deploy` | `release` (opt-in) | Merges the PR, waits for CI and the deploy, and checks production health. |
 | `/retro` | `ops` (opt-in) | Weekly retro covering what shipped, streaks, test health and the [weekly digest](docs/weekly/). |
 
-To install the opt-in sprint skills:
+To add the opt-in sprint skills without changing any packs you already saved:
 
 ```bash
-./setup --pack design,release,ops,dev-tools   # or pick one pack, e.g. ./setup --pack release
-./setup --add-include plan-design-review,build-check,land-and-deploy,retro,guard   # or add just these five
+./setup --add-include plan-design-review,build-check,land-and-deploy,retro,guard
+```
+
+Or set your full active opt-in pack list with `--pack` (replaces saved `skill_packs`; include `browser` if you also enabled it above):
+
+```bash
+./setup --pack design,release,ops,dev-tools   # or ./setup --pack full for every pack
 ```
 
 The plan reviews have not shown a measured gain yet, and the tests so far left them little room to show one ([what we learned](https://github.com/garrytan/gstack-evals#what-we-learned)). Use them for the thinking they force.

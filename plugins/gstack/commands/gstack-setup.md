@@ -205,9 +205,9 @@ resolve_install_dir
 
 ## Step 4: Next steps for the user
 
-1. Tell the user that gstack is installed with the default Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade`, and show the active state root printed by `gstack-paths --explain`. Mention that specialized packs (`design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full`) can be added anytime with `./setup --pack <name>` or single skills with `./setup --add-include <skill>`.
+1. Tell the user that gstack is installed with the default Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade`, and show the active state root printed by `gstack-paths --explain`. Mention that specialized packs (`design`, `ios`, `browser`, `release`, `ops`, `dev-tools`, `gbrain`, or `full`) can be enabled from the resolved user-scoped gstack install directory (with `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` unset, as in Step 2 — never run bare `./setup` inside an application repository): e.g., `unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA && ( cd -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack" && ./setup --add-include <skill> )` to add a single skill without replacing saved packs, or `--pack <name>` to set the active pack list.
 2. Let them know they can restart Claude Code if the newly linked skills do not appear in the slash-command menu yet.
-3. Only if the user also installs the opt-in `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), ask whether they want to add gstack's two-line browsing rule to the current repository's `CLAUDE.md`:
+3. Only if the user also installs `/browse` from that user-scoped gstack install directory (`unset CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA && ( cd -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack" && ./setup --add-include browse )` or `--pack browser`), ask whether they want to add gstack's two-line browsing rule to the current repository's `CLAUDE.md`:
 
 ```markdown
 ## gstack

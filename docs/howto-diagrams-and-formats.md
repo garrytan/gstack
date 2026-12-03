@@ -1,6 +1,6 @@
 # How to put diagrams in your documents (and export beyond PDF)
 
-> **Prerequisite:** `/make-pdf` and `/diagram` live in the opt-in `dev-tools` pack (outside the default Core-10 install). Enable them with `~/.claude/skills/gstack/setup --pack dev-tools` (or `--add-include make-pdf,diagram`).
+> **Prerequisite:** `/make-pdf` and `/diagram` live in the opt-in `dev-tools` pack (outside the default Core-10 install). Add them without replacing saved packs using `~/.claude/skills/gstack/setup --add-include make-pdf,diagram` (or set your active pack list with `--pack dev-tools`).
 
 This guide covers the diagram + multi-format engine that ships with
 `/make-pdf` and `/diagram` (v1.58.0.0+). Everything here runs fully offline:

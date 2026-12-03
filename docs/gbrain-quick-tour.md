@@ -2,7 +2,7 @@
 
 The short version of [USING_GBRAIN_WITH_GSTACK.md](../USING_GBRAIN_WITH_GSTACK.md), which has every scenario, flag, helper bin and troubleshooting step. This page is what the README used to say.
 
-> **Prerequisite:** `/setup-gbrain` and `/sync-gbrain` live in the opt-in `gbrain` pack (outside the default Core-10 install). Enable them with `~/.claude/skills/gstack/setup --pack gbrain` (or `--add-include setup-gbrain,sync-gbrain`).
+> **Prerequisite:** `/setup-gbrain` and `/sync-gbrain` live in the opt-in `gbrain` pack (outside the default Core-10 install). Add them without replacing saved packs using `~/.claude/skills/gstack/setup --add-include setup-gbrain,sync-gbrain` (or set your active pack list with `--pack gbrain`).
 
 ```bash
 /setup-gbrain

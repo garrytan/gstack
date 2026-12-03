@@ -10,7 +10,7 @@ the default Core-10 install; the design steps (`/design-shotgun`,
 `/design-motion`, `/design-review`) live in the opt-in `design` pack and
 `/learn` lives in `ops` (report-only `/qa-only` lives in `dev-tools`).
 
-> **Prerequisite:** Enable the opt-in packs with `~/.claude/skills/gstack/setup --pack design,ops` (or add just these skills without replacing saved packs: `~/.claude/skills/gstack/setup --add-include design-shotgun,design-motion,design-review,learn`).
+> **Prerequisite:** Add these opt-in skills without replacing saved packs using `~/.claude/skills/gstack/setup --add-include design-shotgun,design-motion,design-review,learn` (or set your active pack list with `~/.claude/skills/gstack/setup --pack design,ops`).
 
 | Step | Say this | What you get |
 |---|---|---|
