@@ -18,7 +18,7 @@
  * alone hit 43 (the precision gate allows 25), and those paths already get full depth.
  */
 import { spawnSync } from './spawn-sync';
-import { gitDiffPatchId, gitDiffTmpBase } from './diff-parts';
+import { gitDiffPatchId } from './diff-parts';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -87,7 +87,7 @@ export function targetedBriefSha(file = TARGETED_BRIEF_FILE): string {
 export function targetedPatchId(root: string, mergeBase: string): string {
   const git = (args: string[]) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (git(['diff', '--quiet', 'HEAD', '--']).status !== 0 || git(['ls-files', '--others', '--exclude-standard']).stdout?.trim()) return 'uncommitted';
-  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD'], { cwd: root, timeout: 60_000, tmpBase: gitDiffTmpBase(root) });
+  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD'], { cwd: root, timeout: 60_000 });
   return res.ok && res.patchId ? res.patchId : 'none';
 }
 

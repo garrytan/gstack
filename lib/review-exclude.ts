@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { gitDiffInParts, gitDiffTmpBase } from './diff-parts';
+import { gitDiffInParts } from './diff-parts';
 import { collectLive } from './review-collect';
 import { classifyPath as gateFloor, parseGateIntegrityBlock } from './gate-diff/classify';
 import { readClaudeMd, splitDiffGitLine, unquoteGitPath } from './gate-diff/git';
@@ -276,7 +276,7 @@ function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread:
   const range = i.head ? [i.mergeBase, i.head] : [i.mergeBase];
   for (const chunk of argChunks([...paths].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))))) {
     const sections: string[] = [];
-    const r = gitDiffInParts(['-c', 'core.quotePath=false', 'diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)], { cwd: i.root, timeout: 120_000, tmpBase: gitDiffTmpBase(i.root) }, part => { for (const s of part.split(/^(?=diff --git )/m)) if (s.startsWith('diff --git ')) sections.push(s); });
+    const r = gitDiffInParts(['-c', 'core.quotePath=false', 'diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)], { cwd: i.root, timeout: 120_000 }, part => { for (const s of part.split(/^(?=diff --git )/m)) if (s.startsWith('diff --git ')) sections.push(s); });
     if (!r.ok) sections.length = 0;
     const aligned = sections.length === chunk.length && chunk.every((p, k) => /["\\\x00-\x1f\x7f]/.test(p) || sections[k]!.startsWith(`diff --git a/${p} b/${p}\n`));
     if (!aligned) { for (const p of chunk) unread.add(p); continue; }

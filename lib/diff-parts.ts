@@ -13,66 +13,83 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { gitPath } from './git-path';
 import { spawnSync } from './spawn-sync';
+import { resolveStateRoot } from './state-root';
 
 export const DIFF_PART_BYTES = 64 * 1024 * 1024;
 export const DIFF_LINE_CHUNK_BYTES = 1024 * 1024;
 const HEADER = Buffer.from('\ndiff --');
-const sweptRoots = new Set<string>();
+const STALE_MS = 60 * 60 * 1000;
+const sweptFallbacks = new Set<string>();
 
-export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv; tmpBase?: string }
+export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }
 export type DiffRead = { ok: true } | { ok: false; why: string };
 export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: string };
-
-/** On-disk scratch directory under the checkout's git dir so unwritable or small tmpfs TMPDIRs never break large-diff reads. */
-export function gitDiffTmpBase(cwd: string): string | undefined {
-  const where = gitPath(cwd, 'gstack-diff');
-  if (!where.ok) return undefined;
-  if (!sweptRoots.has(where.path)) {
-    sweptRoots.add(where.path);
-    const cutoff = Date.now() - 60 * 60 * 1000;
-    try {
-      for (const name of fs.readdirSync(where.path)) {
-        if (!name.startsWith('gstack-diff-')) continue;
-        const p = path.join(where.path, name);
-        try { if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true }); } catch { /* raced */ }
-      }
-    } catch { /* directory does not exist yet */ }
-  }
-  return where.path;
-}
 
 const spawnWhy = (r: ReturnType<typeof spawnSync>) =>
   r.error?.message ?? (r.status === null ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr ?? '').trim().split('\n').pop() ?? ''}`);
 
-function mkDiffDir(tmpBase?: string): { ok: true; dir: string } | { ok: false; why: string } {
-  const bases = tmpBase ? [tmpBase, os.tmpdir()] : [os.tmpdir()];
-  let lastErr = 'cannot create temp dir';
-  for (const base of bases) {
+/** `p` with symlinks resolved through its deepest existing ancestor. */
+function realPath(p: string): string {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync(abs); } catch { /* not created yet */ }
+  const parent = path.dirname(abs);
+  return parent === abs ? abs : path.join(realPath(parent), path.basename(abs));
+}
+
+/** Is `dir` an absolute path outside `root` once symlinks are resolved (another Windows drive counts as outside)? */
+function outsideOf(dir: string, root: string): boolean {
+  if (!path.isAbsolute(dir)) return false;
+  const rel = path.relative(realPath(root), realPath(dir));
+  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+}
+
+/** Remove `gstack-diff-*` directories older than an hour that killed readers left in gstack's own fallback, once per process. */
+function sweepStale(base: string): void {
+  if (sweptFallbacks.has(base)) return;
+  sweptFallbacks.add(base);
+  const cutoff = Date.now() - STALE_MS;
+  let names: string[] = [];
+  try { names = fs.readdirSync(base); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith('gstack-diff-')) continue;
+    const p = path.join(base, name);
+    try { if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true }); } catch { /* raced or busy */ }
+  }
+}
+
+/** A private 0700 scratch directory in TMPDIR, else under gstack's state root; a base inside `run.cwd` is never used. */
+function mkDiffDir(run: DiffRun): { ok: true; dir: string } | { ok: false; why: string } {
+  let why = 'cannot create temp dir';
+  const fallback = path.join(resolveStateRoot(), 'tmp');
+  for (const base of [os.tmpdir(), fallback]) {
+    if (!outsideOf(base, run.cwd)) { why = `${base} is not an absolute path outside ${run.cwd}`; continue; }
+    let dir: string | undefined;
     try {
-      if (base === tmpBase) fs.mkdirSync(base, { recursive: true });
-      const dir = fs.mkdtempSync(path.join(base, 'gstack-diff-'));
+      if (base === fallback) { fs.mkdirSync(base, { recursive: true, mode: 0o700 }); sweepStale(base); }
+      dir = fs.mkdtempSync(path.join(base, 'gstack-diff-'));
       fs.chmodSync(dir, 0o700);
       return { ok: true, dir };
     } catch (e) {
-      lastErr = (e as Error).message.split('\n')[0] || lastErr;
+      if (dir) try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+      why = (e as Error).message.split('\n')[0] || why;
     }
   }
-  return { ok: false, why: lastErr };
+  return { ok: false, why };
 }
 
 function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: string) => { ok: true; value: T } | { ok: false; why: string }): { ok: true; value: T } | { ok: false; why: string } {
-  const mk = mkDiffDir(run.tmpBase);
+  const mk = mkDiffDir(run);
   if (!mk.ok) return mk;
+  const dir = mk.dir;
   try {
-    const file = path.join(mk.dir, 'out.diff');
+    const file = path.join(dir, 'out.diff');
     const fd = fs.openSync(file, 'w', 0o600);
     let r: ReturnType<typeof spawnSync>;
     try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
     if (r.error || r.status !== 0) return { ok: false, why: spawnWhy(r) };
     return read(file);
-  } finally { fs.rmSync(mk.dir, { recursive: true, force: true }); }
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
 }
 
 /** Run `git <args>` and hand each part of its stdout to `each` in order; a git that did not finish (an exit, a kill, a timeout) is not ok. */

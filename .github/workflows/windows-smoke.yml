@@ -30,6 +30,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # oven-sh/bun#49261 / #30376: cover both Install dependencies and ./setup's
+  # production install on windows-latest.
+  BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
+
 jobs:
   # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
   # rationale). Trunk records whether it would have run or skipped windows-smoke

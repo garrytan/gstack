@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { gitDiffInParts, gitDiffLines, gitDiffPatchId, gitDiffTmpBase, mergeParts } from '../lib/diff-parts';
+import { gitDiffInParts, gitDiffLines, gitDiffPatchId, mergeParts } from '../lib/diff-parts';
 import { addedLines as bannedAdded } from '../lib/banned-terms';
 import { addedLines, parseAddedLineNumbers, parseAddedLines, parsePostimages } from '../lib/pregate/checks/secrets';
 import type { PregateContext } from '../lib/pregate/types';
@@ -101,6 +101,21 @@ describe('gitDiffInParts', () => {
   });
 });
 
+/** Run `fn` with TMPDIR pointing at a fresh private directory and return the gstack-diff-* entries left in it. */
+function leftInPrivateTmp(fn: () => void): string[] {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-parts-tmp-'));
+  const keys = ['TMPDIR', 'TMP', 'TEMP'] as const;
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  Object.assign(process.env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp });
+  try {
+    fn();
+    return fs.readdirSync(tmp).filter(f => f.startsWith('gstack-diff-'));
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 describe('gitDiffLines and gitDiffPatchId', () => {
   // Value: protects=streaming line-by-line reads decode UTF-8 and line boundaries identically to whole-diff strings across
   //   arbitrary chunk sizes without hitting a pipe maxBuffer; fails_when=a multi-byte char or line split across chunks corrupts
@@ -109,24 +124,23 @@ describe('gitDiffLines and gitDiffPatchId', () => {
     const args = ['-c', 'core.quotePath=false', ...DIFF, base, '--'];
     const whole = git(...args);
     const expected = whole.endsWith('\n') ? whole.slice(0, -1).split('\n') : whole.split('\n');
-    const tmpBase = gitDiffTmpBase(root);
-    expect(tmpBase).toBeTruthy();
-    for (const chunkBytes of [1, 7, 13, 257, 4096]) {
-      const got: string[] = [];
-      const r = gitDiffLines(args, { cwd: root, timeout: 60_000, env, tmpBase }, line => got.push(line), chunkBytes);
-      expect(r).toEqual({ ok: true });
-      expect(got).toEqual(expected);
-    }
-    expect(fs.existsSync(tmpBase!) ? fs.readdirSync(tmpBase!).filter(f => f.startsWith('gstack-diff-')) : []).toEqual([]);
+    expect(leftInPrivateTmp(() => {
+      for (const chunkBytes of [1, 7, 13, 257, 4096]) {
+        const got: string[] = [];
+        const r = gitDiffLines(args, { cwd: root, timeout: 60_000, env }, line => got.push(line), chunkBytes);
+        expect(r).toEqual({ ok: true });
+        expect(got).toEqual(expected);
+      }
+    })).toEqual([]);
   }, 60_000);
 
   // Value: protects=gitDiffLines fails closed on non-zero git exit without calling onLine or leaking temp files;
   //   fails_when=an invalid ref returns ok or leaks gstack-diff-* dirs; seam=gitDiffLines
   test('gitDiffLines fails closed on git failure and cleans up its temp directory', () => {
-    const tmpBase = gitDiffTmpBase(root)!;
-    const r = gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: root, timeout: 60_000, env, tmpBase }, () => { throw new Error('no line expected'); });
-    expect(r.ok).toBe(false);
-    expect(fs.existsSync(tmpBase) ? fs.readdirSync(tmpBase).filter(f => f.startsWith('gstack-diff-')) : []).toEqual([]);
+    expect(leftInPrivateTmp(() => {
+      const r = gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: root, timeout: 60_000, env }, () => { throw new Error('no line expected'); });
+      expect(r.ok).toBe(false);
+    })).toEqual([]);
   });
 
   // Value: protects=gitDiffPatchId hashes large diffs via a private file into git patch-id --verbatim with zero JS stdout
@@ -137,11 +151,86 @@ describe('gitDiffLines and gitDiffPatchId', () => {
     const piped = spawnSync('git', ['patch-id', '--verbatim'], { cwd: root, input: whole, encoding: 'utf8', env, timeout: 60_000 });
     expect(piped.status).toBe(0);
     const expectedId = piped.stdout.trim().split(/\s+/)[0]!;
-    const got = gitDiffPatchId(args, { cwd: root, timeout: 60_000, env, tmpBase: gitDiffTmpBase(root) });
+    const got = gitDiffPatchId(args, { cwd: root, timeout: 60_000, env });
     expect(got).toEqual({ ok: true, patchId: expectedId });
     const empty = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', 'HEAD', 'HEAD'], { cwd: root, timeout: 60_000, env });
     expect(empty).toEqual({ ok: true, patchId: '' });
     const bad = gitDiffPatchId(['diff', 'f'.repeat(40), 'HEAD'], { cwd: root, timeout: 60_000, env });
     expect(bad.ok).toBe(false);
+  });
+});
+
+describe('scratch directory placement', () => {
+  // Value: protects=an unwritable or missing TMPDIR falls back to a private directory under gstack's state root, never the
+  //   checkout or its git dir, and is never created by the reader; fails_when=a missing TMPDIR fails the read, gets created,
+  //   or the fallback leaves a gstack-diff-* directory behind; seam=gitDiffLines with TMPDIR and GSTACK_STATE_ROOT set
+  test('a missing TMPDIR falls back to the state root, sweeps only stale spools there, and leaves nothing behind', () => {
+    const state = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'diff-parts-state-')));
+    const stale = path.join(state, 'tmp', 'gstack-diff-stale');
+    const fresh = path.join(state, 'tmp', 'gstack-diff-fresh');
+    for (const d of [stale, fresh]) fs.mkdirSync(d, { recursive: true });
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(stale, old, old);
+    const missing = path.join(root, 'no-such-tmp');
+    const keys = ['TMPDIR', 'TMP', 'TEMP', 'GSTACK_STATE_ROOT'] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    Object.assign(process.env, { TMPDIR: missing, TMP: missing, TEMP: missing, GSTACK_STATE_ROOT: state });
+    try {
+      const seen: string[] = [];
+      const r = gitDiffLines([...DIFF, base, '--'], { cwd: root, timeout: 60_000, env }, () => {
+        if (!seen.length) seen.push(...fs.readdirSync(path.join(state, 'tmp')).filter(d => d !== 'gstack-diff-fresh'));
+      });
+      expect(r).toEqual({ ok: true });
+      expect(seen).toEqual([expect.stringMatching(/^gstack-diff-/)]);
+      expect(fs.existsSync(missing)).toBe(false);
+      expect(fs.readdirSync(path.join(state, 'tmp'))).toEqual(['gstack-diff-fresh']);
+    } finally {
+      for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
+  // Value: protects=a read-only scan never falls back into the checkout it reads; fails_when=a relative or in-repository
+  //   state root (no HOME in a container) receives the scratch directory; seam=gitDiffLines with TMPDIR missing
+  test('a state root inside the checkout or relative to it is never used as the fallback', () => {
+    const missing = path.join(root, 'no-such-tmp');
+    const keys = ['TMPDIR', 'TMP', 'TEMP', 'GSTACK_STATE_ROOT'] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    try {
+      for (const stateRoot of [path.join(root, '.gstack'), path.join(root, '..gstack'), '.gstack']) {
+        Object.assign(process.env, { TMPDIR: missing, TMP: missing, TEMP: missing, GSTACK_STATE_ROOT: stateRoot });
+        const r = gitDiffLines([...DIFF, base, '--'], { cwd: root, timeout: 60_000, env }, () => { throw new Error('no line expected'); });
+        expect([stateRoot, r.ok]).toEqual([stateRoot, false]);
+        expect(fs.existsSync(path.join(root, '.gstack'))).toBe(false);
+        expect(fs.existsSync(path.join(root, '..gstack'))).toBe(false);
+        expect(fs.existsSync(missing)).toBe(false);
+      }
+    } finally {
+      for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  });
+
+  // Value: protects=a TMPDIR inside the checkout is skipped for the external state root, so no spool ever appears in the
+  //   working tree a concurrent `git add -A` or `git ls-files --others` could see; fails_when=the spool lands under the
+  //   in-checkout TMPDIR; seam=gitDiffLines with TMPDIR under root and an external GSTACK_STATE_ROOT
+  test('a TMPDIR inside the checkout is skipped for the state root', () => {
+    const state = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'diff-parts-state-')));
+    const inside = path.join(root, 'tmp-inside');
+    fs.mkdirSync(inside);
+    const keys = ['TMPDIR', 'TMP', 'TEMP', 'GSTACK_STATE_ROOT'] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    Object.assign(process.env, { TMPDIR: inside, TMP: inside, TEMP: inside, GSTACK_STATE_ROOT: state });
+    try {
+      const seen: string[][] = [];
+      const r = gitDiffLines([...DIFF, base, '--'], { cwd: root, timeout: 60_000, env }, () => {
+        if (!seen.length) seen.push(fs.readdirSync(inside), fs.readdirSync(path.join(state, 'tmp')));
+      });
+      expect(r).toEqual({ ok: true });
+      expect(seen).toEqual([[], [expect.stringMatching(/^gstack-diff-/)]]);
+      expect(fs.readdirSync(path.join(state, 'tmp'))).toEqual([]);
+    } finally {
+      for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+      fs.rmSync(inside, { recursive: true, force: true });
+      fs.rmSync(state, { recursive: true, force: true });
+    }
   });
 });

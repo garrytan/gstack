@@ -32,7 +32,29 @@ STATE="$HOME/.gstack"
 LOG="$STATE/analytics/session-update.log"
 PS="${GSTACK_E2E_POWERSHELL:-powershell.exe}"
 w() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
-die() { echo "FAIL: $*" >&2; [ ! -f "$LOG" ] || { echo "--- updater log" && cat "$LOG"; } >&2; exit 1; }
+dump_updater_state() {
+  (
+    set +e
+    echo "--- updater state" >&2
+    echo "INSTALL_HEAD=$(git -C "$INSTALL" rev-parse --short HEAD 2>/dev/null || echo missing)" >&2
+    [ ! -d "$STATE" ] || { echo "STATE_ENTRIES:" && ls -la "$STATE"; } >&2
+    if [ -d "$STATE/.setup-lock" ]; then
+      lock_pid=$(cat "$STATE/.setup-lock/pid" 2>/dev/null || true)
+      lock_alive=no
+      [ -z "$lock_pid" ] || ! kill -0 "$lock_pid" 2>/dev/null || lock_alive=yes
+      echo "SETUP_LOCK=present pid=${lock_pid:-none} posix_alive=$lock_alive" >&2
+    else
+      echo "SETUP_LOCK=absent" >&2
+    fi
+    [ ! -f "$STATE/config.yaml" ] || { echo "--- config flags" && grep -E '^(auto_upgrade|skill_prefix):' "$STATE/config.yaml"; } >&2
+    [ ! -d "$STATE/analytics" ] || { echo "ANALYTICS_ENTRIES:" && ls -la "$STATE/analytics"; } >&2
+    tmp_root="${TMPDIR:-/tmp}"
+    hooks_dirs=$(ls -d "$tmp_root"/gstack-session-hooks-* 2>/dev/null || true)
+    [ -z "$hooks_dirs" ] || printf 'HOOKS_TMP_DIRS:\n%s\n' "$hooks_dirs" >&2
+    [ ! -f "$LOG" ] || { echo "--- updater log" && cat "$LOG"; } >&2
+  )
+}
+die() { echo "FAIL: $*" >&2; dump_updater_state; exit 1; }
 case_ok() { echo "$1" >> "$T/cases"; echo "CASE OK: $1"; }
 # The command docs/troubleshooting.md publishes under <!-- form:NAME -->.
 form() { awk -v m="<!-- form:$1 -->" '$0 == m { f = 1; next } f && /^```/ { if (o) exit; o = 1; next } f && o { print }' "$GITHUB_WORKSPACE/docs/troubleshooting.md"; }
@@ -52,9 +74,11 @@ run_updater() {
   rm -f "$STATE/.last-session-update"
   n0=$( { cat "$LOG" 2>/dev/null || true; } | wc -l)
   ( cd "$T" && PATH="${GSTACK_E2E_UPDATER_PATH_PREFIX:+$GSTACK_E2E_UPDATER_PATH_PREFIX:}$PATH" bash "$INSTALL/bin/gstack-session-update" ) || die "the updater exited $?"
-  i=0
-  until tail -n +"$((n0 + 1))" "$LOG" 2>/dev/null | grep -E "$1" > "$T/updater-line"; do
-    i=$((i + 1)); [ "$i" -le "${2:-180}" ] || die "no updater log line matching '$1' within ${2:-180}s"
+  limit="${2:-180}"
+  start=$SECONDS
+  deadline=$((start + limit))
+  until [ -f "$LOG" ] && tail -n +"$((n0 + 1))" "$LOG" 2>/dev/null | grep -E "$1" > "$T/updater-line"; do
+    [ "$SECONDS" -lt "$deadline" ] || die "no updater log line matching '$1' within ${limit}s (elapsed $((SECONDS - start))s)"
     sleep 1
   done
   cat "$T/updater-line"
