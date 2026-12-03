@@ -790,6 +790,11 @@ EOI
   if [ "$_SKILL_PREFIX" = "true" ]; then
     printf 'SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `%s/[skill-name]/SKILL.md`.\n' "$_ROOT_DIR" | _emit_block skill-prefix
   fi
+  if [ "$("$_BIN/gstack-config" get operational_learnings 2>/dev/null || echo "on")" = "off" ]; then
+    _emit_block operational-learnings-off <<'EOI'
+OPERATIONAL_LEARNINGS is off: do NOT run `gstack-learnings-log` or write operational learnings to `~/.gstack` unless the user explicitly invokes `/learn`.
+EOI
+  fi
 fi
 if [ "$_SESSION_KIND" = "interactive" ] && [ -n "${_ARTIFACTS_ATTENTION:-}" ]; then
   _emit_block artifacts-sync-attention <<'EOI'

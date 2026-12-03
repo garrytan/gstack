@@ -133,7 +133,7 @@
       "name": "browse",
       "dir": "browse",
       "pack": "browser",
-      "description": "Drive a real browser through Aside: open a page, read it, click through a flow, take screenshots, check console errors. Use for: browse a page, open this url, take page screenshot. (gstack)",
+      "description": "Drive a real browser via Aside: open pages, click flows, take screenshots, check console. Use for: browse a page, open this url, take page screenshot. (gstack)",
       "path": "browse/SKILL.md",
       "template_path": "browse/SKILL.md.tmpl"
     },
@@ -157,7 +157,7 @@
       "name": "captain",
       "dir": "captain",
       "pack": "ops",
-      "description": "Run a crew of coding agents from one controller (also /crew): lanes send READY blocks and never merge; the controller merges through trains, keeps the digest, relays approvals, fixes flakes daily. Use for: captain, crew. (gstack)",
+      "description": "Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes. Use for: captain, crew. (gstack)",
       "path": "captain/SKILL.md",
       "template_path": "captain/SKILL.md.tmpl"
     },
@@ -197,7 +197,7 @@
       "name": "design-consultation",
       "dir": "design-consultation",
       "pack": "design",
-      "description": "Design consultation: understands your product, researches the landscape, proposes a complete design system (aesthetic, typography, color, layout, spacing, motion), and generates font+color preview... (gstack)",
+      "description": "Design consultation: researches your space, proposes a complete design system, and previews fonts and colors. Use for: design system, create a brand. (gstack)",
       "path": "design-consultation/SKILL.md",
       "template_path": "design-consultation/SKILL.md.tmpl"
     },
@@ -221,7 +221,7 @@
       "name": "design-review",
       "dir": "design-review",
       "pack": "design",
-      "description": "Designer's eye QA: finds visual inconsistency, spacing issues, hierarchy problems, AI slop patterns, and slow interactions — then fixes them; --build checks UI while you build it. Use for: visual design audit, design qa. (gstack)",
+      "description": "Designer's eye QA: finds and fixes visual, spacing, hierarchy, and AI slop issues; --build checks live UI. Use for: visual design audit, design qa. (gstack)",
       "path": "design-review/SKILL.md",
       "template_path": "design-review/SKILL.md.tmpl"
     },
@@ -229,7 +229,7 @@
       "name": "design-shotgun",
       "dir": "design-shotgun",
       "pack": "design",
-      "description": "Design shotgun: generate multiple AI design variants, open a comparison board, collect structured feedback, and iterate. Use for: explore design variants, build working versions. (gstack)",
+      "description": "Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate. Use for: explore design variants, build working versions. (gstack)",
       "path": "design-shotgun/SKILL.md",
       "template_path": "design-shotgun/SKILL.md.tmpl"
     },
@@ -253,7 +253,7 @@
       "name": "diagram",
       "dir": "diagram",
       "pack": "dev-tools",
-      "description": "Turn an English description (or mermaid source) into a diagram triplet: the source, an editable .excalidraw file you can open on excalidraw.com, and rendered SVG + PNG. Use for: make a diagram, draw a diagram. (gstack)",
+      "description": "Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG. Use for: make a diagram, draw a diagram. (gstack)",
       "path": "diagram/SKILL.md",
       "template_path": "diagram/SKILL.md.tmpl"
     },
@@ -261,7 +261,7 @@
       "name": "digital-twin",
       "dir": "digital-twin",
       "pack": "dev-tools",
-      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: e2e test for api, digital twin. (gstack)",
+      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks. Use for: digital twin. (gstack)",
       "path": "digital-twin/SKILL.md",
       "template_path": "digital-twin/SKILL.md.tmpl"
     },
@@ -381,7 +381,7 @@
       "name": "make-pdf",
       "dir": "make-pdf",
       "pack": "dev-tools",
-      "description": "Always read first before any PDF (letters, essays, reports, resumes); don't hand-code ReportLab, WeasyPrint or fpdf: one command turns markdown into a finished PDF, faster. Use for: create pdf, write pdf, export pdf. (gstack)",
+      "description": "Read first before any PDF — skip ReportLab, WeasyPrint or fpdf: one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)",
       "path": "make-pdf/SKILL.md",
       "template_path": "make-pdf/SKILL.md.tmpl"
     },
@@ -485,7 +485,7 @@
       "name": "setup-gbrain",
       "dir": "setup-gbrain",
       "pack": "gbrain",
-      "description": "Set up gbrain for this coding agent: install the CLI, initialize a local PGLite or Supabase brain, register MCP, capture per-remote trust policy. Use for: setup gbrain, install gbrain, connect gbrain. (gstack)",
+      "description": "Set up gbrain: install the CLI, initialize a PGLite or Supabase brain, register MCP and trust. Use for: setup gbrain, install gbrain, connect gbrain. (gstack)",
       "path": "setup-gbrain/SKILL.md",
       "template_path": "setup-gbrain/SKILL.md.tmpl"
     },
@@ -509,7 +509,7 @@
       "name": "sync-gbrain",
       "dir": "sync-gbrain",
       "pack": "gbrain",
-      "description": "Keep gbrain current with this repo's code and refresh agent search guidance in CLAUDE.md and AGENTS.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)",
+      "description": "Keep gbrain current with this repo and refresh agent search guidance in CLAUDE.md and AGENTS.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)",
       "path": "sync-gbrain/SKILL.md",
       "template_path": "sync-gbrain/SKILL.md.tmpl"
     },
@@ -525,7 +525,7 @@
       "name": "ubicloud",
       "dir": "ubicloud",
       "pack": "ops",
-      "description": "Run a heavy suite, build or eval on an ephemeral 16-vCPU Ubicloud VM: TTL-named VMs, a reaper, quota preflight and a hang watchdog. Use for: run on ubicloud, ubicloud vm, remote test run. (gstack)",
+      "description": "Run a heavy suite, build or eval on an ephemeral 16-vCPU Ubicloud VM with reaper and watchdog. Use for: run on ubicloud, ubicloud vm, remote test run. (gstack)",
       "path": "ubicloud/SKILL.md",
       "template_path": "ubicloud/SKILL.md.tmpl"
     },
@@ -533,7 +533,7 @@
       "name": "write-skill",
       "dir": "write-skill",
       "pack": "dev-tools",
-      "description": "Write a new agent skill or improve one without bloat: the edit ladder, levels, drift and size checks, full diets. Use for: write a skill, improve this skill. (gstack)",
+      "description": "Write or slim an agent skill without bloat: edit ladder, levels, drift and size checks, full diets. Use for: write a skill, improve this skill. (gstack)",
       "path": "write-skill/SKILL.md",
       "template_path": "write-skill/SKILL.md.tmpl"
     }

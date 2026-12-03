@@ -475,7 +475,7 @@ never counted as CHANGED. They do not add a gate of their own; they are reported
 **Include in PR body (Step 19):** Add a \`## Plan Completion\` section with the checklist summary, the \`Acceptance edits:\` line and each \`[${ACCEPTANCE_EDITED}]\` item named as a scope change.`;
 }
 
-function planReviewDeliveryIntegrity(): string {
+function planReviewDeliveryIntegrity(operationalLearnings: boolean): string {
   return `
 ### Fallback Intent Sources (when no plan file found)
 
@@ -510,7 +510,7 @@ INVESTIGATION: {likely reason with evidence from git log / code}
 IMPACT: {HIGH|MEDIUM|LOW} — {what breaks or degrades if this stays undelivered}
 \`\`\`
 
-### Learnings Logging (plan-file discrepancies only)
+${operationalLearnings ? `### Learnings Logging (plan-file discrepancies only)
 
 **Only for discrepancies sourced from plan files** (not commit messages or TODOS.md), log a learning so future sessions know this pattern occurred:
 
@@ -529,7 +529,7 @@ Replace KEBAB_SUMMARY with a kebab-case summary of the gap, and fill in the actu
 
 **Do NOT log learnings from commit-message-derived or TODOS.md-derived discrepancies.** These are informational in the review output but too noisy for durable memory.
 
-### Integration with Scope Drift Detection
+` : ''}### Integration with Scope Drift Detection
 
 The plan completion results augment the existing Scope Drift Detection. If a plan file is found:
 
@@ -567,7 +567,7 @@ Step 3 emits the Scope Check once without plan fields. If no intent sources exis
 "No intent sources detected — skipping completion audit." rather than claiming requirements were verified.`;
 }
 
-function generatePlanCompletionAuditInner(mode: PlanCompletionMode, part: 'audit' | 'gate' = 'audit'): string {
+function generatePlanCompletionAuditInner(mode: PlanCompletionMode, part: 'audit' | 'gate' = 'audit', operationalLearnings = true): string {
   const sections: string[] = [];
   let gate = '';
 
@@ -591,7 +591,7 @@ function generatePlanCompletionAuditInner(mode: PlanCompletionMode, part: 'audit
     gate = planShipGateLogic();
   } else {
     // review mode — enhanced Delivery Integrity (Release 2: Review Army)
-    sections.push(planReviewDeliveryIntegrity());
+    sections.push(planReviewDeliveryIntegrity(operationalLearnings));
   }
 
   return part === 'gate' ? gate : sections.join('\n');
@@ -608,8 +608,8 @@ export function generatePlanCompletionGateShip(_ctx: TemplateContext, args?: str
   return generatePlanCompletionAuditInner('ship', 'gate');
 }
 
-export function generatePlanCompletionAuditReview(_ctx: TemplateContext): string {
-  return generatePlanCompletionAuditInner('review');
+export function generatePlanCompletionAuditReview(ctx: TemplateContext): string {
+  return generatePlanCompletionAuditInner('review', 'audit', ctx.operationalLearnings !== false);
 }
 
 // ─── Plan Verification Execution ──────────────────────────────────────

@@ -77,8 +77,8 @@ function fixture() {
     root, b, committed,
     git: (args: string[]) => git(args, root),
     router: () => fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8'),
-    config: (key: string, op: string, value: string, extra: Record<string, string> = {}) =>
-      spawnSync('bash', [path.join(root, 'bin/gstack-config'), key, op, value], { cwd: host.home, encoding: 'utf8', env: { ...routerEnv, ...extra }, timeout: 60_000 }),
+    config: (key: string, op: string, value?: string, extra: Record<string, string> = {}) =>
+      spawnSync('bash', [path.join(root, 'bin/gstack-config'), key, op, ...(value === undefined ? [] : [value])], { cwd: host.home, encoding: 'utf8', env: { ...routerEnv, ...extra }, timeout: 60_000 }),
     relink: () => spawnSync('bash', [path.join(root, 'bin/gstack-relink')], { cwd: host.home, encoding: 'utf8', env: routerEnv, timeout: 60_000 }),
     upgrade: (args: string[] = []) => spawnSync('bash', [path.join(root, 'bin/gstack-upgrade'), ...args], { cwd: host.home, encoding: 'utf8', env, timeout: 120_000 }),
   };
@@ -132,6 +132,20 @@ describe.skipIf(process.platform === 'win32')('#4704: gstack-upgrade and the rou
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(f.router()).not.toContain('## Plan Mode Safe Operations');
     expect(f.router()).toContain('<!-- release B -->');
+  });
+
+  test('a router rendered for operational_learnings=off does not block the upgrade and preserves the config key', () => {
+    const f = fixture();
+    const set = f.config('set', 'operational_learnings', 'off');
+    expect(set.status, set.stdout + set.stderr).toBe(0);
+    const relink = f.relink();
+    expect(relink.status, relink.stdout + relink.stderr).toBe(0);
+    expect(f.git(['status', '--porcelain', '--untracked-files=no'])).toBe('');
+    const r = f.upgrade();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    expect(f.router()).toContain('<!-- release B -->');
+    expect(f.config('get', 'operational_learnings').stdout.trim()).toBe('off');
   });
 
   test('a fast-forward that fails after the router was restored renders it again before refusing', () => {

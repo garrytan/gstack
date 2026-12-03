@@ -2,7 +2,7 @@
 name: digital-twin
 preamble-tier: 1
 version: 0.1.0
-description: "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, workers, or multi-service integration/E2E flows without live keys or mocks. Use for: e2e test for api, digital twin. (gstack)"
+description: "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks. Use for: digital twin. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -13,8 +13,8 @@ allowed-tools:
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
 triggers:
-  - e2e test for api
   - digital twin
+  - e2e test for api
   - tests without a live key
   - e2e test a webhook twin
   - end-to-end test a webhook fake

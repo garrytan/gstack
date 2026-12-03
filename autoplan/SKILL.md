@@ -2,7 +2,7 @@
 name: autoplan
 preamble-tier: 3
 version: 1.0.0
-description: "Auto-review pipeline — runs the CEO, design, eng and DX reviews in order (lean run: one reviewer), auto-deciding. Use for: run all reviews, automatic review pipeline. (gstack)"
+description: "Auto-review pipeline: runs CEO, design, eng and DX reviews in order, auto-deciding. Use for: run all reviews, automatic review pipeline. (gstack)"
 triggers:
   - run all reviews
   - automatic review pipeline

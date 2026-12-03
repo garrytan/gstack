@@ -127,6 +127,15 @@ export interface TemplateContext {
    */
   planMode?: boolean;
   /**
+   * Operational self-improvement / automatic learning writes to ~/.gstack.
+   * Defaults to true (sections ship). false (opt-in via
+   * `--operational-learnings=off`): drops "## Operational Self-Improvement",
+   * "{{LEARNINGS_LOG}}" ("## Capture Learnings"), calibration learning nudges,
+   * and plan-discrepancy learnings logging from generated skills and
+   * references/preamble-full.md (#5041).
+   */
+  operationalLearnings?: boolean;
+  /**
    * Module loadout filter (modules/loadouts.json, gen-skill-docs --loadout/--modules).
    * Undefined = the default `lean` loadout (<= 350-token hot-path preamble stub);
    * explicit `--loadout full` sets preambleMode: 'full' for the complete 23.3 KB preamble.

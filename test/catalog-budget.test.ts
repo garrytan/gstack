@@ -124,13 +124,23 @@ import { skillCensus } from './helpers/skill-census';
  *           catalog lead to an action-oriented "Use when..." trigger (+48 B on
  *           digital-twin only; +0 B on Core-10 default installs); measured
  *           9,288 bytes = 2,322 token-equivalents across 62 authored skills.
- * New ceiling: 2,322 token-equivalents (9,288 bytes), leaving 0 bytes.
+ * 160-char description cap (#5041, 2026-12-03): tightened all 15 shipped skill
+ *           descriptions over 160 chars to <=160 chars (collapsed whitespace),
+ *           lowered CATALOG_DESCRIPTION_MAX to 160, and switched frontmatter
+ *           parsing to Bun.YAML.parse (fixing block-scalar | measurement for
+ *           eval-plan); measured 8,702 bytes = 2,176 token-equivalents across
+ *           62 authored skills + root router (Core-10 + upgrade: 1,534 -> 1,469 B).
+ * New ceiling: 2,176 token-equivalents (8,704 bytes), leaving 2 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_322;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_176;
 
-// Largest today: design-consultation at 229 bytes. A description that needs
-// more than 260 bytes is a body paragraph, not a catalog entry.
+// Largest today: design-consultation at 177 bytes (name + description). A
+// description that needs more than 260 bytes is a body paragraph, not a catalog entry.
 const PER_SKILL_BYTE_CAP = 260;
+
+// Claude Code truncates skill descriptions over 160 characters (collapsed
+// whitespace) in its skill listing when the listing budget is tight (#5041).
+const PER_SKILL_DESCRIPTION_CHAR_CAP = 160;
 
 const RATCHET_PROTOCOL =
   'Adding a skill? Re-measure with: bun test test/catalog-budget.test.ts ' +
@@ -142,13 +152,13 @@ const RATCHET_PROTOCOL =
 const ROOT = join(import.meta.dir, '..');
 
 function parseFrontmatter(body: string): { name: string; description: string } {
-  const name = body.match(/^name:\s*(.+)$/m)?.[1]?.trim() ?? '';
-  // Folded block scalar (description: >-) with two-space-indented continuation
-  // lines, falling back to a single-line description.
-  const folded = body.match(/^description:\s*>-?\r?\n((?:  .*\r?\n)+)/m)?.[1];
-  const description = folded
-    ? folded.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join(' ')
-    : body.match(/^description:\s*(?!>-?\s*$)(.+)$/m)?.[1]?.trim() ?? '';
+  const match = body.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return { name: '', description: '' };
+  const parsed = Bun.YAML.parse(match[1]) as Record<string, unknown> | null;
+  const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+  const description = typeof parsed?.description === 'string'
+    ? parsed.description.replace(/\s+/g, ' ').trim()
+    : '';
   return { name, description };
 }
 
@@ -208,6 +218,16 @@ describe('catalog discovery-surface budget', () => {
           `per-skill cap. ${RATCHET_PROTOCOL}`
       ).toBeLessThanOrEqual(PER_SKILL_BYTE_CAP);
     }
+  });
+
+  test(`every shipped skill description stays within ${PER_SKILL_DESCRIPTION_CHAR_CAP} characters`, () => {
+    const offenders = catalogEntries()
+      .filter((entry) => entry.description.length > PER_SKILL_DESCRIPTION_CHAR_CAP)
+      .map((entry) => `${entry.skill}: ${entry.description.length} chars (+${entry.description.length - PER_SKILL_DESCRIPTION_CHAR_CAP})`);
+    expect(
+      offenders,
+      `Skill descriptions over ${PER_SKILL_DESCRIPTION_CHAR_CAP} chars (collapsed whitespace) truncate in Claude Code's skill listing:\n  ${offenders.join('\n  ')}\nEdit the skill's SKILL.md.tmpl and run bun run gen:skill-docs.`,
+    ).toEqual([]);
   });
 
   test('every skill has a non-empty description', () => {

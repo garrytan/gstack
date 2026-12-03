@@ -2,7 +2,7 @@
 name: plan-eng-review
 preamble-tier: 3
 version: 1.0.0
-description: "Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests and performance. Use for: plan a feature, review architecture, eng plan review. (gstack)"
+description: "Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests. Use for: plan a feature, review architecture. (gstack)"
 allowed-tools:
   - Read
   - Write
