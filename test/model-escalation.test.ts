@@ -352,6 +352,7 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
     expect(badClassifyDoc.ok).toBe(false);
     expect(badClassifyDoc.decision).toBeUndefined();
     expect(badClassifyDoc.errors[0]).toMatchObject({ reason: 'invalid_auto_escalate', key: 'GSTACK_AUTO_ESCALATE' });
+    expect(badClassifyDoc.errors[0].repair).toEqual(['unset GSTACK_AUTO_ESCALATE', 'export GSTACK_AUTO_ESCALATE=off']);
 
     const badResolve = modelsMain(['resolve', '--role', 'escalation', '--json'], badEnv);
     expect(badResolve.code).toBe(1);

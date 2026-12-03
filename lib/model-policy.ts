@@ -745,7 +745,7 @@ export function resolveAutoEscalate(opts: {
       cause: 'valid values are on and off',
       key: AUTO_ESCALATE_ENV,
       source: 'env',
-      repair: [`unset ${AUTO_ESCALATE_ENV}`, `export ${AUTO_ESCALATE_ENV}=on`],
+      repair: [`unset ${AUTO_ESCALATE_ENV}`, `export ${AUTO_ESCALATE_ENV}=off`],
       docs: DOCS_CONFIG,
     });
   }

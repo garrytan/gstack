@@ -61,3 +61,11 @@ when every choice has one, as the page says, and marks it.
 On Capy, save the page in the person's Drive and send its share link, or serve it
 from the machine and publish the port as a preview; either way the file works
 offline because it holds everything it needs.
+
+## Retiring legacy `owner-answers` records
+
+Older gstack installations stored standing approvals in `~/.capy/drive/user-<owner>/owner-answers/`
+(or `$GSTACK_STATE_ROOT/owner-answers/`). If any older installation could still read that folder after
+`bin/gstack-owner-answers` is removed, move or rename the folder (for example, to
+`owner-answers-retired-YYYY-MM-DD`) so older readers see an empty store and keep every ask fresh
+without deleting the audit history.
