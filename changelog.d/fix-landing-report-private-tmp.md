@@ -1,0 +1,1 @@
+- Fixed `/landing-report` reusing the same `/tmp` files on every run. Each run now keeps its queue data in its own private temp folder, so reports running at once in different worktrees no longer show each other's queue.
