@@ -32,6 +32,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { gitDiffInParts, gitDiffTmpBase } from './diff-parts';
 import { collectLive } from './review-collect';
 import { classifyPath as gateFloor, parseGateIntegrityBlock } from './gate-diff/classify';
 import { readClaudeMd, splitDiffGitLine, unquoteGitPath } from './gate-diff/git';
@@ -274,8 +275,9 @@ function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread:
   const out: Record<string, string[]> = {};
   const range = i.head ? [i.mergeBase, i.head] : [i.mergeBase];
   for (const chunk of argChunks([...paths].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))))) {
-    const r = git(i.root, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)]);
-    const sections = r.ok ? r.out.split(/^(?=diff --git )/m).filter(s => s.startsWith('diff --git ')) : [];
+    const sections: string[] = [];
+    const r = gitDiffInParts(['-c', 'core.quotePath=false', 'diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)], { cwd: i.root, timeout: 120_000, tmpBase: gitDiffTmpBase(i.root) }, part => { for (const s of part.split(/^(?=diff --git )/m)) if (s.startsWith('diff --git ')) sections.push(s); });
+    if (!r.ok) sections.length = 0;
     const aligned = sections.length === chunk.length && chunk.every((p, k) => /["\\\x00-\x1f\x7f]/.test(p) || sections[k]!.startsWith(`diff --git a/${p} b/${p}\n`));
     if (!aligned) { for (const p of chunk) unread.add(p); continue; }
     chunk.forEach((p, k) => { let hunk = false; out[p] = sections[k]!.split('\n').filter(l => (hunk ||= l.startsWith('@@')) && l.startsWith('+')).map(l => l.slice(1)); });
@@ -785,7 +787,7 @@ export function ceilingContext(root: string, base: string, known?: PlanExclude):
   const source = sha ? `${ref}@${sha.slice(0, 12)}${read && !read.present ? ` (no ${SHIP_POLICY_PATH})` : ''}` : ref;
   let x = known;
   if (x === undefined) {
-    const c = sha ? collectLive(root, b) : null;
+    const c = sha ? collectLive(root, b, { deferExcludedDeletes: true }) : null;
     const live = c?.mergeBase ? reviewExclude({ root, baseSha: sha, ref, mergeBase: c.mergeBase, perPath: c.perPath, added: c.added, classRoot: root, context: 'ceiling' }) : { state: 'none' as const };
     x = live.state === 'active' ? { state: 'active', ...live.record } : live.state === 'head-only' ? live : null;
   }
