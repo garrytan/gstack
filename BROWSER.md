@@ -1241,7 +1241,6 @@ The "Send to Code" button injects a description into the Claude PTY.
 | Background SW | `extension/background.js` | Manages tab events, port management |
 | Content script | `extension/content.js` | Page overlays, `gstack` pill |
 | Terminal agent | `browse/src/terminal-agent.ts` | PTY spawn, lifecycle, auth |
-| Sidebar utilities | `browse/src/sidebar-utils.ts` | URL sanitization, helpers |
 
 Before modifying any of these, read the comment block in `CLAUDE.md` under
 "Sidebar architecture" — silent failures here usually trace to not understanding
@@ -1923,7 +1922,6 @@ browse/
 │   ├── security-sidecar-entry.ts # Sidecar subprocess entrypoint hosting the ONNX classifier
 │   ├── security-sidecar-client.ts # server.ts-side client that drives the sidecar
 │   ├── terminal-agent.ts        # Side Panel Claude PTY manager (auth + lifecycle)
-│   ├── sidebar-utils.ts         # Sidebar URL sanitization + helpers
 │   ├── cookie-import-browser.ts # Decrypt + import cookies from real Chromium browsers
 │   ├── cookie-database.ts       # Read-only Bun/Node SQLite with integer-safe cookie timestamps
 │   ├── cookie-import-operation.ts # Shared source selection, target policy, import receipts
