@@ -1632,8 +1632,40 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     ["double-bracket chained -v array subscript arithmetic", "S=/var/tmp/x; D=$S/sub; [[ -n x && -v a[D=0] ]]; rm -rf \"$D\"", "ask"],
     ["printf -v overwriting TMPDIR before mktemp", "printf -v TMPDIR /etc; T=$(mktemp -d); D=$T/sub; rm -rf \"$D\"", "ask"],
     ["printf -v overwriting PATH before mktemp", "printf -v PATH /tmp/evil; T=$(mktemp -d); D=$T/sub; rm -rf \"$D\"", "ask"],
+    // Pass-3 security review regressions: zsh path modifiers, zsh builtins/special vars, empty/short-form for loops, missing slash separator
+    ["zsh :h:h path modifier on derived var", "S=/var/tmp/job; D=$S:h:h; rm -rf $D", "ask"],
+    ["zsh :h:h:h modifier with subpath", "S=/var/tmp/job/x; D=$S:h:h:h; rm -rf $D/y", "ask"],
+    ["zsh :h:h modifier on mktemp var", "T=$(mktemp -d); D=$T:h:h; rm -rf $D", "ask"],
+    ["zsh two-level :h chain", "S=/var/tmp/job; D=$S:h; E=$D:h; rm -rf $E", "ask"],
+    ["zsh :h:h modifier with find -delete", "S=/var/tmp/job; D=$S:h:h; find $D -delete", "ask"],
+    ["zsh :h modifier on rm target rest", "S=/var/tmp/job; D=$S/sub; rm -rf $D/x:h:h", "ask"],
+    ["zsh :h modifier on suffix var", "S=/var/tmp/job; for m in a; do D=$S/m-$m:h; rm -rf $D; done", "ask"],
+    ["derived suffix without leading slash ($S$m)", "S=/var/tmp/x; D=$S$m; rm -rf \"$D\"", "ask"],
+    ["zsh print -v overwriting target", "S=/var/tmp/x; D=$S/sub; print -v D /etc; rm -rf \"$D\"", "ask"],
+    ["zsh repeat keyword reassigning target", "S=/var/tmp/x; D=$S/sub; repeat 1 D=/etc; rm -rf \"$D\"", "ask"],
+    ["zsh integer arithmetic side effect", "S=/var/tmp/x; D=$S/sub; integer X=D=0; rm -rf \"$D\"", "ask"],
+    ["zsh setopt mutation", "S=/var/tmp/x; D=$S/sub; setopt GLOB_SUBST; rm -rf \"$D\"", "ask"],
+    ["zsh special status variable", "S=/var/tmp/x; status=$S/sub; true; rm -rf \"$status\"", "ask"],
+    ["zsh special reply variable", "S=/var/tmp/x; reply=$S/sub; rm -rf \"$reply\"", "ask"],
+    ["zsh anonymous function reassigning target", "S=/var/tmp/x; D=$S/sub; () { D=/etc; }; rm -rf \"$D\"", "ask"],
+    ["empty for-loop word list leaving inherited suffix var", "S=/var/tmp/job; for m in; do :; done; D=$S/$m; rm -rf $D", "ask"],
+    ["zsh short-form for loop with unsafe list", "S=/var/tmp/job; for m (../../etc) D=$S/$m; rm -rf $D", "ask"],
   ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
+  });
+
+  test('live zsh expansion confirms allowed derived scratch chains stay under scratch while :h:h escapes and is blocked', () => {
+    const whichZsh = spawnSync('zsh', ['--version'], { encoding: 'utf-8', timeout: 5000 });
+    if (whichZsh.status !== 0) return;
+    const escapeProbe = spawnSync('zsh', ['-fc', 'S=/var/tmp/job; D=$S:h:h; printf "%s" "$D"'], { encoding: 'utf-8', timeout: 5000 });
+    expect(escapeProbe.status).toBe(0);
+    expect(escapeProbe.stdout).toBe('/var');
+    expect(decide('S=/var/tmp/job; D=$S:h:h; rm -rf $D')).toBe('ask');
+
+    const safeProbe = spawnSync('zsh', ['-fc', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; printf "%s\\n" "$D"; done'], { encoding: 'utf-8', timeout: 5000 });
+    expect(safeProbe.status).toBe(0);
+    expect(safeProbe.stdout.trim().split('\n')).toEqual(['/var/tmp/dev/job-abc/m-a', '/var/tmp/dev/job-abc/m-b']);
+    expect(decide('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done')).toBe('allow');
   });
 });
 
