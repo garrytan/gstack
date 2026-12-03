@@ -221,7 +221,7 @@
       "name": "design-review",
       "dir": "design-review",
       "pack": "design",
-      "description": "Designer's eye QA: finds and fixes visual, spacing, hierarchy, and AI slop issues; --build checks live UI. Use for: visual design audit, design qa. (gstack)",
+      "description": "Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it. Use for: visual design audit, design qa. (gstack)",
       "path": "design-review/SKILL.md",
       "template_path": "design-review/SKILL.md.tmpl"
     },

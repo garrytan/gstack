@@ -24,7 +24,7 @@ Conventions:
 - [/design-consultation](design-consultation/SKILL.md): Design consultation: researches your space, proposes a complete design system, and previews fonts and colors.
 - [/design-html](design-html/SKILL.md): Design finalization: generates production-quality Pretext-native HTML/CSS.
 - [/design-motion](design-motion/SKILL.md): Design motion: animate UI in code, or loop an approved design as MP4/GIF.
-- [/design-review](design-review/SKILL.md): Designer's eye QA: finds and fixes visual, spacing, hierarchy, and AI slop issues; --build checks live UI.
+- [/design-review](design-review/SKILL.md): Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it.
 - [/design-shotgun](design-shotgun/SKILL.md): Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate.
 - [/deslop-shared-libs](deslop-shared-libs/SKILL.md): Find worthwhile shared-code extractions in recent work.
 - [/devex-review](devex-review/SKILL.md): Live developer experience audit.

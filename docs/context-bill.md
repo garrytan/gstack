@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,169 tok) | 89.0 KB (~21,827 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.1 MB (~304,611 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 52 | 24.9 KB (~6,380 tok) | 1.1 MB (~279,254 tok) | ~4,529 tok | ~18,814 tok (`/design-review`) | 1.7 MB (~438,623 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,549 tok) | 1.2 MB (~301,081 tok) | ~3,789 tok | ~18,814 tok (`/design-review`) | 2.9 MB (~743,234 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 52 | 24.9 KB (~6,380 tok) | 1.1 MB (~279,255 tok) | ~4,529 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~438,623 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,549 tok) | 1.2 MB (~301,082 tok) | ~3,789 tok | ~18,815 tok (`/design-review`) | 2.9 MB (~743,234 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,309 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,380 tok, 75%).
 
@@ -24,7 +24,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 
 
 | Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | Full run | 10-turn re-read | 25-turn re-read |
 |---:|---|---|---:|---:|---:|---:|---:|---:|
-| 1 | `/design-review` | opt-in | 75.9 KB (~18,458 tok) | 1.4 KB (~356 tok) | 77.2 KB (~18,814 tok) | 117.2 KB (~29,296 tok) | ~188,140 tok | ~470,350 tok |
+| 1 | `/design-review` | opt-in | 75.9 KB (~18,458 tok) | 1.4 KB (~356 tok) | 77.2 KB (~18,815 tok) | 117.2 KB (~29,296 tok) | ~188,150 tok | ~470,375 tok |
 | 2 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~356 tok) | 54.0 KB (~13,157 tok) | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok |
 | 3 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~356 tok) | 48.8 KB (~11,896 tok) | 98.3 KB (~24,881 tok) | ~118,960 tok | ~297,400 tok |
 | 4 | `/retro` | opt-in | 46.9 KB (~11,412 tok) | 1.4 KB (~356 tok) | 48.3 KB (~11,768 tok) | 55.2 KB (~13,592 tok) | ~117,680 tok | ~294,200 tok |
@@ -48,7 +48,7 @@ Ranked by full-run tokens descending: entry-file invoked body plus all remaining
 | 5 | `/plan-eng-review` | core | 11.1 KB (~2,736 tok) | 112.7 KB (~29,598 tok) (2 files) | 123.9 KB (~32,334 tok) |
 | 6 | `/autoplan` | core | 11.1 KB (~2,731 tok) | 107.5 KB (~28,215 tok) (11 files) | 118.6 KB (~30,946 tok) |
 | 7 | `/plan-devex-review` | opt-in | 40.7 KB (~9,921 tok) | 78.1 KB (~20,496 tok) (3 files) | 118.7 KB (~30,417 tok) |
-| 8 | `/design-review` | opt-in | 77.2 KB (~18,814 tok) | 39.9 KB (~10,482 tok) (5 files) | 117.2 KB (~29,296 tok) |
+| 8 | `/design-review` | opt-in | 77.2 KB (~18,815 tok) | 39.9 KB (~10,481 tok) (5 files) | 117.2 KB (~29,296 tok) |
 | 9 | `/plan-design-review` | opt-in | 48.8 KB (~11,896 tok) | 49.5 KB (~12,985 tok) (2 files) | 98.3 KB (~24,881 tok) |
 | 10 | `/land-and-deploy` | opt-in | 27.6 KB (~6,747 tok) | 61.7 KB (~16,210 tok) (4 files) | 89.4 KB (~22,957 tok) |
 
@@ -58,7 +58,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 
 | Skill | Pack | Passive frontmatter | Invoked body | Full run | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |
 |---|---|---:|---:|---:|---:|---:|---|
-| `/design-review` | opt-in | 495 B (~124 tok) | 77.2 KB (~18,814 tok); +1.4 KB preamble | 117.2 KB (~29,296 tok); +5 sections | ~188,140 tok | ~470,350 tok | pending counted run |
+| `/design-review` | opt-in | 496 B (~124 tok) | 77.2 KB (~18,815 tok); +1.4 KB preamble | 117.2 KB (~29,296 tok); +5 sections | ~188,150 tok | ~470,375 tok | pending counted run |
 | `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,157 tok); +1.4 KB preamble | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok | pending counted run |
 | `/plan-design-review` | opt-in | 420 B (~105 tok) | 48.8 KB (~11,896 tok); +1.4 KB preamble | 98.3 KB (~24,881 tok); +2 sections | ~118,960 tok | ~297,400 tok | pending counted run |
 | `/retro` | opt-in | 1.0 KB (~259 tok) | 48.3 KB (~11,768 tok); +1.4 KB preamble | 55.2 KB (~13,592 tok); +1 section | ~117,680 tok | ~294,200 tok | pending counted run |

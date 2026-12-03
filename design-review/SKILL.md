@@ -2,7 +2,7 @@
 name: design-review
 preamble-tier: 4
 version: 2.0.0
-description: "Designer's eye QA: finds and fixes visual, spacing, hierarchy, and AI slop issues; --build checks live UI. Use for: visual design audit, design qa. (gstack)"
+description: "Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it. Use for: visual design audit, design qa. (gstack)"
 allowed-tools:
   - Bash
   - Read
