@@ -109,14 +109,34 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(tableData.coreSummary.passiveTokens + tableData.optInSummary.passiveTokens).toBe(tableData.totalSummary.passiveTokens);
     expect(tableData.coreSummary.invokedBytes + tableData.optInSummary.invokedBytes).toBe(tableData.totalSummary.invokedBytes);
     expect(tableData.coreSummary.invokedTokens + tableData.optInSummary.invokedTokens).toBe(tableData.totalSummary.invokedTokens);
+    expect(tableData.coreSummary.fullRunBytes + tableData.optInSummary.fullRunBytes).toBe(tableData.totalSummary.fullRunBytes);
+    expect(tableData.coreSummary.fullRunTokens + tableData.optInSummary.fullRunTokens).toBe(tableData.totalSummary.fullRunTokens);
     for (const r of tableData.rows) {
+      expect(r.fullRunBytes).toBeGreaterThanOrEqual(r.invokedBytes);
+      expect(r.fullRunTokens).toBeGreaterThanOrEqual(r.invokedTokens);
       expect(r.reRead10Tokens).toBe(r.invokedTokens * RE_READ_TURNS[0]);
       expect(r.reRead25Tokens).toBe(r.invokedTokens * RE_READ_TURNS[1]);
     }
-    const shipRow = tableData.rows.find((r) => r.id === "ship");
-    expect(shipRow?.pack).toBe("core");
-    expect(shipRow?.skillName).toBe("gstack-ship");
-    expect(shipRow?.displayName).toBe("`/gstack-ship` (`ship`)");
+    const shipRow = tableData.rows.find((r) => r.id === "ship")!;
+    expect(shipRow.pack).toBe("core");
+    expect(shipRow.skillName).toBe("gstack-ship");
+    expect(shipRow.displayName).toBe("`/gstack-ship` (`ship`)");
+    expect(shipRow.fullRunBytes).toBeGreaterThan(shipRow.invokedBytes);
+    expect(shipRow.fullRunExtraSections).toBeGreaterThan(0);
+    expect(shipRow.fullRunExtraRefs).toBeGreaterThan(0);
+    expect(tableData.topHeavyFullRun.length).toBeGreaterThan(0);
+    const reviewRow = tableData.rows.find((r) => r.id === "review")!;
+    expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
+    expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(0);
+    const captainSkill = buildBill(ROOT).skills.find((s) => s.name === "captain")!;
+    expect(captainSkill.fullRunExtraRefs.map((r) => r.path)).toContain("templates/spend-ceiling.md");
+    const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
+    expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
+    const browseRow = tableData.rows.find((r) => r.id === "browse")!;
+    expect(browseRow.fullRunExtraRefs).toBe(0);
+    expect(expectedDoc).toContain("## Top 10 heaviest full runs");
+    expect(expectedDoc).toContain("| Invoked body | Full run | 10-turn re-read | 25-turn re-read |");
+    expect(expectedDoc).toContain("unique(SKILL.md");
   });
 
   it("bin/gstack-context-bill --check docs/context-bill.md exits 0 standalone", () => {
@@ -826,6 +846,266 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       if (process.platform !== "win32") {
         expect(fs.statSync(privFile).mode & 0o777).toBe(0o600);
       }
+    });
+  });
+
+  it("computes Full run deterministically across sections and transitive refs while excluding test fixtures, fences, and escaping symlinks", async () => {
+    await withTempDirAsync("context-bill-full-run-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      fs.mkdirSync(egressHome, { recursive: true });
+      const repo = path.join(tmp, "repo");
+      writeSkill(
+        repo,
+        "ship",
+        [
+          "!`bin/gstack-skill-load preamble ship/sections/preamble.md`",
+          "Read `sections/workflow.md` before shipping.",
+          "See `checklist.md.tmpl` for source notes.",
+          "Do not confuse `review/other-only.md` or `../other-only.md` with a local file.",
+          "Also check `ship/local-prefixed.md` and `./dot-prefixed.md`.",
+          "```bash",
+          "cat fenced-only.md",
+          "```",
+        ].join("\n") + "\n",
+        { preamble: "# Preamble\n" + "p".repeat(120) + "\n" },
+      );
+      const shipDir = path.join(repo, "ship");
+      fs.writeFileSync(path.join(shipDir, "sections", "workflow.md"), "Read `checklist.md` and `references/guide.md`.\n");
+      fs.writeFileSync(path.join(shipDir, "checklist.md"), "Format using `templates/report.md` and never read `test/fixtures/sample.md`.\n");
+      fs.mkdirSync(path.join(shipDir, "references"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "references", "guide.md"), "Guide content.\n");
+      fs.mkdirSync(path.join(shipDir, "templates"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "templates", "report.md"), "Report template.\n");
+      fs.mkdirSync(path.join(shipDir, "test", "fixtures"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "test", "fixtures", "sample.md"), "Test fixture excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "local-prefixed.md"), "Prefixed with own skill name.\n");
+      fs.writeFileSync(path.join(shipDir, "dot-prefixed.md"), "Prefixed with dot-slash.\n");
+      fs.writeFileSync(path.join(shipDir, "other-only.md"), "Must not match review/other-only.md or ../other-only.md.\n");
+      fs.writeFileSync(path.join(shipDir, "fenced-only.md"), "Fenced-only doc excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "unreferenced.md"), "Unreferenced doc excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "AGENTS.md"), "Foreign host file excluded.\n");
+
+      const bill = buildBill(repo);
+      const shipSkill = bill.skills.find((s) => s.name === "ship")!;
+      expect(shipSkill.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["checklist.md", "ref"],
+        ["dot-prefixed.md", "ref"],
+        ["local-prefixed.md", "ref"],
+        ["references/guide.md", "ref"],
+        ["sections/workflow.md", "section"],
+        ["templates/report.md", "ref"],
+      ]);
+      const expectedExtraBytes =
+        fs.statSync(path.join(shipDir, "sections", "workflow.md")).size +
+        fs.statSync(path.join(shipDir, "checklist.md")).size +
+        fs.statSync(path.join(shipDir, "dot-prefixed.md")).size +
+        fs.statSync(path.join(shipDir, "local-prefixed.md")).size +
+        fs.statSync(path.join(shipDir, "references", "guide.md")).size +
+        fs.statSync(path.join(shipDir, "templates", "report.md")).size;
+      expect(shipSkill.fullRunBytes).toBe(shipSkill.invokedBytes + expectedExtraBytes);
+
+      const data = buildContextBillTableData(bill);
+      const row = data.rows.find((r) => r.id === "ship")!;
+      expect(row.fullRunExtraSections).toBe(1);
+      expect(row.fullRunExtraRefs).toBe(5);
+
+      // Under --exact --markdown, all approved full-run files are sent and priced cleanly.
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const out = capture();
+      const code = await contextBillMain([repo, "--markdown", "--exact"], {
+        stdout: out.stream,
+        stderr: capture().stream,
+        apiKey: "test-key",
+        fetchImpl: fakeFetch,
+        egressHome,
+      });
+      expect(code).toBe(0);
+      expect(out.text()).toContain("**Token mode:** Exact");
+      expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
+      expect(out.text()).toContain("; +1 section, +5 refs");
+
+      // Escaping symlink inside sections/ is excluded from the bill (and chained refs) and refused by exactSendSetForMarkdown.
+      if (process.platform !== "win32") {
+        const outsideSecret = path.join(tmp, "secret.md");
+        fs.writeFileSync(outsideSecret, "OUTSIDE SECRET referencing `chained-via-escape.md`.\n");
+        fs.writeFileSync(path.join(shipDir, "chained-via-escape.md"), "Chained only via escaping symlink.\n");
+        fs.symlinkSync(outsideSecret, path.join(shipDir, "sections", "escape.md"));
+        const billWithEscape = buildBill(repo);
+        const shipWithEscape = billWithEscape.skills.find((s) => s.name === "ship")!;
+        expect(shipWithEscape.fullRunExtraRefs.map((r) => r.path)).not.toContain("sections/escape.md");
+        expect(shipWithEscape.fullRunExtraRefs.map((r) => r.path)).not.toContain("chained-via-escape.md");
+        expect(shipWithEscape.fullRunBytes).toBe(shipSkill.fullRunBytes);
+        const send = exactSendSetForMarkdown(repo);
+        expect(send.files.some((f) => f.path.endsWith("escape.md"))).toBe(false);
+        expect(send.files.some((f) => f.path.endsWith("chained-via-escape.md"))).toBe(false);
+        expect(send.refused.some((f) => f.path.endsWith("escape.md"))).toBe(true);
+      }
+    });
+  });
+
+  it("counts symlinked sections and refs toward Full run on installed skill trees with --exact parity", async () => {
+    if (process.platform === "win32") return;
+    await withTempDirAsync("context-bill-installed-full-run-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      const stateRoot = path.join(tmp, "state");
+      fs.mkdirSync(egressHome, { recursive: true });
+
+      // 1. Checkout-linked install: ~/.claude/skills/gstack-review -> ~/.claude/skills/gstack/review
+      const skillsRoot = path.join(tmp, "skills");
+      const checkout = path.join(skillsRoot, "gstack");
+      fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "review", "sections"), { recursive: true });
+      fs.mkdirSync(path.join(checkout, "review", "references"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(checkout, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(checkout, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\nRouter.\n");
+      fs.writeFileSync(
+        path.join(checkout, "review", "SKILL.md"),
+        "---\nname: gstack-review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\nRead `sections/workflow.md`.\n",
+      );
+      fs.writeFileSync(path.join(checkout, "review", "sections", "preamble.md"), "# Preamble\n");
+      fs.writeFileSync(path.join(checkout, "review", "sections", "workflow.md"), "Read `references/checklist.md`.\n" + "w".repeat(600) + "\n");
+      fs.writeFileSync(path.join(checkout, "review", "references", "checklist.md"), "# Checklist\n" + "c".repeat(300) + "\n");
+
+      fs.mkdirSync(path.join(skillsRoot, "gstack-review"), { recursive: true });
+      fs.symlinkSync(path.join(checkout, "review", "SKILL.md"), path.join(skillsRoot, "gstack-review", "SKILL.md"));
+      fs.symlinkSync(path.join(checkout, "review", "sections"), path.join(skillsRoot, "gstack-review", "sections"));
+      fs.symlinkSync(path.join(checkout, "review", "references"), path.join(skillsRoot, "gstack-review", "references"));
+
+      const checkoutBill = buildBill(checkout);
+      const installedBill = buildBill(skillsRoot, { stateRoot });
+      const checkoutReview = checkoutBill.skills.find((s) => s.name === "review")!;
+      const installedReview = installedBill.skills.find((s) => s.name === "gstack-review")!;
+      expect(installedReview.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["references/checklist.md", "ref"],
+        ["sections/workflow.md", "section"],
+      ]);
+      expect(installedReview.fullRunBytes).toBe(checkoutReview.fullRunBytes);
+
+      const send = exactSendSetForMarkdown(skillsRoot, { stateRoot });
+      expect(send.refused).toEqual([]);
+      expect(send.files.map((f) => f.real).sort()).toEqual(
+        [
+          fs.realpathSync(path.join(checkout, "review", "SKILL.md")),
+          fs.realpathSync(path.join(checkout, "review", "sections", "preamble.md")),
+          fs.realpathSync(path.join(checkout, "review", "sections", "workflow.md")),
+          fs.realpathSync(path.join(checkout, "review", "references", "checklist.md")),
+        ].sort(),
+      );
+
+      // 2. Render-linked install: SKILL.md from $GSTACK_STATE_ROOT/render/claude/review, sections from checkout
+      const renderedReview = path.join(stateRoot, "render", "claude", "review");
+      fs.mkdirSync(path.join(renderedReview, "sections"), { recursive: true });
+      fs.writeFileSync(
+        path.join(renderedReview, "SKILL.md"),
+        "---\nname: review\ndescription: Review\n---\n!`bin/gstack-skill-load preamble review/sections/preamble.md`\nRead `sections/workflow.md`.\n",
+      );
+      fs.writeFileSync(path.join(renderedReview, "sections", "preamble.md"), "# Preamble\n");
+      fs.writeFileSync(path.join(renderedReview, "sections", "workflow.md"), "Workflow body.\n" + "x".repeat(400) + "\n");
+
+      const renderSkills = path.join(tmp, "render-skills");
+      fs.mkdirSync(path.join(renderSkills, "review"), { recursive: true });
+      fs.symlinkSync(path.join(renderedReview, "SKILL.md"), path.join(renderSkills, "review", "SKILL.md"));
+      fs.symlinkSync(path.join(renderedReview, "sections"), path.join(renderSkills, "review", "sections"));
+
+      const renderBill = buildBill(renderSkills, { stateRoot });
+      const renderRow = renderBill.skills.find((s) => s.name === "review")!;
+      expect(renderRow.fullRunExtraRefs.map((r) => r.path)).toEqual(["sections/workflow.md"]);
+
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const out = capture();
+      const code = await contextBillMain([renderSkills, "--markdown", "--exact"], {
+        stdout: out.stream,
+        stderr: capture().stream,
+        apiKey: "test-key",
+        fetchImpl: fakeFetch,
+        egressHome,
+        stateRoot,
+      });
+      expect(code).toBe(0);
+      expect(out.text()).toContain("**Token mode:** Exact");
+      expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
+      expect(out.text()).toContain("; +1 section");
+    });
+  });
+
+  it("enforces exact/bill parity on unforced shared preambles, canonical test exclusions, relative sibling links, and earlier-sorting aliases", () => {
+    withTempDir("context-bill-full-run-blockers-", (tmp) => {
+      const repo = path.join(tmp, "repo");
+      // Shared root preamble outside any skill dir
+      fs.mkdirSync(path.join(repo, "sections"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "sections", "preamble.md"), "# Shared Root Preamble\n");
+
+      // Skill without a forced preamble directive
+      writeSkill(
+        repo,
+        "alpha",
+        [
+          "Read `templates/guide.md` during execution.",
+          "Also read `docs-link.md` and `z-target.md`.",
+        ].join("\n") + "\n",
+      );
+      const alphaDir = path.join(repo, "alpha");
+      fs.mkdirSync(path.join(alphaDir, "sections"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "templates"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "references"), { recursive: true });
+      fs.mkdirSync(path.join(alphaDir, "tests"), { recursive: true });
+
+      // Blocker 3: relative sibling link & parent-relative link from a subdirectory
+      fs.writeFileSync(path.join(alphaDir, "templates", "guide.md"), "See [sibling.md](sibling.md) for limits.\n");
+      fs.writeFileSync(path.join(alphaDir, "templates", "sibling.md"), "See [deep](../references/deep.md).\n");
+      fs.writeFileSync(path.join(alphaDir, "references", "deep.md"), "Deep ref content.\n");
+
+      // Blocker 4: real section + target file, plus earlier-sorting unreferenced aliases
+      fs.writeFileSync(path.join(alphaDir, "sections", "workflow.md"), "Workflow section body.\n");
+      fs.writeFileSync(path.join(alphaDir, "z-target.md"), "Target referenced by z-target.md.\n");
+
+      // Blocker 2: private fixture inside tests/
+      fs.writeFileSync(path.join(alphaDir, "tests", "private.md"), "PRIVATE FIXTURE SECRET\n");
+
+      if (process.platform !== "win32") {
+        // Blocker 1: unforced sections/preamble.md -> shared root preamble
+        fs.symlinkSync(path.join(repo, "sections", "preamble.md"), path.join(alphaDir, "sections", "preamble.md"));
+        // Blocker 2: ordinary alias name -> excluded tests/ target
+        fs.symlinkSync(path.join(alphaDir, "tests", "private.md"), path.join(alphaDir, "docs-link.md"));
+        // Blocker 4: earlier-sorting aliases outside sections/ and for z-target.md
+        fs.symlinkSync(path.join(alphaDir, "sections", "workflow.md"), path.join(alphaDir, "a-section-alias.md"));
+        fs.symlinkSync(path.join(alphaDir, "z-target.md"), path.join(alphaDir, "a-ref-alias.md"));
+      }
+
+      const bill = buildBill(repo);
+      const alpha = bill.skills.find((s) => s.name === "alpha")!;
+      expect(alpha.forcedPreamble).toBeNull();
+      expect(alpha.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["references/deep.md", "ref"],
+        ["sections/workflow.md", "section"],
+        ["templates/guide.md", "ref"],
+        ["templates/sibling.md", "ref"],
+        ["z-target.md", "ref"],
+      ]);
+
+      const send = exactSendSetForMarkdown(repo, { skill: "alpha" });
+      const sentReals = send.files.map((f) => f.real).sort();
+      const expectedReals = [
+        fs.realpathSync(path.join(alphaDir, "SKILL.md")),
+        fs.realpathSync(path.join(alphaDir, "sections", "workflow.md")),
+        fs.realpathSync(path.join(alphaDir, "templates", "guide.md")),
+        fs.realpathSync(path.join(alphaDir, "templates", "sibling.md")),
+        fs.realpathSync(path.join(alphaDir, "references", "deep.md")),
+        fs.realpathSync(path.join(alphaDir, "z-target.md")),
+      ].sort();
+      expect(sentReals).toEqual(expectedReals);
+      // Neither the unforced shared preamble nor the tests/private.md target is sent.
+      expect(sentReals).not.toContain(fs.realpathSync(path.join(repo, "sections", "preamble.md")));
+      expect(sentReals).not.toContain(fs.realpathSync(path.join(alphaDir, "tests", "private.md")));
     });
   });
 });

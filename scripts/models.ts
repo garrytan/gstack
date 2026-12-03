@@ -15,6 +15,8 @@
  * --model.
  */
 
+import { newestModel } from '../lib/model-families';
+
 export const ALL_MODEL_NAMES = [
   'claude',
   'opus-4-7',
@@ -134,6 +136,9 @@ const CLAUDE_CODE_ALIASES = ['opus', 'sonnet', 'haiku', 'default'];
  * `generic` is true when a specific model ID has no overlay of its own and
  * uses the generic `claude` overlay (for example `claude-opus-5-5`).
  */
+const EXAMPLE_CLAUDE_OPUS = newestModel('opus');
+const EXAMPLE_CLAUDE_SONNET = newestModel('sonnet');
+
 export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
   const s = id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
   const problem = `${JSON.stringify(id)} is not a Claude model ID that gstack can map to a skill overlay.`;
@@ -142,7 +147,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'alias',
       problem,
       cause: `"${s}" is a Claude Code alias whose model changes over time, so it names no fixed overlay.`,
-      fix: 'Pass a full model ID, for example ./setup --claude-model claude-opus-4-8, or ./setup --claude-model claude for the generic overlay.',
+      fix: `Pass a full model ID, for example ./setup --claude-model ${EXAMPLE_CLAUDE_OPUS}, or ./setup --claude-model claude for the generic overlay.`,
     } };
   }
   const family = resolveModel(s);
@@ -151,7 +156,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'unknown',
       problem,
       cause: 'It does not match any model family gstack knows.',
-      fix: 'Pass a Claude model ID such as claude-opus-4-8 or claude-sonnet-5, or claude for the generic overlay.',
+      fix: `Pass a Claude model ID such as ${EXAMPLE_CLAUDE_OPUS} or ${EXAMPLE_CLAUDE_SONNET}, or claude for the generic overlay.`,
     } };
   }
   if (!(CLAUDE_OVERLAY_MODELS as readonly string[]).includes(family)) {
@@ -159,7 +164,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'non-claude',
       problem,
       cause: `It belongs to the ${family} family, and --claude-model selects Claude overlays only.`,
-      fix: `For Codex skills use ./setup --host codex --model ${id}. For Claude, pass a Claude model ID such as claude-opus-4-8.`,
+      fix: `For Codex skills use ./setup --host codex --model ${id}. For Claude, pass a Claude model ID such as ${EXAMPLE_CLAUDE_OPUS}.`,
     } };
   }
   return { overlay: family as ClaudeOverlay, generic: family === 'claude' && s !== 'claude' };
