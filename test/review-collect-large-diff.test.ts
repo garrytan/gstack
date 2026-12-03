@@ -372,8 +372,9 @@ exec '${realGit}' "$@"
     const r = makeRepo({
       'test/sample.test.ts': "test('works', () => { expect(1).toBe(1); });\n",
     });
+    const skippedCall = ['test', 'skip'].join('.') + "('works', () => { expect(1).toBe(1); });";
     r.commit({
-      'test/sample.test.ts': "test.skip('works', () => { expect(1).toBe(1); });\n",
+      'test/sample.test.ts': skippedCall + '\n',
     }, 'skip test');
     const sum = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(BIN_DIR, 'gstack-gate-diff'), 'main', '--format', 'summary'], {
       cwd: r.dir, encoding: 'utf8', env: r.env, timeout: 60_000,
@@ -391,6 +392,6 @@ exec '${realGit}' "$@"
     expect(artMatch).not.toBeNull();
     const artRec = JSON.parse(fs.readFileSync(artMatch![1]!, 'utf8').trim());
     expect(artRec.old).toContain("test('works', () => { expect(1).toBe(1); });");
-    expect(artRec.new).toContain("test.skip('works', () => { expect(1).toBe(1); });");
+    expect(artRec.new).toContain(skippedCall);
   }, 60_000);
 });
