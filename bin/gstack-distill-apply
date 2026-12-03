@@ -100,10 +100,11 @@ PROPOSAL_FILE_PATH="$PROPOSAL_FILE" \
 MEMORY_FILE_PATH="$MEMORY_FILE" \
 PROFILE_FILE_PATH="$PROFILE_FILE" \
 PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
+GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
 GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   const fs = require("fs");
-  const { spawnSync } = require("child_process");
+  const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
   const idx = parseInt(process.env.PROPOSAL_IDX, 10);
   const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));
   const proposals = p.proposals || [];
@@ -140,7 +141,9 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   // gate + event audit trail. source=plan-tune is the allowed value since
   // the user opt-in came from inside /plan-tune.
   if (pr.kind === "preference") {
-    const res = spawnSync(process.env.PREF_BIN, [
+    // A bash bin: runScriptSync starts it through bash, which Windows needs.
+    // It takes 4 to 7 s on Windows, so 5 s killed it about half the time.
+    const res = runScriptSync(process.env.PREF_BIN, [
       "--write",
       JSON.stringify({
         question_id: pr.question_id,
@@ -148,9 +151,9 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
         source: "plan-tune",
         free_text: (pr.source_quotes || []).join(" | ").slice(0, 300),
       }),
-    ], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
+    ], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000 });
     if (res.status !== 0) {
-      process.stderr.write("preference apply failed: " + (res.stderr || res.stdout) + "\n");
+      process.stderr.write("preference apply failed: " + (res.stderr || res.stdout || (res.error && res.error.message)) + "\n");
       process.exit(1);
     }
     console.log("APPLIED: preference " + pr.question_id + " → " + pr.preference);
