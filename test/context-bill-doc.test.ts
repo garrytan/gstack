@@ -109,14 +109,32 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(tableData.coreSummary.passiveTokens + tableData.optInSummary.passiveTokens).toBe(tableData.totalSummary.passiveTokens);
     expect(tableData.coreSummary.invokedBytes + tableData.optInSummary.invokedBytes).toBe(tableData.totalSummary.invokedBytes);
     expect(tableData.coreSummary.invokedTokens + tableData.optInSummary.invokedTokens).toBe(tableData.totalSummary.invokedTokens);
+    expect(tableData.coreSummary.fullRunBytes + tableData.optInSummary.fullRunBytes).toBe(tableData.totalSummary.fullRunBytes);
+    expect(tableData.coreSummary.fullRunTokens + tableData.optInSummary.fullRunTokens).toBe(tableData.totalSummary.fullRunTokens);
     for (const r of tableData.rows) {
+      expect(r.fullRunBytes).toBeGreaterThanOrEqual(r.invokedBytes);
+      expect(r.fullRunTokens).toBeGreaterThanOrEqual(r.invokedTokens);
       expect(r.reRead10Tokens).toBe(r.invokedTokens * RE_READ_TURNS[0]);
       expect(r.reRead25Tokens).toBe(r.invokedTokens * RE_READ_TURNS[1]);
     }
-    const shipRow = tableData.rows.find((r) => r.id === "ship");
-    expect(shipRow?.pack).toBe("core");
-    expect(shipRow?.skillName).toBe("gstack-ship");
-    expect(shipRow?.displayName).toBe("`/gstack-ship` (`ship`)");
+    const shipRow = tableData.rows.find((r) => r.id === "ship")!;
+    expect(shipRow.pack).toBe("core");
+    expect(shipRow.skillName).toBe("gstack-ship");
+    expect(shipRow.displayName).toBe("`/gstack-ship` (`ship`)");
+    expect(shipRow.fullRunBytes).toBeGreaterThan(300_000);
+    expect(shipRow.fullRunExtraSections).toBeGreaterThan(0);
+    expect(shipRow.fullRunExtraRefs).toBe(1);
+    expect(tableData.topHeavyFullRun[0]?.id).toBe("ship");
+    const reviewRow = tableData.rows.find((r) => r.id === "review")!;
+    expect(reviewRow.fullRunBytes).toBeGreaterThan(200_000);
+    expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(10);
+    const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
+    expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
+    const browseRow = tableData.rows.find((r) => r.id === "browse")!;
+    expect(browseRow.fullRunExtraRefs).toBe(0);
+    expect(expectedDoc).toContain("## Top 10 heaviest full runs");
+    expect(expectedDoc).toContain("| Invoked body | Full run | 10-turn re-read | 25-turn re-read |");
+    expect(expectedDoc).toContain("unique(SKILL.md");
   });
 
   it("bin/gstack-context-bill --check docs/context-bill.md exits 0 standalone", () => {
@@ -825,6 +843,88 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       writeFileAtomic(privFile, "new\n");
       if (process.platform !== "win32") {
         expect(fs.statSync(privFile).mode & 0o777).toBe(0o600);
+      }
+    });
+  });
+
+  it("computes Full run deterministically across sections and transitive refs while excluding test fixtures, fences, and escaping symlinks", async () => {
+    await withTempDirAsync("context-bill-full-run-", async (tmp) => {
+      const egressHome = path.join(tmp, "home");
+      fs.mkdirSync(egressHome, { recursive: true });
+      const repo = path.join(tmp, "repo");
+      writeSkill(
+        repo,
+        "ship",
+        [
+          "!`bin/gstack-skill-load preamble ship/sections/preamble.md`",
+          "Read `sections/workflow.md` before shipping.",
+          "See `checklist.md.tmpl` for source notes.",
+          "```bash",
+          "cat fenced-only.md",
+          "```",
+        ].join("\n") + "\n",
+        { preamble: "# Preamble\n" + "p".repeat(120) + "\n" },
+      );
+      const shipDir = path.join(repo, "ship");
+      fs.writeFileSync(path.join(shipDir, "sections", "workflow.md"), "Read `checklist.md` and `references/guide.md`.\n");
+      fs.writeFileSync(path.join(shipDir, "checklist.md"), "Format using `templates/report.md` and never read `test/fixtures/sample.md`.\n");
+      fs.mkdirSync(path.join(shipDir, "references"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "references", "guide.md"), "Guide content.\n");
+      fs.mkdirSync(path.join(shipDir, "templates"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "templates", "report.md"), "Report template.\n");
+      fs.mkdirSync(path.join(shipDir, "test", "fixtures"), { recursive: true });
+      fs.writeFileSync(path.join(shipDir, "test", "fixtures", "sample.md"), "Test fixture excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "fenced-only.md"), "Fenced-only doc excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "unreferenced.md"), "Unreferenced doc excluded.\n");
+      fs.writeFileSync(path.join(shipDir, "AGENTS.md"), "Foreign host file excluded.\n");
+
+      const bill = buildBill(repo);
+      const shipSkill = bill.skills.find((s) => s.name === "ship")!;
+      expect(shipSkill.fullRunExtraRefs.map((r) => [r.path, r.kind])).toEqual([
+        ["checklist.md", "ref"],
+        ["references/guide.md", "ref"],
+        ["sections/workflow.md", "section"],
+        ["templates/report.md", "ref"],
+      ]);
+      const expectedExtraBytes =
+        fs.statSync(path.join(shipDir, "sections", "workflow.md")).size +
+        fs.statSync(path.join(shipDir, "checklist.md")).size +
+        fs.statSync(path.join(shipDir, "references", "guide.md")).size +
+        fs.statSync(path.join(shipDir, "templates", "report.md")).size;
+      expect(shipSkill.fullRunBytes).toBe(shipSkill.invokedBytes + expectedExtraBytes);
+
+      const data = buildContextBillTableData(bill);
+      const row = data.rows.find((r) => r.id === "ship")!;
+      expect(row.fullRunExtraSections).toBe(1);
+      expect(row.fullRunExtraRefs).toBe(3);
+
+      // Under --exact --markdown, all approved full-run files are sent and priced cleanly.
+      const fakeFetch: typeof globalThis.fetch = (async (_url, init) => {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> };
+        const content = payload.messages[0]?.content ?? "";
+        return new Response(JSON.stringify({ input_tokens: content === "x" ? 11 : 10 + content.length }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const out = capture();
+      const code = await contextBillMain([repo, "--markdown", "--exact"], {
+        stdout: out.stream,
+        stderr: capture().stream,
+        apiKey: "test-key",
+        fetchImpl: fakeFetch,
+        egressHome,
+      });
+      expect(code).toBe(0);
+      expect(out.text()).toContain("**Token mode:** Exact");
+      expect(out.text()).not.toMatch(/\(~[0-9,]+ tok\)/);
+      expect(out.text()).toContain("; +1 section, +3 refs");
+
+      // Escaping symlink inside sections/ is refused by exactSendSetForMarkdown and never sent.
+      if (process.platform !== "win32") {
+        const outsideSecret = path.join(tmp, "secret.md");
+        fs.writeFileSync(outsideSecret, "OUTSIDE SECRET\n");
+        fs.symlinkSync(outsideSecret, path.join(shipDir, "sections", "escape.md"));
+        const send = exactSendSetForMarkdown(repo);
+        expect(send.files.some((f) => f.path.endsWith("escape.md"))).toBe(false);
+        expect(send.refused.some((f) => f.path.endsWith("escape.md"))).toBe(true);
       }
     });
   });

@@ -145,6 +145,10 @@ export interface RefEntry {
   condition?: string;
 }
 
+export interface FullRunRefEntry extends RefEntry {
+  kind: "section" | "ref";
+}
+
 export interface SkillBill {
   name: string;
   dir: string;
@@ -161,6 +165,9 @@ export interface SkillBill {
   eagerTokens: number;
   invokedBytes: number;
   invokedTokens: number;
+  fullRunExtraRefs: FullRunRefEntry[];
+  fullRunBytes: number;
+  fullRunTokens: number;
   /** Stripped tiers: kept in the shape (empty/zero/null) so re-adding the
    * fork's parsers is additive. */
   fastPath: null;
@@ -517,6 +524,150 @@ function totalMd(dir: string, tokensOf: TokensOf, billedRoot: string): { bytes: 
   return { bytes, tokens };
 }
 
+function isExcludedFromFullRun(relPosix: string): boolean {
+  if (relPosix === "SKILL.md") return true;
+  const segs = relPosix.split("/");
+  if (segs.some((seg) => seg === "test" || seg === "tests")) return true;
+  if (segs.length === 1 && FOREIGN_SKILL_FILE.test(relPosix)) return true;
+  return false;
+}
+
+function stripMarkdownFences(text: string): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence) {
+      if (m && !(m[1][0] === "`" && m[2].includes("`"))) {
+        fence = m[1];
+        continue;
+      }
+      out.push(line);
+    } else if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) {
+      fence = null;
+    }
+  }
+  return out.join("\n");
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function textMentionsRelPath(strippedText: string, relPosix: string): boolean {
+  const re = new RegExp("(?:^|[\x60\"'(\\s/])" + escapeRegExp(relPosix) + "(?=$|[\x60\"')\\s,;:#]|\\.(?!\\w))");
+  return re.test(strippedText);
+}
+
+function readStrippedSafe(filePath: string): string {
+  try {
+    return stripMarkdownFences(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return "";
+  }
+}
+
+function tryRealpath(filePath: string): string {
+  try {
+    return realpathStepwise(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+/**
+ * Deterministic additional in-skill files loaded during a full skill run:
+ *   - every Markdown file under sections/ inside the skill directory, plus
+ *   - every other non-test, non-foreign in-skill .md file explicitly referenced
+ *     (outside fenced code blocks) by SKILL.md, sections/ files, or transitively
+ *     by already-included files.
+ * Files already billed into the entry payload (SKILL.md, forcedPreamble,
+ * forcedRefs) are deduplicated by canonical realpath so nothing is double-counted.
+ */
+function collectFullRunExtraRefs(
+  skillDir: string,
+  skillMdPath: string,
+  skillMdText: string,
+  forcedPreamble: RefEntry | null,
+  forcedRefs: readonly RefEntry[],
+  tokensOf: TokensOf,
+  billedRoot: string,
+  isRootRouter: boolean,
+): FullRunRefEntry[] {
+  if (isRootRouter) return [];
+  const seenReal = new Set<string>([tryRealpath(skillMdPath)]);
+  const newTexts: string[] = [stripMarkdownFences(skillMdText)];
+
+  if (forcedPreamble && !forcedPreamble.missing) {
+    const abs = path.join(skillDir, forcedPreamble.path);
+    seenReal.add(tryRealpath(abs));
+    newTexts.push(readStrippedSafe(abs));
+  }
+  for (const r of forcedRefs) {
+    if (r.missing) continue;
+    const abs = path.join(skillDir, r.path);
+    seenReal.add(tryRealpath(abs));
+    newTexts.push(readStrippedSafe(abs));
+  }
+
+  const walked = walkMdFiles(skillDir, { billedRoot, skipNestedSkills: true });
+  const sectionCandidates: { walked: WalkedFile; rel: string }[] = [];
+  const otherCandidates: { walked: WalkedFile; rel: string }[] = [];
+  for (const w of walked) {
+    const rel = path.relative(skillDir, w.path).split(path.sep).join("/");
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    if (isExcludedFromFullRun(rel)) continue;
+    if (seenReal.has(w.real)) continue;
+    if (rel.startsWith("sections/")) sectionCandidates.push({ walked: w, rel });
+    else otherCandidates.push({ walked: w, rel });
+  }
+
+  const extra: FullRunRefEntry[] = [];
+  for (const { walked: w, rel } of sectionCandidates) {
+    if (seenReal.has(w.real)) continue;
+    seenReal.add(w.real);
+    const bytes = bytesOf(w.real) ?? w.size;
+    extra.push({
+      path: rel,
+      bytes,
+      tokens: tokensOf(w.path, bytes),
+      missing: false,
+      kind: "section",
+    });
+    newTexts.push(readStrippedSafe(w.real));
+  }
+
+  let frontier = newTexts;
+  let remaining = otherCandidates;
+  while (frontier.length > 0 && remaining.length > 0) {
+    const corpus = frontier.join("\n");
+    const nextFrontier: string[] = [];
+    const nextRemaining: typeof remaining = [];
+    for (const item of remaining) {
+      if (seenReal.has(item.walked.real)) continue;
+      if (textMentionsRelPath(corpus, item.rel)) {
+        seenReal.add(item.walked.real);
+        const bytes = bytesOf(item.walked.real) ?? item.walked.size;
+        extra.push({
+          path: item.rel,
+          bytes,
+          tokens: tokensOf(item.walked.path, bytes),
+          missing: false,
+          kind: "ref",
+        });
+        nextFrontier.push(readStrippedSafe(item.walked.real));
+      } else {
+        nextRemaining.push(item);
+      }
+    }
+    frontier = nextFrontier;
+    remaining = nextRemaining;
+  }
+
+  extra.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return extra;
+}
+
 export function parseSkill(
   skillDir: string,
   name: string,
@@ -524,6 +675,7 @@ export function parseSkill(
   billedRoot: string = skillDir,
   unpricedTokensOf: TokensOf = tokensOf,
   skipTotalMd: boolean = false,
+  isRootRouter?: boolean,
 ): SkillBill {
   const skillMdPath = path.join(skillDir, "SKILL.md");
   const text = fs.readFileSync(skillMdPath, "utf8");
@@ -551,6 +703,19 @@ export function parseSkill(
   }
 
   const forcedPreamble = detectForcedPreamble(skillDir, text, tokensOf);
+  const relToRoot = path.relative(path.resolve(billedRoot), path.resolve(skillDir)).split(path.sep).join("/");
+  const effectiveIsRootRouter =
+    isRootRouter ?? (relToRoot === "_gstack-command" || (relToRoot === "" && fm.name === "gstack"));
+  const fullRunExtraRefs = collectFullRunExtraRefs(
+    skillDir,
+    skillMdPath,
+    text,
+    forcedPreamble,
+    forcedRefs,
+    tokensOf,
+    billedRoot,
+    effectiveIsRootRouter,
+  );
   const total = skipTotalMd
     ? { bytes: skillMdBytes, tokens: skillMdTokens }
     : totalMd(skillDir, unpricedTokensOf, billedRoot);
@@ -558,6 +723,8 @@ export function parseSkill(
   const eagerTokens = skillMdTokens + sumTokens(forcedRefs);
   const invokedBytes = eagerBytes + (forcedPreamble ? forcedPreamble.bytes : 0);
   const invokedTokens = eagerTokens + (forcedPreamble ? forcedPreamble.tokens : 0);
+  const fullRunBytes = invokedBytes + sumBytes(fullRunExtraRefs);
+  const fullRunTokens = invokedTokens + sumTokens(fullRunExtraRefs);
   return {
     name,
     dir: skillDir,
@@ -574,6 +741,9 @@ export function parseSkill(
     eagerTokens,
     invokedBytes,
     invokedTokens,
+    fullRunExtraRefs,
+    fullRunBytes,
+    fullRunTokens,
     // Stripped tiers, shape preserved (see the module docblock).
     fastPath: null,
     conditionalRefs: [],
@@ -698,9 +868,21 @@ export function buildBill(
 ): Bill {
   const resolved = path.resolve(root);
   if (!fs.existsSync(resolved)) throw new Error(`No such tree: ${resolved}`);
-  const skills = findSkillDirs(resolved).map((dir) =>
-    parseSkill(dir, path.relative(resolved, dir) || path.basename(resolved), tokensOf, resolved),
-  );
+  const skillDirs = findSkillDirs(resolved);
+  const hasMultipleSkills = skillDirs.length > 1;
+  const skills = skillDirs.map((dir) => {
+    const rel = path.relative(resolved, dir).split(path.sep).join("/");
+    const rootRouter = rel === "_gstack-command" || (rel === "" && hasMultipleSkills);
+    return parseSkill(
+      dir,
+      path.relative(resolved, dir) || path.basename(resolved),
+      tokensOf,
+      resolved,
+      tokensOf,
+      false,
+      rootRouter ? true : undefined,
+    );
+  });
   const total = skills.reduce((n, s) => n + s.totalMdBytes, 0);
   const totalTokens = skills.reduce((n, s) => n + s.totalMdTokens, 0);
   const estimated = tokenSource ? (missedKeys?.size ?? 0) : 0;
@@ -1415,6 +1597,86 @@ export function exactSendSetForMarkdown(
         (real) => path.basename(real) === "preamble.md" && preambleSectionsRoots.some((r) => encloses(r, real)),
       );
     }
+
+    if (!isRootRouter) {
+      const sectionsAllowedRoots = [
+        ...new Set(
+          uniqueSourceRoots.map((r) => realDirectory(path.join(r, "sections")) ?? path.join(r, "sections")),
+        ),
+      ];
+      const preambleSectionsRoots = [
+        ...new Set(
+          [
+            ...sectionsAllowedRoots,
+            realDirectory(path.join(rootReal, "sections")),
+            checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
+          ].filter((d): d is string => d !== undefined),
+        ),
+      ];
+
+      const visitedForText = new Set<string>([skillMdReal]);
+      const frontierTexts: string[] = [stripMarkdownFences(text)];
+      if (preamble && !preamble.missing) {
+        const preambleReal = tryRealpath(path.join(dir, preamble.path));
+        if (approvedReal.has(preambleReal) && !visitedForText.has(preambleReal)) {
+          visitedForText.add(preambleReal);
+          frontierTexts.push(readStrippedSafe(preambleReal));
+        }
+      }
+      for (const relRef of extractForcedRefPaths(text)) {
+        const refReal = tryRealpath(path.resolve(dir, relRef));
+        if (approvedReal.has(refReal) && !visitedForText.has(refReal)) {
+          visitedForText.add(refReal);
+          frontierTexts.push(readStrippedSafe(refReal));
+        }
+      }
+
+      const walked = walkMdFiles(dir, { billedRoot: resolved, skipNestedSkills: true });
+      const sectionCandidates: { walked: WalkedFile; rel: string }[] = [];
+      const otherCandidates: { walked: WalkedFile; rel: string }[] = [];
+      for (const w of walked) {
+        const rel = path.relative(dir, w.path).split(path.sep).join("/");
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+        if (isExcludedFromFullRun(rel)) continue;
+        if (rel.startsWith("sections/")) sectionCandidates.push({ walked: w, rel });
+        else otherCandidates.push({ walked: w, rel });
+      }
+
+      for (const { walked: w, rel } of sectionCandidates) {
+        const approved = considerFile(w.path, false, (real) =>
+          rel === "sections/preamble.md"
+            ? path.basename(real) === "preamble.md" && preambleSectionsRoots.some((r) => encloses(r, real))
+            : sectionsAllowedRoots.some((r) => encloses(r, real)),
+        );
+        if (approved && !visitedForText.has(approved)) {
+          visitedForText.add(approved);
+          frontierTexts.push(readStrippedSafe(approved));
+        }
+      }
+
+      let frontier = frontierTexts;
+      let remaining = otherCandidates;
+      while (frontier.length > 0 && remaining.length > 0) {
+        const corpus = frontier.join("\n");
+        const nextFrontier: string[] = [];
+        const nextRemaining: typeof remaining = [];
+        for (const item of remaining) {
+          if (textMentionsRelPath(corpus, item.rel)) {
+            const approved = considerFile(item.walked.path, false, (real) =>
+              uniqueSourceRoots.some((r) => encloses(r, real)),
+            );
+            if (approved && !visitedForText.has(approved)) {
+              visitedForText.add(approved);
+              nextFrontier.push(readStrippedSafe(approved));
+            }
+          } else {
+            nextRemaining.push(item);
+          }
+        }
+        frontier = nextFrontier;
+        remaining = nextRemaining;
+      }
+    }
   }
   return { files, refused, frontmatter, checkout, render };
 }
@@ -1436,16 +1698,19 @@ function buildMarkdownBill(
   },
 ): Bill {
   const resolved = path.resolve(root);
-  const skills = selectedDirs.map((dir) =>
-    parseSkill(
+  const skills = selectedDirs.map((dir) => {
+    const rel = path.relative(resolved, dir).split(path.sep).join("/");
+    const isRootRouter = rel === "" || rel === "_gstack-command";
+    return parseSkill(
       dir,
       path.relative(resolved, dir) || path.basename(resolved),
       tokensOf,
       resolved,
       estimateTokensOf,
       true,
-    ),
-  );
+      isRootRouter,
+    );
+  });
   const total = skills.reduce((n, s) => n + s.totalMdBytes, 0);
   const totalTokens = skills.reduce((n, s) => n + s.totalMdTokens, 0);
   const estimated = tokenSource ? (missedKeys?.size ?? 0) : 0;
