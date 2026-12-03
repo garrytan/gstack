@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { gitDiffInParts, gitDiffLines, gitDiffPatchId, gitDiffTmpBase, mergeParts } from '../lib/diff-parts';
+import { gitDiffInParts, gitDiffLines, gitDiffPatchId, mergeParts } from '../lib/diff-parts';
 import { addedLines as bannedAdded } from '../lib/banned-terms';
 import { addedLines, parseAddedLineNumbers, parseAddedLines, parsePostimages } from '../lib/pregate/checks/secrets';
 import type { PregateContext } from '../lib/pregate/types';
@@ -109,24 +109,23 @@ describe('gitDiffLines and gitDiffPatchId', () => {
     const args = ['-c', 'core.quotePath=false', ...DIFF, base, '--'];
     const whole = git(...args);
     const expected = whole.endsWith('\n') ? whole.slice(0, -1).split('\n') : whole.split('\n');
-    const tmpBase = gitDiffTmpBase(root);
-    expect(tmpBase).toBeTruthy();
+    const before = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith('gstack-diff-')).length;
     for (const chunkBytes of [1, 7, 13, 257, 4096]) {
       const got: string[] = [];
-      const r = gitDiffLines(args, { cwd: root, timeout: 60_000, env, tmpBase }, line => got.push(line), chunkBytes);
+      const r = gitDiffLines(args, { cwd: root, timeout: 60_000, env }, line => got.push(line), chunkBytes);
       expect(r).toEqual({ ok: true });
       expect(got).toEqual(expected);
     }
-    expect(fs.existsSync(tmpBase!) ? fs.readdirSync(tmpBase!).filter(f => f.startsWith('gstack-diff-')) : []).toEqual([]);
+    expect(fs.readdirSync(os.tmpdir()).filter(f => f.startsWith('gstack-diff-')).length).toBe(before);
   }, 60_000);
 
   // Value: protects=gitDiffLines fails closed on non-zero git exit without calling onLine or leaking temp files;
   //   fails_when=an invalid ref returns ok or leaks gstack-diff-* dirs; seam=gitDiffLines
   test('gitDiffLines fails closed on git failure and cleans up its temp directory', () => {
-    const tmpBase = gitDiffTmpBase(root)!;
-    const r = gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: root, timeout: 60_000, env, tmpBase }, () => { throw new Error('no line expected'); });
+    const before = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith('gstack-diff-')).length;
+    const r = gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: root, timeout: 60_000, env }, () => { throw new Error('no line expected'); });
     expect(r.ok).toBe(false);
-    expect(fs.existsSync(tmpBase) ? fs.readdirSync(tmpBase).filter(f => f.startsWith('gstack-diff-')) : []).toEqual([]);
+    expect(fs.readdirSync(os.tmpdir()).filter(f => f.startsWith('gstack-diff-')).length).toBe(before);
   });
 
   // Value: protects=gitDiffPatchId hashes large diffs via a private file into git patch-id --verbatim with zero JS stdout
@@ -137,7 +136,7 @@ describe('gitDiffLines and gitDiffPatchId', () => {
     const piped = spawnSync('git', ['patch-id', '--verbatim'], { cwd: root, input: whole, encoding: 'utf8', env, timeout: 60_000 });
     expect(piped.status).toBe(0);
     const expectedId = piped.stdout.trim().split(/\s+/)[0]!;
-    const got = gitDiffPatchId(args, { cwd: root, timeout: 60_000, env, tmpBase: gitDiffTmpBase(root) });
+    const got = gitDiffPatchId(args, { cwd: root, timeout: 60_000, env });
     expect(got).toEqual({ ok: true, patchId: expectedId });
     const empty = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', 'HEAD', 'HEAD'], { cwd: root, timeout: 60_000, env });
     expect(empty).toEqual({ ok: true, patchId: '' });
