@@ -1,0 +1,1 @@
+- **Restore the fix-rate null result in the README Measured section:** Restored the November 2026 everyday-bug and security-fix benchmark bullet (58 of 100 with gstack vs 61 of 99 without on Claude Opus 5.5, and 29 of 60 on both for security fixes) with its date stamp, caveats, and links to the published results and correction in `gstack-evals`.
