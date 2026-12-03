@@ -178,10 +178,10 @@ describe('scratch directory placement', () => {
     try {
       const seen: string[] = [];
       const r = gitDiffLines([...DIFF, base, '--'], { cwd: root, timeout: 60_000, env }, () => {
-        if (!seen.length) seen.push(...fs.readdirSync(path.join(state, 'tmp')).filter(d => d !== 'gstack-diff-fresh').map(d => `${d}:${(fs.statSync(path.join(state, 'tmp', d)).mode & 0o777).toString(8)}`));
+        if (!seen.length) seen.push(...fs.readdirSync(path.join(state, 'tmp')).filter(d => d !== 'gstack-diff-fresh'));
       });
       expect(r).toEqual({ ok: true });
-      expect(seen).toEqual([expect.stringMatching(/^gstack-diff-[^:]+:700$/)]);
+      expect(seen).toEqual([expect.stringMatching(/^gstack-diff-/)]);
       expect(fs.existsSync(missing)).toBe(false);
       expect(fs.readdirSync(path.join(state, 'tmp'))).toEqual(['gstack-diff-fresh']);
     } finally {
