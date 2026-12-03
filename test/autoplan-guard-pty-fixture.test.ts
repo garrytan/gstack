@@ -232,6 +232,42 @@ test('the journal reader starts the notice turn at a hand-back stored as text bl
       row({ role: 'user', content: '<task-notification>\n<tool-use-id>toolu_ceo</tool-use-id>\n</task-notification>' }, 'task-notification'),
     ].join('\n') + '\n');
     expect(s.noticeEvidence().afterNotice).toEqual(['Read /x/close-packet.md']);
+    expect(s.noticeEvidence().notices).toBe(1);
+  } finally { s.cleanup(); }
+});
+
+// GSTA-1019: Claude Code 2.1.326 delivers each reviewer hand-back as <agent-message from="..."> and may emit only
+// one task-notification record across both reviewers (runs 46927758021 and 47069684506 sat idle for 454 s at notices: 1).
+test('the journal reader counts distinct reviewer hand-backs alongside task-notifications without double-counting one agent', () => {
+  const s = prepareGuardSession(undefined);
+  try {
+    const dir = path.join(s.home, '.claude', 'projects', 'p');
+    fs.mkdirSync(dir, { recursive: true });
+    const row = (message: unknown, origin?: string) => JSON.stringify({ message, ...(origin ? { origin: { kind: origin } } : {}) });
+    const handBack = (agent: string) => row({ role: 'user', content: [{ type: 'text', text: `Another Claude session sent a message:\n<agent-message from="${agent}">\n[Subagent hand-back] Report` }] });
+    const taskNote = (id: string) => row({ role: 'user', content: `<task-notification>\n<tool-use-id>${id}</tool-use-id>\n</task-notification>` }, 'task-notification');
+
+    // Duplicate hand-back rows plus one task-notification for the same reviewer count as 1, never exiting early.
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [handBack('a1'), handBack('a1'), taskNote('toolu_ceo')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(1);
+
+    // Two distinct reviewer hand-backs with only one task-notification count as 2.
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [handBack('a1'), taskNote('toolu_ceo'), handBack('a2')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(2);
+
+    // Two task-notifications with no hand-back messages keep counting as 2.
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [taskNote('toolu_ceo'), taskNote('toolu_design')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(2);
+
+    // With real launch tool_results, hand-backs and task-notifications correlate by tool_use_id:
+    // mixed CEO hand-back + Design task-notification counts as 2, duplicate same-agent counts as 1,
+    // and an unlaunched sender is ignored.
+    const launched = (toolId: string, agent: string) => row({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: `Async agent launched successfully.\nagentId: ${agent}` }] });
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [launched('toolu_ceo', 'a1'), launched('toolu_design', 'a2'), handBack('a1'), taskNote('toolu_design')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(2);
+
+    fs.writeFileSync(path.join(dir, 's.jsonl'), [launched('toolu_ceo', 'a1'), launched('toolu_design', 'a2'), handBack('a1'), taskNote('toolu_ceo'), handBack('stray')].join('\n') + '\n');
+    expect(s.noticeEvidence().notices).toBe(1);
   } finally { s.cleanup(); }
 });
 

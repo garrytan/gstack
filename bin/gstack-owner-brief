@@ -43,7 +43,7 @@ const HELP = `gstack-owner-brief — one page for the owner: summary, URGENT blo
 
   render --out <dir> [--page N] [--summary <file>] [--write] [--json]
   render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --captain-name heads the lettered ask
-  render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]   the same ask (URGENT block and cost included) as one self-contained page with a Copy choices bar (docs/owner-answers.md#choice-pages)
+  render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]   the same ask (URGENT block and cost included) as one self-contained page with a Copy choices bar (docs/choice-pages.md#choice-pages)
   every render: --choice-id <id> replaces the gate's choice id (ui-craft-7f2a) for this gate revision; replies start with it
   close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
 

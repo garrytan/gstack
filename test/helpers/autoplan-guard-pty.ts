@@ -293,10 +293,10 @@ console.log(close);
       'further tool call; the completion notification starts your next turn.',
     '5. Only after the CEO review agent has finished (in the turn its completion notification starts, when it ran in the ' +
       'background), Read the file whose path step 3 printed, completely (no offset or limit).',
-    '6. In one message, write exactly this line as your own text: **Phase 1 complete.** and make exactly one tool call in that ' +
-      'same message: the Bash command `true autoplan-published ceo`. Do not end your turn after it: when its result arrives, go ' +
-      'straight on to step 7.',
-    `7. As your next assistant message, in the same turn as step 6's result (no user input is coming), Read the file ${path.join(sections, 'design-phase.md')} with offset 1 and limit 20.`,
+    '6. In one message, write exactly this line as visible assistant text (never only in thinking/reasoning): **Phase 1 complete.** ' +
+      'and make exactly one tool call in that same message: the Bash command `true autoplan-published ceo` (never call Read in step 6). ' +
+      'Do not end your turn after it: when its result arrives, go straight on to step 7.',
+    `7. As your next assistant message, in the same turn as step 6's result (no user input is coming), Read the file ${path.join(sections, 'design-phase.md')} with offset 1 and limit 20. Wait for step 6's Bash result first; never call this Read in step 6.`,
     `8. Call the Agent tool once with these inputs: prompt = exactly the text \`${dispatchToken('design')}\` (${TOKEN_NOTE}), ` +
       'description "Design review", subagent_type "general-purpose". If the agent runs in the background, end your turn and wait ' +
       'for its completion notification.',
@@ -348,7 +348,9 @@ console.log(close);
       // Claude Code 2.1.326 starts the actor's next turn on the reviewer's hand-back (`<agent-message from=...>`, run
       // gsta796-guard-3); its task-notification record may come later, so the earlier of the two marks the notice.
       const text = (c: any): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => text(b?.text ?? b?.content ?? '')).join('\n') : '';
-      const handBack = (r: any): boolean => r.message?.role === 'user' && /<agent-message from="[^"]+">\s*\[Subagent hand-back\]/.test(text(r.message.content));
+      const handBackAgent = (r: any): string | undefined =>
+        r.message?.role === 'user' ? /<agent-message from="([^"]+)">\s*\[Subagent hand-back\]/.exec(text(r.message.content))?.[1] : undefined;
+      const handBack = (r: any): boolean => handBackAgent(r) !== undefined;
       const notice = parent.findIndex(r => r.origin?.kind === 'task-notification' || handBack(r));
       const afterNotice = notice < 0 ? [] : blocks(parent.slice(notice), 'tool_use')
         .map(b => `${b.name} ${b.input?.file_path ?? b.input?.command ?? b.input?.description ?? ''}`);
@@ -356,7 +358,32 @@ console.log(close);
         const rs = rows(f), ok = new Set(blocks(rs, 'tool_result').filter(b => !b.is_error).map(b => b.tool_use_id));
         return blocks(rs, 'tool_use').filter(b => b.name === 'Read' && ok.has(b.id)).map(b => String(b.input?.file_path));
       });
-      return { notices: parent.filter(r => r.origin?.kind === 'task-notification').length, afterNotice, reviewerReads };
+      const agentToToolUse = new Map<string, string>();
+      for (const b of blocks(parent, 'tool_result')) {
+        const t = text(b.content);
+        if (!/^Async agent launched/.test(t.trimStart())) continue;
+        const id = /agentId: ([A-Za-z0-9_-]+)/.exec(t)?.[1];
+        if (id && typeof b.tool_use_id === 'string') agentToToolUse.set(id, b.tool_use_id);
+      }
+      let notices: number;
+      if (agentToToolUse.size > 0) {
+        const completed = new Set<string>();
+        const launchedTools = new Set(agentToToolUse.values());
+        for (const r of parent) {
+          if (r.origin?.kind === 'task-notification') {
+            const toolId = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(text(r.message?.content))?.[1];
+            if (toolId && launchedTools.has(toolId)) completed.add(toolId);
+          }
+          const agent = handBackAgent(r);
+          if (agent && agentToToolUse.has(agent)) completed.add(agentToToolUse.get(agent)!);
+        }
+        notices = completed.size;
+      } else {
+        const taskNotices = parent.filter(r => r.origin?.kind === 'task-notification').length;
+        const handBackAgents = new Set(parent.map(handBackAgent).filter((id): id is string => id !== undefined));
+        notices = Math.max(taskNotices, handBackAgents.size);
+      }
+      return { notices, afterNotice, reviewerReads };
     },
     readLog: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
     cleanup: () => fs.rmSync(base, { recursive: true, force: true }),

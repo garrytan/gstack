@@ -219,5 +219,5 @@ review bounces, 2+ failed `gstack-first-use` checks, or >=150M own tokens / >2h 
   `build_model` and scoped parallel slices to `parallel_slice_model` (never put `gemini-4-carbon` in coding loops).
 - **Tier 2 (mid-flight):** escalate in place to bounded `build_model` (plus `review_model` when `review_cross_family: true`) carrying the prior failure log and passing `--hops <next_hops>` on each re-check.
 - **Guardrails:** `$25-$100` per escalated leg (`cap_usd`), max 2 hops (`hops >= 2` refuses), eval subjects are always
-  immune (`GSTACK_EVAL_SUBJECT=1` or `--eval-subject`), tag PRs `escalated:hard|broken|mission-critical`, and opt out
-  with `gstack-config set auto_escalate off` or `GSTACK_AUTO_ESCALATE=off` (`docs/model-policy.md#auto-escalation`).
+  immune (`GSTACK_EVAL_SUBJECT=1` or `--eval-subject`), and tag PRs `escalated:hard|broken|mission-critical`. Auto-escalation
+  defaults to `off` until measured; opt in with `gstack-config set auto_escalate on` or `GSTACK_AUTO_ESCALATE=on` (`docs/model-policy.md#auto-escalation`).

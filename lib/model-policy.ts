@@ -279,7 +279,7 @@ export function parseModelPolicyConfig(text: string, configPath: string): ModelP
     exists: true,
     planReviewTier: { value: planReviewTier ?? 'frontier', key: 'plan_review_tier', origin: planReviewTier ? 'config' : 'default', path: configPath },
     implementationTier: { value: implementationTier ?? 'smart', key: 'implementation_tier', origin: implementationTier ? 'config' : 'default', path: configPath },
-    autoEscalate: { value: autoEscalate ?? 'on', key: AUTO_ESCALATE_KEY, origin: autoEscalate ? 'config' : 'default', path: configPath },
+    autoEscalate: { value: autoEscalate ?? 'off', key: AUTO_ESCALATE_KEY, origin: autoEscalate ? 'config' : 'default', path: configPath },
     overrides: {
       anthropic: { frontier: configValue('model_frontier_claude'), smart: configValue('model_smart_claude') },
       openai: { frontier: configValue('model_frontier_openai'), smart: configValue('model_smart_openai') },

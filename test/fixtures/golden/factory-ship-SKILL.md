@@ -52,7 +52,7 @@ STOP blocks advancement until the stated repair/resume route clears; answer ever
 
 **Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1's carry binds a receipt to HEAD; Steps 12, 17 and 19 prevent duplicate bumps, pushes and PRs, never verification. Keep one private Markdown invocation record outside the tree.
 
-**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks a pass (`NO FINDINGS` is complete; 2-round cap under `frozen`). An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Auto-escalation: `gstack-models classify --git-diff --base origin/<base>` (bounded by `gstack-ship-budget` / `cap_usd` 25–100 USD/leg, `max_hops: 2`). **Budget:** `--token-cap` / `--resume` / `--continue` → `gstack-ship-budget start`, `check` (obey `verdict=`), `close`, and read `sections/budget-handoff.md`.
+**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks a pass (`NO FINDINGS` is complete; 2-round cap under `frozen`). An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Auto-escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (`gstack-ship-budget` / `cap_usd` 25–100 USD/leg, `max_hops: 2`). **Budget:** `--token-cap` / `--resume` / `--continue` → `gstack-ship-budget start`, `check` (obey `verdict=`), `close`, and read `sections/budget-handoff.md`.
 
 ## Section index — Read each section when its situation applies
 

@@ -46,6 +46,10 @@ function fixture(configYaml?: string, extraEnv: Record<string, string> = {}) {
   return { root, state, home, env };
 }
 
+function enabledFixture(extraEnv: Record<string, string> = {}) {
+  return fixture('auto_escalate: on\n', extraEnv);
+}
+
 function runModelsCli(args: string[], env: Record<string, string>, cwd = ROOT) {
   const result = spawnSync(process.execPath, [MODELS_BIN, ...args], {
     cwd,
@@ -111,7 +115,7 @@ describe('Tier 1 preflight triggers', () => {
     ['github workflow release gate', ['.github/workflows/release-gate.yml'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
     ['prod terraform infra', ['infra/prod/vpc.tf'], 'risk_surface:prod_p0_red_main', 'escalated:mission-critical'],
   ] as const)('%s triggers tier1_preflight', (_label, paths, expectedTrigger, expectedTag: EscalationTag) => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const res = classifyEscalation({ paths, providers: ['anthropic', 'openai', 'google'] }, { env });
     expect(res.escalate).toBe(true);
     expect(res.tier).toBe('tier1_preflight');
@@ -123,7 +127,7 @@ describe('Tier 1 preflight triggers', () => {
   });
 
   test('>10-file cross-system refactor triggers escalated:hard, while <=10 files does not', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const tenFiles = [
       ...Array.from({ length: 5 }, (_, i) => `src/api/route-${i}.ts`),
       ...Array.from({ length: 5 }, (_, i) => `src/worker/job-${i}.ts`),
@@ -141,7 +145,7 @@ describe('Tier 1 preflight triggers', () => {
   });
 
   test('explicit tags (hard, p0, mission-critical) and prod/red-main flags escalate', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const hard = classifyEscalation({ tags: ['hard'] }, { env });
     expect(hard).toMatchObject({ escalate: true, tier: 'tier1_preflight', trigger: 'explicit_tag:hard', tag: 'escalated:hard' });
 
@@ -158,28 +162,28 @@ describe('Tier 1 preflight triggers', () => {
 
 describe('Tier 2 mid-flight triggers', () => {
   test('consecutive CI/test fix failures >=2 escalate, 1 does not', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyEscalation({ ciFailures: 1 }, { env }).escalate).toBe(false);
     const out = classifyEscalation({ ciFailures: 2 }, { env });
     expect(out).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'ci_test_failures', tag: 'escalated:broken' });
   });
 
   test('/review bounces >=2 escalate, 1 does not', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyEscalation({ reviewBounces: 1 }, { env }).escalate).toBe(false);
     const out = classifyEscalation({ reviewBounces: 2 }, { env });
     expect(out).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'review_bounces', tag: 'escalated:broken' });
   });
 
   test('gstack-first-use failures >=2 escalate, 1 does not', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyEscalation({ firstUseFailures: 1 }, { env }).escalate).toBe(false);
     const out = classifyEscalation({ firstUseFailures: 2 }, { env });
     expect(out).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'first_use_failures', tag: 'escalated:broken' });
   });
 
   test('token stall >=150M and runtime stall >2h escalate without green repro and stay quiet with green repro', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyEscalation({ ownTokens: 149_999_999, greenRepro: false }, { env }).escalate).toBe(false);
     expect(classifyEscalation({ ownTokens: 150_000_000, greenRepro: true }, { env }).escalate).toBe(false);
     const tok = classifyEscalation({ ownTokens: 150_000_000, greenRepro: false }, { env });
@@ -194,7 +198,7 @@ describe('Tier 2 mid-flight triggers', () => {
 
 describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
   test('all 4 primary provider fallback modes produce exact expected model assignments', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
 
     const multi = classifyEscalation({ paths: ['src/auth/session.ts'], providers: ['anthropic', 'openai', 'google'] }, { env });
     expect(multi).toMatchObject({
@@ -241,13 +245,13 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
   });
 
   test('environment detection recognizes Capy multi-provider and single-provider setups', () => {
-    const capy = fixture(undefined, { GSTACK_CAPY: '1' });
+    const capy = enabledFixture({ GSTACK_CAPY: '1' });
     expect(classifyEscalation({ tags: ['hard'] }, { env: capy.env }).provider_mode).toBe('multi_provider');
 
-    const anthropicOnly = fixture(undefined, { ANTHROPIC_API_KEY: 'placeholder' });
+    const anthropicOnly = enabledFixture({ ANTHROPIC_API_KEY: 'placeholder' });
     expect(classifyEscalation({ tags: ['hard'] }, { env: anthropicOnly.env }).provider_mode).toBe('claude_only');
 
-    const openaiOnly = fixture(undefined, { OPENAI_API_KEY: 'placeholder' });
+    const openaiOnly = enabledFixture({ OPENAI_API_KEY: 'placeholder' });
     expect(classifyEscalation({ tags: ['hard'] }, { env: openaiOnly.env }).provider_mode).toBe('codex_only');
 
     expect(detectAvailableProviders({ CLAUDECODE: '1', OPENAI_API_KEY: 'placeholder' })).toEqual(['anthropic', 'openai']);
@@ -257,9 +261,9 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
     expect(detectAvailableProviders({ CODEX_THREAD_ID: 't1', GEMINI_API_KEY: 'placeholder' })).toEqual(['openai', 'google']);
     expect(detectAvailableProviders({ CLAUDECODE: '1', CODEX_API_KEY: 'placeholder' })).toEqual(['anthropic', 'openai']);
     expect(detectAvailableProviders({ CLAUDE_CODE_USE_BEDROCK: '1' })).toEqual([]);
-    const bedrockOnly = fixture(undefined, { CLAUDE_CODE_USE_BEDROCK: '1' });
+    const bedrockOnly = enabledFixture({ CLAUDE_CODE_USE_BEDROCK: '1' });
     expect(classifyEscalation({ tags: ['p0'] }, { env: bedrockOnly.env })).toMatchObject({ escalate: false, reason: 'custom_provider_endpoint' });
-    const claudeSubWithGemini = fixture(undefined, { CLAUDECODE: '1', GEMINI_API_KEY: 'placeholder' });
+    const claudeSubWithGemini = enabledFixture({ CLAUDECODE: '1', GEMINI_API_KEY: 'placeholder' });
     expect(classifyEscalation({ tags: ['p0'] }, { env: claudeSubWithGemini.env })).toMatchObject({
       provider_mode: 'anthropic_google',
       build_model: 'claude-fable-5-2',
@@ -287,7 +291,7 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
 
 describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunity', () => {
   test('max_hops <= 2 refuses escalation when hops >= 2', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyEscalation({ tags: ['p0'], hops: 0 }, { env }).escalate).toBe(true);
     expect(classifyEscalation({ tags: ['p0'], hops: 1 }, { env }).escalate).toBe(true);
     for (const hops of [2, 3, 5]) {
@@ -308,7 +312,7 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
   });
 
   test('cap_usd stays within [$25, $100] per escalated leg and CLI rejects out-of-range caps', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     expect(classifyCli(['--tag', 'hard', '--cap-usd', '25'], env).out.cap_usd).toBe(25);
     expect(classifyCli(['--tag', 'hard', '--cap-usd', '60'], env).out.cap_usd).toBe(60);
     expect(classifyCli(['--tag', 'hard', '--cap-usd', '100'], env).out.cap_usd).toBe(100);
@@ -316,14 +320,22 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
     expect(runModelsCli(['classify', '--tag', 'hard', '--cap-usd', '101'], env).code).toBe(2);
   });
 
-  test('auto_escalate defaults to on and honors config off and GSTACK_AUTO_ESCALATE=off', () => {
+  test('auto_escalate defaults to off and honors config on/off and GSTACK_AUTO_ESCALATE=on/off', () => {
     const clean = fixture();
-    expect(readModelPolicyConfig({ env: clean.env }).autoEscalate.value).toBe('on');
-    expect(resolveAutoEscalate({ env: clean.env })).toMatchObject({ value: 'on', source: 'default' });
+    expect(readModelPolicyConfig({ env: clean.env }).autoEscalate.value).toBe('off');
+    expect(resolveAutoEscalate({ env: clean.env })).toMatchObject({ value: 'off', source: 'default' });
+    const outDefault = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'] }, { env: clean.env });
+    expect(outDefault).toMatchObject({ escalate: false, tier: 'none', tag: null, reason: 'auto_escalate_disabled' });
 
-    const cfgOff = fixture('auto_escalate: off\n');
-    const outCfg = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'] }, { env: cfgOff.env });
-    expect(outCfg).toMatchObject({ escalate: false, tier: 'none', tag: null, reason: 'auto_escalate_disabled' });
+    const cfgOn = fixture('auto_escalate: on\n');
+    expect(resolveAutoEscalate({ env: cfgOn.env })).toMatchObject({ value: 'on', source: 'config' });
+    const outCfgOn = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'], providers: ['anthropic', 'openai', 'google'] }, { env: cfgOn.env });
+    expect(outCfgOn).toMatchObject({ escalate: true, tier: 'tier1_preflight', tag: 'escalated:mission-critical' });
+
+    const envOn = fixture('auto_escalate: off\n', { GSTACK_AUTO_ESCALATE: 'on' });
+    expect(resolveAutoEscalate({ env: envOn.env })).toMatchObject({ value: 'on', source: 'env' });
+    const outEnvOn = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'], providers: ['anthropic', 'openai', 'google'] }, { env: envOn.env });
+    expect(outEnvOn).toMatchObject({ escalate: true, tier: 'tier1_preflight', tag: 'escalated:mission-critical' });
 
     const envOff = fixture('auto_escalate: on\n', { GSTACK_AUTO_ESCALATE: 'off' });
     const outEnv = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'] }, { env: envOff.env });
@@ -340,6 +352,7 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
     expect(badClassifyDoc.ok).toBe(false);
     expect(badClassifyDoc.decision).toBeUndefined();
     expect(badClassifyDoc.errors[0]).toMatchObject({ reason: 'invalid_auto_escalate', key: 'GSTACK_AUTO_ESCALATE' });
+    expect(badClassifyDoc.errors[0].repair).toEqual(['unset GSTACK_AUTO_ESCALATE', 'export GSTACK_AUTO_ESCALATE=off']);
 
     const badResolve = modelsMain(['resolve', '--role', 'escalation', '--json'], badEnv);
     expect(badResolve.code).toBe(1);
@@ -347,7 +360,7 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
   });
 
   test('detectAvailableProviders checks ~/.codex/auth.json for Codex CLI login', () => {
-    const { root, env } = fixture(undefined, { CLAUDECODE: '1' });
+    const { root, env } = enabledFixture({ CLAUDECODE: '1' });
     expect(detectAvailableProviders(env)).toEqual(['anthropic']);
     const codexDir = path.join(root, 'home', '.codex');
     fs.mkdirSync(codexDir, { recursive: true });
@@ -365,19 +378,19 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
   test('strict eval-subject immunity ALWAYS returns escalate: false with reason eval_subject_immune', () => {
     const severeArgs = ['--paths', 'src/auth/jwt.ts,src/billing/stripe.ts', '--p0', '--red-main', '--ci-failures', '5', '--tokens-m', '300'];
 
-    const byFlag = classifyCli([...severeArgs, '--eval-subject'], fixture().env);
+    const byFlag = classifyCli([...severeArgs, '--eval-subject'], enabledFixture().env);
     expect(byFlag.code).toBe(0);
     expect(byFlag.out).toMatchObject({ escalate: false, tier: 'none', trigger: null, audit_models: [], build_model: null, review_model: null, tag: null, reason: 'eval_subject_immune' });
 
-    const byEnv = classifyCli(severeArgs, fixture(undefined, { GSTACK_EVAL_SUBJECT: '1' }).env);
+    const byEnv = classifyCli(severeArgs, enabledFixture({ GSTACK_EVAL_SUBJECT: '1' }).env);
     expect(byEnv.code).toBe(0);
     expect(byEnv.out).toMatchObject({ escalate: false, reason: 'eval_subject_immune' });
 
-    const byRunId = classifyCli(severeArgs, fixture(undefined, { EVALS_RUN_ID: 'eval-run-42' }).env);
+    const byRunId = classifyCli(severeArgs, enabledFixture({ EVALS_RUN_ID: 'eval-run-42' }).env);
     expect(byRunId.code).toBe(0);
     expect(byRunId.out).toMatchObject({ escalate: false, reason: 'eval_subject_immune' });
 
-    const byEvalDir = classifyCli(severeArgs, fixture(undefined, { GSTACK_EVAL_DIR: '/tmp/eval-out' }).env);
+    const byEvalDir = classifyCli(severeArgs, enabledFixture({ GSTACK_EVAL_DIR: '/tmp/eval-out' }).env);
     expect(byEvalDir.code).toBe(0);
     expect(byEvalDir.out).toMatchObject({ escalate: false, reason: 'eval_subject_immune' });
   });
@@ -392,7 +405,7 @@ describe('zero false escalation on routine low-risk and docs diffs', () => {
     ['12 files inside one single subsystem', Array.from({ length: 12 }, (_, i) => `src/components/Card${i}.tsx`)],
     ['15 documentation files across directories', Array.from({ length: 15 }, (_, i) => `docs/guides/page-${i}.md`)],
   ])('%s does not escalate', (_label, paths) => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const out = classifyEscalation({ paths, providers: ['anthropic', 'openai', 'google'] }, { env });
     expect(out).toMatchObject({
       tier: 'none',
@@ -411,7 +424,7 @@ describe('zero false escalation on routine low-risk and docs diffs', () => {
 
 describe('CLI integration: deterministic JSON schema, --input, --git-diff, resolve --role escalation, gstack-config', () => {
   test('classify stdout contains the exact deterministic schema keys and writes nothing', () => {
-    const { root, state, env } = fixture();
+    const { root, state, env } = enabledFixture();
     const before = fs.readdirSync(state).sort();
     const { code, out } = classifyCli(['--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], env, root);
     expect(code).toBe(0);
@@ -422,7 +435,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('--input parses snake_case JSON and merges CLI flag overrides', () => {
-    const { root, env } = fixture();
+    const { root, env } = enabledFixture();
     const inputPath = path.join(root, 'case.json');
     fs.writeFileSync(inputPath, JSON.stringify({
       changed_paths: ['src/billing/invoice.ts'],
@@ -444,7 +457,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('--git-diff --base reads committed and uncommitted paths from a standalone git repo', () => {
-    const { root, env } = fixture();
+    const { root, env } = enabledFixture();
     const repo = path.join(root, 'repo');
     fs.mkdirSync(repo, { recursive: true });
     const git = (args: string[]) => {
@@ -482,7 +495,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(parsed.ok).toBe(true);
     expect(parsed.escalation).toMatchObject({
       role: 'escalation',
-      auto_escalate: 'on',
+      auto_escalate: 'off',
+      auto_escalate_source: 'default',
       provider_mode: 'multi_provider',
       audit_models: ['claude-fable-5-2', 'gpt-6.2-astra', 'gemini-4-carbon'],
       build_model: 'claude-fable-5-2',
@@ -494,10 +508,16 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
 
   test.skipIf(process.platform === 'win32')('gstack-config auto_escalate and Google agent_model families round-trip and reject invalid writes', () => {
     const { env, state } = fixture();
-    expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'on' });
-    expect(runConfigCli(['set', 'auto_escalate', 'off'], env).code).toBe(0);
     expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'off' });
     expect(classifyCli(['--tag', 'p0'], env).out).toMatchObject({ escalate: false, reason: 'auto_escalate_disabled' });
+
+    expect(runConfigCli(['set', 'auto_escalate', 'on'], env).code).toBe(0);
+    expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'on' });
+    expect(classifyCli(['--tag', 'p0', '--providers', 'anthropic,openai,google'], env).out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      tag: 'escalated:mission-critical',
+    });
 
     const before = fs.readFileSync(path.join(state, 'config.yaml'), 'utf8');
     const bad = runConfigCli(['set', 'auto_escalate', 'maybe'], env);
@@ -506,7 +526,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(fs.readFileSync(path.join(state, 'config.yaml'), 'utf8')).toBe(before);
 
     expect(runConfigCli(['unset', 'auto_escalate'], env).code).toBe(0);
-    expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'on' });
+    expect(runConfigCli(['get', 'auto_escalate'], env)).toMatchObject({ code: 0, stdout: 'off' });
+    expect(classifyCli(['--tag', 'p0'], env).out).toMatchObject({ escalate: false, reason: 'auto_escalate_disabled' });
 
     expect(runConfigCli(['set', 'agent_model', 'neon'], env).code).toBe(0);
     const badCarbon = runConfigCli(['set', 'agent_model', 'carbon'], env);
@@ -527,14 +548,14 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('bare classify with no inputs returns reason no_inputs instead of no_escalation_trigger', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const res = classifyCli([], env);
     expect(res.code).toBe(0);
     expect(res.out).toMatchObject({ escalate: false, tier: 'none', trigger: null, reason: 'no_inputs' });
   });
 
   test('--git-diff handles paths with spaces and non-ASCII characters without quoting corruption', () => {
-    const { root, env } = fixture();
+    const { root, env } = enabledFixture();
     const repo = path.join(root, 'repo-utf8');
     fs.mkdirSync(repo, { recursive: true });
     const git = (args: string[]) => {
@@ -555,7 +576,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('provider-qualified *_id fields, cross-family review_model for Codex builders, fractional cap floor, and env opt-out over malformed config', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const codexMulti = classifyEscalation({
       paths: ['src/auth/jwt.ts'],
       providers: ['anthropic', 'openai', 'google'],
@@ -600,7 +621,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('staged and committed renames preserve both source and destination risk paths', () => {
-    const { root, env } = fixture();
+    const { root, env } = enabledFixture();
     const repo = path.join(root, 'repo-rename');
     fs.mkdirSync(path.join(repo, 'src', 'auth'), { recursive: true });
     fs.mkdirSync(path.join(repo, 'src', 'core'), { recursive: true });
@@ -629,7 +650,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('tracked .gstack gate policies trigger storage_sync_merge, custom OPENAI endpoints fail closed, and dash-prefixed --base is rejected', () => {
-    const { root, env } = fixture();
+    const { root, env } = enabledFixture();
     for (const gatePath of ['.gstack/ship-policy.json', '.gstack/pregate.json']) {
       const gate = classifyEscalation({ paths: [gatePath], providers: ['anthropic', 'openai', 'google'] }, { env });
       expect(gate).toMatchObject({
@@ -643,7 +664,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     const billingCheckout = classifyEscalation({ paths: ['src/stripe-checkout/handler.ts'], providers: ['anthropic', 'openai'] }, { env });
     expect(billingCheckout).toMatchObject({ escalate: true, trigger: 'risk_surface:money_billing' });
 
-    const customOpenAIEnv = fixture(undefined, { OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: 'https://proxy.example.com/v1' }).env;
+    const customOpenAIEnv = enabledFixture({ OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: 'https://proxy.example.com/v1' }).env;
     expect(detectAvailableProviders(customOpenAIEnv)).toEqual([]);
     expect(classifyEscalation({ paths: ['src/auth/jwt.ts'] }, { env: customOpenAIEnv })).toMatchObject({
       escalate: false,
@@ -662,7 +683,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('high-risk spend/budget/pricing/preflight/lease/containment/crypto/archive paths escalate while routine/test paths stay quiet', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const cases: Array<[string, string]> = [
       ['lib/ship-budget.ts', 'risk_surface:money_billing'],
       ['lib/ship-preflight.ts', 'risk_surface:storage_sync_merge_gate'],
@@ -698,7 +719,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('domain risk tags escalate as mission-critical', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     for (const tag of ['security', 'auth', 'billing', 'money', 'storage', 'migration', 'migrations', 'critical']) {
       const out = classifyEscalation({ tags: [tag], paths: ['src/trial/env.ts'] }, { env });
       expect(out, tag).toMatchObject({
@@ -711,7 +732,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('agent-loaded skill/prompt Markdown counts as code while human docs and wiki stay excluded', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
     const spendTemplates = classifyEscalation({
       paths: [
         'captain/templates/CREW.md',
@@ -767,7 +788,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
   });
 
   test('2-provider anthropic,google and openai,google with --builder-provider google never route review to google', () => {
-    const { env } = fixture();
+    const { env } = enabledFixture();
 
     const agGoogle = classifyEscalation({
       paths: ['src/auth/jwt.ts'],
