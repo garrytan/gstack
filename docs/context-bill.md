@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,185 tok) | 89.1 KB (~21,843 tok) | ~2,733 tok | ~2,746 tok (`/office-hours`) | 1.1 MB (~304,617 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,511 tok) | 1.1 MB (~279,108 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) | 1.7 MB (~438,478 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,696 tok) | 1.2 MB (~300,951 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) | 2.8 MB (~743,095 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 52 | 25.4 KB (~6,511 tok) | 1.1 MB (~279,165 tok) | ~4,529 tok | ~18,832 tok (`/design-review`) | 1.7 MB (~438,535 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 62 | 33.9 KB (~8,696 tok) | 1.2 MB (~301,008 tok) | ~3,789 tok | ~18,832 tok (`/design-review`) | 2.8 MB (~743,152 tok) | ~90,900 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,440 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,511 tok, 75%).
 
@@ -79,7 +79,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/benchmark` | opt-in | 402 B (~101 tok) | 25.6 KB (~6,217 tok) | 29.2 KB (~7,177 tok); +1 section | ~62,170 tok | ~155,425 tok | pending counted run |
 | `/gstack-upgrade` | opt-in | 285 B (~71 tok) | 23.5 KB (~5,726 tok) | 23.5 KB (~5,726 tok) | ~57,260 tok | ~143,150 tok | pending counted run |
 | `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,433 tok) | 22.3 KB (~5,433 tok) | ~54,330 tok | ~135,825 tok | pending counted run |
-| `/context-restore` | opt-in | 458 B (~115 tok) | 21.5 KB (~5,265 tok); +1.4 KB preamble | 28.2 KB (~7,005 tok); +1 section | ~52,650 tok | ~131,625 tok | pending counted run |
+| `/context-restore` | opt-in | 458 B (~115 tok) | 21.8 KB (~5,322 tok); +1.4 KB preamble | 28.4 KB (~7,062 tok); +1 section | ~53,220 tok | ~133,050 tok | pending counted run |
 | `/document-generate` | opt-in | 554 B (~139 tok) | 20.5 KB (~5,012 tok); +1.4 KB preamble | 20.5 KB (~5,012 tok) | ~50,120 tok | ~125,300 tok | pending counted run |
 | `/skillify` | opt-in | 435 B (~109 tok) | 19.9 KB (~4,864 tok); +1.4 KB preamble | 19.9 KB (~4,864 tok) | ~48,640 tok | ~121,600 tok | pending counted run |
 | `/setup-deploy` | opt-in | 395 B (~99 tok) | 19.7 KB (~4,812 tok); +1.4 KB preamble | 19.7 KB (~4,812 tok) | ~48,120 tok | ~120,300 tok | pending counted run |

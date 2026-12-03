@@ -143,28 +143,24 @@ else
     # the current branch has no checkpoint, the full newest-first set is used.
     # CURRENT_BRANCH may be pre-set (tests); otherwise resolve it from git.
     : "${CURRENT_BRANCH:=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)}"
-    SAME=""; OTHER=""
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      b=$(grep -m1 '^branch:' "$f" 2>/dev/null | sed 's/^branch:[[:space:]]*//')
-      if [ -n "$CURRENT_BRANCH" ] && [ "$b" = "$CURRENT_BRANCH" ]; then
-        SAME="${SAME}${f}
-"
-      else
-        OTHER="${OTHER}${f}
-"
-      fi
-    done <<EOF
-$ALL
-EOF
+    # One awk reads each file's first `branch:` line. A grep+sed pair per file
+    # took ~13 s for 200 files where process spawns are slow (Git Bash on Windows).
+    ORDERED=$(printf '%s\n' "$ALL" | CURRENT_BRANCH="$CURRENT_BRANCH" awk '
+      $0 == "" { next }
+      { f = $0; b = ""
+        while ((getline l < f) > 0) if (l ~ /^branch:/) { b = l; sub(/^branch:[[:space:]]*/, "", b); break }
+        close(f)
+        if (ENVIRON["CURRENT_BRANCH"] != "" && b == ENVIRON["CURRENT_BRANCH"]) same = same f "\n"
+        else other = other f "\n" }
+      END { printf "%s%s", same, other }')
     # Identity check: only checkpoints stamped with THIS project's
     # identity are candidates for "latest". Unstamped (older) checkpoints are
     # trusted unless the directory demonstrably holds another project's files.
-    CLASSIFIED=$(printf '%s%s' "$SAME" "$OTHER" | grep -v '^[[:space:]]*$' \
+    CLASSIFIED=$(printf '%s\n' "$ORDERED" | grep -v '^[[:space:]]*$' \
       | ~/.claude/skills/gstack/bin/gstack-slug --classify-checkpoints 2>/dev/null)
     if [ -z "$CLASSIFIED" ]; then
       echo "IDENTITY_CHECK_FAILED"
-      printf '%s%s' "$SAME" "$OTHER" | grep -v '^[[:space:]]*$' | head -20 | sed 's/^/UNVERIFIED /'
+      printf '%s\n' "$ORDERED" | grep -v '^[[:space:]]*$' | head -20 | sed 's/^/UNVERIFIED /'
     else
       FOREIGN_N=$(printf '%s\n' "$CLASSIFIED" | grep -c '^foreign' || true)
       VERIFIED=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' -v f="$FOREIGN_N" \
