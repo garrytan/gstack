@@ -628,7 +628,7 @@ Storage stays intact by default. With explicit approval on a Chromium target, `-
 | `tab <id>` | Switch to tab |
 | `newtab [url] [--json]` | Open new tab; `--json` returns `{tabId, url}` for programmatic use |
 | `closetab [id]` | Close tab |
-| `tab-each <command> [args...]` | Fan out a command across every open tab; returns JSON |
+| `tab-each <command> [args...]` | Fan out a command across every open tab; returns a JSON object inside untrusted-content markers |
 | `frame <sel\|@ref\|--name n\|--url pattern\|main>` | Switch to iframe context (or back to main); clears refs |
 
 **A busy tab is not a busy daemon.** `/health` `status` is daemon liveness
@@ -690,7 +690,7 @@ This is Chromium emulating a phone on one tab, not Safari; a real device still g
 | `disconnect` | Close headed Chrome, return to headless |
 | `focus [@ref]` | Bring headed Chrome to foreground (macOS); `@ref` also scrolls into view |
 | `state save\|load <name>` | Save or load browser state (cookies + URLs) |
-| `memory [--json]` | Snapshot Bun heap + per-tab JS heap + Chromium process tree + bounded buffer sizes. Use `--json` for programmatic consumers; text mode renders sorted top-10 tabs with "and N more" tail. |
+| `memory [--json]` | Snapshot Bun heap + per-tab JS heap + Chromium process tree + bounded buffer sizes. Use `--json` for programmatic consumers (raw JSON); text mode renders sorted top-10 tabs with "and N more" tail inside untrusted-content markers. |
 
 The daemon's own stdout/stderr persists to `<project>/.gstack/browse-daemon.log`
 (append mode, rotated to `.log.1` at the size cap, single generation), with
@@ -1676,7 +1676,12 @@ $B tab-each "text"               # run "text" on every tab, return JSON
 ```
 
 `tab-each <command>` fans out a command across every open tab and returns a
-JSON array — handy for "give me the text of every tab I have open."
+JSON object `{command,args,total,results}` — handy for "give me the text of
+every tab I have open." Tab titles and URLs come from the pages, so the object
+is wrapped in `--- BEGIN/END UNTRUSTED EXTERNAL CONTENT ---` lines. A script
+parses only the text between the `--- BEGIN UNTRUSTED EXTERNAL CONTENT` line
+and the `--- END UNTRUSTED EXTERNAL CONTENT ---` line, because a session notice
+or tab-recovery warning can come before the opening marker.
 
 ### Frames
 

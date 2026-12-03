@@ -1273,6 +1273,10 @@ async function handleCommandInternalImpl(
         // Root token: basic wrapping (backward compat, Decision 2)
         result = command === 'cookies' ? wrapUntrustedContent(result, 'cookies (browser context)') : wrapUntrustedContent(result, browserManager.getCurrentUrl());
       }
+    } else if (command === 'tab-each' || (command === 'memory' && !args.includes('--json'))) {
+      // Root-only multi-tab commands echoing page-controlled tab titles/URLs; memory --json stays raw for programmatic consumers.
+      // Kept outside PAGE_CONTENT_COMMANDS so post-fan-out content filters cannot 403 after mutating subcommands already ran.
+      result = wrapUntrustedContent(result, `${command} (all open tabs)`);
     }
 
     // Activity: emit command_end (skipped for chain subcommands)
