@@ -9,6 +9,10 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { spawnSync } from 'child_process';
 import { SALIENCE_DEFAULT_ALLOWLIST } from '../scripts/brain-cache-spec';
 
 const ORIGINAL_ENV = process.env.GSTACK_SALIENCE_ALLOWLIST;
@@ -62,6 +66,27 @@ describe('salience allowlist gate', () => {
     // Should at minimum contain the curated defaults
     expect(list).toContain('projects/');
     expect(list).toContain('gstack/');
+  });
+
+  test('getSalienceAllowlist reads the salience_allowlist set in gstack-config', () => {
+    // A child bun with its own HOME, so homedir() finds a fake install whose
+    // gstack-config is a bash script. On Windows a direct spawn of it fails and
+    // the user's narrower list silently falls back to the defaults.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-salience-'));
+    try {
+      const binDir = path.join(home, '.claude', 'skills', 'gstack', 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'gstack-config'), '#!/usr/bin/env bash\nprintf "work/,decisions/\\n"\n', { mode: 0o755 });
+      const env: Record<string, string> = { ...process.env as Record<string, string>, HOME: home, USERPROFILE: home };
+      delete env.GSTACK_SALIENCE_ALLOWLIST;
+      const r = spawnSync(process.execPath, ['--no-env-file', '-e',
+        'const m = await import(process.argv[1]); console.log(JSON.stringify(m.getSalienceAllowlist()));',
+        path.join(import.meta.dir, '..', 'bin', 'gstack-brain-cache')], { env, encoding: 'utf-8', timeout: 30_000 });
+      expect(r.stderr).not.toContain('error:');
+      expect(JSON.parse(r.stdout.trim())).toEqual(['work/', 'decisions/']);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('GSTACK_SALIENCE_ALLOWLIST env override is honored', async () => {
