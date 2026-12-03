@@ -64,8 +64,9 @@ export const PAGE_CONTENT_COMMANDS = new Set([
   'snapshot',
   // Page titles, request URLs/summaries, cookies, storage values, and inspect
   // output are attacker-controlled page metadata; wrap and filter them like
-  // other reads. Keep `tab-each` out of this set (wrapped envelope-only in
-  // server.ts so post-fan-out filters cannot 403 after mutating subcommands),
+  // other reads. Keep `tab-each` and `memory` out of this set: server.ts wraps
+  // them root-only (tab-each always, so post-fan-out filters cannot 403 after
+  // mutating subcommands; memory in text mode, so `--json` stays parseable),
   // and keep `url`, `status`, `js`, and `eval` out because scripts and tests
   // parse their raw stdout directly (session-tabs tests compare `url`,
   // open-gstack-browser and pair-agent read `status`, and lib/aside-render.ts
