@@ -14,6 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { spawnSync } from './spawn-sync';
+import { resolveStateRoot } from './state-root';
 
 export const DIFF_PART_BYTES = 64 * 1024 * 1024;
 export const DIFF_LINE_CHUNK_BYTES = 1024 * 1024;
@@ -26,15 +27,30 @@ export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: stri
 const spawnWhy = (r: ReturnType<typeof spawnSync>) =>
   r.error?.message ?? (r.status === null ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr ?? '').trim().split('\n').pop() ?? ''}`);
 
-function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: string) => { ok: true; value: T } | { ok: false; why: string }): { ok: true; value: T } | { ok: false; why: string } {
-  let dir: string;
-  try {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-diff-'));
-  } catch (e) {
-    return { ok: false, why: (e as Error).message.split('\n')[0] || 'cannot create temp dir' };
+/** A private 0700 scratch directory in TMPDIR, else under gstack's state root; never inside the repository or its git dir. */
+function mkDiffDir(): { ok: true; dir: string } | { ok: false; why: string } {
+  let why = 'cannot create temp dir';
+  const fallback = path.join(resolveStateRoot(), 'tmp');
+  for (const base of [os.tmpdir(), fallback]) {
+    let dir: string | undefined;
+    try {
+      if (base === fallback) fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+      dir = fs.mkdtempSync(path.join(base, 'gstack-diff-'));
+      fs.chmodSync(dir, 0o700);
+      return { ok: true, dir };
+    } catch (e) {
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      why = (e as Error).message.split('\n')[0] || why;
+    }
   }
+  return { ok: false, why };
+}
+
+function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: string) => { ok: true; value: T } | { ok: false; why: string }): { ok: true; value: T } | { ok: false; why: string } {
+  const mk = mkDiffDir();
+  if (!mk.ok) return mk;
+  const dir = mk.dir;
   try {
-    fs.chmodSync(dir, 0o700);
     const file = path.join(dir, 'out.diff');
     const fd = fs.openSync(file, 'w', 0o600);
     let r: ReturnType<typeof spawnSync>;

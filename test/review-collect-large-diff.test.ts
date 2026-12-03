@@ -7,6 +7,7 @@
  * and submodules, and fail closed on git errors.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -403,7 +404,7 @@ describe('read-only diff reads never write inside the repository', () => {
     const walk = (rel: string) => {
       for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
         const p = rel ? `${rel}/${e.name}` : e.name;
-        out.push(e.isDirectory() ? `${p}/` : p);
+        out.push(e.isDirectory() ? `${p}/` : `${p} ${crypto.createHash('sha256').update(fs.readFileSync(path.join(root, p))).digest('hex')}`);
         if (e.isDirectory()) walk(p);
       }
     };
@@ -415,7 +416,7 @@ describe('read-only diff reads never write inside the repository', () => {
   // Value: protects=gstack-review-plan, gstack-gate-diff and the streaming diff readers keep their private scratch
   //   files in TMPDIR and leave .git/ and the working tree exactly as they found them; fails_when=a streamed diff
   //   writes its temp directory under .git/ (the #5038 .git/gstack-diff regression the exploratory ship evals caught)
-  //   or leaves a gstack-diff-* directory behind; seam=gitDiffLines, gitDiffInParts, gitDiffPatchId, collectLive,
+  //   or changes any .git/ file's bytes, or leaves a gstack-diff-* directory behind; seam=gitDiffLines, gitDiffInParts, gitDiffPatchId, collectLive,
   //   bin/gstack-review-plan and bin/gstack-gate-diff on a fixture repo with a private TMPDIR and the private object
   //   store the exploratory ship fixture gives (test/helpers/qa-callers-fixture.ts), so git's own blob writes stay out
   test('.git/ and the working tree are byte-for-byte untouched and TMPDIR holds no leftovers', () => {
