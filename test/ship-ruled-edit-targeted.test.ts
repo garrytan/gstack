@@ -19,7 +19,11 @@ setDefaultTimeout(120_000);
 const repos: FixtureRepo[] = [];
 const dirs: string[] = [];
 const saved = { ...process.env };
-afterEach(() => { process.env = { ...saved }; while (repos.length) cleanup(repos.pop()!); while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
+function restoreEnv() {
+  for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+  for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+}
+afterEach(() => { restoreEnv(); while (repos.length) cleanup(repos.pop()!); while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 
 const MONEY_CODE = 'export const spendCapUsd = 25;\nexport function charge(amountUsd: number) { if (amountUsd > spendCapUsd) throw new Error("over cap"); return amountUsd; }\n';
 const UTIL = 'export const label = (s: string) => s.trim();\n';

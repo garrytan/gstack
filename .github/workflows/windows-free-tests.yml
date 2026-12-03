@@ -173,6 +173,13 @@ jobs:
         shell: bash
 
       - name: Install dependencies
+        # oven-sh/bun#49261 / #30376: Bun's default 300 s (360 s timer-wheel)
+        # HTTP idle timeout stalls bun install for 6-14+ minutes when one TLS
+        # handshake to the npm CDN hangs (Windows Free Tests 46851505055 shard 4
+        # and 47076544989 shard 6). A 30 s idle timeout bounds each dead socket
+        # so Bun's built-in retry recovers in seconds.
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
 
       - name: Build server-node.mjs (required by Windows browse path)
@@ -321,6 +328,8 @@ jobs:
         with:
           node-version: 24.18.0
       - name: Prepare the same inputs as a Windows shard
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         shell: bash
         run: |
           git config --global user.email "windows-ci@gstack.test"

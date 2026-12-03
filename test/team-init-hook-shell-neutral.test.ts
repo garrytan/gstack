@@ -39,7 +39,7 @@ function hookEnv(home: Record<string, string>): NodeJS.ProcessEnv {
   return env;
 }
 
-type Runner = (env: NodeJS.ProcessEnv) => { status: number | null; stdout: string; stderr: string };
+type Runner = (env: NodeJS.ProcessEnv) => { status: number | null; stdout: string; stderr: string; error?: Error };
 const viaDefaultShell: Runner = (env) => spawnSync(command, { shell: true, cwd: elsewhere, env, encoding: 'utf-8', timeout: 20_000 });
 const powershell = process.platform === 'win32' ? 'powershell' : Bun.which('pwsh');
 const viaPowerShell: Runner = (env) =>
@@ -65,8 +65,33 @@ describe('required team hook: shell-neutral registration', () => {
     const noNode = path.join(base, 'no-node-bin');
     fs.mkdirSync(noNode, { recursive: true });
     const failed = viaDefaultShell({ ...hookEnv({ HOME: elsewhere, USERPROFILE: elsewhere }), PATH: noNode, Path: noNode });
+    expect(failed.error).toBeUndefined();
     expect(failed.stdout.trim()).toBe('');
     expect([0, 2]).not.toContain(failed.status);
+  });
+
+  // GSTA-1019 (Windows Free Tests 47076544989 shard 2): reassigning `process.env = ...` in an earlier test
+  // replaces Bun's native case-insensitive env object with a plain case-sensitive one, so Bun's `shell: true`
+  // lookup of lowercase `process.env.comspec` misses Windows `ComSpec` and falls back to bare `cmd.exe` on PATH.
+  test('no test file reassigns process.env (breaks Windows case-insensitive ComSpec lookup in Bun)', () => {
+    const repoRoot = path.resolve(import.meta.dir, '..');
+    const offenders: string[] = [];
+    const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    const assignRe = /(?:^|[^\w$])process\.env\s*=[^=]/;
+    for (const relDir of ['test', path.join('browse', 'test')]) {
+      const absDir = path.join(repoRoot, relDir);
+      if (!fs.existsSync(absDir)) continue;
+      for (const entry of fs.readdirSync(absDir, { recursive: true }).map(String)) {
+        if (!entry.endsWith('.ts') && !entry.endsWith('.tsx')) continue;
+        const full = path.join(absDir, entry);
+        if (!fs.statSync(full).isFile()) continue;
+        const cleaned = stripComments(fs.readFileSync(full, 'utf8'));
+        for (const [idx, line] of cleaned.split('\n').entries()) {
+          if (assignRe.test(line)) offenders.push(`${path.join(relDir, entry)}:${idx + 1}: ${line.trim()}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 
   // `powershell -Command` reports a failing native command as exit 1, so only

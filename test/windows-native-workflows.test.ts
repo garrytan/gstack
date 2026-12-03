@@ -193,6 +193,25 @@ test('no Windows job restores or saves the bun install cache', () => {
   }
 });
 
+test('every Windows bun install step caps the HTTP idle timeout so a stalled TLS handshake retries in seconds', () => {
+  // GSTA-1019 (oven-sh/bun#49261 / #30376): Bun defaults to a 300 s (360 s timer-wheel) idle timeout on stalled TLS
+  // handshakes, which stalled windows-free-shard for 835-872 s and cancelled the 15-minute job (47076544989 shard 6).
+  let checked = 0;
+  for (const file of ['windows-free-tests.yml', 'windows-smoke.yml', 'windows-setup-e2e.yml', 'windows-scoped-tests.yml', 'windows-pregate-e2e.yml']) {
+    for (const [name, job] of Object.entries<any>(load(file).jobs)) {
+      for (const step of job.steps ?? []) {
+        if (typeof step.run !== 'string' || !step.run.includes('bun install --frozen-lockfile')) continue;
+        checked++;
+        const timeout = Number(step.env?.BUN_CONFIG_HTTP_IDLE_TIMEOUT);
+        expect({ file, job: name, step: step.name, timeout }).toMatchObject({ file, job: name, step: step.name });
+        expect(timeout, `${file} ${name} ${step.name}`).toBeGreaterThanOrEqual(10);
+        expect(timeout, `${file} ${name} ${step.name}`).toBeLessThanOrEqual(60);
+      }
+    }
+  }
+  expect(checked).toBe(6);
+});
+
 test('Windows shards use the pinned Node runtime and retain complete logs on every run', () => {
   const steps = windows.jobs['windows-free-shard'].steps;
   const node = steps.find((step: any) => step.uses?.startsWith('actions/setup-node@'));

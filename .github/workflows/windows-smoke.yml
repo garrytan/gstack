@@ -117,6 +117,8 @@ jobs:
 
       - name: Install dependencies
         if: env.DOCS_ONLY != 'true'
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
         shell: bash
 
