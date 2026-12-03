@@ -221,6 +221,12 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
     expect(opUser.status, opUser.stderr).toBe(0);
     expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
 
+    // 3b. Non-/learn skill logging a user-stated preference (e.g. /review Capture Learnings) -> skipped
+    const reviewPref = runLearnLog('{"skill":"review","type":"preference","key":"k3b","insight":"auto review pref","confidence":10,"source":"user-stated"}');
+    expect(reviewPref.status, reviewPref.stderr).toBe(0);
+    expect(reviewPref.stderr).toContain('operational_learnings=off');
+    expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
+
     // 4. Explicit /learn user-stated preference -> still allowed
     const userPref = runLearnLog('{"skill":"learn","type":"preference","key":"k4","insight":"prefer bun","confidence":10,"source":"user-stated"}');
     expect(userPref.status, userPref.stderr).toBe(0);
@@ -237,6 +243,47 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
     const linesAfter = fs.readFileSync(path.join(tmpHome, 'projects', projects[0]!, 'learnings.jsonl'), 'utf8').trim().split('\n');
     expect(linesAfter.length).toBe(2);
     expect(JSON.parse(linesAfter[1]!).key).toBe('k5');
+  });
+
+  test('gstack-learnings-log and gstack-config fail closed on hand-edited invalid or unreadable config.yaml', () => {
+    const cfgPath = path.join(tmpHome, 'config.yaml');
+    // Hand-edited uppercase OFF normalizes to off in get, and get --stored flags it unreadable
+    fs.writeFileSync(cfgPath, 'operational_learnings: OFF\n');
+    expect(runCfg(['get', 'operational_learnings']).stdout).toBe('off');
+    const storedOff = runCfg(['get', '--stored', 'operational_learnings']);
+    expect(storedOff.status).toBe(2);
+    expect(storedOff.stdout).toBe('unreadable');
+    const skippedUpper = runLearnLog('{"skill":"qa","type":"operational","key":"k-upper","insight":"blocked","confidence":8,"source":"observed"}');
+    expect(skippedUpper.status, skippedUpper.stderr).toBe(0);
+    expect(skippedUpper.stderr).toContain('operational_learnings=unreadable');
+    expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
+
+    // Hand-edited false warns and fails closed to off in get, and skips in learnings-log
+    fs.writeFileSync(cfgPath, 'operational_learnings: false\n');
+    const getFalse = runCfg(['get', 'operational_learnings']);
+    expect(getFalse.stdout).toBe('off');
+    expect(getFalse.stderr).toContain("expected on or off");
+    const skippedFalse = runLearnLog('{"skill":"review","type":"preference","key":"k-false","insight":"blocked","confidence":9,"source":"user-stated"}');
+    expect(skippedFalse.status, skippedFalse.stderr).toBe(0);
+    expect(skippedFalse.stderr).toContain('operational_learnings=unreadable');
+    expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
+
+    // Unreadable config.yaml fails closed (skipped on Windows or root where chmod 000 stays readable)
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      fs.writeFileSync(cfgPath, 'operational_learnings: off\n');
+      fs.chmodSync(cfgPath, 0o000);
+      try {
+        const storedUnreadable = runCfg(['get', '--stored', 'operational_learnings']);
+        expect(storedUnreadable.status).toBe(2);
+        expect(storedUnreadable.stdout).toBe('unreadable');
+        const skippedUnreadable = runLearnLog('{"skill":"qa","type":"operational","key":"k-unreadable","insight":"blocked","confidence":8,"source":"observed"}');
+        expect(skippedUnreadable.status, skippedUnreadable.stderr).toBe(0);
+        expect(skippedUnreadable.stderr).toContain('operational_learnings=unreadable');
+        expect(fs.existsSync(path.join(tmpHome, 'projects'))).toBe(false);
+      } finally {
+        fs.chmodSync(cfgPath, 0o600);
+      }
+    }
   });
 
   test('gstack-codex-probe hang logger skips ~/.gstack writes when operational_learnings=off', () => {
@@ -319,7 +366,17 @@ describe.skipIf(process.platform === 'win32')('./setup with operational_learning
       render: 'user',
       operational_learnings: 'off',
     });
-    const renderedRef = fs.readFileSync(path.join(defaultRender(f), 'references/preamble-full.md'), 'utf8');
+    const renderedReviewSkill = fs.readFileSync(path.join(defaultRender(f), 'review/SKILL.md'), 'utf8');
+    const preambleMatch = renderedReviewSkill.match(/([^\s`"']+\/review\/sections\/preamble\.md)/);
+    expect(preambleMatch, 'installed skill prints rendered preamble section path').not.toBeNull();
+    const resolvedPreamble = preambleMatch![1]!.replace(/^~\//, f.home + '/');
+    expect(resolvedPreamble).toBe(path.join(defaultRender(f), 'review/sections/preamble.md'));
+    const renderedPreamble = fs.readFileSync(resolvedPreamble, 'utf8');
+    const fullRefMatch = renderedPreamble.match(/Full:([^\s\n]+)/);
+    expect(fullRefMatch, 'rendered preamble stub prints Full: preamble reference path').not.toBeNull();
+    const resolvedFullRef = fullRefMatch![1]!.replace(/^~\//, f.home + '/');
+    expect(resolvedFullRef).toBe(path.join(defaultRender(f), 'references/preamble-full.md'));
+    const renderedRef = fs.readFileSync(resolvedFullRef, 'utf8');
     expect(renderedRef).not.toContain(OP_HEADING);
     const renderedReviewWf = fs.readFileSync(path.join(defaultRender(f), 'review/sections/full-workflow.md'), 'utf8');
     expect(renderedReviewWf).not.toContain(CAPTURE_HEADING);

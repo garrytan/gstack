@@ -46,9 +46,15 @@ eval "$("$BIN_DIR/gstack-slug" 2>/dev/null)"
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 
-_OP_LEARN="on"
-if [ -x "$BIN_DIR/gstack-config" ]; then
-  _OP_LEARN="$("$BIN_DIR/gstack-config" get operational_learnings 2>/dev/null || echo "on")"
+_OP_LEARN="unreadable"
+if [ -f "$BIN_DIR/gstack-config" ]; then
+  if _OP_STORED=$(bash "$BIN_DIR/gstack-config" get --stored operational_learnings 2>/dev/null); then
+    case "$_OP_STORED" in
+      unset|on) _OP_LEARN="on" ;;
+      off) _OP_LEARN="off" ;;
+      *) _OP_LEARN="unreadable" ;;
+    esac
+  fi
 fi
 
 INPUT="$1"
@@ -94,11 +100,13 @@ if (j.source && !ALLOWED_SOURCES.includes(j.source)) {
   process.exit(1);
 }
 
-// operational_learnings=off (#5041): skip operational and automatic (non-user-stated)
-// writes cleanly without touching ~/.gstack/projects/<slug>/learnings.jsonl, while
-// keeping explicit /learn user-stated non-operational entries working.
-if (process.env.GSTACK_OP_LEARN === 'off' && (j.type === 'operational' || j.source !== 'user-stated')) {
-  process.stderr.write('gstack-learnings-log: skipped (operational_learnings=off)\n');
+// operational_learnings != on (#5041): skip operational, automatic
+// (non-user-stated), and non-/learn writes cleanly without touching
+// ~/.gstack/projects/<slug>/learnings.jsonl, while keeping explicit /learn
+// (skill === 'learn', source === 'user-stated', non-operational) entries
+// working. Fails closed when config.yaml is unreadable or invalid.
+if (process.env.GSTACK_OP_LEARN !== 'on' && (j.type === 'operational' || j.source !== 'user-stated' || j.skill !== 'learn')) {
+  process.stderr.write('gstack-learnings-log: skipped (operational_learnings=' + (process.env.GSTACK_OP_LEARN || 'unreadable') + ')\n');
   process.exit(3);
 }
 

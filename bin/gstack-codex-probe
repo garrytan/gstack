@@ -884,7 +884,11 @@ _gstack_codex_log_hang() {
   local _log_bin="$HOME/.claude/skills/gstack/bin/gstack-learnings-log"
   local _cfg_bin="$HOME/.claude/skills/gstack/bin/gstack-config"
   [ -x "$_log_bin" ] || return 0
-  if [ -x "$_cfg_bin" ] && [ "$("$_cfg_bin" get operational_learnings 2>/dev/null || echo "on")" = "off" ]; then
+  if [ -f "$_cfg_bin" ]; then
+    local _op_stored
+    _op_stored=$(bash "$_cfg_bin" get --stored operational_learnings 2>/dev/null) || return 0
+    case "$_op_stored" in unset|on) ;; *) return 0 ;; esac
+  else
     return 0
   fi
   local _key="codex-hang-$(date +%s 2>/dev/null || echo unknown)"

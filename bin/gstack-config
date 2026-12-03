@@ -760,6 +760,10 @@ $_gstack_legacy_root"
         echo "gstack-config: $KEY is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set $KEY <value> (or remove that line) (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing)" >&2
         printf 'unreadable'; exit 2
       fi
+      if [ "$KEY" = "operational_learnings" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
+        echo "gstack-config: operational_learnings is '$VALUE' in ${_gstack_cfg_root:+$_gstack_cfg_root/}config.yaml, which is not a recognized value. fix: gstack-config set operational_learnings on|off (or remove that line)" >&2
+        printf 'unreadable'; exit 2
+      fi
       printf '%s' "$VALUE"
       exit 0
     fi
@@ -780,6 +784,15 @@ $_gstack_legacy_root"
       if ! VALUE=$(lookup_default "$KEY"); then
         exit 1
       fi
+    elif [ "$KEY" = "operational_learnings" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
+      _op_lc=$(printf '%s' "$VALUE" | tr '[:upper:]' '[:lower:]')
+      case "$_op_lc" in
+        on|off) VALUE="$_op_lc" ;;
+        *)
+          echo "gstack-config: operational_learnings is '$VALUE' in $CONFIG_FILE, expected on or off (treating as off; fix: gstack-config set operational_learnings on|off)" >&2
+          VALUE="off"
+          ;;
+      esac
     fi
     printf '%s' "$VALUE"
     ;;

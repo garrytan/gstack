@@ -68,11 +68,14 @@ export interface GenerationOptions {
   operationalLearnings?: boolean;
   /** Module loadout (scripts/modules.ts selectModules); null/undefined = `full`. */
   modules?: ModuleFilter | null;
+  /** Explicit --link-root path (final serving root for swap-in renders, never a scratch --out-dir). */
+  explicitLinkRoot?: string | null;
 }
 
 interface RenderOptions {
   outputRoot: string;
   contentLinkRoot: string | null;
+  explicitLinkRoot: string | null;
   installRoot: string | null;
   disabledSkills: string[];
   model: Model | null;
@@ -184,6 +187,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
     outputRoot: outDir === undefined ? ROOT : path.resolve(outDir),
     contentLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot)
       : outDir !== undefined ? path.resolve(outDir) : null,
+    explicitLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot) : null,
     installRoot: installRoot ?? null,
     disabledSkills,
     modules,
@@ -239,14 +243,23 @@ function omitDisabledSkills(content: string, disabled: string[]): string {
   return routed.replace('\n## Route first\n', `\n## Route first\n\nDisabled on this install (never invoke or suggest them): ${names}.\n`);
 }
 
-/** Repoint only Claude section links, retaining global bin/browse/doc paths. */
-function rewriteSectionBase(content: string, linkRoot: string | null): string {
-  if (!linkRoot) return content;
-  // Callback replacement preserves literal $ sequences in configured paths.
-  return content.replace(
-    /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
-    (_m, p1: string) => `${linkRoot}/${p1}`,
-  );
+/** Repoint only Claude section links (and full-preamble reference links under an explicit --link-root), retaining global bin/browse/doc paths. */
+function rewriteSectionBase(content: string, linkRoot: string | null, explicitLinkRoot: string | null = null): string {
+  let out = content;
+  if (linkRoot) {
+    // Callback replacement preserves literal $ sequences in configured paths.
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
+      (_m, p1: string) => `${linkRoot}/${p1}`,
+    );
+  }
+  if (explicitLinkRoot) {
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/(references\/preamble-full\.md)/g,
+      (_m, p1: string) => `${explicitLinkRoot}/${p1}`,
+    );
+  }
+  return out;
 }
 
 // HostPaths, HOST_PATHS, and TemplateContext imported from ./resolvers/types (line 7-8)
@@ -827,7 +840,7 @@ function processExternalHost(
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot) : applyHostRewrites(content, hostConfig);
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot) : applyHostRewrites(content, hostConfig);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
   const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
   if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
@@ -916,7 +929,7 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   }
 
   // --out-dir: repoint section-base paths to the out-dir (no-op otherwise).
-  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot);
+  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot);
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), currentHostConfig, options.installRoot);
 
@@ -986,7 +999,7 @@ function processSectionTemplate(
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
-    content = rewriteSectionBase(content, options.contentLinkRoot);
+    content = rewriteSectionBase(content, options.contentLinkRoot, options.explicitLinkRoot);
   }
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
 
@@ -1021,6 +1034,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   const options: RenderOptions = {
     outputRoot: path.resolve(settings.outputRoot ?? ROOT),
     contentLinkRoot: settings.contentLinkRoot ?? null,
+    explicitLinkRoot: settings.explicitLinkRoot ?? null,
     installRoot: settings.installRoot ?? null,
     disabledSkills: settings.disabledSkills ?? [],
     model: settings.model ?? null,

@@ -134,10 +134,17 @@ describe.skipIf(process.platform === 'win32')('#4704: gstack-upgrade and the rou
     expect(f.router()).toContain('<!-- release B -->');
   });
 
-  test('a router rendered for operational_learnings=off does not block the upgrade and preserves the config key', () => {
+  test('operational_learnings=off upgrades cleanly, preserves the config key, and still refuses real local SKILL.md edits', () => {
     const f = fixture();
     const set = f.config('set', 'operational_learnings', 'off');
     expect(set.status, set.stdout + set.stderr).toBe(0);
+    const edited = f.committed + '\n<!-- local user note -->\n';
+    fs.writeFileSync(path.join(f.root, 'SKILL.md'), edited);
+    const refused = f.upgrade();
+    expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+    expect(refused.stderr).toContain('tracked files changed: SKILL.md');
+    expect(f.router()).toBe(edited);
+    fs.writeFileSync(path.join(f.root, 'SKILL.md'), f.committed);
     const relink = f.relink();
     expect(relink.status, relink.stdout + relink.stderr).toBe(0);
     expect(f.git(['status', '--porcelain', '--untracked-files=no'])).toBe('');
