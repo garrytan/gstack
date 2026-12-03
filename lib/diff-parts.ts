@@ -27,11 +27,13 @@ export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: stri
 const spawnWhy = (r: ReturnType<typeof spawnSync>) =>
   r.error?.message ?? (r.status === null ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr ?? '').trim().split('\n').pop() ?? ''}`);
 
-/** A private 0700 scratch directory in TMPDIR, else under gstack's state root; never inside the repository or its git dir. */
-function mkDiffDir(): { ok: true; dir: string } | { ok: false; why: string } {
+/** A private 0700 scratch directory in TMPDIR, else under gstack's absolute state root when it lies outside `run.cwd`. */
+function mkDiffDir(run: DiffRun): { ok: true; dir: string } | { ok: false; why: string } {
   let why = 'cannot create temp dir';
   const fallback = path.join(resolveStateRoot(), 'tmp');
-  for (const base of [os.tmpdir(), fallback]) {
+  const inCwd = !path.relative(path.resolve(run.cwd), fallback).startsWith('..');
+  const bases = path.isAbsolute(fallback) && !inCwd ? [os.tmpdir(), fallback] : [os.tmpdir()];
+  for (const base of bases) {
     let dir: string | undefined;
     try {
       if (base === fallback) fs.mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -47,7 +49,7 @@ function mkDiffDir(): { ok: true; dir: string } | { ok: false; why: string } {
 }
 
 function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: string) => { ok: true; value: T } | { ok: false; why: string }): { ok: true; value: T } | { ok: false; why: string } {
-  const mk = mkDiffDir();
+  const mk = mkDiffDir(run);
   if (!mk.ok) return mk;
   const dir = mk.dir;
   try {

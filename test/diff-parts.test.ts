@@ -184,4 +184,22 @@ describe('scratch directory placement', () => {
       fs.rmSync(state, { recursive: true, force: true });
     }
   });
+  // Value: protects=a read-only scan never falls back into the checkout it reads; fails_when=a relative or in-repository
+  //   state root (no HOME in a container) receives the scratch directory; seam=gitDiffLines with TMPDIR missing
+  test('a state root inside the checkout or relative to it is never used as the fallback', () => {
+    const missing = path.join(root, 'no-such-tmp');
+    const keys = ['TMPDIR', 'TMP', 'TEMP', 'GSTACK_STATE_ROOT'] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    try {
+      for (const stateRoot of [path.join(root, '.gstack'), '.gstack']) {
+        Object.assign(process.env, { TMPDIR: missing, TMP: missing, TEMP: missing, GSTACK_STATE_ROOT: stateRoot });
+        const r = gitDiffLines([...DIFF, base, '--'], { cwd: root, timeout: 60_000, env }, () => { throw new Error('no line expected'); });
+        expect([stateRoot, r.ok]).toEqual([stateRoot, false]);
+        expect(fs.existsSync(path.join(root, '.gstack'))).toBe(false);
+        expect(fs.existsSync(missing)).toBe(false);
+      }
+    } finally {
+      for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  });
 });
