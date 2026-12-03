@@ -1271,8 +1271,13 @@ async function handleCommandInternalImpl(
         );
       } else {
         // Root token: basic wrapping (backward compat, Decision 2)
-        result = command === 'cookies' ? wrapUntrustedContent(result, 'cookies (browser context)') : wrapUntrustedContent(result, browserManager.getCurrentUrl());
+        const source = command === 'cookies' ? 'cookies (browser context)' : command === 'memory' ? 'memory (all open tabs)' : null;
+        result = source ? wrapUntrustedContent(result, source) : wrapUntrustedContent(result, browserManager.getCurrentUrl());
       }
+    } else if (command === 'tab-each') {
+      // Wrap top-level tab titles/URLs without post-fan-out blocking filters (inner commands filter per tab).
+      const isScoped = tokenInfo && tokenInfo.clientId !== 'root';
+      result = isScoped ? wrapUntrustedPageContent(result, command) : wrapUntrustedContent(result, 'tab-each (all open tabs)');
     }
 
     // Activity: emit command_end (skipped for chain subcommands)

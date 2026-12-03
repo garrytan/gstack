@@ -1,0 +1,4 @@
+---
+important: security
+---
+**Browse now wraps `tab-each` and `memory` output in untrusted page content markers so page titles and URLs from open tabs stay inside the trust boundary.** Both commands return titles and URLs controlled by visited sites across every open tab, so leaving their top-level output unwrapped let a visited page inject instructions as plain command output. `tab-each` now wraps its outer JSON payload in untrusted-content markers (defusing spoofed end markers inside tab titles, URLs, and nested outputs while keeping the inner JSON parseable and letting each subcommand run its own content filters without post-mutation blocks). `memory` is now classified with the other page-content read commands so both `$B memory` and `$B memory --json` cross the same untrusted-content boundary, while the local `GET /memory` sidebar endpoint continues returning raw JSON.
