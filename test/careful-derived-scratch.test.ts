@@ -1,5 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
+import * as fs from 'fs';
 import * as path from 'path';
 import { usePrivateStateRoot } from './helpers/private-state-root';
 
@@ -33,7 +34,7 @@ function runCareful(command: string, toolName?: string): { exitCode: number; out
 // #5036: additive exemption for scratch paths bound through derived shell variables
 // (e.g. S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done).
 // Split out of test/hook-scripts.test.ts so Windows Git Bash shards stay well under 360s.
-// Every case uses string payloads only (nothing opened on disk), so it runs on Windows too.
+// Most cases use string payloads only (Windows-safe); Unix-only symlink containment cases skip on win32.
 describe('check-careful.sh derived scratch variables (#5036)', () => {
   const decide = (command: string): 'allow' | 'ask' | 'deny' => {
     const { exitCode, output } = runCareful(command);
@@ -377,6 +378,27 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     ['prefix assignment on allowlisted command fails closed', 'S=/var/tmp/x; D=$S/sub; X=/etc :; rm -rf "$D"', 'ask'],
     ['prefix LD_PRELOAD on rm fails closed', 'S=/var/tmp/x; D=$S/sub; LD_PRELOAD=/tmp/x.so rm -rf "$D"', 'ask'],
     ['partial quote on rm target fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf ""$D', 'ask'],
+    // Outside-voice #1: zsh special parameters that truncate or fail on /tmp/... assignment
+    ['zsh KEYBOARD_HACK truncates /tmp/example to /', 'KEYBOARD_HACK=/tmp/example; D=$KEYBOARD_HACK/app; rm -rf "$D"', 'ask'],
+    ['zsh ZLE_RPROMPT_INDENT integer parameter', 'ZLE_RPROMPT_INDENT=/tmp/example; D=$ZLE_RPROMPT_INDENT/app; rm -rf "$D"', 'ask'],
+    ['zsh epochtime module readonly array', 'epochtime=/tmp/example; D=$epochtime/app; rm -rf "$D"', 'ask'],
+    ['zsh errnos module readonly array', 'errnos=/tmp/example; D=$errnos/app; rm -rf "$D"', 'ask'],
+    ['zsh mapfile module associative array', 'mapfile=/tmp/example; D=$mapfile/app; rm -rf "$D"', 'ask'],
+    ['zsh langinfo module associative array', 'langinfo=/tmp/example; D=$langinfo/app; rm -rf "$D"', 'ask'],
+    // Outside-voice #2: leading // UNC network share roots on Git Bash
+    ['UNC double-leading-slash //tmp/share fails closed', 'S=//tmp/share; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['triple-leading-slash ///tmp/a fails closed', 'S=///tmp/a; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['UNC //var/tmp/share fails closed', 'S=//var/tmp/share; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['UNC //private/tmp/share fails closed', 'S=//private/tmp/share; D=$S/sub; rm -rf "$D"', 'ask'],
+    ['double-slash inside root prefix /var//tmp/a fails closed', 'S=/var//tmp/a; D=$S/sub; rm -rf "$D"', 'ask'],
+    // Outside-voice #4: output redirections must target /dev/null only
+    ['redirect stdout to non-scratch file fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" > /etc/hosts', 'ask'],
+    ['redirect stderr to non-scratch file fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" 2>/etc/hosts', 'ask'],
+    ['redirect stderr to /tmp log file fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" 2>/tmp/out.log', 'ask'],
+    ['append redirect to relative file fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" >> out.txt', 'ask'],
+    ['redirect on sibling echo to non-scratch file fails closed', 'S=/var/tmp/x; D=$S/sub; echo hi > important.txt; rm -rf "$D"', 'ask'],
+    ['redirect to variable target fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" 2>"$D"', 'ask'],
+    ['redirect to /dev/null prefix lookalike fails closed', 'S=/var/tmp/x; D=$S/sub; rm -rf "$D" 2>/dev/null2', 'ask'],
   ] as const)('blocks adversarial bypass (%s): %s -> %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
   });
@@ -470,10 +492,46 @@ describe('check-careful.sh derived scratch variables (#5036)', () => {
     expect(dashEvalProbe.stdout).toBe('/home');
     expect(decide('S=/tmp/x; D=$S/sub; X=D; - eval $X=/home; rm -rf $D')).toBe('ask');
 
+    const kbHackProbe = spawnSync('zsh', ['-fc', 'KEYBOARD_HACK=/tmp/example; D=$KEYBOARD_HACK/app; printf "%s" "$D"'], { encoding: 'utf-8', timeout: 5000 });
+    expect(kbHackProbe.status).toBe(0);
+    expect(kbHackProbe.stdout).toBe('//app');
+    expect(decide('KEYBOARD_HACK=/tmp/example; D=$KEYBOARD_HACK/app; rm -rf "$D"')).toBe('ask');
+
     const safeProbe = spawnSync('zsh', ['-fc', 'S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; printf "%s\n" "$D"; done'], { encoding: 'utf-8', timeout: 5000 });
     expect(safeProbe.status).toBe(0);
     expect(safeProbe.stdout.trim().split('\n')).toEqual(['/var/tmp/dev/job-abc/m-a', '/var/tmp/dev/job-abc/m-b']);
     expect(decide('S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done')).toBe('allow');
+  });
+
+  test('symlink containment under /tmp fails closed while real and nonexistent /tmp dirs stay allowed', () => {
+    if (process.platform === 'win32') return;
+    const symBase = fs.mkdtempSync('/tmp/gstack-careful-sym-');
+    try {
+      fs.symlinkSync('/etc', path.join(symBase, 'escape'));
+      fs.symlinkSync('/nonexistent-gstack-careful-target', path.join(symBase, 'dangling'));
+      fs.mkdirSync(path.join(symBase, 'job'), { recursive: true });
+      fs.symlinkSync('/etc', path.join(symBase, 'job', 'm-b'));
+      fs.mkdirSync(path.join(symBase, 'real', 'sub'), { recursive: true });
+
+      // Intermediate symlink to persistent directory outside /tmp -> ask
+      expect(decide(`S=${symBase}/escape; D="$S/sub"; rm -rf "$D"`)).toBe('ask');
+      expect(decide(`S=${symBase}/escape; for m in a b; do D=$S/m-$m; rm -rf "$D"; done`)).toBe('ask');
+      // Dangling symlink in intermediate path -> ask
+      expect(decide(`S=${symBase}/dangling; D="$S/sub"; rm -rf "$D"`)).toBe('ask');
+      // Symlink on one branch of a for-loop expansion -> ask
+      expect(decide(`S=${symBase}/job; for m in a b; do D=$S/m-$m; rm -rf "$D/child"; done`)).toBe('ask');
+      expect(decide(`S=${symBase}/job; for m in a b; do D=$S/m-$m; rm -rf "$D"; done`)).toBe('ask');
+      // Real directory and nonexistent subdirectories under /tmp -> allow
+      expect(decide(`S=${symBase}/real; D="$S/sub"; rm -rf "$D"`)).toBe('allow');
+      expect(decide(`S=${symBase}/real; D="$S/missing"; rm -rf "$D"`)).toBe('allow');
+      expect(decide(`S=${symBase}/real; for m in a b; do D=$S/m-$m; rm -rf "$D"; done`)).toBe('allow');
+      // >64 concrete expansions: existing parent fails closed, absent parent allows
+      const many = Array.from({ length: 70 }, (_, i) => `x${i}`).join(' ');
+      expect(decide(`S=${symBase}/real; for m in ${many}; do D=$S/m-$m; rm -rf "$D"; done`)).toBe('ask');
+      expect(decide(`S=${symBase}/absent; for m in ${many}; do D=$S/m-$m; rm -rf "$D"; done`)).toBe('allow');
+    } finally {
+      fs.rmSync(symBase, { recursive: true, force: true });
+    }
   });
 
   test('large commands with many $-suffixed targets stay bounded and never drop HIGH deny under the 8s guard timeout', () => {
