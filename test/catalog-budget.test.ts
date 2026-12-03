@@ -120,9 +120,13 @@ import { skillCensus } from './helpers/skill-census';
  * digital-twin (2026-12-02): new opt-in /digital-twin skill in dev-tools pack
  *           adds 169 bytes (name 12 + trimmed description 157); measured
  *           9,240 bytes = 2,310 token-equivalents across 62 authored skills.
- * New ceiling: 2,310 token-equivalents (9,240 bytes), leaving 0 bytes.
+ * digital-twin trigger sharpening (2026-12-03): rewrote opt-in /digital-twin
+ *           catalog lead to an action-oriented "Use when..." trigger (+67 B on
+ *           digital-twin only; +0 B on Core-10 default installs); measured
+ *           9,307 bytes = 2,327 token-equivalents across 62 authored skills.
+ * New ceiling: 2,327 token-equivalents (9,308 bytes), leaving 1 byte.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_310;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_327;
 
 // Largest today: design-consultation at 229 bytes. A description that needs
 // more than 260 bytes is a body paragraph, not a catalog entry.
