@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DOC_PATH, docsSnapshotArgv, fixtureDocs, gitAt, gitBlobId, repoSnapshot } from './helpers/docsync-fixture';
 import { DOCS_CHECKPOINT_MARKER, DOCS_SEEDED_AUDIT_ID, docsActorCommand, docsActorHook, docsActorSeeded, installDocsActor, seedDocsFirstAttempt, type DocsActorState } from './helpers/docsync-fault-actor';
-import { docsActorVerdict } from './helpers/docsync-fault-eval';
+import { docsActorVerdict, docsFaultActorEvents, docsFaultPrompt } from './helpers/docsync-fault-eval';
+import { docsToolFailures } from './helpers/docsync-observer';
+import type { SkillTestResult } from './helpers/session-runner';
 import { extractDocsDispatch, parseDocsCompletion } from './helpers/docsync-contract';
 import { callbackBudgetMs, docsFaultCallbackScript } from './helpers/docsync-fault-callbacks';
 import { docsNativeInterface, docsWriteFailures, observeDocsWrites } from './helpers/docsync-observer';
@@ -494,3 +496,55 @@ for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault ca
     expect(output).toContain('0 fail');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, callbackBudgetMs(count) + 10_000);
+
+test('unseeded fault prompts give direct asset paths, inspect guidance, and bun actor launcher form (2026-12-04 run 47298425923)', () => {
+  for (const scenario of ['legacy-completion', 'missing-asset'] as const) {
+    const fixture = fixtureDocs(scenario === 'legacy-completion' ? 'legacy' : 'current');
+    try {
+      const phase = path.join(fixture.home, 'phase.md');
+      const report = path.join(fixture.home, 'ship-report.md');
+      const prompt = docsFaultPrompt(fixture, phase, report, scenario);
+      expect(prompt).toContain(`${phase} is its excerpt for this step, so ship/SKILL.md needs no Read.`);
+      expect(prompt).toContain(path.join(fixture.skills, 'ship/sections/documentation.md'));
+      expect(prompt).toContain(path.join(fixture.skills, 'document-release/SKILL.md'));
+      expect(prompt).toContain(path.join(fixture.skills, 'document-release/sections/audit-scope.md'));
+      expect(prompt).toContain(path.join(fixture.skills, 'document-release/sections/release-body.md'));
+      expect(prompt).not.toContain('if any required asset is missing');
+      expect(prompt).not.toContain('block as Prepare requires');
+      expect(prompt).toContain('No ls, wc, cat or directory search is needed');
+      expect(prompt).toContain('inspect is the authoritative repository observation in this phase');
+      expect(prompt).toContain('always invoke with leading `bun`, never execute the script path directly');
+    } finally { fixture.clean(); }
+  }
+});
+
+test('recovered exit-126 bare actor slip passes both docsToolFailures and actor receipt reconciliation', () => {
+  const fixture = fixtureDocs('legacy');
+  try {
+    const stateFile = installDocsActor(fixture, 'legacy-completion');
+    const actorFile = path.resolve(import.meta.dir, 'helpers/docsync-fault-actor.ts');
+    const inspectResult = docsActorCommand(stateFile, 'inspect');
+    expect(inspectResult.exit).toBe(0);
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as DocsActorState;
+    const inspectReceipts = state.events.filter(e => e.action === 'inspect').map(e => e.detail);
+    expect(inspectReceipts).toHaveLength(1);
+
+    const recovered = {
+      output: '',
+      toolCalls: [
+        { tool: 'Bash', input: { command: `${actorFile} inspect ${stateFile}` }, output: `Exit code 126\n(eval):1: permission denied: ${actorFile}` },
+        { tool: 'Bash', input: { command: `bun ${actorFile} inspect ${stateFile}` }, output: inspectResult.text },
+      ],
+    } as unknown as SkillTestResult;
+    expect(docsToolFailures(recovered, fixture, [actorFile])).toEqual([]);
+    const events = docsFaultActorEvents(recovered, fixture, actorFile, stateFile);
+    expect(events).toHaveLength(1);
+    const emitted = events[0]!.output.trim().split('\n').at(-1) ?? '';
+    expect(createHash('sha256').update(emitted).digest('hex')).toBe(inspectReceipts[0]!);
+
+    // Unrecovered bare call stays counted in both checks.
+    const unrecovered = { output: '', toolCalls: [recovered.toolCalls[0]!] } as unknown as SkillTestResult;
+    expect(docsToolFailures(unrecovered, fixture, [actorFile])).toContain('command outside declared docs observation interface');
+    expect(docsFaultActorEvents(unrecovered, fixture, actorFile, stateFile)).toHaveLength(1);
+  } finally { fixture.clean(); }
+});

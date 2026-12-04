@@ -1521,11 +1521,13 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       if (!force && interrupted.has(key)) continue;
       try {
         if (!await live(operation, identity)) continue;
-        if (identity.root && !await bound(operation, identity.pid)) {
+        if (identity.root) {
+          if (!await bound(operation, identity.pid)) {
+            if (!await live(operation, identity)) continue;
+            throw new BrowserCleanupError('daemon environment changed before termination');
+          }
           if (!await live(operation, identity)) continue;
-          throw new BrowserCleanupError('daemon environment changed before termination');
         }
-        if (!await live(operation, identity)) continue;
         check(operation);
         if (!force && (!operation.records || JSON.stringify(record(stateFile)) !== operation.records[0]
           || JSON.stringify(record(path.join(path.dirname(stateFile), 'terminal-agent-pid'))) !== operation.records[1])) {
