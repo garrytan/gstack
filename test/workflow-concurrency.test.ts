@@ -87,9 +87,24 @@ describe('workflow concurrency', () => {
     });
   }
 
-  // Pin the two workflows the tripwire was written for, so a future trigger
-  // rename can't silently drop them out of the push+pull_request set above.
-  for (const file of ['actionlint.yml', 'skill-docs.yml']) {
+  // Non-release PR workflows cancel superseded runs on rapid pushes too.
+  // Exemptions: free-durations-record.yml triggers only on closed seed PRs, and
+  // weekly-release.yml serializes release cuts without cancelling in-flight runs.
+  const NON_CANCELLING_PR_WORKFLOWS = new Set(['free-durations-record.yml', 'weekly-release.yml']);
+  for (const file of workflowFiles) {
+    if (NON_CANCELLING_PR_WORKFLOWS.has(file)) continue;
+    const content = fs.readFileSync(path.join(WORKFLOW_DIR, file), 'utf-8');
+    const triggers = parseTriggers(content);
+    if (!triggers.has('pull_request') && !triggers.has('pull_request_target')) continue;
+
+    test(`${file} (PR workflow) cancels superseded runs`, () => {
+      expect(content).toMatch(/concurrency:/);
+      expect(content).toMatch(/cancel-in-progress:\s*true/);
+    });
+  }
+
+  // Pin specific workflows so a future trigger rename can't silently drop them.
+  for (const file of ['actionlint.yml', 'skill-docs.yml', 'codex-hooks.yml']) {
     test(`${file} declares a concurrency group with cancel-in-progress`, () => {
       const content = fs.readFileSync(path.join(WORKFLOW_DIR, file), 'utf-8');
       expect(content).toMatch(/^concurrency:/m);

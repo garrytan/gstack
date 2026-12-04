@@ -2,7 +2,7 @@ name: Free-suite duration seeds
 
 # Weekly standing recorder for the two free-suite duration seeds that the
 # shard packers read: scripts/free-test-durations.json (Linux, recorded on the
-# same ubicloud-standard-8 runner as the free-suite shards) and
+# same ubuntu-24.04 runner as the free-suite shards) and
 # scripts/free-test-durations-windows.json (windows-latest, through the
 # record_durations path of windows-free-tests.yml). When either recording adds
 # or drops a test file, it force-updates one bot branch and opens or refreshes
@@ -39,8 +39,8 @@ permissions:
 jobs:
   linux:
     if: github.event_name != 'pull_request'
-    runs-on: ubicloud-standard-8
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -175,7 +175,7 @@ jobs:
           cat > pr-body.md <<EOF
           Weekly recording from run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID on $GITHUB_SHA.
 
-          - Linux seed (ubicloud-standard-8): +$linux_added / -$linux_removed files
+          - Linux seed (ubuntu-24.04): +$linux_added / -$linux_removed files
           - Windows seed (windows-latest): +$windows_added / -$windows_removed files
           - Files that failed while recording (durations kept; this PR's own free checks decide): $failed_line
           - Seed allowlist (each new file over 60 s is admitted with a todo to split it; files back under 60 s leave): $allowlist_line

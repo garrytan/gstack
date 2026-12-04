@@ -20,6 +20,10 @@ on:
       - .github/workflows/codex-hooks.yml
   workflow_dispatch:
 
+concurrency:
+  group: codex-hooks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

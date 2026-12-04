@@ -1,0 +1,1 @@
+- Move GitHub Actions `Free Tests`, `free-durations-record`, and lightweight eval coordinator/summary jobs onto free GitHub-hosted `ubuntu-24.04` runners (10 shards, 3 sub-shards per shard), keeping Ubicloud Standard only for heavy parallel eval slices and weekly mutation/sweep runs, and add `cancel-in-progress: true` concurrency control to `codex-hooks.yml`.

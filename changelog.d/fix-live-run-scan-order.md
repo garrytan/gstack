@@ -1,0 +1,1 @@
+- Fix `gstack-ship-run live` to scan ship run directories and review-start files in deterministic sorted order and collect every released upgrade hold even after finding an active run, preventing filesystem directory order from hiding dead runs.
