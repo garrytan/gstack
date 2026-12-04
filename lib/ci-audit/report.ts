@@ -31,13 +31,25 @@ function stripLocalPaths(text: string, repoRoot?: string): string {
   return out;
 }
 
+function escapeMentionsOutsideCodeSpans(text: string): string {
+  return text.split(/(`[^`]*`)/g).map((seg, idx) =>
+    idx % 2 === 1
+      ? seg
+      : seg.replace(/(^|[\s(\[{"'/:_-])(@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)/g, '$1`$2`'),
+  ).join('');
+}
+
+function collapseNewlines(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 /** Escape GitHub @mentions and raw HTML/Markdown injection vectors in public-safe text. */
 export function escapePublicMarkdown(text: string, repoRoot?: string): string {
   let out = stripLocalPaths(text, repoRoot);
   out = redactSecrets(out).replace(/<REDACTED([^>]*)>/g, '[REDACTED$1]');
   out = out.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
   out = out.replace(/<(\/?[a-zA-Z][^>]*)>/g, '&lt;$1&gt;');
-  out = out.replace(/(^|[\s(\[{"'/:_-])(@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)/g, '$1`$2`');
+  out = escapeMentionsOutsideCodeSpans(out);
   return out;
 }
 
@@ -57,6 +69,35 @@ function sanitizeFindingForPublic(f: Finding, repoRoot: string): Finding {
           approved_by: f.waiver.approved_by ? escapePublicMarkdown(f.waiver.approved_by, repoRoot) : undefined,
         }
       : undefined,
+  };
+}
+
+function sanitizeRuntimeForPublic(rt: NonNullable<AuditReport['runtime']>, root: string): NonNullable<AuditReport['runtime']> {
+  let sanitizedLedger = rt.ledger;
+  if (rt.ledger) {
+    const cleanByRepo: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rt.ledger.by_repo_usd)) {
+      const ck = escapePublicMarkdown(k, root);
+      cleanByRepo[ck] = Number(((cleanByRepo[ck] ?? 0) + v).toFixed(2));
+    }
+    sanitizedLedger = { ...rt.ledger, by_repo_usd: cleanByRepo };
+  }
+  return {
+    ...rt,
+    repos: rt.repos.map((r) => escapePublicMarkdown(r, root)),
+    uncovered_ranges: rt.uncovered_ranges.map((u) => ({
+      ...u,
+      repo: u.repo ? escapePublicMarkdown(u.repo, root) : undefined,
+      workflow: escapePublicMarkdown(u.workflow, root),
+    })),
+    ...(sanitizedLedger ? { ledger: sanitizedLedger } : {}),
+    ...(rt.snapshot
+      ? { snapshot: { ...rt.snapshot, repos: rt.snapshot.repos.map((r) => escapePublicMarkdown(r, root)) } }
+      : {}),
+    per_repo: rt.per_repo.map((p) => ({
+      ...p,
+      repo: escapePublicMarkdown(p.repo, root),
+    })),
   };
 }
 
@@ -93,6 +134,9 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
             : undefined,
         }
       : undefined,
+    runtime: report.runtime
+      ? sanitizeRuntimeForPublic(report.runtime, root)
+      : undefined,
   };
 }
 
@@ -116,13 +160,57 @@ export function renderTextReport(report: AuditReport, publicSafe = false): strin
   const lines: string[] = [];
   const header = r.mode === 'diff'
     ? `# CI Audit Diff (base: ${r.base_ref ?? 'unknown'})`
-    : '# CI Audit Static Report';
+    : r.mode === 'run'
+      ? '# CI Audit Runtime Report'
+      : '# CI Audit Static Report';
   lines.push(header);
   lines.push('');
   lines.push(
     `Workflows parsed: ${r.workflows_parsed}/${r.workflows_discovered} | ` +
-    `Config: ${r.config_source} | Rates as of: ${r.rates_as_of}`,
+    `Config: ${r.config_source} | Coverage: ${r.coverage} | Rates as of: ${r.rates_as_of}`,
   );
+
+  if (r.runtime) {
+    const rt = r.runtime;
+    const spendStr = rt.billed_usd !== undefined
+      ? `$${rt.billed_usd.toFixed(2)} billed (est. $${rt.estimated_usd.toFixed(2)})`
+      : `$${rt.estimated_usd.toFixed(2)} [${rt.cost_basis}]`;
+    lines.push(
+      `Window: ${rt.window_start.slice(0, 10)}..${rt.window_end.slice(0, 10)} | ` +
+      `Repos: ${rt.repos.join(', ') || 'local'} | Runs: ${rt.total_runs} | ` +
+      `Minutes: ${rt.total_minutes.toFixed(1)} (+/-${rt.ci95_half_width_minutes.toFixed(1)} 95% CI) | Spend: ${spendStr}`,
+    );
+    lines.push(
+      `Deduplicated savings opportunity: $${rt.deduplicated_savings_usd.toFixed(2)} (${rt.deduplicated_savings_minutes.toFixed(1)} min) | ` +
+      `Observed failed: ${rt.observed_failed_minutes.toFixed(1)} min | Avoidable cancel/repeat: ${rt.avoidable_waste_minutes.toFixed(1)} min`,
+    );
+    if (rt.ledger) {
+      lines.push('');
+      lines.push('## Reconciled Billing Ledger');
+      lines.push(`- Period: ${rt.ledger.period_start}..${rt.ledger.period_end} (${rt.ledger.provider_formats.join(', ')})`);
+      lines.push(
+        `- Account Total: $${rt.ledger.account_total_usd.toFixed(2)} = ` +
+        `Matched Repos $${rt.ledger.matched_repos_usd.toFixed(2)} + ` +
+        `Unallocated Pool $${rt.ledger.unallocated_pool_usd.toFixed(2)} + ` +
+        `Adjustments $${rt.ledger.adjustments_usd.toFixed(2)} (delta $${rt.ledger.reconciliation_delta_usd.toFixed(2)})`,
+      );
+    }
+    if (rt.per_repo.length > 1) {
+      lines.push('');
+      lines.push('## Fleet Rollup');
+      for (const pr of rt.per_repo) {
+        const bStr = pr.billed_usd !== undefined ? ` | billed $${pr.billed_usd.toFixed(2)}` : '';
+        lines.push(`- ${pr.repo} (${pr.visibility}): ${pr.runs_count} runs, ${pr.total_minutes.toFixed(1)} min, est $${pr.estimated_usd.toFixed(2)}${bStr}`);
+      }
+    }
+    if (rt.uncovered_ranges.length > 0) {
+      lines.push('');
+      lines.push('## Truncated / Uncovered Ranges');
+      for (const u of rt.uncovered_ranges.slice(0, 10)) {
+        lines.push(`- ${u.workflow} (${u.start_iso}..${u.end_iso}): ${u.reason}`);
+      }
+    }
+  }
 
   if (r.workflows_failed.length > 0) {
     lines.push('');
@@ -145,10 +233,10 @@ export function renderTextReport(report: AuditReport, publicSafe = false): strin
     for (const f of r.findings) {
       const loc = f.line ? `${f.file}:${f.line}` : f.file;
       const tag = f.status !== 'open' ? ` [${f.status}]` : '';
-      lines.push(`- [${f.severity.toUpperCase()}]${tag} ${f.id} ${f.title} (${loc})`);
-      lines.push(`  Fingerprint: ${f.fingerprint}`);
-      lines.push(`  Evidence: ${f.evidence}`);
-      lines.push(`  Action: ${f.recommendation}`);
+      lines.push(`- [${f.severity.toUpperCase()}]${tag} ${f.id} ${collapseNewlines(f.title)} (${loc})`);
+      lines.push(`  Fingerprint: ${collapseNewlines(f.fingerprint)}`);
+      lines.push(`  Evidence: ${collapseNewlines(f.evidence)}`);
+      lines.push(`  Action: ${collapseNewlines(f.recommendation)}`);
     }
   } else {
     lines.push('');

@@ -471,11 +471,11 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     expect(r1.findings.map((f) => f.fingerprint)).toEqual(r2.findings.map((f) => f.fingerprint));
   });
 
-  test('run/cache exit 2 with CI_AUDIT_RUN_UNAVAILABLE; invalid config exits 2; internal throw exits 70 with mode-0600 redacted log', async () => {
-    const runRes = runCli(['run']);
-    expect(runRes.status).toBe(2);
-    expect(runRes.stderr).toContain('CI_AUDIT_RUN_UNAVAILABLE');
-    expect(runRes.stdout).toBe('');
+  test('invalid subcommand/config exit 2; cache prune works; internal throw exits 70 with mode-0600 redacted log', async () => {
+    const badSub = runCli(['nonexistent-verb']);
+    expect(badSub.status).toBe(2);
+    expect(badSub.stderr).toContain('CI_AUDIT_USAGE');
+    expect(badSub.stdout).toBe('');
 
     const dir = makeDir('ci-audit-err-');
     writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, shell_hook: 'evil' }) });
@@ -557,7 +557,7 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     expect(lastLine).toMatch(/^CI_AUDIT: status=pass critical=0 high=0 medium=0 unverified=0 coverage=static rates_as_of=\d{4}-\d{2}-\d{2}$/);
   });
 
-  test('opt-in packaging keeps Core-10 byte-identical and skill docs scoped to static/diff', () => {
+  test('opt-in packaging keeps Core-10 byte-identical and skill docs cover static, diff, run, and --billing-csv', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.packs.core?.skills).not.toContain('ci-audit');
     expect(registry.packs.ops?.skills).toContain('ci-audit');
@@ -569,7 +569,8 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     const fm = Bun.YAML.parse(fmMatch![1]!) as { description?: string };
     const collapsedDesc = String(fm.description ?? '').replace(/\s+/g, ' ').trim();
     expect(collapsedDesc.length).toBeLessThanOrEqual(160);
-    expect(tmpl).not.toContain('--billing-csv');
+    expect(tmpl).toContain('--billing-csv');
+    expect(tmpl).toContain('gstack-ci-audit run');
   });
 });
 
@@ -1166,3 +1167,216 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
     }
   });
 });
+
+describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 notes)', () => {
+  test('item 1 & 3: OFFLINE_GIT_FLAGS disables core.fsmonitor and diff pins resolved base commit OID', async () => {
+    const { OFFLINE_GIT_FLAGS } = await import('../lib/ci-audit/config');
+    expect(OFFLINE_GIT_FLAGS).toContain('-c');
+    expect(OFFLINE_GIT_FLAGS).toContain('core.fsmonitor=false');
+
+    const repo = makeDir('ci-audit-pin-oid-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.github/workflows/ci.yml': 'name: CI\non: workflow_dispatch\njobs:\n  a: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }\n',
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base']);
+    const diffRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(diffRes.status).toBe(0);
+    expect((JSON.parse(diffRes.stdout) as AuditReport).base_ref).toBe('HEAD');
+  });
+
+  test('item 2: sparse checkout omitting .github/workflows exits 4 incomplete instead of treating workflows as deleted', () => {
+    const repo = makeDir('ci-audit-sparse-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      'README.md': '# hi\n',
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  a: { runs-on: ubicloud-premium-32, steps: [{ run: echo hi }] }\n',
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'seed']);
+    // Simulate sparse-checkout skip-worktree omission on the workflow file
+    git(['update-index', '--skip-worktree', '.github/workflows/ci.yml']);
+    fs.rmSync(path.join(repo, '.github', 'workflows', 'ci.yml'));
+
+    const res = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(res.status).toBe(4);
+    const report = JSON.parse(res.stdout) as AuditReport;
+    expect(report.status).toBe('incomplete');
+    expect(report.workflows_failed.some((w) => w.file === '.github/workflows/ci.yml' && /sparse checkout/i.test(w.error))).toBe(true);
+    expect(report.diff?.resolved_fingerprints).toEqual([]);
+  });
+
+  test('item 4: tracked extensionless binary >512 KiB under bin/ is skipped consistently in both worktree and base ref', () => {
+    const repo = makeDir('ci-audit-big-bin-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.github/workflows/ci.yml': 'name: CI\non: workflow_dispatch\njobs:\n  ok: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }\n',
+    });
+    fs.mkdirSync(path.join(repo, 'bin'), { recursive: true });
+    const elfHeader = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x00, 0x00, 0x00]);
+    const bigBin = Buffer.concat([elfHeader, Buffer.alloc(600 * 1024, 0x00)]);
+    fs.writeFileSync(path.join(repo, 'bin', 'compiled-tool'), bigBin);
+    git(['add', '.']);
+    git(['commit', '-m', 'add tracked large binary under bin/']);
+
+    const diffRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(diffRes.status).toBe(0);
+    const report = JSON.parse(diffRes.stdout) as AuditReport;
+    expect(report.status).toBe('pass');
+  });
+
+  test('item 5: runs-on comparison operands do not false-positive CI-01 on free workflows', () => {
+    const cls1 = classifyRunsOn("${{ inputs.profile == 'ubicloud-premium-32' && 'ubuntu-24.04' || 'ubuntu-latest' }}");
+    expect(cls1.labels).not.toContain('ubicloud-premium-32');
+    expect(cls1.labels).toContain('ubuntu-24.04');
+    expect(cls1.labels).toContain('ubuntu-latest');
+
+    const cls2 = classifyRunsOn("${{ contains(github.event.pull_request.labels.*.name, 'ubicloud-premium-60') && 'ubuntu-24.04' }}");
+    expect(cls2.labels).not.toContain('ubicloud-premium-60');
+    expect(cls2.labels).toContain('ubuntu-24.04');
+
+    const cls3 = classifyRunsOn("${{ vars.USE_PREMIUM == 'true' && 'ubicloud-premium-16' || 'ubuntu-24.04' }}");
+    expect(cls3.labels).toContain('ubicloud-premium-16');
+    expect(cls3.labels).toContain('ubuntu-24.04');
+  });
+
+  test('item 6: CI-09c applies to private repos using standard GitHub-hosted runners', () => {
+    const dir = makeDir('ci-audit-priv-09c-');
+    writeFiles(dir, {
+      '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, repo_visibility: 'private' }),
+      '.github/workflows/ci.yml': 'name: CI\non: workflow_dispatch\njobs:\n  test: { runs-on: ubuntu-latest, steps: [{ run: echo hi }] }\n',
+    });
+    const report = JSON.parse(runCli(['static', '--root', dir, '--json']).stdout) as AuditReport;
+    const ci09c = report.checks.find((c) => c.id === 'CI-09c')!;
+    expect(ci09c.status).toBe('findings');
+    expect(report.findings.some((f) => f.id === 'CI-09c')).toBe(true);
+  });
+
+  test('item 7: duplicate unpaginated calls in the same function keep distinct occurrence fingerprints (#2)', () => {
+    const repo = makeDir('ci-audit-dup-ci08-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.github/workflows/ci.yml': 'name: CI\non: workflow_dispatch\njobs:\n  ok: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }\n',
+      'scripts/fetch.ts': [
+        'export function syncAll(c: any) {',
+        '  for (let page = 1; page <= 5; page++) { c.getJson(`repos/o/r/actions/runs?page=${page}`); }',
+        '}',
+      ].join('\n'),
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base with 1 unpaginated loop']);
+
+    writeFiles(repo, {
+      'scripts/fetch.ts': [
+        'export function syncAll(c: any) {',
+        '  for (let page = 1; page <= 5; page++) { c.getJson(`repos/o/r/actions/runs?page=${page}`); }',
+        '  for (let page = 1; page <= 5; page++) { c.getJson(`repos/o/r/actions/runs/1/jobs?page=${page}`); }',
+        '}',
+      ].join('\n'),
+    });
+    const res = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(res.status).toBe(1);
+    const report = JSON.parse(res.stdout) as AuditReport;
+    expect(report.diff?.new_findings.some((f) => f.fingerprint === 'CI-08:scripts/fetch.ts:unpaginated-loop:syncAll#2')).toBe(true);
+  });
+
+  test('items 8 & 9: CI-04 catches unbounded until/sleep loops and ignores quoted log echo sleep/gh run watch', () => {
+    const dir = makeDir('ci-audit-ci04-hardening-');
+    writeFiles(dir, {
+      '.github/workflows/ci04.yml': [
+        'name: CI04 Hardening',
+        'on: workflow_dispatch',
+        'jobs:',
+        '  unbounded_poll:',
+        '    runs-on: ubicloud-standard-16',
+        '    steps:',
+        '      - id: poll',
+        '        run: until curl -sf http://localhost:8080/health; do sleep 5; done',
+        '  bounded_retry:',
+        '    runs-on: ubicloud-standard-16',
+        '    steps:',
+        '      - id: retry',
+        '        run: |',
+        '          i=0',
+        '          until curl -sf http://localhost:8080/health || [ "$i" -ge 5 ]; do i=$((i + 1)); sleep 2; done',
+        '  quoted_echo:',
+        '    runs-on: ubicloud-standard-16',
+        '    steps:',
+        '      - id: log',
+        '        run: |',
+        '          echo "sleep 120"',
+        "          printf 'run gh run watch to follow\\n'",
+        '',
+      ].join('\n'),
+    });
+    const report = JSON.parse(runCli(['static', '--root', dir, '--json']).stdout) as AuditReport;
+    const ci04 = report.findings.filter((f) => f.id === 'CI-04');
+    expect(ci04.some((f) => f.fingerprint.includes('jobs.unbounded_poll:id-poll'))).toBe(true);
+    expect(ci04.some((f) => f.fingerprint.includes('jobs.bounded_retry'))).toBe(false);
+    expect(ci04.some((f) => f.fingerprint.includes('jobs.quoted_echo'))).toBe(false);
+  });
+
+  test('items 10 & 11: CI-06 accepts startsWith(github.ref, refs/pull/) and tailors pull_request_target snippet', () => {
+    const dir = makeDir('ci-audit-ci06-hardening-');
+    writeFiles(dir, {
+      '.github/workflows/startswith.yml': [
+        'name: StartsWith',
+        'on:',
+        '  pull_request:',
+        '  push:',
+        '    branches: [main]',
+        'concurrency:',
+        '  group: sw-${{ github.event.pull_request.number || github.run_id }}',
+        "  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}",
+        'jobs:',
+        '  ok: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }',
+      ].join('\n'),
+      '.github/workflows/prt.yml': [
+        'name: PR Target',
+        'on:',
+        '  pull_request_target:',
+        '  push:',
+        '    branches: [main]',
+        'jobs:',
+        '  ok: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }',
+      ].join('\n'),
+    });
+    const report = JSON.parse(runCli(['static', '--root', dir, '--json']).stdout) as AuditReport;
+    expect(report.findings.some((f) => f.file.includes('startswith.yml'))).toBe(false);
+    const prt = report.findings.find((f) => f.file.includes('prt.yml') && f.id === 'CI-06')!;
+    expect(prt).toBeDefined();
+    expect(prt.recommendation).toContain("github.event_name == 'pull_request_target'");
+  });
+
+  test('notes: plain run: | globs do not trip alias check, job rename + dynamic downgrade fails incomplete, and code-span @mentions stay intact', () => {
+    const globYaml = [
+      'name: Globs',
+      'on: workflow_dispatch',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-24.04',
+      '    steps:',
+      '      - run: |',
+      ...Array.from({ length: 20 }, (_, i) => `          echo *linux-${i}*`),
+      '',
+    ].join('\n');
+    expect(() => parseWorkflowYaml('.github/workflows/globs.yml', globYaml)).not.toThrow();
+
+    expect(escapePublicMarkdown('See `@octocat` and ping @alice')).toBe('See `@octocat` and ping `@alice`');
+
+    const repo = makeDir('ci-audit-rename-dyn-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.github/workflows/w.yml': 'name: W\non: workflow_dispatch\njobs:\n  old_job: { runs-on: ubicloud-premium-32, steps: [{ run: echo hi }] }\n',
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base fixed premium']);
+    writeFiles(repo, {
+      '.github/workflows/w.yml': 'name: W\non: workflow_dispatch\njobs:\n  renamed_job: { runs-on: ${{ vars.RUNNER }}, steps: [{ run: echo hi }] }\n',
+    });
+    const res = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(res.status).toBe(4);
+  });
+});
+

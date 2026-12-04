@@ -45,6 +45,23 @@ const ALLOWED_THRESHOLD_KEYS = new Set([
   'vm_vcpu_max',
   'vm_ttl_max_hours',
   'billing_alert_max_age_days',
+  'weekly_jump_pct',
+  'rate_multiplier_max',
+  'redundant_pr_dispatch_max',
+  'reuse_hit_rate_min_pct',
+  'cache_quota_max_pct',
+  'cache_unaccessed_max_pct',
+  'failed_waste_max_pct',
+  'github_standard_concurrency_limit',
+  'vm_age_max_hours',
+]);
+
+const FLOAT_THRESHOLD_KEYS = new Set(['rate_multiplier_max', 'redundant_pr_dispatch_max']);
+const PCT_THRESHOLD_KEYS = new Set([
+  'reuse_hit_rate_min_pct',
+  'cache_quota_max_pct',
+  'cache_unaccessed_max_pct',
+  'failed_waste_max_pct',
 ]);
 
 const ALLOWED_ALERT_KEYS = new Set(['provider', 'threshold_usd', 'verified_at', 'owner']);
@@ -72,8 +89,17 @@ function validateThresholds(raw: unknown): CiAuditThresholds {
   const out: CiAuditThresholds = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!ALLOWED_THRESHOLD_KEYS.has(k)) invalid(`unknown thresholds key: ${k}`);
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
-      invalid(`thresholds.${k} must be a positive integer`);
+    if (FLOAT_THRESHOLD_KEYS.has(k)) {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 1) {
+        invalid(`thresholds.${k} must be a number >= 1`);
+      }
+    } else {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
+        invalid(`thresholds.${k} must be a positive integer`);
+      }
+      if (PCT_THRESHOLD_KEYS.has(k) && v > 100) {
+        invalid(`thresholds.${k} must be between 1 and 100`);
+      }
     }
     out[k as keyof CiAuditThresholds] = v;
   }
@@ -231,7 +257,7 @@ export function loadWorktreeConfig(
   }
 }
 
-export const OFFLINE_GIT_FLAGS = ['--no-pager', '--no-replace-objects'] as const;
+export const OFFLINE_GIT_FLAGS = ['--no-pager', '--no-replace-objects', '-c', 'core.fsmonitor=false'] as const;
 
 export function offlineGitEnv(): NodeJS.ProcessEnv {
   return {

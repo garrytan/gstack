@@ -140,7 +140,11 @@ function repoUsesPaidRunners(ctx: StaticCheckContext): boolean {
   for (const wf of ctx.workflows) {
     for (const job of Object.values(wf.jobs)) {
       for (const label of job.runsOn.labels) {
-        if (classifyRunnerLabel(label, ctx.customRates).isPaidOnPublic) return true;
+        const cls = classifyRunnerLabel(label, ctx.customRates);
+        if (cls.isPaidOnPublic) return true;
+        if (ctx.repoVisibility === 'private' && cls.provider === 'github' && cls.ratePerMinUsd !== 0) {
+          return true;
+        }
       }
     }
   }

@@ -11,7 +11,7 @@ export const CI_AUDIT_RESULT_CODES = {
   CI_AUDIT_USAGE: {
     anchor: 'ci-audit-usage',
     summary: 'invalid CLI arguments or unknown flag for gstack-ci-audit',
-    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, init-config, schema) and options',
+    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, run, init-config, cache, schema) and options',
   },
   CI_AUDIT_CONFIG_INVALID: {
     anchor: 'ci-audit-config-invalid',

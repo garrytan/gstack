@@ -136,3 +136,12 @@ until every PR it holds merges or closes ([No orphaned work](../../crew/docs/cap
 - First-use reactions: <each thing shipped to its owner this week, with the owner's reaction
   in their words, or "not tried yet">.
 - Published product outcomes: <what users can now do, each with its link, or none>.
+
+## Weekly CI & runner spend audit (every Monday + monthly invoice close)
+
+Owner: `<Captain name>` (reviews the Monday `ci-audit-weekly.yml` tracking issue and runs monthly `--billing-csv` reconciliation).
+
+- Weekly alarm (`CI-00`): `<pass | +X% jump [estimated_minutes_only | billed_csv]>` — link to Monday `ci-audit-weekly.yml` issue/run.
+- Top runtime findings (`CI-01..CI-09`): `<list Critical/High findings, deduplicated savings opportunity, and assigned lane, or none>`.
+- Monthly billing CSV reconciliation (`gstack-ci-audit run --billing-csv <path>`): `<last reconciled period YYYY-MM-DD..YYYY-MM-DD, Account Total = Matched + Unallocated + Adjustments, any effective rate multiplier >= 1.15x, or due on next invoice close>`.
+- Ephemeral VM & alert check (`CI-09b` / `CI-09c`): `<aged VMs reviewed / billing_alert.verified_at date>`.

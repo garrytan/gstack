@@ -69,6 +69,10 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
       regressions.map((f) => `[${f.severity.toUpperCase()}] ${f.fingerprint} (${f.file}:${f.line ?? '-'})`),
       'New High/Critical CI audit regressions detected; fix the workflow/script or get maintainer review before updating test/fixtures/ci-audit/baseline.json',
     ).toEqual([]);
+    expect(
+      [...remainingBaseline],
+      'Stale baseline entries remain in test/fixtures/ci-audit/baseline.json; remove fixed findings from the baseline',
+    ).toEqual([]);
   });
 
   test('depth-1 checkout simulation blocks a planted regression and ignores PR self-waivers', () => {

@@ -1,1 +1,1 @@
-{"blob":"77050cb1c16b5cb1e4e1e1d248fb3664a5b31ce2","since":9}
+{"blob":"e09d8dc432f4c4d7165ea59ed6f15cdc58209af1","since":9,"nonBehavioral":"classify .github/workflows/ci-audit-weekly.yml in FREE_ONLY_PR_FILES (Monday report-only workflow, never read by paid cases)"}

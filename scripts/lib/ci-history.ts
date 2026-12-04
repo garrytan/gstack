@@ -92,8 +92,15 @@ export interface CiRun {
 }
 
 export interface CiJob { id: number; name: string; conclusion: string | null; startedAt: string | null; completedAt: string | null }
+export type TruncatedList<T> = T[] & { truncated?: boolean };
+export interface PaginatedListResult<T> { items: T[]; truncated: boolean }
 
 const PAGE = 100;
+
+function attachTruncatedFlag<T>(items: T[], truncated: boolean): TruncatedList<T> {
+  Object.defineProperty(items, 'truncated', { value: truncated, enumerable: false, configurable: true });
+  return items as TruncatedList<T>;
+}
 
 /** The runs API's `created` filter, by UTC day (both ends inclusive): `>=since`, or `since..until` when the window has an end. */
 export function createdFilter(since: string, until?: string): string {
@@ -103,18 +110,23 @@ export function createdFilter(since: string, until?: string): string {
 /**
  * Every completed run of `workflow` created at or after `since` (and before
  * `until` when given), newest first, paging until a page is short (the
- * `created` filter bounds the range server-side). A run whose created_at does
- * not parse is skipped. A failure on any page throws: a partial history is
- * never reported as a complete one.
+ * `created` filter bounds the range server-side). Sets non-enumerable
+ * `.truncated` to `true` (and invokes `opts.onTruncated`) when the page cap
+ * is reached with a full page or server total_count exceeds fetched items.
+ * A failure on any page throws: a partial history is never silently returned.
  */
 export function listWorkflowRuns(client: GhClient, repo: string, workflow: string,
-  opts: { since: string; until?: string; branch?: string; event?: string; maxPages?: number }): CiRun[] {
+  opts: { since: string; until?: string; branch?: string; event?: string; maxPages?: number; onTruncated?: (info: { pagesRead: number }) => void }): TruncatedList<CiRun> {
   const out: CiRun[] = [];
+  const maxPages = opts.maxPages ?? 20;
+  let truncated = false;
+  let totalRaw = 0;
   const query = [`status=completed`, `per_page=${PAGE}`, createdFilter(opts.since, opts.until),
     ...(opts.branch ? [`branch=${encodeURIComponent(opts.branch)}`] : []), ...(opts.event ? [`event=${encodeURIComponent(opts.event)}`] : [])];
-  for (let page = 1; page <= (opts.maxPages ?? 20); page++) {
-    const body = client.getJson(`repos/${repo}/actions/workflows/${workflow}/runs?${query.join('&')}&page=${page}`) as { workflow_runs?: any[] };
+  for (let page = 1; page <= maxPages; page++) {
+    const body = client.getJson(`repos/${repo}/actions/workflows/${workflow}/runs?${query.join('&')}&page=${page}`) as { workflow_runs?: any[]; total_count?: number };
     const runs = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
+    totalRaw += runs.length;
     for (const run of runs) {
       const created = Date.parse(String(run.created_at));
       if (!(created >= Date.parse(opts.since)) || (opts.until && created >= Date.parse(opts.until))) continue;
@@ -125,34 +137,68 @@ export function listWorkflowRuns(client: GhClient, repo: string, workflow: strin
         prNumbers: Array.isArray(run.pull_requests) ? run.pull_requests.map((pr: any) => Number(pr.number)).filter(Number.isFinite) : [] });
     }
     if (runs.length < PAGE) break;
+    if (page === maxPages && (typeof body?.total_count !== 'number' || body.total_count > totalRaw)) {
+      truncated = true;
+      opts.onTruncated?.({ pagesRead: page });
+    }
   }
-  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return attachTruncatedFlag(out, truncated);
 }
 
-/** Every job of one run attempt (all pages). */
-export function listRunJobs(client: GhClient, repo: string, runId: number, attempt = 1): CiJob[] {
+/** Explicit `{ items, truncated }` wrapper over `listWorkflowRuns`. */
+export function listWorkflowRunsWithStatus(client: GhClient, repo: string, workflow: string,
+  opts: { since: string; until?: string; branch?: string; event?: string; maxPages?: number }): PaginatedListResult<CiRun> {
+  const items = listWorkflowRuns(client, repo, workflow, opts);
+  return { items, truncated: Boolean(items.truncated) };
+}
+
+/** Every job of one run attempt (all pages), with additive non-enumerable `.truncated` metadata. */
+export function listRunJobs(client: GhClient, repo: string, runId: number, attempt = 1, maxPages = 10): TruncatedList<CiJob> {
   const out: CiJob[] = [];
-  for (let page = 1; page <= 10; page++) {
-    const body = client.getJson(`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${PAGE}&page=${page}`) as { jobs?: any[] };
+  let truncated = false;
+  for (let page = 1; page <= maxPages; page++) {
+    const body = client.getJson(`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${PAGE}&page=${page}`) as { jobs?: any[]; total_count?: number };
     const jobs = Array.isArray(body?.jobs) ? body.jobs : [];
     out.push(...jobs.map(job => ({ id: Number(job.id), name: String(job.name ?? ''), conclusion: job.conclusion ?? null,
       startedAt: job.started_at ?? null, completedAt: job.completed_at ?? null })));
     if (jobs.length < PAGE) break;
+    if (page === maxPages && (typeof body?.total_count !== 'number' || body.total_count > out.length)) {
+      truncated = true;
+    }
   }
-  return out;
+  return attachTruncatedFlag(out, truncated);
 }
 
-/** Unexpired artifacts of one run (all pages). */
-export function listRunArtifacts(client: GhClient, repo: string, runId: number): RunArtifact[] {
+/** Explicit `{ items, truncated }` wrapper over `listRunJobs`. */
+export function listRunJobsWithStatus(client: GhClient, repo: string, runId: number, attempt = 1, maxPages = 10): PaginatedListResult<CiJob> {
+  const items = listRunJobs(client, repo, runId, attempt, maxPages);
+  return { items, truncated: Boolean(items.truncated) };
+}
+
+/** Unexpired artifacts of one run (all pages), with additive non-enumerable `.truncated` metadata. */
+export function listRunArtifacts(client: GhClient, repo: string, runId: number, maxPages = 10): TruncatedList<RunArtifact> {
   const out: RunArtifact[] = [];
-  for (let page = 1; page <= 10; page++) {
-    const body = client.getJson(`repos/${repo}/actions/runs/${runId}/artifacts?per_page=${PAGE}&page=${page}`) as { artifacts?: any[] };
+  let truncated = false;
+  let totalRaw = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    const body = client.getJson(`repos/${repo}/actions/runs/${runId}/artifacts?per_page=${PAGE}&page=${page}`) as { artifacts?: any[]; total_count?: number };
     const artifacts = Array.isArray(body?.artifacts) ? body.artifacts : [];
+    totalRaw += artifacts.length;
     out.push(...artifacts.filter(artifact => !artifact.expired)
       .map(artifact => ({ id: Number(artifact.id), name: String(artifact.name ?? ''), size: Number(artifact.size_in_bytes ?? 0) })));
     if (artifacts.length < PAGE) break;
+    if (page === maxPages && (typeof body?.total_count !== 'number' || body.total_count > totalRaw)) {
+      truncated = true;
+    }
   }
-  return out;
+  return attachTruncatedFlag(out, truncated);
+}
+
+/** Explicit `{ items, truncated }` wrapper over `listRunArtifacts`. */
+export function listRunArtifactsWithStatus(client: GhClient, repo: string, runId: number, maxPages = 10): PaginatedListResult<RunArtifact> {
+  const items = listRunArtifacts(client, repo, runId, maxPages);
+  return { items, truncated: Boolean(items.truncated) };
 }
 
 /** A HistoryFetcher over a GhClient (artifact listings memoized per run), so downloads share one cache and one parser. */
@@ -327,9 +373,9 @@ export function readCiFlakeLedgers(opts: { client: GhClient; repo: string; since
   minRuns?: number; maxLookbackDays?: number; workflow?: string }): FlakeWindow {
   const minRuns = opts.minRuns ?? FLAKE_POLICY.minRuns;
   const iso = (days: number) => new Date(opts.now - days * 86_400_000).toISOString();
-  const all = listWorkflowRuns(opts.client, opts.repo, opts.workflow ?? 'free-tests.yml',
-    { since: iso(Math.max(opts.sinceDays, opts.maxLookbackDays ?? 60)), branch: 'main' })
-    .filter(run => run.conclusion === 'success' || run.conclusion === 'failure');
+  const rawAll = listWorkflowRuns(opts.client, opts.repo, opts.workflow ?? 'free-tests.yml',
+    { since: iso(Math.max(opts.sinceDays, opts.maxLookbackDays ?? 60)), branch: 'main' });
+  const all = rawAll.filter(run => run.conclusion === 'success' || run.conclusion === 'failure');
   const since = iso(opts.sinceDays);
   const recent = all.filter(run => run.createdAt >= since).length;
   const fetcher = historyFetcher(opts.client);
@@ -347,7 +393,11 @@ export function readCiFlakeLedgers(opts: { client: GhClient; repo: string; since
     const entries = dirs.flatMap(readFlakeLedgerDir);
     if (entries.length) runEntries.set(run.id, entries);
   }
-  const note = reuse.note();
+  const notes = [
+    ...(rawAll.truncated ? ['workflow run history hit page cap (truncated); older runs in the lookback window were not scanned'] : []),
+    ...(reuse.note() ? [reuse.note()!] : []),
+  ];
+  const note = notes.length > 0 ? notes.join('; ') : undefined;
   return { ...rankFlakyFiles(runEntries, window.length, window[window.length - 1]?.createdAt ?? since), skipped, ...(note ? { note } : {}) };
 }
 

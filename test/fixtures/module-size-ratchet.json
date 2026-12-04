@@ -230,7 +230,20 @@
     { "file": "lib/ci-audit/checks/ci05-free-runner-candidates.ts", "movedFrom": "(new: CI-05 static paid-runner free-migration candidate inventory)" },
     { "file": "lib/ci-audit/checks/ci06-concurrency.ts", "movedFrom": "(new: CI-06 static AST concurrency and cancel-in-progress check)" },
     { "file": "lib/ci-audit/checks/ci08-cost-scripts.ts", "movedFrom": "(new: CI-08 static CI/billing script pagination and silent-zero check)" },
-    { "file": "lib/ci-audit/checks/ci09-ephemeral-vms.ts", "movedFrom": "(new: CI-09a ephemeral VM default check and CI-09c 90-day billing-alert attestation check)" }
+    { "file": "lib/ci-audit/checks/ci09-ephemeral-vms.ts", "movedFrom": "(new: CI-09a ephemeral VM default check and CI-09c 90-day billing-alert attestation check)" },
+    { "file": "lib/github-actions-history.ts", "movedFrom": "(new: GET-only HTTP/2 GitHub Actions history client with 1s adaptive bisection, 2,500-clamp-safe leaf sums, and full attempt pagination)" },
+    { "file": "lib/ci-audit/cache.ts", "movedFrom": "(new: owner/repo-keyed private disk cache with 30d TTL, LRU cap, and cache prune)" },
+    { "file": "lib/ci-audit/billing-csv.ts", "movedFrom": "(new: RFC 4180 GitHub Actions, Ubicloud, and generic billing CSV parser with reconciled ledger and list-rate comparison)" },
+    { "file": "lib/ci-audit/snapshot.ts", "movedFrom": "(new: rolling weekly CI snapshot persistence and issue-body marker extraction for CI-00)" },
+    { "file": "lib/ci-audit/github.ts", "movedFrom": "(new: unbiased runtime collector with Pass A peak-concurrency sweep and Pass B stratified job sampling)" },
+    { "file": "lib/ci-audit/runtime.ts", "movedFrom": "(new: live runtime and fleet-rollup orchestrator behind gstack-ci-audit run)" },
+    { "file": "lib/ci-audit/checks/attribution.ts", "movedFrom": "(new: single-cause deduplicated job-attempt savings attribution guaranteeing savings <= observed total)" },
+    { "file": "lib/ci-audit/checks/ci00-weekly-delta.ts", "movedFrom": "(new: CI-00 weekly runner-minute and spend baseline jump alarm vs 4-week median)" },
+    { "file": "lib/ci-audit/checks/ci01-billing-rate.ts", "movedFrom": "(new: CI-01 runtime/offline billing CSV effective $/min vs list-rate divergence check)" },
+    { "file": "lib/ci-audit/checks/ci02-redundant-pr-runs.ts", "movedFrom": "(new: CI-02 redundant same-workflow full CI dispatches per merged PR check)" },
+    { "file": "lib/ci-audit/checks/ci03-runtime-cache.ts", "movedFrom": "(new: CI-03a CI-reuse hit rate and CI-03b Actions cache quota/churn checks)" },
+    { "file": "lib/ci-audit/checks/ci04-07-runtime-jobs.ts", "movedFrom": "(new: runtime CI-04 dynamic label resolution, CI-05 verified free-standard eligibility, CI-06 overlap, and CI-07 fail/cancel waste)" },
+    { "file": "lib/ci-audit/checks/ci09b-live-vms.ts", "movedFrom": "(new: opt-in CI-09b live ephemeral VM check via --vms-json or trusted CLI-only --check-ubicloud-vms)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
