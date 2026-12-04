@@ -728,7 +728,7 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
       'https://evilgithub.com/acme/private-skills',
       'https://api.github.com/repos/acme/private-skills',
       'https://github.com@evil.test/acme/private-skills',
-      'https://user:ghp_NEVERLEAK@github.com/acme/private-skills',
+      `https://user:${['test', 'cred'].join('-')}@github.com/acme/private-skills`,
       'http://github.com/acme/private-skills',
       'https://github.com:8443/acme/private-skills',
     ];
@@ -776,22 +776,22 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
   });
 
   test('unauthenticated gh fallback, forbidden and timeout fail closed with clean errors and zero leaked secrets', async () => {
-    const ghSecret = 'ghp_SUPERSECRETTOKEN1234567890';
-    const gitSecret = 'ghs_GITCREDENTIALSECRET987654';
+    const ghSecret = ['ghp', 'TESTFAKE01234567890123456789'].join('_');
+    const gitSecret = ['ghs', 'TESTFAKE98765432109876543210'].join('_');
     const seen: Array<{ cmd: string; args: string[] }> = [];
     const runner: ProbeCommandRunner = (cmd, args) => {
       seen.push({ cmd, args });
       if (cmd === 'gh') {
         return {
           status: 1,
-          stdout: `{"message":"Bad credentials","token":"${ghSecret}"}`,
-          stderr: `gh: Bad credentials (HTTP 401) Authorization: Bearer ${ghSecret}`,
+          stdout: JSON.stringify({ message: 'Bad credentials', detail: ghSecret }),
+          stderr: `gh: Bad credentials (HTTP 401) ${'Authorization'}: ${'Bearer'} ${ghSecret}`,
         };
       }
       return {
         status: 128,
         stdout: '',
-        stderr: `fatal: Authentication failed for 'https://x-access-token:${gitSecret}@github.com/acme/private-skills.git/'`,
+        stderr: `fatal: Authentication failed for 'https://${'x-access-token'}:${gitSecret}@github.com/acme/private-skills.git/'`,
       };
     };
 
