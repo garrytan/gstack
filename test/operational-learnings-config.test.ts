@@ -350,6 +350,134 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
     expect(upgrade).toContain('get operational_learnings');
     expect(upgrade).toContain('--operational-learnings=off');
   });
+
+  test('standalone copied bin/ + lib/ fixtures from skill-e2e-bws and skill-e2e-learnings log operational learnings with no config.yaml', () => {
+    const extractFixture = (relPath: string, anchor: string): { scripts: string[]; copiesLib: boolean } => {
+      const src = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+      const idx = src.indexOf(anchor);
+      expect(idx, `anchor ${anchor} in ${relPath}`).toBeGreaterThan(-1);
+      const slice = src.slice(idx);
+      const match = slice.match(/for\s*\(\s*const\s+script\s+of\s*\[([\s\S]*?)\]\s*\)/);
+      expect(match, `bin script allowlist in ${relPath}`).not.toBeNull();
+      return {
+        scripts: [...match![1]!.matchAll(/['"]([^'"]+)['"]/g)].map(m => m[1]!),
+        copiesLib: /fs\.cpSync\(path\.join\(ROOT,\s*['"]lib['"]\)/.test(slice),
+      };
+    };
+
+    const payload = '{"skill":"qa","type":"operational","key":"k-op","insight":"Pass --experimental-vm-modules when running ESM tests.","confidence":8,"source":"observed"}';
+
+    const cases = [
+      { relPath: 'test/skill-e2e-bws.test.ts', anchor: "testConcurrentIfSelected('operational-learning'", checkMissingConfig: true },
+      { relPath: 'test/skill-e2e-learnings.test.ts', anchor: "describeIfSelected('Learnings E2E'", checkMissingConfig: false },
+    ];
+
+    for (const c of cases) {
+      const { scripts, copiesLib } = extractFixture(c.relPath, c.anchor);
+      expect(scripts, c.relPath).toContain('gstack-learnings-log');
+      const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-op-learn-standalone-'));
+      try {
+        const gstackHome = path.join(fixtureDir, '.gstack-home');
+        const git = (args: string[]) => spawnSync('git', args, { cwd: fixtureDir, encoding: 'utf8', timeout: 5000 });
+        expect(git(['init', '-b', 'main']).status).toBe(0);
+        expect(git(['config', 'user.email', 'test@example.com']).status).toBe(0);
+        expect(git(['config', 'user.name', 'Test']).status).toBe(0);
+        fs.writeFileSync(path.join(fixtureDir, 'app.ts'), 'console.log("hello");\n');
+        expect(git(['add', '.']).status).toBe(0);
+        expect(git(['commit', '-m', 'initial']).status).toBe(0);
+
+        const binDir = path.join(fixtureDir, 'bin');
+        fs.mkdirSync(binDir, { recursive: true });
+        for (const script of scripts) {
+          fs.copyFileSync(path.join(ROOT, 'bin', script), path.join(binDir, script));
+          fs.chmodSync(path.join(binDir, script), 0o755);
+        }
+        if (copiesLib) {
+          fs.cpSync(path.join(ROOT, 'lib'), path.join(fixtureDir, 'lib'), { recursive: true });
+        }
+
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: fixtureDir, GSTACK_HOME: gstackHome };
+        delete env.GSTACK_STATE_ROOT;
+        delete env.GSTACK_STATE_DIR;
+
+        // No config.yaml exists yet: operational_learnings defaults to on, so the write must land.
+        expect(fs.existsSync(path.join(gstackHome, 'config.yaml'))).toBe(false);
+        const res = spawnSync(path.join(binDir, 'gstack-learnings-log'), [payload], {
+          cwd: fixtureDir,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env,
+        });
+        expect(res.status, `${c.relPath}: ${res.stderr}`).toBe(0);
+        expect(res.stderr, c.relPath).not.toContain('operational_learnings=unreadable');
+        expect(res.stderr, c.relPath).not.toContain('skipped');
+
+        const projectsDir = path.join(gstackHome, 'projects');
+        expect(fs.existsSync(projectsDir), `${c.relPath} created projects dir`).toBe(true);
+        const slugs = fs.readdirSync(projectsDir);
+        expect(slugs.length, c.relPath).toBe(1);
+        const raw = fs.readFileSync(path.join(projectsDir, slugs[0]!, 'learnings.jsonl'), 'utf8').trim();
+        const entries = raw.split('\n').map(line => JSON.parse(line));
+        expect(entries.some(e => e.type === 'operational' && e.key === 'k-op'), c.relPath).toBe(true);
+
+        if (c.checkMissingConfig) {
+          // Removing gstack-config beside gstack-learnings-log reproduces the fail-closed skip.
+          fs.unlinkSync(path.join(binDir, 'gstack-config'));
+          const missingHome = path.join(fixtureDir, '.gstack-home-missing-cfg');
+          const missingEnv: NodeJS.ProcessEnv = { ...env, GSTACK_HOME: missingHome };
+          const skipped = spawnSync(path.join(binDir, 'gstack-learnings-log'), [payload], {
+            cwd: fixtureDir,
+            encoding: 'utf8',
+            timeout: 30_000,
+            env: missingEnv,
+          });
+          expect(skipped.status, skipped.stderr).toBe(0);
+          expect(skipped.stderr).toContain('operational_learnings=unreadable');
+          expect(fs.existsSync(path.join(missingHome, 'projects'))).toBe(false);
+        }
+      } finally {
+        fs.rmSync(fixtureDir, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+test('every test/*.test.ts that hand-copies gstack-learnings-log into a temp binDir also copies gstack-config', () => {
+  const testDir = path.join(ROOT, 'test');
+  const checkedFiles = new Set<string>();
+  const violations: string[] = [];
+
+  for (const entry of fs.readdirSync(testDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.test.ts')) continue;
+    const rel = `test/${entry.name}`;
+    const src = fs.readFileSync(path.join(testDir, entry.name), 'utf8');
+    if (!/(copyFileSync|symlinkSync)/.test(src)) continue;
+
+    // Strip comments so prose notes about gstack-learnings-log never trigger false positives.
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+    // Pattern 1: an allowlist array literal containing gstack-learnings-log in a file that copies/symlinks bins.
+    for (const m of code.matchAll(/\[[^\]]*['"](?:[^'"]*\/)?gstack-learnings-log['"][^\]]*\]/g)) {
+      const items = [...m[0].matchAll(/['"]([^'"]+)['"]/g)].map(s => s[1]!);
+      if (!items.some(item => /(?:^|\/)gstack-learnings-log$/.test(item))) continue;
+      checkedFiles.add(rel);
+      if (!items.some(item => /(?:^|\/)gstack-config$/.test(item))) {
+        violations.push(`${rel}: allowlist copies gstack-learnings-log without gstack-config (${m[0].replace(/\s+/g, ' ')})`);
+      }
+    }
+
+    // Pattern 2: a direct copyFileSync/symlinkSync call naming gstack-learnings-log.
+    if (/(copyFileSync|symlinkSync)\([^\n]*['"](?:[^'"]*\/)?gstack-learnings-log['"]/.test(code)) {
+      checkedFiles.add(rel);
+      if (!/(copyFileSync|symlinkSync)\([^\n]*['"](?:[^'"]*\/)?gstack-config['"]/.test(code)) {
+        violations.push(`${rel}: directly copies/symlinks gstack-learnings-log without copying/symlinking gstack-config`);
+      }
+    }
+  }
+
+  expect(checkedFiles.has('test/skill-e2e-bws.test.ts')).toBe(true);
+  expect(checkedFiles.has('test/skill-e2e-learnings.test.ts')).toBe(true);
+  expect(violations).toEqual([]);
 });
 
 describe.skipIf(process.platform === 'win32')('./setup with operational_learnings', () => {
