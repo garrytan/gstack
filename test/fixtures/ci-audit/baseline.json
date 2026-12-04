@@ -8,21 +8,6 @@
       "severity": "high",
       "reason": "Existing cross-attempt eval receipt handoff cache key; tracked for future artifact migration."
     },
-    "CI-08:scripts/lib/ci-history.ts:unpaginated-loop:listWorkflowRuns": {
-      "check": "CI-08",
-      "severity": "high",
-      "reason": "Existing silent page cap in scripts/lib/ci-history.ts; scheduled for truncation-honesty follow-up."
-    },
-    "CI-08:scripts/lib/ci-history.ts:unpaginated-loop:listRunJobs": {
-      "check": "CI-08",
-      "severity": "high",
-      "reason": "Existing silent page cap in scripts/lib/ci-history.ts; scheduled for truncation-honesty follow-up."
-    },
-    "CI-08:scripts/lib/ci-history.ts:unpaginated-loop:listRunArtifacts": {
-      "check": "CI-08",
-      "severity": "high",
-      "reason": "Existing silent page cap in scripts/lib/ci-history.ts; scheduled for truncation-honesty follow-up."
-    },
     "CI-09a:scripts/ubicloud/pregate-remote.sh:default-size:size": {
       "check": "CI-09a",
       "severity": "high",

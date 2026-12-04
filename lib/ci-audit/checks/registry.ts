@@ -179,11 +179,22 @@ function diffActiveFindings(
     (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint),
   );
 
+  const baseDynamicScopes = new Set<string>();
+  for (const bf of baseActive) {
+    if (bf.status === 'unverified_dynamic') {
+      const scope = findingJobScope(bf);
+      if (scope) baseDynamicScopes.add(scope);
+    }
+  }
   const headDynamicJobs = new Set<string>();
+  const newDynamicFiles = new Set<string>();
   for (const hf of headActive) {
     if (hf.status === 'unverified_dynamic') {
       const scope = findingJobScope(hf);
-      if (scope) headDynamicJobs.add(scope);
+      if (scope) {
+        headDynamicJobs.add(scope);
+        if (!baseDynamicScopes.has(scope)) newDynamicFiles.add(hf.file);
+      }
     }
   }
   const dynamicDowngradeJobs = new Set<string>();
@@ -191,7 +202,7 @@ function diffActiveFindings(
 
   for (const [fp, baseGroup] of baseByFp.entries()) {
     if (headByFp.has(fp)) continue;
-    if (baseGroup.some((bf) => headUncoveredPaths.has(bf.file) || [...headUncoveredPaths].some((p) => bf.file.startsWith(`${p}/`)))) {
+    if (baseGroup.some((bf) => (bf.id === 'CI-09c' && headUncoveredPaths.size > 0) || headUncoveredPaths.has(bf.file) || [...headUncoveredPaths].some((p) => bf.file.startsWith(`${p}/`)))) {
       continue;
     }
     const shadowedByDynamic = baseGroup.some((bf) => {
@@ -200,6 +211,10 @@ function diffActiveFindings(
       const scope = findingJobScope(bf);
       if (scope && headDynamicJobs.has(scope)) {
         dynamicDowngradeJobs.add(scope);
+        return true;
+      }
+      if (newDynamicFiles.has(bf.file)) {
+        dynamicDowngradeJobs.add(scope ?? bf.file);
         return true;
       }
       return false;
@@ -272,7 +287,7 @@ export function runStaticAudit(opts: StaticAuditOptions): { report: AuditReport;
   return { report, exitCode: 0 };
 }
 
-function resolveDefaultBaseRef(repoRoot: string, requestedBase?: string): string {
+function resolveDefaultBaseRef(repoRoot: string, requestedBase?: string): { displayRef: string; commitOid: string } {
   const absRoot = path.resolve(repoRoot);
   const candidate = requestedBase?.trim()
     || (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'origin/HEAD');
@@ -282,7 +297,9 @@ function resolveDefaultBaseRef(repoRoot: string, requestedBase?: string): string
     [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
     { encoding: 'utf8', env: offlineGitEnv(), timeout: 15_000 },
   );
-  if (verify.status === 0) return candidate;
+  if (verify.status === 0 && verify.stdout.trim()) {
+    return { displayRef: candidate, commitOid: verify.stdout.trim() };
+  }
 
   const stderr = (verify.stderr ?? '').trim();
   if (verify.error || (stderr && !/needed a single revision|unknown revision|not a valid object name/i.test(stderr))) {
@@ -339,10 +356,10 @@ export interface DiffAuditOptions {
  */
 export function runDiffAudit(opts: DiffAuditOptions): { report: AuditReport; exitCode: 0 | 1 | 4 } {
   const todayIsoDate = opts.todayIsoDate ?? new Date().toISOString().slice(0, 10);
-  const baseRef = resolveDefaultBaseRef(opts.repoRoot, opts.baseRef);
-  const { config: baseConfig, source: configSource } = loadBaseRefConfig(opts.repoRoot, baseRef);
+  const { displayRef: baseRef, commitOid: baseOid } = resolveDefaultBaseRef(opts.repoRoot, opts.baseRef);
+  const { config: baseConfig, source: configSource } = loadBaseRefConfig(opts.repoRoot, baseOid);
 
-  const baseSources = discoverGitRefSources(opts.repoRoot, baseRef);
+  const baseSources = discoverGitRefSources(opts.repoRoot, baseOid);
   const headSources = discoverWorktreeSources(opts.repoRoot);
 
   const baseRaw = executeStaticChecks(opts.repoRoot, baseSources, baseConfig, todayIsoDate);

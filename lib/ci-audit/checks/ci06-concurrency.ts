@@ -62,8 +62,27 @@ interface RequiredCancelEvents {
   needPush: boolean;
 }
 
+function stripOuterParens(clause: string): string {
+  let c = clause.trim();
+  while (c.startsWith('(') && c.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < c.length - 1; i++) {
+      if (c[i] === '(') depth++;
+      else if (c[i] === ')') depth--;
+      if (depth === 0) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole) break;
+    c = c.slice(1, -1).trim();
+  }
+  return c;
+}
+
 function exprCoverage(clause: string): { pr: boolean; prTarget: boolean; push: boolean } {
-  const c = clause.trim().replace(/^\(+/, '').replace(/\)+$/, '').trim();
+  const c = stripOuterParens(clause);
   if (/^github\.event_name\s*==\s*['"]pull_request['"]$/.test(c)) {
     return { pr: true, prTarget: false, push: false };
   }
@@ -133,9 +152,17 @@ function concurrencyCancelsStaleRuns(
   return false;
 }
 
-function recommendedConcurrencySnippet(needsDynamicCancel: boolean): string {
+function recommendedConcurrencySnippet(
+  needsDynamicCancel: boolean,
+  prEvents: { hasPr: boolean; hasPrTarget: boolean },
+): string {
   if (needsDynamicCancel) {
-    return 'Add concurrency with dynamic cancellation (never blanket cancel-in-progress: true on push/deploy/merge_group): group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}" and cancel-in-progress: ${{ github.event_name == \'pull_request\' }}.';
+    const cond = prEvents.hasPr && prEvents.hasPrTarget
+      ? "github.event_name == 'pull_request' || github.event_name == 'pull_request_target'"
+      : prEvents.hasPrTarget
+        ? "github.event_name == 'pull_request_target'"
+        : "github.event_name == 'pull_request'";
+    return 'Add concurrency with dynamic cancellation (never blanket cancel-in-progress: true on push/deploy/merge_group): group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}" and cancel-in-progress: ${{ ' + cond + ' }}.';
   }
   return 'Add concurrency: { group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}", cancel-in-progress: true }.';
 }
@@ -200,7 +227,7 @@ export function runCi06Static(ctx: StaticCheckContext): { summary: CheckSummary;
         key_path: hasAnyConcurrency ? 'concurrency' : 'on',
         line: wf.lineMap.get(hasAnyConcurrency ? 'concurrency' : 'on') ?? 1,
         evidence: `Workflow "${wf.name ?? wf.file}" ${reason}.`,
-        recommendation: recommendedConcurrencySnippet(needsDynamic),
+        recommendation: recommendedConcurrencySnippet(needsDynamic, prEvents),
       });
     } else if (pushKind === 'branchless' || pushKind === 'feature_branches') {
       findings.push({

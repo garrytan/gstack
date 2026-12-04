@@ -167,6 +167,79 @@ function collectWorktreeScriptsViaGit(
   return { candidates, skippedScripts };
 }
 
+function detectSparseOmissions(safeRoot: string): {
+  sparseWorkflows: WorkflowParseFailure[];
+  sparseScripts: string[];
+} {
+  const env = offlineGitEnv();
+  const inGit = spawnSync(
+    'git',
+    [...OFFLINE_GIT_FLAGS, '-C', safeRoot, 'rev-parse', '--is-inside-work-tree'],
+    { encoding: 'utf8', env, timeout: 10_000 },
+  );
+  if (inGit.status !== 0 || inGit.stdout.trim() !== 'true') {
+    return { sparseWorkflows: [], sparseScripts: [] };
+  }
+  const lsRes = spawnSync(
+    'git',
+    [...OFFLINE_GIT_FLAGS, '-C', safeRoot, 'ls-files', '-v', '-z', '--', '.github/workflows', ...SCRIPT_DIRS],
+    { encoding: 'utf8', env, timeout: 15_000, maxBuffer: 8 * 1024 * 1024 },
+  );
+  if (lsRes.status !== 0 || lsRes.error) {
+    return { sparseWorkflows: [], sparseScripts: [] };
+  }
+  const sparseWorkflows: WorkflowParseFailure[] = [];
+  const sparseScripts: string[] = [];
+  for (const record of lsRes.stdout.split('\0')) {
+    if (record.length < 3) continue;
+    const tag = record[0];
+    if ((tag !== 'S' && tag !== 's') || record[1] !== ' ') continue;
+    const relPosix = record.slice(2);
+    if (isWorkflowFile(relPosix)) {
+      sparseWorkflows.push({
+        file: relPosix,
+        error: 'Omitted by sparse checkout (skip-worktree); full workflow tree is unavailable locally',
+      });
+    } else if (isEligibleScriptPath(relPosix)) {
+      sparseScripts.push(relPosix);
+    }
+  }
+  return { sparseWorkflows, sparseScripts };
+}
+
+function findShebangScriptsAtRef(absRoot: string, ref: string, relPaths: string[]): Set<string> {
+  const shebangScripts = new Set<string>();
+  if (relPaths.length === 0) return shebangScripts;
+  const env = offlineGitEnv();
+  const chunkSize = 100;
+  for (let i = 0; i < relPaths.length; i += chunkSize) {
+    const chunk = relPaths.slice(i, i + chunkSize);
+    const res = spawnSync(
+      'git',
+      [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'grep', '-I', '-n', '-m', '1', '^#!', ref, '--', ...chunk],
+      { encoding: 'utf8', env, timeout: 20_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    if (res.error || (res.status !== 0 && res.status !== 1)) {
+      for (const p of chunk) shebangScripts.add(p);
+      continue;
+    }
+    if (res.status !== 0) continue;
+    const prefix = `${ref}:`;
+    for (const line of res.stdout.split(/\r?\n/)) {
+      if (!line.startsWith(prefix)) continue;
+      const rest = line.slice(prefix.length);
+      const colon1 = rest.indexOf(':');
+      if (colon1 < 0) continue;
+      const rel = rest.slice(0, colon1);
+      const afterRel = rest.slice(colon1 + 1);
+      if (afterRel.startsWith('1:#!')) {
+        shebangScripts.add(rel);
+      }
+    }
+  }
+  return shebangScripts;
+}
+
 function discoverWorktreeWorkflows(safeRoot: string): {
   workflows: ParsedWorkflow[];
   workflowsDiscovered: number;
@@ -213,11 +286,21 @@ export function discoverWorktreeSources(repoRoot: string): DiscoveredSources {
     throw new CiAuditError('CI_AUDIT_UNSAFE_OUTPUT_PATH', 2, (err as Error).message);
   }
 
-  const { workflows, workflowsDiscovered, workflowsFailed } = discoverWorktreeWorkflows(safeRoot);
+  const { workflows, workflowsDiscovered: fsWfCount, workflowsFailed } = discoverWorktreeWorkflows(safeRoot);
+  const { sparseWorkflows, sparseScripts } = detectSparseOmissions(safeRoot);
+  const seenWfFailures = new Set(workflowsFailed.map((w) => w.file));
+  let workflowsDiscovered = fsWfCount;
+  for (const sw of sparseWorkflows) {
+    if (!seenWfFailures.has(sw.file)) {
+      seenWfFailures.add(sw.file);
+      workflowsDiscovered++;
+      workflowsFailed.push(sw);
+    }
+  }
   const gitCollected = collectWorktreeScriptsViaGit(safeRoot);
 
   const candidates: Array<{ relPosix: string; fullPath: string }> = [];
-  const skippedScripts: string[] = [];
+  const skippedScripts: string[] = [...sparseScripts];
   if (gitCollected) {
     candidates.push(...gitCollected.candidates);
     skippedScripts.push(...gitCollected.skippedScripts);
@@ -326,6 +409,7 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
 
   const workflowBlobs: GitTreeBlob[] = [];
   const scriptCandidates: GitTreeBlob[] = [];
+  const oversizedExtlessBins: string[] = [];
   const workflowsFailed: WorkflowParseFailure[] = [];
   const skippedScripts: string[] = [];
   let workflowsDiscovered = 0;
@@ -366,11 +450,26 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
       if (mode === '120000') skippedScripts.push(relPosix);
       continue;
     }
-    if (!Number.isFinite(size) || size > MAX_SCRIPT_BYTES) {
+    if (!Number.isFinite(size)) {
       skippedScripts.push(relPosix);
       continue;
     }
+    if (size > MAX_SCRIPT_BYTES) {
+      if (path.extname(relPosix) === '' && relPosix.startsWith('bin/')) {
+        oversizedExtlessBins.push(relPosix);
+      } else {
+        skippedScripts.push(relPosix);
+      }
+      continue;
+    }
     scriptCandidates.push({ relPosix, oid, size });
+  }
+
+  if (oversizedExtlessBins.length > 0) {
+    const realScripts = findShebangScriptsAtRef(absRoot, ref, oversizedExtlessBins);
+    for (const rel of oversizedExtlessBins) {
+      if (realScripts.has(rel)) skippedScripts.push(rel);
+    }
   }
 
   workflowBlobs.sort((a, b) => compareAscii(a.relPosix, b.relPosix));

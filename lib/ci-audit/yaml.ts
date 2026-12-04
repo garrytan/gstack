@@ -78,7 +78,7 @@ function checkAliasSafety(rawText: string): void {
       blockIndent = null;
     }
     const clean = stripYamlComments(rawLine);
-    if (/:\s*[|>](?:[+-]\d*|\d+[+-]?)\s*$/.test(clean)) {
+    if (/:\s*[|>](?:[+-]\d*|\d+[+-]?)?\s*$/.test(clean)) {
       blockIndent = indent;
     }
 
@@ -207,12 +207,82 @@ export function buildLineMap(rawText: string): Map<string, number> {
   return map;
 }
 
+const PREDICATE_FNS = new Set(['contains', 'startswith', 'endswith', 'hashfiles']);
+const CMP_OPS = new Set(['==', '!=', '<=', '>=', '<', '>']);
+
+type ExprToken = { kind: 'str' | 'op' | 'ident' | 'lparen' | 'rparen' | 'comma'; value: string };
+
+function tokenizeActionsExpr(expr: string): ExprToken[] {
+  const tokens: ExprToken[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i]!;
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let val = '';
+      i++;
+      while (i < expr.length) {
+        if (expr[i] === quote) {
+          if (quote === "'" && expr[i + 1] === "'") { val += "'"; i += 2; continue; }
+          i++;
+          break;
+        }
+        val += expr[i++];
+      }
+      tokens.push({ kind: 'str', value: val });
+      continue;
+    }
+    const two = expr.slice(i, i + 2);
+    if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+      tokens.push({ kind: 'op', value: two });
+      i += 2;
+      continue;
+    }
+    if (ch === '<' || ch === '>' || ch === '!') {
+      tokens.push({ kind: 'op', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === '(') { tokens.push({ kind: 'lparen', value: ch }); i++; continue; }
+    if (ch === ')') { tokens.push({ kind: 'rparen', value: ch }); i++; continue; }
+    if (ch === ',') { tokens.push({ kind: 'comma', value: ch }); i++; continue; }
+    const ident = expr.slice(i).match(/^[A-Za-z0-9_.*-]+/);
+    if (ident) {
+      tokens.push({ kind: 'ident', value: ident[0]! });
+      i += ident[0]!.length;
+      continue;
+    }
+    i++;
+  }
+  return tokens;
+}
+
 function extractQuotedRunnerLiterals(exprText: string): string[] {
   const found = new Set<string>();
   for (const m of exprText.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
-    const expr = m[1] ?? '';
-    for (const q of expr.matchAll(/['"]([A-Za-z0-9._-]{3,80})['"]/g)) {
-      const candidate = q[1]!.trim();
+    const tokens = tokenizeActionsExpr(m[1] ?? '');
+    const callStack: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.kind === 'lparen') {
+        const prev = i > 0 ? tokens[i - 1] : undefined;
+        callStack.push(prev?.kind === 'ident' ? prev.value.toLowerCase() : '');
+        continue;
+      }
+      if (tok.kind === 'rparen') {
+        callStack.pop();
+        continue;
+      }
+      if (tok.kind !== 'str') continue;
+      if (callStack.some((fn) => PREDICATE_FNS.has(fn))) continue;
+      const prev = i > 0 ? tokens[i - 1] : undefined;
+      const next = i + 1 < tokens.length ? tokens[i + 1] : undefined;
+      if ((prev?.kind === 'op' && CMP_OPS.has(prev.value)) || (next?.kind === 'op' && CMP_OPS.has(next.value))) {
+        continue;
+      }
+      const candidate = tok.value.trim();
+      if (!/^[A-Za-z0-9._-]{3,80}$/.test(candidate)) continue;
       const cls = classifyRunnerLabel(candidate);
       if (cls.isKnown || cls.isPremium || cls.vcpus !== null) {
         found.add(candidate);

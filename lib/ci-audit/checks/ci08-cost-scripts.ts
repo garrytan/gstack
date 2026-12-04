@@ -28,10 +28,16 @@ function sliceFunctionBody(lines: string[], startIdx: number): string {
   return lines.slice(start, end).join('\n');
 }
 
+function nextOccurrenceFingerprint(counts: Map<string, number>, baseFp: string): string {
+  const n = (counts.get(baseFp) ?? 0) + 1;
+  counts.set(baseFp, n);
+  return n === 1 ? baseFp : `${baseFp}#${n}`;
+}
+
 function scanUnpaginatedLoops(relPath: string, content: string): Finding[] {
   if (!ACTIONS_API_RE.test(content)) return [];
   const findings: Finding[] = [];
-  const seen = new Set<string>();
+  const fpCounts = new Map<string, number>();
   const lines = content.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {
@@ -44,9 +50,7 @@ function scanUnpaginatedLoops(relPath: string, content: string): Finding[] {
       if (!ACTIONS_API_RE.test(windowText)) continue;
       if (TRUNCATION_HONESTY_RE.test(windowText)) continue;
       const symbol = findEnclosingSymbol(lines, i);
-      const fp = `CI-08:${relPath}:unpaginated-loop:${symbol}`;
-      if (seen.has(fp)) continue;
-      seen.add(fp);
+      const fp = nextOccurrenceFingerprint(fpCounts, `CI-08:${relPath}:unpaginated-loop:${symbol}`);
       findings.push({
         id: 'CI-08',
         fingerprint: fp,
@@ -75,9 +79,7 @@ function scanUnpaginatedLoops(relPath: string, content: string): Finding[] {
       const windowText = sliceFunctionBody(lines, i);
       if (TRUNCATION_HONESTY_RE.test(windowText)) continue;
       const symbol = findEnclosingSymbol(lines, i);
-      const fp = `CI-08:${relPath}:unpaginated-gh:${symbol}`;
-      if (seen.has(fp)) continue;
-      seen.add(fp);
+      const fp = nextOccurrenceFingerprint(fpCounts, `CI-08:${relPath}:unpaginated-gh:${symbol}`);
       findings.push({
         id: 'CI-08',
         fingerprint: fp,
@@ -100,13 +102,13 @@ function scanUnpaginatedLoops(relPath: string, content: string): Finding[] {
 function scanSilentZeroFallbacks(relPath: string, content: string): Finding[] {
   if ((!COST_SCRIPT_RE.test(content) && !COST_SCRIPT_RE.test(relPath)) || !API_CALL_RE.test(content)) return [];
   const findings: Finding[] = [];
-  const seen = new Set<string>();
+  const fpCounts = new Map<string, number>();
   const lines = content.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const block = lines.slice(i, Math.min(lines.length, i + 5)).join(' ');
-    const isJsSilentZero = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s+(?:0(?:\.0+)?|['"]\$?0(?:\.00)?['"]|\[\]|\{\s*(?:total|cost|spend|usd)[^}]*:\s*0(?:\.0+)?[^}]*\})\s*;?\s*\}/.test(block);
+    const isJsSilentZero = /\bcatch\b/.test(line) && /\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s+(?:0(?:\.0+)?|['"]\$?0(?:\.00)?['"]|\[\]|\{\s*(?:total|cost|spend|usd)[^}]*:\s*0(?:\.0+)?[^}]*\})\s*;?\s*\}/.test(block);
     const isShSilentZero = /\b(?:gh\s+api|curl)\b[^\n]*2>\/dev\/null[^\n]*\|\|\s*(?:echo\s+['"]?\$?0(?:\.00)?['"]?|true\b)/.test(line);
 
     if (!isJsSilentZero && !isShSilentZero) continue;
@@ -125,9 +127,7 @@ function scanSilentZeroFallbacks(relPath: string, content: string): Finding[] {
     if (/\b(?:warn|stderr|console\.error|incomplete|failed|errorCount|errors\.push)\b/i.test(block)) continue;
 
     const symbol = findEnclosingSymbol(lines, i);
-    const fp = `CI-08:${relPath}:silent-zero-fallback:${symbol}`;
-    if (seen.has(fp)) continue;
-    seen.add(fp);
+    const fp = nextOccurrenceFingerprint(fpCounts, `CI-08:${relPath}:silent-zero-fallback:${symbol}`);
     findings.push({
       id: 'CI-08',
       fingerprint: fp,

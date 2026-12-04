@@ -37,27 +37,74 @@ function stripShellComments(script: string): string {
   return outLines.join('\n');
 }
 
-function detectSoakInStep(step: WorkflowStep, minSeconds: number): string | null {
+function maskQuotedStringsForCommandScan(script: string): string {
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i]!;
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' && !inSingle && script[i - 1] !== '\\') {
+      inDouble = !inDouble;
+      out += ' ';
+      continue;
+    }
+    if (inSingle || inDouble) {
+      out += ch === '\n' ? '\n' : ' ';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function hasVisibleLoopBound(loopText: string): boolean {
+  const hasCounterCheck = /(?:-lt|-le|-gt|-ge|<|<=|>|>=)\s*\$?\{?[A-Za-z0-9_]+\}?/.test(loopText)
+    && /(?:\(\([^)]*(?:\+\+|--|\+=|-=)|\$\(\([^)]*[+-]\s*1|\blet\b|\bexpr\b|\bSECONDS\b|\bdate\s+\+%s\b|\bdeadline\b|\btimeout\b)/i.test(loopText);
+  const hasTimeoutWrap = /(?:^|[;&|\n])\s*timeout\s+\d+/m.test(loopText);
+  const hasBoundedBreak = /\bif\b[\s\S]{0,140}(?:-ge|-gt|-le|-lt|>=|>|==)[\s\S]{0,100}\b(?:break|exit|return)\b/.test(loopText);
+  return hasCounterCheck || hasTimeoutWrap || hasBoundedBreak;
+}
+
+const CMD_BOUNDARY = '(?:^|[;&|({`\\n]|\\b(?:then|do|else)\\b)\\s*(?:timeout\\s+\\S+\\s+)?';
+const CMD_SLEEP_RE = new RegExp(`${CMD_BOUNDARY}sleep\\s+['"]?(\\d+(?:\\.\\d+)?[smhd]?)['"]?(?:\\s|[;&|)}\\n]|$)`, 'gim');
+const CMD_GH_WATCH_RE = new RegExp(`${CMD_BOUNDARY}gh\\s+run\\s+watch(?:\\s|[;&|)}\\n]|$)`, 'm');
+
+export function detectSoakInStep(step: WorkflowStep, minSeconds: number): string | null {
   if (!step.run) return null;
   const run = stripShellComments(step.run);
+  const unquoted = maskQuotedStringsForCommandScan(run);
 
-  for (const m of run.matchAll(/\bsleep\s+(\d+(?:\.\d+)?[smhd]?)\b/gi)) {
+  for (const m of run.matchAll(CMD_SLEEP_RE)) {
+    const idx = m.index ?? 0;
+    const sleepOffset = m[0]!.toLowerCase().indexOf('sleep');
+    if (sleepOffset >= 0 && unquoted.slice(idx + sleepOffset, idx + sleepOffset + 5).toLowerCase() !== 'sleep') {
+      continue;
+    }
     const secs = parseSleepSeconds(m[1]!);
     if (secs !== null && secs >= minSeconds) {
       return `sleep ${m[1]} (${Math.round(secs)}s >= ${minSeconds}s threshold)`;
     }
   }
 
-  if (/\bgh\s+run\s+watch\b/.test(run)) {
+  if (CMD_GH_WATCH_RE.test(unquoted)) {
     return 'gh run watch blocks a runner while polling another workflow';
   }
 
-  const hasPollLoop = /\b(?:while|until)\b[\s\S]{0,400}\bsleep\b/.test(run);
-  if (hasPollLoop) {
-    const tinyRetry = /\bsleep\s+(?:[1-9]|1\d|2\d|\$\(\(\s*\w+\s*\*\s*[1-5]\s*\)\))\b/.test(run)
+  const loopMatch = unquoted.match(/\b(?:while|until)\b[\s\S]{0,400}\bsleep\b[\s\S]{0,200}(?:\bdone\b|$)/);
+  if (loopMatch) {
+    const loopSlice = loopMatch[0]!;
+    const tinySleep = /\bsleep\s+(?:[1-9]|1\d|2\d|\$\(\(\s*\w+\s*\*\s*[1-5]\s*\)\))\b/.test(loopSlice)
       && !/\b(?:soak|poll|wait-for-run|watch|minutes?|hours?|3600|1800|7200)\b/i.test(run);
-    if (!tinyRetry) {
-      return 'polling loop with sleep inside job step';
+    const bounded = hasVisibleLoopBound(loopSlice);
+    if (!tinySleep || !bounded) {
+      return bounded
+        ? 'polling loop with sleep inside job step'
+        : 'unbounded while/until sleep polling loop without visible iteration or timeout bound';
     }
   }
 
