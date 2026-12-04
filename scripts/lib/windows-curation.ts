@@ -585,6 +585,14 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes bin/gstack-ci-audit through Bun argv against the committed baseline ratchet and os.tmpdir fixtures only',
   },
   {
+    file: 'test/ci-audit-history.test.ts',
+    reason: 'exercises lib/github-actions-history adaptive bisection, transport retries, disk cache prune, and scripts/lib/ci-history truncation in-process with os.tmpdir fixtures; POSIX mode checks are platform-gated',
+  },
+  {
+    file: 'test/ci-audit-runtime.test.ts',
+    reason: 'exercises runtime CI-00..CI-09 checks, billing CSV reconciliation, and local Bun.serve smoke tests via Bun argv with os.tmpdir fixtures only',
+  },
+  {
     file: 'test/qa-evidence-selection.test.ts',
     reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
   },

@@ -1,0 +1,203 @@
+import * as path from 'node:path';
+import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../../safe-report-root';
+import { spawnSync } from '../../spawn-sync';
+import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
+
+const MAX_VM_INPUT_BYTES = 4 * 1024 * 1024;
+
+export interface LiveVmRecord {
+  name: string;
+  size?: string;
+  location?: string;
+  owner?: string;
+  created_at?: string;
+  age_hours?: number;
+}
+
+export interface LiveVmAuditOptions {
+  vmsJsonPath?: string;
+  checkUbicloudVms?: boolean;
+  keepFilePath?: string;
+  todayIsoDate: string;
+  nowMs?: number;
+  thresholds: ResolvedThresholds;
+  /** Injectable trusted Ubicloud lister for tests (never populated from repo config). */
+  ubicloudLister?: () => { ok: boolean; vms?: LiveVmRecord[]; error?: string };
+}
+
+export interface LiveVmAuditResult {
+  summary: CheckSummary;
+  findings: Finding[];
+  sourceFailed: boolean;
+  error?: string;
+}
+
+function parseKeepFile(keepFilePath: string): Map<string, string> {
+  const safe = assertNoUserSymlinks(path.resolve(keepFilePath));
+  const read = readRegularFileBounded(safe, MAX_VM_INPUT_BYTES);
+  if (read.oversize) throw new Error(`Keep file exceeds ${MAX_VM_INPUT_BYTES} byte limit`);
+  const text = read.data.toString('utf8');
+  const keeps = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/\b([a-z0-9][a-z0-9-]{2,63})\b[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
+      ?? line.match(/^\|\s*`?([a-z0-9][a-z0-9-]{2,63})`?\s*\|[^\n]*?(\d{4}-\d{2}-\d{2})\s*\|/i);
+    if (m) keeps.set(m[1]!.toLowerCase(), m[2]!);
+  }
+  return keeps;
+}
+
+function parseVmsJson(vmsJsonPath: string): LiveVmRecord[] {
+  const safe = assertNoUserSymlinks(path.resolve(vmsJsonPath));
+  const read = readRegularFileBounded(safe, MAX_VM_INPUT_BYTES);
+  if (read.oversize) throw new Error(`VM JSON exceeds ${MAX_VM_INPUT_BYTES} byte limit`);
+  const parsed = JSON.parse(read.data.toString('utf8'));
+  const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.vms) ? parsed.vms : null;
+  if (!arr) throw new Error('VM JSON must be an array of VM objects (or { vms: [...] })');
+  return arr.map((item: any, idx: number) => {
+    if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim()) {
+      throw new Error(`VM JSON item[${idx}] is missing a valid string name`);
+    }
+    return {
+      name: item.name.trim(),
+      size: typeof item.size === 'string' ? item.size.trim() : undefined,
+      location: typeof item.location === 'string' ? item.location.trim() : undefined,
+      owner: typeof item.owner === 'string' ? item.owner.trim() : undefined,
+      created_at: typeof item.created_at === 'string' ? item.created_at.trim() : undefined,
+      age_hours: typeof item.age_hours === 'number' && Number.isFinite(item.age_hours) ? item.age_hours : undefined,
+    };
+  });
+}
+
+/** Invoke ONLY the trusted gstack install's bin/gstack-ubi list (never repo-config commands, never cwd). */
+function listUbicloudVmsViaGstackBin(): { ok: boolean; vms?: LiveVmRecord[]; error?: string } {
+  const gstackRoot = path.resolve(import.meta.dir, '..', '..', '..');
+  const ubiBin = path.join(gstackRoot, 'bin', 'gstack-ubi');
+  const res = spawnSync(ubiBin, ['list'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  if (res.error || res.status !== 0) {
+    return { ok: false, error: (res.stderr || res.error?.message || `gstack-ubi list exited ${res.status}`).trim() };
+  }
+  const vms: LiveVmRecord[] = [];
+  for (const line of (res.stdout ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^location\b/i.test(trimmed) || /^[-=]+$/.test(trimmed)) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols.length >= 2) {
+      const location = cols[0];
+      const name = cols[1]!;
+      const size = cols.find((c) => /^(?:standard|premium)-\d+$/i.test(c));
+      const created = cols.find((c) => /^\d{4}-\d{2}-\d{2}T/.test(c));
+      vms.push({ name, location, size, created_at: created });
+    }
+  }
+  return { ok: true, vms };
+}
+
+function computeAgeHours(vm: LiveVmRecord, nowMs: number): number | null {
+  if (typeof vm.age_hours === 'number') return vm.age_hours;
+  if (vm.created_at) {
+    const ms = Date.parse(vm.created_at);
+    if (Number.isFinite(ms)) return Math.max(0, (nowMs - ms) / 3_600_000);
+  }
+  return null;
+}
+
+/** CI-09b (opt-in runtime): live ephemeral VM inventory check via --vms-json or trusted CLI-only --check-ubicloud-vms. */
+export function runCi09bLiveVms(opts: LiveVmAuditOptions): LiveVmAuditResult {
+  if (!opts.vmsJsonPath && !opts.checkUbicloudVms) {
+    return {
+      summary: {
+        id: 'CI-09b',
+        status: 'unverified',
+        findings_count: 0,
+        note: 'Opt-in live VM check skipped. Pass --vms-json <path> or --check-ubicloud-vms to inspect running VMs.',
+      },
+      findings: [],
+      sourceFailed: false,
+    };
+  }
+
+  let vms: LiveVmRecord[] = [];
+  try {
+    if (opts.vmsJsonPath) {
+      vms = parseVmsJson(opts.vmsJsonPath);
+    } else if (opts.checkUbicloudVms) {
+      const res = opts.ubicloudLister ? opts.ubicloudLister() : listUbicloudVmsViaGstackBin();
+      if (!res.ok) {
+        return {
+          summary: { id: 'CI-09b', status: 'unavailable', findings_count: 0, note: `Trusted Ubicloud VM listing failed: ${res.error ?? 'unknown error'}` },
+          findings: [],
+          sourceFailed: true,
+          error: res.error ?? 'Trusted Ubicloud VM listing failed',
+        };
+      }
+      vms = res.vms ?? [];
+    }
+  } catch (err) {
+    const msg = err instanceof SafeReportRootError ? err.message : (err as Error).message;
+    return {
+      summary: { id: 'CI-09b', status: 'unavailable', findings_count: 0, note: `Live VM input failed: ${msg}` },
+      findings: [],
+      sourceFailed: true,
+      error: msg,
+    };
+  }
+
+  let keeps: Map<string, string> | null = null;
+  if (opts.keepFilePath) {
+    try {
+      keeps = parseKeepFile(opts.keepFilePath);
+    } catch (err) {
+      const msg = (err as Error).message;
+      return {
+        summary: { id: 'CI-09b', status: 'unavailable', findings_count: 0, note: `Keep file failed to load: ${msg}` },
+        findings: [],
+        sourceFailed: true,
+        error: msg,
+      };
+    }
+  }
+
+  const nowMs = opts.nowMs ?? Date.parse(`${opts.todayIsoDate}T23:59:59Z`);
+  const maxAgeHours = opts.thresholds.vm_age_max_hours;
+  const findings: Finding[] = [];
+
+  for (const vm of [...vms].sort((a, b) => a.name.localeCompare(b.name))) {
+    const ageHours = computeAgeHours(vm, nowMs);
+    if (ageHours === null || ageHours <= maxAgeHours) continue;
+    const keepUntil = keeps?.get(vm.name.toLowerCase());
+    if (keeps && keepUntil && keepUntil >= opts.todayIsoDate) continue;
+
+    const sizeTag = vm.size ? ` (${vm.size})` : '';
+    const keepDetail = !keeps
+      ? 'Age-only check (no --keep-file supplied; verify whether a keep-until entry exists before destroying).'
+      : keepUntil
+        ? `Keep-until date ${keepUntil} expired before ${opts.todayIsoDate}.`
+        : 'Not listed with a valid future keep-until entry in --keep-file.';
+
+    findings.push({
+      id: 'CI-09b',
+      fingerprint: `CI-09b:live-vm:${vm.name}`,
+      severity: keeps ? 'high' : 'medium',
+      status: 'open',
+      category: 'ephemeral-vm-live',
+      title: `Running ephemeral VM "${vm.name}"${sizeTag} aged ${ageHours.toFixed(1)}h > ${maxAgeHours}h`,
+      file: opts.vmsJsonPath ? path.basename(opts.vmsJsonPath) : 'ubicloud-vms',
+      key_path: `vm:${vm.name}`,
+      evidence: `VM "${vm.name}"${sizeTag}${vm.location ? ` in ${vm.location}` : ''} has been running for ${ageHours.toFixed(1)}h (ceiling ${maxAgeHours}h). ${keepDetail}`,
+      recommendation: keeps
+        ? 'Destroy the expired/unlisted ephemeral VM or extend its keep-until record with an owner and future date.'
+        : 'Re-run with --keep-file <path> to cross-check approved keep-until entries, or destroy the VM if its work has finished.',
+    });
+  }
+
+  return {
+    summary: {
+      id: 'CI-09b',
+      status: findings.length > 0 ? 'findings' : 'pass',
+      findings_count: findings.length,
+      note: `Inspected ${vms.length} running VM(s)${keeps ? ' with --keep-file' : ' (age-only; no --keep-file)'}.`,
+    },
+    findings,
+    sourceFailed: false,
+  };
+}
