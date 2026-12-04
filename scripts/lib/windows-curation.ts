@@ -577,6 +577,14 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes bin/gstack-e2e-receipt and the offline Stripe twin demo through Bun argv (never as a shebang) with os.tmpdir fixtures only',
   },
   {
+    file: 'test/ci-audit.test.ts',
+    reason: 'invokes bin/gstack-ci-audit through Bun argv (never as a shebang) with os.tmpdir fixtures only; POSIX mode and symlink checks are platform-gated',
+  },
+  {
+    file: 'test/ci-audit-self.test.ts',
+    reason: 'invokes bin/gstack-ci-audit through Bun argv against the committed baseline ratchet and os.tmpdir fixtures only',
+  },
+  {
     file: 'test/qa-evidence-selection.test.ts',
     reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
   },

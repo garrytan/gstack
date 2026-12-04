@@ -70,6 +70,7 @@
         "benchmark",
         "benchmark-models",
         "captain",
+        "ci-audit",
         "context-restore",
         "context-save",
         "eval-plan",
