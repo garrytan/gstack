@@ -19,7 +19,7 @@
  * write-atomicity fix lands in all at once.
  */
 
-import { appendFileSync, readFileSync, existsSync } from "fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeSync } from "fs";
 
 /**
  * Prompt-injection patterns. If any matches a free-text field (insight, rationale,
@@ -56,7 +56,7 @@ export function firstInjectionMatch(text: string): RegExp | null {
 /**
  * Atomic single-line append of `obj` as one JSON line.
  *
- * Concurrency: opens with `a` (O_APPEND); a single write under PIPE_BUF (>=512,
+ * Concurrency: opens with `a+` (O_APPEND); a single write under PIPE_BUF (>=512,
  * 4096+ on macOS/Linux) is atomic across processes, so concurrent agents appending
  * never interleave. Records MUST serialize to a single line (no embedded newline) —
  * we throw rather than risk a multi-line record breaking the one-record-per-line
@@ -73,10 +73,16 @@ export function appendJsonl(path: string, obj: unknown, opts: { mode?: number } 
   // `mode` applies only when the append CREATES the file (POSIX open(2)
   // semantics) — pass 0o600 for stores holding sensitive content so the
   // file never exists world-readable.
-  if (opts.mode !== undefined) {
-    appendFileSync(path, line + "\n", { encoding: "utf-8", mode: opts.mode });
-  } else {
-    appendFileSync(path, line + "\n", { encoding: "utf-8" });
+  const fd = opts.mode !== undefined ? openSync(path, "a+", opts.mode) : openSync(path, "a+");
+  try {
+    // A file whose last line has no newline (torn write, hand edit) would
+    // swallow this record into that line, and the reader would skip both.
+    const size = fstatSync(fd).size;
+    const last = Buffer.alloc(1);
+    const lead = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? "\n" : "";
+    writeSync(fd, lead + line + "\n");
+  } finally {
+    closeSync(fd);
   }
 }
 
