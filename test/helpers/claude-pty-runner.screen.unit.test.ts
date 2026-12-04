@@ -289,10 +289,19 @@ describe('idle turn end (captured CI screens)', () => {
       '⎿ API Error: 529 overloaded · Retrying in 1 seconds… (attempt 1/10)\n● Which mode fits best?\n- A) Startup\n- B) Builder\n✻ Cooked for 17s · done 9:51 AM\n❯\n← for agents';
     expect(idleTurnEnd(retried)).toEqual({ done: '✻ Cooked for 17s · done 9:51 AM' });
 
-    // Terminal 2-line wrapped API Error panel still reports apiError
-    const twoLine =
-      '⎿ API Error: 500 {"type":"error",\n"message":"Internal server error"}\n✻ Cooked for 3s · done 9:51 AM\n❯\n← for agents';
-    expect(idleTurnEnd(twoLine)?.apiError).toContain('API Error: 500');
+    // All 6 real Ink-chrome and multi-line wrapped API Error / refusal shapes preserve apiError + idlePanelEnd
+    const shapes = [
+      '●API Error: 500 overloaded\r? for shortcuts\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '●API Error: 500 overloaded\r● high · /effort\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '●API Error: 500 overloaded\resc to interrupt\r● medium · /effort\r? for shortcuts\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '⎿ API Error: 400 {"type":"error",\n"error":{"type":"invalid_request_error",\n"message":"safeguards flagged this request",\n"request_id":"req_123"}}\n✻ Cooked for 3s · done 9:51 AM\n❯\n← for agents',
+      '●API Error: 503 service unavailable\nSee https://status.anthropic.com?ref=api_error\n✻ Cooked for 3s · done 9:51 AM\n❯\n← for agents',
+      '●API Error: 500 overloaded\r⏸ plan mode on (shift+tab to cycle) · esc to interrupt\r✻ Marinating… (4s · ↓ 100 tokens · thinking)\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+    ];
+    for (const shape of shapes) {
+      expect(idleTurnEnd(shape)?.apiError).toContain('API Error:');
+      expect(screenPanelEnd(shape)?.end).toBe('api_error');
+    }
 
     // Stateful /g lastIndex mutation on exported TURN_DONE_RE cannot corrupt idleTurnEnd
     TURN_DONE_RE.lastIndex = 0;

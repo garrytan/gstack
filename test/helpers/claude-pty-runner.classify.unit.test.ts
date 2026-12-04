@@ -342,6 +342,8 @@ What should we do about this?
   test('Pattern 3b matches sequential bulleted -A)/-B)/-C) after ? without reply/pick cues and rejects <3 or out-of-order', () => {
     expect(isProseAUQVisible('Which direction fits?\n-A) Fast\n-B) Safe\n-C) Balanced')).toBe(true);
     expect(isProseAUQVisible('Which direction fits?-A) Fast.-B) Safe.-C) Balanced')).toBe(true);
+    expect(isProseAUQVisible('Note on flag -A) legacy mode.\nWhich option should we take?\n-A) Keep current\n-B) Refactor\n-C) Remove')).toBe(true);
+    expect(isProseAUQVisible('Summary:\n-A) One\n-B) Two\n-C) Three\nWhich next?\n-A) Ship\n-B) Hold\n-C) Split')).toBe(true);
     expect(isProseAUQVisible('Which direction fits?\n-A) Fast\n-B) Safe')).toBe(false);
     expect(isProseAUQVisible('Which direction fits?\n-B) Safe\n-A) Fast\n-C) Balanced')).toBe(false);
   });

@@ -436,7 +436,10 @@ export const TURN_DONE_RE = /✻[ \t]*\p{L}[\p{L}'’-]*[ \t]*for[ \t]*(?=\d)(?:
  *  without its running "esc to interrupt" segment (run 40851840940, plan-devex-finding-floor). */
 const IDLE_PROMPT_RE = /^[\s─]*❯[\s─]*(?:(?:(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[ \t]*\(shift\+tab[ \t]*to[ \t]*cycle\)[ \t]*·[ \t]*)?←[ \t]*for[ \t]*agents|\?[ \t]*for[ \t]*shortcuts)[\s─]*)*$/;
 
-/** Return the turn-terminating public API Error line, ignoring transient retried errors or earlier errors superseded by assistant output. */
+const INK_CHROME_LINE_RE =
+  /^(?:[❯─\s]+|\?[ \t]*for[ \t]*shortcuts|←[ \t]*for[ \t]*agents|⏸[ \t]*plan[ \t]*mode[ \t]*on[^\n]*|esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n]*|[✻✶✳✢✽*·][^\n]*(?:…|thinking|thought|tokens)[^\n]*)$/iu;
+
+/** Return the turn-terminating public API Error line, ignoring explicit Retrying lines or earlier errors superseded by a non-chrome assistant turn. */
 function terminalTurnApiError(turn: string): string | undefined {
   const matches = [...turn.matchAll(new RegExp(`${API_ERROR_PANEL.source}[^\\n]*`, 'gi'))];
   const last = matches.at(-1);
@@ -444,23 +447,17 @@ function terminalTurnApiError(turn: string): string | undefined {
   const line = last[0].trim();
   if (/\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(line)) return undefined;
   const after = turn.slice(last.index + last[0].length);
-  const nonBlankAfter = after
+  const trailing = after
     .split('\n')
     .map(l => l.trim())
-    .filter(l => l && !/^[❯─\s]+$/.test(l));
-  if (
-    nonBlankAfter.length > 2 ||
-    nonBlankAfter.some(
-      l =>
-        /^[●⏺]/.test(l) ||
-        /\?/.test(l) ||
-        /(?:^|[\s:;.,])(?:[-*•][ \t]*)?[A-D]\)/.test(l) ||
-        /\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(l),
-    )
-  ) {
-    return undefined;
-  }
-  return line;
+    .filter(l => l && !INK_CHROME_LINE_RE.test(l));
+  const recovered = trailing.some(l => {
+    if (/\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(l)) return true;
+    if (/^[●⏺]/.test(l) && !API_ERROR_PANEL.test(l)) return true;
+    const withoutUrls = l.replace(/https?:\/\/\S+/gi, '');
+    return /(?:^|[\s:;.,])(?:[-*•][ \t]*)?[A-D]\)/.test(withoutUrls);
+  });
+  return recovered ? undefined : line;
 }
 
 /**

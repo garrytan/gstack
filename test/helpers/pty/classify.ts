@@ -109,8 +109,11 @@ export function isProseAUQVisible(visible: string): boolean {
     let firstIdx = -1;
     let bm: RegExpExecArray | null;
     while ((bm = bulletedLetterRe.exec(stemClean)) !== null) {
-      if (bm[1]!.charCodeAt(0) - 65 === expected) {
-        if (expected === 0) firstIdx = bm.index;
+      const code = bm[1]!.charCodeAt(0) - 65;
+      if (code === 0) {
+        expected = 1;
+        firstIdx = bm.index;
+      } else if (code === expected) {
         expected++;
         if (expected >= 3 && firstIdx >= 0 && /\?/.test(stemClean.slice(0, firstIdx + 1))) {
           return true;

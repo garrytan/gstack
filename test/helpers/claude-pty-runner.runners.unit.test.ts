@@ -190,11 +190,18 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     expect(pMulti.snapshot).toContain('●Done.');
 
     // Ink cursor-reposition redraws gluing chrome onto response text must keep the question intact
-    const gluedFooter = '⏸ plan mode on (shift+tab to cycle) · esc to interrupt● What are you building?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const gluedFooter = '  ⏸ plan mode on (shift+tab to cycle) · esc to interrupt · ← for agents● What are you building?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
     const pGlued1 = prepareJudgeSnapshot(gluedFooter);
     expect(pGlued1.completedTurn).toBe('✻ Cooked for 10s · done 9:51 AM');
     expect(pGlued1.snapshot).toContain('● What are you building?');
     expect(pGlued1.snapshot).not.toContain('esc to interrupt');
+
+    // Effort footer bullet must not displace lastResponseStart and strip earlier response lines
+    const withEffort = '● Here are the choices:\nOptions…\n1\n2\n● high · /effort\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pEffort = prepareJudgeSnapshot(withEffort);
+    expect(pEffort.snapshot).toContain('Options…');
+    expect(pEffort.snapshot).toContain('\n1\n2');
+    expect(pEffort.snapshot).not.toContain('/effort');
 
     const gluedSpinner = '✻ Marinating… (18s · ↓ 1.2k tokens · thinking)● Which option fits?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
     const pGlued2 = prepareJudgeSnapshot(gluedSpinner);

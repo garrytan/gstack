@@ -110,7 +110,7 @@ export interface PreparedJudgeSnapshot {
 /** Strip known Ink TUI chrome prefixes glued onto an assistant response line by cursor-reposition redraws. */
 function stripLeadingInkChrome(line: string): string {
   let out = line;
-  const prefixRe = /^(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[^\n●⏺]{0,80}?esc[ \t]*to[ \t]*interrupt|esc[ \t]*to[ \t]*interrupt|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n●⏺]{0,160}|[✻✶✳✢✽][ \t]*[A-Za-z]{0,24}…(?:[ \t]*\([^)\n●⏺]{1,80}\)|[ \t]*\d*[ \t]*[↓↑][ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?thinking)?|[ \t]*(?:still[ \t]+)?thinking\)?)?)[ \t]*(?=[●⏺])/iu;
+  const prefixRe = /^[ \t]*(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[^\n●⏺]{0,80}?esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n●⏺]{0,160}|[✻✶✳✢✽][ \t]*[A-Za-z]{0,24}…(?:[ \t]*\([^)\n●⏺]{1,80}\)|[ \t]*\d*[ \t]*[↓↑][ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?thinking)?|[ \t]*(?:still[ \t]+)?thinking\)?)?)[ \t]*(?=[●⏺])/iu;
   for (let i = 0; i < 4; i++) {
     const next = out.replace(prefixRe, '');
     if (next === out) break;
@@ -170,11 +170,10 @@ export function prepareJudgeSnapshot(visible: string): PreparedJudgeSnapshot {
   let lastResponseStart = -1;
   for (let i = strippedLines.length - 1; i >= 0; i--) {
     const trimmed = strippedLines[i]!.trim();
+    if (!trimmed || isPreCompletionNoiseLine(trimmed)) continue;
     if (/^[●⏺][^\s]/.test(trimmed) || /^[●⏺][ \t]+\S/.test(trimmed)) {
-      if (!/^[●⏺][ \t]*(?:Reading|Running|Searching|Updating|Editing|Writing|Listing|Fetching)[ \t]*\d+/i.test(trimmed)) {
-        lastResponseStart = i;
-        break;
-      }
+      lastResponseStart = i;
+      break;
     }
   }
   const keptLines = strippedLines.filter((line, idx) => !isPreCompletionNoiseLine(line, lastResponseStart >= 0 && idx < lastResponseStart));
