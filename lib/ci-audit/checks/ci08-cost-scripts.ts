@@ -1,7 +1,8 @@
 import type { CheckSummary, Finding } from '../types';
 import type { StaticCheckContext } from './ci01-premium-labels';
 
-const ACTIONS_API_RE = /actions\/(?:workflows\/[^'"\s]+\/runs|runs(?:\/[^'"\s]+)*\/(?:jobs|artifacts)|runs\b|cache)|settings\/billing/i;
+const ACTIONS_COLLECTION_API_RE = /actions\/(?:workflows\/[^'"\s/]+\/runs|runs\/[^'"\s/]+\/(?:jobs|artifacts)|runs(?:[?'"\s]|$)|workflows(?:[?'"\s]|$)|caches(?:[?'"\s]|$)|artifacts(?:[?'"\s]|$))/i;
+const ACTIONS_API_RE = /actions\/(?:workflows\/[^'"\s/]+\/runs|runs(?:\/[^'"\s/]+)*\/(?:jobs|artifacts)|runs(?:[?'"\s]|$)|caches?)|settings\/billing/i;
 const COST_SCRIPT_RE = /(?:billing|invoice|rate_per_min|minutes_usd|usd_total|total_usd|\bcost\b|\bspend\b)/i;
 const API_CALL_RE = /\b(?:fetch\s*\(|gh\s+api\b|curl\b|getJson\s*\(|spawnSync\s*\(|execFileSync\s*\()/;
 const TRUNCATION_HONESTY_RE = /\b(?:truncated|isTruncated|CI_AUDIT_TRUNCATED|pageCapReached|incomplete|throw\s+new\s+Error\([^)]*truncat)/i;
@@ -62,10 +63,14 @@ function scanUnpaginatedLoops(relPath: string, content: string): Finding[] {
       continue;
     }
 
-    const isUnpaginatedGh = /\bgh\s+api\b[^\n]*(?:actions\/(?:workflows|runs)|settings\/billing)/.test(line)
+    const isMutationGh = /(?:^|\s)(?:-X|--method)\s+['"]?(?:POST|PUT|PATCH|DELETE)\b/i.test(line);
+    const hasExplicitPageParam = /(?:[?&]|(?:-f|-F|--field|--raw-field)\s+['"]?)page=/i.test(line);
+    const isUnpaginatedGh = /\bgh\s+api\b/.test(line)
+      && !isMutationGh
+      && ACTIONS_COLLECTION_API_RE.test(line)
       && !/--paginate\b/.test(line)
-      && !/page=/.test(line)
-      && !/per_page=1\b/.test(line);
+      && !hasExplicitPageParam
+      && !/per_page=1(?:\D|$)/.test(line);
     if (isUnpaginatedGh) {
       const windowText = sliceFunctionBody(lines, i);
       if (TRUNCATION_HONESTY_RE.test(windowText)) continue;

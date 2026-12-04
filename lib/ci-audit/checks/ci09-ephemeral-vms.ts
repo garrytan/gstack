@@ -187,6 +187,25 @@ export function runCi09cStatic(
   const verifiedMs = Date.parse(`${verifiedAt}T00:00:00Z`);
   const todayMs = Date.parse(`${ctx.todayIsoDate}T00:00:00Z`);
   const ageDays = Math.floor((todayMs - verifiedMs) / 86_400_000);
+  if (ageDays < 0) {
+    return {
+      summary: { id: 'CI-09c', status: 'findings', findings_count: 1 },
+      findings: [
+        {
+          id: 'CI-09c',
+          fingerprint: 'CI-09c:.gstack/ci-audit.json:billing-alert-future',
+          severity: 'medium',
+          status: 'open',
+          category: 'billing-alert',
+          title: `Billing-alert attestation date ${verifiedAt} is in the future`,
+          file: '.gstack/ci-audit.json',
+          key_path: 'billing_alert.verified_at',
+          evidence: `billing_alert.verified_at (${verifiedAt}) is after today (${ctx.todayIsoDate}); future-dated attestations are not valid.`,
+          recommendation: 'Record the actual past or current UTC date (YYYY-MM-DD) when provider spend alerts were last verified.',
+        },
+      ],
+    };
+  }
   if (ageDays > maxAgeDays) {
     return {
       summary: { id: 'CI-09c', status: 'findings', findings_count: 1 },

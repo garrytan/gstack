@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import { resultLine } from '../result-codes';
 import { initConfigFile } from './config';
 import { runDiffAudit, runStaticAudit } from './checks/registry';
@@ -27,6 +28,7 @@ interface ParsedArgs {
   root: string;
   base?: string;
   config?: string;
+  noConfig: boolean;
   noWaivers: boolean;
   failOn?: FailOnLevel;
   json: boolean;
@@ -54,6 +56,7 @@ function usageText(): string {
     '  --root <dir>             Repository root to audit (default: cwd)',
     '  --base <ref>             Base git ref for diff (default: origin/$GITHUB_BASE_REF or origin/HEAD)',
     '  --config <path>          Explicit .gstack/ci-audit.json path (static mode only)',
+    '  --no-config              Ignore .gstack/ci-audit.json and use built-in defaults (static mode only)',
     '  --no-waivers             Ignore waivers (report all findings open)',
     '  --fail-on <level>        critical|high|medium|low|none (default: high for diff, none for static)',
     '  --json                   Emit pure JSON on stdout (warnings to stderr)',
@@ -73,6 +76,7 @@ function parseArgs(argv: string[], defaultRoot: string): ParsedArgs {
   const out: ParsedArgs = {
     command: 'static',
     root: defaultRoot,
+    noConfig: false,
     noWaivers: false,
     json: false,
     publicSafe: false,
@@ -105,6 +109,8 @@ function parseArgs(argv: string[], defaultRoot: string): ParsedArgs {
       out.base = nextVal('--base');
     } else if (arg === '--config') {
       out.config = nextVal('--config');
+    } else if (arg === '--no-config') {
+      out.noConfig = true;
     } else if (arg === '--no-waivers') {
       out.noWaivers = true;
     } else if (arg === '--fail-on') {
@@ -149,6 +155,7 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
   let rootDir = io.cwd();
   try {
     const args = parseArgs(argv, rootDir);
+    args.root = path.resolve(rootDir, args.root);
     rootDir = args.root;
 
     if (args.help) {
@@ -169,13 +176,13 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
 
     if (args.command === 'schema') {
       const payload = JSON.stringify(CI_AUDIT_SCHEMAS, null, 2) + '\n';
-      if (args.out) writeReportOutput(args.out, payload);
+      if (args.out) writeReportOutput(args.out, payload, { publicSafe: true });
       io.stdout(payload);
       return 0;
     }
 
     if (args.command === 'init-config') {
-      const written = initConfigFile(args.root, { force: args.force, todayIsoDate: args.today });
+      const written = initConfigFile(args.root, { force: args.force });
       if (args.json) {
         io.stdout(JSON.stringify({ schema_version: 1, status: 'created', path: written }) + '\n');
       } else {
@@ -188,13 +195,16 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
       throw new CiAuditError('CI_AUDIT_USAGE', 2, `Unknown subcommand: ${args.command}`, args.command);
     }
 
-    if (args.command === 'diff' && args.config) {
+    if (args.command === 'diff' && (args.config || args.noConfig)) {
       throw new CiAuditError(
         'CI_AUDIT_USAGE',
         2,
-        '--config is not allowed in diff mode (diff always reads .gstack/ci-audit.json from --base)',
-        '--config',
+        '--config and --no-config are not allowed in diff mode (diff always reads .gstack/ci-audit.json from --base)',
+        args.config ? '--config' : '--no-config',
       );
+    }
+    if (args.config && args.noConfig) {
+      throw new CiAuditError('CI_AUDIT_USAGE', 2, '--config and --no-config cannot be combined', '--no-config');
     }
 
     const result = args.command === 'diff'
@@ -209,6 +219,7 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
       : runStaticAudit({
           repoRoot: args.root,
           configPath: args.config,
+          noConfig: args.noConfig,
           noWaivers: args.noWaivers,
           failOn: args.failOn,
           allowPartial: args.allowPartial,
@@ -221,12 +232,15 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
       : renderTextReport(finalReport, false);
 
     if (args.out) {
-      writeReportOutput(args.out, output);
+      writeReportOutput(args.out, output, { publicSafe: args.publicSafe });
     }
     io.stdout(output);
 
     if (result.exitCode === 4) {
-      io.stderr(resultLine('gstack-ci-audit', 'CI_AUDIT_INCOMPLETE', 'zero workflows parsed cleanly') + '\n');
+      const reason = finalReport.workflows_failed.length > 0
+        ? `${finalReport.workflows_failed.length} workflow(s) failed to parse`
+        : 'script scan truncated';
+      io.stderr(resultLine('gstack-ci-audit', 'CI_AUDIT_INCOMPLETE', reason) + '\n');
     } else if (finalReport.workflows_failed.length > 0) {
       io.stderr(
         `warning: ${finalReport.workflows_failed.length} workflow(s) failed to parse: ` +

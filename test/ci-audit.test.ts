@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ciAuditMain } from '../lib/ci-audit/cli';
+import { classifyRunnerLabel } from '../lib/ci-audit/pricing';
 import { escapePublicMarkdown } from '../lib/ci-audit/report';
 import type { AuditReport } from '../lib/ci-audit/types';
 import { classifyRunsOn, parseWorkflowYaml } from '../lib/ci-audit/yaml';
@@ -536,9 +537,12 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     }
 
     const dir = makeDir('ci-audit-text-');
-    const initRes = runCli(['init-config', '--root', dir, '--today', '2026-12-04']);
+    const initRes = runCli(['init-config', '--root', dir]);
     expect(initRes.status).toBe(0);
-    expect(fs.existsSync(path.join(dir, '.gstack', 'ci-audit.json'))).toBe(true);
+    const initCfgPath = path.join(dir, '.gstack', 'ci-audit.json');
+    expect(fs.existsSync(initCfgPath)).toBe(true);
+    const initCfg = JSON.parse(fs.readFileSync(initCfgPath, 'utf8'));
+    expect(initCfg.billing_alert?.verified_at).toBeUndefined();
     // Refuses overwrite without --force
     expect(runCli(['init-config', '--root', dir]).status).toBe(2);
     expect(runCli(['init-config', '--root', dir, '--force']).status).toBe(0);
@@ -566,5 +570,288 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     const collapsedDesc = String(fm.description ?? '').replace(/\s+/g, ' ').trim();
     expect(collapsedDesc.length).toBeLessThanOrEqual(160);
     expect(tmpl).not.toContain('--billing-csv');
+  });
+});
+
+describe('review regression suite (pricing, diff parity, fail-closed parsing, redaction, check precision)', () => {
+  test('inferFromPattern restores regex escapes and rates.json matches 2026 GitHub pricing', () => {
+    const std60 = classifyRunnerLabel('ubicloud-standard-60');
+    expect(std60.vcpus).toBe(60);
+    expect(std60.provider).toBe('ubicloud');
+    expect(std60.isPaidOnPublic).toBe(true);
+
+    const prem60 = classifyRunnerLabel('ubicloud-premium-60');
+    expect(prem60.vcpus).toBe(60);
+    expect(prem60.isPremium).toBe(true);
+
+    const u22 = classifyRunnerLabel('ubuntu-22.04-64-cores');
+    expect(u22.vcpus).toBe(64);
+    expect(u22.tier).toBe('larger');
+    expect(u22.ratePerMinUsd).toBe(0.162);
+
+    const w64 = classifyRunnerLabel('windows-latest-64-cores');
+    expect(w64.vcpus).toBe(64);
+    expect(w64.ratePerMinUsd).toBe(0.322);
+
+    const u32 = classifyRunnerLabel('ubuntu-latest-32-cores');
+    expect(u32.ratePerMinUsd).toBe(0.082);
+
+    const custom64 = classifyRunnerLabel('custom-64cores');
+    expect(custom64.vcpus).toBe(64);
+    expect(custom64.tier).toBe('larger');
+  });
+
+  test('diff --base HEAD matches identically even past 500 scripts', () => {
+    const repo = makeDir('ci-audit-many-scripts-');
+    const git = initGitRepo(repo);
+    const files: Record<string, string> = {
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: ci-${{ github.event.pull_request.number || github.run_id }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  check:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+    };
+    for (let i = 0; i < 520; i++) {
+      const dir = i % 2 === 0 ? 'scripts' : 'lib';
+      files[dir + '/s-' + String(i).padStart(4, '0') + '.ts'] = 'export const n = ' + i + ';\n';
+    }
+    writeFiles(repo, files);
+    git(['add', '.']);
+    git(['commit', '-m', 'seed 520 scripts']);
+
+    const res = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(res.status).toBe(0);
+    const report = JSON.parse(res.stdout) as AuditReport;
+    expect(report.diff?.new_findings).toEqual([]);
+    expect(report.diff?.resolved_fingerprints).toEqual([]);
+  });
+
+  test('diff catches severity upgrade on identical fingerprint and fails closed on single unparseable workflow', () => {
+    const repo = makeDir('ci-audit-sev-and-parse-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.github/workflows/good.yml': [
+        'name: Good',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: good-${{ github.event.pull_request.number || github.run_id }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - id: cache-step',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: node_modules',
+        '          key: deps-${{ github.sha }}',
+        '',
+      ].join('\n'),
+      '.github/workflows/broken-later.yml': [
+        'name: Later Broken',
+        'on:',
+        '  pull_request:',
+        'jobs:',
+        '  lint:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - run: echo hi',
+        '',
+      ].join('\n'),
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base']);
+
+    writeFiles(repo, {
+      '.github/workflows/good.yml': [
+        'name: Good',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: good-${{ github.event.pull_request.number || github.run_id }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - id: cache-step',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: node_modules',
+        '          key: deps-${{ github.run_id }}',
+        '',
+      ].join('\n'),
+    });
+    const upgradeRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(upgradeRes.status).toBe(1);
+    const upgradeReport = JSON.parse(upgradeRes.stdout) as AuditReport;
+    expect(upgradeReport.diff?.new_findings.some((f) => f.id === 'CI-03c' && f.severity === 'high')).toBe(true);
+    expect(upgradeReport.diff?.resolved_fingerprints).toEqual([]);
+
+    writeFiles(repo, { '.github/workflows/broken-later.yml': 'name: [unclosed\n' });
+    const parseRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(parseRes.status).toBe(4);
+    const parseReport = JSON.parse(parseRes.stdout) as AuditReport;
+    expect(parseReport.status).toBe('incomplete');
+    expect(parseReport.workflows_failed.some((w) => w.file === '.github/workflows/broken-later.yml')).toBe(true);
+    expect(parseReport.diff?.resolved_fingerprints).not.toContain('CI-06:.github/workflows/broken-later.yml:workflow');
+  });
+
+  test('--public-safe scrubs tokens, @mentions, and HTML in filenames/fingerprints and --out enforces 0600 on private reports', () => {
+    const dir = makeDir('ci-audit-pub-priv-');
+    const fakePat = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+    const wfName = '.github/workflows/ci-' + fakePat + '-@octocat-<img>.yml';
+    writeFiles(dir, {
+      [wfName]: [
+        'name: Leak Check',
+        'on:',
+        '  pull_request:',
+        'jobs:',
+        '  lint:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+    });
+
+    const pubJsonRes = runCli(['static', '--public-safe', '--json', '--root', dir]);
+    expect(pubJsonRes.status).toBe(0);
+    expect(pubJsonRes.stdout).not.toContain(fakePat);
+    expect(pubJsonRes.stdout).not.toContain('<img>');
+    expect(pubJsonRes.stdout).not.toContain('<REDACTED');
+    expect(pubJsonRes.stdout).toContain('`@octocat`');
+
+    const privOut = path.join(dir, 'private-report.json');
+    const privRes = runCli(['static', '--json', '--root', dir, '--out', privOut]);
+    expect(privRes.status).toBe(0);
+    expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+
+    const pubOutRes = runCli(['static', '--public-safe', '--json', '--root', dir, '--out', privOut]);
+    expect(pubOutRes.status).toBe(0);
+    expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+  });
+
+  test('relative --root works with .gstack/ci-audit.json, --no-config ignores worktree config, and oversized base config fails closed', () => {
+    const parent = makeDir('ci-audit-relroot-');
+    const repo = path.join(parent, 'subrepo');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = initGitRepo(repo);
+
+    writeFiles(repo, {
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: ci-${{ github.event.pull_request.number || github.run_id }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  big:',
+        '    runs-on: ubuntu-latest-64-cores',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+    });
+    expect(runCli(['init-config', '--root', 'subrepo'], { cwd: parent }).status).toBe(0);
+
+    const relRes = runCli(['static', '--json', '--root', 'subrepo'], { cwd: parent });
+    expect(relRes.status).toBe(0);
+    const relReport = JSON.parse(relRes.stdout) as AuditReport;
+    expect(relReport.config_source).toBe('worktree');
+    expect(relReport.findings.some((f) => f.fingerprint === 'CI-09c:.gstack/ci-audit.json:billing-alert-missing')).toBe(true);
+
+    writeFiles(repo, {
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        thresholds: { premium_vcpu_min: 128 },
+        billing_alert: { provider: 'github-actions', threshold_usd: 500, verified_at: '2099-01-01' },
+      }),
+    });
+    const futureRes = runCli(['static', '--json', '--root', 'subrepo', '--today', '2026-12-04'], { cwd: parent });
+    expect(futureRes.status).toBe(0);
+    const futureReport = JSON.parse(futureRes.stdout) as AuditReport;
+    expect(futureReport.findings.some((f) => f.fingerprint === 'CI-09c:.gstack/ci-audit.json:billing-alert-future')).toBe(true);
+    expect(futureReport.findings.some((f) => f.id === 'CI-01')).toBe(false);
+    const noCfgRes = runCli(['static', '--no-config', '--json', '--root', 'subrepo'], { cwd: parent });
+    expect(noCfgRes.status).toBe(0);
+    const noCfgReport = JSON.parse(noCfgRes.stdout) as AuditReport;
+    expect(noCfgReport.config_source).toBe('none');
+    expect(noCfgReport.findings.some((f) => f.id === 'CI-01')).toBe(true);
+
+    writeFiles(repo, {
+      '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, waivers: [{ fingerprint: 'x', reason: 'a'.repeat(300_000) }] }),
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'oversize base config']);
+    const oversizeRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(oversizeRes.status).toBe(2);
+    expect(oversizeRes.stderr).toContain('CI_AUDIT_CONFIG_INVALID');
+  });
+
+  test('CI-06 rejects non-cancelling run_id groups, CI-08 handles single-run vs per_page=100, CI-03c handles literal $(date) and sha+hashFiles', () => {
+    const dir = makeDir('ci-audit-precision-');
+    writeFiles(dir, {
+      '.github/workflows/checks.yml': [
+        'name: Precision',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: ci-${{ github.run_id }}',
+        '  cancel-in-progress: true',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - id: literal-date',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: a',
+        '          key: literal-$(date +%Y%m%d)',
+        '      - id: sha-and-hash',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: b',
+        '          key: deps-${{ hashFiles(\'bun.lock\') }}-${{ github.sha }}',
+        '      - id: fallback-sha',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: c',
+        '          key: deps-${{ hashFiles(\'bun.lock\') || github.sha }}',
+        '',
+      ].join('\n'),
+      'scripts/api-checks.sh': [
+        '#!/usr/bin/env bash',
+        'fetch_single() {',
+        '  gh api repos/org/repo/actions/runs/12345',
+        '}',
+        'fetch_collection_bug() {',
+        '  gh api "repos/org/repo/actions/runs?per_page=100"',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    const res = runCli(['static', '--json', '--root', dir]);
+    expect(res.status).toBe(0);
+    const report = JSON.parse(res.stdout) as AuditReport;
+
+    expect(report.findings.some((f) => f.id === 'CI-06' && f.file === '.github/workflows/checks.yml')).toBe(true);
+    const c3 = report.findings.filter((f) => f.id === 'CI-03c');
+    expect(c3.map((f) => f.fingerprint)).toEqual(['CI-03c:.github/workflows/checks.yml:jobs.build:id-sha-and-hash']);
+    expect(c3[0]!.severity).toBe('medium');
+    const c8 = report.findings.filter((f) => f.id === 'CI-08');
+    expect(c8.map((f) => f.fingerprint)).toEqual(['CI-08:scripts/api-checks.sh:unpaginated-gh:fetch_collection_bug']);
   });
 });

@@ -31,16 +31,29 @@ import { runCi06Static } from './ci06-concurrency';
 import { runCi08Static } from './ci08-cost-scripts';
 import { runCi09aStatic, runCi09cStatic } from './ci09-ephemeral-vms';
 
-const SCRIPT_DIRS = ['scripts', 'bin', 'lib', '.github/scripts'] as const;
+const SCRIPT_DIRS = ['.github/scripts', 'bin', 'lib', 'scripts'] as const;
 const SCRIPT_EXTS = new Set(['.ts', '.js', '.mjs', '.cjs', '.sh', '.bash', '.py', '']);
 const MAX_SCRIPT_BYTES = 512 * 1024;
-const MAX_SCRIPTS_SCANNED = 500;
+const MAX_SCRIPTS_SCANNED = 10_000;
+const GIT_BATCH_MAX_FILES = 100;
+const GIT_BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
 interface DiscoveredSources {
   workflows: ParsedWorkflow[];
   workflowsDiscovered: number;
   workflowsFailed: WorkflowParseFailure[];
   scriptFiles: Array<{ relPath: string; content: string }>;
+  scriptsTruncated: boolean;
+}
+
+interface GitTreeBlob {
+  relPosix: string;
+  oid: string;
+  size: number;
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function toPosix(rel: string): string {
@@ -57,43 +70,42 @@ function isExcludedScriptPath(relPosix: string): boolean {
   return false;
 }
 
+function isEligibleScriptPath(relPosix: string): boolean {
+  if (isExcludedScriptPath(relPosix)) return false;
+  const ext = path.extname(relPosix).toLowerCase();
+  if (!SCRIPT_EXTS.has(ext)) return false;
+  if (ext === '' && !relPosix.startsWith('bin/')) return false;
+  return true;
+}
+
 function isWorkflowFile(relPosix: string): boolean {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(relPosix);
 }
 
-function walkScriptsWorktree(
+function collectWorktreeScriptPaths(
   safeRoot: string,
   dirAbs: string,
-  out: Array<{ relPath: string; content: string }>,
+  out: Array<{ relPosix: string; fullPath: string }>,
 ): void {
-  if (out.length >= MAX_SCRIPTS_SCANNED) return;
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    entries = fs.readdirSync(dirAbs, { withFileTypes: true });
   } catch {
     return;
   }
+  entries.sort((a, b) => compareAscii(a.name, b.name));
   for (const entry of entries) {
-    if (out.length >= MAX_SCRIPTS_SCANNED) break;
     if (entry.isSymbolicLink()) continue;
     const full = path.join(dirAbs, entry.name);
     const relPosix = toPosix(path.relative(safeRoot, full));
     if (isExcludedScriptPath(relPosix)) continue;
     if (entry.isDirectory()) {
-      walkScriptsWorktree(safeRoot, full, out);
+      collectWorktreeScriptPaths(safeRoot, full, out);
       continue;
     }
     if (!entry.isFile()) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    if (!SCRIPT_EXTS.has(ext)) continue;
-    // Extensionless files are only scanned under bin/
-    if (ext === '' && !relPosix.startsWith('bin/')) continue;
-    try {
-      const read = readRegularFileBounded(full, MAX_SCRIPT_BYTES);
-      if (!read.oversize) out.push({ relPath: relPosix, content: read.data.toString('utf8') });
-    } catch {
-      // Skip oversized or unreadable script files
-    }
+    if (!isEligibleScriptPath(relPosix)) continue;
+    out.push({ relPosix, fullPath: full });
   }
 }
 
@@ -113,7 +125,7 @@ function discoverWorktreeSources(repoRoot: string): DiscoveredSources {
   if (fs.existsSync(wfDir)) {
     try {
       assertOwnedPath(safeRoot, wfDir);
-      const entries = fs.readdirSync(wfDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      const entries = fs.readdirSync(wfDir, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
       for (const entry of entries) {
         if (!/\.ya?ml$/i.test(entry.name)) continue;
         const full = path.join(wfDir, entry.name);
@@ -141,82 +153,161 @@ function discoverWorktreeSources(repoRoot: string): DiscoveredSources {
     }
   }
 
-  const scriptFiles: Array<{ relPath: string; content: string }> = [];
+  const candidates: Array<{ relPosix: string; fullPath: string }> = [];
   for (const sub of SCRIPT_DIRS) {
     const dirAbs = path.join(safeRoot, sub);
     if (!fs.existsSync(dirAbs)) continue;
     try {
       assertOwnedPath(safeRoot, dirAbs);
-      walkScriptsWorktree(safeRoot, dirAbs, scriptFiles);
+      collectWorktreeScriptPaths(safeRoot, dirAbs, candidates);
     } catch {
       // Skip symlinks or unowned dirs
     }
   }
+  candidates.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
 
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles };
+  const scriptsTruncated = candidates.length > MAX_SCRIPTS_SCANNED;
+  const bounded = scriptsTruncated ? candidates.slice(0, MAX_SCRIPTS_SCANNED) : candidates;
+  const scriptFiles: Array<{ relPath: string; content: string }> = [];
+  for (const item of bounded) {
+    try {
+      const read = readRegularFileBounded(item.fullPath, MAX_SCRIPT_BYTES);
+      if (!read.oversize) scriptFiles.push({ relPath: item.relPosix, content: read.data.toString('utf8') });
+    } catch {
+      // Skip oversized or unreadable script files
+    }
+  }
+
+  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, scriptsTruncated };
+}
+
+function readGitBlobsBatch(absRoot: string, blobs: GitTreeBlob[]): Map<string, string> {
+  const out = new Map<string, string>();
+  let idx = 0;
+  while (idx < blobs.length) {
+    const chunk: GitTreeBlob[] = [];
+    let chunkBytes = 0;
+    while (idx < blobs.length && chunk.length < GIT_BATCH_MAX_FILES) {
+      const next = blobs[idx]!;
+      if (chunk.length > 0 && chunkBytes + next.size > GIT_BATCH_MAX_BYTES) break;
+      chunk.push(next);
+      chunkBytes += next.size;
+      idx++;
+    }
+    const input = chunk.map((b) => b.oid).join('\n') + '\n';
+    const res = spawnSync('git', ['-C', absRoot, 'cat-file', '--batch'], {
+      input,
+      timeout: 30_000,
+      maxBuffer: Math.max(chunkBytes + chunk.length * 128 + 65_536, 1024 * 1024),
+    });
+    if (res.status !== 0 || res.error) {
+      const stderr = res.stderr ? res.stderr.toString('utf8').trim() : '';
+      throw new CiAuditError(
+        'CI_AUDIT_BASE_REF_MISSING',
+        2,
+        'git cat-file --batch failed while reading base sources',
+        stderr || res.error?.message,
+      );
+    }
+    const buf = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout ?? '', 'utf8');
+    let offset = 0;
+    for (const blob of chunk) {
+      const nl = buf.indexOf(0x0a, offset);
+      if (nl < 0) break;
+      const header = buf.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      const parts = header.split(' ');
+      if (parts[1] === 'missing') continue;
+      const byteLen = Number.parseInt(parts[2] ?? '', 10);
+      if (!Number.isFinite(byteLen) || offset + byteLen > buf.length) break;
+      out.set(blob.relPosix, buf.subarray(offset, offset + byteLen).toString('utf8'));
+      offset += byteLen + 1; // skip trailing LF
+    }
+  }
+  return out;
 }
 
 function discoverGitRefSources(repoRoot: string, ref: string): DiscoveredSources {
+  const absRoot = path.resolve(repoRoot);
   const lsRes = spawnSync(
     'git',
-    ['-C', repoRoot, 'ls-tree', '-r', '--name-only', ref, '--', '.github/workflows', ...SCRIPT_DIRS],
-    { encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 },
+    ['-C', absRoot, 'ls-tree', '-r', '-l', '-z', ref, '--', '.github/workflows', ...SCRIPT_DIRS],
+    { encoding: 'utf8', timeout: 20_000, maxBuffer: 8 * 1024 * 1024 },
   );
-  if (lsRes.status !== 0) {
+  if (lsRes.status !== 0 || lsRes.error) {
     throw new CiAuditError(
       'CI_AUDIT_BASE_REF_MISSING',
       2,
       `Could not list files at base ref "${ref}"`,
-      lsRes.stderr.trim(),
+      lsRes.stderr?.trim() || lsRes.error?.message,
     );
   }
-  const files = lsRes.stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .sort();
 
-  const workflows: ParsedWorkflow[] = [];
+  const workflowBlobs: GitTreeBlob[] = [];
+  const scriptCandidates: GitTreeBlob[] = [];
   const workflowsFailed: WorkflowParseFailure[] = [];
   let workflowsDiscovered = 0;
-  const scriptFiles: Array<{ relPath: string; content: string }> = [];
 
-  for (const relPosix of files) {
+  for (const record of lsRes.stdout.split('\0')) {
+    if (!record) continue;
+    const tabIdx = record.indexOf('\t');
+    if (tabIdx < 0) continue;
+    const meta = record.slice(0, tabIdx).trim().split(/\s+/);
+    const relPosix = record.slice(tabIdx + 1);
+    const mode = meta[0];
+    const objType = meta[1];
+    const oid = meta[2];
+    const size = Number.parseInt(meta[3] ?? '', 10);
+    if (!oid || !Number.isFinite(size)) continue;
+
     if (isWorkflowFile(relPosix)) {
       workflowsDiscovered++;
-      const show = spawnSync('git', ['-C', repoRoot, 'show', `${ref}:${relPosix}`], {
-        encoding: 'utf8',
-        timeout: 15_000,
-        maxBuffer: MAX_WORKFLOW_BYTES + 4096,
-      });
-      if (show.status !== 0) {
-        workflowsFailed.push({ file: relPosix, error: show.stderr.trim() || 'git show failed' });
+      if (objType !== 'blob' || mode === '120000') {
+        workflowsFailed.push({ file: relPosix, error: `Unsupported git object mode ${mode ?? 'unknown'}` });
         continue;
       }
-      try {
-        workflows.push(parseWorkflowYaml(relPosix, show.stdout));
-      } catch (err) {
-        workflowsFailed.push({ file: relPosix, error: (err as Error).message });
+      if (size > MAX_WORKFLOW_BYTES) {
+        workflowsFailed.push({ file: relPosix, error: `Workflow exceeds ${MAX_WORKFLOW_BYTES} byte limit` });
+        continue;
       }
+      workflowBlobs.push({ relPosix, oid, size });
       continue;
     }
 
-    if (scriptFiles.length >= MAX_SCRIPTS_SCANNED) continue;
-    if (isExcludedScriptPath(relPosix)) continue;
-    const ext = path.extname(relPosix).toLowerCase();
-    if (!SCRIPT_EXTS.has(ext)) continue;
-    if (ext === '' && !relPosix.startsWith('bin/')) continue;
-    const show = spawnSync('git', ['-C', repoRoot, 'show', `${ref}:${relPosix}`], {
-      encoding: 'utf8',
-      timeout: 15_000,
-      maxBuffer: MAX_SCRIPT_BYTES + 4096,
-    });
-    if (show.status === 0 && Buffer.byteLength(show.stdout, 'utf8') <= MAX_SCRIPT_BYTES) {
-      scriptFiles.push({ relPath: relPosix, content: show.stdout });
+    if (objType !== 'blob' || mode === '120000') continue;
+    if (!isEligibleScriptPath(relPosix)) continue;
+    if (size > MAX_SCRIPT_BYTES) continue;
+    scriptCandidates.push({ relPosix, oid, size });
+  }
+
+  workflowBlobs.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
+  scriptCandidates.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
+
+  const scriptsTruncated = scriptCandidates.length > MAX_SCRIPTS_SCANNED;
+  const boundedScripts = scriptsTruncated ? scriptCandidates.slice(0, MAX_SCRIPTS_SCANNED) : scriptCandidates;
+
+  const contents = readGitBlobsBatch(absRoot, [...workflowBlobs, ...boundedScripts]);
+  const workflows: ParsedWorkflow[] = [];
+  for (const wf of workflowBlobs) {
+    const raw = contents.get(wf.relPosix);
+    if (raw === undefined) {
+      workflowsFailed.push({ file: wf.relPosix, error: 'git cat-file did not return blob' });
+      continue;
+    }
+    try {
+      workflows.push(parseWorkflowYaml(wf.relPosix, raw));
+    } catch (err) {
+      workflowsFailed.push({ file: wf.relPosix, error: (err as Error).message });
     }
   }
 
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles };
+  const scriptFiles: Array<{ relPath: string; content: string }> = [];
+  for (const sc of boundedScripts) {
+    const raw = contents.get(sc.relPosix);
+    if (raw !== undefined) scriptFiles.push({ relPath: sc.relPosix, content: raw });
+  }
+
+  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, scriptsTruncated };
 }
 
 function executeStaticChecks(
@@ -264,7 +355,7 @@ function executeStaticChecks(
     ...c8.findings,
     ...c9a.findings,
     ...c9c.findings,
-  ].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.fingerprint.localeCompare(b.fingerprint));
+  ].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint));
 
   return { checks, findings };
 }
@@ -296,9 +387,77 @@ export function findingsTriggerFailOn(findings: Finding[], failOn: FailOnLevel):
   return findings.some((f) => f.status !== 'unverified_dynamic' && SEVERITY_RANK[f.severity] >= threshold);
 }
 
+function effectiveFindingRank(f: Finding): number {
+  return f.status === 'unverified_dynamic' ? -1 : SEVERITY_RANK[f.severity];
+}
+
+function diffActiveFindings(
+  baseActive: Finding[],
+  headActive: Finding[],
+  headFailedFiles: Set<string>,
+): { newFindings: Finding[]; resolvedFingerprints: string[]; unchangedCount: number } {
+  const baseByFp = new Map<string, Finding[]>();
+  for (const bf of baseActive) {
+    const arr = baseByFp.get(bf.fingerprint) ?? [];
+    arr.push(bf);
+    baseByFp.set(bf.fingerprint, arr);
+  }
+  for (const arr of baseByFp.values()) {
+    arr.sort((a, b) => effectiveFindingRank(b) - effectiveFindingRank(a));
+  }
+
+  const headByFp = new Map<string, Finding[]>();
+  for (const hf of headActive) {
+    const arr = headByFp.get(hf.fingerprint) ?? [];
+    arr.push(hf);
+    headByFp.set(hf.fingerprint, arr);
+  }
+
+  const newFindings: Finding[] = [];
+  let unchangedCount = 0;
+
+  for (const [fp, headGroup] of headByFp.entries()) {
+    const sortedHead = [...headGroup].sort((a, b) => effectiveFindingRank(b) - effectiveFindingRank(a));
+    const baseGroup = baseByFp.get(fp) ?? [];
+    const used = new Array<boolean>(baseGroup.length).fill(false);
+
+    for (const hf of sortedHead) {
+      const hRank = effectiveFindingRank(hf);
+      let matchedIdx = -1;
+      for (let i = 0; i < baseGroup.length; i++) {
+        if (!used[i] && effectiveFindingRank(baseGroup[i]!) >= hRank) {
+          matchedIdx = i;
+          break;
+        }
+      }
+      if (matchedIdx >= 0) {
+        used[matchedIdx] = true;
+        unchangedCount++;
+      } else {
+        newFindings.push(hf);
+      }
+    }
+  }
+
+  newFindings.sort(
+    (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint),
+  );
+
+  const resolvedFingerprints: string[] = [];
+  for (const [fp, baseGroup] of baseByFp.entries()) {
+    if (headByFp.has(fp)) continue;
+    if (baseGroup.some((bf) => headFailedFiles.has(bf.file))) continue;
+    resolvedFingerprints.push(fp);
+  }
+  resolvedFingerprints.sort(compareAscii);
+
+  return { newFindings, resolvedFingerprints, unchangedCount };
+}
+
 export interface StaticAuditOptions {
   repoRoot: string;
   configPath?: string;
+  noConfig?: boolean;
   noWaivers?: boolean;
   failOn?: FailOnLevel;
   allowPartial?: boolean;
@@ -308,13 +467,15 @@ export interface StaticAuditOptions {
 /** Run offline static audit over the target repository worktree. */
 export function runStaticAudit(opts: StaticAuditOptions): { report: AuditReport; exitCode: 0 | 1 | 4 } {
   const todayIsoDate = opts.todayIsoDate ?? new Date().toISOString().slice(0, 10);
-  const { config, source } = loadWorktreeConfig(opts.repoRoot, opts.configPath);
+  const { config, source } = opts.noConfig
+    ? { config: null, source: 'none' as const }
+    : loadWorktreeConfig(opts.repoRoot, opts.configPath);
   const sources = discoverWorktreeSources(opts.repoRoot);
   const { checks, findings } = executeStaticChecks(opts.repoRoot, sources, config, todayIsoDate);
   const { active, waived, expired } = applyWaivers(findings, config, todayIsoDate, opts.noWaivers);
 
   const counts = computeCounts(active, waived, expired.length);
-  const incomplete = sources.workflowsDiscovered > 0 && sources.workflows.length === 0;
+  const incomplete = sources.workflowsFailed.length > 0 || sources.scriptsTruncated;
   const failOn = opts.failOn ?? 'none';
   const hasBlocking = findingsTriggerFailOn(active, failOn);
 
@@ -349,10 +510,11 @@ export function runStaticAudit(opts: StaticAuditOptions): { report: AuditReport;
 }
 
 function resolveDefaultBaseRef(repoRoot: string, requestedBase?: string): string {
+  const absRoot = path.resolve(repoRoot);
   const candidate = requestedBase?.trim()
     || (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'origin/HEAD');
 
-  const verify = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], {
+  const verify = spawnSync('git', ['-C', absRoot, 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], {
     encoding: 'utf8',
     timeout: 15_000,
   });
@@ -415,15 +577,15 @@ export function runDiffAudit(opts: DiffAuditOptions): { report: AuditReport; exi
   const baseEvaluated = applyWaivers(baseRaw.findings, baseConfig, todayIsoDate, opts.noWaivers);
   const headEvaluated = applyWaivers(headRaw.findings, baseConfig, todayIsoDate, opts.noWaivers);
 
-  const baseFingerprints = new Set(baseEvaluated.active.map((f) => f.fingerprint));
-  const headFingerprints = new Set(headEvaluated.active.map((f) => f.fingerprint));
-
-  const newFindings = headEvaluated.active.filter((f) => !baseFingerprints.has(f.fingerprint));
-  const resolvedFingerprints = [...baseFingerprints].filter((fp) => !headFingerprints.has(fp)).sort();
-  const unchangedCount = headEvaluated.active.length - newFindings.length;
+  const headFailedFiles = new Set(headSources.workflowsFailed.map((w) => w.file));
+  const { newFindings, resolvedFingerprints, unchangedCount } = diffActiveFindings(
+    baseEvaluated.active,
+    headEvaluated.active,
+    headFailedFiles,
+  );
 
   const counts = computeCounts(newFindings, headEvaluated.waived, headEvaluated.expired.length);
-  const incomplete = headSources.workflowsDiscovered > 0 && headSources.workflows.length === 0;
+  const incomplete = headSources.workflowsFailed.length > 0 || headSources.scriptsTruncated || baseSources.scriptsTruncated;
   const failOn = opts.failOn ?? 'high';
   const hasBlocking = findingsTriggerFailOn(newFindings, failOn);
 

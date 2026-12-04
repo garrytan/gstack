@@ -201,14 +201,15 @@ export function loadWorktreeConfig(
   repoRoot: string,
   explicitPath?: string,
 ): { config: CiAuditConfig | null; source: 'none' | 'worktree' | 'explicit' } {
-  const target = explicitPath ? path.resolve(explicitPath) : path.join(repoRoot, DEFAULT_CONFIG_REL_PATH);
-  if (!explicitPath && !fs.existsSync(target)) {
-    return { config: null, source: 'none' };
-  }
   try {
+    const safeRoot = explicitPath ? null : assertSafeReportRoot(repoRoot);
+    const target = explicitPath ? path.resolve(explicitPath) : path.join(safeRoot!, DEFAULT_CONFIG_REL_PATH);
+    if (!explicitPath && !fs.existsSync(target)) {
+      return { config: null, source: 'none' };
+    }
     const safePath = explicitPath
       ? assertNoUserSymlinks(target)
-      : assertOwnedPath(assertSafeReportRoot(repoRoot), target);
+      : assertOwnedPath(safeRoot!, target);
     if (!fs.existsSync(safePath)) {
       throw new CiAuditError('CI_AUDIT_CONFIG_INVALID', 2, `Config file not found: ${explicitPath}`);
     }
@@ -230,18 +231,59 @@ export function loadWorktreeConfig(
   }
 }
 
-/** Load .gstack/ci-audit.json exclusively from <baseRef> so PRs cannot self-waive or loosen thresholds. */
+/** Load .gstack/ci-audit.json exclusively from <baseRef> so PRs cannot self-waive or loosen thresholds. Fails closed on oversize/corrupt/unreadable base config. */
 export function loadBaseRefConfig(
   repoRoot: string,
   baseRef: string,
 ): { config: CiAuditConfig | null; source: 'none' | 'base_ref' } {
+  const absRoot = path.resolve(repoRoot);
+  const lsRes = spawnSync(
+    'git',
+    ['-C', absRoot, 'ls-tree', '-l', baseRef, '--', DEFAULT_CONFIG_REL_PATH],
+    { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 },
+  );
+  if (lsRes.status !== 0 || lsRes.error) {
+    throw new CiAuditError(
+      'CI_AUDIT_BASE_REF_MISSING',
+      2,
+      `Could not inspect ${DEFAULT_CONFIG_REL_PATH} at base ref "${baseRef}"`,
+      lsRes.stderr?.trim() || lsRes.error?.message,
+    );
+  }
+  const entryLine = lsRes.stdout.trim();
+  if (!entryLine) {
+    return { config: null, source: 'none' };
+  }
+  const meta = entryLine.split('\t')[0]?.trim().split(/\s+/) ?? [];
+  const mode = meta[0];
+  const objType = meta[1];
+  const sizeBytes = Number.parseInt(meta[3] ?? '', 10);
+  if (objType !== 'blob' || mode === '120000') {
+    throw new CiAuditError(
+      'CI_AUDIT_CONFIG_INVALID',
+      2,
+      `Base ${DEFAULT_CONFIG_REL_PATH} at ${baseRef} must be a regular file (found mode ${mode ?? 'unknown'})`,
+    );
+  }
+  if (!Number.isFinite(sizeBytes) || sizeBytes > MAX_CONFIG_BYTES) {
+    throw new CiAuditError(
+      'CI_AUDIT_CONFIG_INVALID',
+      2,
+      `Base ${DEFAULT_CONFIG_REL_PATH} at ${baseRef} exceeds ${MAX_CONFIG_BYTES} byte limit`,
+    );
+  }
   const res = spawnSync(
     'git',
-    ['-C', repoRoot, 'show', `${baseRef}:${DEFAULT_CONFIG_REL_PATH}`],
+    ['-C', absRoot, 'show', `${baseRef}:${DEFAULT_CONFIG_REL_PATH}`],
     { encoding: 'utf8', timeout: 15_000, maxBuffer: MAX_CONFIG_BYTES + 4096 },
   );
-  if (res.status !== 0) {
-    return { config: null, source: 'none' };
+  if (res.status !== 0 || res.error) {
+    throw new CiAuditError(
+      'CI_AUDIT_CONFIG_INVALID',
+      2,
+      `Failed to read ${DEFAULT_CONFIG_REL_PATH} at base ref "${baseRef}"`,
+      res.stderr?.trim() || res.error?.message,
+    );
   }
   return {
     config: parseCiAuditConfigJson(res.stdout, `${baseRef}:${DEFAULT_CONFIG_REL_PATH}`),
@@ -316,7 +358,7 @@ export function applyWaivers(
   return { active, waived, expired };
 }
 
-export function initConfigFile(repoRoot: string, opts: { force?: boolean; todayIsoDate?: string } = {}): string {
+export function initConfigFile(repoRoot: string, opts: { force?: boolean } = {}): string {
   const safeRoot = (() => {
     try {
       return assertSafeReportRoot(repoRoot);
@@ -348,7 +390,6 @@ export function initConfigFile(repoRoot: string, opts: { force?: boolean; todayI
     billing_alert: {
       provider: 'github-actions',
       threshold_usd: 500,
-      verified_at: opts.todayIsoDate ?? new Date().toISOString().slice(0, 10),
     },
     waivers: [],
   };

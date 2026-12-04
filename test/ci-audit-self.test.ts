@@ -47,7 +47,7 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
     const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) as BaselineFile;
     expect(baseline.schema_version).toBe(1);
 
-    const res = runCli(['static', '--no-waivers', '--json', '--root', ROOT]);
+    const res = runCli(['static', '--no-config', '--no-waivers', '--json', '--root', ROOT]);
     expect(res.status).toBe(0);
     const report = JSON.parse(res.stdout) as AuditReport;
 
@@ -90,7 +90,7 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
       ].join('\n'),
     );
 
-    const cleanRes = runCli(['static', '--no-waivers', '--fail-on', 'high', '--json', '--root', repo], repo);
+    const cleanRes = runCli(['static', '--no-config', '--no-waivers', '--fail-on', 'high', '--json', '--root', repo], repo);
     expect(cleanRes.status).toBe(0);
     const cleanReport = JSON.parse(cleanRes.stdout) as AuditReport;
     expect(cleanReport.counts.high).toBe(0);
@@ -105,7 +105,7 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
         '    branches: [main]',
         'jobs:',
         '  lint:',
-        '    runs-on: ubuntu-24.04',
+        '    runs-on: ubuntu-latest-64-cores',
         '    steps:',
         '      - run: echo lint',
         '',
@@ -116,6 +116,7 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
       path.join(repo, '.gstack', 'ci-audit.json'),
       JSON.stringify({
         schema_version: 1,
+        thresholds: { max_vcpus_without_waiver: 128 },
         waivers: [
           {
             fingerprint: 'CI-06:.github/workflows/regressed.yml:workflow',
@@ -126,10 +127,12 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
       }),
     );
 
-    const regressedRes = runCli(['static', '--no-waivers', '--fail-on', 'high', '--json', '--root', repo], repo);
+    const regressedRes = runCli(['static', '--no-config', '--no-waivers', '--fail-on', 'high', '--json', '--root', repo], repo);
     expect(regressedRes.status).toBe(1);
     const regressedReport = JSON.parse(regressedRes.stdout) as AuditReport;
+    expect(regressedReport.config_source).toBe('none');
     expect(regressedReport.findings.some((f) => f.fingerprint === 'CI-06:.github/workflows/regressed.yml:workflow')).toBe(true);
+    expect(regressedReport.findings.some((f) => f.id === 'CI-01' && f.file === '.github/workflows/regressed.yml')).toBe(true);
     expect(regressedReport.waived_findings).toEqual([]);
   });
 });

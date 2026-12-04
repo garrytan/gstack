@@ -98,12 +98,12 @@ Compare the current branch against its base branch using base-owned config only 
 ## 3. What Offline Static Mode Checks
 
 - **CI-01** — Explicit premium runner labels (for example `ubicloud-premium-*`) or oversized `>=32 vCPU` runners.
-- **CI-03c** — Volatile cache write keys (`github.run_id`, `github.run_number`, `github.run_attempt`, timestamps, or unhashed `github.sha`) that churn the 10 GB Actions cache quota.
+- **CI-03c** — Volatile cache write keys (`github.run_id`, `github.run_number`, `github.run_attempt`, or `github.sha` unless strictly a `||` fallback after `hashFiles()`) that churn the 10 GB Actions cache quota.
 - **CI-04** — Wall-clock sleeps, soaks, or polling loops (`sleep >=60s`, `gh run watch`) idling on paid `>=8 vCPU` runners. Runtime-dynamic `runs-on` expressions are reported as `unverified_dynamic` rather than guessed.
 - **CI-05** — Static inventory of paid-runner jobs marked explicitly as **candidates** for free standard GitHub-hosted runners (never claims verified migration offline; GitHub larger runners stay paid on public repos).
 - **CI-06** — Missing or disabled `concurrency: cancel-in-progress` on PR and feature-branch workflows, while accepting dynamic PR expressions and respecting `workflow_call`, `merge_group`, and deploy/release protection.
 - **CI-08** — Repository CI/billing scripts (excluding tests) with silently capped pagination loops or silent zero-cost error swallowing.
-- **CI-09a / CI-09c** — Oversized default ephemeral VM sizes (`>8 vCPU`), disabled garbage collection (`GC_HOURS=0`), excessive TTLs (`>24h`), and missing or stale (`>90d`) billing-alert attestation in `.gstack/ci-audit.json`.
+- **CI-09a / CI-09c** — Oversized default ephemeral VM sizes (`>8 vCPU`), disabled garbage collection (`GC_HOURS=0`), excessive TTLs (`>24h`), and missing, future-dated, or stale (`>90d`) billing-alert attestation in `.gstack/ci-audit.json`.
 
 ## 4. Initialize Config or Inspect Schema
 
@@ -114,5 +114,5 @@ Compare the current branch against its base branch using base-owned config only 
 
 ## 5. Interpret Exit Codes Honestly
 
-- `0` pass | `1` findings `>= --fail-on` | `2` input/config/base-ref error (including `CI_AUDIT_RUN_UNAVAILABLE` if live `run` is called in this offline-first build) | `4` incomplete (`0` workflows parsed cleanly) | `70` internal error (redacted trace saved under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`).
+- `0` pass | `1` findings `>= --fail-on` | `2` input/config/base-ref error (including `CI_AUDIT_RUN_UNAVAILABLE` if live `run` is called in this offline-first build) | `4` incomplete (any workflow failed to parse cleanly) | `70` internal error (redacted trace saved under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`).
 - Present the verbatim `CI_AUDIT:` summary line, list Critical/High findings with file and fingerprint, call out any `unverified_dynamic` or `candidate` caveats clearly, and wait for user approval before editing files.

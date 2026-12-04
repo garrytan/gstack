@@ -65,10 +65,28 @@ function isDynamicCancelExpression(val: string): boolean {
   );
 }
 
+const PER_RUN_GROUP_TOKEN_RE = /\bgithub\.(?:run_id|run_number|run_attempt|sha|event\.after|event\.pull_request\.head\.sha)\b/i;
+const STABLE_SCOPE_TOKEN_RE = /\bgithub\.(?:ref|ref_name|head_ref|event\.pull_request\.number|event\.number)\b/i;
+
+function concurrencyGroupDeduplicatesRuns(group: string): boolean {
+  const exprs = [...group.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => (m[1] ?? '').trim()).filter(Boolean);
+  for (const expr of exprs) {
+    if (!PER_RUN_GROUP_TOKEN_RE.test(expr)) continue;
+    const branches = expr.split('||');
+    const primary = branches[0] ?? '';
+    // Only safe when the per-run token is strictly a fallback after a stable PR/branch discriminator (e.g. pull_request.number || github.run_id).
+    if (PER_RUN_GROUP_TOKEN_RE.test(primary) || !STABLE_SCOPE_TOKEN_RE.test(primary)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function concurrencyCancelsStaleRuns(
   conc: { group?: string; cancelInProgress?: boolean | string } | undefined,
 ): boolean {
   if (!conc || !conc.group || !conc.group.trim()) return false;
+  if (!concurrencyGroupDeduplicatesRuns(conc.group)) return false;
   if (conc.cancelInProgress === true) return true;
   if (typeof conc.cancelInProgress === 'string') {
     const trimmed = conc.cancelInProgress.trim();
@@ -121,9 +139,13 @@ export function runCi06Static(ctx: StaticCheckContext): { summary: CheckSummary;
     }
 
     if (activePr) {
-      const reason = hasAnyConcurrency
-        ? 'defines concurrency without enabling cancel-in-progress for pull requests'
-        : 'triggers on pull_request without a concurrency block';
+      const hasUniqueGroup = Boolean(wf.concurrency?.group && !concurrencyGroupDeduplicatesRuns(wf.concurrency.group))
+        || jobList.some((j) => Boolean(j.concurrency?.group && !concurrencyGroupDeduplicatesRuns(j.concurrency.group)));
+      const reason = hasUniqueGroup
+        ? 'defines a concurrency group keyed on a unique per-run/per-commit token (such as github.run_id or github.sha), so stale runs never cancel'
+        : hasAnyConcurrency
+          ? 'defines concurrency without enabling cancel-in-progress for pull requests'
+          : 'triggers on pull_request without a concurrency block';
       findings.push({
         id: 'CI-06',
         fingerprint: `CI-06:${wf.file}:workflow`,

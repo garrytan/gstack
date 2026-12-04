@@ -6,21 +6,21 @@
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.008,
+      "rate_per_min_usd": 0.006,
       "free_on_public": true
     },
     "ubuntu-24.04": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.008,
+      "rate_per_min_usd": 0.006,
       "free_on_public": true
     },
     "ubuntu-22.04": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.008,
+      "rate_per_min_usd": 0.006,
       "free_on_public": true
     },
     "ubuntu-24.04-arm": {
@@ -41,98 +41,140 @@
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.016,
+      "rate_per_min_usd": 0.01,
       "free_on_public": true
     },
     "windows-2022": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.016,
+      "rate_per_min_usd": 0.01,
       "free_on_public": true
     },
     "windows-2025": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 4,
-      "rate_per_min_usd": 0.016,
+      "rate_per_min_usd": 0.01,
       "free_on_public": true
     },
     "macos-latest": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 3,
-      "rate_per_min_usd": 0.08,
+      "rate_per_min_usd": 0.062,
       "free_on_public": true
     },
     "macos-14": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 3,
-      "rate_per_min_usd": 0.08,
+      "rate_per_min_usd": 0.062,
       "free_on_public": true
     },
     "macos-15": {
       "provider": "github",
       "tier": "standard",
       "vcpus": 3,
-      "rate_per_min_usd": 0.08,
+      "rate_per_min_usd": 0.062,
       "free_on_public": true
+    },
+    "ubuntu-latest-4-cores": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 4,
+      "rate_per_min_usd": 0.012,
+      "free_on_public": false
     },
     "ubuntu-latest-8-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 8,
-      "rate_per_min_usd": 0.032,
+      "rate_per_min_usd": 0.022,
       "free_on_public": false
     },
     "ubuntu-latest-16-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 16,
-      "rate_per_min_usd": 0.064,
+      "rate_per_min_usd": 0.042,
       "free_on_public": false
     },
     "ubuntu-latest-32-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 32,
-      "rate_per_min_usd": 0.128,
+      "rate_per_min_usd": 0.082,
       "free_on_public": false
     },
     "ubuntu-latest-64-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 64,
-      "rate_per_min_usd": 0.256,
+      "rate_per_min_usd": 0.162,
+      "free_on_public": false
+    },
+    "ubuntu-latest-96-cores": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 96,
+      "rate_per_min_usd": 0.252,
+      "free_on_public": false
+    },
+    "windows-latest-4-cores": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 4,
+      "rate_per_min_usd": 0.022,
       "free_on_public": false
     },
     "windows-latest-8-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 8,
-      "rate_per_min_usd": 0.064,
+      "rate_per_min_usd": 0.042,
       "free_on_public": false
     },
     "windows-latest-16-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 16,
-      "rate_per_min_usd": 0.128,
+      "rate_per_min_usd": 0.082,
       "free_on_public": false
     },
     "windows-latest-32-cores": {
       "provider": "github",
       "tier": "larger",
       "vcpus": 32,
-      "rate_per_min_usd": 0.256,
+      "rate_per_min_usd": 0.162,
+      "free_on_public": false
+    },
+    "windows-latest-64-cores": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 64,
+      "rate_per_min_usd": 0.322,
+      "free_on_public": false
+    },
+    "windows-latest-96-cores": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 96,
+      "rate_per_min_usd": 0.552,
+      "free_on_public": false
+    },
+    "macos-latest-large": {
+      "provider": "github",
+      "tier": "larger",
+      "vcpus": 12,
+      "rate_per_min_usd": 0.077,
       "free_on_public": false
     },
     "macos-latest-xlarge": {
       "provider": "github",
       "tier": "larger",
-      "vcpus": 12,
-      "rate_per_min_usd": 0.16,
+      "vcpus": 5,
+      "rate_per_min_usd": 0.102,
       "free_on_public": false
     },
     "ubicloud-standard-2": {
@@ -163,11 +205,25 @@
       "rate_per_min_usd": 0.0064,
       "free_on_public": false
     },
+    "ubicloud-standard-30": {
+      "provider": "ubicloud",
+      "tier": "standard",
+      "vcpus": 30,
+      "rate_per_min_usd": 0.012,
+      "free_on_public": false
+    },
     "ubicloud-standard-32": {
       "provider": "ubicloud",
       "tier": "standard",
       "vcpus": 32,
       "rate_per_min_usd": 0.0128,
+      "free_on_public": false
+    },
+    "ubicloud-standard-60": {
+      "provider": "ubicloud",
+      "tier": "standard",
+      "vcpus": 60,
+      "rate_per_min_usd": 0.024,
       "free_on_public": false
     },
     "ubicloud-standard-64": {
@@ -210,6 +266,13 @@
       "tier": "premium",
       "vcpus": 32,
       "rate_per_min_usd": 0.02048,
+      "free_on_public": false
+    },
+    "ubicloud-premium-60": {
+      "provider": "ubicloud",
+      "tier": "premium",
+      "vcpus": 60,
+      "rate_per_min_usd": 0.0384,
       "free_on_public": false
     }
   }

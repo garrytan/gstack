@@ -34,18 +34,20 @@ function stripLocalPaths(text: string, repoRoot?: string): string {
 /** Escape GitHub @mentions and raw HTML/Markdown injection vectors in public-safe text. */
 export function escapePublicMarkdown(text: string, repoRoot?: string): string {
   let out = stripLocalPaths(text, repoRoot);
+  out = redactSecrets(out).replace(/<REDACTED([^>]*)>/g, '[REDACTED$1]');
   out = out.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
   out = out.replace(/<(\/?[a-zA-Z][^>]*)>/g, '&lt;$1&gt;');
-  out = redactSecrets(out);
-  out = out.replace(/(^|[\s(\[{"'])(@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))/g, '$1`$2`');
+  out = out.replace(/(^|[\s(\[{"'/:_-])(@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)/g, '$1`$2`');
   return out;
 }
 
 function sanitizeFindingForPublic(f: Finding, repoRoot: string): Finding {
   return {
     ...f,
+    fingerprint: escapePublicMarkdown(f.fingerprint, repoRoot),
     title: escapePublicMarkdown(f.title, repoRoot),
-    file: stripLocalPaths(f.file, repoRoot),
+    file: escapePublicMarkdown(f.file, repoRoot),
+    key_path: f.key_path ? escapePublicMarkdown(f.key_path, repoRoot) : undefined,
     evidence: escapePublicMarkdown(f.evidence, repoRoot),
     recommendation: escapePublicMarkdown(f.recommendation, repoRoot),
     waiver: f.waiver
@@ -64,8 +66,9 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
   return {
     ...report,
     repo_root: '<redacted>',
+    base_ref: report.base_ref ? escapePublicMarkdown(report.base_ref, root) : undefined,
     workflows_failed: report.workflows_failed.map((w) => ({
-      file: stripLocalPaths(w.file, root),
+      file: escapePublicMarkdown(w.file, root),
       error: escapePublicMarkdown(w.error, root),
     })),
     checks: report.checks.map((c) => ({
@@ -76,12 +79,15 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
     waived_findings: report.waived_findings.map((f) => sanitizeFindingForPublic(f, root)),
     expired_waivers: report.expired_waivers.map((e) => ({
       ...e,
+      fingerprint: escapePublicMarkdown(e.fingerprint, root),
       reason: escapePublicMarkdown(e.reason, root),
     })),
     diff: report.diff
       ? {
           ...report.diff,
+          base_ref: escapePublicMarkdown(report.diff.base_ref, root),
           new_findings: report.diff.new_findings.map((f) => sanitizeFindingForPublic(f, root)),
+          resolved_fingerprints: report.diff.resolved_fingerprints.map((fp) => escapePublicMarkdown(fp, root)),
           escape_hatch: report.diff.escape_hatch
             ? escapePublicMarkdown(report.diff.escape_hatch, root)
             : undefined,
@@ -176,8 +182,12 @@ export function renderTextReport(report: AuditReport, publicSafe = false): strin
   return lines.join('\n') + '\n';
 }
 
-/** Write report output atomically after rejecting symlink traversals. */
-export function writeReportOutput(outPath: string, content: string): string {
+/** Write report output atomically after rejecting symlink traversals, enforcing private permissions for non-public-safe reports and preserving stricter existing modes. */
+export function writeReportOutput(
+  outPath: string,
+  content: string,
+  opts: { publicSafe?: boolean } = {},
+): string {
   try {
     const resolved = path.resolve(outPath);
     const parent = path.dirname(resolved);
@@ -186,7 +196,18 @@ export function writeReportOutput(outPath: string, content: string): string {
       fs.mkdirSync(parent, { recursive: true });
     }
     const safeTarget = assertNoUserSymlinks(resolved);
-    atomicWriteSync(safeTarget, content);
+    let existingMode: number | undefined;
+    try {
+      existingMode = fs.lstatSync(safeTarget).mode & 0o777;
+    } catch {
+      existingMode = undefined;
+    }
+    const mode = opts.publicSafe
+      ? existingMode
+      : existingMode !== undefined
+        ? existingMode & 0o600
+        : 0o600;
+    atomicWriteSync(safeTarget, content, mode !== undefined ? { mode } : {});
     return safeTarget;
   } catch (err) {
     if (err instanceof SafeReportRootError) {

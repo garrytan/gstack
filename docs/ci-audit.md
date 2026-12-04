@@ -68,13 +68,13 @@ Compare the current checkout against a base git ref to block new CI regressions 
 | Check | Severity | What it catches | Honesty & safety guard |
 |---|---|---|---|
 | **CI-01** | Critical / High | Explicit premium runner labels (`ubicloud-premium-*`, `*-premium-*`) or oversized `>=32 vCPU` runner labels | Static check only covers explicit YAML labels; live billing rate reconciliation requires billing data |
-| **CI-03c** | High / Medium | `actions/cache` or `actions/cache/save` keys containing `github.run_id`, `github.run_number`, `github.run_attempt`, timestamps, or unhashed `github.sha` | Read-only `actions/cache/restore` prefix lookups are not flagged as quota churn |
+| **CI-03c** | High / Medium | `actions/cache` or `actions/cache/save` keys containing `github.run_id`, `github.run_number`, `github.run_attempt`, or `github.sha` (even alongside `hashFiles()`, unless strictly a `||` fallback) | Read-only `actions/cache/restore` prefix lookups and literal non-expression strings are not flagged |
 | **CI-04** | High / Info | Long sleeps (`>=60s`), polling loops, or `gh run watch` idling on paid `>=8 vCPU` runners | Runtime-dynamic `runs-on` expressions (such as `${{ needs.*.outputs.runner }}`) are reported as `unverified_dynamic` instead of guessed; CPU-bound shards and short retry backoffs are excluded |
 | **CI-05** | Medium / Low (`candidate`) | Paid runner jobs that may be candidates for free standard GitHub-hosted runners | Always labeled `candidate` offline; never claims verified migration without public visibility and account-wide concurrency checks; private repos return `not_applicable`; GitHub larger runners stay paid even on public repos |
 | **CI-06** | High / Medium | PR or feature-branch workflows missing `concurrency: cancel-in-progress` | Accepts dynamic PR expressions (`github.event_name == 'pull_request'`, `!= 'push'`, `pull_request.number || github.run_id`), `workflow_call`, `merge_group`, terminal PR types (`closed`), and release/deploy protection; never recommends blanket cancellation over deploy/publish triggers |
 | **CI-08** | High | Repository CI/billing scripts (excluding `test/**`) with silent pagination caps on Actions/billing endpoints or silent `$0.00` error swallowing | Fingerprints by file and symbol name rather than line numbers |
 | **CI-09a** | High | Ephemeral cloud VM scripts with oversized default sizes (`>8 vCPU`), garbage collection disabled (`GC_HOURS=0`), or excessive TTL (`>24h`) | Returns `not_applicable` when no VM launcher scripts exist |
-| **CI-09c** | Medium | Missing or stale (`>90d`) provider billing-alert attestation in `.gstack/ci-audit.json` | Only runs when workflows use paid runners or the repository has ephemeral VM scripts |
+| **CI-09c** | Medium | Missing, future-dated, or stale (`>90d`) provider billing-alert attestation in `.gstack/ci-audit.json` | Only runs when workflows use paid runners or the repository has ephemeral VM scripts; `init-config` omits `verified_at` until a human confirms alerts |
 
 ## Configuration (`.gstack/ci-audit.json`)
 
@@ -113,7 +113,7 @@ Compare the current checkout against a base git ref to block new CI regressions 
 
 ## Pre-Merge Self-Test Ratchet
 
-In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`). Any new High or Critical finding not recorded in the baseline fails CI immediately and cannot be bypassed by PR-local waivers.
+In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-config --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`). Any new High or Critical finding not recorded in the baseline fails CI immediately and cannot be bypassed by PR-local waivers or loosened thresholds.
 
 ## Exit Codes
 
@@ -123,5 +123,5 @@ In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a base
 | `1` | Findings meeting or exceeding `--fail-on` |
 | `2` | Input error (bad arguments, invalid config, missing base ref, unsafe path, or `CI_AUDIT_RUN_UNAVAILABLE`) |
 | `3` | Dependency or API error (reserved for live API modes) |
-| `4` | Incomplete coverage (`0` workflows parsed cleanly without `--allow-partial`) |
+| `4` | Incomplete coverage (any workflow failed to parse cleanly or script scan truncated, without `--allow-partial`) |
 | `70` | Unexpected internal error (writes a redacted trace to `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`) |

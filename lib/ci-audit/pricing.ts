@@ -30,11 +30,24 @@ interface RatesTable {
 }
 
 const RATES = ratesData as RatesTable;
-
 export const RATES_AS_OF: string = RATES.rates_as_of;
 
+const GH_LINUX_X64_RATES: Record<number, number> = { 4: 0.012, 8: 0.022, 16: 0.042, 32: 0.082, 64: 0.162, 96: 0.252 };
+const GH_LINUX_ARM_RATES: Record<number, number> = { 2: 0.005, 4: 0.008, 8: 0.014, 16: 0.026, 32: 0.05, 64: 0.098 };
+const GH_WIN_X64_RATES: Record<number, number> = { 4: 0.022, 8: 0.042, 16: 0.082, 32: 0.162, 64: 0.322, 96: 0.552 };
+const GH_WIN_ARM_RATES: Record<number, number> = { 2: 0.008, 4: 0.014, 8: 0.026, 16: 0.05, 32: 0.098, 64: 0.194 };
+
+function inferGithubLargerRate(norm: string, vcpus: number): number | null {
+  const isWin = norm.startsWith('windows');
+  const isArm = /-arm(?:\b|-)/.test(norm);
+  const table = isWin
+    ? (isArm ? GH_WIN_ARM_RATES : GH_WIN_X64_RATES)
+    : (isArm ? GH_LINUX_ARM_RATES : GH_LINUX_X64_RATES);
+  return table[vcpus] ?? null;
+}
+
 function inferFromPattern(norm: string): RunnerClassification | null {
-  const ubiMatch = norm.match(/^ubicloud-(standard|premium)-(d+)(?:-[a-z0-9-]+)?$/);
+  const ubiMatch = norm.match(/^ubicloud-(standard|premium)-(\d+)(?:-[a-z0-9-]+)?$/);
   if (ubiMatch) {
     const tier = ubiMatch[1] as 'standard' | 'premium';
     const vcpus = Number.parseInt(ubiMatch[2]!, 10);
@@ -52,17 +65,15 @@ function inferFromPattern(norm: string): RunnerClassification | null {
     };
   }
 
-  const ghLargerMatch = norm.match(/^(?:ubuntu|windows)-[w.-]+-(d+)-cores$/);
+  const ghLargerMatch = norm.match(/^(?:ubuntu|windows)-[\w.-]+-(\d+)-cores(?:-arm)?$/);
   if (ghLargerMatch) {
     const vcpus = Number.parseInt(ghLargerMatch[1]!, 10);
-    const isWin = norm.startsWith('windows');
-    const rate = vcpus * (isWin ? 0.008 : 0.004);
     return {
       label: norm,
       provider: 'github',
       tier: 'larger',
       vcpus,
-      ratePerMinUsd: Number(rate.toFixed(5)),
+      ratePerMinUsd: inferGithubLargerRate(norm, vcpus),
       isPaidOnPublic: true,
       isPremium: false,
       isFreeOnPublic: false,
@@ -71,7 +82,7 @@ function inferFromPattern(norm: string): RunnerClassification | null {
   }
 
   if (/(?:^|[-_])premium(?:[-_]|$)/.test(norm)) {
-    const vcpuMatch = norm.match(/(d+)(?:v?cpu|cores?)?(?:$|[-_])/);
+    const vcpuMatch = norm.match(/(?:^|[-_])(\d+)(?:v?cpu|cores?)?(?:$|[-_])/);
     const vcpus = vcpuMatch ? Number.parseInt(vcpuMatch[1]!, 10) : null;
     return {
       label: norm,
@@ -86,13 +97,13 @@ function inferFromPattern(norm: string): RunnerClassification | null {
     };
   }
 
-  if (/^(?:ubuntu|windows|macos)-(?:latest|d+(?:.d+)?)(?:-arm)?$/.test(norm)) {
+  if (/^(?:ubuntu|windows|macos)-(?:latest|\d+(?:\.\d+)?)(?:-arm)?$/.test(norm)) {
     return {
       label: norm,
       provider: 'github',
       tier: 'standard',
       vcpus: norm.startsWith('macos') ? 3 : 4,
-      ratePerMinUsd: norm.startsWith('macos') ? 0.08 : norm.startsWith('windows') ? 0.016 : 0.008,
+      ratePerMinUsd: norm.startsWith('macos') ? 0.062 : norm.startsWith('windows') ? 0.01 : norm.endsWith('-arm') ? 0.005 : 0.006,
       isPaidOnPublic: false,
       isPremium: false,
       isFreeOnPublic: true,
@@ -114,7 +125,7 @@ function inferFromPattern(norm: string): RunnerClassification | null {
     };
   }
 
-  const genericVcpu = norm.match(/(?:^|[-_])(d+)(?:v?cpu|cores?)(?:$|[-_])/);
+  const genericVcpu = norm.match(/(?:^|[-_])(\d+)[-_]?(?:v?cpus?|cores?)(?:$|[-_])/);
   if (genericVcpu) {
     const vcpus = Number.parseInt(genericVcpu[1]!, 10);
     return {
