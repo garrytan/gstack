@@ -44,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       free_runner:
-        description: 'Runner-sizing experiments only: Ubicloud runner for the free-suite shards (ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Never cite such a run as a PR or train Free Tests result.'
+        description: 'Runner-sizing experiments only: Linux runner for the free-suite shards (ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Never cite such a run as a PR or train Free Tests result.'
         type: string
         default: ''
       free_shards:
@@ -68,9 +68,9 @@ on:
 # before the runner can name a hung file. Measured over 110 free-suite jobs in
 # PR runs 41467261350..41478988224: p50 60 s, p90 80 s, max 142 s.
 env:
-  FREE_SUITE_RUNNER: ubicloud-standard-8
+  FREE_SUITE_RUNNER: ubuntu-24.04
   FREE_SUITE_SHARDS: '10'
-  FREE_SUITE_JOBS: '4'
+  FREE_SUITE_JOBS: '3'
   FREE_SUITE_SETUP_SECONDS: '300'
 
 # Keyed on the PR number, not head_ref: a bare branch name carries no fork
@@ -265,8 +265,8 @@ jobs:
           shards="${SHARDS_OVERRIDE:-$FREE_SUITE_SHARDS}"
           jobs="${JOBS_OVERRIDE:-$FREE_SUITE_JOBS}"
           case "$runner" in
-            ubicloud-standard-2|ubicloud-standard-4|ubicloud-standard-8|ubicloud-standard-16) ;;
-            *) echo "::error::free_runner '$runner' is not ubicloud-standard-2, -4, -8 or -16"; exit 1 ;;
+            ubuntu-24.04|ubicloud-standard-2|ubicloud-standard-4|ubicloud-standard-8|ubicloud-standard-16) ;;
+            *) echo "::error::free_runner '$runner' is not ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16"; exit 1 ;;
           esac
           case "$shards" in
             ''|*[!0-9]*) echo "::error::free_shards '$shards' is not a whole number"; exit 1 ;;
@@ -378,7 +378,7 @@ jobs:
   quick-bun-default:
     needs: [reuse, docs-scope]
     if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

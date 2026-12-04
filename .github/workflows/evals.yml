@@ -114,8 +114,8 @@ jobs:
     # superseded screen, whose slices plan nothing.
     needs: [route]
     if: github.actor != 'dependabot[bot]' && needs.route.outputs.superseded != 'true'
-    runs-on: ubicloud-standard-8
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -569,7 +569,7 @@ jobs:
   # deterministically; fork work gets real coverage via a trusted base-repo
   # branch (see CLAUDE.md's garrytan-agents workflow).
   plan-slices:
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-24.04
     needs: [readiness, recover-receipts, route]
     # !cancelled(): plans even when readiness or recovery was skipped (dispatch, evals-fresh) or recovery failed (reuse is then off); a superseded run, or a head whose readiness failed (Free Tests red), plans nothing.
     # The route job must have named a planned mode: pr-summary (a PR push under a train policy) and bisect plan nothing here, and neither does a refused dispatch.
@@ -1475,7 +1475,7 @@ jobs:
   # checkout, no bun install — only downloaded artifacts, jq, and gh. See the
   # trust-boundary note on slices-report.
   slices-comment:
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     needs: slices-report
     # A dispatched screen comments on its PR too (screen_pr was validated by the route job, or nothing ran).
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || inputs.screen_pr != '') && needs.slices-report.result != 'skipped' }}
