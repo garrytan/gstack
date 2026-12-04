@@ -89,8 +89,8 @@ Every savings estimate uses single-cause per-`job_attempt_id` precedence so `ded
 
 ## Weekly Automation & Downstream Repo Templates
 
-- On `garrytan/gstack`, `.github/workflows/ci-audit-weekly.yml` runs every Monday at 11:00 UTC on free `ubuntu-24.04` with `--public-safe`, minimal permissions (`contents: read`, `actions: read`, `pull-requests: read`, `issues: write`), and marker-based tracking-issue upsert carrying the rolling weekly snapshot.
-- For any other repository, copy the self-contained templates from:
+- On `garrytan/gstack`, `.github/workflows/ci-audit-weekly.yml` runs every Monday at 11:00 UTC on free `ubuntu-24.04` with `--public-safe`, minimal permissions (`contents: read`, `actions: read`, `pull-requests: read`, `issues: write`), and bot-authored (`author:app/github-actions`) tracking-issue upsert carrying the rolling weekly snapshot so external issues cannot overwrite or poison the 4-week baseline.
+- For any other repository, copy the self-contained templates (pinned by default to a gstack release tag via `GSTACK_REF`; bump `GSTACK_REF` or pin a 40-char commit SHA intentionally on upgrades) from:
   - `ci-audit/templates/ci-audit-weekly.yml` (weekly alarm & runtime diagnosis)
   - `ci-audit/templates/ci-audit-pr.yml` (pre-merge regression diff guard)
 

@@ -67,14 +67,14 @@ Add `--json` for pure JSON on stdout (warnings to stderr), `--public-safe` befor
 - **CI-05** — Public-repo paid workflows eligible for free standard GitHub runners (account-wide concurrency evaluated as a set; private repos and GitHub larger runners are never called free).
 - **CI-06** — Missing/broken PR `concurrency: cancel-in-progress` plus runtime overlapping uncancelled PR runs.
 - **CI-07** — `>15%` failed/cancelled runner-minute waste (separates observed failed execution from avoidable cancel/repeat waste, deduplicated per job attempt).
-- **CI-08** — Repository CI/billing scripts (excluding tests) with silent pagination caps or `$0.00` error swallowing.
+- **CI-08** — Repository CI/billing scripts (excluding tests) with silent pagination caps or silent zero-dollar error swallowing.
 - **CI-09a/b/c** — Ephemeral VM defaults/GC/TTL, opt-in live aged VMs, and 90-day billing-alert attestation.
 
 ## 3. Automation Templates & Config
 
-Copy self-contained templates from `~/.claude/skills/gstack/ci-audit/templates/ci-audit-weekly.yml` (Monday 11:00 UTC on free `ubuntu-24.04`) and `ci-audit-pr.yml` into any repo's `.github/workflows/`. Initialize config or inspect JSON Schema with `init-config` and `schema`.
+Copy self-contained templates from `ci-audit/templates/ci-audit-weekly.yml` (Monday 11:00 UTC on free `ubuntu-24.04`) and `ci-audit/templates/ci-audit-pr.yml` in the gstack repository into any repo's `.github/workflows/`. Initialize config or inspect JSON Schema with `init-config` and `schema`.
 
 ## 4. Interpret Exit Codes Honestly
 
-- `0` pass | `1` findings `>= --fail-on` | `2` input/config/CSV/base-ref error | `3` GitHub auth/rate-limit/API error | `4` incomplete/truncated (`CI_AUDIT_TRUNCATED` names the exact `--max-list-calls`/`--max-job-calls`/`--deadline-s` flag or unsplittable 1s burst; never prints fake `$0.00`) | `70` internal error (redacted trace under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`).
+- `0` pass | `1` findings `>= --fail-on` | `2` input/config/CSV/base-ref error | `3` GitHub auth/rate-limit/API error | `4` incomplete/truncated (`CI_AUDIT_TRUNCATED` names the exact `--max-list-calls`/`--max-job-calls`/`--deadline-s` flag or unsplittable 1s burst; never prints fake zero-dollar totals) | `70` internal error (redacted trace under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`).
 - Always report the verbatim `CI_AUDIT:` summary line, list Critical/High findings with fingerprints and deduplicated savings (`<= observed_total`), call out `estimated_minutes_only`, `lower_bound`, or `unverified` caveats plainly, and wait for approval before editing files.

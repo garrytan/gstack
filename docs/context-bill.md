@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,174 tok) | 89.0 KB (~21,842 tok) | ~2,729 tok | ~2,754 tok (`/review`) | 1.1 MB (~305,654 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 53 | 25.3 KB (~6,494 tok) | 1.1 MB (~276,693 tok) | ~4,462 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~436,062 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 63 | 33.8 KB (~8,668 tok) | 1.2 MB (~298,535 tok) | ~3,639 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~741,716 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 53 | 25.3 KB (~6,494 tok) | 1.1 MB (~276,703 tok) | ~4,462 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~436,072 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 63 | 33.8 KB (~8,668 tok) | 1.2 MB (~298,545 tok) | ~3,639 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~741,726 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 52 opt-in skills omitted), cutting passive session-start frontmatter by ~6,423 tok (74%) vs all 63 shipped top-level skills (pack membership alone: 10 core vs 63 total is ~6,494 tok, 75%).
 
@@ -110,7 +110,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/context-save` | opt-in | 385 B (~96 tok) | 8.2 KB (~2,016 tok); +1.4 KB preamble | 8.2 KB (~2,016 tok) | ~20,160 tok | ~50,400 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 7.8 KB (~1,916 tok); +1.4 KB preamble | 7.8 KB (~1,916 tok) | ~19,160 tok | ~47,900 tok | pending counted run |
-| `/ci-audit` | opt-in | 473 B (~119 tok) | 7.6 KB (~1,843 tok) | 7.6 KB (~1,843 tok) | ~18,430 tok | ~46,075 tok | pending counted run |
+| `/ci-audit` | opt-in | 473 B (~119 tok) | 7.6 KB (~1,853 tok) | 7.6 KB (~1,853 tok) | ~18,530 tok | ~46,325 tok | pending counted run |
 | `/ios-sync` | opt-in | 482 B (~121 tok) | 7.2 KB (~1,789 tok); +1.4 KB preamble | 7.2 KB (~1,789 tok) | ~17,890 tok | ~44,725 tok | pending counted run |
 | `/ios-clean` | opt-in | 457 B (~115 tok) | 7.1 KB (~1,762 tok); +1.4 KB preamble | 7.1 KB (~1,762 tok) | ~17,620 tok | ~44,050 tok | pending counted run |
 | `/learn` | opt-in | 384 B (~96 tok) | 6.9 KB (~1,714 tok); +1.4 KB preamble | 17.8 KB (~4,571 tok); +1 section | ~17,140 tok | ~42,850 tok | pending counted run |

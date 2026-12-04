@@ -206,6 +206,64 @@ function buildPassBStratifiedSample(runs: HistoryRun[], maxRuns: number): { stra
   return { strata, weights };
 }
 
+function interleavePassBStrata(strata: StratumSample[], runById: Map<number, HistoryRun>): HistoryRun[] {
+  const ordered: HistoryRun[] = [];
+  const seen = new Set<number>();
+  const maxLen = strata.reduce((m, s) => Math.max(m, s.sampledRunIds.length), 0);
+  for (let i = 0; i < maxLen; i++) {
+    for (const st of strata) {
+      const id = st.sampledRunIds[i];
+      if (id === undefined || seen.has(id)) continue;
+      const run = runById.get(id);
+      if (run) {
+        seen.add(id);
+        ordered.push(run);
+      }
+    }
+  }
+  return ordered;
+}
+
+function reweightStrataForFetchedRuns(
+  strata: StratumSample[],
+  fetchedRunIds: Set<number>,
+  repo: string,
+  startIso: string,
+  endIso: string,
+): {
+  effectiveStrata: StratumSample[];
+  effectiveWeights: Map<number, number>;
+  uncoveredStrata: UncoveredRangeSummary[];
+} {
+  const effectiveStrata: StratumSample[] = [];
+  const effectiveWeights = new Map<number, number>();
+  const uncoveredStrata: UncoveredRangeSummary[] = [];
+  for (const st of strata) {
+    const fetched = st.sampledRunIds.filter((id) => fetchedRunIds.has(id));
+    if (fetched.length === 0) {
+      uncoveredStrata.push({
+        repo,
+        workflow: st.workflowPath,
+        start_iso: startIso,
+        end_iso: endIso,
+        reason: 'job_call_cap',
+        reported_total_count: st.stratumSize,
+        fetched_count: 0,
+      });
+      continue;
+    }
+    const weight = st.stratumSize / fetched.length;
+    effectiveStrata.push({
+      workflowPath: st.workflowPath,
+      stratumSize: st.stratumSize,
+      sampledRunIds: fetched,
+      weight,
+    });
+    for (const id of fetched) effectiveWeights.set(id, weight);
+  }
+  return { effectiveStrata, effectiveWeights, uncoveredStrata };
+}
+
 function computeStratifiedCi95HalfWidth(
   strata: StratumSample[],
   runMinutesById: Map<number, number>,
@@ -324,8 +382,15 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   const passAIds = selectPassABurstRuns(allRuns, Math.min(allRuns.length, passABudget));
   const { strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, Math.min(allRuns.length, passBBudget));
 
-  const selectedIds = new Set<number>([...passAIds, ...passBRunWeights.keys()]);
-  const selectedRuns = allRuns.filter((r) => selectedIds.has(r.id));
+  // Fetch Pass-B stratified sample runs interleaved round-robin across strata
+  // before Pass-A-only burst runs so --max-job-calls or --deadline-s exhaustion
+  // preserves coverage across every workflow and time bucket.
+  const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
+  const passBIdSet = new Set<number>(passBRunWeights.keys());
+  const selectedRuns = [
+    ...interleavePassBStrata(strata, runById),
+    ...allRuns.filter((r) => passAIds.has(r.id) && !passBIdSet.has(r.id)),
+  ];
   const jobRes = await collectJobsForRuns(opts.client.transport, {
     repo: opts.repo,
     runs: selectedRuns,
@@ -337,8 +402,24 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   uncoveredRanges.push(...jobRes.uncoveredRanges);
   for (const f of jobRes.truncationFlags) truncationFlags.add(f);
 
+  // Drop unfetched Pass-B runs before weighting and variance calculation so
+  // budget/deadline exhaustion never counts missing runs as 0 minutes.
+  const reweighted = reweightStrataForFetchedRuns(strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso);
+  if (reweighted.uncoveredStrata.length > 0) {
+    uncoveredRanges.push(...reweighted.uncoveredStrata);
+    truncationFlags.add('--max-job-calls');
+  }
+
   const allRunsFetched = allRuns.every((r) => jobRes.fetchedRunIds.has(r.id));
-  const built = aggregateJobMetrics(opts.repo, meta.visibility, allRuns, jobRes.jobsByRunAttempt, passBRunWeights, strata, opts.customRates);
+  const built = aggregateJobMetrics(
+    opts.repo,
+    meta.visibility,
+    allRuns,
+    jobRes.jobsByRunAttempt,
+    reweighted.effectiveWeights,
+    reweighted.effectiveStrata,
+    opts.customRates,
+  );
 
   const truncated = uncoveredRanges.length > 0 || Boolean(workflows.truncated) || prRes.truncated || cacheRes.truncated;
   return {
@@ -349,7 +430,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     workflows: activeWorkflows,
     runs: allRuns,
     jobsByRunAttempt: jobRes.jobsByRunAttempt,
-    passBRunWeights,
+    passBRunWeights: reweighted.effectiveWeights,
     jobMetrics: built.jobMetrics,
     workflowSummaries: built.workflowSummaries,
     mergedPrs: prRes.prs,

@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../../safe-report-root';
-import { spawnSync } from '../../spawn-sync';
+import { runScriptSync } from '../../script-invocation';
 import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
 
 const MAX_VM_INPUT_BYTES = 4 * 1024 * 1024;
@@ -72,7 +72,7 @@ function parseVmsJson(vmsJsonPath: string): LiveVmRecord[] {
 function listUbicloudVmsViaGstackBin(): { ok: boolean; vms?: LiveVmRecord[]; error?: string } {
   const gstackRoot = path.resolve(import.meta.dir, '..', '..', '..');
   const ubiBin = path.join(gstackRoot, 'bin', 'gstack-ubi');
-  const res = spawnSync(ubiBin, ['list'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  const res = runScriptSync(ubiBin, ['list'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
   if (res.error || res.status !== 0) {
     return { ok: false, error: (res.stderr || res.error?.message || `gstack-ubi list exited ${res.status}`).trim() };
   }

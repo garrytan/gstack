@@ -29,7 +29,7 @@ jobs:
 
       - name: Install gstack CLI into RUNNER_TEMP
         env:
-          GSTACK_REF: main # Pin to a release tag or 40-char commit SHA
+          GSTACK_REF: v1.107.0.0 # Pinned gstack release tag (or 40-char commit SHA); bump intentionally on upgrades
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/gstack"

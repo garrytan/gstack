@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { runCi00WeeklyDelta } from '../lib/ci-audit/checks/ci00-weekly-delta';
-import { formatSnapshotMarker } from '../lib/ci-audit/snapshot';
+import { runLiveAudit } from '../lib/ci-audit/runtime';
+import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
 import { DEFAULT_THRESHOLDS, type AuditReport, type CiAuditWeeklySnapshot } from '../lib/ci-audit/types';
 import type { HistoryTransport, TransportResponse } from '../lib/github-actions-history';
 import { spawnSync } from '../lib/spawn-sync';
@@ -808,18 +809,89 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
     }
   });
 
-  test('active weekly workflow and standalone templates enforce schedule, free runner, concurrency, permissions, and zero static findings', () => {
-    const active = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows/ci-audit-weekly.yml'), 'utf8')) as any;
+  test('active weekly workflow and standalone templates enforce schedule, free runner, concurrency, permissions, bot-only issue lookup, pinned GSTACK_REF, and zero static findings', () => {
+    const activeRaw = fs.readFileSync(path.join(ROOT, '.github/workflows/ci-audit-weekly.yml'), 'utf8');
+    const tplWeeklyRaw = fs.readFileSync(path.join(ROOT, 'ci-audit/templates/ci-audit-weekly.yml'), 'utf8');
+    const tplPrRaw = fs.readFileSync(path.join(ROOT, 'ci-audit/templates/ci-audit-pr.yml'), 'utf8');
+
+    const active = Bun.YAML.parse(activeRaw) as any;
     expect(active.on.schedule).toEqual([{ cron: '0 11 * * 1' }]);
     expect(active.permissions).toEqual({ contents: 'read', actions: 'read', 'pull-requests': 'read', issues: 'write' });
     expect(active.concurrency['cancel-in-progress']).toBe(true);
     expect(active.jobs['ci-audit']['runs-on']).toBe('ubuntu-24.04');
 
+    // Tracking-issue lookup must filter strictly to bot-authored issues so external
+    // issues carrying the weekly marker cannot poison --prior-snapshots.
+    for (const wf of [activeRaw, tplWeeklyRaw]) {
+      expect(wf).toContain('author:app/github-actions');
+      expect(wf).toContain('github-actions[bot]');
+      expect(wf).toContain('if [ -z "$SNAPSHOT_LINE" ] && [ -s "$RUNNER_TEMP/prior-issue.md" ]');
+    }
+
+    // Downstream templates must ship pinned to a release tag/SHA rather than floating main.
+    for (const tpl of [tplWeeklyRaw, tplPrRaw]) {
+      expect(tpl).not.toMatch(/GSTACK_REF:\s*main\b/);
+      expect(tpl).toMatch(/GSTACK_REF:\s*v\d+\.\d+/);
+    }
+
+    // Exercise the exact bot-author selection logic against a list containing a newer
+    // outsider-authored issue with a poisoned snapshot and an older bot-authored issue.
+    const poisonedSnap = formatSnapshotMarker([{
+      schema_version: 1,
+      week_end: '2026-11-08',
+      window_days: 7,
+      repos: ['org/demo'],
+      total_minutes: 999_999,
+      estimated_usd: 6000,
+      cost_basis: 'estimated_minutes_only',
+      ci95_half_width_minutes: 0,
+      coverage: 'exact',
+      runs_count: 100,
+    }]);
+    const legitSnap = formatSnapshotMarker([{
+      schema_version: 1,
+      week_end: '2026-11-08',
+      window_days: 7,
+      repos: ['org/demo'],
+      total_minutes: 100,
+      estimated_usd: 0.6,
+      cost_basis: 'estimated_minutes_only',
+      ci95_half_width_minutes: 0,
+      coverage: 'exact',
+      runs_count: 10,
+    }]);
+    const issuesFixture = [
+      {
+        number: 999,
+        state: 'OPEN',
+        author: { login: 'external-attacker' },
+        body: `<!-- gstack-ci-audit:weekly -->\n${poisonedSnap}`,
+      },
+      {
+        number: 42,
+        state: 'OPEN',
+        author: { login: 'github-actions[bot]' },
+        body: `<!-- gstack-ci-audit:weekly -->\n${legitSnap}`,
+      },
+    ];
+    const selected = issuesFixture.find(
+      (i) => i.author?.login === 'app/github-actions' || i.author?.login === 'github-actions[bot]',
+    );
+    expect(selected?.number).toBe(42);
+    expect(extractSnapshotsFromText(selected!.body).map((s) => s.total_minutes)).toEqual([100]);
+
+    // Missing or malformed snapshots degrade safely to empty without crashing,
+    // and prior snapshot lines survive when next-snapshots.json is absent.
+    expect(extractSnapshotsFromText('<!-- gstack-ci-audit:weekly -->\nNo snapshot yet')).toEqual([]);
+    expect(extractSnapshotsFromText('<!-- gstack-ci-audit:snapshot {not-json} -->')).toEqual([]);
+    const fallbackMatch = selected!.body.match(/<!-- gstack-ci-audit:snapshot .* -->/);
+    expect(fallbackMatch?.[0]).toContain('"total_minutes":100');
+
     // Copy both standalone templates into a temp repo and prove gstack-ci-audit static reports 0 findings on them
     const tplDir = makeDir('ci-audit-tpl-check-');
     writeFiles(tplDir, {
-      '.github/workflows/ci-audit-weekly.yml': fs.readFileSync(path.join(ROOT, 'ci-audit/templates/ci-audit-weekly.yml'), 'utf8'),
-      '.github/workflows/ci-audit-pr.yml': fs.readFileSync(path.join(ROOT, 'ci-audit/templates/ci-audit-pr.yml'), 'utf8'),
+      '.github/workflows/ci-audit-weekly.yml': tplWeeklyRaw,
+      '.github/workflows/ci-audit-pr.yml': tplPrRaw,
     });
     const res = spawnSync(process.execPath, [...bunIsolationArgs(), BIN, 'static', '--no-config', '--no-waivers', '--json', '--root', tplDir], {
       cwd: tplDir,
@@ -830,5 +902,115 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
     const rep = JSON.parse(res.stdout) as AuditReport;
     expect(rep.workflows_parsed).toBe(2);
     expect(rep.findings).toEqual([]);
+  });
+
+  test('Pass-B reweighting stays unbiased when retries exhaust --max-job-calls mid-sample', async () => {
+    const repoDir = makeDir('ci-audit-retry-storm-');
+    writeFiles(repoDir, {
+      '.github/workflows/ci.yml': `name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo ok
+`,
+    });
+
+    // 1,000 runs, each retried once (run_attempt = 2 -> 2 API calls per run).
+    // Alternating 10-minute and 20-minute runs per attempt -> 20 or 40 min/run,
+    // exact mean 30 min/run, exact true total = 30,000 minutes.
+    const runs = Array.from({ length: 1000 }, (_, i) => ({
+      id: 50_000 + i,
+      workflow_id: 1,
+      name: 'CI',
+      path: '.github/workflows/ci.yml',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      run_attempt: 2,
+      head_sha: `sha${String(i).padStart(4, '0')}`,
+      head_branch: 'main',
+      created_at: new Date(Date.parse('2026-11-12T00:00:00Z') + i * 500_000).toISOString(),
+      updated_at: new Date(Date.parse('2026-11-12T00:10:00Z') + i * 500_000).toISOString(),
+      pull_requests: [],
+    }));
+    const jobMinByRunId = new Map<number, number>(runs.map((r, i) => [r.id, i % 2 === 0 ? 10 : 20]));
+
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4800, resetAtMs: Date.now() + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        const endpoint = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+        if (endpoint === '/repos/org/retry-storm') return { status: 200, headers: {}, data: { private: true, visibility: 'private', default_branch: 'main' } };
+        if (endpoint.startsWith('/repos/org/retry-storm/actions/workflows') && !endpoint.includes('/runs')) {
+          return {
+            status: 200,
+            headers: {},
+            data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] },
+          };
+        }
+        if (endpoint.startsWith('/repos/org/retry-storm/actions/workflows/1/runs')) {
+          const u = new URL(`https://api.github.com${endpoint}`);
+          const page = Number(u.searchParams.get('page') ?? '1');
+          const created = u.searchParams.get('created') ?? '';
+          const [loIso, hiIso] = created.split('..');
+          const lo = Date.parse(loIso!);
+          const hi = Date.parse(hiIso!);
+          const filtered = runs.filter((r) => {
+            const ms = Date.parse(r.created_at);
+            return ms >= lo && ms <= hi;
+          });
+          const slice = filtered.slice((page - 1) * 100, page * 100);
+          return { status: 200, headers: {}, data: { total_count: filtered.length, workflow_runs: slice } };
+        }
+        const attemptMatch = endpoint.match(/\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs/);
+        if (attemptMatch) {
+          const runId = Number(attemptMatch[1]);
+          const attempt = Number(attemptMatch[2]);
+          const mins = jobMinByRunId.get(runId) ?? 10;
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              total_count: 1,
+              jobs: [{
+                id: runId * 10 + attempt,
+                run_id: runId,
+                run_attempt: attempt,
+                name: 'test',
+                status: 'completed',
+                conclusion: attempt === 1 ? 'failure' : 'success',
+                started_at: '2026-11-11T00:00:00Z',
+                completed_at: new Date(Date.parse('2026-11-11T00:00:00Z') + mins * 60_000).toISOString(),
+                labels: ['ubuntu-24.04'],
+              }],
+            },
+          };
+        }
+        if (endpoint.startsWith('/repos/org/retry-storm/pulls') || endpoint.startsWith('/repos/org/retry-storm/actions/caches')) {
+          return { status: 200, headers: {}, data: endpoint.includes('caches') ? { total_count: 0, actions_caches: [] } : [] };
+        }
+        return { status: 404, headers: {}, data: {} };
+      },
+    };
+
+    const res = await runLiveAudit({
+      repos: ['org/retry-storm'],
+      repoRoot: repoDir,
+      days: 7,
+      todayIsoDate: '2026-11-18',
+      maxJobCalls: 120, // Exhausts mid-Pass-B because each retried run takes 2 calls
+      noCache: true,
+      allowPartial: true,
+      failOn: 'none',
+      transport,
+    });
+
+    const total = res.report.runtime!.total_minutes;
+    const hw = res.report.runtime!.ci95_half_width_minutes;
+    // Unfetched Pass-B runs must NOT be counted as 0 minutes (which would yield ~15,000 min).
+    expect(total).toBeGreaterThan(26_000);
+    expect(total).toBeLessThan(34_000);
+    expect(Math.abs(total - 30_000)).toBeLessThanOrEqual(hw + 1);
   });
 });

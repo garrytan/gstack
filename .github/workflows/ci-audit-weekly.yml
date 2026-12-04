@@ -41,10 +41,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          ISSUE_JSON=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"<!-- gstack-ci-audit:weekly -->" in:body' --limit 1 --json number,state,body 2>/dev/null || echo '[]')
-          ISSUE_NUM=$(printf '%s' "$ISSUE_JSON" | jq -r '.[0].number // empty')
-          ISSUE_STATE=$(printf '%s' "$ISSUE_JSON" | jq -r '.[0].state // empty')
-          printf '%s' "$ISSUE_JSON" | jq -r '.[0].body // empty' > "$RUNNER_TEMP/prior-issue.md"
+          ISSUE_JSON=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"<!-- gstack-ci-audit:weekly -->" in:body author:app/github-actions' --limit 10 --json number,state,body,author 2>/dev/null || echo '[]')
+          BOT_ISSUE=$(printf '%s' "$ISSUE_JSON" | jq -c '[.[] | select((.author.login // "") == "app/github-actions" or (.author.login // "") == "github-actions[bot]")] | .[0] // empty')
+          ISSUE_NUM=$(printf '%s' "$BOT_ISSUE" | jq -r '.number // empty')
+          ISSUE_STATE=$(printf '%s' "$BOT_ISSUE" | jq -r '.state // empty')
+          printf '%s' "$BOT_ISSUE" | jq -r '.body // empty' > "$RUNNER_TEMP/prior-issue.md"
           echo "issue_number=$ISSUE_NUM" >> "$GITHUB_OUTPUT"
           echo "issue_state=$ISSUE_STATE" >> "$GITHUB_OUTPUT"
 
