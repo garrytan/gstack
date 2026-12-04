@@ -82,7 +82,6 @@ function repo(): string {
 function save(cwd: string): string {
   const body = '---\nstatus: in-progress\nbranch: main\n---\n\n## Working on: login flow';
   const script = SAVE_BLOCK
-    .replace('TITLE_RAW="<title>"', '')
     .replace('<lean checkpoint markdown from Step 1>', body);
   const res = sh(script, cwd, { TITLE_RAW: 'login flow', GSTACK_CHECKPOINT_TIMESTAMP: '20261020-090000' });
   expect(res.status, res.stderr).toBe(0);

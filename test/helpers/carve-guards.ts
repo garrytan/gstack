@@ -842,8 +842,8 @@ do not launch the downstream skill or open a browser.`,
       gateAfterStop: undefined, // operational skill, no plan-mode gate
     },
     behavioral: 'prompt',
-    maxSkeletonBytes: 10_500, // Lean 1-step restore via bin/gstack-context-checkpoint (moved inline discovery/head-check bash out of SKILL.md; measured 9,580 B, down from 20,665 B)
-    minUnionBytes: 15_500, // Lean 1-step restore + transcripts.md section union (measured 17,757 B, down from 28,842 B)
+    maxSkeletonBytes: 10_600, // Lean 1-step restore via bin/gstack-context-checkpoint (moved inline discovery/head-check bash out of SKILL.md; measured 10,118 B, down from 20,665 B)
+    minUnionBytes: 15_500, // Lean 1-step restore + transcripts.md section union (measured 18,295 B, down from 28,842 B)
     mustContain: ['NO_CHECKPOINTS', 'RESUMING CONTEXT', '[merged #N]', "never open another project's", 'gstack-redact', 'last 7 days'],
     // The v1.64.1.0 baseline measured the 53.5k monolith; the carved union is below it.
   },

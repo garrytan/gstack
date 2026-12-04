@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,169 tok) | 89.0 KB (~21,827 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.1 MB (~304,611 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 52 | 24.8 KB (~6,375 tok) | 1.1 MB (~274,543 tok) | ~4,465 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~433,911 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,544 tok) | 1.2 MB (~296,370 tok) | ~3,663 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~738,522 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 52 | 24.8 KB (~6,375 tok) | 1.1 MB (~274,754 tok) | ~4,465 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~434,123 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,544 tok) | 1.2 MB (~296,581 tok) | ~3,663 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~738,734 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,304 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,375 tok, 75%).
 
@@ -94,6 +94,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,176 tok) | 13.1 KB (~3,176 tok) | ~31,760 tok | ~79,400 tok | pending counted run |
 | `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,072 tok); +1.4 KB preamble | 12.5 KB (~3,072 tok) | ~30,720 tok | ~76,800 tok | pending counted run |
+| `/context-restore` | opt-in | 446 B (~112 tok) | 11.2 KB (~2,759 tok); +1.4 KB preamble | 17.9 KB (~4,500 tok); +1 section | ~27,590 tok | ~68,975 tok | pending counted run |
 | `/office-hours` | core | 1.2 KB (~308 tok) | 11.2 KB (~2,746 tok); +1.4 KB preamble | 125.3 KB (~32,716 tok); +11 sections | ~27,460 tok | ~68,650 tok | pending counted run |
 | `/qa` | core | 432 B (~108 tok) | 11.2 KB (~2,745 tok); +1.4 KB preamble | 87.8 KB (~22,733 tok); +9 sections, +4 refs | ~27,450 tok | ~68,625 tok | pending counted run |
 | `/review` | core | 1.0 KB (~259 tok) | 11.2 KB (~2,739 tok); +1.4 KB preamble | 218.4 KB (~57,046 tok); +5 sections, +16 refs | ~27,390 tok | ~68,475 tok | +22.6pp [+11.0, +33.7] blocking recall (26.2% vs 3.6%, 84 chances across 42 known bugs), 8.9x session cost ([gstack-evals#211](https://github.com/garrytan/gstack-evals/pull/211); [note 1](#measured-eval-notes)) |
@@ -103,12 +104,11 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/landing-report` | opt-in | 396 B (~99 tok) | 11.1 KB (~2,722 tok); +1.4 KB preamble | 11.1 KB (~2,722 tok) | ~27,220 tok | ~68,050 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.1 KB (~2,714 tok); +1.4 KB preamble | 134.9 KB (~35,241 tok); +2 sections | ~27,140 tok | ~67,850 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#273](https://github.com/garrytan/gstack-evals/pull/273); [note 4](#measured-eval-notes)) |
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,665 tok) | 13.5 KB (~3,332 tok); +2 refs | ~26,650 tok | ~66,625 tok | pending counted run |
-| `/context-restore` | opt-in | 446 B (~112 tok) | 10.7 KB (~2,632 tok); +1.4 KB preamble | 17.3 KB (~4,372 tok); +1 section | ~26,320 tok | ~65,800 tok | pending counted run |
 | `/diagram` | opt-in | 484 B (~121 tok) | 10.8 KB (~2,627 tok) | 10.8 KB (~2,627 tok) | ~26,270 tok | ~65,675 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
 | `/digital-twin` | opt-in | 522 B (~131 tok) | 8.9 KB (~2,157 tok) | 18.7 KB (~4,582 tok); +2 refs | ~21,570 tok | ~53,925 tok | pending counted run |
+| `/context-save` | opt-in | 385 B (~96 tok) | 8.2 KB (~2,014 tok); +1.4 KB preamble | 8.2 KB (~2,014 tok) | ~20,140 tok | ~50,350 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |
-| `/context-save` | opt-in | 385 B (~96 tok) | 7.8 KB (~1,930 tok); +1.4 KB preamble | 7.8 KB (~1,930 tok) | ~19,300 tok | ~48,250 tok | pending counted run |
 | `/ios-design-review` | opt-in | 425 B (~107 tok) | 7.8 KB (~1,916 tok); +1.4 KB preamble | 7.8 KB (~1,916 tok) | ~19,160 tok | ~47,900 tok | pending counted run |
 | `/ios-sync` | opt-in | 482 B (~121 tok) | 7.2 KB (~1,789 tok); +1.4 KB preamble | 7.2 KB (~1,789 tok) | ~17,890 tok | ~44,725 tok | pending counted run |
 | `/ios-clean` | opt-in | 457 B (~115 tok) | 7.1 KB (~1,762 tok); +1.4 KB preamble | 7.1 KB (~1,762 tok) | ~17,620 tok | ~44,050 tok | pending counted run |

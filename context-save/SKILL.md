@@ -112,17 +112,22 @@ modified files are not already in context).
 
 ### Step 2: Save and stamp in one call
 
-Pass the title via `TITLE_RAW` and the body via `<<'EOF'`. The helper adds YAML
-frontmatter (`status`, `branch`, `timestamp`, `session_duration_s`,
-`files_modified`), stamps `remote:`, `project_root:`, `worktree:`, and `head:`
-(do not write `remote:`, `project_root:`, `worktree:` or `head:` yourself),
-and records a nested-repo pointer when `CLAUDE_PROJECT_DIR` differs:
+Pass the body via a quoted heredoc `<<'GSTACK_CHECKPOINT_BODY_END'` (or write it
+to a temp file and pass `--body-file <path>` if the body contains that marker).
+Omit `TITLE_RAW` to derive the filename slug safely from `## Working on:`, or
+pass single-quoted `TITLE_RAW='<title>'` (never double-quoted, so backticks and
+`$(...)` never expand). The helper adds YAML frontmatter (`status`, `branch`,
+`timestamp`, `session_duration_s`, `files_modified`), stamps `remote:`,
+`project_root:`, `worktree:`, and `head:` (do not write `remote:`,
+`project_root:`, `worktree:` or `head:` yourself), publishes atomically
+without overwriting, and records a nested-repo pointer when `CLAUDE_PROJECT_DIR`
+differs:
 
 ```bash
 # Bash-side title sanitize. Pass the raw title via TITLE_RAW when running this block.
-TITLE_RAW="<title>" ~/.claude/skills/gstack/bin/gstack-context-checkpoint save <<'EOF'
+~/.claude/skills/gstack/bin/gstack-context-checkpoint save <<'GSTACK_CHECKPOINT_BODY_END'
 <lean checkpoint markdown from Step 1>
-EOF
+GSTACK_CHECKPOINT_BODY_END
 ```
 
 Confirm in one line: `Saved: {title} ({BRANCH}, {MODIFIED} modified) -> {FILE}. Restore with /context-restore.`

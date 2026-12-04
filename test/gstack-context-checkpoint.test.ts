@@ -336,4 +336,149 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(emptyBranch.status, emptyBranch.stderr).toBe(0);
     expect(emptyBranch.stdout).toContain('NO_CHECKPOINTS_ON_BRANCH: feat/empty');
   });
+
+  test('concurrent same-second saves with identical title keep both files (atomic publish)', async () => {
+    const repo = initRepo('concurrent', { origin: 'https://github.com/acme/concurrent.git' });
+    const env = makeEnv({ GSTACK_CHECKPOINT_TIMESTAMP: '20261204-120000', TITLE_RAW: 'same-title' });
+    const runAsync = (body: string) =>
+      new Promise<{ status: number; stdout: string; stderr: string }>((resolve) => {
+        const proc = Bun.spawn(['bash', BIN, 'save'], {
+          cwd: repo,
+          env,
+          stdin: new Response(body),
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]).then(
+          ([status, stdout, stderr]) => resolve({ status, stdout, stderr }),
+        );
+      });
+
+    const [a, b] = await Promise.all([
+      runAsync('## Working on: same title\nBODY_A\n'),
+      runAsync('## Working on: same title\nBODY_B\n'),
+    ]);
+    expect(a.status, a.stderr).toBe(0);
+    expect(b.status, b.stderr).toBe(0);
+    const cpDir = path.join(home, 'projects', 'acme-concurrent', 'checkpoints');
+    const files = fs.readdirSync(cpDir).filter((f) => f.endsWith('.md'));
+    expect(files.length).toBe(2);
+    const contents = files.map((f) => fs.readFileSync(path.join(cpDir, f), 'utf-8')).join('\n');
+    expect(contents).toContain('BODY_A');
+    expect(contents).toContain('BODY_B');
+  }, 15_000);
+
+  test('body containing bare EOF line and backticks saves verbatim via --body-file and auto-derives title', () => {
+    const repo = initRepo('eof-body', { origin: 'https://github.com/acme/eof-body.git' });
+    const body = [
+      '## Working on: Heredoc Edge Case',
+      '',
+      '### Active Decisions',
+      '- Keep snippet:',
+      'EOF',
+      '- Key files: `touch should-not-run`',
+    ].join('\n');
+    const bodyFile = path.join(tmp, 'body.md');
+    fs.writeFileSync(bodyFile, body);
+
+    const saved = runHelper(['save', '--body-file', bodyFile], repo, {
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-121000' },
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    expect(saved.stdout).toContain('TITLE_SLUG=heredoc-edge-case');
+    expect(fs.existsSync(path.join(repo, 'should-not-run'))).toBe(false);
+    const file = saved.stdout.match(/^FILE=(.+)$/m)![1];
+    const onDisk = fs.readFileSync(file, 'utf-8');
+    expect(onDisk).toContain('\nEOF\n');
+    expect(onDisk).toContain('`touch should-not-run`');
+  });
+
+  test('save refuses empty body and invalid GSTACK_CHECKPOINT_TIMESTAMP, and missing flag operands exit 2', () => {
+    const repo = initRepo('guards', { origin: 'https://github.com/acme/guards.git' });
+    const empty = runHelper(['save', '--title', 'empty'], repo, { input: '   \n  ' });
+    expect(empty.status).toBe(2);
+    const cpDir = path.join(home, 'projects', 'acme-guards', 'checkpoints');
+    const mdFiles = fs.existsSync(cpDir) ? fs.readdirSync(cpDir).filter((f) => f.endsWith('.md')) : [];
+    expect(mdFiles).toEqual([]);
+
+    const badTs = runHelper(['save', '--title', 'x'], repo, {
+      input: '## Working on: x\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '../../escape' },
+    });
+    expect(badTs.status).toBe(2);
+
+    for (const args of [['save', '--title'], ['prep', '--title'], ['restore', '--file'], ['restore', '--fragment']]) {
+      const missing = runHelper(args, repo, { input: '## Working on: x\n' });
+      expect(missing.status, args.join(' ')).toBe(2);
+      expect(missing.stderr).toContain('requires a value');
+    }
+  });
+
+  test('nested-repo POINTER checkpoint is selectable via --fragment-stdin and --file as SELECTED_IDENTITY: BELOW', () => {
+    const parent = path.join(tmp, 'workspace');
+    fs.mkdirSync(parent);
+    const nested = initRepo('workspace/subapp', { origin: 'https://github.com/acme/subapp.git' });
+    const saved = runHelper(['save'], nested, {
+      input: '## Working on: Auth Refactor\nNESTED_AUTH_TOKEN\n',
+      env: { CLAUDE_PROJECT_DIR: parent, GSTACK_CHECKPOINT_TIMESTAMP: '20261204-122000' },
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    const nestedFile = saved.stdout.match(/^FILE=(.+)$/m)![1];
+
+    const viaFrag = runHelper(['restore', '--fragment-stdin'], parent, { input: 'auth refactor\n' });
+    expect(viaFrag.status, viaFrag.stderr).toBe(0);
+    expect(viaFrag.stdout).toContain(`SELECTED_FILE: ${nestedFile}`);
+    expect(viaFrag.stdout).toContain('SELECTED_IDENTITY: BELOW');
+    expect(viaFrag.stdout).toContain('NESTED_AUTH_TOKEN');
+
+    const viaFile = runHelper(['restore', '--file', nestedFile], parent);
+    expect(viaFile.status, viaFile.stderr).toBe(0);
+    expect(viaFile.stdout).toContain('SELECTED_IDENTITY: BELOW');
+    expect(viaFile.stdout).not.toContain('SELECTED_IDENTITY: FOREIGN');
+    expect(viaFile.stdout).toContain('NESTED_AUTH_TOKEN');
+  }, 15_000);
+
+  test('list --all numbering matches restore <N> 1-to-1 and scans past 100 sibling-branch saves', () => {
+    const repo = initRepo('numbering', { origin: 'https://github.com/acme/numbering.git', branch: 'main' });
+    const cpDir = path.join(home, 'projects', 'acme-numbering', 'checkpoints');
+    fs.mkdirSync(cpDir, { recursive: true });
+
+    // Older current-branch checkpoint (main)
+    const mainFile = runHelper(['save'], repo, {
+      input: '## Working on: Main Anchor\nMAIN_ANCHOR_BODY\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20260101-090000' },
+    }).stdout.match(/^FILE=(.+)$/m)![1];
+
+    // 105 newer checkpoints on a sibling branch
+    const remote = 'github.com/acme/numbering';
+    for (let i = 0; i < 105; i++) {
+      const sec = String(100000 + i).padStart(6, '0');
+      fs.writeFileSync(
+        path.join(cpDir, `20260601-${sec}-sibling-${i}.md`),
+        `---\nstatus: in-progress\nbranch: feat/busy\ntimestamp: 2026-06-01T10:00:00Z\nremote: ${remote}\nproject_root: ${repo}\n---\n\n## Working on: sibling ${i}\nSIBLING_${i}_BODY\n`,
+      );
+    }
+
+    // Default list still finds the older main checkpoint behind 105 sibling-branch files
+    const curList = runHelper(['list'], repo);
+    expect(curList.status, curList.stderr).toBe(0);
+    expect(curList.stdout).toContain('1\t');
+    expect(curList.stdout).toContain('20260101-090000-main-anchor.md');
+    expect(curList.stdout).not.toContain('NO_CHECKPOINTS_ON_BRANCH');
+
+    // list --all row 1 is main-anchor, row 2 is sibling-104 (matching restore 1 and restore 2)
+    const allList = runHelper(['list', '--all'], repo);
+    expect(allList.status, allList.stderr).toBe(0);
+    const rows = allList.stdout.split('\n').filter((l) => /^\d+\t/.test(l));
+    expect(rows[0]).toContain('20260101-090000-main-anchor.md');
+    expect(rows[1]).toContain('20260601-100104-sibling-104.md');
+
+    const pick1 = runHelper(['restore', '--fragment', '1'], repo);
+    expect(pick1.stdout).toContain(`SELECTED_FILE: ${mainFile}`);
+    expect(pick1.stdout).toContain('MAIN_ANCHOR_BODY');
+
+    const pick2 = runHelper(['restore', '--fragment', '2'], repo);
+    expect(pick2.stdout).toContain('sibling-104.md');
+    expect(pick2.stdout).toContain('SIBLING_104_BODY');
+  }, 15_000);
 });

@@ -66,7 +66,6 @@ function repo(name: string, origin?: string): string {
 function save(cwd: string, title: string, timestamp: string, branch = 'main', extra: Record<string, string> = {}): string {
   const body = `---\nstatus: in-progress\nbranch: ${branch}\ntimestamp: ${timestamp}\n---\n\n## Working on: ${title}`;
   const script = SAVE_BLOCK
-    .replace('TITLE_RAW="<title>"', '')
     .replace('<lean checkpoint markdown from Step 1>', body);
   const res = sh(script, cwd, { TITLE_RAW: title, GSTACK_CHECKPOINT_TIMESTAMP: timestamp, ...extra });
   expect(res.status, res.stderr).toBe(0);

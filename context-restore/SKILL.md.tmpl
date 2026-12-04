@@ -34,7 +34,7 @@ verbose banners.
 ## Detect command
 
 - `/context-restore` → load latest (current branch first, cross-branch fallback for Conductor handoff; never hard-filter other branches out)
-- `/context-restore <title-fragment-or-number>` → pass via `FRAGMENT="<arg>"`
+- `/context-restore <title-fragment-or-number>` → pass the argument via `--fragment-stdin <<'GSTACK_FRAGMENT_END'` (never double-quoted in shell)
 - `/context-restore list` → reply `"Use /context-save list — listing lives on the save side"` and exit.
 
 ---
@@ -45,7 +45,7 @@ verbose banners.
 
 ### Step 1: Find saved contexts
 
-Run one command (pass `FRAGMENT="<arg>"` for a title fragment or 1-based number):
+Run one command (for a title fragment or 1-based number from `/context-save list`, append `--fragment-stdin <<'GSTACK_FRAGMENT_END'` with the raw argument):
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-context-checkpoint restore
@@ -60,7 +60,8 @@ Handle sentinel lines before any summary:
 - `NO_CHECKPOINTS` (and no `BELOW_CWD`/`POINTER`) → go to `## If no saved contexts exist`.
 - `NO_VERIFIED_CHECKPOINTS` or `IDENTITY_CHECK_FAILED` → never present any file as latest; say `"No checkpoint in this directory is verified as this project's"`, list `FOREIGN`/`UNVERIFIED` titles + `remote:`/`project_root:`, and ask via `AskUserQuestion`.
 - `AMBIGUOUS:` (`newer-task`, `below-cwd-or-pointer`, `no-branch-discriminator`, `multiple-fragment-matches`) → show competing options (title, branch, timestamp; for `BELOW_CWD`/`POINTER`, say `"Saved in {project_root}, below this directory."`, not a mismatch), recommend newest, ask via `AskUserQuestion`, then run `~/.claude/skills/gstack/bin/gstack-context-checkpoint restore --file "<chosen>"`.
-- `SELECTED_IDENTITY: FOREIGN` or `UNVERIFIED` → open with `"PROJECT MISMATCH: this checkpoint was saved by {remote/project_root or 'an unknown project'}, not this project ({PROJECT_IDENTITY})."`
+- `SELECTED_IDENTITY: BELOW` → note `"Saved in {project_root}, below this directory."` (not a project mismatch).
+- `SELECTED_IDENTITY: FOREIGN`, `UNVERIFIED`, or `IDENTITY_CHECK_FAILED` → open with `"PROJECT MISMATCH: this checkpoint was saved by {remote/project_root or 'an unknown project'}, not this project ({PROJECT_IDENTITY})."`
 - Relay `SHARED_BUCKET`, `LEGACY_BUCKET`, and `ROOT_DIFFERS` (`"Saved from another checkout at {project_root}."`) concisely if printed.
 
 ### Step 2: Apply state and present compactly
@@ -102,8 +103,9 @@ If current branch differs from frontmatter `branch:`, add: `"Saved on branch {br
 
 ### Step 3: Resume or offer next step
 
-- If the prompt already names a task to continue (or `AskUserQuestion` is off), start from the **first Remaining Work item in saved order** — if it is under **Verify first**, inspect read-only before executing it or any later item.
-- Otherwise ask once via `AskUserQuestion`: `A) Continue working` / `B) Show full file` / `C) Done`. On A, follow the same first-item saved-order rule (verify read-only first if under Verify first).
+- **If the user explicitly asked to continue working on a task**: start from the **first Remaining Work item in saved order** — if it is under **Verify first**, inspect read-only before executing it or any later item.
+- **If the user only asked for context (or `AskUserQuestion` is unavailable without an explicit request to continue)**: return the compact restored summary and stop — do not execute saved steps without authorization.
+- **Otherwise (interactive standalone `/context-restore`)**: ask once via `AskUserQuestion`: `A) Continue working` / `B) Show full file` / `C) Done`. On A, follow the same first-item saved-order rule (verify read-only first if under Verify first).
 
 ---
 
