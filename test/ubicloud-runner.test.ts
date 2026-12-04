@@ -248,13 +248,55 @@ esac
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
-  test('gc with no hours and no UBI_GC_HOURS lists and destroys nothing', () => {
-    const f = fakeApi({ destroy: 200, listed: 'eu-central-h1 ubirun-1000000000-deadbeef\n' });
+  test('gc defaults to 4h (UBI_GC_HOURS=4) while UBI_GC_HOURS=0 and gc 0 list and destroy nothing', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const oldOwn = `ubirun-thrd1-${now - 5 * 3600}-aaaa-t12`;
+    const freshOwn = `ubirun-thrd1-${now - 2 * 3600}-bbbb-t12`;
+    const oldOther = `ubirun-other-${now - 5 * 3600}-cccc-t12`;
+    const untagged = 'ubirun-1000000000-deadbeef';
+    const listed = [oldOwn, freshOwn, oldOther, untagged].map(n => `eu-central-h1 ${n}\n`).join('');
+    const f = fakeApi({ destroy: 200, listed });
     try {
-      expect(f.run('gc').exitCode).toBe(0);
+      expect(f.runWith({ UBI_GC_HOURS: '0' }, 'gc').exitCode).toBe(0);
+      expect(f.run('gc', '0').exitCode).toBe(0);
       expect(f.calls()).toBe('');
+      const r = f.run('gc');
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(r.stderr.toString()).toContain(`destroying stale eu-central-h1/${oldOwn} (owner thrd1, older than 4h)`);
+      const destroyed = f.calls().split('\n').filter(l => l.includes('destroy'));
+      expect(destroyed).toHaveLength(1);
+      expect(destroyed[0]).toContain(oldOwn);
+      for (const kept of [freshOwn, oldOther, untagged]) expect(readFileSync(f.listed, 'utf8')).toContain(kept);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
+
+  // Value: protects=up runs the default 4h owner-age sweep (UBI_GC_HOURS=4) on this owner's stale VMs while UBI_GC_HOURS=0 disables only gc (leaving TTL reap on) and UBI_REAP=0 skips both; fails_when=default UBI_GC_HOURS drifts back to 0, UBI_GC_HOURS=0 stops TTL reap, or UBI_REAP=0 still destroys VMs; why_new=default UBI_GC_HOURS moved from 0 to 4; seam=none; no_claim=real Ubicloud API (fake curl)
+  test('up runs the default 4h owner-age sweep on this owner\'s VMs; UBI_GC_HOURS=0 disables gc while keeping TTL reap', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const oldUnexpired = `ubirun-thrd1-${now - 5 * 3600}-aaaa-t12`;
+    const expired = 'ubirun-thrd1-1000000000-hhhh-t1';
+    const freshOwn = `ubirun-thrd1-${now - 2 * 3600}-bbbb-t12`;
+    const oldOther = `ubirun-other-${now - 5 * 3600}-cccc-t12`;
+    const listed = [oldUnexpired, expired, freshOwn, oldOther].map(n => `eu-central-h1 ${n}\n`).join('');
+    const f1 = fakeApi({ destroy: 200, listed });
+    try {
+      const r = f1.runWith({ UBI_QUOTA_VCPUS: '1' }, 'up');
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr.toString()).toContain(`destroying stale eu-central-h1/${oldUnexpired} (owner thrd1, older than 4h)`);
+      const destroyed = f1.calls().split('\n').filter(l => l.includes('destroy')).map(l => l.match(/ubirun-[a-z0-9-]+/)?.[0]).sort();
+      expect(destroyed).toEqual([expired, oldUnexpired].sort());
+      expect(readFileSync(f1.listed, 'utf8')).toContain(freshOwn);
+      expect(readFileSync(f1.listed, 'utf8')).toContain(oldOther);
+    } finally { rmSync(f1.root, { recursive: true, force: true }); }
+    const f2 = fakeApi({ destroy: 200, listed });
+    try {
+      const r = f2.runWith({ UBI_GC_HOURS: '0', UBI_QUOTA_VCPUS: '1' }, 'up');
+      expect(r.exitCode).toBe(1);
+      const destroyed = f2.calls().split('\n').filter(l => l.includes('destroy')).map(l => l.match(/ubirun-[a-z0-9-]+/)?.[0]).sort();
+      expect(destroyed).toEqual([expired]);
+      expect(readFileSync(f2.listed, 'utf8')).toContain(oldUnexpired);
+    } finally { rmSync(f2.root, { recursive: true, force: true }); }
+  }, 30_000);
 
   test('gc destroys only this owner’s stale VMs: another owner’s and untagged legacy names are never touched', () => {
     const listed = 'eu-central-h1 ubirun-thrd1-1000000000-aaaa\neu-central-h1 ubirun-other-1000000000-bbbb\neu-central-h1 ubirun-1000000000-cccc\neu-central-h1 ubirun-thrd1-9999999999-dddd\n';
@@ -309,11 +351,11 @@ esac
     const listed = 'eu-central-h1 ubirun-thrd1-1000000000-hhhh-t1\neu-central-h1 ubirun-peer-9999999999-cccc\n';
     const f = fakeApi({ destroy: 200, listed });
     try {
-      const r = Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), 'up'], { env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: join(f.root, 'state'), UBI_POLL_SECONDS: '1', UBI_VM_RECORD: f.record, UBI_OWNER: 'thrd1', UBI_QUOTA_VCPUS: '31' }, timeout: 90_000 });
+      const r = Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), 'up'], { env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: join(f.root, 'state'), UBI_POLL_SECONDS: '1', UBI_VM_RECORD: f.record, UBI_OWNER: 'thrd1', UBI_QUOTA_VCPUS: '19' }, timeout: 90_000 });
       expect(r.exitCode).toBe(1);
       const err = r.stderr.toString();
       expect(err).toMatch(/reaping expired eu-central-h1\/ubirun-thrd1-1000000000-hhhh-t1 \(owner thrd1; its TTL ended \d+ min ago\)/);
-      expect(err).toMatch(/quota preflight refused eu-central-h1\/ubirun-thrd1-\d{10}-[0-9a-f]{8}-t3 \(standard-16\): it needs 16 vCPUs and the project's VMs already use 16 of 31/);
+      expect(err).toMatch(/quota preflight refused eu-central-h1\/ubirun-thrd1-\d{10}-[0-9a-f]{8}-t3 \(standard-4\): it needs 4 vCPUs and the project's VMs already use 16 of 19/);
       expect(err).toContain('create refused before any request: vCPU quota exhausted');
       const destroyed = f.calls().split('\n').filter(l => l.includes('destroy'));
       expect(destroyed).toHaveLength(1);
@@ -330,7 +372,7 @@ esac
     try {
       const up = Bun.spawnSync(['bash', join(DIR, 'ubi-runner.sh'), 'up'], { env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}`, UBICLOUD_API_KEY: 'offline', UBI_RUNNER_STATE: join(f.root, 'state'), UBI_POLL_SECONDS: '1', UBI_VM_RECORD: f.record, UBI_OWNER: 'thrd1', UBI_QUOTA_VCPUS: '112', UBI_REAP: '0', UBI_TTL_HOURS: '7' }, timeout: 90_000 });
       expect(up.exitCode).toBe(1);
-      expect(up.stderr.toString()).toMatch(/quota preflight refused eu-central-h1\/ubirun-thrd1-\d{10}-[0-9a-f]{8}-t7 \(standard-16\): it needs 16 vCPUs and the project's VMs already use 112 of 112/);
+      expect(up.stderr.toString()).toMatch(/quota preflight refused eu-central-h1\/ubirun-thrd1-\d{10}-[0-9a-f]{8}-t7 \(standard-4\): it needs 4 vCPUs and the project's VMs already use 112 of 112/);
       expect(f.calls()).not.toContain('destroy');
       const reap = f.run('reap');
       expect(reap.exitCode).toBe(0);
@@ -449,6 +491,60 @@ esac
       expect(destroyedNames(f.calls())).toEqual(['ubirun-evalc-1000000000-dddd-t1', 'ubirun-evald-1000000000-eeee-t1']);
       expect(r.stderr.toString()).toContain("sweep: keep entry 'ubirun-evalc-' matches ubirun-evalc-1000000000-dddd-t1, but its until is missing or past, so it does not keep it");
       expect(r.stderr.toString()).toContain("sweep: keep entry 'ubirun-evald-' matches ubirun-evald-1000000000-eeee-t1, but its until is missing or past");
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  // Value: protects=sweep caps unkept -t<hours> TTLs at 24h by default so long TTL names cannot outlive 24h without a valid keep-file entry, while kept entries with a future until, VMs under 24h (or inside the 10-minute grace), and UBI_SWEEP_MAX_TTL_HOURS=0 are preserved; fails_when=sweep ignores the 24h cap, destroys a kept >24h VM, skips the 10-minute grace, or breaks UBI_SWEEP_MAX_TTL_HOURS validation; why_new=unkept 24h TTL cap is new; seam=none; no_claim=real Ubicloud list and destroy (fake curl)
+  test('sweep caps unkept -t<hours> TTLs at 24h while sparing keep-file entries with a future until, VMs under 24h + grace, and UBI_SWEEP_MAX_TTL_HOURS=0', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const future = futureDay();
+    const unkeptOver24 = `ubirun-evala-${now - 25 * 3600}-aaaa-t48`;
+    const keptOver24 = `ubirun-evalb-${now - 25 * 3600}-bbbb-t60`;
+    const staleKeptOver24 = `ubirun-evalc-${now - 25 * 3600}-cccc-t48`;
+    const inGrace24 = `ubirun-evald-${now - 24 * 3600 - 300}-dddd-t48`;
+    const under24 = `ubirun-evale-${now - 20 * 3600}-eeee-t48`;
+    const exact24Under = `ubirun-evalf-${now - 20 * 3600}-ffff-t24`;
+    const listed = [unkeptOver24, keptOver24, staleKeptOver24, inGrace24, under24, exact24Under].map(n => `eu-central-h1 ${n}\n`).join('');
+    const f = fakeApi({ destroy: 200, listed, owner: 'sweeper' });
+    try {
+      const keep = join(f.root, 'keep.txt');
+      writeFileSync(keep, `${keptOver24} until=${future} reason=long eval\n${staleKeptOver24} until=2020-01-01 reason=expired keep\n`);
+
+      for (const bad of ['04', '1000', 'abc', '-1']) {
+        const r = f.runWith({ UBI_SWEEP_MAX_TTL_HOURS: bad }, 'sweep');
+        expect(r.exitCode, bad).toBe(1);
+        expect(r.stderr.toString(), bad).toContain('UBI_SWEEP_MAX_TTL_HOURS must be 0 (disable cap) or a whole number of hours from 1 to 999');
+      }
+      expect(f.runWith({ UBI_SWEEP_MAX_TTL_HOURS: 'bad' }, 'owner').exitCode).toBe(0);
+      expect(f.calls()).toBe('');
+
+      const uncapped = f.runWith({ UBI_SWEEP_MAX_TTL_HOURS: '0' }, 'sweep', '--apply', '--keep-file', keep);
+      expect(uncapped.exitCode, uncapped.stderr.toString()).toBe(0);
+      expect(uncapped.stdout.toString()).toContain('UBI_SWEEP_SUMMARY: candidates=0 destroyed=0 failed=0 kept=0');
+      expect(destroyedNames(f.calls())).toEqual([]);
+
+      const dry = f.run('sweep', '--keep-file', keep);
+      expect(dry.exitCode, dry.stderr.toString()).toBe(0);
+      expect(sweepLines(dry.stdout.toString())).toEqual([
+        expect.stringMatching(new RegExp(`^UBI_SWEEP: candidate eu-central-h1/${unkeptOver24} owner=evala ttl_ended_min=\\d+$`)),
+        `UBI_SWEEP: kept eu-central-h1/${keptOver24} owner=evalb until=${future}`,
+        expect.stringMatching(new RegExp(`^UBI_SWEEP: candidate eu-central-h1/${staleKeptOver24} owner=evalc ttl_ended_min=\\d+$`)),
+        'UBI_SWEEP_SUMMARY: candidates=2 destroyed=0 failed=0 kept=1',
+      ]);
+      expect(dry.stderr.toString()).toContain(`sweep: capping unkept eu-central-h1/${unkeptOver24} TTL at 24h`);
+      expect(dry.stderr.toString()).toContain(`sweep: capping unkept eu-central-h1/${staleKeptOver24} TTL at 24h`);
+      expect(dry.stderr.toString()).not.toContain(`capping unkept eu-central-h1/${keptOver24}`);
+
+      const apply = f.run('sweep', '--apply', '--keep-file', keep);
+      expect(apply.exitCode, apply.stderr.toString()).toBe(0);
+      expect(sweepLines(apply.stdout.toString())).toEqual([
+        `UBI_SWEEP: destroyed eu-central-h1/${unkeptOver24} owner=evala`,
+        `UBI_SWEEP: kept eu-central-h1/${keptOver24} owner=evalb until=${future}`,
+        `UBI_SWEEP: destroyed eu-central-h1/${staleKeptOver24} owner=evalc`,
+        'UBI_SWEEP_SUMMARY: candidates=2 destroyed=2 failed=0 kept=1',
+      ]);
+      expect(destroyedNames(f.calls())).toEqual([unkeptOver24, staleKeptOver24].sort());
+      for (const spared of [keptOver24, inGrace24, under24, exact24Under]) expect(readFileSync(f.listed, 'utf8')).toContain(spared);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }, 60_000);
 

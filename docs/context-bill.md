@@ -13,10 +13,10 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,169 tok) | 89.0 KB (~21,827 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.1 MB (~304,611 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 52 | 24.9 KB (~6,380 tok) | 1.1 MB (~279,260 tok) | ~4,529 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~438,628 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,549 tok) | 1.2 MB (~301,087 tok) | ~3,789 tok | ~18,815 tok (`/design-review`) | 2.9 MB (~743,239 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 52 | 24.9 KB (~6,378 tok) | 1.1 MB (~279,427 tok) | ~4,529 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~438,795 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 62 | 33.3 KB (~8,547 tok) | 1.2 MB (~301,254 tok) | ~3,789 tok | ~18,815 tok (`/design-review`) | 2.9 MB (~743,406 tok) | ~90,905 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,309 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,380 tok, 75%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 51 opt-in skills omitted), cutting passive session-start frontmatter by ~6,307 tok (74%) vs all 62 shipped top-level skills (pack membership alone: 10 core vs 62 total is ~6,378 tok, 75%).
 
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 14.2 KB (~3,457 tok) body (tracked separately from the 62 top-level skills).
 
@@ -91,8 +91,8 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/design-motion` | opt-in | 479 B (~120 tok) | 15.5 KB (~3,807 tok); +1.4 KB preamble | 38.5 KB (~9,828 tok); +4 sections | ~38,070 tok | ~95,175 tok | pending counted run |
 | `/test-audit` | opt-in | 440 B (~110 tok) | 15.4 KB (~3,770 tok); +1.4 KB preamble | 15.4 KB (~3,770 tok) | ~37,700 tok | ~94,250 tok | pending counted run |
 | `/make-pdf` | opt-in | 393 B (~98 tok) | 15.2 KB (~3,686 tok) | 15.2 KB (~3,686 tok) | ~36,860 tok | ~92,150 tok | pending counted run |
+| `/ubicloud` | opt-in | 403 B (~101 tok) | 14.8 KB (~3,634 tok); +1.4 KB preamble | 14.8 KB (~3,634 tok) | ~36,340 tok | ~90,850 tok | pending counted run |
 | `/document-release` | opt-in | 402 B (~101 tok) | 14.7 KB (~3,598 tok); +1.4 KB preamble | 53.9 KB (~13,895 tok); +2 sections | ~35,980 tok | ~89,950 tok | pending counted run |
-| `/ubicloud` | opt-in | 410 B (~103 tok) | 14.1 KB (~3,467 tok); +1.4 KB preamble | 14.1 KB (~3,467 tok) | ~34,670 tok | ~86,675 tok | pending counted run |
 | `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,176 tok) | 13.1 KB (~3,176 tok) | ~31,760 tok | ~79,400 tok | pending counted run |
 | `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,072 tok); +1.4 KB preamble | 12.5 KB (~3,072 tok) | ~30,720 tok | ~76,800 tok | pending counted run |

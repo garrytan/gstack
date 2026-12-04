@@ -1024,7 +1024,9 @@ the Ubicloud console) plus `bash`, `curl`, `python3`, `ssh`, `ssh-keygen`, and
 `tar` locally.
 
 `scripts/ubicloud/ubi-runner.sh` creates the VM (`UBI_SIZE`, default
-`standard-16`; `UBI_LOCATION`, default `eu-central-h1`) and streams the
+`standard-4`, 4 vCPU; pass `-s standard-16/30/60` only when a build or test
+suite needs extra CPU or RAM; `UBI_LOCATION`, default `eu-central-h1`) and
+streams the
 checkout to it: tracked files, untracked files that are not ignored, and
 `.git`, so uncommitted edits are tested. It then runs
 `scripts/ubicloud/setup-free-suite.sh`, which mirrors the `free-suite` CI job
@@ -1058,10 +1060,10 @@ destroy, so a killed runner leaves a name to clean up. `run` and `verify` end
 with `UBICLOUD: left=<0|1|unknown> owner=<o> vm=<name> others=<n>`, checked
 against the project's VM list after teardown; anything but `left=0` turns a
 passing command into exit 1. pregate-remote.sh reads that line from the file
-named by `UBI_LEFT_FILE`, never from the command's output. No owner-age sweep runs by default (the TTL reaper
-below covers this owner's expired VMs); set
-`UBI_GC_HOURS` to a positive number (or run `gc HOURS`; `gc 0` is a no-op) to
-sweep only this owner's VMs older than that. For other commands, use the runner
+named by `UBI_LEFT_FILE`, never from the command's output. An owner-age sweep defaults to 4 hours (`UBI_GC_HOURS=4`; set `0` to disable
+while keeping the TTL reaper below, or run `gc [HOURS]`; `gc 0` is a no-op),
+destroying only this owner's VMs older than that on every `up` (skipped when
+`UBI_REAP=0`). For other commands, use the runner
 directly: `scripts/ubicloud/ubi-runner.sh run --setup <script> -- '<command>'`,
 or its `up` / `ssh` / `sync` / `pull` / `down` steps (`--help` lists them).
 
@@ -1105,7 +1107,10 @@ a fixture whose fake API creates, so `run` and `verify` execute end to end.
 `sweep [--apply] [--keep-file PATH]` is the one command that destroys other
 owners' VMs, for a host's hourly scheduled job; gstack ships no scheduler. It
 takes every `ubirun-<owner>-<epoch>-<suffix>-t<hours>` name, whatever the owner,
-whose TTL ended more than the reaper's ten-minute grace ago, and prints one
+whose effective TTL ended more than the reaper's ten-minute grace ago — capping
+unkept `-t<hours>` TTLs at `UBI_SWEEP_MAX_TTL_HOURS` (default 24; set `0` to
+disable) so VMs running past 24 hours require a keep-file entry with a future
+`until` — and prints one
 `UBI_SWEEP: candidate <location>/<name> owner=<o> ttl_ended_min=<m>` line each.
 Without `--apply`, or with `UBI_REAP=0`, it destroys nothing. With `--apply` it
 destroys each candidate through `down` in a subshell (`UBI_SWEEP: destroyed` or

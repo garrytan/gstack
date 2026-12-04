@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bun run test:ubicloud [test:free args] — run the free suite on an ephemeral
-# Ubicloud VM (standard-16 unless UBI_SIZE says otherwise) with the required CI
+# Ubicloud VM (standard-4 by default; set UBI_SIZE=standard-16 when extra CPU or RAM is needed) with the required CI
 # lane's environment. Shard logs land in .context/ubicloud/<timestamp>/.
 # With --record-durations, the refreshed scripts/free-test-durations.json is
 # copied back into this checkout.
