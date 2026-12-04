@@ -121,7 +121,7 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** on-disk `path:line` + reachable trigger + failure mechanism (wrong output/return, crash/unhandled error, race/TOCTOU, data/state corruption/loss, auth/guard/validation bypass, resource/process leak, silent regression). **Never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.**
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard bypass, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
 - **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, nice-to-have tests when code works, speculative hardening. `NO FINDINGS` is fine.
@@ -144,7 +144,7 @@ Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only: report & stop. Interactive: Step 4.7 QA & 4.8 first.
+Read-only: report & stop. Interactive: Step 4.7 QA & Step 4.8 first.
 > **STOP.** Before Step 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

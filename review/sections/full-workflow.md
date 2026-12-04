@@ -16,10 +16,12 @@ Do not edit reviewed source until Step 5. All readers examine the same candidate
 Diff the working tree against the merge base:
 
 ```bash
-DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)
+DIFF_BASE=$(git merge-base origin/<base> HEAD)
 ~/.claude/skills/gstack/bin/gstack-review-log --start review
 git diff "$DIFF_BASE"
 ```
+
+If `origin/<base>` does not exist locally (offline or local-only repository), fall back to `git merge-base <base> HEAD`.
 
 1. Save the printed REVIEW_START for this core candidate before reading its diff.
 2. Each re-review captures a new token before reading, never at log time. After an

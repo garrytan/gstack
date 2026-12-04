@@ -728,7 +728,8 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n```json\n[{"severity":"CRITICAL","path":"src/a.ts","line":10}]\n```')).toBe(true);
     expect(reportEmitsCritical('Pre-Landing Review: No issues found.\nGate edits: none')).toBe(false);
     expect(reportEmitsCritical('Pre-Landing Review: 2 issues (0 critical, 2 informational)\n- [INFORMATIONAL] (confidence: 8/10, blocking: no) docs/a.md:4 — clarify critical path')).toBe(false);
-    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nCRITICAL: none\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nCRITICAL: none\nCRITICAL — none\n- **CRITICAL** - 0\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — fixes 1 critical path regression note.\nGate edits: none')).toBe(false);
 
     const critReport = say(
       'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n' +

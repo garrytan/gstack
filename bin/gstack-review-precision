@@ -181,11 +181,15 @@ function runSelect(args: string[]): void {
   let hasVerifiedBlocker = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--diff-lines' && args[i + 1]) {
-      diffLines = Number(args[++i]);
+    if (arg === '--diff-lines' && args[i + 1] !== undefined) {
+      const raw = args[++i]!;
+      if (!raw.trim()) usage();
+      diffLines = Number(raw);
       if (!Number.isFinite(diffLines) || diffLines < 0) usage();
     } else if (arg.startsWith('--diff-lines=')) {
-      diffLines = Number(arg.slice('--diff-lines='.length));
+      const raw = arg.slice('--diff-lines='.length);
+      if (!raw.trim()) usage();
+      diffLines = Number(raw);
       if (!Number.isFinite(diffLines) || diffLines < 0) usage();
     } else if (arg === '--paths' && args[i + 1] !== undefined) {
       changedPaths = args[++i]!.split(',').map((s) => s.trim()).filter(Boolean);

@@ -575,9 +575,9 @@ function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: str
   });
 }
 
-const REPORT_CRITICAL_COUNT_RE = /(?:\b([1-9]\d*)\s+critical\b|"critical"\s*:\s*([1-9]\d*)\b)/i;
+const REPORT_CRITICAL_COUNT_RE = /(?:Pre-Landing Review:[^\n]*\b([1-9]\d*)\s+critical\b|\(\s*([1-9]\d*)\s+critical\b|"critical"\s*:\s*([1-9]\d*)\b)/i;
 const REPORT_CRITICAL_TAG_RE = /\[CRITICAL\]|\bblocking\s*:\s*yes\b|"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b/i;
-const REPORT_CRITICAL_LEAD_RE = /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-][ \t]*\S|:[ \t]*(?!none\b|0\b|no\s+|n\/a\b)\S)/i;
+const REPORT_CRITICAL_LEAD_RE = /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!none\b|0\b|no\s+|n\/a\b)\S/i;
 const PRECISION_GATE_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+gate(?:\s|$)/;
 const PRECISION_GATE_ECHO_SEG_RE = /^\s*(?:echo|printf)\b/;
 const PRECISION_GATE_OUT_RE = /(?:^|\n)\s*(?:Pre-Landing Review:|\{"acceptedBlockers":)/;

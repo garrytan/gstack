@@ -1278,7 +1278,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
       expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
-      expect(doc).toContain('Never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution');
+      expect(doc).toContain('Never downgrade a verified bug to `INFORMATIONAL`');
       expect(doc).toContain('Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
@@ -1708,5 +1708,15 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       totalSpecialists += res.selected.length;
     }
     expect(totalSpecialists / scenarios.length).toBeLessThanOrEqual(2);
+
+    // Reject empty or whitespace-only --diff-lines= / --diff-lines values instead of coercing Number('') -> 0
+    for (const badArgs of [
+      ['select', '--diff-lines=', '--paths=lib/auth/session.ts'],
+      ['select', '--diff-lines=   ', '--paths=lib/auth/session.ts'],
+      ['select', '--diff-lines', '   ', '--paths=lib/auth/session.ts'],
+    ]) {
+      const proc = spawnSync('bun', ['bin/gstack-review-precision', ...badArgs], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+      expect(proc.status).toBe(2);
+    }
   });
 });
