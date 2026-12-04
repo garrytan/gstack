@@ -37,11 +37,11 @@ function runMetrics(args: string[], cwd: string = repoDir): string {
   return execFileSync(SCRIPT, args, { encoding: 'utf-8', cwd, env: hermeticEnv() });
 }
 
-/** Commit with pinned author AND committer dates (guard + --until read %ci). */
-function commit(dir: string, msg: string, date: string, author?: { name: string; email: string }): void {
+/** Commit with pinned author AND committer dates (guard + --until read %ci); committerDate differs only for a rebased commit. */
+function commit(dir: string, msg: string, date: string, author?: { name: string; email: string }, committerDate: string = date): void {
   const env: Record<string, string> = {
     ...hermeticEnv(),
-    GIT_COMMITTER_DATE: date,
+    GIT_COMMITTER_DATE: committerDate,
     ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email } : {}),
   };
   const r = spawnSync('git', ['commit', '-m', msg, '--date', date], {
@@ -356,6 +356,50 @@ describe('gstack-retro-metrics edges', () => {
       expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
     } finally {
       fs.rmSync(oneDir, { recursive: true, force: true });
+    }
+  });
+
+  // git log lists by committer date, the streak reads author dates: a rebased
+  // commit on top carries an older author date and must not move the anchor.
+  function rebasedRepo(prefix: string, commits: Array<[string, string]>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    git(dir, ['init', '-b', 'main']);
+    git(dir, ['config', 'user.email', 'solo@example.com']);
+    git(dir, ['config', 'user.name', 'Solo']);
+    commits.forEach(([authored, committed], i) => {
+      write(dir, 'a.txt', `${i}\n`);
+      commit(dir, `feat: change ${i}`, authored, undefined, committed);
+    });
+    return dir;
+  }
+
+  test('streak anchors at the newest author date when a rebased commit is on top', () => {
+    const dir = rebasedRepo('gstack-rm-rebased-', [
+      ['2026-03-10T09:00:00', '2026-03-10T09:00:00'],
+      ['2026-03-11T09:00:00', '2026-03-11T09:00:00'],
+      ['2026-03-12T09:00:00', '2026-03-12T09:00:00'],
+      ['2026-03-11T15:00:00', '2026-03-13T09:00:00'],
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(out).toMatch(/^TEAM_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+      expect(out).toMatch(/^USER_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an old author date on top does not cut the streak short', () => {
+    const dir = rebasedRepo('gstack-rm-rebased-gap-', [
+      ['2026-03-12T09:00:00', '2026-03-12T09:00:00'],
+      ['2026-03-13T09:00:00', '2026-03-13T09:00:00'],
+      ['2026-03-05T09:00:00', '2026-03-14T09:00:00'],
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(out).toMatch(/^TEAM_STREAK: 2 days \(anchor 2026-03-13\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
