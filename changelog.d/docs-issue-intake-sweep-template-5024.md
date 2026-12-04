@@ -1,0 +1,1 @@
+- Add `captain/templates/automation-issue-intake.md` and document the daily issue-intake triage cadence (with and without Capy) in `docs/triage.md`.
