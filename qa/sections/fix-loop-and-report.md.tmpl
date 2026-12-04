@@ -80,6 +80,10 @@ For browser coverage include the score delta. For functional coverage include
 passing/failing/blocked/not-run contracts, permanent regressions and remaining risks,
 never a score. Keep mixed results separate.
 
+**Flow proof:** `Flow:`, `Steps:`, `Proof:`, `Untested:`, `Waiver:` (or none).
+Do not claim release-ready QA while Untested is non-empty without a named Waiver.
+Error/OAuth/validation UI is not a successful login or submit.
+
 **PR Summary:** one line, "QA found N issues, fixed M, health score X → Y."
 Functional targets: contract outcomes, not a score.
 

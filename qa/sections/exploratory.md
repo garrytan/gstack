@@ -51,7 +51,11 @@ Never reset DEADLINE_FILE/bypass DEADLINE_TOOL. Expiry or an invalid/missing DEA
 Each probe is one native command/interaction plus checks, excluding bookkeeping.
 Never batch probes.
 
-1. First demonstrate success: output AND durable effects. Guard if bounded; await completion.
+1. First demonstrate success: output AND durable effects on the **named success path** when one
+   exists (scope step 2). Prefer that path over generic smoke. An error page, OAuth failure or
+   validation fail is not success. Guard if bounded; await completion.
+   Same failing step: at most **3** attempts without a new hypothesis (new input, env check or
+   different approach); then STOP that chain, record the remainder and continue other safe coverage.
 2. **Decide whether another probe is needed.** If bounded, run `bun DEADLINE_TOOL status DEADLINE_FILE`.
    If expired or no safe next probe remains, STOP exploration; write the report (§4), not a checkpoint.
    **Publish before probing.** Create (browser) or compose (functional) `exploration-NNN.json` in the probe directory, beside its deadline if bounded, with exactly four top-level fields:
@@ -89,4 +93,10 @@ Write PROBE_DIR/annotations.json {evidence: [{capture, command, contract, expect
 Evidence is invocation-local; /gstack-ship reruns once per invocation.
 Missing prerequisites/expectations/observations, timeouts and refusal never pass.
 Pass requires all required current-input contracts to pass with no required remainder.
+In the report (and functional template fields when used), include:
+`Flow:` named success path or N/A; `Steps:` checked/unchecked; `Proof:` artifact
+paths or commands; `Untested:` remaining required steps (empty only when complete or
+waived); `Waiver:` reason + residual risk, or none.
+PASS is forbidden while `Untested` is non-empty without a named Waiver. Steps the agent
+or prior turns named as untested are mandatory before PASS.
 Required failure leaves /review incomplete and /gstack-ship blocked unless the user explicitly accepts that named risk; noninteractive runs return blocked. Only nonbehavioral diffs may be not applicable (give a reason); prompts/templates are behavioral.

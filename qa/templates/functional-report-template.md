@@ -5,9 +5,16 @@
 | Date / branch / revision | {DATE / BRANCH / COMMIT AND WORKING-TREE INPUTS} |
 | Caller / authority / depth | {qa-only, qa, review or ship; permitted writes; bound} |
 | Surfaces / scope | {API, CLI, job, worker, webhook; changed and adjacent contracts} |
+| Flow | {NAMED SUCCESS PATH A→B→…→DONE, OR N/A WITH REASON} |
+| Steps | {EACH STEP: done / untested / blocked} |
+| Proof | {SUCCESS-STATE ARTIFACT: EVIDENCE PATH, COMMAND OUTPUT, CONFIRMATION ID, URL+STATUS} |
+| Untested | {REMAINING REQUIRED STEPS, OR EMPTY} |
+| Waiver | {REASON + RESIDUAL RISK, OR none} |
 | Runtime / native tools | {VERSIONS AND REPOSITORY-SUPPORTED COMMANDS} |
 | Fixture ownership / destinations | {ISOLATED ROOT, STORES, DOWNSTREAM TARGETS} |
 | Probe budget / guarded command time / stop reason | {CONFIGURED LIMIT / SUM OF CAPTURE durationMs / COMPLETE OR BOUND/BLOCKER} |
+
+Pass requires Untested empty or a named Waiver. Error/OAuth/validation UI is not success.
 
 ## Contract outcomes
 
