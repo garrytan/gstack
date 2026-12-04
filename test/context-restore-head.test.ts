@@ -32,12 +32,9 @@ function bashBlockAfter(skillFile: string, heading: string, contains?: string): 
   throw new Error(`${skillFile}: no bash block after ${heading}`);
 }
 
-const SAVE_PATH_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 4: Write saved-context file').replace(
-  'TIMESTAMP=$(date +%Y%m%d-%H%M%S)',
-  'TIMESTAMP="$TEST_TIMESTAMP"',
-);
-const STAMP_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 4: Write saved-context file', '--stamp-checkpoint');
-const HEAD_BLOCK = bashBlockAfter('context-restore/SKILL.md', '**Check whether the branch moved since the save.**', 'SAVED_HEAD');
+const SAVE_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 2: Save and stamp in one call', 'gstack-context-checkpoint save');
+const RESTORE_BLOCK = bashBlockAfter('context-restore/SKILL.md', '### Step 1: Find saved contexts', 'gstack-context-checkpoint restore');
+const CHECKPOINT_BIN = path.join(ROOT, 'bin', 'gstack-context-checkpoint').split(path.sep).join('/');
 
 let tmp: string;
 let home: string;
@@ -81,20 +78,22 @@ function repo(): string {
   return dir;
 }
 
-/** The context-save flow: path block, the agent's Write, then the stamp block. */
+/** The context-save flow: single-call save + stamp extracted from context-save/SKILL.md. */
 function save(cwd: string): string {
-  const paths = sh(SAVE_PATH_BLOCK, cwd, { TITLE_RAW: 'login flow', TEST_TIMESTAMP: '20261020-090000' });
-  expect(paths.status).toBe(0);
-  const file = paths.stdout.match(/^FILE=(.+)$/m)![1];
-  fs.writeFileSync(file, '---\nstatus: in-progress\nbranch: main\n---\n\n## Working on: login flow\n');
-  const stamp = sh(STAMP_BLOCK.replace('FILE="<the FILE path printed above>"', `FILE=${JSON.stringify(file)}`), cwd);
-  expect(stamp.stdout).toContain('STAMPED');
-  return file;
+  const body = '---\nstatus: in-progress\nbranch: main\n---\n\n## Working on: login flow';
+  const bodyFile = path.join(tmp, `body-${Date.now()}-${Math.random().toString(36).slice(2)}.md`).split(path.sep).join('/');
+  fs.writeFileSync(bodyFile, body);
+  const script = SAVE_BLOCK.replace('<the FILE path printed above>', bodyFile);
+  const res = sh(script, cwd, { TITLE_RAW: 'login flow', GSTACK_CHECKPOINT_TIMESTAMP: '20261020-090000' });
+  expect(res.status, res.stderr).toBe(0);
+  expect(res.stdout).toContain('STAMPED');
+  return res.stdout.match(/^FILE=(.+)$/m)![1];
 }
 
 function headCheck(cwd: string, file: string) {
-  const r = sh(HEAD_BLOCK.replace('FILE="<the FILE path printed above>"', `FILE=${JSON.stringify(file)}`), cwd);
-  expect(r.status).toBe(0);
+  expect(RESTORE_BLOCK).toContain('gstack-context-checkpoint restore');
+  const r = sh(`"${CHECKPOINT_BIN}" head-check ${JSON.stringify(file)}`, cwd);
+  expect(r.status, r.stderr).toBe(0);
   return r.stdout;
 }
 
@@ -155,7 +154,7 @@ describe('context-restore compares the checkpoint with HEAD', () => {
     commit(app, 'unrelated main work');
     expect(headCheck(app, file)).toStartWith('HEAD_DIVERGED ');
     const restore = fs.readFileSync(path.join(ROOT, 'context-restore/SKILL.md'), 'utf-8');
-    expect(restore).toContain('(saved on another\n  branch, rebased, reset, or not fetched)');
+    expect(restore).toContain('(saved on another branch, rebased, reset, or not fetched)');
   });
 
   test('checkpoints saved before head tracking, or with a malformed head, are never treated as current', () => {
@@ -194,8 +193,8 @@ describe('context-restore compares the checkpoint with HEAD', () => {
     }
     expect(restore).toContain('`<n> commit(s) landed since this save:`');
     expect(restore).toContain('under **Verify first**');
-    expect(restore).toContain('{commit-tracking lines, if any}');
-    expect(restore).toContain('When the head check printed `HEAD_MOVED`, `HEAD_DIVERGED`\nor `HEAD_UNKNOWN`, skip the rules below: every item goes under Verify first,\nwhatever its marker.');
+    expect(restore).toContain('commit-tracking');
+    expect(restore).toContain('on `HEAD_MOVED`/`HEAD_DIVERGED`/`HEAD_UNKNOWN` every item goes under **Verify first**');
     const save = fs.readFileSync(path.join(ROOT, 'context-save/SKILL.md'), 'utf-8');
     expect(save).toContain('`project_root:`, `worktree:` or `head:` yourself');
   });

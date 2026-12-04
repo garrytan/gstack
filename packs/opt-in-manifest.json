@@ -181,7 +181,7 @@
       "name": "context-restore",
       "dir": "context-restore",
       "pack": "ops",
-      "description": "Restore working context saved earlier by /context-save. Use for: resume where i left off, restore context, where was i. (gstack)",
+      "description": "Restore working context from /context-save. Use for: resume where i left off, restore context, where was i. (gstack)",
       "path": "context-restore/SKILL.md",
       "template_path": "context-restore/SKILL.md.tmpl"
     },
