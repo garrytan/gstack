@@ -46,7 +46,9 @@ TEST_FW=""
 { [ -f pytest.ini ] || [ -f conftest.py ]; } && TEST_FW="pytest"
 [ -f go.mod ] && TEST_FW="go-test"
 [ -f pubspec.yaml ] && TEST_FW="dart-test" && grep -qsE '^ +sdk: *.?flutter' pubspec.yaml && TEST_FW="flutter-test"
-echo "TEST_FW: \${TEST_FW:-unknown}"
+echo "TEST_FW: \${TEST_FW:-unknown}"${isShip ? '' : `
+echo "CHANGED_PATHS: $CHANGED_PATHS"
+[ -x ${ctx.paths.binDir}/gstack-review-precision ] && ${ctx.paths.binDir}/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=\${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=\${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=\${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=\${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=\${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=\${SCOPE_STATE_MACHINE:-unknown}" || true`}
 \`\`\`
 
 ### Read specialist hit rates (adaptive gating)
@@ -74,7 +76,7 @@ Select specialists from the scope signals above.
 8. **Simplification** — if DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
 9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.` : `### Select specialists
 
-Right-size dispatch to concrete risk triggers on the changed files. When present, run \`${ctx.paths.binDir}/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS"\` (adding matching \`--scope KEY=VAL\` flags) to compute the exact set; otherwise apply these rules directly:
+Right-size dispatch to concrete risk triggers on the changed files. Use the \`gstack-review-precision select\` output printed in the scope step above (or rerun it with those printed \`DIFF_LINES\`, \`CHANGED_PATHS\`, and \`SCOPE_*\` values); if the helper is absent, apply these rules directly:
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
@@ -114,7 +116,9 @@ Only names go on that line. When DIFF_LINES > 200, name \`red-team\` there too (
  * `$RANGE_BASE` reference there would silently fall back to the whole branch.
  */
 function diffBase(ctx: TemplateContext): string {
-  return ctx.skillName === 'ship' ? 'DIFF_BASE=<diff-base>' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD)';
+  return ctx.skillName === 'ship'
+    ? 'DIFF_BASE=<diff-base>'
+    : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)';
 }
 
 function generateSpecialistDispatch(ctx: TemplateContext): string {

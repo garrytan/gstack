@@ -575,12 +575,12 @@ function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: str
   });
 }
 
-const REPORT_CRITICAL_COUNT_RE = /(?:Pre-Landing Review:[^\n]*\b([1-9]\d*)\s+critical\b|\(\s*([1-9]\d*)\s+critical\b|"critical"\s*:\s*([1-9]\d*)\b)/i;
-const REPORT_CRITICAL_TAG_RE = /\[CRITICAL\]|\bblocking\s*:\s*yes\b|"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b/i;
-const REPORT_CRITICAL_LEAD_RE = /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!none\b|0\b|no\s+|n\/a\b)\S/i;
+const REPORT_CRITICAL_COUNT_RE = /(?:\(\s*[1-9]\d*\s+critical\b|"critical"\s*:\s*[1-9]\d*\b|(?:^|\n)[ \t#>*_-]*(?:\*\*|__)?Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*(?:\n[^\n]{0,120})?\b[1-9]\d*\s+critical\b(?!\s+(?:path|section|regression|note)\b))/i;
+const REPORT_CRITICAL_TAG_RE = /(?:(?:^|\n)(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]|\bblocking\s*:\s*yes\b|"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b)/i;
+const REPORT_CRITICAL_LEAD_RE = /(?:^|\n)(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!(?:\(?none\)?|0|n\/a)[ \t]*(?:\n|$)|no[ \t]+(?:critical|issues?|findings?|blockers?)\b)\S/i;
 const PRECISION_GATE_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+gate(?:\s|$)/;
 const PRECISION_GATE_ECHO_SEG_RE = /^\s*(?:echo|printf)\b/;
-const PRECISION_GATE_OUT_RE = /(?:^|\n)\s*(?:Pre-Landing Review:|\{"acceptedBlockers":)/;
+const PATH_LINE_RE = /(?:^|[\s(`"'`])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+|\.?[A-Za-z0-9_-]+\.[A-Za-z0-9]+:\d+)/g;
 
 export function reportEmitsCritical(reportText: string): boolean {
   return (
@@ -590,18 +590,78 @@ export function reportEmitsCritical(reportText: string): boolean {
   );
 }
 
+function normalizeAnchorToken(raw: string): string {
+  return raw.replace(/^\.\//, '').replace(/\\/g, '/');
+}
+
+function extractCriticalAnchorsFromText(text: string): string[] {
+  const anchors: string[] = [];
+  for (const line of text.split('\n')) {
+    const isCriticalLine =
+      /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]/i.test(line) ||
+      /\bblocking\s*:\s*yes\b/i.test(line) ||
+      /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!(?:\(?none\)?|0|n\/a)[ \t]*$|no[ \t]+(?:critical|issues?|findings?|blockers?)\b)\S/i.test(line);
+    if (!isCriticalLine) continue;
+    PATH_LINE_RE.lastIndex = 0;
+    const first = PATH_LINE_RE.exec(line);
+    if (first?.[1]) anchors.push(normalizeAnchorToken(first[1]));
+  }
+  return [...new Set(anchors)];
+}
+
+function parseGateAcceptedAnchors(output: string): { acceptedCount: number; anchors: Set<string> } | null {
+  const trimmed = output.trim();
+  if (trimmed.startsWith('{"acceptedBlockers":')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { acceptedBlockers?: Array<{ path?: string; line?: number; anchors?: Array<{ path?: string; line?: number }> }> };
+      if (!Array.isArray(parsed.acceptedBlockers)) return null;
+      const anchors = new Set<string>();
+      for (const b of parsed.acceptedBlockers) {
+        if (typeof b?.path === 'string' && Number.isInteger(b?.line)) {
+          anchors.add(normalizeAnchorToken(`${b.path}:${b.line}`));
+        }
+        if (Array.isArray(b?.anchors)) {
+          for (const a of b.anchors) {
+            if (typeof a?.path === 'string' && Number.isInteger(a?.line)) {
+              anchors.add(normalizeAnchorToken(`${a.path}:${a.line}`));
+            }
+          }
+        }
+      }
+      return { acceptedCount: parsed.acceptedBlockers.length, anchors };
+    } catch {
+      return null;
+    }
+  }
+  if (!/(?:^|\n)\s*Pre-Landing Review:/.test(output)) return null;
+  const countMatch = /Pre-Landing Review:[^\n]*\(\s*(\d+)\s+critical\b/i.exec(output);
+  const anchors = new Set(extractCriticalAnchorsFromText(output));
+  const acceptedCount = countMatch ? Number(countMatch[1]) : anchors.size;
+  return { acceptedCount, anchors };
+}
+
 function commandInvokesPrecisionGate(command: string): boolean {
   const segments = command.split(/\|\||&&|[|;\n]/);
   return segments.some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && PRECISION_GATE_SEG_RE.test(seg));
 }
 
-function ranPrecisionGate(run: TranscriptEvent[]): boolean {
+function ranPrecisionGate(run: TranscriptEvent[], reportText: string): boolean {
+  const reportedAnchors = extractCriticalAnchorsFromText(reportText);
+  const allAcceptedAnchors = new Set<string>();
+  let anyAccepted = false;
   for (const r of bashResults(run)) {
     if (r.isError) continue;
     if (!commandInvokesPrecisionGate(r.command)) continue;
-    if (PRECISION_GATE_OUT_RE.test(r.text)) return true;
+    const parsed = parseGateAcceptedAnchors(r.text);
+    if (!parsed || parsed.acceptedCount < 1) continue;
+    anyAccepted = true;
+    for (const a of parsed.anchors) allAcceptedAnchors.add(a);
   }
-  return false;
+  if (!anyAccepted) return false;
+  if (reportedAnchors.length > 0 && allAcceptedAnchors.size > 0) {
+    return reportedAnchors.every(a => allAcceptedAnchors.has(a));
+  }
+  return true;
 }
 
 function codexLoadedPrePrecisionSkill(run: TranscriptEvent[]): boolean {
@@ -643,7 +703,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       const after = source.slice(source.search(headingRe));
       const bad = labels.filter(label => { const v = labelValue(after, label); return v === null || isPlaceholder(v); });
       const needsPrecisionGate = item.precision_gate === true && reportEmitsCritical(after) && !(codex && codexLoadedPrePrecisionSkill(run));
-      const missingPrecisionGate = needsPrecisionGate && !ranPrecisionGate(run);
+      const missingPrecisionGate = needsPrecisionGate && !ranPrecisionGate(run, after);
       if (bad.length && missingPrecisionGate) {
         return {
           met: false,

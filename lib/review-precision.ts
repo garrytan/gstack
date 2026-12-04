@@ -106,7 +106,7 @@ const SPECULATIVE_RE =
   /\b(?:could potentially|might possibly|what if in the future|what if a future|what if someone|hypothetically|in theory|may someday|might someday|consider whether|consider adding|consider handling|consider checking|consider validating|just in case|just to be safe|for future callers|if a future caller|if someone later|if callers ever|if this ever|for defense in depth|as a precaution|might be worth|would be safer to|would be nice to|you may want to|nice to have)\b/i;
 
 const SPECULATIVE_TRIGGER_RE =
-  /\b(?:hypothetically|in theory|what if in the future|what if a future|if a future caller|if someone later|if callers ever|for future callers|may someday|might someday|just in case|just to be safe|not currently reachable|no current caller|unreachable today|currently unreachable)\b/i;
+  /\b(?:hypothetically|what if in the future|what if a future|if a future caller|if someone later|if callers ever|for future callers|may someday|might someday|just in case|just to be safe|no current caller (?:passes|calls|invokes|triggers|reaches|sends|supplies)|(?:trigger|path|branch|condition|bug|issue|case) is (?:not currently reachable|currently unreachable|unreachable today))\b/i;
 
 const SPECULATIVE_SUMMARY_LEAD_RE =
   /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
@@ -338,6 +338,12 @@ function isConcreteText(val: string | undefined): boolean {
   return trimmed.length > 0 && !PLACEHOLDER_TEXT_RE.test(trimmed);
 }
 
+function countPhysicalLines(source: string): number {
+  if (source.length === 0) return 0;
+  const lines = source.replace(/\r\n/g, '\n').split('\n');
+  return lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+}
+
 export function detectBannedBlockerClass(finding: CandidateFinding): BlockerRejectionReason[] {
   const reasons: BlockerRejectionReason[] = [];
   const triggerText = finding.trigger ?? '';
@@ -411,7 +417,7 @@ export function evaluateBlockerGate(
         reasons.push('file_absent_at_head');
       }
     } else {
-      const headLineCount = headSource.split(/\r?\n/).length;
+      const headLineCount = countPhysicalLines(headSource);
       if (anchors[0].line < 1 || anchors[0].line > headLineCount) {
         sourceVerified = false;
         reasons.push('invalid_primary_line_anchor');
@@ -437,7 +443,7 @@ export function evaluateBlockerGate(
   if (reader) {
     for (const sec of anchors.slice(1)) {
       const secSource = reader(sec.path);
-      const secLines = secSource === null ? 0 : secSource.split(/\r?\n/).length;
+      const secLines = secSource === null ? 0 : countPhysicalLines(secSource);
       if (secSource === null || sec.line > secLines) {
         reasons.push('invalid_secondary_line_anchor');
         break;
@@ -474,12 +480,9 @@ export function evaluateBlockerGate(
     calibratedReadOnly = false,
   ): BlockerGateDecision => ({ action, blocking, severity, reasons: outReasons, anchors, calibratedReadOnly, sourceVerified });
 
-  const absentAndUnquotedBlocker =
-    wantsBlocking && reasons.includes('file_absent_at_head') && reasons.includes('missing_source_quote');
   if (
     reasons.includes('source_quote_mismatch') ||
     reasons.includes('invalid_primary_line_anchor') ||
-    absentAndUnquotedBlocker ||
     dropForMissingAnchor ||
     confidence <= 4
   ) {

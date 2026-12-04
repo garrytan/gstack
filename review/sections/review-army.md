@@ -29,6 +29,8 @@ TEST_FW=""
 [ -f go.mod ] && TEST_FW="go-test"
 [ -f pubspec.yaml ] && TEST_FW="dart-test" && grep -qsE '^ +sdk: *.?flutter' pubspec.yaml && TEST_FW="flutter-test"
 echo "TEST_FW: ${TEST_FW:-unknown}"
+echo "CHANGED_PATHS: $CHANGED_PATHS"
+[ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true
 ```
 
 ### Read specialist hit rates (adaptive gating)
@@ -39,7 +41,7 @@ echo "TEST_FW: ${TEST_FW:-unknown}"
 
 ### Select specialists
 
-Right-size dispatch to concrete risk triggers on the changed files. When present, run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS"` (adding matching `--scope KEY=VAL` flags) to compute the exact set; otherwise apply these rules directly:
+Right-size dispatch to concrete risk triggers on the changed files. Use the `gstack-review-precision select` output printed in the scope step above (or rerun it with those printed `DIFF_LINES`, `CHANGED_PATHS`, and `SCOPE_*` values); if the helper is absent, apply these rules directly:
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (adversarial review), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
@@ -102,7 +104,7 @@ Every other specialist, including Testing, reads the full diff with fixtures.
 5. Instructions:
 
 "You are a specialist code reviewer. Read the checklist at {checklist path}, then run
-`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"` to get the full diff. Apply the checklist against the diff.
+`DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE"` to get the full diff. Apply the checklist against the diff.
 
 `NO FINDINGS` alone is the expected, complete result for a clean diff; never invent an item. Otherwise output one JSON object per finding per line, 400 words at most:
 {\"severity\":\"CRITICAL|INFORMATIONAL\",\"confidence\":N,\"path\":\"file\",\"line\":N,\"category\":\"category\",\"summary\":\"description\",\"fix\":\"recommended fix\",\"fingerprint\":\"path:line:category\",\"specialist\":\"name\"}
@@ -275,7 +277,7 @@ The Red Team subagent receives:
 
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are a red team reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
-MISSED. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"`, read them as that fixture handling says, and look for gaps.
+MISSED. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff --name-status "$DIFF_BASE"`, read them as that fixture handling says, and look for gaps.
 Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."

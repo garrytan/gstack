@@ -1283,6 +1283,8 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
       expect(doc).toContain('REQUIRED if `CRITICAL >= 1`');
+      expect(doc).toContain('--contributor');
+      expect(doc).toContain('Steps 4–5');
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('precision_gate: true');
@@ -1677,20 +1679,79 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(outOfRangeLineNoQuote.action).toBe('drop');
     expect(outOfRangeLineNoQuote.reasons).toContain('invalid_primary_line_anchor');
 
-    // Nonexistent file with no quote MUST drop cleanly instead of leaking into needs_evidence as CRITICAL
-    const phantomFileNoQuote = evaluateBlockerGate(
+    // Deleted/absent file at HEAD with no quote stays needs_evidence (blocking: false) so real deleted-file findings are verified, never silently dropped or accepted as blocking
+    const absentFileNoQuote = evaluateBlockerGate(
       {
-        path: 'src/does-not-exist.ts',
+        path: 'src/deleted-module.ts',
         line: 12,
         severity: 'CRITICAL',
         blocking: true,
         confidence: 9,
-        summary: 'Hallucinated crash in nonexistent file.',
+        summary: 'PR deletes module still imported by callers.',
       },
       { repoRoot: repo },
     );
-    expect(phantomFileNoQuote.action).toBe('drop');
-    expect(phantomFileNoQuote.reasons).toContain('file_absent_at_head');
+    expect(absentFileNoQuote.action).toBe('needs_evidence');
+    expect(absentFileNoQuote.blocking).toBe(false);
+    expect(absentFileNoQuote.reasons).toContain('file_absent_at_head');
+    expect(absentFileNoQuote.reasons).toContain('missing_source_quote');
+
+    // Newline-terminated file physical line count must NOT treat trailing \n as an extra line
+    fs.writeFileSync(path.join(repo, 'src', 'one-line.ts'), 'export const x = 1;\n');
+    const phantomTrailingLine = evaluateBlockerGate(
+      {
+        path: 'src/one-line.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Returns wrong value on export.',
+        quote: 'export const x = 1;',
+        trigger: 'Import x from src/one-line.ts',
+        executionTrace: 'Caller reads x and gets wrong value.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(phantomTrailingLine.action).toBe('drop');
+    expect(phantomTrailingLine.reasons).toContain('invalid_primary_line_anchor');
+
+    // Concrete traces mentioning "no current caller checks" or unreachable failure path MUST stay keep_blocking
+    const noCallerChecksBug = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Throws TypeError on empty cache lookup.',
+        quote: 'const offset = page * limit;',
+        trigger: 'Call paginate when cache is empty.',
+        executionTrace: 'load() returns undefined on empty cache; no current caller checks it, so x.y throws TypeError.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(noCallerChecksBug.action).toBe('keep_blocking');
+    expect(noCallerChecksBug.blocking).toBe(true);
+
+    const unreachableCommitBug = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Early return skips commit and causes data loss.',
+        quote: 'const offset = page * limit;',
+        trigger: 'Write path runs with default flags.',
+        executionTrace: 'Write exits before commit, making the commit currently unreachable and losing the write.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(unreachableCommitBug.action).toBe('keep_blocking');
+    expect(unreachableCommitBug.blocking).toBe(true);
   });
 
   test('right-sizes <=300-line diffs to risk-matched specialists while preserving full >300-line dispatch', () => {

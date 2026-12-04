@@ -51,7 +51,7 @@ Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_br
 ## Step 1: Check branch
 1. On base with no diff: print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (no `.git/`: skip).
 2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`. Skip fetch if offline.
-3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (skip if absent); on `CONTRIBUTOR_MODE: on`, log in 5.8.
+3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (pass `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 & log in 5.8.
 
 ## Step 1.5: Scope Drift Detection
 {{SECTION:plan-completion}}
