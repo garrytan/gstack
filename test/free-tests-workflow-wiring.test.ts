@@ -260,10 +260,11 @@ describe('free-tests workflow wiring', () => {
       expect(version, name).toBeLessThan(cache);
       expect(cache, name).toBeLessThan(install);
       expect(retry, name).toBe(install + 1);
-      for (const step of [steps[install], steps[retry]]) {
+      for (const [step, lockCmd] of [[steps[install], 'bash scripts/ci-apt-lock.sh wait'], [steps[retry], 'bash scripts/ci-apt-lock.sh reclaim-retry']] as const) {
         expect(step['timeout-minutes'], name).toBe(5);
         expect(step.run.trim().split('\n'), name).toEqual([
           'if [ "$SYSTEM_PACKAGES" = success ]; then npx playwright install chromium; exit; fi',
+          lockCmd,
           'if [ "$SYSTEM_PACKAGES" = failure ]; then sudo dpkg --configure -a || true; sudo apt-get update; sudo apt-get install -f -y; fi',
           'npx playwright install --with-deps chromium',
         ]);
@@ -290,6 +291,9 @@ describe('free-tests workflow wiring', () => {
       const keep = at((step: any) => step.id === 'apt_keep');
       const save = keep + 1;
       expect(steps[config].run, name).toContain('DPkg::Lock::Timeout "240";');
+      expect(steps[config].run, name).toContain('Acquire::http::Timeout "30";');
+      expect(steps[config].run, name).toContain('Acquire::https::Timeout "30";');
+      expect(steps[config].run, name).toContain('Acquire::Retries "2";');
       expect(steps[config].run, name).toContain('APT::Keep-Downloaded-Packages "true";');
       expect(steps[base].run, name).toContain("dpkg-query -W -f='${binary:Package}=${Version}\\n' | sha256sum");
       expect(steps[restore].uses, name).toStartWith('actions/cache/restore@');
@@ -298,7 +302,10 @@ describe('free-tests workflow wiring', () => {
       expect(steps[base].run, name).toContain(')-playwright-$PLAYWRIGHT_VERSION" >> "$GITHUB_OUTPUT"');
       expect(steps[restore].with, name).toEqual({ path: '~/.cache/gstack-apt-debs', key: '${{ steps.apt_base.outputs.cache_key }}' });
       expect(steps[offline].if, name).toBe("steps.apt_cache.outputs.cache-hit == 'true'");
-      expect(steps[offline].run, name).toBe('sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb');
+      expect(steps[offline].run.trim().split('\n'), name).toEqual([
+        'bash scripts/ci-apt-lock.sh wait',
+        'sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb',
+      ]);
       expect(steps[keep].if, name).toBe("steps.apt_cache.outputs.cache-hit != 'true'");
       expect(steps[keep].run, name).toContain('cp /var/cache/apt/archives/*.deb ~/.cache/gstack-apt-debs/');
       expect(steps[save].uses, name).toStartWith('actions/cache/save@');
@@ -325,6 +332,98 @@ describe('free-tests workflow wiring', () => {
       expect(steps.filter((step: any) => /dpkg --configure|apt-get install -f/.test(step.run ?? '')).length, name).toBe(2);
     }
   });
+
+  test.skipIf(process.platform !== 'linux' || !Bun.which('bash') || !Bun.which('fuser'))('ci-apt-lock waits on held locks and reclaims only orphaned apt-get holders of lists/lock (run 47257776808)', async () => {
+    const script = path.resolve(import.meta.dir, '..', 'scripts', 'ci-apt-lock.sh');
+    const sleepBin = Bun.which('sleep');
+    expect(sleepBin).toBeTruthy();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-apt-lock-'));
+    const children: ReturnType<typeof Bun.spawn>[] = [];
+    const waitForReady = async (readyFile: string, pid: number, expectedComm?: string) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(readyFile)) {
+          if (!expectedComm) return;
+          try {
+            if (fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim() === expectedComm) return;
+          } catch {}
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`holder ${pid} did not reach ready state (${expectedComm ?? 'any'})`);
+    };
+    try {
+      const listsLock = path.join(dir, 'lists-lock');
+      const dpkgLock = path.join(dir, 'dpkg-lock');
+      fs.writeFileSync(listsLock, '');
+      fs.writeFileSync(dpkgLock, '');
+
+      // Copy sleep under exact basenames so Linux sets /proc/<pid>/comm cleanly.
+      const fakeApt = path.join(dir, 'apt-get');
+      const fakeDpkg = path.join(dir, 'dpkg');
+      fs.copyFileSync(sleepBin!, fakeApt);
+      fs.copyFileSync(sleepBin!, fakeDpkg);
+      fs.chmodSync(fakeApt, 0o755);
+      fs.chmodSync(fakeDpkg, 0o755);
+
+      const baseEnv = {
+        ...process.env,
+        GSTACK_APT_LOCK_FILES: `${listsLock}:${dpkgLock}`,
+        GSTACK_APT_LISTS_LOCK: listsLock,
+        GSTACK_APT_LOCK_SUDO: '',
+        GSTACK_APT_LOCK_POLL_SECS: '0.1',
+        GSTACK_APT_LOCK_RECLAIM_SECS: '2',
+      };
+
+      // 1. wait blocks until a transient holder releases dpkgLock (deterministic via release marker + stderr).
+      const ready1 = path.join(dir, 'ready-1');
+      const released1 = path.join(dir, 'released-1');
+      const transient = Bun.spawn(
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; "$3" 0.4; : > "$4"; exec 9>&-', '_', dpkgLock, ready1, fakeDpkg, released1],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
+      children.push(transient);
+      await waitForReady(ready1, transient.pid);
+      const waited = spawnSync('bash', [script, 'wait'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 });
+      expect(waited.status, waited.stderr).toBe(0);
+      expect(fs.existsSync(released1)).toBe(true);
+      expect(waited.stderr).toContain(`waiting for ${dpkgLock}`);
+      expect(waited.stderr).toContain('apt/dpkg locks released');
+      await transient.exited;
+
+      // 2. reclaim-retry terminates a stuck apt-get holding lists/lock and succeeds.
+      const ready2 = path.join(dir, 'ready-2');
+      const stuckApt = Bun.spawn(
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready2, fakeApt],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
+      children.push(stuckApt);
+      await waitForReady(ready2, stuckApt.pid, 'apt-get');
+      const reclaimed = spawnSync('bash', [script, 'reclaim-retry'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 });
+      expect(reclaimed.status, reclaimed.stderr).toBe(0);
+      expect(reclaimed.stderr).toContain('sending SIGTERM to stale apt holder');
+      expect(await stuckApt.exited).not.toBe(0);
+
+      // 3. reclaim-retry NEVER kills a non-apt process (e.g. dpkg) holding lists/lock; it waits and times out cleanly.
+      const ready3 = path.join(dir, 'ready-3');
+      const activeDpkg = Bun.spawn(
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready3, fakeDpkg],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
+      children.push(activeDpkg);
+      await waitForReady(ready3, activeDpkg.pid, 'dpkg');
+      const refused = spawnSync('bash', [script, 'reclaim-retry'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '1' }, encoding: 'utf8', timeout: 10_000 });
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('timed out after 1s waiting for');
+      expect(activeDpkg.exitCode).toBeNull();
+    } finally {
+      for (const c of children) {
+        if (c.exitCode === null) c.kill('SIGKILL');
+        await c.exited;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test('test jobs give PR and dispatch runs the local main that push runs get from checkout (#3237)', () => {
     const jobs = (Bun.YAML.parse(source) as any).jobs;
