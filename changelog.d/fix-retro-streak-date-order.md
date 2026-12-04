@@ -1,0 +1,1 @@
+- `/retro` no longer reports a live commit streak as broken when a rebased or cherry-picked commit sits on top of the branch with an older author date. The streak now counts from the newest commit day instead of the first line `git log` prints. Contributed by @Barack-zero-to-one
