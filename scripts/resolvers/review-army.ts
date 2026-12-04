@@ -35,7 +35,7 @@ STACK=""
 [ -f Cargo.toml ] && STACK="\${STACK}rust "
 [ -f pubspec.yaml ] && STACK="\${STACK}dart "
 echo "STACK: \${STACK:-unknown}"
-DIFF_BASE=$(git merge-base origin/<base> HEAD)
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)\nCHANGED_PATHS=$(git diff "$DIFF_BASE" --name-only | paste -sd, -)'}
 DIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
 echo "DIFF_LINES: $DIFF_LINES"
 # Detect test framework
@@ -46,7 +46,9 @@ TEST_FW=""
 { [ -f pytest.ini ] || [ -f conftest.py ]; } && TEST_FW="pytest"
 [ -f go.mod ] && TEST_FW="go-test"
 [ -f pubspec.yaml ] && TEST_FW="dart-test" && grep -qsE '^ +sdk: *.?flutter' pubspec.yaml && TEST_FW="flutter-test"
-echo "TEST_FW: \${TEST_FW:-unknown}"
+echo "TEST_FW: \${TEST_FW:-unknown}"${isShip ? '' : `
+echo "CHANGED_PATHS: $CHANGED_PATHS"
+[ -x ${ctx.paths.binDir}/gstack-review-precision ] && ${ctx.paths.binDir}/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=\${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=\${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=\${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=\${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=\${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=\${SCOPE_STATE_MACHINE:-unknown}" || true`}
 \`\`\`
 
 ### Read specialist hit rates (adaptive gating)
@@ -55,7 +57,7 @@ echo "TEST_FW: \${TEST_FW:-unknown}"
 ${ctx.paths.binDir}/gstack-specialist-stats 2>/dev/null || true
 \`\`\`
 
-### Select specialists
+${isShip ? `### Select specialists
 
 Select specialists from the scope signals above.
 
@@ -63,7 +65,7 @@ Select specialists from the scope signals above.
 1. **Testing** — read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
 2. **Maintainability** — read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
 
-**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the ${isShip ? 'core/design-lite' : 'core'} findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
+**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core/design-lite findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
 **Conditional (dispatch when its scope signal is true):**
 3. **Security** — if SCOPE_AUTH=true, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
@@ -72,7 +74,25 @@ Select specialists from the scope signals above.
 6. **API Contract** — if SCOPE_API=true. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
 7. **Design** — if SCOPE_FRONTEND=true. Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
 8. **Simplification** — if DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.
+9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.` : `### Select specialists
+
+Right-size dispatch to concrete risk triggers on the changed files. Use the \`gstack-review-precision select\` output printed in the scope step above (or rerun it with those printed \`DIFF_LINES\`, \`CHANGED_PATHS\`, and \`SCOPE_*\` values); if the helper is absent, apply these rules directly:
+
+**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
+
+**Pure docs diff (DIFF_LINES <= 200):** Dispatch \`0\` specialists (\`Dispatching 0 specialists: none.\`). If \`DIFF_LINES > 200\`, dispatch \`red-team\` only.
+
+**Small/focused diffs (50 <= DIFF_LINES <= 300):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus \`red-team\` per \`DIFF_LINES > 200\`.
+
+1. **Testing** — non-doc code diff \`>= 50\` lines. Read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
+2. **Maintainability** — opt-in advisory only (\`--maintainability\` or \`--all-specialists\`; \`blocking: no\`). Read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
+3. **Security** — if SCOPE_AUTH=true or auth/token/session/secret/permission/shell/guard/policy/webhook paths changed (on \`DIFF_LINES > 300\`, also if SCOPE_BACKEND=true). Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
+4. **Performance** — only if query/cache/pool/worker/queue/stream/database/repository/store/loader/search/perf hot-path files changed (not generic SCOPE_BACKEND or SCOPE_FRONTEND). Read \`${ctx.paths.skillRoot}/review/specialists/performance.md\`
+5. **Data Migration** — if SCOPE_MIGRATIONS=true or migration/schema/SQL paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/data-migration.md\`
+6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
+7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed. Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
+8. **Simplification** — advisory-only (\`blocking: no\`): only if non-doc code \`DIFF_LINES > 300\` (or \`--simplification\`). Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
+9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.`}
 
 ### Adaptive gating
 
@@ -96,7 +116,9 @@ Only names go on that line. When DIFF_LINES > 200, name \`red-team\` there too (
  * `$RANGE_BASE` reference there would silently fall back to the whole branch.
  */
 function diffBase(ctx: TemplateContext): string {
-  return ctx.skillName === 'ship' ? 'DIFF_BASE=<diff-base>' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD)';
+  return ctx.skillName === 'ship'
+    ? 'DIFF_BASE=<diff-base>'
+    : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)';
 }
 
 function generateSpecialistDispatch(ctx: TemplateContext): string {

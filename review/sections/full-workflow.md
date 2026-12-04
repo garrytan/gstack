@@ -21,6 +21,8 @@ DIFF_BASE=$(git merge-base origin/<base> HEAD)
 git diff "$DIFF_BASE"
 ```
 
+If `origin/<base>` does not exist locally (offline or local-only repository), fall back to `git merge-base <base> HEAD`.
+
 1. Save the printed REVIEW_START for this core candidate before reading its diff.
 2. Each re-review captures a new token before reading, never at log time. After an
    edited pass, start the next with `--start review --fix-range`: it prints
@@ -220,10 +222,9 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
-Apply both checklist passes in order: CRITICAL, then INFORMATIONAL. Respect its suppressions.
-CRITICAL is the blocking floor (docs/review-policy.md): a finding that would fail a
-test, break production, or lose data or secrets. Everything else is INFORMATIONAL and
-never earns another pass. `NO FINDINGS` is a complete result from any reviewer.
+Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
+Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, auth/guard/validation/safety bypass, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
+`INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1`. `NO FINDINGS` is a complete result from any reviewer.
 
 **Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary bypass or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
@@ -410,7 +411,7 @@ Suppress only when all conditions hold: the user skipped the same unchanged find
 Matching explicitly skipped shared-code advice requires the complete procedure below.
 Failed/unknown eligibility requires fresh source review, never ordinary suppression.
 
-> **STOP.** Before reusing explicitly skipped shared-code advice (Step 5.0), Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
+> **STOP.** Before Step 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 If N > 0, print once: "Suppressed N findings from prior reviews (previously skipped by user)"; do not repeat the items. Otherwise skip the summary.

@@ -51,6 +51,8 @@ export interface ContractItem {
   pass?: string;
   /** selected_specialists_dispatched: when a Bash result prints marker with N over over, names are required too, listed on the line or not. */
   large_diff?: { marker: string; over: number; names: string[] };
+  /** report_labels: when true, emitting any CRITICAL finding requires a non-error gstack-review-precision gate Bash run. */
+  precision_gate?: boolean;
   fix?: string;
   summary?: string;
 }
@@ -119,6 +121,8 @@ export const DEFAULT_MATCHERS = {
   codexModeSkip: 'CODEX_MODE:',
 } as const;
 
+const PRECISION_GATE_COMMAND = 'gstack-review-precision';
+
 /**
  * A marker as a pattern: literal text, case-insensitive, any run of spaces matching any whitespace, and a whole-word
  * N matching a number (the first one captured as count). The names are the rest of that line.
@@ -166,6 +170,12 @@ export function validateContract(raw: unknown): { contract: Contract } | { error
       }
       out.labels = item.labels.map((l: string) => l.trim());
     }
+    if (item.precision_gate !== undefined) {
+      if (out.kind !== 'report_labels' || typeof item.precision_gate !== 'boolean') {
+        return { error: `${id}: precision_gate applies only to report_labels and must be a boolean` };
+      }
+      out.precision_gate = item.precision_gate;
+    }
     if (out.kind === 'agent_dispatch' && !out.match) return { error: `${id}: agent_dispatch needs match` };
     if (out.task_name !== undefined && out.kind !== 'agent_dispatch') return { error: `${id}: task_name applies only to agent_dispatch` };
     if (out.task_name !== undefined && !TASK_NAME.test(out.task_name)) return { error: `${id}: task_name must match ${TASK_NAME}` };
@@ -192,7 +202,7 @@ export function validateContract(raw: unknown): { contract: Contract } | { error
 export function itemSummary(item: ContractItem): string {
   if (item.summary) return item.summary;
   switch (item.kind) {
-    case 'report_labels': return `a ${item.heading} with ${(item.labels ?? []).join(', ')}`;
+    case 'report_labels': return `a ${item.heading} with ${(item.labels ?? []).join(', ')}${item.precision_gate ? ' (plus gstack-review-precision gate when CRITICAL >= 1)' : ''}`;
     case 'selected_specialists_dispatched': return 'one Agent dispatch per selected specialist';
     case 'agent_dispatch': return `an Agent dispatch matching /${item.match}/`;
     case 'outside_voice': return `gstack-outside-voice's own ${item.pass} status line, or the preflight's non-ready CODEX_MODE line`;
@@ -556,13 +566,214 @@ function bashScopeValue(run: TranscriptEvent[], key: string): string | null {
 interface ItemCheck { met: boolean; detail: string; fix: string }
 
 /** Bash tool results in a run, by tool_use id: only a command's own output, never assistant text or a file the model read. */
-function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: string }> {
-  const results = new Map(run.filter((e): e is ToolResult => e.kind === 'tool_result').map(e => [e.id, e.text]));
+function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: string; isError: boolean }> {
+  const results = new Map(run.filter((e): e is ToolResult => e.kind === 'tool_result').map(e => [e.id, e]));
   return run.flatMap(e => {
     const command = bashCommand(e);
-    const text = command === null ? undefined : results.get((e as ToolUse).id);
-    return command === null || text === undefined ? [] : [{ command, text }];
+    const res = command === null ? undefined : results.get((e as ToolUse).id);
+    return command === null || res === undefined ? [] : [{ command, text: res.text, isError: res.isError }];
   });
+}
+
+const REPORT_HEADER_COUNT_RE = /(?:^|\n)[ \t#>*_-]*(?:\*\*|__)?Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*(?:\n(?![ \t>*_-]*(?:\*\*|__)?\[INFORMATIONAL\])[^\n]{0,120})?\b([1-9]\d*)\s+critical\b(?!\s+(?:path|section|regression|note)\b)/i;
+const REPORT_PAREN_COUNT_RE = /\(\s*([1-9]\d*)\s+critical\b/i;
+const REPORT_JSON_CRITICAL_RE = /(?:"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b|"critical"\s*:\s*[1-9]\d*\b)/i;
+const CRITICAL_LEAD_LINE_RE = /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL[ \t]*(?:(?:\*\*|__)?[ \t]*[:—–-]|[:—–-][ \t]*(?:\*\*|__)?)[ \t]*(.*)$/i;
+const ZERO_CRITICAL_VALUE_RE = /^(?:(?:none|n\/a)\b|0(?:\s|$|\s+(?:critical|blocking|issues?|findings?|blockers?)\b)|no\s+(?:critical|blocking|issues?|findings?|blockers?)\b)/i;
+const INFORMATIONAL_LINE_RE = /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[INFORMATIONAL\]|\bblocking\s*:\s*no\b/i;
+const PRECISION_GATE_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+gate(?:\s|$)/;
+const PRECISION_GATE_ECHO_SEG_RE = /^\s*(?:echo|printf)\b/;
+const PATH_LINE_RE = /(?:^|[\s(`"'`])((?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+|\.?[A-Za-z0-9_-]+\.[A-Za-z0-9]+:\d+)/g;
+
+function stripInlineCode(line: string): string {
+  return line.replace(/`[^`]*`/g, ' ');
+}
+
+function isCriticalLeadLine(line: string): boolean {
+  const m = CRITICAL_LEAD_LINE_RE.exec(line);
+  if (!m) return false;
+  const cleaned = m[1]!
+    .trim()
+    .replace(/^(?:\*\*|__)+/, '')
+    .trim()
+    .replace(/(?:\*\*|__)+$/, '')
+    .trim()
+    .replace(/^\(([^()]+)\)[.!;:]*$/, '$1')
+    .trim();
+  if (!cleaned) return false;
+  return !ZERO_CRITICAL_VALUE_RE.test(cleaned);
+}
+
+function isCriticalFindingLine(line: string): boolean {
+  if (INFORMATIONAL_LINE_RE.test(line)) return false;
+  const clean = stripInlineCode(line);
+  return (
+    /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]/i.test(clean) ||
+    /\((?:[^)\n]*,\s*)?blocking\s*:\s*yes\b/i.test(clean) ||
+    /^(?:[ \t>*_-]|\d+\.)*blocking\s*:\s*yes\b/i.test(clean) ||
+    isCriticalLeadLine(clean)
+  );
+}
+
+const REPORT_ZERO_HEADER_RE = /(?:Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*\(\s*0\s+critical\b|Pre-Landing Review(?:\*\*|__)?[ \t]*:[ \t]*No issues found\b)/i;
+
+function scanReportLines(reportText: string): {
+  headerCriticalCount: number;
+  findingAnchors: Array<string | null>;
+  jsonCriticalCount: number;
+} {
+  let headerCriticalCount = 0;
+  const headerMatch = REPORT_HEADER_COUNT_RE.exec(reportText);
+  if (headerMatch?.[1]) headerCriticalCount = Math.max(headerCriticalCount, Number(headerMatch[1]));
+  const hasExplicitZeroHeader = REPORT_ZERO_HEADER_RE.test(reportText);
+
+  const findingAnchors: Array<string | null> = [];
+  let jsonCriticalCount = 0;
+  let inCodeFence = false;
+  for (const line of reportText.split('\n')) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || /^(?:\{\s*"|\[\s*\{)/.test(trimmed)) {
+      if (!hasExplicitZeroHeader && REPORT_JSON_CRITICAL_RE.test(trimmed)) {
+        const sevCount = trimmed.match(/"severity"\s*:\s*"CRITICAL"/gi)?.length ?? 0;
+        const blkCount = trimmed.match(/"blocking"\s*:\s*true\b/gi)?.length ?? 0;
+        const critNum = /"critical"\s*:\s*([1-9]\d*)\b/i.exec(trimmed);
+        jsonCriticalCount += Math.max(sevCount, blkCount, critNum ? Number(critNum[1]) : 0, 1);
+      }
+      continue;
+    }
+    if (!INFORMATIONAL_LINE_RE.test(line)) {
+      const parenMatch = REPORT_PAREN_COUNT_RE.exec(stripInlineCode(line));
+      if (parenMatch?.[1]) headerCriticalCount = Math.max(headerCriticalCount, Number(parenMatch[1]));
+    }
+    if (!isCriticalFindingLine(line)) continue;
+    PATH_LINE_RE.lastIndex = 0;
+    const first = PATH_LINE_RE.exec(line);
+    findingAnchors.push(first?.[1] ? normalizeAnchorToken(first[1]) : null);
+  }
+  return { headerCriticalCount, findingAnchors, jsonCriticalCount };
+}
+
+export function reportEmitsCritical(reportText: string): boolean {
+  const { headerCriticalCount, findingAnchors, jsonCriticalCount } = scanReportLines(reportText);
+  return headerCriticalCount > 0 || findingAnchors.length > 0 || jsonCriticalCount > 0;
+}
+
+function normalizeAnchorToken(raw: string): string {
+  return raw.replace(/^\.\//, '').replace(/\\/g, '/');
+}
+
+function extractBalancedJsonObject(text: string, start: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function parseGateAcceptedAnchors(output: string): { acceptedCount: number; anchorCounts: Map<string, number> } | null {
+  const jsonStart = /\{\s*"acceptedBlockers"\s*:/.exec(output);
+  if (jsonStart) {
+    const rawObj = extractBalancedJsonObject(output, jsonStart.index);
+    if (rawObj) {
+      try {
+        const parsed = JSON.parse(rawObj) as { acceptedBlockers?: Array<{ path?: string; line?: number; anchors?: Array<{ path?: string; line?: number }> }> };
+        if (!Array.isArray(parsed.acceptedBlockers)) return null;
+        const anchorCounts = new Map<string, number>();
+        for (const b of parsed.acceptedBlockers) {
+          const perBlocker = new Set<string>();
+          if (typeof b?.path === 'string' && Number.isInteger(b?.line)) {
+            perBlocker.add(normalizeAnchorToken(`${b.path}:${b.line}`));
+          }
+          if (Array.isArray(b?.anchors)) {
+            for (const a of b.anchors) {
+              if (typeof a?.path === 'string' && Number.isInteger(a?.line)) {
+                perBlocker.add(normalizeAnchorToken(`${a.path}:${a.line}`));
+              }
+            }
+          }
+          for (const tok of perBlocker) anchorCounts.set(tok, (anchorCounts.get(tok) ?? 0) + 1);
+        }
+        return { acceptedCount: parsed.acceptedBlockers.length, anchorCounts };
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (!/(?:^|\n)\s*Pre-Landing Review:/.test(output)) return null;
+  const countMatch = /Pre-Landing Review:[^\n]*\(\s*(\d+)\s+critical\b/i.exec(output);
+  const { findingAnchors } = scanReportLines(output);
+  const anchorCounts = new Map<string, number>();
+  for (const a of findingAnchors) {
+    if (a) anchorCounts.set(a, (anchorCounts.get(a) ?? 0) + 1);
+  }
+  const acceptedCount = countMatch ? Number(countMatch[1]) : findingAnchors.length;
+  return { acceptedCount, anchorCounts };
+}
+
+function commandInvokesPrecisionGate(command: string): boolean {
+  const segments = command.split(/\|\||&&|[|;\n]/);
+  return segments.some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && PRECISION_GATE_SEG_RE.test(seg));
+}
+
+function ranPrecisionGate(run: TranscriptEvent[], reportText: string): boolean {
+  const { headerCriticalCount, findingAnchors, jsonCriticalCount } = scanReportLines(reportText);
+  const reportedCount = Math.max(findingAnchors.length, headerCriticalCount, jsonCriticalCount, 1);
+  const reportedAnchorCounts = new Map<string, number>();
+  for (const a of findingAnchors) {
+    if (a) reportedAnchorCounts.set(a, (reportedAnchorCounts.get(a) ?? 0) + 1);
+  }
+  for (const r of bashResults(run)) {
+    if (r.isError) continue;
+    if (!commandInvokesPrecisionGate(r.command)) continue;
+    const parsed = parseGateAcceptedAnchors(r.text);
+    if (!parsed || parsed.acceptedCount < reportedCount) continue;
+    if (reportedAnchorCounts.size > 0 && parsed.anchorCounts.size > 0) {
+      let allMatched = true;
+      for (const [anchor, need] of reportedAnchorCounts) {
+        if ((parsed.anchorCounts.get(anchor) ?? 0) < need) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (!allMatched) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function codexLoadedPrePrecisionSkill(run: TranscriptEvent[]): boolean {
+  for (const e of run) {
+    if (e.kind !== 'tool_result' && e.kind !== 'meta') continue;
+    if (e.text.includes('## Done means') && /Pre-Landing Review/i.test(e.text)) {
+      return !e.text.includes(PRECISION_GATE_COMMAND);
+    }
+  }
+  return false;
 }
 
 /** The largest N a Bash result printed on a line matching marker (a marker with N), or null when none did. */
@@ -593,9 +804,32 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       if (!source) return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
       const after = source.slice(source.search(headingRe));
       const bad = labels.filter(label => { const v = labelValue(after, label); return v === null || isPlaceholder(v); });
-      return bad.length
-        ? { met: false, detail: `${heading} lacks a real value for ${bad.join(', ')}`, fix: item.fix ?? `fill ${bad.join(', ')} in the ${heading} with real values` }
-        : { met: true, detail: `${heading} has all ${labels.length} labels`, fix: '' };
+      const needsPrecisionGate = item.precision_gate === true && reportEmitsCritical(after) && !(codex && codexLoadedPrePrecisionSkill(run));
+      const missingPrecisionGate = needsPrecisionGate && !ranPrecisionGate(run, after);
+      if (bad.length && missingPrecisionGate) {
+        return {
+          met: false,
+          detail: `${heading} lacks a real value for ${bad.join(', ')} and reports CRITICAL findings without running gstack-review-precision gate`,
+          fix: item.fix ?? `fill ${bad.join(', ')} in the ${heading} and pipe candidate findings JSONL to gstack-review-precision gate --repo . --format text`,
+        };
+      }
+      if (bad.length) {
+        return { met: false, detail: `${heading} lacks a real value for ${bad.join(', ')}`, fix: item.fix ?? `fill ${bad.join(', ')} in the ${heading} with real values` };
+      }
+      if (missingPrecisionGate) {
+        return {
+          met: false,
+          detail: `${heading} reports CRITICAL findings without running gstack-review-precision gate`,
+          fix: item.fix ?? `pipe candidate findings JSONL to gstack-review-precision gate --repo . --format text before finalizing the ${heading}`,
+        };
+      }
+      return {
+        met: true,
+        detail: needsPrecisionGate
+          ? `${heading} has all ${labels.length} labels and ran gstack-review-precision gate`
+          : `${heading} has all ${labels.length} labels`,
+        fix: '',
+      };
     }
     case 'selected_specialists_dispatched': {
       const markerText = item.marker ?? DEFAULT_MATCHERS.specialistSelection;
