@@ -5,17 +5,19 @@
  * on private repositories and their releases, commits, issues, pull requests, and files. When a
  * play link is explicitly marked `login_gated: true` and an unauthenticated GET gets 404 on an
  * `https://github.com/...` URL, this module verifies the specific target through authenticated
- * `gh api` (with `git ls-remote` fallback for repository roots and `.git` URLs when `gh` is
- * unavailable or unauthenticated). Missing targets, unknown subpaths, spoofed hosts, non-HTTPS
- * URLs, and unauthenticated environments all fail closed with static, non-secret error messages:
- * raw `gh`/`git` stdout and stderr are never copied into receipts or user-visible errors.
+ * `gh api` pinned to `github.com` (allowing a local `github.com` proxy only when `--hostname
+ * github.com` is unauthenticated and the returned `html_url` still belongs to `https://github.com`,
+ * with `git ls-remote` fallback for repository roots and `.git` URLs when `gh` is unavailable or
+ * unauthenticated). Missing targets, unfinished release assets, unknown subpaths, spoofed hosts,
+ * non-HTTPS URLs, and unauthenticated environments all fail closed with static, non-secret error
+ * messages: raw `gh`/`git` stdout and stderr are never copied into receipts or user-visible errors.
  */
 import { spawnSync } from './spawn-sync';
 
 export const GITHUB_PROBE_TIMEOUT_MS = 15_000;
 const MAX_URL_LENGTH = 2048;
 const MAX_PATH_SEGMENTS = 64;
-const MAX_REF_SPLITS = 4;
+const MAX_CANDIDATE_REFS = 4;
 
 const CONTROL_OR_BACKSLASH = /[\x00-\x1f\x7f\\]/;
 const ENCODED_FORBIDDEN = /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i;
@@ -59,12 +61,13 @@ export type ParseGitHubResult =
   | { ok: false; kind: 'not-github' | 'invalid' | 'unsupported'; error: string };
 
 export const defaultProbeCommandRunner: ProbeCommandRunner = (cmd, args, timeoutMs) => {
+  const { GH_HOST: _ignoredGhHost, ...restEnv } = process.env;
   const r = spawnSync(cmd, args, {
     encoding: 'utf8',
     timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
-      ...process.env,
+      ...restEnv,
       GIT_TERMINAL_PROMPT: '0',
       GH_PROMPT_DISABLED: '1',
       GCM_INTERACTIVE: 'never',
@@ -108,7 +111,7 @@ export function parseGitHubUrl(rawUrl: string): ParseGitHubResult {
     if (!rawSeg || rawSeg === '.' || rawSeg === '..') return { ok: false, kind: 'invalid', error: 'invalid GitHub URL path segment' };
     let decoded: string;
     try { decoded = decodeURIComponent(rawSeg); } catch { return { ok: false, kind: 'invalid', error: 'invalid GitHub URL path segment' }; }
-    if (!decoded || decoded === '.' || decoded === '..' || CONTROL_OR_BACKSLASH.test(decoded) || decoded.includes('/') || decoded.includes('?') || decoded.includes('#')) {
+    if (!decoded || decoded === '.' || decoded === '..' || CONTROL_OR_BACKSLASH.test(decoded) || decoded.includes('/')) {
       return { ok: false, kind: 'invalid', error: 'invalid GitHub URL path segment' };
     }
     segs.push(decoded);
@@ -166,6 +169,8 @@ export function parseGitHubUrl(rawUrl: string): ParseGitHubResult {
 }
 
 type GhFailureKind = 'unavailable' | 'unauthenticated' | 'not-found' | 'forbidden' | 'timeout' | 'error';
+type GhApiResponse = { ok: true; stdout: string } | { ok: false; kind: GhFailureKind; error: string };
+interface GhHostState { preferProxy: boolean }
 
 function classifyGhFailure(r: ProbeCommandResult): { kind: GhFailureKind; error: string } {
   if (r.errorCode === 'ENOENT') return { kind: 'unavailable', error: 'authenticated GitHub probe unavailable (gh not installed)' };
@@ -183,21 +188,52 @@ function classifyGhFailure(r: ProbeCommandResult): { kind: GhFailureKind; error:
   return { kind: 'error', error: 'authenticated GitHub probe failed' };
 }
 
+function runGhApi(argsAfterApi: string[], runner: ProbeCommandRunner, timeoutMs: number, hostState: GhHostState): GhApiResponse {
+  if (!hostState.preferProxy) {
+    const pinned = runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', ...argsAfterApi], timeoutMs);
+    if (pinned.status === 0) return { ok: true, stdout: pinned.stdout };
+    const failure = classifyGhFailure(pinned);
+    if (failure.kind !== 'unauthenticated') return { ok: false, kind: failure.kind, error: failure.error };
+    hostState.preferProxy = true;
+  }
+  const proxied = runner('gh', ['api', '--method', 'GET', ...argsAfterApi], timeoutMs);
+  if (proxied.status === 0) return { ok: true, stdout: proxied.stdout };
+  const failure = classifyGhFailure(proxied);
+  return { ok: false, kind: failure.kind, error: failure.error };
+}
+
 const encodePathSegments = (segments: string[]) => segments.map(encodeURIComponent).join('/');
+
+function verifyHtmlUrl(htmlUrl: unknown): { ok: true } | { ok: false; error: string } {
+  if (typeof htmlUrl !== 'string' || !htmlUrl.trim()) {
+    return { ok: false, error: 'authenticated GitHub probe returned unreadable response' };
+  }
+  if (!isGitHubHttpsUrl(htmlUrl.trim())) {
+    return { ok: false, error: 'authenticated GitHub probe host mismatch' };
+  }
+  return { ok: true };
+}
 
 function matchReleaseAsset(stdout: string, expectedAsset: string): GitHubProbeResult {
   let parsed: unknown;
-  try { parsed = JSON.parse(stdout || '[]'); } catch {
+  try { parsed = JSON.parse(stdout || '{}'); } catch {
     return { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' };
   }
-  if (!Array.isArray(parsed)) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' };
   }
-  const found = parsed.some(item => {
+  const release = parsed as { html_url?: unknown; assets?: unknown };
+  const hostCheck = verifyHtmlUrl(release.html_url);
+  if (!hostCheck.ok) return { live: false, status: 404, error: hostCheck.error };
+  if (!Array.isArray(release.assets)) {
+    return { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' };
+  }
+  const found = release.assets.some(item => {
     if (!item || typeof item !== 'object') return false;
-    const rec = item as { name?: unknown; url?: unknown };
+    const rec = item as { name?: unknown; state?: unknown; url?: unknown };
+    if (rec.state !== 'uploaded') return false;
     if (typeof rec.name === 'string' && rec.name === expectedAsset) return true;
-    if (typeof rec.url === 'string') {
+    if (typeof rec.url === 'string' && isGitHubHttpsUrl(rec.url)) {
       try {
         const last = new URL(rec.url).pathname.split('/').pop();
         if (last && decodeURIComponent(last) === expectedAsset) return true;
@@ -208,38 +244,108 @@ function matchReleaseAsset(stdout: string, expectedAsset: string): GitHubProbeRe
   return found ? { live: true, status: 200, via: 'gh-api' } : { live: false, status: 404, error: 'GitHub release asset not found' };
 }
 
+function checkContentsAtRef(
+  target: Extract<ParsedGitHubTarget, { kind: 'blob' | 'tree' }>,
+  ref: string,
+  pathSegs: string[],
+  runner: ProbeCommandRunner,
+  timeoutMs: number,
+  hostState: GhHostState,
+): { outcome: 'not-found' } | { outcome: 'done'; result: GitHubProbeResult } {
+  const base = `repos/${target.owner}/${target.repo}/contents`;
+  const endpoint = pathSegs.length > 0
+    ? `${base}/${encodePathSegments(pathSegs)}?ref=${encodeURIComponent(ref)}`
+    : `${base}?ref=${encodeURIComponent(ref)}`;
+  const res = runGhApi([
+    '-H', 'Accept: application/vnd.github.object',
+    endpoint,
+    '--jq', '{type: (if type == "array" then "dir" else (.type // "") end), html_url: (if type == "array" then (.[0].html_url // "") else (.html_url // "") end)}',
+  ], runner, timeoutMs, hostState);
+  if (!res.ok) {
+    if (res.kind === 'not-found') return { outcome: 'not-found' };
+    return { outcome: 'done', result: { live: false, status: 404, error: res.error } };
+  }
+  let obj: unknown;
+  try { obj = JSON.parse(res.stdout || '{}'); } catch {
+    return { outcome: 'done', result: { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' } };
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { outcome: 'done', result: { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' } };
+  }
+  const rec = obj as { type?: unknown; html_url?: unknown };
+  const hostCheck = verifyHtmlUrl(rec.html_url);
+  if (!hostCheck.ok) return { outcome: 'done', result: { live: false, status: 404, error: hostCheck.error } };
+  const contentType = typeof rec.type === 'string' ? rec.type.trim() : '';
+  if (target.kind === 'blob') {
+    if (contentType === 'file' || contentType === 'symlink' || contentType === 'submodule') {
+      return { outcome: 'done', result: { live: true, status: 200, via: 'gh-api' } };
+    }
+    if (contentType === 'dir') {
+      return { outcome: 'done', result: { live: false, status: 404, error: 'private GitHub blob path is not a file' } };
+    }
+    return { outcome: 'done', result: { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' } };
+  }
+  if (contentType === 'dir' || contentType === 'submodule') {
+    return { outcome: 'done', result: { live: true, status: 200, via: 'gh-api' } };
+  }
+  if (contentType === 'file' || contentType === 'symlink') {
+    return { outcome: 'done', result: { live: false, status: 404, error: 'private GitHub tree path is not a directory' } };
+  }
+  return { outcome: 'done', result: { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' } };
+}
+
+function matchingRefCandidates(
+  target: Extract<ParsedGitHubTarget, { kind: 'blob' | 'tree' }>,
+  namespace: 'heads' | 'tags',
+  runner: ProbeCommandRunner,
+  timeoutMs: number,
+  hostState: GhHostState,
+): { ok: true; refs: string[] } | { ok: false; error: string } {
+  const prefix = `refs/${namespace}/`;
+  const endpoint = `repos/${target.owner}/${target.repo}/git/matching-refs/${namespace}/${encodeURIComponent(target.rest[0]!)}/${encodeURIComponent(target.rest[1]!)}`;
+  const res = runGhApi([endpoint, '--jq', `[.[]? | .ref | sub("^${prefix}"; "")]`], runner, timeoutMs, hostState);
+  if (!res.ok) {
+    if (res.kind === 'not-found') return { ok: true, refs: [] };
+    return { ok: false, error: res.error };
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(res.stdout || '[]'); } catch {
+    return { ok: false, error: 'authenticated GitHub probe returned unreadable response' };
+  }
+  if (!Array.isArray(parsed)) return { ok: false, error: 'authenticated GitHub probe returned unreadable response' };
+  const maxRefSegs = target.kind === 'blob' ? target.rest.length - 1 : target.rest.length;
+  const matched = parsed
+    .filter((r): r is string => typeof r === 'string' && r.includes('/'))
+    .map(r => ({ ref: r, segs: r.split('/') }))
+    .filter(({ segs }) => segs.length >= 2 && segs.length <= maxRefSegs && segs.every((s, idx) => s === target.rest[idx]))
+    .sort((a, b) => b.segs.length - a.segs.length)
+    .map(({ ref }) => ref);
+  return { ok: true, refs: [...new Set(matched)].slice(0, MAX_CANDIDATE_REFS) };
+}
+
 function probeContents(
   target: Extract<ParsedGitHubTarget, { kind: 'blob' | 'tree' }>,
   runner: ProbeCommandRunner,
   timeoutMs: number,
+  hostState: GhHostState,
 ): GitHubProbeResult {
-  const maxRefLen = Math.min(target.kind === 'blob' ? target.rest.length - 1 : target.rest.length, MAX_REF_SPLITS);
-  for (let refLen = 1; refLen <= maxRefLen; refLen++) {
-    const ref = target.rest.slice(0, refLen).join('/');
-    const pathSegs = target.rest.slice(refLen);
-    const base = `repos/${target.owner}/${target.repo}/contents`;
-    const endpoint = pathSegs.length > 0
-      ? `${base}/${encodePathSegments(pathSegs)}?ref=${encodeURIComponent(ref)}`
-      : `${base}?ref=${encodeURIComponent(ref)}`;
-    const r = runner('gh', [
-      'api', '--method', 'GET',
-      '-H', 'Accept: application/vnd.github.object',
-      endpoint,
-      '--jq', 'if type == "array" then "dir" else (.type // "") end',
-    ], timeoutMs);
-    if (r.status === 0) {
-      const contentType = r.stdout.trim();
-      if (target.kind === 'blob') {
-        if (contentType === 'file' || contentType === 'symlink' || contentType === 'submodule') return { live: true, status: 200, via: 'gh-api' };
-        if (contentType === 'dir') return { live: false, status: 404, error: 'private GitHub blob path is not a file' };
-        return { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' };
-      }
-      if (contentType === 'dir' || contentType === 'submodule') return { live: true, status: 200, via: 'gh-api' };
-      if (contentType === 'file' || contentType === 'symlink') return { live: false, status: 404, error: 'private GitHub tree path is not a directory' };
-      return { live: false, status: 404, error: 'authenticated GitHub probe returned unreadable response' };
+  const first = checkContentsAtRef(target, target.rest[0]!, target.rest.slice(1), runner, timeoutMs, hostState);
+  if (first.outcome === 'done') return first.result;
+
+  const canHaveSlashRef = target.kind === 'blob' ? target.rest.length >= 3 : target.rest.length >= 2;
+  if (!canHaveSlashRef) return { live: false, status: 404, error: 'private GitHub target not found' };
+
+  const tried = new Set<string>([target.rest[0]!]);
+  for (const namespace of ['heads', 'tags'] as const) {
+    const candidates = matchingRefCandidates(target, namespace, runner, timeoutMs, hostState);
+    if (!candidates.ok) return { live: false, status: 404, error: candidates.error };
+    for (const ref of candidates.refs) {
+      if (tried.has(ref)) continue;
+      tried.add(ref);
+      const refSegCount = ref.split('/').length;
+      const attempt = checkContentsAtRef(target, ref, target.rest.slice(refSegCount), runner, timeoutMs, hostState);
+      if (attempt.outcome === 'done') return attempt.result;
     }
-    const failure = classifyGhFailure(r);
-    if (failure.kind !== 'not-found') return { live: false, status: 404, error: failure.error };
   }
   return { live: false, status: 404, error: 'private GitHub target not found' };
 }
@@ -269,22 +375,25 @@ export function probePrivateGitHubLink(
   const parsed = parseGitHubUrl(url);
   if (!parsed.ok) return { live: false, status: 404, error: parsed.error };
   const target = parsed.target;
+  const hostState: GhHostState = { preferProxy: false };
 
-  if (target.kind === 'blob' || target.kind === 'tree') return probeContents(target, runner, timeoutMs);
+  if (target.kind === 'blob' || target.kind === 'tree') return probeContents(target, runner, timeoutMs, hostState);
 
   if (target.kind === 'release-download' || target.kind === 'release-latest-download') {
     const endpoint = target.kind === 'release-latest-download'
       ? `repos/${target.owner}/${target.repo}/releases/latest`
       : `repos/${target.owner}/${target.repo}/releases/tags/${encodePathSegments(target.tagSegments)}`;
-    const r = runner('gh', ['api', '--method', 'GET', endpoint, '--jq', '[.assets[]? | {name, url: .browser_download_url}]'], timeoutMs);
-    if (r.status === 0) return matchReleaseAsset(r.stdout, target.asset);
-    return { live: false, status: 404, error: classifyGhFailure(r).error };
+    const res = runGhApi([endpoint, '--jq', '{html_url: (.html_url // ""), assets: [.assets[]? | {name, state, url: .browser_download_url}]}'], runner, timeoutMs, hostState);
+    if (res.ok) return matchReleaseAsset(res.stdout, target.asset);
+    return { live: false, status: 404, error: res.error };
   }
 
   let endpoint: string;
   switch (target.kind) {
-    case 'repo': endpoint = `repos/${target.owner}/${target.repo}`; break;
-    case 'releases': endpoint = `repos/${target.owner}/${target.repo}/releases?per_page=1`; break;
+    case 'repo':
+    case 'releases':
+      endpoint = `repos/${target.owner}/${target.repo}`;
+      break;
     case 'release-latest': endpoint = `repos/${target.owner}/${target.repo}/releases/latest`; break;
     case 'release-tag': endpoint = `repos/${target.owner}/${target.repo}/releases/tags/${encodePathSegments(target.tagSegments)}`; break;
     case 'commit': endpoint = `repos/${target.owner}/${target.repo}/commits/${target.sha}`; break;
@@ -292,11 +401,13 @@ export function probePrivateGitHubLink(
     case 'pull': endpoint = `repos/${target.owner}/${target.repo}/pulls/${target.number}`; break;
   }
 
-  const r = runner('gh', ['api', '--method', 'GET', endpoint, '--silent'], timeoutMs);
-  if (r.status === 0) return { live: true, status: 200, via: 'gh-api' };
-  const failure = classifyGhFailure(r);
-  if (target.kind === 'repo' && (failure.kind === 'unavailable' || failure.kind === 'unauthenticated')) {
-    return probeGitFallback(target.owner, target.repo, failure.kind, runner, timeoutMs);
+  const res = runGhApi([endpoint, '--jq', '.html_url // ""'], runner, timeoutMs, hostState);
+  if (res.ok) {
+    const hostCheck = verifyHtmlUrl(res.stdout);
+    return hostCheck.ok ? { live: true, status: 200, via: 'gh-api' } : { live: false, status: 404, error: hostCheck.error };
   }
-  return { live: false, status: 404, error: failure.error };
+  if (target.kind === 'repo' && (res.kind === 'unavailable' || res.kind === 'unauthenticated')) {
+    return probeGitFallback(target.owner, target.repo, res.kind, runner, timeoutMs);
+  }
+  return { live: false, status: 404, error: res.error };
 }
