@@ -2,6 +2,7 @@ import type { HistoryPullRequest, HistoryRun } from '../../github-actions-histor
 import type { JobAttemptMetric } from '../github';
 import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
 import type { SavingsAttributor } from './attribution';
+import { classifyReuseRunAttempt } from './ci03-runtime-cache';
 
 const MIN_MERGED_PRS = 5;
 
@@ -52,14 +53,21 @@ export function runCi02RedundantPrRuns(
   }
 
   const reuseSet = new Set(reuseJobs.map((s) => s.toLowerCase()));
-  const reusedRunIds = new Set<number>();
   const metricsByRun = new Map<number, JobAttemptMetric[]>();
+  const byAttempt = new Map<string, JobAttemptMetric[]>();
   for (const m of jobMetrics) {
     const arr = metricsByRun.get(m.runId) ?? [];
     arr.push(m);
     metricsByRun.set(m.runId, arr);
-    if (reuseSet.has(m.jobName.toLowerCase()) && m.conclusion === 'success') {
-      reusedRunIds.add(m.runId);
+    const ak = `${m.runId}:${m.runAttempt}`;
+    const att = byAttempt.get(ak) ?? [];
+    att.push(m);
+    byAttempt.set(ak, att);
+  }
+  const reusedRunIds = new Set<number>();
+  for (const jobs of byAttempt.values()) {
+    if (classifyReuseRunAttempt(jobs, reuseSet) === 'hit') {
+      reusedRunIds.add(jobs[0]!.runId);
     }
   }
 
@@ -88,6 +96,7 @@ export function runCi02RedundantPrRuns(
     let redundantRunsCount = 0;
     let redundantUsd = 0;
     let redundantMin = 0;
+    const redundantMetrics: JobAttemptMetric[] = [];
 
     for (const prRuns of byPr.values()) {
       const sorted = [...prRuns].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
@@ -99,7 +108,7 @@ export function runCi02RedundantPrRuns(
           for (const m of metricsByRun.get(ex.id) ?? []) {
             redundantUsd += m.estimatedUsd * m.weight;
             redundantMin += m.minutes * m.weight;
-            attributor?.claimJob(m, 'CI-02');
+            redundantMetrics.push(m);
           }
         }
       }
@@ -107,6 +116,7 @@ export function runCi02RedundantPrRuns(
 
     const ratio = totalDispatches / byPr.size;
     if (ratio <= thresholds.redundant_pr_dispatch_max) continue;
+    for (const m of redundantMetrics) attributor?.claimJob(m, 'CI-02');
 
     const severity = ratio > 2.0 ? 'high' : 'medium';
     findings.push({

@@ -29,6 +29,7 @@ export interface LiveVmAuditResult {
   summary: CheckSummary;
   findings: Finding[];
   sourceFailed: boolean;
+  incompleteAge?: boolean;
   error?: string;
 }
 
@@ -98,6 +99,11 @@ function computeAgeHours(vm: LiveVmRecord, nowMs: number): number | null {
     const ms = Date.parse(vm.created_at);
     if (Number.isFinite(ms)) return Math.max(0, (nowMs - ms) / 3_600_000);
   }
+  const epochMatch = vm.name.match(/^ubirun-(?:[a-z][a-z0-9]{0,30}-)?(\d{10})(?:-|$)/);
+  if (epochMatch) {
+    const epochMs = Number.parseInt(epochMatch[1]!, 10) * 1000;
+    if (Number.isFinite(epochMs)) return Math.max(0, (nowMs - epochMs) / 3_600_000);
+  }
   return null;
 }
 
@@ -160,10 +166,15 @@ export function runCi09bLiveVms(opts: LiveVmAuditOptions): LiveVmAuditResult {
   const nowMs = opts.nowMs ?? Date.parse(`${opts.todayIsoDate}T23:59:59Z`);
   const maxAgeHours = opts.thresholds.vm_age_max_hours;
   const findings: Finding[] = [];
+  let unknownAgeCount = 0;
 
   for (const vm of [...vms].sort((a, b) => a.name.localeCompare(b.name))) {
     const ageHours = computeAgeHours(vm, nowMs);
-    if (ageHours === null || ageHours <= maxAgeHours) continue;
+    if (ageHours === null) {
+      unknownAgeCount++;
+      continue;
+    }
+    if (ageHours <= maxAgeHours) continue;
     const keepUntil = keeps?.get(vm.name.toLowerCase());
     if (keeps && keepUntil && keepUntil >= opts.todayIsoDate) continue;
 
@@ -190,14 +201,18 @@ export function runCi09bLiveVms(opts: LiveVmAuditOptions): LiveVmAuditResult {
     });
   }
 
+  const ageSuffix = unknownAgeCount > 0
+    ? ` (${unknownAgeCount} VM(s) lacked age_hours/created_at/epoch metadata; age audit incomplete)`
+    : '';
   return {
     summary: {
       id: 'CI-09b',
-      status: findings.length > 0 ? 'findings' : 'pass',
+      status: findings.length > 0 ? 'findings' : (unknownAgeCount > 0 ? 'unverified' : 'pass'),
       findings_count: findings.length,
-      note: `Inspected ${vms.length} running VM(s)${keeps ? ' with --keep-file' : ' (age-only; no --keep-file)'}.`,
+      note: `Inspected ${vms.length} running VM(s)${keeps ? ' with --keep-file' : ' (age-only; no --keep-file)'}${ageSuffix}.`,
     },
     findings,
     sourceFailed: false,
+    incompleteAge: unknownAgeCount > 0,
   };
 }

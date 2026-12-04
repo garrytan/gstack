@@ -132,6 +132,17 @@ export function runCi05Runtime(
       findings: [],
     };
   }
+  if (!collected.passAComplete) {
+    return {
+      summary: {
+        id: 'CI-05',
+        status: 'unverified',
+        findings_count: 0,
+        note: 'Pass-A burst runs were truncated before completion; free-standard concurrency headroom is unverified.',
+      },
+      findings: [],
+    };
+  }
 
   const byWf = new Map<string, { usd: number; mins: number; metrics: JobAttemptMetric[]; labels: Set<string> }>();
   for (const m of collected.jobMetrics) {

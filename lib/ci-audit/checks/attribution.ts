@@ -12,6 +12,7 @@ const PRECEDENCE: Readonly<Record<string, number>> = {
 
 export interface AttributionClaim {
   checkId: CheckId;
+  repo: string;
   minutes: number;
   usd: number;
 }
@@ -20,6 +21,7 @@ export interface AttributionClaim {
 export class SavingsAttributor {
   private readonly jobClaims = new Map<string, AttributionClaim>();
   private readonly surchargeByCheck = new Map<string, number>();
+  private readonly surchargeByRepo = new Map<string, number>();
   private readonly observedTotalUsd: number;
   private readonly observedTotalMinutes: number;
 
@@ -43,13 +45,14 @@ export class SavingsAttributor {
       const newPrio = PRECEDENCE[checkId] ?? 99;
       if (newPrio >= oldPrio) return;
     }
-    this.jobClaims.set(metric.jobAttemptId, { checkId, minutes: mins, usd });
+    this.jobClaims.set(metric.jobAttemptId, { checkId, repo: metric.repo, minutes: mins, usd });
   }
 
   /** Record billing-CSV rate surcharge delta (CI-01), kept separate from runtime job minutes to avoid double-counting. */
-  claimSurchargeUsd(checkId: CheckId, extraUsd: number): void {
+  claimSurchargeUsd(checkId: CheckId, extraUsd: number, repo?: string): void {
     if (!Number.isFinite(extraUsd) || extraUsd <= 0) return;
     this.surchargeByCheck.set(checkId, (this.surchargeByCheck.get(checkId) ?? 0) + extraUsd);
+    if (repo) this.surchargeByRepo.set(repo, (this.surchargeByRepo.get(repo) ?? 0) + extraUsd);
   }
 
   summarize(): {
@@ -57,9 +60,13 @@ export class SavingsAttributor {
     deduplicatedSavingsMinutes: number;
     byCheckUsd: Record<string, number>;
     byCheckMinutes: Record<string, number>;
+    byRepoUsd: Record<string, number>;
+    byRepoMinutes: Record<string, number>;
   } {
     const byCheckUsd: Record<string, number> = {};
     const byCheckMinutes: Record<string, number> = {};
+    const byRepoUsd: Record<string, number> = {};
+    const byRepoMinutes: Record<string, number> = {};
     let totalUsd = 0;
     let totalMin = 0;
 
@@ -67,33 +74,35 @@ export class SavingsAttributor {
       byCheckUsd[checkId] = (byCheckUsd[checkId] ?? 0) + surcharge;
       totalUsd += surcharge;
     }
+    for (const [repo, surcharge] of this.surchargeByRepo.entries()) {
+      byRepoUsd[repo] = (byRepoUsd[repo] ?? 0) + surcharge;
+    }
     for (const claim of this.jobClaims.values()) {
       byCheckUsd[claim.checkId] = (byCheckUsd[claim.checkId] ?? 0) + claim.usd;
       byCheckMinutes[claim.checkId] = (byCheckMinutes[claim.checkId] ?? 0) + claim.minutes;
+      byRepoUsd[claim.repo] = (byRepoUsd[claim.repo] ?? 0) + claim.usd;
+      byRepoMinutes[claim.repo] = (byRepoMinutes[claim.repo] ?? 0) + claim.minutes;
       totalUsd += claim.usd;
       totalMin += claim.minutes;
     }
 
-    if (this.observedTotalUsd > 0 && totalUsd > this.observedTotalUsd) {
-      const scale = this.observedTotalUsd / totalUsd;
-      for (const k of Object.keys(byCheckUsd)) byCheckUsd[k] = Number((byCheckUsd[k]! * scale).toFixed(2));
-      totalUsd = this.observedTotalUsd;
-    } else {
-      for (const k of Object.keys(byCheckUsd)) byCheckUsd[k] = Number(byCheckUsd[k]!.toFixed(2));
-    }
-    if (this.observedTotalMinutes > 0 && totalMin > this.observedTotalMinutes) {
-      const scale = this.observedTotalMinutes / totalMin;
-      for (const k of Object.keys(byCheckMinutes)) byCheckMinutes[k] = Number((byCheckMinutes[k]! * scale).toFixed(2));
-      totalMin = this.observedTotalMinutes;
-    } else {
-      for (const k of Object.keys(byCheckMinutes)) byCheckMinutes[k] = Number(byCheckMinutes[k]!.toFixed(2));
-    }
+    const usdScale = this.observedTotalUsd > 0 && totalUsd > this.observedTotalUsd ? this.observedTotalUsd / totalUsd : 1;
+    if (usdScale < 1) totalUsd = this.observedTotalUsd;
+    for (const k of Object.keys(byCheckUsd)) byCheckUsd[k] = Number((byCheckUsd[k]! * usdScale).toFixed(2));
+    for (const k of Object.keys(byRepoUsd)) byRepoUsd[k] = Number((byRepoUsd[k]! * usdScale).toFixed(2));
+
+    const minScale = this.observedTotalMinutes > 0 && totalMin > this.observedTotalMinutes ? this.observedTotalMinutes / totalMin : 1;
+    if (minScale < 1) totalMin = this.observedTotalMinutes;
+    for (const k of Object.keys(byCheckMinutes)) byCheckMinutes[k] = Number((byCheckMinutes[k]! * minScale).toFixed(2));
+    for (const k of Object.keys(byRepoMinutes)) byRepoMinutes[k] = Number((byRepoMinutes[k]! * minScale).toFixed(2));
 
     return {
       deduplicatedSavingsUsd: Number(totalUsd.toFixed(2)),
       deduplicatedSavingsMinutes: Number(totalMin.toFixed(2)),
       byCheckUsd,
       byCheckMinutes,
+      byRepoUsd,
+      byRepoMinutes,
     };
   }
 }

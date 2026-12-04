@@ -154,25 +154,13 @@ export function resolveGitHubToken(explicitToken?: string): string {
   if (res.error) {
     const errCode = (res.error as NodeJS.ErrnoException).code;
     if (errCode === 'ENOENT') {
-      throw new CiAuditError(
-        'CI_AUDIT_GH_MISSING',
-        3,
-        'Neither GH_TOKEN nor the GitHub CLI (gh) is available. Install gh or run export GH_TOKEN=... with read-only actions and contents access.',
-      );
+      throw new CiAuditError('CI_AUDIT_GH_MISSING', 3, 'Neither GH_TOKEN nor the GitHub CLI (gh) is available. Install gh or run export GH_TOKEN=... with read-only actions and contents access.');
     }
-    throw new CiAuditError(
-      'CI_AUDIT_GH_UNAUTHENTICATED',
-      3,
-      `Failed to read token from gh CLI (${res.error.message}). Run gh auth login or export GH_TOKEN=....`,
-    );
+    throw new CiAuditError('CI_AUDIT_GH_UNAUTHENTICATED', 3, `Failed to read token from gh CLI (${res.error.message}). Run gh auth login or export GH_TOKEN=....`);
   }
   const token = (res.stdout ?? '').trim();
   if (res.status !== 0 || !token) {
-    throw new CiAuditError(
-      'CI_AUDIT_GH_UNAUTHENTICATED',
-      3,
-      'GitHub API authentication is missing or expired. Run gh auth login or set export GH_TOKEN=... with read-only actions and contents access.',
-    );
+    throw new CiAuditError('CI_AUDIT_GH_UNAUTHENTICATED', 3, 'GitHub API authentication is missing or expired. Run gh auth login or set export GH_TOKEN=... with read-only actions and contents access.');
   }
   return token;
 }
@@ -223,36 +211,30 @@ export class FetchGitHubTransport implements HistoryTransport {
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       const remainingDeadline = this.deadlineMs - this.nowMs();
       if (remainingDeadline <= 0) {
-        throw new CiAuditError(
-          'CI_AUDIT_TRUNCATED',
-          4,
-          'GitHub API collection reached --deadline-s before finishing; raise --deadline-s or pass --allow-partial.',
-          '--deadline-s',
-        );
+        throw new CiAuditError('CI_AUDIT_TRUNCATED', 4, 'GitHub API collection reached --deadline-s before finishing; raise --deadline-s or pass --allow-partial.', '--deadline-s');
       }
       const timeoutMs = Math.max(250, Math.min(opts?.timeoutMs ?? this.perRequestTimeoutMs, remainingDeadline));
       let res: Response;
+      let text: string;
       try {
         res = await this.fetchFn(url, {
           method: 'GET',
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${this.token}`,
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'gstack-ci-audit',
-          },
+          headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${this.token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'gstack-ci-audit' },
           signal: AbortSignal.timeout(timeoutMs),
         });
+        text = await res.text();
       } catch (err) {
+        const errName = (err as Error)?.name ?? '';
+        const deadlineHit = this.nowMs() >= this.deadlineMs
+          || ((errName === 'TimeoutError' || errName === 'AbortError') && this.nowMs() + 250 >= this.deadlineMs);
+        if (deadlineHit) {
+          throw new CiAuditError('CI_AUDIT_TRUNCATED', 4, 'GitHub API collection reached --deadline-s mid-request; raise --deadline-s or pass --allow-partial.', '--deadline-s');
+        }
         if (attempt < this.maxRetries && this.nowMs() + 1000 < this.deadlineMs) {
           await this.sleepFn(Math.min(500 * (attempt + 1), Math.max(0, this.deadlineMs - this.nowMs())));
           continue;
         }
-        throw new CiAuditError(
-          'CI_AUDIT_GH_API_ERROR',
-          3,
-          `GitHub API GET /${cleanPath} failed (${(err as Error).message}); any previously cached pages remain reusable on retry.`,
-        );
+        throw new CiAuditError('CI_AUDIT_GH_API_ERROR', 3, `GitHub API GET /${cleanPath} failed (${(err as Error).message}); any previously cached pages remain reusable on retry.`);
       }
 
       const headers: Record<string, string> = {};
@@ -262,8 +244,6 @@ export class FetchGitHubTransport implements HistoryTransport {
       if (Number.isFinite(remHdr)) this.remaining = remHdr;
       const rstHdr = Number(headers['x-ratelimit-reset']);
       if (Number.isFinite(rstHdr)) this.resetAtMs = rstHdr * 1000;
-
-      const text = await res.text();
       let data: unknown = null;
       if (text.trim()) {
         try { data = JSON.parse(text); } catch { data = text; }
@@ -394,6 +374,10 @@ function normalizeJob(raw: any, runId: number, runAttempt: number, workflowName:
 }
 
 /** Adaptive disjoint UTC bisection down to 1s with 2,500-clamp-safe leaf sums. */
+export function isDeadlineTruncated(err: unknown): boolean {
+  return err instanceof CiAuditError && err.code === 'CI_AUDIT_TRUNCATED';
+}
+
 export async function collectWorkflowRunsBisected(
   transport: HistoryTransport,
   opts: CollectRunsOptions,
@@ -430,7 +414,15 @@ export async function collectWorkflowRunsBisected(
     const createdQ = encodeURIComponent(`${segStartIso}..${segEndIso}`);
     const baseQuery = `repos/${opts.repo}/actions/workflows/${encodeURIComponent(String(opts.workflowId))}/runs?status=completed&per_page=${GITHUB_PAGE_SIZE}&created=${createdQ}`;
     listCallsUsed++;
-    const page1 = await transport.getJson(`${baseQuery}&page=1`);
+    let page1: TransportResponse;
+    try { page1 = await transport.getJson(`${baseQuery}&page=1`); } catch (err) {
+      if (isDeadlineTruncated(err)) {
+        truncationFlags.add('--deadline-s');
+        uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: 'deadline' });
+        continue;
+      }
+      throw err;
+    }
     const body1 = (page1.data ?? {}) as { total_count?: number; workflow_runs?: any[] };
     const reportedTotal = typeof body1.total_count === 'number' ? body1.total_count : 0;
     const runs1 = Array.isArray(body1.workflow_runs) ? body1.workflow_runs : [];
@@ -465,7 +457,16 @@ export async function collectWorkflowRunsBisected(
         break;
       }
       listCallsUsed++;
-      const pRes = await transport.getJson(`${baseQuery}&page=${page}`);
+      let pRes: TransportResponse;
+      try { pRes = await transport.getJson(`${baseQuery}&page=${page}`); } catch (err) {
+        if (isDeadlineTruncated(err)) {
+          truncationFlags.add('--deadline-s');
+          uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPath, start_iso: segStartIso, end_iso: segEndIso, reason: 'deadline', reported_total_count: reportedTotal, fetched_count: fetchedInLeaf });
+          abortedMidLeaf = true;
+          break;
+        }
+        throw err;
+      }
       const pBody = (pRes.data ?? {}) as { workflow_runs?: any[] };
       const pRuns = Array.isArray(pBody.workflow_runs) ? pBody.workflow_runs : [];
       for (const r of pRuns) {
@@ -558,9 +559,13 @@ export async function collectJobsForRuns(
           break;
         }
         jobCallsUsed++;
-        const res = await transport.getJson(
-          `repos/${opts.repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
-        );
+        let res: TransportResponse;
+        try {
+          res = await transport.getJson(`repos/${opts.repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=${GITHUB_PAGE_SIZE}&page=${page}`);
+        } catch (err) {
+          if (isDeadlineTruncated(err)) { stoppedReason = 'deadline'; truncationFlags.add('--deadline-s'); attemptTruncated = true; runComplete = false; break; }
+          throw err;
+        }
         const body = (res.data ?? {}) as { jobs?: any[] };
         const pageJobs = Array.isArray(body.jobs) ? body.jobs : [];
         for (const j of pageJobs) jobs.push(normalizeJob(j, run.id, attempt, run.name));
@@ -637,44 +642,49 @@ export class GitHubActionsHistoryClient {
     return out;
   }
 
-  /** Preflight per-workflow per_page=1 probe to estimate required API calls and guard rate limits. */
+  /** Preflight per-workflow per_page=1 probe bounded by --max-list-calls and --deadline-s. */
   async preflightWorkflowCounts(
     repo: string,
     workflows: HistoryWorkflow[],
     startIso: string,
     endIso: string,
     maxJobCalls: number,
-  ): Promise<{ countsByWorkflowId: Map<number, number>; plannedCalls: number; remaining: number | null }> {
+    budgetOpts?: { maxListCalls?: number; deadlineMs?: number; nowMs?: () => number },
+  ): Promise<{ countsByWorkflowId: Map<number, number>; plannedCalls: number; remaining: number | null; listCallsUsed: number; truncated: boolean; truncationFlags: string[]; uncoveredRanges: UncoveredRangeSummary[] }> {
     const createdQ = encodeURIComponent(`${startIso}..${endIso}`);
     const countsByWorkflowId = new Map<number, number>();
+    const truncationFlags = new Set<string>();
+    const uncoveredRanges: UncoveredRangeSummary[] = [];
+    const maxList = budgetOpts?.maxListCalls ?? Number.POSITIVE_INFINITY;
+    const deadlineMs = budgetOpts?.deadlineMs ?? Number.POSITIVE_INFINITY;
+    const nowMs = budgetOpts?.nowMs ?? (() => Date.now());
+    let listCallsUsed = 0;
     let plannedListCalls = 0;
 
     await runWithConcurrency(workflows, DEFAULT_CONCURRENCY, async (wf) => {
-      const res = await this.transport.getJson(
-        `repos/${repo}/actions/workflows/${wf.id}/runs?status=completed&per_page=1&created=${createdQ}`,
-      );
-      const body = (res.data ?? {}) as { total_count?: number };
-      const count = typeof body.total_count === 'number' ? body.total_count : 0;
-      countsByWorkflowId.set(wf.id, count);
-      if (count > 0) {
-        plannedListCalls += Math.max(1, Math.ceil(Math.min(count, 2500) / GITHUB_PAGE_SIZE));
+      if (nowMs() >= deadlineMs) { truncationFlags.add('--deadline-s'); uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: 'deadline' }); return; }
+      if (listCallsUsed >= maxList) { truncationFlags.add('--max-list-calls'); uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: 'list_call_cap' }); return; }
+      listCallsUsed++;
+      try {
+        const res = await this.transport.getJson(`repos/${repo}/actions/workflows/${wf.id}/runs?status=completed&per_page=1&created=${createdQ}`);
+        const count = typeof (res.data as any)?.total_count === 'number' ? (res.data as any).total_count : 0;
+        countsByWorkflowId.set(wf.id, count);
+        if (count > 0) plannedListCalls += Math.max(1, Math.ceil(Math.min(count, 2500) / GITHUB_PAGE_SIZE));
+      } catch (err) {
+        if (isDeadlineTruncated(err)) { truncationFlags.add('--deadline-s'); uncoveredRanges.push({ repo, workflow: wf.path, start_iso: startIso, end_iso: endIso, reason: 'deadline' }); return; }
+        throw err;
       }
     });
 
     const totalDetected = [...countsByWorkflowId.values()].reduce((s, n) => s + n, 0);
-    const plannedJobCalls = Math.min(totalDetected, maxJobCalls);
-    const plannedCalls = plannedListCalls + plannedJobCalls + 4;
+    const plannedCalls = plannedListCalls + Math.min(totalDetected, maxJobCalls) + 4;
     const snap = this.transport.getRateLimitSnapshot?.();
     const remaining = snap?.remaining ?? null;
     if (remaining !== null && remaining < plannedCalls) {
       const resetNote = snap?.resetAtMs ? ` (resets at ${new Date(snap.resetAtMs).toISOString()})` : '';
-      throw new CiAuditError(
-        'CI_AUDIT_RATE_LIMIT_LOW',
-        3,
-        `Remaining GitHub API rate limit (${remaining}) is below planned calls (${plannedCalls})${resetNote}. Wait for reset, shorten window, or lower --max-job-calls.`,
-      );
+      throw new CiAuditError('CI_AUDIT_RATE_LIMIT_LOW', 3, `Remaining GitHub API rate limit (${remaining}) is below planned calls (${plannedCalls})${resetNote}. Wait for reset, shorten window, or lower --max-job-calls.`);
     }
-    return { countsByWorkflowId, plannedCalls, remaining };
+    return { countsByWorkflowId, plannedCalls, remaining, listCallsUsed, truncated: uncoveredRanges.length > 0, truncationFlags: [...truncationFlags].sort(), uncoveredRanges };
   }
 
   async listMergedPullRequests(

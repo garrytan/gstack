@@ -52,7 +52,7 @@ export function runCi01BillingRate(
       : '';
 
     if (attributor && sku.extraUsd > 0) {
-      attributor.claimSurchargeUsd('CI-01', sku.extraUsd);
+      attributor.claimSurchargeUsd('CI-01', sku.extraUsd, sku.repos.length === 1 ? sku.repos[0] : undefined);
     }
 
     findings.push({

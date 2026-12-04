@@ -3,12 +3,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { loadBillingCsvFiles } from '../lib/ci-audit/billing-csv';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { runCi00WeeklyDelta } from '../lib/ci-audit/checks/ci00-weekly-delta';
 import { runLiveAudit } from '../lib/ci-audit/runtime';
 import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
 import { DEFAULT_THRESHOLDS, type AuditReport, type CiAuditWeeklySnapshot } from '../lib/ci-audit/types';
-import type { HistoryTransport, TransportResponse } from '../lib/github-actions-history';
+import { HistoryDiskCache, type HistoryTransport, type TransportResponse } from '../lib/github-actions-history';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -64,8 +65,8 @@ interface ReplayFixtures {
       id: number;
       name: string;
       conclusion: string;
-      started_at: string;
-      completed_at: string;
+      started_at: string | null;
+      completed_at: string | null;
       labels: string[];
     }>;
   }>;
@@ -308,7 +309,9 @@ function buildSanitizedBeforeFixture(): { repoDir: string; csvPath: string; prio
       pull_requests: [],
       jobs: [
         { id: nextJobId++, name: 'reuse', conclusion: reuseOk ? 'success' : 'failure', started_at: `${day}T18:01:00Z`, completed_at: `${day}T18:02:00Z`, labels: ['ubuntu-24.04'] },
-        ...(reuseOk ? [] : [{ id: nextJobId++, name: 'suite', conclusion: 'success', started_at: `${day}T18:02:00Z`, completed_at: `${day}T18:16:00Z`, labels: ['ubicloud-standard-8'] }]),
+        reuseOk
+          ? { id: nextJobId++, name: 'suite', conclusion: 'skipped', started_at: null, completed_at: null, labels: ['ubicloud-standard-8'] }
+          : { id: nextJobId++, name: 'suite', conclusion: 'success', started_at: `${day}T18:02:00Z`, completed_at: `${day}T18:16:00Z`, labels: ['ubicloud-standard-8'] },
       ],
     });
     // Distinct Lint workflow runs 1x per PR (must NOT be flagged by CI-02!)
@@ -364,7 +367,7 @@ function buildSanitizedBeforeFixture(): { repoDir: string; csvPath: string; prio
     schema_version: 1,
     week_end: `2026-10-${String(w * 7).padStart(2, '0')}`,
     window_days: 7,
-    repos: ['acme/sample-ci'],
+    repos: ['acme/sample-ci', 'acme/sample-bench'],
     total_minutes: 180,
     estimated_usd: 1.0,
     billed_usd: 120.0,
@@ -435,6 +438,8 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
         '--snapshot-out', snapOut,
         '--vms-json', fx.vmsPath,
         '--keep-file', fx.keepPath,
+        '--since', '2026-11-01',
+        '--until', '2026-11-07',
         '--today', '2026-11-08',
         '--no-cache',
         '--json',
@@ -499,6 +504,9 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     expect(report.checks.find((c) => c.id === 'CI-08')?.note).toContain('unavailable: no_local_checkout');
     expect(rt.per_repo.length).toBe(2);
     expect(rt.per_repo.find((r) => r.repo === 'acme/sample-bench')?.local_checkout).toBe(false);
+    const mainRepoBreakdown = rt.per_repo.find((r) => r.repo === 'acme/sample-ci')!;
+    expect(mainRepoBreakdown.deduplicated_savings_usd).toBeGreaterThan(0);
+    expect(mainRepoBreakdown.deduplicated_savings_minutes).toBeGreaterThan(0);
 
     // Mathematical invariant: deduplicated savings <= observed total
     const observedMaxUsd = Math.max(rt.estimated_usd, rt.billed_usd ?? 0);
@@ -574,7 +582,7 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
           pull_requests: [{ number: 200 + i }],
           jobs: [
             { id: 8000 + i * 2, name: 'reuse', conclusion: 'success', started_at: `2026-11-0${i + 1}T10:00:00Z`, completed_at: `2026-11-0${i + 1}T10:01:00Z`, labels: ['ubuntu-24.04'] },
-            { id: 8001 + i * 2, name: 'suite', conclusion: 'success', started_at: `2026-11-0${i + 1}T10:01:00Z`, completed_at: `2026-11-0${i + 1}T10:05:00Z`, labels: ['ubuntu-24.04'] },
+            { id: 8001 + i * 2, name: 'suite', conclusion: 'skipped', started_at: null, completed_at: null, labels: ['ubuntu-24.04'] },
           ],
         })),
         mergedPrs: Array.from({ length: 6 }, (_, i) => ({
@@ -825,6 +833,12 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
     for (const wf of [activeRaw, tplWeeklyRaw]) {
       expect(wf).toContain('author:app/github-actions');
       expect(wf).toContain('github-actions[bot]');
+      expect(wf).toContain('sort_by(.number) | .[0]');
+      expect(wf).toContain('lookup_ok=true');
+      expect(wf).toContain('valid_report=true');
+      expect(wf).toContain("steps.audit.outputs.exit != '0'");
+      expect(wf).toContain("format('refs/heads/{0}', github.event.repository.default_branch)");
+      expect(wf).not.toContain("2>/dev/null || echo '[]'");
       expect(wf).toContain('if [ -z "$SNAPSHOT_LINE" ] && [ -s "$RUNNER_TEMP/prior-issue.md" ]');
     }
 
@@ -834,10 +848,11 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
     for (const tpl of [tplWeeklyRaw, tplPrRaw]) {
       expect(tpl).not.toMatch(/GSTACK_REF:\s*main\b/);
     }
-    expect(tplWeeklyRaw).not.toContain('GSTACK_REF: v1.107.0.0');
-    expect(tplWeeklyRaw).toContain('GSTACK_REF: "<pin-to-gstack-release-tag-or-40-char-sha>"');
-    expect(tplWeeklyRaw).toContain('exit 2');
-    expect(tplPrRaw).toMatch(/GSTACK_REF:\s*v\d+\.\d+/);
+    for (const tpl of [tplWeeklyRaw, tplPrRaw]) {
+      expect(tpl).not.toContain('GSTACK_REF: v1.107.0.0');
+      expect(tpl).toContain('GSTACK_REF: "<pin-to-gstack-release-tag-or-40-char-sha>"');
+      expect(tpl).toContain('exit 2');
+    }
     const cliSrc = fs.readFileSync(path.join(ROOT, 'lib/ci-audit/cli.ts'), 'utf8');
     for (const flag of ['--repo', '--root', '--days', '--public-safe', '--fail-on', '--allow-partial', '--prior-snapshots', '--snapshot-out', '--markdown-out', '--json']) {
       expect(tplWeeklyRaw).toContain(flag);
@@ -1022,5 +1037,318 @@ jobs:
     expect(total).toBeGreaterThan(26_000);
     expect(total).toBeLessThan(34_000);
     expect(Math.abs(total - 30_000)).toBeLessThanOrEqual(hw + 1);
+  });
+});
+
+describe('Step 11 audit hardening regressions (all 15 root causes + init-config --json)', () => {
+  test('default 7-day window covers 7 completed UTC days ending yesterday 23:59:59Z and --public-safe redacts nested repos & --snapshot-out', async () => {
+    const dir = makeDir('ci-audit-s11-win-');
+    const leakedRepo = `${dir}/secret-tenant`;
+    const csvPath = path.join(dir, 'bill.csv');
+    const snapOut = path.join(dir, 'snaps.json');
+    fs.writeFileSync(
+      csvPath,
+      `date,provider,repo,runner_label,minutes,billed_usd\n2026-11-03,ubicloud,${leakedRepo},ubicloud-standard-4,100,0.16\n`,
+    );
+    const transport = makeReplayTransport({
+      [leakedRepo]: {
+        visibility: 'private',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: 'name: CI\non: push\njobs:\n  j: { runs-on: ubuntu-24.04, steps: [{ run: echo hi }] }\n' }],
+        runs: [{
+          id: 1, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI',
+          head_sha: 'a', head_branch: 'main', event: 'push', conclusion: 'success',
+          created_at: '2026-11-05T12:00:00Z', run_started_at: '2026-11-05T12:00:00Z', updated_at: '2026-11-05T12:01:00Z',
+          jobs: [{ id: 11, name: 'j', conclusion: 'success', started_at: '2026-11-05T12:00:00Z', completed_at: '2026-11-05T12:01:00Z', labels: ['ubuntu-24.04'] }],
+        }],
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+
+    let outNoCsv = '';
+    const c1 = await ciAuditMain(
+      ['run', '--root', dir, '--repo', leakedRepo, '--today', '2026-11-09', '--public-safe', '--no-cache', '--json'],
+      { stdout: (s) => { outNoCsv += s; }, stderr: () => {}, cwd: () => dir, transport },
+    );
+    expect(c1).toBe(0);
+    const r1 = JSON.parse(outNoCsv) as AuditReport;
+    expect(r1.runtime!.window_start).toBe('2026-11-02T00:00:00Z');
+    expect(r1.runtime!.window_end).toBe('2026-11-08T23:59:59Z');
+    expect(outNoCsv).not.toContain(dir);
+
+    let outCsv = '';
+    const c2 = await ciAuditMain(
+      ['run', '--root', dir, '--repo', leakedRepo, '--billing-csv', csvPath, '--snapshot-out', snapOut, '--today', '2026-11-09', '--public-safe', '--no-cache', '--json'],
+      { stdout: (s) => { outCsv += s; }, stderr: () => {}, cwd: () => dir, transport },
+    );
+    expect(c2).toBe(0);
+    expect(outCsv).not.toContain(dir);
+    const r2 = JSON.parse(outCsv) as AuditReport;
+    expect(r2.runtime!.snapshot!.repos[0]).toBe('[repo]/secret-tenant');
+    expect(r2.runtime!.per_repo[0]!.repo).toBe('[repo]/secret-tenant');
+    expect(Object.keys(r2.runtime!.ledger!.by_repo_usd)).toEqual(['[repo]/secret-tenant']);
+    const onDiskSnaps = fs.readFileSync(snapOut, 'utf8');
+    expect(onDiskSnaps).not.toContain(dir);
+    expect(onDiskSnaps).toContain('[repo]/secret-tenant');
+  });
+
+  test('CI-00 excludes lower_bound/mismatched baselines, fires billed-USD alarm even when minutes are noisy, and gates sample_insufficient', () => {
+    const mkSnap = (ov: Partial<CiAuditWeeklySnapshot>): CiAuditWeeklySnapshot => ({
+      schema_version: 1,
+      week_end: '2026-10-25',
+      window_days: 7,
+      repos: ['acme/app'],
+      total_minutes: 1000,
+      estimated_usd: 5,
+      billed_usd: 100,
+      cost_basis: 'billed_csv',
+      ci95_half_width_minutes: 0,
+      coverage: 'exact',
+      runs_count: 50,
+      ...ov,
+    });
+
+    const mixedPrior = [
+      mkSnap({ week_end: '2026-10-04', total_minutes: 1000, coverage: 'exact' }),
+      mkSnap({ week_end: '2026-10-11', total_minutes: 1000, coverage: 'exact' }),
+      mkSnap({ week_end: '2026-10-18', total_minutes: 1000, coverage: 'exact' }),
+      mkSnap({ week_end: '2026-10-25', total_minutes: 100, coverage: 'lower_bound' }),
+      mkSnap({ week_end: '2026-10-26', total_minutes: 100, repos: ['acme/other'] }),
+      mkSnap({ week_end: '2026-10-27', total_minutes: 100, window_days: 30 }),
+    ];
+    const stable = runCi00WeeklyDelta(
+      mkSnap({ week_end: '2026-11-01', total_minutes: 1050, billed_usd: undefined, cost_basis: 'estimated_minutes_only' }),
+      mixedPrior.map((s) => ({ ...s, billed_usd: undefined, cost_basis: 'estimated_minutes_only' })),
+      DEFAULT_THRESHOLDS,
+    );
+    expect(stable.findings).toHaveLength(0);
+
+    const noisyMinExactBill = runCi00WeeklyDelta(
+      mkSnap({ week_end: '2026-11-01', total_minutes: 1100, ci95_half_width_minutes: 500, coverage: 'lower_bound', sample_insufficient: true, billed_usd: 220 }),
+      mixedPrior.slice(0, 3),
+      DEFAULT_THRESHOLDS,
+    );
+    expect(noisyMinExactBill.summary.status).toBe('findings');
+    expect(noisyMinExactBill.findings[0]!.severity).toBe('critical');
+    expect(noisyMinExactBill.findings[0]!.evidence).toContain('billed_csv');
+    expect(noisyMinExactBill.findings[0]!.evidence).toContain('+120.0% USD');
+
+    const insuff = runCi00WeeklyDelta(
+      mkSnap({ week_end: '2026-11-01', total_minutes: 2500, billed_usd: undefined, cost_basis: 'estimated_minutes_only', sample_insufficient: true }),
+      mixedPrior.slice(0, 3).map((s) => ({ ...s, billed_usd: undefined, cost_basis: 'estimated_minutes_only' })),
+      DEFAULT_THRESHOLDS,
+    );
+    expect(insuff.summary.status).toBe('unverified');
+    expect(insuff.findings).toHaveLength(0);
+  });
+
+  test('billing CSV classifies actions_linux_8_core, keeps $0 free usage minutes, and slices monthly exports to explicit --since/--until', async () => {
+    const dir = makeDir('ci-audit-s11-csv-');
+    const csvPath = path.join(dir, 'monthly.csv');
+    fs.writeFileSync(
+      csvPath,
+      [
+        'date,provider,repo,runner_label,minutes,billed_usd',
+        '2026-11-02,github,acme/app,actions_linux_8_core,100,4.40',
+        '2026-11-03,github,acme/app,ubuntu-latest,999,0.00',
+        '2026-11-25,github,acme/app,actions_linux_8_core,500,22.00',
+      ].join('\n') + '\n',
+    );
+
+    const parsedFull = loadBillingCsvFiles([csvPath]);
+    const largerSku = parsedFull.skuSummaries.find((s) => s.sku === 'ubuntu-latest-8-cores')!;
+    expect(largerSku.expectedListRate).toBe(0.022);
+    expect(largerSku.multiplier).toBeCloseTo(2.0, 2);
+    expect(parsedFull.totalUsageMinutes).toBe(1599);
+
+    let out = '';
+    const code = await ciAuditMain(
+      ['run', '--root', dir, '--offline', '--billing-csv', csvPath, '--since', '2026-11-01', '--until', '2026-11-07', '--json'],
+      { stdout: (s) => { out += s; }, stderr: () => {}, cwd: () => dir },
+    );
+    expect(code).toBe(0);
+    const rep = JSON.parse(out) as AuditReport;
+    expect(rep.runtime!.billed_usd).toBe(4.4);
+    expect(rep.runtime!.total_minutes).toBe(1099);
+    expect(rep.findings.some((f) => f.id === 'CI-01' && f.evidence.includes('2.00x'))).toBe(true);
+  });
+
+  test('CI-03a treats exit-0 reuse job with non-skipped sibling as a miss, CI-02 claims savings only above threshold, and GitHub metered jobs round up to whole minutes', async () => {
+    const dir = makeDir('ci-audit-s11-reuse-');
+    const yml = 'name: CI\non: pull_request\nconcurrency:\n  group: ci-${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  reuse: { runs-on: ubuntu-24.04, steps: [{ run: echo reuse }] }\n  suite: { needs: reuse, runs-on: ubuntu-24.04, steps: [{ run: echo test }] }\n';
+    writeFiles(dir, { '.github/workflows/ci.yml': yml });
+
+    const runs = Array.from({ length: 6 }, (_, i) => ({
+      id: 300 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI',
+      head_sha: `s-${i}`, head_branch: `b-${Math.min(i, 4)}`, event: 'pull_request', conclusion: 'success',
+      created_at: `2026-11-0${Math.min(i + 1, 6)}T10:00:00Z`, run_started_at: `2026-11-0${Math.min(i + 1, 6)}T10:00:00Z`, updated_at: `2026-11-0${Math.min(i + 1, 6)}T10:01:00Z`,
+      pull_requests: [{ number: 50 + Math.min(i, 4) }],
+      jobs: [
+        { id: 3000 + i * 2, name: 'reuse', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:00:10Z', labels: ['ubuntu-24.04'] },
+        { id: 3001 + i * 2, name: 'suite', conclusion: 'success', started_at: '2026-11-02T10:00:10Z', completed_at: '2026-11-02T10:00:20Z', labels: ['ubuntu-24.04'] },
+      ],
+    }));
+    const transport = makeReplayTransport({
+      'acme/private-reuse': {
+        visibility: 'private',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: yml }],
+        runs,
+        mergedPrs: Array.from({ length: 5 }, (_, i) => ({
+          number: 50 + i, merged_at: `2026-11-0${i + 2}T12:00:00Z`, merge_commit_sha: `m-${i}`,
+          head_ref: `b-${i}`, head_repo_full_name: 'acme/private-reuse', base_ref: 'main',
+        })),
+        caches: [],
+      },
+    });
+
+    const res = await runLiveAudit({
+      repos: ['acme/private-reuse'],
+      repoRoot: dir,
+      since: '2026-11-01',
+      until: '2026-11-07',
+      todayIsoDate: '2026-11-08',
+      noCache: true,
+      transport,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.report.findings.some((f) => f.id === 'CI-03a')).toBe(true);
+    expect(res.report.checks.find((c) => c.id === 'CI-02')?.status).toBe('pass');
+    expect(res.report.runtime!.savings_by_check_usd['CI-02'] ?? 0).toBe(0);
+    expect(res.report.runtime!.deduplicated_savings_usd).toBe(0);
+    expect(res.report.runtime!.total_minutes).toBeCloseTo(2.0, 1);
+    expect(res.report.runtime!.estimated_usd).toBeCloseTo(0.07, 2);
+  });
+
+  test('CI-09b parses ubirun-*-<epoch>- VM ages and marks unknown-age VMs incomplete (exit 4 unless --allow-partial)', async () => {
+    const dir = makeDir('ci-audit-s11-vm-');
+    const nowEpoch = Math.floor(Date.parse('2026-11-08T12:00:00Z') / 1000);
+    const oldEpoch = nowEpoch - 30 * 3600;
+    const vmsPath = path.join(dir, 'vms.json');
+    const csvPath = path.join(dir, 'b.csv');
+    fs.writeFileSync(csvPath, 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-05,ubicloud,acme/x,ubicloud-standard-4,10,0.02\n');
+
+    fs.writeFileSync(vmsPath, JSON.stringify([
+      { name: `ubirun-gstack-${oldEpoch}-abc-t4`, size: 'standard-4', location: 'us-east-a2' },
+      { name: `ubirun-${oldEpoch}-def`, size: 'standard-4', location: 'us-east-a2' },
+    ]));
+    let out1 = '';
+    const c1 = await ciAuditMain(
+      ['run', '--root', dir, '--offline', '--billing-csv', csvPath, '--vms-json', vmsPath, '--today', '2026-11-08', '--json'],
+      { stdout: (s) => { out1 += s; }, stderr: () => {}, cwd: () => dir, nowMs: () => nowEpoch * 1000 },
+    );
+    expect(c1).toBe(0);
+    const r1 = JSON.parse(out1) as AuditReport;
+    expect(r1.findings.filter((f) => f.id === 'CI-09b').length).toBe(2);
+
+    fs.writeFileSync(vmsPath, JSON.stringify([{ name: 'mystery-vm-no-epoch' }]));
+    let out2 = '';
+    let err2 = '';
+    const c2 = await ciAuditMain(
+      ['run', '--root', dir, '--offline', '--billing-csv', csvPath, '--vms-json', vmsPath, '--today', '2026-11-08', '--json'],
+      { stdout: (s) => { out2 += s; }, stderr: (s) => { err2 += s; }, cwd: () => dir, nowMs: () => nowEpoch * 1000 },
+    );
+    expect(c2).toBe(4);
+    expect(err2).toContain('CI_AUDIT_INCOMPLETE');
+    const r2 = JSON.parse(out2) as AuditReport;
+    expect(r2.checks.find((c) => c.id === 'CI-09b')?.status).toBe('unverified');
+  });
+
+  test('fleet deadline expiration degrades gracefully with --allow-partial, records --deadline-s, guards CI-05 on incomplete Pass-A, skips saving truncated snapshot, and prunes disk cache', async () => {
+    const dir = makeDir('ci-audit-s11-deadline-');
+    const stateDir = makeDir('ci-audit-s11-state-');
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = stateDir;
+    try {
+      const cache = new HistoryDiskCache({ repoRoot: dir, ttlDays: 30, maxMb: 10 });
+      const oldNow = Date.parse('2026-11-08T12:00:00Z');
+      cache.set('acme/a', 'jobs:stale:1', [{ id: 1, run_id: 1, run_attempt: 1, workflow_name: 'CI', name: 'j', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, labels: [] }], oldNow - 45 * 86_400_000);
+      const listCacheJson = (root: string): string[] => {
+        const out: string[] = [];
+        if (!fs.existsSync(root)) return out;
+        for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+          const p = path.join(root, e.name);
+          if (e.isDirectory()) out.push(...listCacheJson(p));
+          else if (e.name.endsWith('.json')) out.push(p);
+        }
+        return out;
+      };
+      const staleFiles = listCacheJson(cache.cacheRoot);
+      expect(staleFiles.length).toBe(1);
+      const stalePath = staleFiles[0]!;
+      const staleSec = (oldNow - 45 * 86_400_000) / 1000;
+      fs.utimesSync(stalePath, staleSec, staleSec);
+
+      let fakeNow = oldNow;
+      const yml = 'name: Paid\non: push\njobs:\n  j: { runs-on: ubicloud-standard-4, steps: [{ run: echo hi }] }\n';
+      const baseTransport = makeReplayTransport({
+        'acme/a': {
+          visibility: 'public',
+          workflows: [{ id: 1, name: 'Paid', path: '.github/workflows/paid.yml', yaml: yml }],
+          runs: Array.from({ length: 4 }, (_, i) => ({
+            id: 10 + i, workflow_id: 1, path: '.github/workflows/paid.yml', name: 'Paid',
+            head_sha: `h${i}`, head_branch: 'main', event: 'push', conclusion: 'success',
+            created_at: `2026-11-0${i + 2}T10:00:00Z`, run_started_at: `2026-11-0${i + 2}T10:00:00Z`, updated_at: `2026-11-0${i + 2}T10:10:00Z`,
+            jobs: [{ id: 100 + i, name: 'j', conclusion: 'success', started_at: `2026-11-0${i + 2}T10:00:00Z`, completed_at: `2026-11-0${i + 2}T10:10:00Z`, labels: ['ubicloud-standard-4'] }],
+          })),
+          mergedPrs: [],
+          caches: [],
+        },
+        'acme/b': {
+          visibility: 'public',
+          workflows: [{ id: 2, name: 'Paid', path: '.github/workflows/paid.yml', yaml: yml }],
+          runs: [],
+          mergedPrs: [],
+          caches: [],
+        },
+      });
+      const transport: HistoryTransport = {
+        async getJson(apiPath: string): Promise<TransportResponse> {
+          if (apiPath.includes('/jobs')) fakeNow += 2000;
+          return baseTransport.getJson(apiPath);
+        },
+      };
+
+      const snapOut = path.join(dir, 'out-snaps.json');
+      const res = await runLiveAudit({
+        repos: ['acme/a', 'acme/b'],
+        repoRoot: dir,
+        since: '2026-11-01',
+        until: '2026-11-07',
+        todayIsoDate: '2026-11-08',
+        deadlineSeconds: 1,
+        allowPartial: true,
+        snapshotOutPath: snapOut,
+        nowMs: () => fakeNow,
+        transport,
+      });
+
+      expect(res.exitCode).toBe(0);
+      expect(res.report.coverage).toBe('lower_bound');
+      expect(res.report.runtime!.truncation_flags).toContain('--deadline-s');
+      expect(res.report.runtime!.truncation_flags).not.toContain('--max-job-calls');
+      expect(res.report.runtime!.uncovered_ranges.some((u) => u.reason === 'deadline')).toBe(true);
+      expect(res.report.checks.find((c) => c.id === 'CI-05')?.status).toBe('unverified');
+      const saved = JSON.parse(fs.readFileSync(snapOut, 'utf8'));
+      expect(saved.snapshots).toHaveLength(0);
+      // Stale 45-day-old file must already be unlinked on disk by runLiveAudit's cache.prune()
+      expect(fs.existsSync(stalePath)).toBe(false);
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  });
+
+  test('init-config --json emits structured JSON output', async () => {
+    const dir = makeDir('ci-audit-s11-init-');
+    let out = '';
+    const code = await ciAuditMain(
+      ['init-config', '--root', dir, '--json'],
+      { stdout: (s) => { out += s; }, stderr: () => {}, cwd: () => dir },
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out);
+    expect(parsed.schema_version).toBe(1);
+    expect(parsed.status).toBe('created');
+    expect(parsed.path).toContain('.gstack/ci-audit.json');
   });
 });

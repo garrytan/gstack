@@ -3,6 +3,7 @@ import {
   GitHubActionsHistoryClient,
   collectJobsForRuns,
   collectWorkflowRunsBisected,
+  isDeadlineTruncated,
   type HistoryCacheEntry,
   type HistoryDiskCache,
   type HistoryJob,
@@ -73,6 +74,8 @@ export interface CollectedRepoRuntime {
   totalMinutes: number;
   estimatedUsd: number;
   ci95HalfWidthMinutes: number;
+  sampleInsufficient: boolean;
+  passAComplete: boolean;
   observedFailedMinutes: number;
   avoidableWasteMinutes: number;
   peakStandardConcurrency: number;
@@ -206,22 +209,39 @@ function buildPassBStratifiedSample(runs: HistoryRun[], maxRuns: number): { stra
   return { strata, weights };
 }
 
-function interleavePassBStrata(strata: StratumSample[], runById: Map<number, HistoryRun>): HistoryRun[] {
-  const ordered: HistoryRun[] = [];
-  const seen = new Set<number>();
+function interleavePassAAndB(
+  strata: StratumSample[],
+  passAIds: Set<number>,
+  runById: Map<number, HistoryRun>,
+): HistoryRun[] {
+  const passBOrdered: HistoryRun[] = [];
+  const seenB = new Set<number>();
   const maxLen = strata.reduce((m, s) => Math.max(m, s.sampledRunIds.length), 0);
   for (let i = 0; i < maxLen; i++) {
     for (const st of strata) {
       const id = st.sampledRunIds[i];
-      if (id === undefined || seen.has(id)) continue;
+      if (id === undefined || seenB.has(id)) continue;
       const run = runById.get(id);
-      if (run) {
-        seen.add(id);
-        ordered.push(run);
-      }
+      if (run) { seenB.add(id); passBOrdered.push(run); }
     }
   }
-  return ordered;
+  const passAOnly: HistoryRun[] = [];
+  for (const id of passAIds) {
+    if (seenB.has(id)) continue;
+    const run = runById.get(id);
+    if (run) passAOnly.push(run);
+  }
+  // Interleave ~2 Pass-B runs per 1 Pass-A-only burst run (matching the 65%/35% split)
+  // so truncation degrades both proportionally rather than starving peak concurrency.
+  const combined: HistoryRun[] = [];
+  let bi = 0;
+  let ai = 0;
+  while (bi < passBOrdered.length || ai < passAOnly.length) {
+    if (bi < passBOrdered.length) combined.push(passBOrdered[bi++]!);
+    if (bi < passBOrdered.length) combined.push(passBOrdered[bi++]!);
+    if (ai < passAOnly.length) combined.push(passAOnly[ai++]!);
+  }
+  return combined;
 }
 
 function reweightStrataForFetchedRuns(
@@ -230,38 +250,38 @@ function reweightStrataForFetchedRuns(
   repo: string,
   startIso: string,
   endIso: string,
+  stopReason: 'deadline' | 'job_call_cap',
 ): {
   effectiveStrata: StratumSample[];
   effectiveWeights: Map<number, number>;
   uncoveredStrata: UncoveredRangeSummary[];
+  sampleInsufficient: boolean;
 } {
   const effectiveStrata: StratumSample[] = [];
   const effectiveWeights = new Map<number, number>();
   const uncoveredStrata: UncoveredRangeSummary[] = [];
+  let sampleInsufficient = false;
   for (const st of strata) {
     const fetched = st.sampledRunIds.filter((id) => fetchedRunIds.has(id));
     if (fetched.length === 0) {
+      sampleInsufficient = true;
       uncoveredStrata.push({
         repo,
         workflow: st.workflowPath,
         start_iso: startIso,
         end_iso: endIso,
-        reason: 'job_call_cap',
+        reason: stopReason,
         reported_total_count: st.stratumSize,
         fetched_count: 0,
       });
       continue;
     }
+    if (fetched.length < 2 && st.stratumSize > 1) sampleInsufficient = true;
     const weight = st.stratumSize / fetched.length;
-    effectiveStrata.push({
-      workflowPath: st.workflowPath,
-      stratumSize: st.stratumSize,
-      sampledRunIds: fetched,
-      weight,
-    });
+    effectiveStrata.push({ workflowPath: st.workflowPath, stratumSize: st.stratumSize, sampledRunIds: fetched, weight });
     for (const id of fetched) effectiveWeights.set(id, weight);
   }
-  return { effectiveStrata, effectiveWeights, uncoveredStrata };
+  return { effectiveStrata, effectiveWeights, uncoveredStrata, sampleInsufficient };
 }
 
 function computeStratifiedCi95HalfWidth(
@@ -335,28 +355,52 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   const localOrigin = opts.forceRemote ? null : inferLocalOriginRepo(opts.repoRoot);
   const localCheckout = Boolean(localOrigin && localOrigin.toLowerCase() === opts.repo.toLowerCase());
 
-  const meta = await opts.client.getRepoMetadata(opts.repo);
-  const [sources, workflows, prRes, cacheRes] = await Promise.all([
-    discoverRepoSources(opts.client, opts.repo, opts.repoRoot, meta.defaultBranch, localCheckout),
-    opts.client.listWorkflows(opts.repo),
-    opts.client.listMergedPullRequests(opts.repo, opts.startIso, opts.endIso),
-    opts.client.listActionsCaches(opts.repo),
-  ]);
+  const emptySources: DiscoveredSources = { workflows: [], workflowsDiscovered: 0, workflowsFailed: [], scriptFiles: [], skippedScripts: [] };
+  const deadlineEmpty = (): CollectedRepoRuntime => ({
+    repo: opts.repo, visibility: 'unknown', localCheckout, sources: emptySources, workflows: [], runs: [],
+    jobsByRunAttempt: new Map(), passBRunWeights: new Map(), jobMetrics: [], workflowSummaries: [], mergedPrs: [], caches: [],
+    totalMinutes: 0, estimatedUsd: 0, ci95HalfWidthMinutes: 0, sampleInsufficient: true, passAComplete: false,
+    observedFailedMinutes: 0, avoidableWasteMinutes: 0, peakStandardConcurrency: 0, peakConcurrencyByWorkflow: new Map(),
+    peakConcurrencyCoverage: 'lower_bound', coverage: 'lower_bound', truncated: true,
+    uncoveredRanges: [{ repo: opts.repo, workflow: '*', start_iso: opts.startIso, end_iso: opts.endIso, reason: 'deadline' }],
+    truncationFlags: ['--deadline-s'], listCallsUsed: 0, jobCallsUsed: 0,
+  });
+  if (nowMs() >= opts.deadlineMs) return deadlineEmpty();
+
+  let meta: { visibility: RepoVisibility; defaultBranch: string };
+  let sources: DiscoveredSources;
+  let workflows: HistoryWorkflow[] & { truncated?: boolean };
+  let prRes: { prs: HistoryPullRequest[]; truncated: boolean };
+  let cacheRes: { caches: HistoryCacheEntry[]; truncated: boolean };
+  try {
+    meta = await opts.client.getRepoMetadata(opts.repo);
+    [sources, workflows, prRes, cacheRes] = await Promise.all([
+      discoverRepoSources(opts.client, opts.repo, opts.repoRoot, meta.defaultBranch, localCheckout),
+      opts.client.listWorkflows(opts.repo),
+      opts.client.listMergedPullRequests(opts.repo, opts.startIso, opts.endIso),
+      opts.client.listActionsCaches(opts.repo),
+    ]);
+  } catch (err) {
+    if (isDeadlineTruncated(err)) return deadlineEmpty();
+    throw err;
+  }
 
   const activeWorkflows = workflows.filter((w) => w.state !== 'deleted');
+  const allRuns: HistoryRun[] = [];
+  const uncoveredRanges: UncoveredRangeSummary[] = [];
+  const truncationFlags = new Set<string>();
   const preflight = await opts.client.preflightWorkflowCounts(
     opts.repo,
     activeWorkflows,
     opts.startIso,
     opts.endIso,
     opts.maxJobCalls,
+    { maxListCalls: opts.maxListCalls, deadlineMs: opts.deadlineMs, nowMs },
   );
-
-  const allRuns: HistoryRun[] = [];
-  const uncoveredRanges: UncoveredRangeSummary[] = [];
-  const truncationFlags = new Set<string>();
-  let remainingListCalls = opts.maxListCalls;
-  let totalListCallsUsed = 0;
+  let totalListCallsUsed = preflight.listCallsUsed;
+  let remainingListCalls = Math.max(0, opts.maxListCalls - preflight.listCallsUsed);
+  uncoveredRanges.push(...preflight.uncoveredRanges);
+  for (const f of preflight.truncationFlags) truncationFlags.add(f);
 
   for (const wf of activeWorkflows) {
     if ((preflight.countsByWorkflowId.get(wf.id) ?? 0) === 0) continue;
@@ -382,15 +426,8 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   const passAIds = selectPassABurstRuns(allRuns, Math.min(allRuns.length, passABudget));
   const { strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, Math.min(allRuns.length, passBBudget));
 
-  // Fetch Pass-B stratified sample runs interleaved round-robin across strata
-  // before Pass-A-only burst runs so --max-job-calls or --deadline-s exhaustion
-  // preserves coverage across every workflow and time bucket.
   const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
-  const passBIdSet = new Set<number>(passBRunWeights.keys());
-  const selectedRuns = [
-    ...interleavePassBStrata(strata, runById),
-    ...allRuns.filter((r) => passAIds.has(r.id) && !passBIdSet.has(r.id)),
-  ];
+  const selectedRuns = interleavePassAAndB(strata, passAIds, runById);
   const jobRes = await collectJobsForRuns(opts.client.transport, {
     repo: opts.repo,
     runs: selectedRuns,
@@ -402,15 +439,16 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   uncoveredRanges.push(...jobRes.uncoveredRanges);
   for (const f of jobRes.truncationFlags) truncationFlags.add(f);
 
-  // Drop unfetched Pass-B runs before weighting and variance calculation so
-  // budget/deadline exhaustion never counts missing runs as 0 minutes.
-  const reweighted = reweightStrataForFetchedRuns(strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso);
+  const stopFlag = jobRes.truncationFlags.includes('--deadline-s') ? '--deadline-s' : '--max-job-calls';
+  const stopReason: 'deadline' | 'job_call_cap' = stopFlag === '--deadline-s' ? 'deadline' : 'job_call_cap';
+  const reweighted = reweightStrataForFetchedRuns(strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso, stopReason);
   if (reweighted.uncoveredStrata.length > 0) {
     uncoveredRanges.push(...reweighted.uncoveredStrata);
-    truncationFlags.add('--max-job-calls');
+    truncationFlags.add(stopFlag);
   }
 
   const allRunsFetched = allRuns.every((r) => jobRes.fetchedRunIds.has(r.id));
+  const passAComplete = [...passAIds].every((id) => jobRes.fetchedRunIds.has(id));
   const built = aggregateJobMetrics(
     opts.repo,
     meta.visibility,
@@ -438,6 +476,8 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     totalMinutes: built.totalMinutes,
     estimatedUsd: built.estimatedUsd,
     ci95HalfWidthMinutes: allRunsFetched ? 0 : built.ci95HalfWidthMinutes,
+    sampleInsufficient: !allRunsFetched && reweighted.sampleInsufficient,
+    passAComplete,
     observedFailedMinutes: built.observedFailedMinutes,
     avoidableWasteMinutes: built.avoidableWasteMinutes,
     peakStandardConcurrency: built.peakStandardConcurrency,
@@ -496,7 +536,8 @@ function aggregateJobMetrics(
       const isStandardFreeOnPublic = cls.isFreeOnPublic && visibility === 'public';
       const isPaidOnRepo = !isStandardFreeOnPublic && (cls.ratePerMinUsd === null ? true : cls.ratePerMinUsd > 0);
       const ratePerMinUsd = isStandardFreeOnPublic ? 0 : (cls.ratePerMinUsd ?? 0.006);
-      const estUsd = minutes * ratePerMinUsd;
+      const billedMinutes = cls.provider === 'github' && minutes > 0 ? Math.ceil(minutes) : minutes;
+      const estUsd = billedMinutes * ratePerMinUsd;
       const sMs = job.started_at ? Date.parse(job.started_at) : null;
       const eMs = job.completed_at ? Date.parse(job.completed_at) : null;
 

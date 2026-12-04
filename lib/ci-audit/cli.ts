@@ -13,7 +13,7 @@ import {
   writeReportOutput,
 } from './report';
 import { runLiveAudit } from './runtime';
-import { CI_AUDIT_SCHEMAS, CiAuditError, type FailOnLevel } from './types';
+import { CI_AUDIT_SCHEMAS, CI_AUDIT_SCHEMA_VERSION, CiAuditError, type FailOnLevel } from './types';
 
 export interface CliIo {
   stdout: (s: string) => void;
@@ -237,7 +237,11 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo, sanitizeStderr: (m
 
   if (args.command === 'init-config') {
     const dest = initConfigFile(args.root, { force: args.force });
-    io.stdout(`Created ${dest}\n`);
+    io.stdout(
+      args.json
+        ? JSON.stringify({ schema_version: CI_AUDIT_SCHEMA_VERSION, status: 'created', path: dest }, null, 2) + '\n'
+        : `Created ${dest}\n`,
+    );
     return 0;
   }
 

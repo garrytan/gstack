@@ -72,6 +72,35 @@ function sanitizeFindingForPublic(f: Finding, repoRoot: string): Finding {
   };
 }
 
+function sanitizeRuntimeForPublic(rt: NonNullable<AuditReport['runtime']>, root: string): NonNullable<AuditReport['runtime']> {
+  let sanitizedLedger = rt.ledger;
+  if (rt.ledger) {
+    const cleanByRepo: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rt.ledger.by_repo_usd)) {
+      const ck = escapePublicMarkdown(k, root);
+      cleanByRepo[ck] = Number(((cleanByRepo[ck] ?? 0) + v).toFixed(2));
+    }
+    sanitizedLedger = { ...rt.ledger, by_repo_usd: cleanByRepo };
+  }
+  return {
+    ...rt,
+    repos: rt.repos.map((r) => escapePublicMarkdown(r, root)),
+    uncovered_ranges: rt.uncovered_ranges.map((u) => ({
+      ...u,
+      repo: u.repo ? escapePublicMarkdown(u.repo, root) : undefined,
+      workflow: escapePublicMarkdown(u.workflow, root),
+    })),
+    ...(sanitizedLedger ? { ledger: sanitizedLedger } : {}),
+    ...(rt.snapshot
+      ? { snapshot: { ...rt.snapshot, repos: rt.snapshot.repos.map((r) => escapePublicMarkdown(r, root)) } }
+      : {}),
+    per_repo: rt.per_repo.map((p) => ({
+      ...p,
+      repo: escapePublicMarkdown(p.repo, root),
+    })),
+  };
+}
+
 /** Produce a public-safe copy of an AuditReport with secrets, paths, and @mentions scrubbed. */
 export function sanitizeReportForPublic(report: AuditReport): AuditReport {
   const root = report.repo_root;
@@ -106,15 +135,7 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
         }
       : undefined,
     runtime: report.runtime
-      ? {
-          ...report.runtime,
-          repos: report.runtime.repos.map((r) => escapePublicMarkdown(r, root)),
-          uncovered_ranges: report.runtime.uncovered_ranges.map((u) => ({
-            ...u,
-            repo: u.repo ? escapePublicMarkdown(u.repo, root) : undefined,
-            workflow: escapePublicMarkdown(u.workflow, root),
-          })),
-        }
+      ? sanitizeRuntimeForPublic(report.runtime, root)
       : undefined,
   };
 }

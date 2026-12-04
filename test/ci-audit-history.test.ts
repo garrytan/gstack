@@ -12,7 +12,7 @@ import {
   type TransportResponse,
 } from '../lib/github-actions-history';
 import { ciAuditMain } from '../lib/ci-audit/cli';
-import type { AuditReport } from '../lib/ci-audit/types';
+import { CiAuditError, type AuditReport } from '../lib/ci-audit/types';
 import {
   listRunArtifacts,
   listRunArtifactsWithStatus,
@@ -394,5 +394,61 @@ describe('scripts/lib/ci-history.ts additive truncation honesty (backward-compat
     expect(okRuns.map((r) => r.id)).toEqual([1, 2]);
     expect(listRunJobs(completeClient, 'o/r', 1).truncated).toBe(false);
     expect(listRunArtifacts(completeClient, 'o/r', 1).truncated).toBe(false);
+  });
+});
+
+describe('Step 11 transport & preflight boundary hardening', () => {
+  test('FetchGitHubTransport turns mid-request AbortError/TimeoutError near deadline into CI_AUDIT_TRUNCATED (--deadline-s)', async () => {
+    let now = 1_000_000;
+    const deadlineMs = now + 500;
+    const transport = new FetchGitHubTransport({
+      token: 'test-token',
+      deadlineMs,
+      nowMs: () => now,
+      fetchFn: (async () => {
+        now = deadlineMs + 10;
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }) as unknown as typeof fetch,
+    });
+
+    let caught: unknown;
+    try {
+      await transport.getJson('repos/acme/app/actions/workflows/1/runs?per_page=100&page=1');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(CiAuditError);
+    expect((caught as CiAuditError).code).toBe('CI_AUDIT_TRUNCATED');
+    expect((caught as CiAuditError).exitCode).toBe(4);
+    expect((caught as CiAuditError).detail).toBe('--deadline-s');
+  });
+
+  test('preflightWorkflowCounts bounds calls by maxListCalls and records truncation', async () => {
+    let calls = 0;
+    const transport: HistoryTransport = {
+      async getJson() {
+        calls++;
+        return { status: 200, headers: {}, data: { total_count: 5 } };
+      },
+    };
+    const client = new GitHubActionsHistoryClient(transport);
+    const workflows = Array.from({ length: 6 }, (_, i) => ({
+      id: i + 1, name: `wf-${i + 1}`, path: `.github/workflows/wf-${i + 1}.yml`, state: 'active',
+    }));
+    const pre = await client.preflightWorkflowCounts(
+      'acme/many',
+      workflows,
+      '2026-11-01T00:00:00Z',
+      '2026-11-07T23:59:59Z',
+      50,
+      { maxListCalls: 2, deadlineMs: Date.now() + 60_000 },
+    );
+    expect(calls).toBe(2);
+    expect(pre.listCallsUsed).toBe(2);
+    expect(pre.truncated).toBe(true);
+    expect(pre.truncationFlags).toContain('--max-list-calls');
+    expect(pre.uncoveredRanges.length).toBe(4);
   });
 });

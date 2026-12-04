@@ -112,7 +112,10 @@ function resolveAuditWindow(
     return { startIso, endIso, windowDays };
   }
   const days = opts.days ?? 7;
-  const endIso = opts.until ? parseIsoBound(opts.until, true) : `${todayIsoDate}T23:59:59Z`;
+  // Default to the last N completed UTC days (ending yesterday 23:59:59Z) so a
+  // Monday 11:00 UTC scheduled audit never drops Monday 11:00-23:59 UTC runs.
+  const yesterdayIso = new Date(Date.parse(`${todayIsoDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const endIso = opts.until ? parseIsoBound(opts.until, true) : `${yesterdayIso}T23:59:59Z`;
   const startIso = opts.since
     ? parseIsoBound(opts.since, false)
     : new Date(Date.parse(endIso) - days * 86_400_000 + 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -300,6 +303,11 @@ async function collectAuditTargets(
     let remJobCalls = opts.maxJobCalls ?? 200;
 
     for (const repo of targetRepos) {
+      if (nowMsFn() >= deadlineMs) {
+        truncationFlags.add('--deadline-s');
+        uncoveredRanges.push({ repo, workflow: '*', start_iso: startIso, end_iso: endIso, reason: 'deadline' });
+        continue;
+      }
       const col = await collectRepoRuntimeData({
         repo,
         repoRoot: opts.repoRoot,
@@ -324,6 +332,7 @@ async function collectAuditTargets(
       remListCalls = Math.max(0, remListCalls - col.listCallsUsed);
       remJobCalls = Math.max(0, remJobCalls - col.jobCallsUsed);
     }
+    cache?.prune({ maxMb: opts.cacheMaxMb ?? 100, nowMs: nowMsFn() });
   }
 
   return {
@@ -351,7 +360,7 @@ function buildAggregateSnapshot(p: {
   targetRepos: string[];
 }) {
   const totalRuns = p.collectedRepos.reduce((s, c) => s + c.runs.length, 0);
-  const csvMinutes = p.billing ? p.billing.skuSummaries.reduce((s, x) => s + x.minutes, 0) : 0;
+  const csvMinutes = p.billing ? p.billing.totalUsageMinutes : 0;
   const totalMinutes = p.collectedRepos.length > 0
     ? Number(p.collectedRepos.reduce((s, c) => s + c.totalMinutes, 0).toFixed(2))
     : Number(csvMinutes.toFixed(2));
@@ -362,6 +371,7 @@ function buildAggregateSnapshot(p: {
   const observedFailedMinutes = Number(p.collectedRepos.reduce((s, c) => s + c.observedFailedMinutes, 0).toFixed(2));
   const avoidableWasteMinutes = Number(p.collectedRepos.reduce((s, c) => s + c.avoidableWasteMinutes, 0).toFixed(2));
   const isTruncated = p.allUncoveredRanges.length > 0 || p.collectedRepos.some((c) => c.truncated);
+  const sampleInsufficient = p.collectedRepos.some((c) => c.sampleInsufficient);
   const coverage: AuditReport['coverage'] = p.isOfflineCsvOnly
     ? 'static'
     : isTruncated || p.collectedRepos.some((c) => c.coverage === 'lower_bound')
@@ -378,6 +388,7 @@ function buildAggregateSnapshot(p: {
     ...(p.billedTotalUsd !== undefined ? { billed_usd: p.billedTotalUsd } : {}),
     cost_basis: costBasis,
     ci95_half_width_minutes: ci95HalfWidth,
+    ...(sampleInsufficient ? { sample_insufficient: true } : {}),
     coverage: coverage === 'exact' ? 'exact' : 'lower_bound',
     runs_count: totalRuns,
   };
@@ -387,10 +398,16 @@ function buildAggregateSnapshot(p: {
 function buildPerRepoBreakdowns(
   collectedRepos: CollectedRepoRuntime[],
   billing: ParsedBillingCsv | null,
-  attrSummary: { deduplicatedSavingsUsd: number; deduplicatedSavingsMinutes: number },
+  attrSummary: { deduplicatedSavingsUsd: number; deduplicatedSavingsMinutes: number; byRepoUsd: Record<string, number>; byRepoMinutes: Record<string, number> },
 ): RepoRuntimeBreakdown[] {
   return collectedRepos.map((c) => {
     const repoBilled = billing?.ledger.by_repo_usd[c.repo];
+    const repoSavUsd = collectedRepos.length === 1
+      ? attrSummary.deduplicatedSavingsUsd
+      : (attrSummary.byRepoUsd[c.repo] ?? 0);
+    const repoSavMin = collectedRepos.length === 1
+      ? attrSummary.deduplicatedSavingsMinutes
+      : (attrSummary.byRepoMinutes[c.repo] ?? 0);
     return {
       repo: c.repo,
       visibility: c.visibility,
@@ -404,10 +421,42 @@ function buildPerRepoBreakdowns(
       peak_concurrency_coverage: c.peakConcurrencyCoverage,
       observed_failed_minutes: c.observedFailedMinutes,
       avoidable_waste_minutes: c.avoidableWasteMinutes,
-      deduplicated_savings_usd: collectedRepos.length === 1 ? attrSummary.deduplicatedSavingsUsd : 0,
-      deduplicated_savings_minutes: collectedRepos.length === 1 ? attrSummary.deduplicatedSavingsMinutes : 0,
+      deduplicated_savings_usd: repoSavUsd,
+      deduplicated_savings_minutes: repoSavMin,
     };
   });
+}
+
+function resolveBillingAndTargets(
+  opts: RunAuditOptions,
+  config: CiAuditConfig | null,
+  todayIsoDate: string,
+): { billing: ParsedBillingCsv | null; startIso: string; endIso: string; windowDays: number; targetRepos: string[]; isOfflineCsvOnly: boolean } {
+  const requestedRepos = (opts.repos ?? []).map((r) => r.trim()).filter(Boolean);
+  const hasExplicitBounds = Boolean(opts.since || opts.until);
+  const rawBilling = opts.billingCsvPaths && opts.billingCsvPaths.length > 0
+    ? loadBillingCsvFiles(opts.billingCsvPaths, { targetRepos: requestedRepos, customRates: config?.rates })
+    : null;
+  const { startIso, endIso, windowDays } = resolveAuditWindow(opts, todayIsoDate, rawBilling);
+  const billing = rawBilling && hasExplicitBounds
+    ? loadBillingCsvFiles(opts.billingCsvPaths!, {
+        targetRepos: requestedRepos,
+        customRates: config?.rates,
+        startDate: startIso.slice(0, 10),
+        endDate: endIso.slice(0, 10),
+      })
+    : rawBilling;
+  const isOfflineCsvOnly = Boolean(opts.offline);
+  let targetRepos = requestedRepos;
+  if (targetRepos.length === 0) {
+    const inferred = inferLocalOriginRepo(opts.repoRoot);
+    if (inferred) targetRepos = [inferred];
+    else if (isOfflineCsvOnly && billing) targetRepos = Object.keys(billing.ledger.by_repo_usd);
+    else if (!isOfflineCsvOnly) {
+      throw new CiAuditError('CI_AUDIT_USAGE', 2, 'Could not infer GitHub owner/repo from git remote origin; pass --repo owner/name (or --offline with --billing-csv).');
+    }
+  }
+  return { billing, startIso, endIso, windowDays, targetRepos, isOfflineCsvOnly };
 }
 
 /** Full live/CSV runtime audit entrypoint for `gstack-ci-audit run` (supports fleet rollup via repeatable --repo). */
@@ -418,24 +467,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     ? { config: null, source: 'none' as const }
     : loadWorktreeConfig(opts.repoRoot, opts.configPath);
   const thresholds = resolveThresholds(config);
-
-  const requestedRepos = (opts.repos ?? []).map((r) => r.trim()).filter(Boolean);
-  const billing = opts.billingCsvPaths && opts.billingCsvPaths.length > 0
-    ? loadBillingCsvFiles(opts.billingCsvPaths, { targetRepos: requestedRepos, customRates: config?.rates })
-    : null;
-
-  const { startIso, endIso, windowDays } = resolveAuditWindow(opts, todayIsoDate, billing);
-  const isOfflineCsvOnly = Boolean(opts.offline);
-
-  let targetRepos = requestedRepos;
-  if (targetRepos.length === 0) {
-    const inferred = inferLocalOriginRepo(opts.repoRoot);
-    if (inferred) targetRepos = [inferred];
-    else if (isOfflineCsvOnly && billing) targetRepos = Object.keys(billing.ledger.by_repo_usd);
-    else if (!isOfflineCsvOnly) {
-      throw new CiAuditError('CI_AUDIT_USAGE', 2, 'Could not infer GitHub owner/repo from git remote origin; pass --repo owner/name (or --offline with --billing-csv).');
-    }
-  }
+  const { billing, startIso, endIso, windowDays, targetRepos, isOfflineCsvOnly } = resolveBillingAndTargets(opts, config, todayIsoDate);
 
   const bundle = await collectAuditTargets(opts, config, targetRepos, startIso, endIso, todayIsoDate, nowMsFn);
   const { collectedRepos, workflowsFailed: allWorkflowsFailed, uncoveredRanges: allUncoveredRanges, truncationFlags: allTruncationFlags, workflowsDiscovered, workflowsParsed, skippedScriptsCount } = bundle;
@@ -489,9 +521,11 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   allChecks.push(ci00.summary);
   allFindings.push(...ci00.findings);
 
-  const updatedSnapshots = mergeWeeklySnapshot(priorSnapshots, snapshot);
+  // Only persist exact snapshots (or billed-CSV snapshots) so truncated weeks do not pollute 4-week medians.
+  const persistCurrent = snapshot.coverage === 'exact' || snapshot.billed_usd !== undefined;
+  const updatedSnapshots = persistCurrent ? mergeWeeklySnapshot(priorSnapshots, snapshot) : priorSnapshots;
   if (opts.snapshotOutPath) {
-    writeSnapshotHistoryFile(opts.snapshotOutPath, updatedSnapshots, { publicSafe: opts.publicSafe });
+    writeSnapshotHistoryFile(opts.snapshotOutPath, updatedSnapshots, { publicSafe: opts.publicSafe, repoRoot: path.resolve(opts.repoRoot) });
   }
 
   allFindings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint));
@@ -522,7 +556,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     per_repo: perRepo,
   };
 
-  const incomplete = isTruncated || allWorkflowsFailed.length > 0 || skippedScriptsCount > 0 || ci09b.sourceFailed;
+  const incomplete = isTruncated || allWorkflowsFailed.length > 0 || skippedScriptsCount > 0 || ci09b.sourceFailed || Boolean(ci09b.incompleteAge);
   const failOn = opts.failOn ?? 'none';
   const hasBlocking = findingsTriggerFailOn(active, failOn);
   const status: AuditReport['status'] = incomplete
@@ -550,8 +584,8 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     isTruncated,
     hasBlocking,
     allUncoveredRanges,
-    vmSourceFailed: ci09b.sourceFailed,
-    vmSourceError: ci09b.error,
+    vmSourceFailed: ci09b.sourceFailed || Boolean(ci09b.incompleteAge),
+    vmSourceError: ci09b.error ?? (ci09b.incompleteAge ? ci09b.summary.note : undefined),
     updatedSnapshots,
   });
 }

@@ -36,6 +36,9 @@ export interface ParsedBillingCsv {
   formats: CsvFormat[];
   periodStart: string;
   periodEnd: string;
+  rawPeriodStart: string;
+  rawPeriodEnd: string;
+  totalUsageMinutes: number;
   rows: NormalizedBillingRow[];
   skuSummaries: SkuBillingSummary[];
   ledger: ReconciledLedger;
@@ -160,11 +163,11 @@ function detectFormat(headers: string[]): CsvFormat {
 function normalizeSku(rawSku: string, format: CsvFormat): string {
   const s = rawSku.trim().toLowerCase();
   if (!s) return 'unknown';
-  if (format === 'github-actions') {
+  if (format === 'github-actions' || s.startsWith('actions_')) {
     if (s === 'actions_linux' || s === 'linux' || s === 'ubuntu') return 'ubuntu-latest';
     if (s === 'actions_windows' || s === 'windows') return 'windows-latest';
     if (s === 'actions_macos' || s === 'macos') return 'macos-latest';
-    const ghCores = s.match(/actions[_-](linux|windows)[_-](d+)[_-]core(?:s)?(?:[_-](arm))?/);
+    const ghCores = s.match(/actions[_-](linux|windows)[_-](\d+)[_-]core(?:s)?(?:[_-](arm))?/);
     if (ghCores) {
       const osName = ghCores[1] === 'windows' ? 'windows-latest' : 'ubuntu-latest';
       const arm = ghCores[3] ? '-arm' : '';
@@ -284,7 +287,7 @@ function round2(n: number): number {
 /** Parse one or more billing CSV files, reconcile the account ledger, and compute observed vs list rates. */
 export function loadBillingCsvFiles(
   csvPaths: string[],
-  opts: { targetRepos?: string[]; customRates?: Record<string, number> } = {},
+  opts: { targetRepos?: string[]; customRates?: Record<string, number>; startDate?: string; endDate?: string } = {},
 ): ParsedBillingCsv {
   const rawInputs = csvPaths.map((csvPath) => {
     try {
@@ -305,14 +308,32 @@ export function loadBillingCsvFiles(
 
 export function parseBillingCsvTexts(
   inputs: Array<{ label: string; text: string }>,
-  opts: { targetRepos?: string[]; customRates?: Record<string, number> } = {},
+  opts: { targetRepos?: string[]; customRates?: Record<string, number>; startDate?: string; endDate?: string } = {},
 ): ParsedBillingCsv {
   const formats = new Set<CsvFormat>();
-  const rows: NormalizedBillingRow[] = [];
+  const rawRows: NormalizedBillingRow[] = [];
   for (const inp of inputs) {
     const parsed = parseSingleCsvRows(inp.text, inp.label);
     formats.add(parsed.format);
-    rows.push(...parsed.rows);
+    rawRows.push(...parsed.rows);
+  }
+
+  let rawPeriodStart = rawRows[0]!.date;
+  let rawPeriodEnd = rawRows[0]!.date;
+  for (const r of rawRows) {
+    if (r.date < rawPeriodStart) rawPeriodStart = r.date;
+    if (r.date > rawPeriodEnd) rawPeriodEnd = r.date;
+  }
+
+  const rows = (opts.startDate || opts.endDate)
+    ? rawRows.filter((r) => (!opts.startDate || r.date >= opts.startDate) && (!opts.endDate || r.date <= opts.endDate))
+    : rawRows;
+  if (rows.length === 0) {
+    throw new CiAuditError(
+      'CI_AUDIT_CSV_PERIOD_MISMATCH',
+      2,
+      `No billing CSV rows fall inside requested window (${opts.startDate ?? rawPeriodStart}..${opts.endDate ?? rawPeriodEnd}); CSV covers ${rawPeriodStart}..${rawPeriodEnd}.`,
+    );
   }
 
   let periodStart = rows[0]!.date;
@@ -330,6 +351,7 @@ export function parseBillingCsvTexts(
   let matchedRepos = 0;
   let unallocatedPool = 0;
   let adjustments = 0;
+  let totalUsageMinutes = 0;
   const byRepo = new Map<string, number>();
   const bySku = new Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>();
 
@@ -339,6 +361,7 @@ export function parseBillingCsvTexts(
       adjustments += r.billedUsd;
       continue;
     }
+    if (r.minutes > 0) totalUsageMinutes += r.minutes;
     const repoNorm = r.repo?.toLowerCase() ?? null;
     const isMatched = repoNorm !== null && (!targetSet || targetSet.has(repoNorm));
     if (isMatched && r.repo) {
@@ -415,7 +438,7 @@ export function parseBillingCsvTexts(
     by_repo_usd: byRepoUsd,
   };
 
-  return { formats: [...formats].sort(), periodStart, periodEnd, rows, skuSummaries, ledger };
+  return { formats: [...formats].sort(), periodStart, periodEnd, rawPeriodStart, rawPeriodEnd, totalUsageMinutes: Number(totalUsageMinutes.toFixed(2)), rows, skuSummaries, ledger };
 }
 
 /** Enforce overlap between explicit audit window and billing CSV range; throws CI_AUDIT_CSV_PERIOD_MISMATCH on disjoint dates. */

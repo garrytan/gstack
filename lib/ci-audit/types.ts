@@ -253,6 +253,7 @@ export interface CiAuditWeeklySnapshot {
   billed_usd?: number;
   cost_basis: 'billed_csv' | 'estimated_minutes_only';
   ci95_half_width_minutes: number;
+  sample_insufficient?: boolean;
   coverage: 'exact' | 'lower_bound';
   runs_count: number;
 }

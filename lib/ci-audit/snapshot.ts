@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
 import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
+import { escapePublicMarkdown } from './report';
 import { CiAuditError, type CiAuditWeeklySnapshot } from './types';
 
 const MAX_SNAPSHOT_BYTES = 256 * 1024;
@@ -83,7 +84,7 @@ export function mergeWeeklySnapshot(
 export function writeSnapshotHistoryFile(
   outPath: string,
   snapshots: CiAuditWeeklySnapshot[],
-  opts: { publicSafe?: boolean } = {},
+  opts: { publicSafe?: boolean; repoRoot?: string } = {},
 ): string {
   try {
     const resolved = path.resolve(outPath);
@@ -93,7 +94,10 @@ export function writeSnapshotHistoryFile(
       fs.mkdirSync(parent, { recursive: true });
     }
     const safe = assertNoUserSymlinks(resolved);
-    const body = JSON.stringify({ schema_version: 1, snapshots }, null, 2) + '\n';
+    const outSnaps = opts.publicSafe
+      ? snapshots.map((s) => ({ ...s, repos: s.repos.map((r) => escapePublicMarkdown(r, opts.repoRoot)) }))
+      : snapshots;
+    const body = JSON.stringify({ schema_version: 1, snapshots: outSnaps }, null, 2) + '\n';
     atomicWriteSync(safe, body, opts.publicSafe ? {} : { mode: 0o600 });
     return safe;
   } catch (err) {

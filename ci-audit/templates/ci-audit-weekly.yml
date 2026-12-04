@@ -55,13 +55,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ISSUE_JSON=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"<!-- gstack-ci-audit:weekly -->" in:body author:app/github-actions' --limit 10 --json number,state,body,author 2>/dev/null || echo '[]')
-          BOT_ISSUE=$(printf '%s' "$ISSUE_JSON" | jq -c '[.[] | select((.author.login // "") == "app/github-actions" or (.author.login // "") == "github-actions[bot]")] | .[0] // empty')
+          if ISSUE_JSON=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"<!-- gstack-ci-audit:weekly -->" in:body author:app/github-actions' --limit 10 --json number,state,body,author); then
+            lookup_ok=true
+          else
+            lookup_ok=false
+            ISSUE_JSON='[]'
+          fi
+          BOT_ISSUE=$(printf '%s' "$ISSUE_JSON" | jq -c '[.[] | select((.author.login // "") == "app/github-actions" or (.author.login // "") == "github-actions[bot]")] | sort_by(.number) | .[0] // empty')
           ISSUE_NUM=$(printf '%s' "$BOT_ISSUE" | jq -r '.number // empty')
           ISSUE_STATE=$(printf '%s' "$BOT_ISSUE" | jq -r '.state // empty')
           printf '%s' "$BOT_ISSUE" | jq -r '.body // empty' > "$RUNNER_TEMP/prior-issue.md"
-          echo "issue_number=$ISSUE_NUM" >> "$GITHUB_OUTPUT"
-          echo "issue_state=$ISSUE_STATE" >> "$GITHUB_OUTPUT"
+          {
+            echo "lookup_ok=$lookup_ok"
+            echo "issue_number=$ISSUE_NUM"
+            echo "issue_state=$ISSUE_STATE"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run weekly CI audit
         id: audit
@@ -87,14 +95,22 @@ jobs:
           else
             tail -n 30 "$RUNNER_TEMP/ci-audit.err" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           fi
+          valid_report=false
+          if [ -s "$RUNNER_TEMP/ci-audit.json" ] && jq -e '.schema_version != null' "$RUNNER_TEMP/ci-audit.json" >/dev/null 2>&1; then
+            valid_report=true
+          fi
           ci00_crit=$(jq -r '[.findings[]? | select(.id == "CI-00" and .severity == "critical")] | length' "$RUNNER_TEMP/ci-audit.json" 2>/dev/null || echo 0)
-          echo "exit=$status" >> "$GITHUB_OUTPUT"
-          echo "ci00_critical=$ci00_crit" >> "$GITHUB_OUTPUT"
+          {
+            echo "exit=$status"
+            echo "valid_report=$valid_report"
+            echo "ci00_critical=$ci00_crit"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upsert weekly tracking issue
-        if: always() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         env:
           GH_TOKEN: ${{ github.token }}
+          LOOKUP_OK: ${{ steps.prior.outputs.lookup_ok }}
           ISSUE_NUM: ${{ steps.prior.outputs.issue_number }}
           ISSUE_STATE: ${{ steps.prior.outputs.issue_state }}
           AUDIT_EXIT: ${{ steps.audit.outputs.exit }}
@@ -136,8 +152,10 @@ jobs:
             if [ "${CI00_CRIT:-0}" != "0" ]; then
               gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body "Critical CI-00 weekly spend/minutes alarm triggered in $RUN_URL."
             fi
-          else
+          elif [ "${LOOKUP_OK:-false}" = "true" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "Weekly CI & Actions cost audit" --body-file "$BODY_FILE"
+          else
+            echo "Skipping tracking issue creation because prior-issue lookup failed (preserving idempotency)." >&2
           fi
 
       - name: Upload redacted internal error trace
@@ -150,5 +168,5 @@ jobs:
           retention-days: 7
 
       - name: Fail on audit error or Critical CI-00 alarm
-        if: always() && (steps.audit.outputs.exit == '2' || steps.audit.outputs.exit == '3' || steps.audit.outputs.exit == '70' || (steps.audit.outputs.ci00_critical != '' && steps.audit.outputs.ci00_critical != '0'))
+        if: always() && (steps.prior.outputs.lookup_ok != 'true' || steps.audit.outputs.exit != '0' || steps.audit.outputs.valid_report != 'true' || (steps.audit.outputs.ci00_critical != '' && steps.audit.outputs.ci00_critical != '0'))
         run: exit 1
