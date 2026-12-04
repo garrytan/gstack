@@ -116,6 +116,15 @@ function parseMoney(raw: string | undefined): number {
   return Number.isFinite(n) ? n : NaN;
 }
 
+function parseRequiredMoney(raw: string | undefined): number {
+  if (raw === undefined) return NaN;
+  const cleaned = raw.trim().replace(/[$,\s]/g, '');
+  if (!cleaned) return NaN;
+  const negParen = cleaned.match(/^\((.+)\)$/);
+  const n = Number(negParen ? `-${negParen[1]}` : cleaned);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function parseDateIso(raw: string | undefined): string | null {
   if (!raw) return null;
   const s = raw.trim();
@@ -215,7 +224,7 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
     const product = idxProduct >= 0 ? (cells[idxProduct] ?? '').trim().toLowerCase() : '';
     const rawSku = (cells[idxSku] ?? '').trim();
     const rawRowType = idxRowType >= 0 ? (cells[idxRowType] ?? '').trim().toLowerCase() : '';
-    const billedUsd = parseMoney(cells[idxAmount]);
+    const billedUsd = parseRequiredMoney(cells[idxAmount]);
     if (!Number.isFinite(billedUsd)) {
       throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has non-numeric amount "${cells[idxAmount] ?? ''}".`);
     }

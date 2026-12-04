@@ -2,7 +2,8 @@ import type { HistoryPullRequest, HistoryRun } from '../../github-actions-histor
 import type { JobAttemptMetric } from '../github';
 import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
 import type { SavingsAttributor } from './attribution';
-import { classifyReuseRunAttempt } from './ci03-runtime-cache';
+import type { ParsedWorkflow } from '../yaml';
+import { buildWorkflowReuseHints, classifyReuseRunAttempt } from './ci03-runtime-cache';
 
 const MIN_MERGED_PRS = 5;
 
@@ -39,6 +40,7 @@ export function runCi02RedundantPrRuns(
   thresholds: ResolvedThresholds,
   reuseJobs: string[],
   attributor?: SavingsAttributor,
+  workflows?: ParsedWorkflow[],
 ): { summary: CheckSummary; findings: Finding[] } {
   if (mergedPrs.length < MIN_MERGED_PRS) {
     return {
@@ -64,9 +66,10 @@ export function runCi02RedundantPrRuns(
     att.push(m);
     byAttempt.set(ak, att);
   }
+  const hintsByWf = buildWorkflowReuseHints(workflows, reuseSet);
   const reusedRunIds = new Set<number>();
   for (const jobs of byAttempt.values()) {
-    if (classifyReuseRunAttempt(jobs, reuseSet) === 'hit') {
+    if (classifyReuseRunAttempt(jobs, reuseSet, hintsByWf.get(jobs[0]!.workflowPath)) === 'hit') {
       reusedRunIds.add(jobs[0]!.runId);
     }
   }

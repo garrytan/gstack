@@ -126,6 +126,7 @@ function diffActiveFindings(
   baseActive: Finding[],
   headActive: Finding[],
   headUncoveredPaths: Set<string>,
+  headJobScopes?: Set<string>,
 ): {
   newFindings: Finding[];
   resolvedFingerprints: string[];
@@ -213,7 +214,7 @@ function diffActiveFindings(
         dynamicDowngradeJobs.add(scope);
         return true;
       }
-      if (newDynamicFiles.has(bf.file)) {
+      if (newDynamicFiles.has(bf.file) && (!scope || !headJobScopes || !headJobScopes.has(scope))) {
         dynamicDowngradeJobs.add(scope ?? bf.file);
         return true;
       }
@@ -395,10 +396,17 @@ export function runDiffAudit(opts: DiffAuditOptions): { report: AuditReport; exi
     ...headSources.workflowsFailed.map((w) => w.file),
     ...headSources.skippedScripts,
   ]);
+  const headJobScopes = new Set<string>();
+  for (const wf of headSources.workflows) {
+    for (const jobId of Object.keys(wf.jobs)) {
+      headJobScopes.add(`${wf.file}:jobs.${jobId}`);
+    }
+  }
   const { newFindings, resolvedFingerprints, unchangedCount, dynamicDowngradeJobs } = diffActiveFindings(
     baseEvaluated.active,
     headEvaluated.active,
     headUncoveredPaths,
+    headJobScopes,
   );
 
   const combinedWorkflowFailures: WorkflowParseFailure[] = [

@@ -126,7 +126,14 @@ jobs:
             echo "Latest run: $RUN_URL (exit: ${AUDIT_EXIT:-timeout})"
             echo ""
             if [ -s "$RUNNER_TEMP/ci-audit.md" ]; then
-              cat "$RUNNER_TEMP/ci-audit.md"
+              if [ "$(wc -c < "$RUNNER_TEMP/ci-audit.md")" -gt 55000 ]; then
+                head -c 55000 "$RUNNER_TEMP/ci-audit.md"
+                echo ""
+                echo ""
+                echo "_(Report truncated for GitHub issue size limit; full report is in the workflow run step summary.)_"
+              else
+                cat "$RUNNER_TEMP/ci-audit.md"
+              fi
             else
               echo "Weekly CI audit did not produce a report (exit: ${AUDIT_EXIT:-timeout}). Previous weekly snapshots were preserved."
             fi

@@ -79,6 +79,7 @@ export interface CollectedRepoRuntime {
   observedFailedMinutes: number;
   avoidableWasteMinutes: number;
   peakStandardConcurrency: number;
+  standardIntervals: Array<{ start: number; end: number }>;
   peakConcurrencyByWorkflow: Map<string, number>;
   peakConcurrencyCoverage: 'exact' | 'lower_bound';
   coverage: 'exact' | 'lower_bound';
@@ -110,7 +111,7 @@ export function jobDurationMinutes(job: HistoryJob): number {
   return Math.max(1 / 60, (e - s) / 60_000);
 }
 
-function computeSweepPeak(intervals: Array<{ start: number; end: number }>): number {
+export function computeSweepPeak(intervals: Array<{ start: number; end: number }>): number {
   const events: Array<{ t: number; delta: number }> = [];
   for (const iv of intervals) {
     if (!Number.isFinite(iv.start) || !Number.isFinite(iv.end) || iv.end <= iv.start) continue;
@@ -176,11 +177,25 @@ function buildPassBStratifiedSample(runs: HistoryRun[], maxRuns: number): { stra
   const totalRuns = runs.length;
   if (totalRuns === 0) return { strata, weights };
 
-  for (const [wfPath, wfRuns] of [...byWf.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  const wfEntries = [...byWf.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const quotas = new Map<string, number>();
+  for (const [wfPath, wfRuns] of wfEntries) {
+    const q = totalRuns <= maxRuns
+      ? wfRuns.length
+      : Math.max(1, Math.min(wfRuns.length, Math.round((wfRuns.length / totalRuns) * maxRuns)));
+    quotas.set(wfPath, q);
+  }
+  let qSum = [...quotas.values()].reduce((s, n) => s + n, 0);
+  while (qSum > maxRuns) {
+    const largest = wfEntries.filter(([p]) => (quotas.get(p) ?? 0) > 1).sort((a, b) => (quotas.get(b[0]) ?? 0) - (quotas.get(a[0]) ?? 0))[0];
+    if (!largest) break;
+    quotas.set(largest[0], quotas.get(largest[0])! - 1);
+    qSum--;
+  }
+
+  for (const [wfPath, wfRuns] of wfEntries) {
     const sorted = [...wfRuns].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
-    const wfQuota = totalRuns <= maxRuns
-      ? sorted.length
-      : Math.max(1, Math.min(sorted.length, Math.round((sorted.length / totalRuns) * maxRuns)));
+    const wfQuota = quotas.get(wfPath) ?? 1;
     const numStrata = Math.max(1, Math.min(7, Math.floor(wfQuota / 2) || 1));
     for (let h = 0; h < numStrata; h++) {
       const lo = Math.floor((h * sorted.length) / numStrata);
@@ -360,7 +375,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     repo: opts.repo, visibility: 'unknown', localCheckout, sources: emptySources, workflows: [], runs: [],
     jobsByRunAttempt: new Map(), passBRunWeights: new Map(), jobMetrics: [], workflowSummaries: [], mergedPrs: [], caches: [],
     totalMinutes: 0, estimatedUsd: 0, ci95HalfWidthMinutes: 0, sampleInsufficient: true, passAComplete: false,
-    observedFailedMinutes: 0, avoidableWasteMinutes: 0, peakStandardConcurrency: 0, peakConcurrencyByWorkflow: new Map(),
+    observedFailedMinutes: 0, avoidableWasteMinutes: 0, peakStandardConcurrency: 0, standardIntervals: [], peakConcurrencyByWorkflow: new Map(),
     peakConcurrencyCoverage: 'lower_bound', coverage: 'lower_bound', truncated: true,
     uncoveredRanges: [{ repo: opts.repo, workflow: '*', start_iso: opts.startIso, end_iso: opts.endIso, reason: 'deadline' }],
     truncationFlags: ['--deadline-s'], listCallsUsed: 0, jobCallsUsed: 0,
@@ -421,10 +436,16 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     for (const f of r.truncationFlags) truncationFlags.add(f);
   }
 
-  const passABudget = Math.max(10, Math.floor(opts.maxJobCalls * 0.35));
-  const passBBudget = Math.max(10, opts.maxJobCalls - Math.min(passABudget, Math.floor(allRuns.length * 0.35)));
-  const passAIds = selectPassABurstRuns(allRuns, Math.min(allRuns.length, passABudget));
-  const { strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, Math.min(allRuns.length, passBBudget));
+  const passBBudget = Math.max(1, Math.min(allRuns.length, Math.max(Math.ceil(opts.maxJobCalls * 0.65), opts.maxJobCalls - Math.floor(opts.maxJobCalls * 0.35))));
+  const { strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, passBBudget);
+  const passAOnlyCap = Math.max(0, opts.maxJobCalls - passBRunWeights.size);
+  const rawPassA = selectPassABurstRuns(allRuns, Math.min(allRuns.length, Math.max(10, Math.floor(opts.maxJobCalls * 0.35))));
+  const passAIds = new Set<number>();
+  let addedAOnly = 0;
+  for (const id of rawPassA) {
+    if (passBRunWeights.has(id)) { passAIds.add(id); }
+    else if (addedAOnly < passAOnlyCap) { passAIds.add(id); addedAOnly++; }
+  }
 
   const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
   const selectedRuns = interleavePassAAndB(strata, passAIds, runById);
@@ -481,15 +502,30 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     observedFailedMinutes: built.observedFailedMinutes,
     avoidableWasteMinutes: built.avoidableWasteMinutes,
     peakStandardConcurrency: built.peakStandardConcurrency,
+    standardIntervals: built.standardIntervals,
     peakConcurrencyByWorkflow: built.peakConcurrencyByWorkflow,
     peakConcurrencyCoverage: allRunsFetched ? 'exact' : 'lower_bound',
-    coverage: truncated || !allRunsFetched ? 'lower_bound' : 'exact',
+    // Clean stratified Pass-B sampling with zero uncovered ranges stays 'exact' (guarded by ci95HalfWidthMinutes + sampleInsufficient);
+    // only actual truncation (call caps, deadlines, list/cache/PR caps) degrades coverage to 'lower_bound'.
+    coverage: truncated ? 'lower_bound' : 'exact',
     truncated,
     uncoveredRanges,
     truncationFlags: [...truncationFlags].sort(),
     listCallsUsed: totalListCallsUsed,
     jobCallsUsed: jobRes.jobCallsUsed,
   };
+}
+
+function resolveJobRunnerClassification(labels: string[], customRates?: Record<string, number>) {
+  const list = labels.length > 0 ? labels : ['ubuntu-latest'];
+  const classified = list.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates) }));
+  const known = classified.filter((c) => c.cls.ratePerMinUsd !== null);
+  if (known.length === 1) return known[0]!;
+  if (known.length > 1) {
+    known.sort((a, b) => Number(a.cls.isFreeOnPublic) - Number(b.cls.isFreeOnPublic) || (b.cls.ratePerMinUsd ?? 0) - (a.cls.ratePerMinUsd ?? 0) || a.label.localeCompare(b.label));
+    return known[0]!;
+  }
+  return classified[0]!;
 }
 
 function aggregateJobMetrics(
@@ -531,8 +567,7 @@ function aggregateJobMetrics(
 
     for (const job of jobs) {
       const minutes = jobDurationMinutes(job);
-      const primaryLabel = job.labels[0] ?? 'ubuntu-latest';
-      const cls = classifyRunnerLabel(primaryLabel, customRates);
+      const { label: primaryLabel, cls } = resolveJobRunnerClassification(job.labels, customRates);
       const isStandardFreeOnPublic = cls.isFreeOnPublic && visibility === 'public';
       const isPaidOnRepo = !isStandardFreeOnPublic && (cls.ratePerMinUsd === null ? true : cls.ratePerMinUsd > 0);
       const ratePerMinUsd = isStandardFreeOnPublic ? 0 : (cls.ratePerMinUsd ?? 0.006);
@@ -653,6 +688,7 @@ function finalizeWorkflowSummaries(
     observedFailedMinutes: Number(observedFailedMinutes.toFixed(2)),
     avoidableWasteMinutes: Number(avoidableWasteMinutes.toFixed(2)),
     peakStandardConcurrency,
+    standardIntervals: stdIntervals,
     peakConcurrencyByWorkflow,
   };
 }

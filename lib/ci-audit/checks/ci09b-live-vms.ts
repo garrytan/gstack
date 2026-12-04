@@ -33,18 +33,47 @@ export interface LiveVmAuditResult {
   error?: string;
 }
 
-function parseKeepFile(keepFilePath: string): Map<string, string> {
+interface KeepEntry {
+  kind: 'prefix' | 'owner';
+  value: string;
+  until: string;
+}
+
+function parseKeepFile(keepFilePath: string): KeepEntry[] {
   const safe = assertNoUserSymlinks(path.resolve(keepFilePath));
   const read = readRegularFileBounded(safe, MAX_VM_INPUT_BYTES);
   if (read.oversize) throw new Error(`Keep file exceeds ${MAX_VM_INPUT_BYTES} byte limit`);
   const text = read.data.toString('utf8');
-  const keeps = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/\b([a-z0-9][a-z0-9-]{2,63})\b[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
+  const entries: KeepEntry[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const ownerM = line.match(/\bowner\s*=\s*([a-z0-9][a-z0-9-]{0,62})\b[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i);
+    if (ownerM) {
+      entries.push({ kind: 'owner', value: ownerM[1]!.toLowerCase(), until: ownerM[2]! });
+      continue;
+    }
+    const stripped = line.replace(/^[-*+]\s+/, '');
+    const prefixM = stripped.match(/^`?([a-z0-9][a-z0-9-]{2,63})`?(?=\s|\||$)[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
       ?? line.match(/^\|\s*`?([a-z0-9][a-z0-9-]{2,63})`?\s*\|[^\n]*?(\d{4}-\d{2}-\d{2})\s*\|/i);
-    if (m) keeps.set(m[1]!.toLowerCase(), m[2]!);
+    if (prefixM) {
+      entries.push({ kind: 'prefix', value: prefixM[1]!.toLowerCase(), until: prefixM[2]! });
+    }
   }
-  return keeps;
+  return entries;
+}
+
+function matchKeepUntil(vm: LiveVmRecord, entries: KeepEntry[]): string | undefined {
+  const nameLower = vm.name.toLowerCase();
+  const ownerLower = vm.owner?.toLowerCase();
+  let best: string | undefined;
+  for (const e of entries) {
+    const matched = e.kind === 'owner'
+      ? (ownerLower === e.value || nameLower.startsWith(`ubirun-${e.value}-`))
+      : nameLower.startsWith(e.value);
+    if (matched && (!best || e.until > best)) best = e.until;
+  }
+  return best;
 }
 
 function parseVmsJson(vmsJsonPath: string): LiveVmRecord[] {
@@ -148,7 +177,7 @@ export function runCi09bLiveVms(opts: LiveVmAuditOptions): LiveVmAuditResult {
     };
   }
 
-  let keeps: Map<string, string> | null = null;
+  let keeps: KeepEntry[] | null = null;
   if (opts.keepFilePath) {
     try {
       keeps = parseKeepFile(opts.keepFilePath);
@@ -175,7 +204,7 @@ export function runCi09bLiveVms(opts: LiveVmAuditOptions): LiveVmAuditResult {
       continue;
     }
     if (ageHours <= maxAgeHours) continue;
-    const keepUntil = keeps?.get(vm.name.toLowerCase());
+    const keepUntil = keeps ? matchKeepUntil(vm, keeps) : undefined;
     if (keeps && keepUntil && keepUntil >= opts.todayIsoDate) continue;
 
     const sizeTag = vm.size ? ` (${vm.size})` : '';

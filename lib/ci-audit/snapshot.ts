@@ -80,6 +80,27 @@ export function mergeWeeklySnapshot(
     .slice(-MAX_RETAINED_WEEKS);
 }
 
+/** Return a strict allowlisted snapshot object (stripping any unknown fields from untrusted prior files). */
+export function serializeSnapshotAllowlist(
+  s: CiAuditWeeklySnapshot,
+  opts: { publicSafe?: boolean; repoRoot?: string } = {},
+): CiAuditWeeklySnapshot {
+  return {
+    schema_version: 1,
+    week_end: s.week_end,
+    window_days: s.window_days,
+    repos: opts.publicSafe ? s.repos.map((r) => escapePublicMarkdown(r, opts.repoRoot)) : [...s.repos],
+    total_minutes: s.total_minutes,
+    estimated_usd: s.estimated_usd,
+    ...(typeof s.billed_usd === 'number' ? { billed_usd: s.billed_usd } : {}),
+    cost_basis: s.cost_basis,
+    ci95_half_width_minutes: s.ci95_half_width_minutes,
+    ...(s.sample_insufficient ? { sample_insufficient: true } : {}),
+    coverage: s.coverage,
+    runs_count: s.runs_count,
+  };
+}
+
 /** Persist rolling snapshot history atomically as compact JSON. */
 export function writeSnapshotHistoryFile(
   outPath: string,
@@ -94,9 +115,7 @@ export function writeSnapshotHistoryFile(
       fs.mkdirSync(parent, { recursive: true });
     }
     const safe = assertNoUserSymlinks(resolved);
-    const outSnaps = opts.publicSafe
-      ? snapshots.map((s) => ({ ...s, repos: s.repos.map((r) => escapePublicMarkdown(r, opts.repoRoot)) }))
-      : snapshots;
+    const outSnaps = snapshots.map((s) => serializeSnapshotAllowlist(s, opts));
     const body = JSON.stringify({ schema_version: 1, snapshots: outSnaps }, null, 2) + '\n';
     atomicWriteSync(safe, body, opts.publicSafe ? {} : { mode: 0o600 });
     return safe;
@@ -109,7 +128,8 @@ export function writeSnapshotHistoryFile(
 }
 
 /** Format a compact HTML comment marker carrying rolling weekly snapshots for tracking-issue persistence. */
-export function formatSnapshotMarker(snapshots: CiAuditWeeklySnapshot[]): string {
-  const payload = JSON.stringify({ schema_version: 1, snapshots: snapshots.slice(-MAX_RETAINED_WEEKS) });
+export function formatSnapshotMarker(snapshots: CiAuditWeeklySnapshot[], opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
+  const clean = snapshots.slice(-MAX_RETAINED_WEEKS).map((s) => serializeSnapshotAllowlist(s, opts));
+  const payload = JSON.stringify({ schema_version: 1, snapshots: clean });
   return `${SNAPSHOT_MARKER_PREFIX}${payload}${SNAPSHOT_MARKER_SUFFIX}`;
 }

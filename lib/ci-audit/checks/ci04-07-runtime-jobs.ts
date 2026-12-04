@@ -105,10 +105,17 @@ export function runCi04Runtime(
 }
 
 /** CI-05 (runtime): verified free-standard-runner eligibility using runtime visibility + account-wide concurrency set. */
+export interface OwnerConcurrencyHeadroom {
+  owner: string;
+  combinedPeak: number;
+  repoCount: number;
+}
+
 export function runCi05Runtime(
   collected: CollectedRepoRuntime,
   thresholds: ResolvedThresholds,
   attributor: SavingsAttributor,
+  ownerHeadroom?: OwnerConcurrencyHeadroom,
 ): { summary: CheckSummary; findings: Finding[] } {
   if (collected.visibility === 'private') {
     return {
@@ -159,15 +166,17 @@ export function runCi05Runtime(
 
   const candidates = [...byWf.entries()].sort((a, b) => b[1].usd - a[1].usd || a[0].localeCompare(b[0]));
   const limit = thresholds.github_standard_concurrency_limit;
-  let combinedPeak = collected.peakStandardConcurrency;
+  const headroom = ownerHeadroom ?? { owner: collected.repo.split('/')[0] ?? collected.repo, combinedPeak: collected.peakStandardConcurrency, repoCount: 1 };
+  const scopeNote = headroom.repoCount > 1 ? `owner "${headroom.owner}" (${headroom.repoCount} audited repos)` : 'single-repo scope (pass all org repos for account-wide headroom)';
   const covLabel = collected.peakConcurrencyCoverage;
   const findings: Finding[] = [];
 
   for (const [wfPath, slot] of candidates) {
     if (slot.mins < 5 && slot.usd < 0.05) continue;
     const wfPeak = Math.max(1, collected.peakConcurrencyByWorkflow.get(wfPath) ?? 1);
-    if (combinedPeak + wfPeak > limit) continue;
-    combinedPeak += wfPeak;
+    if (headroom.combinedPeak + wfPeak > limit) continue;
+    const priorPeak = headroom.combinedPeak;
+    headroom.combinedPeak += wfPeak;
     for (const m of slot.metrics) attributor.claimJob(m, 'CI-05');
     findings.push({
       id: 'CI-05',
@@ -178,7 +187,7 @@ export function runCi05Runtime(
       title: `Public workflow "${wfPath}" is eligible for free standard GitHub runners (~$${slot.usd.toFixed(2)}/window)`,
       file: wfPath,
       key_path: `workflow:${wfPath}`,
-      evidence: `Public repo confirmed. Paid runner(s) [${[...slot.labels].join(', ')}] ran ${slot.mins.toFixed(1)} min ($${slot.usd.toFixed(2)}); workflow peak ${wfPeak} + account standard peak ${combinedPeak - wfPeak} = ${combinedPeak}/${limit} (${covLabel}).`,
+      evidence: `Public repo confirmed. Paid runner(s) [${[...slot.labels].join(', ')}] ran ${slot.mins.toFixed(1)} min ($${slot.usd.toFixed(2)}); workflow peak ${wfPeak} + observed standard peak ${priorPeak} = ${headroom.combinedPeak}/${limit} (${covLabel}; ${scopeNote}).`,
       recommendation: 'Migrate these low-concurrency jobs to free standard GitHub-hosted runners (ubuntu-24.04). Note: GitHub larger runners stay paid even on public repos.',
       savings_usd: Number(slot.usd.toFixed(2)),
       savings_minutes: Number(slot.mins.toFixed(2)),
@@ -190,7 +199,7 @@ export function runCi05Runtime(
       id: 'CI-05',
       status: findings.length > 0 ? 'findings' : 'pass',
       findings_count: findings.length,
-      note: `Public repo verified; existing standard peak concurrency ${collected.peakStandardConcurrency}/${limit} (${covLabel}).`,
+      note: `Public repo verified; observed standard peak concurrency ${headroom.combinedPeak}/${limit} (${covLabel}; ${scopeNote}).`,
     },
     findings,
   };
@@ -232,13 +241,26 @@ export function runCi06Runtime(
       const eEnd = Date.parse(earlier.updated_at || earlier.created_at);
       const lStart = Date.parse(later.run_started_at || later.created_at);
       if (Number.isFinite(eStart) && Number.isFinite(eEnd) && Number.isFinite(lStart) && lStart > eStart && eEnd > lStart + 30_000) {
+        const earlierMetrics = metricsByRun.get(earlier.id) ?? [];
+        let runAvoidMins = 0;
+        let runAvoidUsd = 0;
+        const claims: Array<{ m: JobAttemptMetric; share: number }> = [];
+        for (const m of earlierMetrics) {
+          let share = 1;
+          if (m.startedAtMs !== null && m.completedAtMs !== null && m.completedAtMs > m.startedAtMs) {
+            if (m.completedAtMs <= lStart) continue;
+            share = (m.completedAtMs - Math.max(m.startedAtMs, lStart)) / (m.completedAtMs - m.startedAtMs);
+          }
+          runAvoidMins += m.minutes * m.weight * share;
+          runAvoidUsd += m.estimatedUsd * m.weight * share;
+          claims.push({ m, share });
+        }
+        if (earlierMetrics.length > 0 && claims.length === 0) continue;
         const slot = overlapByWf.get(wfPath) ?? { count: 0, mins: 0, usd: 0 };
         slot.count++;
-        for (const m of metricsByRun.get(earlier.id) ?? []) {
-          slot.mins += m.minutes * m.weight;
-          slot.usd += m.estimatedUsd * m.weight;
-          attributor.claimJob(m, 'CI-06');
-        }
+        slot.mins += runAvoidMins;
+        slot.usd += runAvoidUsd;
+        for (const c of claims) attributor.claimJob(c.m, 'CI-06', c.share);
         overlapByWf.set(wfPath, slot);
       }
     }

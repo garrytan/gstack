@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { loadBillingCsvFiles } from '../lib/ci-audit/billing-csv';
+import { runDiffAudit } from '../lib/ci-audit/checks/registry';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { runCi00WeeklyDelta } from '../lib/ci-audit/checks/ci00-weekly-delta';
 import { runLiveAudit } from '../lib/ci-audit/runtime';
@@ -838,6 +839,7 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
       expect(wf).toContain('valid_report=true');
       expect(wf).toContain("steps.audit.outputs.exit != '0'");
       expect(wf).toContain("format('refs/heads/{0}', github.event.repository.default_branch)");
+      expect(wf).toContain('head -c 55000');
       expect(wf).not.toContain("2>/dev/null || echo '[]'");
       expect(wf).toContain('if [ -z "$SNAPSHOT_LINE" ] && [ -s "$RUNNER_TEMP/prior-issue.md" ]');
     }
@@ -1350,5 +1352,274 @@ describe('Step 11 audit hardening regressions (all 15 root causes + init-config 
     expect(parsed.schema_version).toBe(1);
     expect(parsed.status).toBe('created');
     expect(parsed.path).toContain(path.join('.gstack', 'ci-audit.json'));
+  });
+});
+
+describe('Final read-only review blocker regressions (#1-#10)', () => {
+  test('#1 sampled busy repo (>200 runs/wk) stays exact, fires CI-00 Critical on +300% jump, and persists weekly snapshot', async () => {
+    const dir = makeDir('ci-audit-r2-sampled-');
+    const yml = 'name: CI\non: push\njobs:\n  j: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }\n';
+    writeFiles(dir, { '.github/workflows/ci.yml': yml });
+
+    // 400 completed runs (10 min each = 4000 min) > default maxJobCalls (200)
+    const runs = Array.from({ length: 400 }, (_, i) => {
+      const day = 1 + (i % 7);
+      const hr = Math.floor(i / 20) % 24;
+      const min = (i * 3) % 50;
+      const start = `2026-11-0${day}T${String(hr).padStart(2, '0')}:${String(min).padStart(2, '0')}:00Z`;
+      const end = new Date(Date.parse(start) + 10 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      return {
+        id: 50_000 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI',
+        head_sha: `s${i}`, head_branch: 'main', event: 'push', conclusion: 'success',
+        created_at: start, run_started_at: start, updated_at: end,
+        jobs: [{ id: 500_000 + i, name: 'j', conclusion: 'success', started_at: start, completed_at: end, labels: ['ubuntu-24.04'] }],
+      };
+    });
+    const transport = makeReplayTransport({
+      'acme/busy': {
+        visibility: 'public',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: yml }],
+        runs,
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+    const priorPath = path.join(dir, 'prior.json');
+    const snapOut = path.join(dir, 'out.json');
+    fs.writeFileSync(priorPath, JSON.stringify({
+      schema_version: 1,
+      snapshots: [1, 2, 3, 4].map((w) => ({
+        schema_version: 1, week_end: `2026-10-${String(w * 7).padStart(2, '0')}`, window_days: 7,
+        repos: ['acme/busy'], total_minutes: 1000, estimated_usd: 0, cost_basis: 'estimated_minutes_only',
+        ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 100,
+      })),
+    }));
+
+    const res = await runLiveAudit({
+      repos: ['acme/busy'], repoRoot: dir, since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08',
+      priorSnapshotsPath: priorPath, snapshotOutPath: snapOut, noCache: true, transport,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.report.coverage).toBe('exact');
+    expect(res.report.findings.some((f) => f.id === 'CI-00' && f.severity === 'critical')).toBe(true);
+    const saved = JSON.parse(fs.readFileSync(snapOut, 'utf8'));
+    expect(saved.snapshots.length).toBe(5);
+    expect(saved.snapshots[4].week_end).toBe('2026-11-07');
+  });
+
+  test('#2 CI-03a recognizes reuse hits when an if: always() aggregate job runs (free-tests.yml pattern) and still catches misses with unrelated skipped jobs', async () => {
+    const dir = makeDir('ci-audit-r2-reuse-');
+    const yml = [
+      'name: Free Tests',
+      'on: pull_request',
+      'jobs:',
+      '  reuse:',
+      '    runs-on: ubuntu-24.04',
+      '    steps: [{ run: echo check }]',
+      '  docs-lane:',
+      '    if: false',
+      '    runs-on: ubuntu-24.04',
+      '    steps: [{ run: echo docs }]',
+      '  free-suite:',
+      "    needs: reuse",
+      "    if: ${{ !cancelled() && needs.reuse.outputs.reused != 'true' }}",
+      '    runs-on: ubuntu-24.04',
+      '    steps: [{ run: echo test }]',
+      '  free-tests:',
+      '    needs: [reuse, free-suite]',
+      '    if: always()',
+      '    runs-on: ubuntu-24.04',
+      '    steps: [{ run: echo aggregate }]',
+    ].join('\n') + '\n';
+    writeFiles(dir, { '.github/workflows/free-tests.yml': yml });
+
+    // 6 real reuse hits: free-suite (1) skipped, free-tests (if: always()) succeeded -> 100% hit rate (PASS!)
+    const hitRuns = Array.from({ length: 6 }, (_, i) => ({
+      id: 100 + i, workflow_id: 1, path: '.github/workflows/free-tests.yml', name: 'Free Tests',
+      head_sha: `h${i}`, head_branch: 'main', event: 'pull_request', conclusion: 'success',
+      created_at: `2026-11-0${i + 1}T10:00:00Z`, run_started_at: `2026-11-0${i + 1}T10:00:00Z`, updated_at: `2026-11-0${i + 1}T10:01:00Z`,
+      jobs: [
+        { id: 1000 + i * 4, name: 'reuse', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:00:30Z', labels: ['ubuntu-24.04'] },
+        { id: 1001 + i * 4, name: 'free-suite (1)', conclusion: 'skipped', started_at: null, completed_at: null, labels: ['ubuntu-24.04'] },
+        { id: 1002 + i * 4, name: 'free-tests', conclusion: 'success', started_at: '2026-11-02T10:00:30Z', completed_at: '2026-11-02T10:00:40Z', labels: ['ubuntu-24.04'] },
+      ],
+    }));
+    const hitRes = await runLiveAudit({
+      repos: ['acme/hits'], repoRoot: dir, since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true,
+      transport: makeReplayTransport({ 'acme/hits': { visibility: 'public', workflows: [{ id: 1, name: 'Free Tests', path: '.github/workflows/free-tests.yml', yaml: yml }], runs: hitRuns, mergedPrs: [], caches: [] } }),
+    });
+    expect(hitRes.report.checks.find((c) => c.id === 'CI-03a')?.status).toBe('pass');
+    expect(hitRes.report.findings.some((f) => f.id === 'CI-03a')).toBe(false);
+
+    // 6 real misses where unrelated docs-lane is skipped BUT reuse-gated free-suite (1) ran -> 0% hit rate (FINDING!)
+    const missRuns = Array.from({ length: 6 }, (_, i) => ({
+      id: 200 + i, workflow_id: 1, path: '.github/workflows/free-tests.yml', name: 'Free Tests',
+      head_sha: `m${i}`, head_branch: 'main', event: 'pull_request', conclusion: 'success',
+      created_at: `2026-11-0${i + 1}T10:00:00Z`, run_started_at: `2026-11-0${i + 1}T10:00:00Z`, updated_at: `2026-11-0${i + 1}T10:05:00Z`,
+      jobs: [
+        { id: 2000 + i * 4, name: 'reuse', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:00:30Z', labels: ['ubuntu-24.04'] },
+        { id: 2001 + i * 4, name: 'docs-lane', conclusion: 'skipped', started_at: null, completed_at: null, labels: ['ubuntu-24.04'] },
+        { id: 2002 + i * 4, name: 'free-suite (1)', conclusion: 'success', started_at: '2026-11-02T10:00:30Z', completed_at: '2026-11-02T10:04:00Z', labels: ['ubuntu-24.04'] },
+        { id: 2003 + i * 4, name: 'free-tests', conclusion: 'success', started_at: '2026-11-02T10:04:00Z', completed_at: '2026-11-02T10:04:10Z', labels: ['ubuntu-24.04'] },
+      ],
+    }));
+    const missRes = await runLiveAudit({
+      repos: ['acme/misses'], repoRoot: dir, since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true,
+      transport: makeReplayTransport({ 'acme/misses': { visibility: 'public', workflows: [{ id: 1, name: 'Free Tests', path: '.github/workflows/free-tests.yml', yaml: yml }], runs: missRuns, mergedPrs: [], caches: [] } }),
+    });
+    expect(missRes.report.findings.some((f) => f.id === 'CI-03a')).toBe(true);
+  });
+
+  test('#3 CI-09b matches ubi-runner prefix and org owner= keep-file entries, and #4 --public-safe strips extra prior snapshot fields', async () => {
+    const dir = makeDir('ci-audit-r2-keep-');
+    const csvPath = path.join(dir, 'b.csv');
+    const vmsPath = path.join(dir, 'vms.json');
+    const keepPath = path.join(dir, 'keep.md');
+    const priorPath = path.join(dir, 'prior.json');
+    const snapOut = path.join(dir, 'snaps.json');
+    fs.writeFileSync(csvPath, 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-05,ubicloud,acme/x,ubicloud-standard-4,10,0.02\n');
+    fs.writeFileSync(keepPath, [
+      '# Org keep list',
+      '- owner=evalcrew | long run | until=2026-12-31',
+      'ubirun-team- until=2026-12-31',
+      '| ubirun-gstack-173000 | soak | 2026-12-31 |',
+    ].join('\n') + '\n');
+    fs.writeFileSync(vmsPath, JSON.stringify([
+      { name: 'ubirun-evalcrew-1730000001-a-t24', age_hours: 48 },
+      { name: 'ubirun-team-1730000002-b-t24', age_hours: 48 },
+      { name: 'ubirun-gstack-1730009999-c-t24', age_hours: 48 },
+      { name: 'ubirun-unkept-1730000003-d-t4', age_hours: 48 },
+    ]));
+    // Prior snapshot carrying an injected private extra field
+    fs.writeFileSync(priorPath, JSON.stringify({
+      schema_version: 1,
+      snapshots: [{
+        schema_version: 1, week_end: '2026-10-25', window_days: 7, repos: ['acme/x'],
+        total_minutes: 10, estimated_usd: 0.02, billed_usd: 0.02, cost_basis: 'billed_csv',
+        ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 1,
+        private_note: 'SUPER_SECRET_LEAK_TOKEN',
+      }],
+    }));
+
+    let out = '';
+    const code = await ciAuditMain(
+      ['run', '--root', dir, '--offline', '--billing-csv', csvPath, '--vms-json', vmsPath, '--keep-file', keepPath, '--prior-snapshots', priorPath, '--snapshot-out', snapOut, '--public-safe', '--today', '2026-11-08', '--json'],
+      { stdout: (s) => { out += s; }, stderr: () => {}, cwd: () => dir },
+    );
+    expect(code).toBe(0);
+    const rep = JSON.parse(out) as AuditReport;
+    const ci09b = rep.findings.filter((f) => f.id === 'CI-09b');
+    expect(ci09b.length).toBe(1);
+    expect(ci09b[0]!.fingerprint).toContain('CI-09b:live-vm:ubirun-unkept-');
+    const savedRaw = fs.readFileSync(snapOut, 'utf8');
+    expect(savedRaw).not.toContain('private_note');
+    expect(savedRaw).not.toContain('SUPER_SECRET_LEAK_TOKEN');
+  });
+
+  test('#6 blank required CSV money cell throws CI_AUDIT_CSV_INVALID while explicit 0.00 succeeds', () => {
+    const dir = makeDir('ci-audit-r2-csv-');
+    const badCsv = path.join(dir, 'truncated.csv');
+    fs.writeFileSync(badCsv, 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-02,ubicloud,acme/a,ubicloud-standard-4,100,\n');
+    expect(() => loadBillingCsvFiles([badCsv])).toThrow(/non-numeric amount/i);
+
+    const zeroCsv = path.join(dir, 'zero.csv');
+    fs.writeFileSync(zeroCsv, 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-02,github,acme/a,ubuntu-latest,100,0.00\n');
+    const ok = loadBillingCsvFiles([zeroCsv]);
+    expect(ok.ledger.account_total_usd).toBe(0);
+    expect(ok.totalUsageMinutes).toBe(100);
+  });
+
+  test('#7 label order independence, #8 CI-06 supersession clipping, and #9 fleet CI-05 shared-owner concurrency headroom', async () => {
+    const dir = makeDir('ci-audit-r2-runtime-');
+    const paidYml = 'name: Paid\non: pull_request\njobs:\n  j: { runs-on: ubicloud-standard-8, steps: [{ run: echo hi }] }\n';
+    writeFiles(dir, { '.github/workflows/paid.yml': paidYml });
+
+    // Repo A: label order ['self-hosted','linux','ubicloud-standard-8'] + overlapping PR run where 54 of 60 min finished before supersession (only 6 min avoidable!)
+    // Plus 2 simultaneous paid workflows across acme/a and acme/b against a tight concurrency cap of 2 -> only ONE can migrate!
+    const transport = makeReplayTransport({
+      'acme/a': {
+        visibility: 'public',
+        workflows: [{ id: 1, name: 'Paid', path: '.github/workflows/paid.yml', yaml: paidYml }],
+        runs: [
+          {
+            id: 1, workflow_id: 1, path: '.github/workflows/paid.yml', name: 'Paid',
+            head_sha: 's1', head_branch: 'feat', event: 'pull_request', conclusion: 'success',
+            created_at: '2026-11-02T10:00:00Z', run_started_at: '2026-11-02T10:00:00Z', updated_at: '2026-11-02T11:00:00Z',
+            pull_requests: [{ number: 7 }],
+            jobs: [
+              { id: 11, name: 'early-done', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:20:00Z', labels: ['self-hosted', 'linux', 'ubicloud-standard-8'] },
+              { id: 12, name: 'long-job', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T11:00:00Z', labels: ['self-hosted', 'linux', 'ubicloud-standard-8'] },
+            ],
+          },
+          {
+            id: 2, workflow_id: 1, path: '.github/workflows/paid.yml', name: 'Paid',
+            head_sha: 's2', head_branch: 'feat', event: 'pull_request', conclusion: 'success',
+            created_at: '2026-11-02T10:54:00Z', run_started_at: '2026-11-02T10:54:00Z', updated_at: '2026-11-02T11:10:00Z',
+            pull_requests: [{ number: 7 }],
+            jobs: [
+              { id: 21, name: 'long-job', conclusion: 'success', started_at: '2026-11-02T10:54:00Z', completed_at: '2026-11-02T11:10:00Z', labels: ['ubicloud-standard-8', 'self-hosted'] },
+            ],
+          },
+        ],
+        mergedPrs: [],
+        caches: [],
+      },
+      'acme/b': {
+        visibility: 'public',
+        workflows: [{ id: 2, name: 'PaidB', path: '.github/workflows/paid-b.yml', yaml: paidYml }],
+        runs: [{
+          id: 3, workflow_id: 2, path: '.github/workflows/paid-b.yml', name: 'PaidB',
+          head_sha: 'b1', head_branch: 'main', event: 'push', conclusion: 'success',
+          created_at: '2026-11-02T10:00:00Z', run_started_at: '2026-11-02T10:00:00Z', updated_at: '2026-11-02T10:30:00Z',
+          jobs: [
+            { id: 31, name: 'j1', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:30:00Z', labels: ['ubicloud-standard-8'] },
+            { id: 32, name: 'j2', conclusion: 'success', started_at: '2026-11-02T10:00:00Z', completed_at: '2026-11-02T10:30:00Z', labels: ['ubicloud-standard-8'] },
+          ],
+        }],
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+
+    const cfgPath = path.join(dir, 'cfg.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ schema_version: 1, thresholds: { github_standard_concurrency_limit: 3 } }));
+
+    const res = await runLiveAudit({
+      repos: ['acme/a', 'acme/b'], repoRoot: dir, configPath: cfgPath,
+      since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true, transport,
+    });
+    // #7: ubicloud-standard-8 ($0.0032/min) priced identically regardless of 'self-hosted' label order:
+    // acme/a total = 20 + 60 + 16 = 96 min @ $0.0032 = $0.31 (not fallback $0.006 = $0.58)
+    const repoA = res.report.runtime!.per_repo.find((p) => p.repo === 'acme/a')!;
+    expect(repoA.estimated_usd).toBeCloseTo(0.31, 2);
+
+    // #8: CI-06 clipped earlier run to post-10:54 supersession (~6.0 min, NOT 80.0 min)
+    const ci06 = res.report.findings.find((f) => f.id === 'CI-06' && f.fingerprint.includes('runtime-overlap'))!;
+    expect(ci06.evidence).toContain('~6.0 min');
+
+    // #9: shared owner 'acme' limit=3: repoA peak=2 + repoB peak=2 = 4 > 3, so at most ONE repo's workflow gets CI-05
+    const ci05s = res.report.findings.filter((f) => f.id === 'CI-05');
+    expect(ci05s.length).toBe(1);
+  });
+
+  test('#10 diff mode resolves a fixed literal job even when an unrelated new dynamic job is added in the same workflow', () => {
+    const dir = makeDir('ci-audit-r2-diff-');
+    const git = (args: string[]) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 10_000 });
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test']);
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\nconcurrency:\n  group: ci-${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  job_a:\n    runs-on: ubicloud-premium-8\n    steps: [{ run: echo a }]\n',
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base']);
+
+    // Fix job_a to free ubuntu-24.04 AND add unrelated dynamic job_b in the same file
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\nconcurrency:\n  group: ci-${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  job_a:\n    runs-on: ubuntu-24.04\n    steps: [{ run: echo a }]\n  job_b:\n    runs-on: ${{ inputs.runner }}\n    steps: [{ run: echo b }]\n',
+    });
+    const res = runDiffAudit({ repoRoot: dir, baseRef: 'HEAD', todayIsoDate: '2026-11-08' });
+    expect(res.exitCode).toBe(0);
+    expect(res.report.diff!.resolved_fingerprints.some((fp) => fp.includes('job_a'))).toBe(true);
   });
 });

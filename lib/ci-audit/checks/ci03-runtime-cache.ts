@@ -1,21 +1,70 @@
 import type { HistoryCacheEntry } from '../../github-actions-history';
 import type { JobAttemptMetric } from '../github';
 import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
+import type { ParsedWorkflow } from '../yaml';
 
 const CACHE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
 const MIN_REUSE_ELIGIBLE_RUNS = 5;
+
+export interface WorkflowReuseHints {
+  alwaysJobs: Set<string>;
+  gatedJobs: Set<string>;
+}
+
+/** Extract if: always() aggregate jobs and reuse-output-gated jobs per workflow path. */
+export function buildWorkflowReuseHints(workflows: ParsedWorkflow[] | undefined, reuseSet: Set<string>): Map<string, WorkflowReuseHints> {
+  const map = new Map<string, WorkflowReuseHints>();
+  if (!workflows) return map;
+  for (const wf of workflows) {
+    const alwaysJobs = new Set<string>();
+    const gatedJobs = new Set<string>();
+    for (const [id, job] of Object.entries(wf.jobs)) {
+      const names = [id.toLowerCase(), ...(job.name ? [job.name.toLowerCase()] : [])];
+      if (names.some((n) => reuseSet.has(n))) continue;
+      const cond = job.if ?? '';
+      if (/\balways\s*\(/i.test(cond)) {
+        for (const n of names) alwaysJobs.add(n);
+      } else if ([...reuseSet].some((r) => cond.toLowerCase().includes(`needs.${r}.outputs.`))) {
+        for (const n of names) gatedJobs.add(n);
+      }
+    }
+    map.set(wf.file, { alwaysJobs, gatedJobs });
+  }
+  return map;
+}
+
+function matchesJobHint(jobName: string, hints: Set<string>): boolean {
+  const lower = jobName.toLowerCase();
+  if (hints.has(lower)) return true;
+  for (const h of hints) {
+    if (lower.startsWith(`${h} (`) || lower.startsWith(`${h} /`)) return true;
+  }
+  return false;
+}
 
 /** Classify whether a workflow run attempt's reuse job actually caused downstream work to be skipped. */
 export function classifyReuseRunAttempt(
   attemptJobs: JobAttemptMetric[],
   reuseSet: Set<string>,
+  hints?: WorkflowReuseHints,
 ): 'hit' | 'miss' | 'indeterminate' | 'none' {
   const reuseMatches = attemptJobs.filter((j) => reuseSet.has(j.jobName.toLowerCase()));
   if (reuseMatches.length === 0) return 'none';
   if (!reuseMatches.every((j) => j.conclusion === 'success')) return 'miss';
   const siblings = attemptJobs.filter((j) => !reuseSet.has(j.jobName.toLowerCase()));
   if (siblings.length === 0) return 'indeterminate';
-  return siblings.some((j) => j.conclusion !== 'skipped') ? 'miss' : 'hit';
+
+  if (hints && hints.gatedJobs.size > 0) {
+    const gated = siblings.filter((j) => matchesJobHint(j.jobName, hints.gatedJobs));
+    if (gated.length > 0) {
+      return gated.every((j) => j.conclusion === 'skipped') ? 'hit' : 'miss';
+    }
+  }
+  const nonAlways = hints && hints.alwaysJobs.size > 0
+    ? siblings.filter((j) => !matchesJobHint(j.jobName, hints.alwaysJobs))
+    : siblings;
+  if (nonAlways.length === 0) return 'indeterminate';
+  return nonAlways.some((j) => j.conclusion !== 'skipped') ? 'miss' : 'hit';
 }
 
 /** CI-03a (runtime): CI-reuse hit rate (<70% across configured reuse_jobs). Confirms downstream jobs were skipped rather than trusting exit-0 misses. */
@@ -24,6 +73,7 @@ export function runCi03aReuseHitRate(
   jobMetrics: JobAttemptMetric[],
   reuseJobs: string[],
   thresholds: ResolvedThresholds,
+  workflows?: ParsedWorkflow[],
 ): { summary: CheckSummary; findings: Finding[] } {
   const reuseSet = new Set(reuseJobs.map((j) => j.toLowerCase()));
   const byAttempt = new Map<string, JobAttemptMetric[]>();
@@ -34,9 +84,10 @@ export function runCi03aReuseHitRate(
     byAttempt.set(k, arr);
   }
 
+  const hintsByWf = buildWorkflowReuseHints(workflows, reuseSet);
   const reuseByWf = new Map<string, { decided: number; hits: number; indeterminate: number }>();
   for (const jobs of byAttempt.values()) {
-    const outcome = classifyReuseRunAttempt(jobs, reuseSet);
+    const outcome = classifyReuseRunAttempt(jobs, reuseSet, hintsByWf.get(jobs[0]!.workflowPath));
     if (outcome === 'none') continue;
     const first = jobs[0]!;
     const slot = reuseByWf.get(first.workflowPath) ?? { decided: 0, hits: 0, indeterminate: 0 };

@@ -7,7 +7,7 @@ import {
 } from '../github-actions-history';
 import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } from './billing-csv';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
-import { collectRepoRuntimeData, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
+import { collectRepoRuntimeData, computeSweepPeak, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
 import { RATES_AS_OF } from './pricing';
 import { mergeWeeklySnapshot, readSnapshotHistoryFile, writeSnapshotHistoryFile } from './snapshot';
 import { compareAscii, discoverWorktreeSources } from './sources';
@@ -34,7 +34,7 @@ import { runCi01Static, type StaticCheckContext } from './checks/ci01-premium-la
 import { runCi02RedundantPrRuns } from './checks/ci02-redundant-pr-runs';
 import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-cache';
 import { runCi03cStatic } from './checks/ci03c-volatile-cache';
-import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste } from './checks/ci04-07-runtime-jobs';
+import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
 import { runCi04Static } from './checks/ci04-soak-paid-runner';
 import { runCi06Static } from './checks/ci06-concurrency';
 import { runCi08Static } from './checks/ci08-cost-scripts';
@@ -163,6 +163,7 @@ function evaluateCollectedRepo(
   todayIsoDate: string,
   endIso: string,
   attributor: SavingsAttributor,
+  ownerHeadroom?: OwnerConcurrencyHeadroom,
 ): { checks: CheckSummary[]; findings: Finding[] } {
   const thresholds = resolveThresholds(config);
   const reuseJobs = config?.reuse_jobs ?? ['reuse'];
@@ -182,11 +183,11 @@ function evaluateCollectedRepo(
   const c4Static = runCi04Static(staticCtx);
   const c6Static = runCi06Static(staticCtx);
 
-  const c2 = runCi02RedundantPrRuns(collected.repo, collected.runs, collected.mergedPrs, collected.jobMetrics, thresholds, reuseJobs, attributor);
-  const c3a = runCi03aReuseHitRate(collected.repo, collected.jobMetrics, reuseJobs, thresholds);
+  const c2 = runCi02RedundantPrRuns(collected.repo, collected.runs, collected.mergedPrs, collected.jobMetrics, thresholds, reuseJobs, attributor, collected.sources.workflows);
+  const c3a = runCi03aReuseHitRate(collected.repo, collected.jobMetrics, reuseJobs, thresholds, collected.sources.workflows);
   const c3b = runCi03bCacheChurn(collected.repo, collected.caches, thresholds, endIso);
   const c4Runtime = runCi04Runtime(collected, thresholds, config?.rates, attributor);
-  const c5Runtime = runCi05Runtime(collected, thresholds, attributor);
+  const c5Runtime = runCi05Runtime(collected, thresholds, attributor, ownerHeadroom);
   const c6Runtime = runCi06Runtime(collected, attributor);
   const c7Runtime = runCi07FailedWaste(collected, thresholds, attributor);
 
@@ -459,6 +460,22 @@ function resolveBillingAndTargets(
   return { billing, startIso, endIso, windowDays, targetRepos, isOfflineCsvOnly };
 }
 
+function buildOwnerHeadroomMap(collectedRepos: CollectedRepoRuntime[]): Map<string, OwnerConcurrencyHeadroom> {
+  const byOwner = new Map<string, { intervals: Array<{ start: number; end: number }>; count: number }>();
+  for (const col of collectedRepos) {
+    const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
+    const slot = byOwner.get(owner) ?? { intervals: [], count: 0 };
+    slot.intervals.push(...col.standardIntervals);
+    slot.count++;
+    byOwner.set(owner, slot);
+  }
+  const out = new Map<string, OwnerConcurrencyHeadroom>();
+  for (const [owner, slot] of byOwner.entries()) {
+    out.set(owner, { owner, combinedPeak: computeSweepPeak(slot.intervals), repoCount: slot.count });
+  }
+  return out;
+}
+
 /** Full live/CSV runtime audit entrypoint for `gstack-ci-audit run` (supports fleet rollup via repeatable --repo). */
 export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResult> {
   const nowMsFn = opts.nowMs ?? (() => Date.now());
@@ -478,8 +495,10 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   const billedTotalUsd = billing ? billing.ledger.account_total_usd : undefined;
   const attributor = new SavingsAttributor(allJobMetrics, billedTotalUsd);
 
+  const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
   for (const col of collectedRepos) {
-    const ev = evaluateCollectedRepo(col, config, todayIsoDate, endIso, attributor);
+    const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
+    const ev = evaluateCollectedRepo(col, config, todayIsoDate, endIso, attributor, headroomByOwner.get(owner));
     allChecks.push(...ev.checks);
     allFindings.push(...ev.findings);
   }
@@ -521,8 +540,8 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   allChecks.push(ci00.summary);
   allFindings.push(...ci00.findings);
 
-  // Only persist exact snapshots (or billed-CSV snapshots) so truncated weeks do not pollute 4-week medians.
-  const persistCurrent = snapshot.coverage === 'exact' || snapshot.billed_usd !== undefined;
+  // Persist clean exact/sampled snapshots (or billed-CSV snapshots); skip truncated/insufficient non-CSV weeks.
+  const persistCurrent = (snapshot.coverage === 'exact' && !snapshot.sample_insufficient) || snapshot.billed_usd !== undefined;
   const updatedSnapshots = persistCurrent ? mergeWeeklySnapshot(priorSnapshots, snapshot) : priorSnapshots;
   if (opts.snapshotOutPath) {
     writeSnapshotHistoryFile(opts.snapshotOutPath, updatedSnapshots, { publicSafe: opts.publicSafe, repoRoot: path.resolve(opts.repoRoot) });
