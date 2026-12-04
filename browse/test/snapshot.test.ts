@@ -637,6 +637,16 @@ describe('Snapshot quoted ARIA names (#5065)', () => {
     expect(linkAttrs).toContain('/a');
     expect(hashAttrs).toContain('/issue');
   });
+
+  test('splitForScoped preserves embedded double quotes in trusted interactive header', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/snapshot-quoted-names.html'], bm);
+    const { handleSnapshot } = await import('../src/snapshot');
+    const scoped = await handleSnapshot(['-i'], bm.getActiveSession(), { splitForScoped: true });
+    const trustedHeader = scoped.split('═══ BEGIN UNTRUSTED WEB CONTENT ═══')[0];
+    expect(trustedHeader).toContain('[button] "Say "hello""');
+    expect(trustedHeader).toContain(`[button] "Say "hello": Ann's turn"`);
+    expect(trustedHeader).toContain('[textbox] "Which colour: dark OR light?"');
+  });
 });
 
 // ─── Combined Flags ─────────────────────────────────────────────

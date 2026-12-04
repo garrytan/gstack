@@ -174,8 +174,12 @@ function parseAriaKey(
     }
     if (endQuote === -1) return null;
     const rawJsonString = input.slice(startQuote, endQuote + 1);
+    const jsonSafe = rawJsonString.replace(
+      /[\x00-\x1f]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
     try {
-      name = JSON.parse(rawJsonString);
+      name = JSON.parse(jsonSafe);
     } catch {
       name = input.slice(startQuote + 1, endQuote);
     }
@@ -789,10 +793,10 @@ export async function handleSnapshot(
       const refMatch = line.match(/^(\s*)@(e\d+|c\d+)\s+\[([^\]]+)\]\s*(.*)/);
       if (refMatch) {
         const [, indent, ref, role, rest] = refMatch;
-        // Truncate element name/content to 50 chars for trusted section
-        const nameMatch = rest.match(/^"(.+?)"/);
-        let truncName = nameMatch ? nameMatch[1] : rest.trim();
+        const entry = refMap.get(ref);
+        let truncName = (entry?.name ? entry.name : rest.trim()).replace(/[\r\n]+/g, ' ');
         if (truncName.length > 50) truncName = truncName.slice(0, 47) + '...';
+        truncName = escapeEnvelopeSentinels(truncName);
         trustedRefs.push(`${indent}@${ref} [${role}] "${truncName}"`);
       }
       // All lines go to untrusted section (full content)
