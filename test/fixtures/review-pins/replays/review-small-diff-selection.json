@@ -1,0 +1,4 @@
+{
+  "replay": "review-small-diff-selection",
+  "justification": "Verified no-loss update: updates standalone /review specialist selection (review/sections/review-army.md only; ship/sections/review-army.md is byte-identical to main) to invoke gstack-review-precision select in the same shell as scope detection, right-size <=300-line diffs to risk-matched specialists while preserving uncapped >300-line dispatch and all security/data-migration/api-contract/state-machine triggers, and use an offline-safe local base-ref fallback in DIFF_BASE without altering any reviewer rubric, checklist, or blocking severity criteria."
+}

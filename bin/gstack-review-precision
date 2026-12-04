@@ -99,13 +99,17 @@ async function runGate(args: string[]): Promise<void> {
   let sandboxReadOnly = false;
   let format: 'json' | 'text' = 'json';
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = args[i]!;
     if (arg === '--repo' && args[i + 1]) {
       repoRoot = args[++i]!;
+    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
+      repoRoot = arg.slice('--repo='.length);
     } else if (arg === '--read-only') {
       sandboxReadOnly = true;
     } else if (arg === '--format' && (args[i + 1] === 'json' || args[i + 1] === 'text')) {
       format = args[++i] as 'json' | 'text';
+    } else if (arg === '--format=json' || arg === '--format=text') {
+      format = arg.slice('--format='.length) as 'json' | 'text';
     } else {
       usage();
     }
@@ -176,18 +180,33 @@ function runSelect(args: string[]): void {
   let allSpecialists = false;
   let hasVerifiedBlocker = false;
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--diff-lines' && args[i + 1]) {
-      diffLines = Number(args[++i]);
+    const arg = args[i]!;
+    if (arg === '--diff-lines' && args[i + 1] !== undefined) {
+      const raw = args[++i]!;
+      if (!raw.trim()) usage();
+      diffLines = Number(raw);
+      if (!Number.isFinite(diffLines) || diffLines < 0) usage();
+    } else if (arg.startsWith('--diff-lines=')) {
+      const raw = arg.slice('--diff-lines='.length);
+      if (!raw.trim()) usage();
+      diffLines = Number(raw);
       if (!Number.isFinite(diffLines) || diffLines < 0) usage();
     } else if (arg === '--paths' && args[i + 1] !== undefined) {
       changedPaths = args[++i]!.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg.startsWith('--paths=')) {
+      changedPaths = arg.slice('--paths='.length).split(',').map((s) => s.trim()).filter(Boolean);
     } else if (arg === '--scope' && args[i + 1]?.includes('=')) {
       const pair = args[++i]!;
       const eq = pair.indexOf('=');
       scope[pair.slice(0, eq)] = pair.slice(eq + 1);
+    } else if (arg.startsWith('--scope=') && arg.slice('--scope='.length).includes('=')) {
+      const pair = arg.slice('--scope='.length);
+      const eq = pair.indexOf('=');
+      scope[pair.slice(0, eq)] = pair.slice(eq + 1);
     } else if (arg === '--force' && args[i + 1]) {
       forceSpecialists.push(args[++i]!);
+    } else if (arg.startsWith('--force=') && arg.length > '--force='.length) {
+      forceSpecialists.push(arg.slice('--force='.length));
     } else if (arg === '--all-specialists') {
       allSpecialists = true;
     } else if (arg === '--verified-blocker') {

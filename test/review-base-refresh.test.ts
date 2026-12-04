@@ -61,6 +61,26 @@ describe('/review Step 1 base refresh', () => {
     expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
   });
 
+  test('offline repo with no origin remote falls back to local base ref without failing', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'review-base-offline-')));
+    roots.push(root);
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'config', 'user.email', 't@t');
+    git(root, 'config', 'user.name', 't');
+    git(root, 'config', 'commit.gpgsign', 'false');
+    fs.writeFileSync(path.join(root, 'app.ts'), 'export const a = 1;\n');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'base');
+    git(root, 'checkout', '-qb', 'feature');
+    fs.writeFileSync(path.join(root, 'app.ts'), 'export const a = 2;\n');
+    git(root, 'commit', '-qam', 'change');
+    const rev = git(root, 'rev-parse', '--short', 'main');
+    const result = run(root, stepOneBlock('main'));
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`BASE_REFRESH: stale ${rev}`);
+    expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
+  });
+
   test('the review reports stale coverage instead of stopping', () => {
     const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
     expect(body).toContain('`stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.');

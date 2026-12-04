@@ -32,7 +32,7 @@ contract:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
     - { id: adversarial-pass, kind: agent_dispatch, match: Think like an attacker and a chaos engineer, task_name: adversarial }
     - { id: outside-voice, kind: outside_voice, pass: adversarial }
-    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits] }
+    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
 
 {{CONTRACT_DONE_MEANS}}
@@ -41,7 +41,7 @@ contract:
 
 # Pre-Landing PR Review
 
-Load sections/`references/` on trigger; read-only/stripped bundles skip missing helpers.
+Load sections/`references/` on trigger; stripped bundles skip missing helpers.
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -49,54 +49,51 @@ Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_br
 {{SECTION_INDEX:review}}
 
 ## Step 1: Check branch
-1. On base with no diff, print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (no `.git/`: skip).
-2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 and log in 5.8.
+1. On base with no diff: print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (no `.git/`: skip).
+2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`. Skip fetch if offline.
+3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (pass `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 & log in 5.8.
 
 ## Step 1.5: Scope Drift Detection
 {{SECTION:plan-completion}}
 
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
+Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
 
 ## Step 2.5: Check for review bot comments
 Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md`.
 
 ## Step 3: Get the diff
-Read diff/callers/guards. Interactive: `full-workflow.md`; read-only/stripped: skip.
+Read diff/callers/guards (interactive: `full-workflow.md`).
 {{SECTION:full-workflow}}
 
 ## Step 4: Critical pass (core review)
-Block (`CRITICAL`, `blocking: yes`) only if it would fail a test, break production, or lose data or secrets (4 gates); else `INFORMATIONAL` (`blocking: no`). `NO FINDINGS` is fine.
-- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`:** fail-open/swallowed guards, trust-boundary, data-loss, uncapped spend (4 gates) stay `CRITICAL`.
-- **Broken CLI/API contract = `CRITICAL`:** ignored/misparsed flag/arg, wrong precedence, or exit `0` on failure on a shipped path (4 gates) stays blocking.
-- **One root cause = one finding:** merge duplicates/same-fix hits into ONE finding at highest 4-gate severity (`primary:line (also: secondary:line)`).
+Classify symmetrically (Pass 1 & Pass 2):
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard bypass, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
+- **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
+- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, nice-to-have tests when code works, speculative hardening. `NO FINDINGS` is fine.
+- **One root cause = one finding:** merge duplicates at highest severity (`primary:line (also: secondary:line)`).
 
-**Evidence-Backed Blocker Gate (ALL 4):**
-1. Exact `path:line` primary/secondary (no file-only).
-2. Verbatim quote on disk.
-3. Reachable trigger + trace proving bug/contract break.
-4. Callers, validators, types, metadata checked.
-
-**Never block on:** speculation, style nits, unreached null checks, invented restrictions, duplicates, fixed bugs.
-**Read-Only Sandbox Calibration:** code-traced bugs (4 gates) **stay `blocking: yes` (`CRITICAL`)** without tests; drop guesses.
-**Focused Specialists:** `review-army.md` (`red-team` `>200L`); `maintainability`/`simplification` advisory-only.
+**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line` primary/secondary. 2. Verbatim quote on disk. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
+**Never `CRITICAL`:** "consider adding", hypothetical "what if" with no reachable path, style nits, unreached nulls, unanchored claims, duplicates.
+**Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
+**Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: `red-team`; `maintainability`/`simplification` advisory).
 
 ## Step 4.5: Review Army & Adversarial
 {{SECTION:review-army}}
 {{SECTION:adversarial}}
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-read each `path:line` on disk, drop bad premises, merge duplicates. Pipe findings JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if `NO FINDINGS` or stripped).
+**Pre-Report Self-Verify & Dedup:** re-verify each `path:line`, drop bad premises, merge duplicates. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if `CRITICAL == 0` or stripped).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
-Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE — why|none: why>`.
+Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only/stripped: report and stop. Interactive: finish Step 4.7 QA & Step 4.8 adversarial first.
+Read-only: report & stop. Interactive: Step 4.7 QA & Step 4.8 first.
 {{SECTION:shared-code-reuse}}
 
 ## Step 5.8: Persist Eng Review result
-Interactive: via `full-workflow.md`; read-only skips.
+Interactive: via `full-workflow.md`.
 
 ## Important Rules
-- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit/push/open PRs (`/gstack-ship`).
+- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit/push/PR (`/gstack-ship`).

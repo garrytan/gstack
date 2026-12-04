@@ -16,7 +16,7 @@ const ROOT = path.resolve(import.meta.dir, '..', '..');
 const code = (s: string) => '\u0060' + s + '\u0060';
 
 export type ContractItem =
-  | { id: string; kind: 'report_labels'; heading: string; labels: string[] }
+  | { id: string; kind: 'report_labels'; heading: string; labels: string[]; precision_gate?: boolean }
   | { id: string; kind: 'selected_specialists_dispatched'; marker: string; large_diff?: { marker: string; over: number; names: string[] } }
   | { id: string; kind: 'agent_dispatch'; match: string; task_name?: string }
   | { id: string; kind: 'outside_voice'; pass: string };
@@ -32,7 +32,7 @@ const KIND_FIELDS: Record<ContractItem['kind'], string[]> = {
   agent_dispatch: ['match'],
   outside_voice: ['pass'],
 };
-const OPTIONAL_FIELDS: Partial<Record<ContractItem['kind'], string[]>> = { selected_specialists_dispatched: ['large_diff'], agent_dispatch: ['task_name'] };
+const OPTIONAL_FIELDS: Partial<Record<ContractItem['kind'], string[]>> = { report_labels: ['precision_gate'], selected_specialists_dispatched: ['large_diff'], agent_dispatch: ['task_name'] };
 
 // The resolver and section that render the step each kind checks today. A host that suppresses the resolver, or a loadout that excludes the section, never shows that step, so its items are left out of the list there.
 export const BACKED_BY: Partial<Record<ContractItem['kind'], { resolver: string; section: string }>> = {
@@ -93,6 +93,9 @@ export function parseSkillContract(value: unknown, where: string): SkillContract
         if (!isText(label)) fail(where, at + ' labels must be non-empty strings');
         if (PLACEHOLDER.test(label.trim())) fail(where, at + ' label ' + JSON.stringify(label) + ' is a placeholder');
       }
+      if (raw.precision_gate !== undefined && typeof raw.precision_gate !== 'boolean') {
+        fail(where, at + ' precision_gate must be a boolean');
+      }
     }
     return raw as ContractItem;
   });
@@ -119,7 +122,7 @@ const list = (xs: string[]) => xs.length < 2 ? xs.join('') : xs.slice(0, -1).joi
 
 function plainWords(item: ContractItem, host: string): string {
   switch (item.kind) {
-    case 'report_labels': return 'a ' + code(item.heading) + ' with ' + list(item.labels) + ' filled in (' + code('none: <why>') + ' where the skill\'s own stop rule leaves one empty)';
+    case 'report_labels': return 'a ' + code(item.heading) + ' with ' + list(item.labels) + ' filled in (' + code('none: <why>') + ' where the skill\'s own stop rule leaves one empty)' + (item.precision_gate ? '; run ' + code('gstack-review-precision gate') + ' if CRITICAL >= 1' : '');
     case 'selected_specialists_dispatched': return 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
       (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when Bash prints ' + code(item.large_diff.marker) + ' over ' + item.large_diff.over : '');
     case 'outside_voice': return 'Step 4.8\'s ' + code('gstack-outside-voice --pass ' + item.pass) + ' status, or a non-ready ' + code('CODEX_MODE:');

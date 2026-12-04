@@ -7,32 +7,32 @@
     {
       "id": "plan-completion",
       "file": "plan-completion.md",
-      "title": "Plan completion audit (deep pass of scope drift)",
+      "title": "Plan completion audit",
       "trigger": "leaving Step 1.5"
     },
     {
       "id": "full-workflow",
       "file": "full-workflow.md",
-      "title": "Full interactive workflow (scans, QA, Fix-First edits, persistence)",
-      "trigger": "interactive scans, QA, edits, or persistence"
+      "title": "Interactive workflow",
+      "trigger": "interactive Step 3–5.8"
     },
     {
       "id": "review-army",
       "file": "review-army.md",
-      "title": "Review Army — specialist dispatch and findings merge",
-      "trigger": "dispatching the Review Army specialists and merging their findings after the critical pass (Step 4.5)"
+      "title": "Review Army",
+      "trigger": "Step 4.5 Review Army"
     },
     {
       "id": "adversarial",
       "file": "adversarial.md",
-      "title": "Adversarial review (always-on)",
-      "trigger": "running Step 4.8's reviews"
+      "title": "Adversarial review",
+      "trigger": "Step 4.8 adversarial"
     },
     {
       "id": "shared-code-reuse",
       "file": "shared-code-reuse.md",
-      "title": "Verified reuse of skipped shared-code advice",
-      "trigger": "reusing explicitly skipped shared-code advice (Step 5.0)"
+      "title": "Shared-code skip reuse",
+      "trigger": "Step 5.0 skip reuse"
     }
   ]
 }
