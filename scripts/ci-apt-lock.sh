@@ -19,7 +19,7 @@ fi
 DEFAULT_LOCKS="/var/lib/apt/lists/lock:/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock:/var/cache/apt/archives/lock"
 LOCK_FILES="${GSTACK_APT_LOCK_FILES:-$DEFAULT_LOCKS}"
 LISTS_LOCK="${GSTACK_APT_LISTS_LOCK:-/var/lib/apt/lists/lock}"
-WAIT_SECS="${GSTACK_APT_LOCK_WAIT_SECS:-120}"
+WAIT_SECS="${GSTACK_APT_LOCK_WAIT_SECS:-240}"
 POLL_SECS="${GSTACK_APT_LOCK_POLL_SECS:-1}"
 RECLAIM_SECS="${GSTACK_APT_LOCK_RECLAIM_SECS:-10}"
 

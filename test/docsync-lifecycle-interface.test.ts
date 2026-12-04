@@ -354,7 +354,7 @@ describe.skipIf(process.platform === 'win32')('bare non-executable actor script 
       { tool: 'Bash', input: { command: `bun ${bareInspect()}; true` }, output: '{}' },
     ])).toEqual([outside, outside]);
     expect(failures([bare, retry], [])).toEqual([outside, outside]);
-    for (const output of ['Exit code 1\nerror', '', `${deniedZsh(actor)}\nextra`, `Exit code 127\n(eval):1: no such file or directory: ${actor}`, deniedZsh('/tmp/other.ts')]) {
+    for (const output of ['Exit code 1\nerror', '', `${deniedZsh(actor)}\nextra`, `Exit code 127\n(eval):1: no such file or directory: ${actor}`, deniedZsh(path.join(fixture.home, 'other.ts'))]) {
       expect(failures([{ ...bare, output }, retry]), output).toEqual([outside]);
     }
     const execScript = path.join(current.home, 'exec-actor.ts');

@@ -438,7 +438,7 @@ jobs:
         if: steps.apt_cache.outputs.cache-hit == 'true'
         continue-on-error: true
         run: |
-          bash scripts/ci-apt-lock.sh wait
+          GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
           sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and
@@ -647,7 +647,7 @@ jobs:
         if: steps.apt_cache.outputs.cache-hit == 'true'
         continue-on-error: true
         run: |
-          bash scripts/ci-apt-lock.sh wait
+          GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait
           sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb
       # The cache restores the browser; --with-deps still runs apt for system
       # libraries. On 2026-10-21 apt stalled on an archive.ubuntu.com fetch and

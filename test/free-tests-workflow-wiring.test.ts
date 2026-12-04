@@ -303,7 +303,7 @@ describe('free-tests workflow wiring', () => {
       expect(steps[restore].with, name).toEqual({ path: '~/.cache/gstack-apt-debs', key: '${{ steps.apt_base.outputs.cache_key }}' });
       expect(steps[offline].if, name).toBe("steps.apt_cache.outputs.cache-hit == 'true'");
       expect(steps[offline].run.trim().split('\n'), name).toEqual([
-        'bash scripts/ci-apt-lock.sh wait',
+        'GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait',
         'sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb',
       ]);
       expect(steps[keep].if, name).toBe("steps.apt_cache.outputs.cache-hit != 'true'");
@@ -416,6 +416,37 @@ describe('free-tests workflow wiring', () => {
       expect(refused.status).toBe(1);
       expect(refused.stderr).toContain('timed out after 1s waiting for');
       expect(activeDpkg.exitCode).toBeNull();
+      activeDpkg.kill('SIGKILL');
+      await activeDpkg.exited;
+
+      // 4. reclaim-retry escalates from SIGTERM to SIGKILL when a stale apt-get ignores SIGTERM.
+      const bashBin = Bun.which('bash')!;
+      const trapDir = path.join(dir, 'trap');
+      fs.mkdirSync(trapDir);
+      const fakeAptTrap = path.join(trapDir, 'apt-get');
+      fs.copyFileSync(bashBin, fakeAptTrap);
+      fs.chmodSync(fakeAptTrap, 0o755);
+      const ready4 = path.join(dir, 'ready-4');
+      const stubbornApt = Bun.spawn(
+        [fakeAptTrap, '-c', 'trap "" TERM; exec 9>"$1"; : > "$2"; while true; do sleep 1; done', 'apt-get', listsLock, ready4],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
+      children.push(stubbornApt);
+      await waitForReady(ready4, stubbornApt.pid, 'apt-get');
+      const killed = spawnSync('bash', [script, 'reclaim-retry'], {
+        env: { ...baseEnv, GSTACK_APT_LOCK_RECLAIM_SECS: '1', GSTACK_APT_LOCK_WAIT_SECS: '5' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(killed.status, killed.stderr).toBe(0);
+      expect(killed.stderr).toContain('sending SIGTERM to stale apt holder');
+      expect(killed.stderr).toContain('sending SIGKILL to stale apt holder');
+      expect(await stubbornApt.exited).not.toBe(0);
+
+      // 5. Unknown mode exits 2 with usage.
+      const badMode = spawnSync('bash', [script, 'unknown-mode'], { env: baseEnv, encoding: 'utf8', timeout: 5_000 });
+      expect(badMode.status).toBe(2);
+      expect(badMode.stderr).toContain('Usage:');
     } finally {
       for (const c of children) {
         if (c.exitCode === null) c.kill('SIGKILL');
