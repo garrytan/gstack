@@ -268,7 +268,10 @@ describe('free-tests workflow wiring', () => {
           'if [ "$SYSTEM_PACKAGES" = failure ]; then sudo dpkg --configure -a || true; sudo apt-get update; sudo apt-get install -f -y; fi',
           'npx playwright install --with-deps chromium',
         ]);
-        expect(step.env, name).toEqual({ SYSTEM_PACKAGES: '${{ steps.apt_offline.outcome }}' });
+        expect(step.env, name).toEqual({
+          SYSTEM_PACKAGES: '${{ steps.apt_offline.outcome }}',
+          GSTACK_APT_STARTED_MARKER: '${{ runner.temp }}/gstack-playwright-apt-started',
+        });
       }
       expect(steps[install]['continue-on-error'], name).toBe(true);
       const offline = steps.find((step: any) => step.id === 'apt_offline');
@@ -333,10 +336,12 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(process.platform !== 'linux' || !Bun.which('bash') || !Bun.which('fuser'))('ci-apt-lock waits on held locks and reclaims only orphaned apt-get holders of lists/lock (run 47257776808)', async () => {
+  test.skipIf(process.platform !== 'linux' || !Bun.which('bash') || !Bun.which('fuser'))('ci-apt-lock waits on held locks and reclaims only attempt-1 apt-get holders of lists/lock (run 47257776808)', async () => {
     const script = path.resolve(import.meta.dir, '..', 'scripts', 'ci-apt-lock.sh');
     const sleepBin = Bun.which('sleep');
+    const bashBin = Bun.which('bash');
     expect(sleepBin).toBeTruthy();
+    expect(bashBin).toBeTruthy();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-apt-lock-'));
     const children: ReturnType<typeof Bun.spawn>[] = [];
     const waitForReady = async (readyFile: string, pid: number, expectedComm?: string) => {
@@ -352,13 +357,39 @@ describe('free-tests workflow wiring', () => {
       }
       throw new Error(`holder ${pid} did not reach ready state (${expectedComm ?? 'any'})`);
     };
+    const readStderrUntil = async (proc: ReturnType<typeof Bun.spawn>, needle: string, timeoutMs = 5000) => {
+      const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<{ done: true; value: undefined }>((r) => setTimeout(() => r({ done: true, value: undefined }), Math.max(10, deadline - Date.now()))),
+        ]);
+        if (chunk.value) buf += decoder.decode(chunk.value, { stream: true });
+        if (buf.includes(needle)) return { matched: true, buf, reader, decoder };
+        if (chunk.done) break;
+      }
+      return { matched: false, buf, reader, decoder };
+    };
+    const drainStderr = async (reader: ReadableStreamDefaultReader<Uint8Array>, decoder: TextDecoder, prefix: string) => {
+      let buf = prefix;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value) buf += decoder.decode(value, { stream: true });
+        if (done) break;
+      }
+      return buf + decoder.decode();
+    };
     try {
       const listsLock = path.join(dir, 'lists-lock');
       const dpkgLock = path.join(dir, 'dpkg-lock');
+      const marker = path.join(dir, 'attempt1-started');
       fs.writeFileSync(listsLock, '');
       fs.writeFileSync(dpkgLock, '');
 
-      // Copy sleep under exact basenames so Linux sets /proc/<pid>/comm cleanly.
+      // Copy binaries under exact basenames so Linux sets /proc/<pid>/comm cleanly.
       const fakeApt = path.join(dir, 'apt-get');
       const fakeDpkg = path.join(dir, 'dpkg');
       fs.copyFileSync(sleepBin!, fakeApt);
@@ -370,48 +401,97 @@ describe('free-tests workflow wiring', () => {
         ...process.env,
         GSTACK_APT_LOCK_FILES: `${listsLock}:${dpkgLock}`,
         GSTACK_APT_LISTS_LOCK: listsLock,
+        GSTACK_APT_DPKG_LOCKS: dpkgLock,
+        GSTACK_APT_STARTED_MARKER: marker,
         GSTACK_APT_LOCK_SUDO: '',
         GSTACK_APT_LOCK_POLL_SECS: '0.1',
         GSTACK_APT_LOCK_RECLAIM_SECS: '2',
       };
 
-      // 1. wait blocks until a transient holder releases dpkgLock (deterministic via release marker + stderr).
+      // 1. wait blocks until a transient holder releases dpkgLock (handshake-driven, no timer race) and writes start marker.
       const ready1 = path.join(dir, 'ready-1');
+      const release1 = path.join(dir, 'release-1');
       const released1 = path.join(dir, 'released-1');
       const transient = Bun.spawn(
-        ['bash', '-c', 'exec 9>"$1"; : > "$2"; "$3" 0.4; : > "$4"; exec 9>&-', '_', dpkgLock, ready1, fakeDpkg, released1],
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; while [ ! -e "$3" ]; do sleep 0.05; done; : > "$4"; exec 9>&-', '_', dpkgLock, ready1, release1, released1],
         { stdio: ['ignore', 'ignore', 'ignore'] },
       );
       children.push(transient);
       await waitForReady(ready1, transient.pid);
-      const waited = spawnSync('bash', [script, 'wait'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 });
-      expect(waited.status, waited.stderr).toBe(0);
+      const waiter = Bun.spawn(['bash', script, 'wait'], {
+        env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '10' },
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+      children.push(waiter);
+      const sawWait = await readStderrUntil(waiter, `waiting for ${dpkgLock}`, 5000);
+      expect(sawWait.matched, sawWait.buf).toBe(true);
+      fs.writeFileSync(release1, '');
+      const waiterStderr = await drainStderr(sawWait.reader, sawWait.decoder, sawWait.buf);
+      expect(await waiter.exited, waiterStderr).toBe(0);
       expect(fs.existsSync(released1)).toBe(true);
-      expect(waited.stderr).toContain(`waiting for ${dpkgLock}`);
-      expect(waited.stderr).toContain('apt/dpkg locks released');
+      expect(waiterStderr).toContain('apt/dpkg locks released');
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.readFileSync(marker, 'utf8').trim()).toMatch(/^\d+$/);
       await transient.exited;
 
-      // 2. reclaim-retry terminates a stuck apt-get holding lists/lock and succeeds.
+      // 2. Without an attempt-1 marker (e.g. attempt 1 timed out inside wait), reclaim-retry NEVER kills apt-get.
+      fs.rmSync(marker, { force: true });
       const ready2 = path.join(dir, 'ready-2');
-      const stuckApt = Bun.spawn(
+      const unrelatedApt = Bun.spawn(
         ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready2, fakeApt],
         { stdio: ['ignore', 'ignore', 'ignore'] },
       );
+      children.push(unrelatedApt);
+      await waitForReady(ready2, unrelatedApt.pid, 'apt-get');
+      const noMarker = spawnSync('bash', [script, 'reclaim-retry'], {
+        env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '1' },
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(noMarker.status).toBe(1);
+      expect(noMarker.stderr).toContain('skipping reclaim');
+      expect(unrelatedApt.exitCode).toBeNull();
+
+      // 3. With a marker written AFTER unrelatedApt started, reclaim-retry still spares that pre-existing apt-get.
+      const stat2 = fs.readFileSync(`/proc/${unrelatedApt.pid}/stat`, 'utf8');
+      const futureTicks = String(Number(stat2.slice(stat2.lastIndexOf(') ') + 2).trim().split(/\s+/)[19]) + 1000);
+      fs.writeFileSync(marker, futureTicks + '\n');
+      const preExisting = spawnSync('bash', [script, 'reclaim-retry'], {
+        env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '1' },
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(preExisting.status).toBe(1);
+      expect(preExisting.stderr).not.toContain('sending SIGTERM');
+      expect(unrelatedApt.exitCode).toBeNull();
+      unrelatedApt.kill('SIGKILL');
+      await unrelatedApt.exited;
+
+      // 4. reclaim-retry terminates a stuck apt-get started AFTER attempt 1 cleared wait and succeeds.
+      const markOk = spawnSync('bash', [script, 'wait'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 });
+      expect(markOk.status, markOk.stderr).toBe(0);
+      const ready4 = path.join(dir, 'ready-4');
+      const stuckApt = Bun.spawn(
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready4, fakeApt],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+      );
       children.push(stuckApt);
-      await waitForReady(ready2, stuckApt.pid, 'apt-get');
+      await waitForReady(ready4, stuckApt.pid, 'apt-get');
       const reclaimed = spawnSync('bash', [script, 'reclaim-retry'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 });
       expect(reclaimed.status, reclaimed.stderr).toBe(0);
       expect(reclaimed.stderr).toContain('sending SIGTERM to stale apt holder');
       expect(await stuckApt.exited).not.toBe(0);
 
-      // 3. reclaim-retry NEVER kills a non-apt process (e.g. dpkg) holding lists/lock; it waits and times out cleanly.
-      const ready3 = path.join(dir, 'ready-3');
+      // 5. reclaim-retry NEVER kills a non-apt process (e.g. dpkg) holding lists/lock; it waits and times out cleanly.
+      expect(spawnSync('bash', [script, 'wait'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
+      const ready5 = path.join(dir, 'ready-5');
       const activeDpkg = Bun.spawn(
-        ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready3, fakeDpkg],
+        ['bash', '-c', 'exec 9>"$1"; : > "$2"; exec "$3" 30', '_', listsLock, ready5, fakeDpkg],
         { stdio: ['ignore', 'ignore', 'ignore'] },
       );
       children.push(activeDpkg);
-      await waitForReady(ready3, activeDpkg.pid, 'dpkg');
+      await waitForReady(ready5, activeDpkg.pid, 'dpkg');
       const refused = spawnSync('bash', [script, 'reclaim-retry'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '1' }, encoding: 'utf8', timeout: 10_000 });
       expect(refused.status).toBe(1);
       expect(refused.stderr).toContain('timed out after 1s waiting for');
@@ -419,20 +499,20 @@ describe('free-tests workflow wiring', () => {
       activeDpkg.kill('SIGKILL');
       await activeDpkg.exited;
 
-      // 4. reclaim-retry escalates from SIGTERM to SIGKILL when a stale apt-get ignores SIGTERM.
-      const bashBin = Bun.which('bash')!;
+      // 6. reclaim-retry escalates from SIGTERM to SIGKILL for the same snapshot apt-get when it ignores SIGTERM.
+      expect(spawnSync('bash', [script, 'wait'], { env: { ...baseEnv, GSTACK_APT_LOCK_WAIT_SECS: '5' }, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
       const trapDir = path.join(dir, 'trap');
       fs.mkdirSync(trapDir);
       const fakeAptTrap = path.join(trapDir, 'apt-get');
-      fs.copyFileSync(bashBin, fakeAptTrap);
+      fs.copyFileSync(bashBin!, fakeAptTrap);
       fs.chmodSync(fakeAptTrap, 0o755);
-      const ready4 = path.join(dir, 'ready-4');
+      const ready6 = path.join(dir, 'ready-6');
       const stubbornApt = Bun.spawn(
-        [fakeAptTrap, '-c', 'trap "" TERM; exec 9>"$1"; : > "$2"; while true; do sleep 1; done', 'apt-get', listsLock, ready4],
+        [fakeAptTrap, '-c', 'trap "" TERM; exec 9>"$1"; : > "$2"; while true; do sleep 1; done', 'apt-get', listsLock, ready6],
         { stdio: ['ignore', 'ignore', 'ignore'] },
       );
       children.push(stubbornApt);
-      await waitForReady(ready4, stubbornApt.pid, 'apt-get');
+      await waitForReady(ready6, stubbornApt.pid, 'apt-get');
       const killed = spawnSync('bash', [script, 'reclaim-retry'], {
         env: { ...baseEnv, GSTACK_APT_LOCK_RECLAIM_SECS: '1', GSTACK_APT_LOCK_WAIT_SECS: '5' },
         encoding: 'utf8',
@@ -443,7 +523,7 @@ describe('free-tests workflow wiring', () => {
       expect(killed.stderr).toContain('sending SIGKILL to stale apt holder');
       expect(await stubbornApt.exited).not.toBe(0);
 
-      // 5. Unknown mode exits 2 with usage.
+      // 7. Unknown mode exits 2 with usage.
       const badMode = spawnSync('bash', [script, 'unknown-mode'], { env: baseEnv, encoding: 'utf8', timeout: 5_000 });
       expect(badMode.status).toBe(2);
       expect(badMode.stderr).toContain('Usage:');

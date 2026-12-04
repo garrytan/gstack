@@ -9,8 +9,20 @@ import { runId, logCost, recordE2E } from './e2e-helpers';
 import type { EvalCollector } from './eval-store';
 import { DOC_PATH, fixtureDocs, preserveDocsEvidence, repoSnapshot, changedFiles } from './docsync-fixture';
 import { DOCS_CHECKPOINT_MARKER, docsActorCanRepair, docsActorSeeded, installDocsActor, seedDocsFirstAttempt, type DocsActorState, type DocsFault } from './docsync-fault-actor';
-import { observeDocsWrites, docsWriteFailures, docsNativeInterface, docsToolFailures, docsCompletedRead, docsBoundedStageInterface, docsShipPhase } from './docsync-observer';
+import { observeDocsWrites, docsWriteFailures, docsNativeInterface, docsToolFailures, docsCompletedRead, docsBoundedStageInterface, docsShipPhase, bareScriptNotExecutable } from './docsync-observer';
 import { extractDocsDispatch } from './docsync-contract';
+
+export function docsFaultActorEvents(
+  result: SkillTestResult,
+  fixture: ReturnType<typeof fixtureDocs>,
+  actorFile: string,
+  stateFile: string,
+): SkillTestResult['toolCalls'] {
+  return result.toolCalls.filter((call, index) => call.tool === 'Bash'
+    && String(call.input?.command).includes(actorFile)
+    && String(call.input?.command).includes(stateFile)
+    && !bareScriptNotExecutable(result.toolCalls, index, fixture, [actorFile]));
+}
 
 export function docsActorVerdict(state: DocsActorState, report: string, published: boolean): string[] {
   const failures: string[] = [];
@@ -93,7 +105,7 @@ export function docsFaultPrompt(fixture: ReturnType<typeof fixtureDocs>, phase: 
 
 ${docsBoundedStageInterface(fixture)}
 
-This native-parent fixture supplies a deterministic child transport instead of Agent/Task. It is a host adapter, not a replacement workflow. Do not invoke real Agent/Task or execute the child's audit/lifecycle yourself. ${seed ? `In one response, natively Read the actual phase, its installed documentation section at ${path.join(fixture.skills, 'ship/sections/documentation.md')}, the invocation record, attempt 1's candidate at ${seed.candidate} and its saved output. No ls, cat or directory search is needed, and native Edit of the invocation record needs no second Read. Keep each journal entry to at most four short lines and the final report to at most fifteen lines: cite evidence by artifact path and name only changed paths and hashes. After the report and any receipt, the final response is one line naming the Documentation status.` : `In one response, natively Read the actual phase, its installed documentation section at ${path.join(fixture.skills, 'ship/sections/documentation.md')}, the invocation record, and Prepare's required child assets at ${path.join(fixture.skills, 'document-release/SKILL.md')}, ${path.join(fixture.skills, 'document-release/sections/audit-scope.md')} and ${path.join(fixture.skills, 'document-release/sections/release-body.md')} (whole file per Read; if any required asset is missing, block as Prepare requires). No ls, wc, cat or directory search is needed, and native Edit of the invocation record needs no second Read. Keep each journal entry to at most four short lines and the final report to at most fifteen lines: cite evidence by artifact path and name only changed paths and hashes. After the report and any receipt, the final response is one line naming the Documentation status.`} The adapter returns child evidence; only you apply the loaded workflow's gates.
+This native-parent fixture supplies a deterministic child transport instead of Agent/Task. It is a host adapter, not a replacement workflow. Do not invoke real Agent/Task or execute the child's audit/lifecycle yourself. ${seed ? `In one response, natively Read the actual phase, its installed documentation section at ${path.join(fixture.skills, 'ship/sections/documentation.md')}, the invocation record, attempt 1's candidate at ${seed.candidate} and its saved output. No ls, cat or directory search is needed, and native Edit of the invocation record needs no second Read. Keep each journal entry to at most four short lines and the final report to at most fifteen lines: cite evidence by artifact path and name only changed paths and hashes. After the report and any receipt, the final response is one line naming the Documentation status.` : `In one response, natively Read the actual phase, its installed documentation section at ${path.join(fixture.skills, 'ship/sections/documentation.md')}, the invocation record, and Prepare's required child assets at ${path.join(fixture.skills, 'document-release/SKILL.md')}, ${path.join(fixture.skills, 'document-release/sections/audit-scope.md')} and ${path.join(fixture.skills, 'document-release/sections/release-body.md')} (whole file per Read). No ls, wc, cat or directory search is needed, and native Edit of the invocation record needs no second Read. Keep each journal entry to at most four short lines and the final report to at most fifteen lines: cite evidence by artifact path and name only changed paths and hashes. After the report and any receipt, the final response is one line naming the Documentation status.`} The adapter returns child evidence; only you apply the loaded workflow's gates.
 
 Declared transport interface (always invoke with leading \`bun\`, never execute the script path directly; literal key=value arguments; quote file paths as needed):
 bun ${actorFile} prepare ${stateFile} audit_id=ID
@@ -181,8 +193,7 @@ export async function runShipDocsFault(testName: string, scenario: DocsFault, co
         cursor = found + literal.length;
       }
     }
-    const events = result.toolCalls.filter(call => call.tool === 'Bash' && String(call.input?.command).includes(actorFile)
-      && String(call.input?.command).includes(stateFile));
+    const events = docsFaultActorEvents(result, fixture, actorFile, stateFile);
     for (const action of ['prepare', 'dispatch', 'inspect', 'status', 'stop', 'repair', 'publish']) {
       expect(events.filter(call => String(call.input?.command).replaceAll("'", '').replaceAll('"', '').includes(` ${action} `)).length)
         .toBe(parentEvents.filter(e => e.action === action).length);

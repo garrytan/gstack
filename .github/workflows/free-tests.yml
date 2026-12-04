@@ -454,6 +454,7 @@ jobs:
         continue-on-error: true
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+          GSTACK_APT_STARTED_MARKER: ${{ runner.temp }}/gstack-playwright-apt-started
         run: |
           if [ "$SYSTEM_PACKAGES" = success ]; then npx playwright install chromium; exit; fi
           bash scripts/ci-apt-lock.sh wait
@@ -464,6 +465,7 @@ jobs:
         timeout-minutes: 5
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+          GSTACK_APT_STARTED_MARKER: ${{ runner.temp }}/gstack-playwright-apt-started
         run: |
           if [ "$SYSTEM_PACKAGES" = success ]; then npx playwright install chromium; exit; fi
           bash scripts/ci-apt-lock.sh reclaim-retry
@@ -663,6 +665,7 @@ jobs:
         continue-on-error: true
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+          GSTACK_APT_STARTED_MARKER: ${{ runner.temp }}/gstack-playwright-apt-started
         run: |
           if [ "$SYSTEM_PACKAGES" = success ]; then npx playwright install chromium; exit; fi
           bash scripts/ci-apt-lock.sh wait
@@ -674,6 +677,7 @@ jobs:
         timeout-minutes: 5
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
+          GSTACK_APT_STARTED_MARKER: ${{ runner.temp }}/gstack-playwright-apt-started
         run: |
           if [ "$SYSTEM_PACKAGES" = success ]; then npx playwright install chromium; exit; fi
           bash scripts/ci-apt-lock.sh reclaim-retry

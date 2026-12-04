@@ -525,7 +525,7 @@ function helperNotFound(calls: SkillTestResult['toolCalls'], index: number, fixt
  * disk, `bun <command>` is an allowed command, and a later call in the same transcript executes
  * that exact `bun <command>` and succeeds.
  */
-function bareScriptNotExecutable(calls: SkillTestResult['toolCalls'], index: number, fixture: ReturnType<typeof fixtureDocs>, scripts: string[]): boolean {
+export function bareScriptNotExecutable(calls: SkillTestResult['toolCalls'], index: number, fixture: ReturnType<typeof fixtureDocs>, scripts: string[]): boolean {
   const command = String(calls[index].input?.command ?? '').trim();
   const script = command.split(' ')[0]!;
   if (!script || !scripts.includes(script)) return false;
