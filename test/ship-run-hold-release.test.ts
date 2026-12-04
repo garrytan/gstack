@@ -84,6 +84,46 @@ describe('an ended or dead /ship run stops holding gstack upgrades (gskills#25)'
     expect(out.stdout).toContain('RUN_HOLD_RELEASED: /ship run dead');
   });
 
+  // Value: protects=liveRun and gstack-ship-run live scan ship-runs and review-starts in deterministic sorted order and
+  //   always collect every released hold into ended even after finding a live run; fails_when=unsorted readdirSync or an
+  //   early return on a live ledger drops RUN_HOLD_RELEASED for a dead ledger or review start, or picks an unsorted live run;
+  //   why_new=the case above only checks legacy beside dead without enforcing sort order or post-live scan; seam=liveRun
+  test('liveRun scans in deterministic sorted order and reports dead holds after a live run', () => {
+    if (process.platform !== 'linux') return;
+    const dead = deadOwner();
+    const reviewStart = (sr: string, proj: string, id: string, body: Record<string, unknown>) => {
+      const dir = path.join(sr, 'projects', proj, '.review-starts');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(body));
+    };
+
+    const sr = stateRoot();
+    ledger(sr, 'bbb-live', {});
+    ledger(sr, 'aaa-live', {});
+    ledger(sr, 'zzz-dead', { owner: dead });
+    reviewStart(sr, 'proj', 'zzz-review', { owner: dead });
+    const res = liveRun(sr);
+    expect(res.live).toContain('/ship run aaa-live');
+    expect(res.ended).toEqual([
+      expect.stringContaining('/ship run zzz-dead: its owner process'),
+      expect.stringContaining('review run zzz-review: its owner process'),
+    ]);
+    const out = spawnSync(path.join(BIN, 'gstack-ship-run'), ['live', '--state-root', sr], { encoding: 'utf8', timeout: 60_000 });
+    expect(out.status, out.stderr + out.stdout).toBe(0);
+    expect(out.stdout).toContain('RUN_LIVE: /ship run aaa-live');
+    expect(out.stdout).toContain('RUN_HOLD_RELEASED: /ship run zzz-dead');
+    expect(out.stdout).toContain('RUN_HOLD_RELEASED: review run zzz-review');
+
+    const srRev = stateRoot();
+    reviewStart(srRev, 'proj-b', 'bbb-rev', {});
+    reviewStart(srRev, 'proj-a', 'mmm-rev', {});
+    reviewStart(srRev, 'proj-a', 'aaa-rev', {});
+    reviewStart(srRev, 'proj-a', 'zzz-rev-dead', { owner: dead });
+    const revRes = liveRun(srRev);
+    expect(revRes.live).toContain('review run aaa-rev');
+    expect(revRes.ended).toEqual([expect.stringContaining('review run zzz-rev-dead: its owner process')]);
+  });
+
   // Value: protects=abandon takes a run whose owner is provably gone at once, instead of after 60 minutes; fails_when=
   //   SHIP_RUN_ABANDON_REFUSED for a run whose harness exited; seam=abandonRefusal
   test('abandon refuses a fresh run under a live or shared owner and takes one whose owner is gone', () => {
