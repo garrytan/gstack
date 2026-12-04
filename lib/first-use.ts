@@ -23,6 +23,8 @@ import * as path from 'node:path';
 import { lineText, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen } from './autoplan-owner-text';
 import { resolveStateRoot } from './state-root';
 import { checkPlaySpec, localHost, renderTryText, type FullHouse, type PlaySpec } from './first-use-message';
+import { isGitHubHttpsUrl, probePrivateGitHubLink, type GitHubLinkProbe, type GitHubProbeResult } from './first-use-github-probe';
+export { isGitHubHttpsUrl, parseGitHubUrl, probePrivateGitHubLink, type GitHubLinkProbe, type GitHubProbeResult, type ProbeCommandResult, type ProbeCommandRunner } from './first-use-github-probe';
 import { AppUsageError, parseStateFile, parseViewport, parseWaiverFile, type AppStateInput, type AppWaiver } from './design-lint/app-input';
 import { ruleMeta } from './design-lint/rules/ids';
 
@@ -72,7 +74,7 @@ export interface StepResult {
 export interface Audience { account: string; device_class: BuildId['platform'] }
 export const audienceOf = (m: Manifest): Audience => ({ account: m.play.account, device_class: m.build.platform });
 const sameAudience = (a: Partial<Audience> | undefined, b: Audience) => a?.account === b.account && a?.device_class === b.device_class;
-export interface LinkReceipt { schema_version: 1; kind: 'first-use-link'; url: string; build_fingerprint: string; audience: Audience; checked_at: string; status: number; login_gated: boolean; verdict: 'live' | 'down'; error?: string }
+export interface LinkReceipt { schema_version: 1; kind: 'first-use-link'; url: string; build_fingerprint: string; audience: Audience; checked_at: string; status: number; login_gated: boolean; verdict: 'live' | 'down'; probe?: 'gh-api' | 'git-ls-remote'; error?: string }
 export interface Prediction { schema_version: 1; kind: 'first-use-prediction'; score: number; why: string; by: { model: string; family: string }; at: string; build_fingerprint: string }
 export interface OwnerScore { schema_version: 1; kind: 'first-use-owner-score'; score: number; words: string; by: string; at: string; build_fingerprint: string }
 
@@ -304,9 +306,16 @@ export const liveFetcher: Fetcher = async url => {
 
 /**
  * Checks every play link once for the run's audience (the owner-equivalent account and device class) and writes a
- * dated receipt per link bound to that audience; a login-gated link passes on 401 or 403 only when the play spec marks it.
+ * dated receipt per link bound to that audience; a login-gated link passes on 401 or 403 only when the play spec marks
+ * it, and a login-gated `https://github.com/...` link returning 404 is verified through an authenticated GitHub probe.
  */
-export async function checkLinks(dir: string, as: Partial<Audience>, fetcher: Fetcher = liveFetcher, now: () => Date = () => new Date()): Promise<Result<{ receipts: LinkReceipt[] }>> {
+export async function checkLinks(
+  dir: string,
+  as: Partial<Audience>,
+  fetcher: Fetcher = liveFetcher,
+  now: () => Date = () => new Date(),
+  githubProbe: GitHubLinkProbe = probePrivateGitHubLink,
+): Promise<Result<{ receipts: LinkReceipt[] }>> {
   const read = readManifest(dir);
   if ('error' in read) return read;
   const m = read.manifest, audience = audienceOf(m);
@@ -316,9 +325,21 @@ export async function checkLinks(dir: string, as: Partial<Audience>, fetcher: Fe
     let status = 0, error: string | undefined;
     try { status = (await fetcher(link.url)).status; } catch (e) { error = (e as Error).message || String(e); }
     const gated = !!link.login_gated;
-    const live = (status >= 200 && status < 400) || (gated && (status === 401 || status === 403));
+    let live = (status >= 200 && status < 400) || (gated && (status === 401 || status === 403));
+    let probe: LinkReceipt['probe'];
+    if (!live && gated && status === 404 && isGitHubHttpsUrl(link.url)) {
+      let probed: GitHubProbeResult;
+      try { probed = await githubProbe(link.url); } catch { probed = { live: false, status: 404, error: 'authenticated GitHub probe failed' }; }
+      if (probed.live) {
+        live = true;
+        status = probed.status;
+        probe = probed.via;
+      } else if (probed.error) {
+        error = probed.error;
+      }
+    }
     const at = now();
-    const receipt: LinkReceipt = { schema_version: 1, kind: 'first-use-link', url: link.url, build_fingerprint: m.build.fingerprint, audience, checked_at: at.toISOString(), status, login_gated: gated, verdict: live ? 'live' : 'down', ...(error ? { error } : {}) };
+    const receipt: LinkReceipt = { schema_version: 1, kind: 'first-use-link', url: link.url, build_fingerprint: m.build.fingerprint, audience, checked_at: at.toISOString(), status, login_gated: gated, verdict: live ? 'live' : 'down', ...(probe ? { probe } : {}), ...(error ? { error } : {}) };
     const file = path.join(dir, 'links', `${stamp(at)}-${i + 1}-${crypto.randomBytes(3).toString('hex')}.json`);
     try { writeOnce(file, receipt); } catch (e) { return fail('FIRST_USE_RECORD_INVALID', `cannot write ${file}: ${(e as Error).message}`); }
     receipts.push(receipt);
@@ -411,7 +432,7 @@ export function decide(dir: string, build: Partial<BuildId>, now: Date = new Dat
     const r = newest(receipts.rows.filter(x => x.url === link.url && x.build_fingerprint === m.build.fingerprint && sameAudience(x.audience, audienceOf(m))));
     if (!r) { reasons.push(`link_unchecked: ${link.url} (as ${m.play.account} on ${m.build.platform})`); continue; }
     links.push(r);
-    if (r.verdict !== 'live') reasons.push(`link_down: ${link.url} (status ${r.status || r.error || 'none'})`);
+    if (r.verdict !== 'live') reasons.push(`link_down: ${link.url} (status ${r.status ? (r.error ? `${r.status}: ${r.error}` : r.status) : r.error || 'none'})`);
     else if (now.getTime() - Date.parse(r.checked_at) > LINK_FRESH_MS) reasons.push(`link_stale: ${link.url} was checked at ${r.checked_at}, over 15 minutes ago`);
   }
   const fh = m.full_house;
