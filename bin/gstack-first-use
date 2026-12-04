@@ -161,7 +161,7 @@ async function main(argv: string[]): Promise<number> {
     const r = await checkLinks(dir, { account: flag(a, '--account'), device_class: flag(a, '--device-class') as BuildId['platform'] });
     if ('error' in r) return refuse(cmd, r.error);
     if (json) say(JSON.stringify(r.receipts));
-    else r.receipts.forEach(x => say(`LINK: ${x.verdict} status=${x.status || x.error || 'none'} as=${x.audience.device_class} ${x.url}`));
+    else r.receipts.forEach(x => say(`LINK: ${x.verdict} status=${x.status || x.error || 'none'} as=${x.audience.device_class} ${x.url}${x.probe ? ` via=${x.probe}` : ''}${x.status && x.error ? ` (${x.error})` : ''}`));
     return r.receipts.every(x => x.verdict === 'live') ? EXIT.ok : EXIT.fail;
   }
   const d = decide(dir, buildArgs(a));
