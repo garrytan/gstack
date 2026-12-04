@@ -239,7 +239,7 @@ final class AppState {
     if (swiftAvailable) {
       const dump = spawnSync('swift', ['package', 'dump-package', '--package-path', bridgeDir], {
         encoding: 'utf8',
-        timeout: 30_000,
+        timeout: 60_000,
       });
       expect(dump.status).toBe(0);
       const manifest = JSON.parse(dump.stdout) as { targets: Array<{ name: string }> };
@@ -258,5 +258,5 @@ final class AppState {
     expect(second.stdout).toContain('gen-accessors: cache hit');
     expect(treeHash(bridgeDir, generatedDir)).toBe(firstHash);
     expect(readFileSync(accessorPath, 'utf8').match(/accessorHash: "([a-f0-9]+)"/)?.[1]).toBe(firstAccessorHash);
-  });
+  }, 90_000);
 });

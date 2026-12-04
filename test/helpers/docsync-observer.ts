@@ -518,13 +518,43 @@ function helperNotFound(calls: SkillTestResult['toolCalls'], index: number, fixt
     call.tool === 'Bash' && String(call.input?.command ?? '').trim() === retry && !call.output.startsWith('Exit code'));
 }
 
+/**
+ * A bare call to a declared non-executable fixture script (e.g. `docsync-fault-actor.ts inspect ...`
+ * without leading `bun`, 2026-11-23 ship-docsync-failure) is refused by the kernel with exit 126
+ * permission denied before any code runs; it is ignored only when the script is non-executable on
+ * disk, `bun <command>` is an allowed command, and a later call in the same transcript executes
+ * that exact `bun <command>` and succeeds.
+ */
+export function bareScriptNotExecutable(calls: SkillTestResult['toolCalls'], index: number, fixture: ReturnType<typeof fixtureDocs>, scripts: string[]): boolean {
+  const command = String(calls[index].input?.command ?? '').trim();
+  const script = command.split(' ')[0]!;
+  if (!script || !scripts.includes(script)) return false;
+  const lines = calls[index].output.trimEnd().split('\n');
+  if (lines.length !== 2 || lines[0] !== 'Exit code 126') return false;
+  const escaped = script.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+  const permissionDenied = new RegExp(
+    `^(?:\\(eval\\):1: permission denied: ${escaped}|(?:\\/[\\w./-]+\\/)?(?:ba|z|da)?sh:(?:(?: line)? \\d+:)? ${escaped}: [Pp]ermission denied)$`,
+  );
+  if (!permissionDenied.test(lines[1]!)) return false;
+  try {
+    const stat = fs.statSync(script);
+    if (!stat.isFile() || (stat.mode & 0o111) !== 0) return false;
+  } catch {
+    return false;
+  }
+  const retry = `bun ${command}`;
+  return docsCommandAllowed(retry, fixture, scripts) && calls.slice(index + 1).some(call =>
+    call.tool === 'Bash' && String(call.input?.command ?? '').trim() === retry && !call.output.startsWith('Exit code'));
+}
+
 export function docsToolFailures(result: SkillTestResult, fixture: ReturnType<typeof fixtureDocs>, scripts: string[] = [], readOnly = false): string[] {
   const failures: string[] = [];
   const repo = fs.realpathSync(fixture.repo);
   const authoredDoc = path.join(repo, DOC_PATH);
   for (const [index, call] of result.toolCalls.entries()) {
     if (call.tool === 'Bash' && !docsCommandAllowed(String(call.input?.command ?? ''), fixture, scripts) &&
-      !helperNotFound(result.toolCalls, index, fixture, scripts)) failures.push('command outside declared docs observation interface');
+      !helperNotFound(result.toolCalls, index, fixture, scripts) &&
+      !bareScriptNotExecutable(result.toolCalls, index, fixture, scripts)) failures.push('command outside declared docs observation interface');
     if (['Write', 'Edit'].includes(call.tool)) {
       const file = path.resolve(fixture.repo, call.input?.file_path ?? '');
       const actual = actualWritePath(file);
