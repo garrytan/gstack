@@ -621,7 +621,7 @@ export function getSalienceAllowlist(): ReadonlyArray<string> {
     const skillRoot = join(homedir(), '.claude', 'skills', 'gstack');
     const bin = join(skillRoot, 'bin', 'gstack-config');
     if (!existsSync(bin)) return SALIENCE_DEFAULT_ALLOWLIST;
-    const result = runScriptSync(bin, ['get', 'salience_allowlist'], { timeout: 2000, encoding: 'utf-8' });
+    const result = runScriptSync(bin, ['get', 'salience_allowlist'], { timeout: 15_000, encoding: 'utf-8', windowsHide: true });
     if (result.status !== 0 || !result.stdout) return SALIENCE_DEFAULT_ALLOWLIST;
     const trimmed = result.stdout.trim();
     if (!trimmed) return SALIENCE_DEFAULT_ALLOWLIST;

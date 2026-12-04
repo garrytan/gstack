@@ -18,7 +18,7 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { runScriptSync } from '../lib/script-invocation';
+import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-distill-apply');
@@ -52,7 +52,7 @@ function writeProposals(proposals: Array<Record<string, unknown>>): void {
   );
 }
 
-function run(args: string[]): { stdout: string; stderr: string; status: number } {
+function run(args: string[], envOverrides: Record<string, string | undefined> = {}): { stdout: string; stderr: string; status: number } {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined) env[k] = v;
@@ -60,6 +60,10 @@ function run(args: string[]): { stdout: string; stderr: string; status: number }
   env.GSTACK_STATE_ROOT = stateRoot;
   env.GSTACK_QUESTION_LOG_NO_DERIVE = '1';
   delete env.GSTACK_HOME;
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
   const res = runScriptSync(BIN, args, { env, encoding: 'utf-8', cwd: fixtureCwd, timeout: 45_000 });
   return {
     stdout: res.stdout ?? '',
@@ -203,6 +207,47 @@ describe('preference apply', () => {
 
     const p = JSON.parse(fs.readFileSync(proposalFile, 'utf-8'));
     expect(p.proposals[0].applied_at).toBeUndefined();
+  }, 45_000);
+
+  test('forwards anchored relative GSTACK_STATE_ROOT to gstack-question-preference', () => {
+    writeProposals([
+      {
+        kind: 'preference',
+        confidence: 0.9,
+        question_id: 'ship-changelog-voice-polish',
+        preference: 'never-ask',
+      },
+    ]);
+    const r = run(['--proposal', '0'], { GSTACK_STATE_ROOT: '..' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('APPLIED: preference');
+
+    const prefPath = path.join(stateRoot, 'projects', cwdSlug, 'question-preferences.json');
+    const prefs = JSON.parse(fs.readFileSync(prefPath, 'utf-8'));
+    expect(prefs['ship-changelog-voice-polish']).toBe('never-ask');
+  }, 45_000);
+
+  test.skipIf(process.platform !== 'win32')('normalizes POSIX GSTACK_STATE_ROOT (/c/...) for gstack-question-preference on Windows', () => {
+    writeProposals([
+      {
+        kind: 'preference',
+        confidence: 0.9,
+        question_id: 'ship-changelog-voice-polish',
+        preference: 'never-ask',
+      },
+    ]);
+    const posixRes = runBashSync(`cygpath -u "${stateRoot.replace(/\\/g, '/')}"`, { encoding: 'utf-8', timeout: 10_000 });
+    expect(posixRes.status, posixRes.stderr).toBe(0);
+    const posixStateRoot = posixRes.stdout.trim();
+    expect(posixStateRoot.startsWith('/')).toBe(true);
+
+    const r = run(['--proposal', '0'], { GSTACK_STATE_ROOT: posixStateRoot });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('APPLIED: preference');
+
+    const prefPath = path.join(stateRoot, 'projects', cwdSlug, 'question-preferences.json');
+    const prefs = JSON.parse(fs.readFileSync(prefPath, 'utf-8'));
+    expect(prefs['ship-changelog-voice-polish']).toBe('never-ask');
   }, 45_000);
 });
 

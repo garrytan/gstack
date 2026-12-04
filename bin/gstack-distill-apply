@@ -29,6 +29,9 @@ SCRIPT_DIR="$BIN_DIR"
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
+# Anchor relative state roots before passing to gstack-question-preference,
+# which cd's to ROOT_DIR before opening PREF_FILE/EVENT_FILE.
+case "$GSTACK_HOME" in /*|[A-Za-z]:[\\/]*) ;; *) GSTACK_HOME="$PWD/$GSTACK_HOME" ;; esac
 # Windows git-bash (#1950): pwd and default HOME yield POSIX paths (/c/Users/...),
 # which Bun on Windows cannot resolve as ES module specifiers or fs paths.
 # cygpath -m converts to C:/Users/... which both Git Bash and Bun accept.
@@ -112,6 +115,7 @@ PROPOSAL_FILE_PATH="$PROPOSAL_FILE" \
 MEMORY_FILE_PATH="$MEMORY_FILE" \
 PROFILE_FILE_PATH="$PROFILE_FILE" \
 PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
+GSTACK_STATE_ROOT="$GSTACK_HOME" \
 GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
 GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
