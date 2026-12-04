@@ -1349,6 +1349,6 @@ describe('Step 11 audit hardening regressions (all 15 root causes + init-config 
     const parsed = JSON.parse(out);
     expect(parsed.schema_version).toBe(1);
     expect(parsed.status).toBe('created');
-    expect(parsed.path).toContain('.gstack/ci-audit.json');
+    expect(parsed.path).toContain(path.join('.gstack', 'ci-audit.json'));
   });
 });
