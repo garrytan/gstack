@@ -396,7 +396,8 @@ export async function handleSnapshot(
           const style = getComputedStyle(el);
           const hasCursorPointer = style.cursor === 'pointer';
           const hasOnclick = el.hasAttribute('onclick');
-          const hasTabindex = el.hasAttribute('tabindex') && parseInt(el.getAttribute('tabindex')!, 10) >= 0;
+          const parsedTabindex = el.hasAttribute('tabindex') ? parseInt(el.getAttribute('tabindex')!, 10) : NaN;
+          const hasTabindex = !Number.isNaN(parsedTabindex) && parsedTabindex >= 0;
           const hasRole = el.hasAttribute('role');
 
           // Check if element is inside a floating container (portal/popover/dropdown)
@@ -449,8 +450,11 @@ export async function handleSnapshot(
           if (isInFloating) reasons.push('popover-child');
           if (hasCursorPointer) reasons.push('cursor:pointer');
           if (hasOnclick) reasons.push('onclick');
-          if (hasTabindex) reasons.push(`tabindex=${el.getAttribute('tabindex')}`);
-          if (hasRole) reasons.push(`role=${el.getAttribute('role')}`);
+          if (hasTabindex) reasons.push(`tabindex=${parsedTabindex}`);
+          if (hasRole) {
+            const safeAttrRole = (el.getAttribute('role') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+            if (safeAttrRole) reasons.push(`role=${safeAttrRole}`);
+          }
 
           results.push({ selector, text, reason: reasons.join(', ') });
         }
@@ -794,10 +798,11 @@ export async function handleSnapshot(
       if (refMatch) {
         const [, indent, ref, role, rest] = refMatch;
         const entry = refMap.get(ref);
+        const safeRole = escapeEnvelopeSentinels((entry?.role || role).replace(/[\r\n]+/g, ' ').slice(0, 50));
         let truncName = (entry?.name ? entry.name : rest.trim()).replace(/[\r\n]+/g, ' ');
         if (truncName.length > 50) truncName = truncName.slice(0, 47) + '...';
         truncName = escapeEnvelopeSentinels(truncName);
-        trustedRefs.push(`${indent}@${ref} [${role}] "${truncName}"`);
+        trustedRefs.push(`${indent}@${ref} [${safeRole}] "${truncName}"`);
       }
       // All lines go to untrusted section (full content)
       untrustedLines.push(line);
