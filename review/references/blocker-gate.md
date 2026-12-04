@@ -2,6 +2,14 @@
 
 Lazy reference for `/review`. Load only when calibrating borderline blocking calls or resolving cross-pass duplicates.
 
+## Symmetric Severity Calibration (CRITICAL vs INFORMATIONAL)
+
+Classify every finding symmetrically across Pass 1 and Pass 2 of the checklist:
+
+- **Verified concrete behavioral defects MUST be `CRITICAL` (`blocking: yes`):** whenever a finding names a specific on-disk `path:line`, a concrete reachable trigger, and a concrete failure mechanism — wrong output or return value, crash or unhandled error, race condition or TOCTOU, data or state corruption or loss, auth/guard/validation/safety bypass, resource or process leak, broken API/CLI contract, or silent regression under reachable inputs — classify it `CRITICAL`. **Do NOT downgrade a verified concrete behavioral bug to `INFORMATIONAL` out of caution or because its category appears under Pass 2.**
+- **`INFORMATIONAL` (`blocking: no`) is strictly for non-defect observations:** style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states.
+- **Ban speculative and unanchored `CRITICAL`s:** never label "consider adding", style/naming/doc nits, or hypothetical "what if" scenarios without a concrete reachable code path as `CRITICAL`.
+
 ## Strict Evidence-Backed Blocker Gate
 
 A finding may be marked `blocking: yes` (`CRITICAL`) ONLY when ALL four requirements hold:
@@ -50,7 +58,7 @@ Before emitting the final report:
 
 ## Executable helper
 
-When available, pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` to enforce anchor verification, quote matching, banned-class filtering, read-only calibration, and root-cause deduplication mechanically (skip if absent in stripped bundles).
+**Required whenever emitting any `CRITICAL` finding (`CRITICAL >= 1`):** pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` to enforce anchor verification (including out-of-range lines and absent unquoted files), quote matching, banned-class filtering (speculative/hedging summaries or hypothetical triggers, style/naming/comment/refactor/test-only nits), read-only calibration, and root-cause deduplication mechanically (skip when `CRITICAL == 0` / `NO FINDINGS` or in stripped bundles). The `/review` completion contract enforces this gate call whenever `CRITICAL >= 1`.
 
 Each JSONL candidate accepts:
 - Required: `path` (relative path), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary`
