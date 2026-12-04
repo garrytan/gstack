@@ -3,9 +3,9 @@ name: ubicloud
 preamble-tier: 2
 version: 1.0.0
 description: |
-  Run a heavy suite, build or eval on an ephemeral 16-vCPU Ubicloud VM with
-  reaper and watchdog. Handles TTL-named VMs, quota preflight, and hang
-  protection. Use when a run is slow locally or asked to use Ubicloud. (gstack)
+  Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM with reaper and
+  watchdog. Handles TTL-named VMs, quota preflight, and hang protection. Use
+  when a run is slow locally or asked to use Ubicloud. (gstack)
 triggers:
   - run on ubicloud
   - ubicloud vm
@@ -25,13 +25,14 @@ sensitive: false
 
 ## Why this skill exists
 
-A full suite or verify that takes an hour on a 4-core sandbox takes minutes on a
-`standard-16` VM, and a VM that outlives its run costs the whole project its
-shared vCPU quota. This skill is one runner with the discipline built in: every
-VM carries its owner and a TTL in its name, its owner's next run reaps it once expired, the
-create is refused before the quota fills, a silent remote command is killed with
-its last output instead of hanging, and a repository's verify is one committed
-definition rather than a wrapper per lane.
+Ephemeral Ubicloud VMs default to `standard-4` (4 vCPU) so routine runs stay
+economical and protect the project's shared vCPU quota; pass `-s standard-16`,
+`standard-30`, or `standard-60` only when a build or test suite requires extra
+CPU or RAM. This skill is one runner with cleanup built in. Every VM carries
+its owner and a TTL in its name, every `up` reaps expired VMs and runs a 4-hour
+owner-age sweep (`UBI_GC_HOURS=4`), cross-owner `sweep` caps unkept `-t<hours>`
+TTLs at 24 hours, creates are refused before quota fills, silent commands are
+killed with their last output, and verify uses one committed config per repo.
 
 `U=~/.claude/skills/gstack/bin/gstack-ubi` is the only entry point (it runs
 `scripts/ubicloud/ubi-runner.sh`; `$U help` lists every command). Every fence
@@ -70,24 +71,28 @@ $U usage          # VMs and vCPUs per owner: who holds the shared quota
 
 A VM in `records` but absent from `list` is already gone: `$U down <name>`
 forgets it. A VM in the project under another owner is theirs; leave it.
-Every `up` runs `$U reap` first, destroying only this owner's
-`ubirun-<UBI_OWNER>-*` VMs whose `-t<hours>` TTL ended more than ten minutes
-ago, and those with no TTL once they are `UBI_LEGACY_HOURS` old (default 4).
-Another owner's VM, expired or not, an untagged one and names outside the
-`ubirun-` prefix are never reaped.
+Every `up` runs `$U reap` and `$U gc` first (`UBI_REAP=0` skips both): `reap`
+destroys only this owner's `ubirun-<UBI_OWNER>-*` VMs whose `-t<hours>` TTL
+ended more than ten minutes ago and TTL-less ones past `UBI_LEGACY_HOURS`
+(default 4); `gc` destroys only this owner's TTL-less or expired VMs older than
+`UBI_GC_HOURS` (default 4; set `0` to disable while keeping TTL reap; VMs still
+inside their declared `-t<hours>` TTL plus the ten-minute grace are spared). Other owners'
+VMs, untagged ones, and names outside `ubirun-` are never touched.
 
 A VM whose owner never runs again needs a cleaner that works across owners:
-`$U sweep` lists every owner's `ubirun-<owner>-*-t<hours>` VM whose TTL ended
-more than ten minutes ago (`UBI_SWEEP:` lines) and destroys nothing;
+`$U sweep` lists every owner's `ubirun-<owner>-*-t<hours>` VM whose effective
+TTL ended more than ten minutes ago (`UBI_SWEEP:` lines) and destroys nothing;
 `$U sweep --apply --keep-file <path>` destroys them, ends with
 `UBI_SWEEP_SUMMARY: candidates= destroyed= failed= kept=`, exits non-zero if any
-destroy failed, and is safe to rerun. A keep-file line
+destroy failed, and is safe to rerun. Unkept `-t<hours>` TTLs cap at 24 hours
+(`UBI_SWEEP_MAX_TTL_HOURS=24`; set `0` to disable). A keep-file line
 `<vm name or prefix> until=<YYYY-MM-DD> reason=<text>` spares matching VMs
-through that UTC day; a past or missing `until` spares nothing. An unreadable
-or malformed keep-file, or a failed VM list, destroys nothing. VMs with no TTL
-and names outside `ubirun-` are never swept. gstack ships no scheduler: run
-the same `sweep --apply --keep-file <path>` from your host's scheduled job once an
-hour. A run that outlives its `-t<hours>` TTL is swept with its VM.
+through that UTC day (including past the 24h unkept cap); a past or missing
+`until` spares nothing. An unreadable or malformed keep-file, or a failed VM
+list, destroys nothing. VMs with no TTL and names outside `ubirun-` are never
+swept. gstack ships no scheduler; run `sweep --apply --keep-file <path>` from
+your host's scheduled job once an hour. A run that outlives its TTL (or 24h
+without a keep-file entry) is swept with its VM.
 
 Quota: with `UBI_QUOTA_VCPUS=<project ceiling>` exported (or after one refusal,
 whose maximum the runner remembers), `up` adds the size's vCPUs to the project's
@@ -110,9 +115,10 @@ background operation leaves its VM until the reaper. So:
   detach it, and never leave it unwatched when the thread goes idle.
 - In Claude Code, run it under `gstack-detach` and poll the log for its
   `### gstack-detach EXIT=<code> ###` sentinel.
-- Set `UBI_TTL_HOURS` above the longest plausible run (default 3; 1-999) and
-  name the expected duration in the thread before launching anything over an
-  hour. A run that outlives its TTL is reaped by its owner's next `up` or `reap`.
+- Set `UBI_TTL_HOURS` above the longest plausible run (default 3; 1-999;
+  unkept VMs cap at 24h in `sweep`, so add a `--keep-file` entry to run past
+  24h) and name the expected duration before launching anything over an hour. A
+  run that outlives its TTL is reaped by its owner's next `up` or `reap`.
 
 The runner prints `<name> carries a <n>h TTL ...; if this process dies first:
 <self> down <name>` right after the VM is ready; quote that line in your report
@@ -124,8 +130,9 @@ cd /path/to/checkout
 UBI_TTL_HOURS=3 $U run --setup scripts/ubicloud/bootstrap.sh -- 'make test'
 ```
 
-`run` creates the VM (`-s SIZE`, default `standard-16`; `-l LOCATION`, default
-`eu-central-h1`), streams the checkout (tracked and non-ignored untracked
+`run` creates the VM (`-s SIZE`, default `standard-4`, 4 vCPU; pass
+`-s standard-16`, `standard-30`, or `standard-60` only when extra CPU or RAM is
+needed; `-l LOCATION`, default `eu-central-h1`), streams the checkout (tracked and non-ignored untracked
 files, and `.git`, so uncommitted edits are tested; a subdirectory skips
 `.git`), runs the
 bootstrap once, runs the command in a login shell with `umask 022`, copies
@@ -148,7 +155,7 @@ run it through `verify`, which refuses when the file is missing:
 {
   "setup": "scripts/ubicloud/bootstrap.sh",
   "command": "bash scripts/ubicloud/verify.sh",
-  "size": "standard-16",
+  "size": "standard-4",
   "env": ["CI=1"],
   "pass": ["ANTHROPIC_API_KEY"],
   "pull": ["work/<repo>/.context/verify-logs:.context/ubicloud"]
@@ -159,7 +166,7 @@ run it through `verify`, which refuses when the file is missing:
 U=~/.claude/skills/gstack/bin/gstack-ubi
 $U verify --pass ANTHROPIC_API_KEY   # the committed definition; grant each name it lists under pass
 $U verify --trust-config             # or grant every name the file lists
-$U verify -s standard-30             # flags override the file
+$U verify -s standard-16             # override size only when extra CPU or RAM is needed
 $U verify -- 'pnpm e2e'              # a different command on the same bootstrap
 ```
 
@@ -208,8 +215,9 @@ fail only with `--rerun-failed`, and ends with `UBI_VERIFY: …`.
   printed `down` command now and report it; never end a turn with that line
   unanswered.
 
-Report the VM name, size, wall time and verdict line in the thread so the cost
-is visible: a `standard-16` run is billed from create to confirmed teardown.
+Report the VM name, size, wall time and verdict line so the cost is visible:
+every VM (default `standard-4`; reserve `standard-16/30/60` for workloads that
+need extra cores or RAM) is billed from create to confirmed teardown.
 
 ---
 

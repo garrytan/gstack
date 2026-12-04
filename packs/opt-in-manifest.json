@@ -525,7 +525,7 @@
       "name": "ubicloud",
       "dir": "ubicloud",
       "pack": "ops",
-      "description": "Run a heavy suite, build or eval on an ephemeral 16-vCPU Ubicloud VM with reaper and watchdog. Use for: run on ubicloud, ubicloud vm, remote test run. (gstack)",
+      "description": "Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM with reaper and watchdog. Use for: run on ubicloud, ubicloud vm, remote test run. (gstack)",
       "path": "ubicloud/SKILL.md",
       "template_path": "ubicloud/SKILL.md.tmpl"
     },

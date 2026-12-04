@@ -98,16 +98,16 @@ describe('ubi-runner run, verify and quota against a fake API and a fake ssh', (
 
     const f = fakeVm({ listed: 'eu-central-h1 ubirun-peer-9999999999-cccc\n' });
     try {
-      writeFileSync(join(f.state, 'quota-max'), '31\n');
+      writeFileSync(join(f.state, 'quota-max'), '19\n');
       const cached = run(f, ['up']);
       expect(cached.exitCode).toBe(1);
-      expect(cached.stderr.toString()).toMatch(/already use 16 of 31 \(ceiling from the last refusal, cached in .*quota-max;/);
+      expect(cached.stderr.toString()).toMatch(/already use 16 of 19 \(ceiling from the last refusal, cached in .*quota-max;/);
       expect(f.calls()).not.toContain('"create"');
 
       const started = Date.now();
       const waited = run(f, ['up'], { UBI_QUOTA_WAIT: '3' });
       expect(waited.exitCode).toBe(1);
-      expect(waited.stderr.toString()).toMatch(/quota: 16 of 31 vCPUs in use and 16 needed; waiting up to 3s more for room/);
+      expect(waited.stderr.toString()).toMatch(/quota: 16 of 19 vCPUs in use and 4 needed; waiting up to 3s more for room/);
       expect(waited.stderr.toString()).toContain('create refused before any request: vCPU quota exhausted');
       expect(Date.now() - started).toBeGreaterThanOrEqual(3000);
       expect(f.calls()).not.toContain('"create"');
@@ -163,7 +163,7 @@ describe('ubi-runner run, verify and quota against a fake API and a fake ssh', (
       expect(f.calls()).not.toContain('"create"');
       const room = run(f, ['room'], { UBI_QUOTA_VCPUS: '464' });
       expect(room.exitCode).toBe(1);
-      expect(room.stdout.toString()).toBe('UBICLOUD_ROOM: room=unknown size=standard-16 reason=usage-unreadable max=464\n');
+      expect(room.stdout.toString()).toBe('UBICLOUD_ROOM: room=unknown size=standard-4 reason=usage-unreadable max=464\n');
       // A cached refusal maximum is the API's own ceiling, so the API's answer decides; with no ceiling there is no preflight.
       writeFileSync(join(f.state, 'quota-max'), '512\n');
       const cached = run(f, ['up'], { UBI_REAP: '0' });
@@ -198,18 +198,18 @@ describe('ubi-runner run, verify and quota against a fake API and a fake ssh', (
   test('quota wait: a slow usage read does not shave the printed budget; a long wait counts down in 30s steps and releases when room appears', () => {
     const slow = fakeVm({ listed: 'eu-central-h1 ubirun-peer-9999999999-cccc\n' });
     try {
-      writeFileSync(join(slow.state, 'quota-max'), '31\n');
+      writeFileSync(join(slow.state, 'quota-max'), '19\n');
       const r = run(slow, ['up'], { UBI_QUOTA_WAIT: '2', FAKE_SHOW_DELAY: '1.2' });
       const err = r.stderr.toString();
       expect(r.exitCode, err).toBe(1);
-      expect(err).toMatch(/quota: 16 of 31 vCPUs in use and 16 needed; waiting up to 2s more for room/);
+      expect(err).toMatch(/quota: 16 of 19 vCPUs in use and 4 needed; waiting up to 2s more for room/);
       expect(err).toContain('create refused before any request: vCPU quota exhausted');
       expect(slow.calls()).not.toContain('"create"');
     } finally { rmSync(slow.root, { recursive: true, force: true }); }
 
     const f = fakeVm({ listed: 'eu-central-h1 ubirun-peer-9999999999-cccc\n' });
     try {
-      writeFileSync(join(f.state, 'quota-max'), '31\n');
+      writeFileSync(join(f.state, 'quota-max'), '19\n');
       const sleepLog = join(f.root, 'sleep.log');
       writeFileSync(join(f.root, 'bin/sleep'), '#!/usr/bin/env bash\necho "$1" >> ' + JSON.stringify(sleepLog) + '\n[ "$(wc -l < ' + JSON.stringify(sleepLog) + ')" -ne 2 ] || : > ' + JSON.stringify(join(f.root, 'listed')) + '\n');
       chmodSync(join(f.root, 'bin/sleep'), 0o755);
@@ -225,30 +225,30 @@ describe('ubi-runner run, verify and quota against a fake API and a fake ssh', (
   }, 90_000);
 
   // Value: protects=two shards a fan-out starts together cannot both pass the preflight on the same usage reading and take the project past UBI_QUOTA_VCPUS; room reports the VMs that fit for a fan-out to size its batch; fails_when=the usage read and the create are no longer serialised per machine, a booking stops counting before its create is answered, or a booking outlives its create and keeps counting; why_new=HARN-1 found the check-then-create race at 448 of 464 (GST-2852) and no case ran two callers at once; seam=FAKE_CREATE_DELAY holds the fake create's answer so both callers read usage before either VM lands; no_claim=callers on different machines (the lock is per machine) and the real API's create latency
-  test('two ups started together at 448 of 464 vCPUs create one VM: the second sees the first one\'s booking and is refused; room reports what fits', async () => {
+  test('two ups started together at 448 of 452 vCPUs create one VM: the second sees the first one\'s booking and is refused; room reports what fits', async () => {
     const listed = Array.from({ length: 28 }, (_, i) => `eu-central-h1 ubirun-peer-9999999999-${String(i).padStart(4, '0')}\n`).join('');
     const f = fakeVm({ listed });
     try {
       // A booking whose process is gone, and one older than any create can take, no longer count.
-      writeFileSync(join(f.root, 'quota.lock.booked'), `ubirun-dead 16 2147483646 ${Math.floor(Date.now() / 1000)}\nubirun-old 16 ${process.pid} 1000000000\n`);
-      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '464' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=1 size=standard-16 used=448 booked=0 max=464\n');
+      writeFileSync(join(f.root, 'quota.lock.booked'), `ubirun-dead 4 2147483646 ${Math.floor(Date.now() / 1000)}\nubirun-old 4 ${process.pid} 1000000000\n`);
+      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '452' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=1 size=standard-4 used=448 booked=0 max=452\n');
       expect(readFileSync(join(f.root, 'quota.lock.booked'), 'utf8')).toBe('');
-      const extra = { UBI_REAP: '0', UBI_QUOTA_VCPUS: '464', FAKE_CREATE_DELAY: '3' };
+      const extra = { UBI_REAP: '0', UBI_QUOTA_VCPUS: '452', FAKE_CREATE_DELAY: '3' };
       const shards = [f.spawn(['up'], extra), f.spawn(['up'], extra)];
       const results = await Promise.all(shards.map(async (p) => ({ code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() })));
       const made = results.filter(r => r.code === 0), refused = results.filter(r => r.code !== 0);
       expect(made, results.map(r => r.err).join('\n---\n')).toHaveLength(1);
       expect(refused).toHaveLength(1);
-      expect(refused[0].err).toMatch(/quota preflight refused .*: it needs 16 vCPUs and the project's VMs already use (448 of 464, with 16 more booked by creates in flight on this machine|464 of 464) \(ceiling from UBI_QUOTA_VCPUS/);
+      expect(refused[0].err).toMatch(/quota preflight refused .*: it needs 4 vCPUs and the project's VMs already use (448 of 452, with 4 more booked by creates in flight on this machine|452 of 452) \(ceiling from UBI_QUOTA_VCPUS/);
       expect(creates(f)).toBe(1);
       expect(readFileSync(join(f.root, 'quota.lock.booked'), 'utf8')).toBe('');
-      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '464' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=0 size=standard-16 used=464 booked=0 max=464\n');
+      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '452' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=0 size=standard-4 used=452 booked=0 max=452\n');
       expect(run(f, ['down', made[0].out.trim()]).exitCode).toBe(0);
-      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '464' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=1 size=standard-16 used=448 booked=0 max=464\n');
+      expect(run(f, ['room'], { UBI_QUOTA_VCPUS: '452' }).stdout.toString()).toBe('UBICLOUD_ROOM: room=1 size=standard-4 used=448 booked=0 max=452\n');
       // A create answered 503 that the lookup then finds still drops its booking.
       writeFileSync(join(f.root, 'listed.create-status'), '503');
       writeFileSync(join(f.root, 'listed.create-lands'), '0');
-      const unsure = run(f, ['up'], { UBI_REAP: '0', UBI_QUOTA_VCPUS: '464' });
+      const unsure = run(f, ['up'], { UBI_REAP: '0', UBI_QUOTA_VCPUS: '452' });
       expect(unsure.exitCode, unsure.stderr.toString()).toBe(0);
       expect(unsure.stderr.toString()).toContain('answered HTTP 503; looking it up by name before deciding');
       expect(readFileSync(join(f.root, 'quota.lock.booked'), 'utf8')).toBe('');
@@ -256,7 +256,7 @@ describe('ubi-runner run, verify and quota against a fake API and a fake ssh', (
       expect(run(f, ['down', unsure.stdout.toString().trim()]).exitCode).toBe(0);
       const unknown = run(f, ['room']);
       expect(unknown.exitCode).toBe(1);
-      expect(unknown.stdout.toString()).toBe('UBICLOUD_ROOM: room=unknown size=standard-16 reason=no-ceiling (set UBI_QUOTA_VCPUS)\n');
+      expect(unknown.stdout.toString()).toBe('UBICLOUD_ROOM: room=unknown size=standard-4 reason=no-ceiling (set UBI_QUOTA_VCPUS)\n');
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }, 120_000);
 
