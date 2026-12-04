@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Snapshot Quoted Names Test Page</title>
+</head>
+<body>
+  <h1>Section 1: Overview</h1>
+  <h2>Step 2: Details</h2>
+  <form id="quoted-form">
+    <input type="text" id="plain-input" aria-label="Plain question?">
+    <input type="text" id="colon-input" aria-label="Which colour: dark OR light?">
+    <input type="text" id="apostrophe-input" aria-label="Ann's answer: yes">
+    <input type="email" id="placeholder-input" aria-label="Email: work" placeholder="you@example.com">
+    <input type="checkbox" id="multi-prop-checkbox" checked disabled aria-label="Option: A">
+    <button type="button" id="quote-btn">Say "hello"</button>
+    <button type="button" id="quote-colon-btn">Say "hello": Ann's turn</button>
+    <button type="button" id="disabled-btn" disabled>Action: disabled</button>
+    <button type="button" id="brace-btn">Format {json}</button>
+    <button type="button" id="backtick-btn">Run `cmd`</button>
+    <button type="button" id="save-btn">Save</button>
+  </form>
+  <nav>
+    <a href="/a" id="colon-link">Step 1: start</a>
+    <a href="/issue" id="hash-link">Issue #5065</a>
+    <a href="/trail" id="trail-link">Trailing:</a>
+  </nav>
+  <div role="region" aria-label="Region: Alpha">
+    <button type="button" id="nested-btn" onclick="document.getElementById('clicked-log').textContent = 'nested-clicked'">Inner: Go</button>
+  </div>
+  <p>Note: some inline text</p>
+  <div id="clicked-log"></div>
+</body>
+</html>
