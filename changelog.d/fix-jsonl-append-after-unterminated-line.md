@@ -1,0 +1,1 @@
+- A decision, evidence or audit record written after a file line with no final newline (a torn write or a hand edit) is no longer lost: `appendJsonl` starts it on a new line, so the reader keeps the new record and every complete line before it. Contributed by @Barack-zero-to-one
