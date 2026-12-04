@@ -56,16 +56,19 @@ function isDeployOrReleaseWorkflow(wf: ParsedWorkflow): boolean {
 }
 
 function isDynamicCancelExpression(val: string): boolean {
+  const inner = val.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
   return (
-    /github\.event_name\s*==\s*['"]pull_request(?:_target)?['"]/.test(val) ||
-    /github\.event_name\s*!=\s*['"]push['"]/.test(val) ||
-    /github\.ref\s*!=\s*['"]refs\/heads\/(?:main|master)['"]/.test(val) ||
-    /startsWith\s*\(\s*github\.ref\s*,\s*['"]refs\/pull\//.test(val) ||
-    /github\.event\.pull_request\.number/.test(val)
+    /^github\.event_name\s*==\s*['"]pull_request(?:_target)?['"]$/.test(inner) ||
+    /\bgithub\.event_name\s*==\s*['"]pull_request(?:_target)?['"]/.test(inner) && !/[!]/.test(inner.split('github.event_name')[0] ?? '') ||
+    /\bgithub\.event_name\s*!=\s*['"]push['"]/.test(inner) ||
+    /\bgithub\.ref\s*!=\s*['"]refs\/heads\/(?:main|master)['"]/.test(inner) ||
+    /\bstartsWith\s*\(\s*github\.ref\s*,\s*['"]refs\/pull\//.test(inner) ||
+    /^github\.event\.pull_request(?:\.number)?$/.test(inner) ||
+    /^github\.event\.pull_request(?:\.number)?\s*!=\s*(?:null|''|"")$/.test(inner)
   );
 }
 
-const PER_RUN_GROUP_TOKEN_RE = /\bgithub\.(?:run_id|run_number|run_attempt|sha|event\.after|event\.pull_request\.head\.sha)\b/i;
+const PER_RUN_GROUP_TOKEN_RE = /\bgithub\.(?:run_id|run_number|sha|event\.after|event\.pull_request\.head\.sha)\b/i;
 const STABLE_SCOPE_TOKEN_RE = /\bgithub\.(?:ref|ref_name|head_ref|event\.pull_request\.number|event\.number)\b/i;
 
 function concurrencyGroupDeduplicatesRuns(group: string): boolean {
@@ -162,7 +165,7 @@ export function runCi06Static(ctx: StaticCheckContext): { summary: CheckSummary;
     } else if (pushKind === 'branchless' || pushKind === 'feature_branches') {
       findings.push({
         id: 'CI-06',
-        fingerprint: `CI-06:${wf.file}:workflow`,
+        fingerprint: `CI-06:${wf.file}:workflow:push`,
         severity: 'medium',
         status: 'open',
         category: 'concurrency',

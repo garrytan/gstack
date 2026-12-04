@@ -2,7 +2,7 @@ import type { CheckSummary, Finding } from '../types';
 import type { StaticCheckContext } from './ci01-premium-labels';
 
 const EXPR_BLOCK_RE = /\$\{\{([\s\S]*?)\}\}/g;
-const ALWAYS_VOLATILE_EXPR_RE = /\bgithub\.(?:run_id|run_number|run_attempt)\b/i;
+const ALWAYS_VOLATILE_EXPR_RE = /\bgithub\.(?:run_id|run_number)\b/i;
 const SHA_EXPR_RE = /\bgithub\.sha\b/i;
 const HASH_FILES_RE = /\bhashFiles\s*\(/i;
 
@@ -63,7 +63,7 @@ export function runCi03cStatic(ctx: StaticCheckContext): { summary: CheckSummary
             file: wf.file,
             key_path: `jobs.${job.id}.steps[${step.index}].with.key`,
             line: step.line,
-            evidence: `${step.uses} writes cache key "${rawKey.trim()}" containing a unique per-run expression token (run_id/run_number/run_attempt).`,
+            evidence: `${step.uses} writes cache key "${rawKey.trim()}" containing a unique per-run expression token (run_id/run_number).`,
             recommendation: 'Key caches on content hashes such as hashFiles("bun.lock") or lockfile versions; use workflow artifacts for single-run handoffs.',
           });
         } else if (kind === 'commit_sha') {

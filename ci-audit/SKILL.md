@@ -98,7 +98,7 @@ Compare the current branch against its base branch using base-owned config only 
 ## 3. What Offline Static Mode Checks
 
 - **CI-01** — Explicit premium runner labels (for example `ubicloud-premium-*`) or oversized `>=32 vCPU` runners.
-- **CI-03c** — Volatile cache write keys (`github.run_id`, `github.run_number`, `github.run_attempt`, or `github.sha` unless strictly a `||` fallback after `hashFiles()`) that churn the 10 GB Actions cache quota.
+- **CI-03c** — Volatile cache write keys (`github.run_id`, `github.run_number`, or `github.sha` unless strictly a `||` fallback after `hashFiles()`) that churn the 10 GB Actions cache quota.
 - **CI-04** — Wall-clock sleeps, soaks, or polling loops (`sleep >=60s`, `gh run watch`) idling on paid `>=8 vCPU` runners. Runtime-dynamic `runs-on` expressions are reported as `unverified_dynamic` rather than guessed.
 - **CI-05** — Static inventory of paid-runner jobs marked explicitly as **candidates** for free standard GitHub-hosted runners (never claims verified migration offline; GitHub larger runners stay paid on public repos).
 - **CI-06** — Missing or disabled `concurrency: cancel-in-progress` on PR and feature-branch workflows, while accepting dynamic PR expressions and respecting `workflow_call`, `merge_group`, and deploy/release protection.

@@ -2,7 +2,7 @@ import type { CheckSummary, Finding } from '../types';
 import type { StaticCheckContext } from './ci01-premium-labels';
 
 const ACTIONS_COLLECTION_API_RE = /actions\/(?:workflows\/[^'"\s/]+\/runs|runs\/[^'"\s/]+\/(?:jobs|artifacts)|runs(?:[?'"\s]|$)|workflows(?:[?'"\s]|$)|caches(?:[?'"\s]|$)|artifacts(?:[?'"\s]|$))/i;
-const ACTIONS_API_RE = /actions\/(?:workflows\/[^'"\s/]+\/runs|runs(?:\/[^'"\s/]+)*\/(?:jobs|artifacts)|runs(?:[?'"\s]|$)|caches?)|settings\/billing/i;
+const ACTIONS_API_RE = /actions\/(?:workflows\/[^'"\s/]+\/runs|runs(?:\/[^'"\s/]+)*\/(?:jobs|artifacts)|runs(?:[?'"\s]|$)|workflows(?:[?'"\s]|$)|caches?(?:[?'"\s]|$)|artifacts(?:[?'"\s]|$))|settings\/billing/i;
 const COST_SCRIPT_RE = /(?:billing|invoice|rate_per_min|minutes_usd|usd_total|total_usd|\bcost\b|\bspend\b)/i;
 const API_CALL_RE = /\b(?:fetch\s*\(|gh\s+api\b|curl\b|getJson\s*\(|spawnSync\s*\(|execFileSync\s*\()/;
 const TRUNCATION_HONESTY_RE = /\b(?:truncated|isTruncated|CI_AUDIT_TRUNCATED|pageCapReached|incomplete|throw\s+new\s+Error\([^)]*truncat)/i;

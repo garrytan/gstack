@@ -226,7 +226,7 @@ export function writeRedactedErrorLog(err: unknown, cwd: string): string | null 
     const stateRoot = resolveStateRoot();
     fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
     const safeStateRoot = assertNoUserSymlinks(stateRoot);
-    const slug = slugFromEnvironment(cwd) || 'unknown';
+    const slug = slugFromEnvironment(safeStateRoot, cwd) || 'unknown';
     const projectsDir = path.join(safeStateRoot, 'projects');
     fs.mkdirSync(projectsDir, { recursive: true, mode: 0o700 });
     const slugDir = path.join(projectsDir, slug);

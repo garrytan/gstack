@@ -231,16 +231,28 @@ export function loadWorktreeConfig(
   }
 }
 
-/** Load .gstack/ci-audit.json exclusively from <baseRef> so PRs cannot self-waive or loosen thresholds. Fails closed on oversize/corrupt/unreadable base config. */
+export const OFFLINE_GIT_FLAGS = ['--no-pager', '--no-lazy-fetch', '--no-replace-objects'] as const;
+
+export function offlineGitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+}
+
+/** Load .gstack/ci-audit.json exclusively from <baseRef> so PRs cannot self-waive or loosen thresholds. Fails closed on oversize/corrupt/unreadable base config and never triggers lazy network fetches. */
 export function loadBaseRefConfig(
   repoRoot: string,
   baseRef: string,
 ): { config: CiAuditConfig | null; source: 'none' | 'base_ref' } {
   const absRoot = path.resolve(repoRoot);
+  const env = offlineGitEnv();
   const lsRes = spawnSync(
     'git',
-    ['-C', absRoot, 'ls-tree', '-l', baseRef, '--', DEFAULT_CONFIG_REL_PATH],
-    { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 },
+    [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'ls-tree', '-l', baseRef, '--', DEFAULT_CONFIG_REL_PATH],
+    { encoding: 'utf8', env, timeout: 15_000, maxBuffer: 64 * 1024 },
   );
   if (lsRes.status !== 0 || lsRes.error) {
     throw new CiAuditError(
@@ -257,8 +269,9 @@ export function loadBaseRefConfig(
   const meta = entryLine.split('\t')[0]?.trim().split(/\s+/) ?? [];
   const mode = meta[0];
   const objType = meta[1];
+  const oid = meta[2];
   const sizeBytes = Number.parseInt(meta[3] ?? '', 10);
-  if (objType !== 'blob' || mode === '120000') {
+  if (objType !== 'blob' || mode === '120000' || !oid) {
     throw new CiAuditError(
       'CI_AUDIT_CONFIG_INVALID',
       2,
@@ -274,8 +287,8 @@ export function loadBaseRefConfig(
   }
   const res = spawnSync(
     'git',
-    ['-C', absRoot, 'show', `${baseRef}:${DEFAULT_CONFIG_REL_PATH}`],
-    { encoding: 'utf8', timeout: 15_000, maxBuffer: MAX_CONFIG_BYTES + 4096 },
+    [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'cat-file', 'blob', oid],
+    { encoding: 'utf8', env, timeout: 15_000, maxBuffer: MAX_CONFIG_BYTES + 4096 },
   );
   if (res.status !== 0 || res.error) {
     throw new CiAuditError(
@@ -304,9 +317,11 @@ export function applyWaivers(
   if (noWaivers || !config?.waivers?.length) {
     return { active: findings, waived: [], expired: [] };
   }
-  const byFingerprint = new Map<string, WaiverEntry>();
+  const remainingByFp = new Map<string, WaiverEntry[]>();
   for (const w of config.waivers) {
-    byFingerprint.set(w.fingerprint, w);
+    const list = remainingByFp.get(w.fingerprint) ?? [];
+    list.push(w);
+    remainingByFp.set(w.fingerprint, list);
   }
 
   const active: Finding[] = [];
@@ -314,11 +329,13 @@ export function applyWaivers(
   const expired: ExpiredWaiverNote[] = [];
 
   for (const finding of findings) {
-    const match = byFingerprint.get(finding.fingerprint);
-    if (!match || (match.check && match.check !== finding.id)) {
+    const pool = remainingByFp.get(finding.fingerprint);
+    const matchIdx = pool ? pool.findIndex((w) => !w.check || w.check === finding.id) : -1;
+    if (matchIdx < 0) {
       active.push(finding);
       continue;
     }
+    const match = pool!.splice(matchIdx, 1)[0]!;
     const isExpired = Boolean(match.expires && match.expires < todayIsoDate);
     if (isExpired) {
       const originalSeverity = finding.original_severity ?? finding.severity;
@@ -393,6 +410,17 @@ export function initConfigFile(repoRoot: string, opts: { force?: boolean } = {})
     },
     waivers: [],
   };
-  atomicWriteSync(dest, JSON.stringify(starter, null, 2) + '\n');
+  try {
+    atomicWriteSync(dest, JSON.stringify(starter, null, 2) + '\n', { noReplace: !opts.force });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      throw new CiAuditError(
+        'CI_AUDIT_CONFIG_INVALID',
+        2,
+        '.gstack/ci-audit.json already exists (pass --force to overwrite)',
+      );
+    }
+    throw err;
+  }
   return dest;
 }

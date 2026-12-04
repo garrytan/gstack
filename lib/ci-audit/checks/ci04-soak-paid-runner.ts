@@ -51,7 +51,7 @@ export function runCi04Static(ctx: StaticCheckContext): { summary: CheckSummary;
     for (const job of Object.values(wf.jobs)) {
       if (job.uses && job.runsOn.kind === 'unknown') continue;
 
-      if (job.runsOn.kind === 'runtime_dynamic') {
+      if (job.runsOn.unresolved) {
         dynamicCount++;
         const soakHits = job.steps
           .map((s) => ({ step: s, reason: detectSoakInStep(s, ctx.thresholds.soak_seconds_min) }))
@@ -72,7 +72,6 @@ export function runCi04Static(ctx: StaticCheckContext): { summary: CheckSummary;
             : `runs-on is "${job.runsOn.raw}"; runner SKU and vCPU count are decided at runtime.`,
           recommendation: 'Verify resolved job.labels in runtime telemetry to confirm paid >=8 vCPU runners are not idling on sleeps or polls.',
         });
-        continue;
       }
 
       const paidBigLabels = job.runsOn.labels.filter((label) => {

@@ -3,6 +3,7 @@ import { resultLine } from '../result-codes';
 import { initConfigFile } from './config';
 import { runDiffAudit, runStaticAudit } from './checks/registry';
 import {
+  escapePublicMarkdown,
   renderTextReport,
   sanitizeReportForPublic,
   writeRedactedErrorLog,
@@ -153,8 +154,11 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
   };
 
   let rootDir = io.cwd();
+  let publicSafe = argv.includes('--public-safe');
+  const sanitizeStderr = (msg: string): string => (publicSafe ? escapePublicMarkdown(msg, rootDir) : msg);
   try {
     const args = parseArgs(argv, rootDir);
+    publicSafe = args.publicSafe;
     args.root = path.resolve(rootDir, args.root);
     rootDir = args.root;
 
@@ -239,24 +243,27 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
     if (result.exitCode === 4) {
       const reason = finalReport.workflows_failed.length > 0
         ? `${finalReport.workflows_failed.length} workflow(s) failed to parse`
-        : 'script scan truncated';
-      io.stderr(resultLine('gstack-ci-audit', 'CI_AUDIT_INCOMPLETE', reason) + '\n');
+        : 'incomplete coverage (skipped/truncated scripts or unresolved runner downgrade)';
+      io.stderr(resultLine('gstack-ci-audit', 'CI_AUDIT_INCOMPLETE', sanitizeStderr(reason)) + '\n');
     } else if (finalReport.workflows_failed.length > 0) {
       io.stderr(
-        `warning: ${finalReport.workflows_failed.length} workflow(s) failed to parse: ` +
-        finalReport.workflows_failed.map((w) => w.file).join(', ') +
-        '\n',
+        sanitizeStderr(
+          `warning: ${finalReport.workflows_failed.length} workflow(s) failed to parse: ` +
+          finalReport.workflows_failed.map((w) => w.file).join(', '),
+        ) + '\n',
       );
     }
 
     return result.exitCode;
   } catch (err) {
     if (err instanceof CiAuditError) {
-      io.stderr(resultLine('gstack-ci-audit', err.code, err.message) + '\n');
+      io.stderr(resultLine('gstack-ci-audit', err.code, sanitizeStderr(err.message)) + '\n');
       return err.exitCode;
     }
     const tracePath = writeRedactedErrorLog(err, rootDir);
-    const detail = tracePath ? `redacted trace written to ${tracePath}` : 'could not write trace log';
+    const detail = publicSafe
+      ? (tracePath ? 'redacted trace written to private state log' : 'could not write trace log')
+      : (tracePath ? `redacted trace written to ${tracePath}` : 'could not write trace log');
     io.stderr(resultLine('gstack-ci-audit', 'CI_AUDIT_INTERNAL', detail) + '\n');
     return 70;
   }

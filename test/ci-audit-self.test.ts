@@ -30,7 +30,7 @@ function runCli(args: string[], cwd = ROOT) {
 }
 
 function makeTempRepo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ci-audit-self-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gstack-ci-audit-self-'));
   tmpDirs.push(dir);
   const git = (args: string[]) => {
     const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 15_000 });
@@ -55,10 +55,15 @@ describe('ci-audit pre-merge self-test ratchet (Free Tests)', () => {
     expect(report.workflows_parsed).toBe(report.workflows_discovered);
     expect(report.workflows_failed).toEqual([]);
 
-    const baselineSet = new Set(Object.keys(baseline.entries));
-    const regressions = report.findings.filter(
-      (f) => (f.severity === 'critical' || f.severity === 'high') && !baselineSet.has(f.fingerprint),
-    );
+    const remainingBaseline = new Set(Object.keys(baseline.entries));
+    const regressions = report.findings.filter((f) => {
+      if (f.severity !== 'critical' && f.severity !== 'high') return false;
+      if (remainingBaseline.has(f.fingerprint)) {
+        remainingBaseline.delete(f.fingerprint);
+        return false;
+      }
+      return true;
+    });
 
     expect(
       regressions.map((f) => `[${f.severity.toUpperCase()}] ${f.fingerprint} (${f.file}:${f.line ?? '-'})`),

@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { classifyRunnerLabel } from './pricing';
 import type { RunsOnClassification } from './types';
 
 export const MAX_WORKFLOW_BYTES = 512 * 1024;
@@ -206,27 +207,59 @@ export function buildLineMap(rawText: string): Map<string, number> {
   return map;
 }
 
-function extractMatrixValues(matrixObj: Record<string, unknown> | undefined, key: string): string[] | null {
+function extractQuotedRunnerLiterals(exprText: string): string[] {
+  const found = new Set<string>();
+  for (const m of exprText.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+    const expr = m[1] ?? '';
+    for (const q of expr.matchAll(/['"]([A-Za-z0-9._-]{3,80})['"]/g)) {
+      const candidate = q[1]!.trim();
+      const cls = classifyRunnerLabel(candidate);
+      if (cls.isKnown || cls.isPremium || cls.vcpus !== null) {
+        found.add(candidate);
+      }
+    }
+  }
+  return [...found];
+}
+
+function extractMatrixValues(
+  matrixObj: Record<string, unknown> | undefined,
+  key: string,
+): { labels: string[]; unresolved: boolean } | null {
   if (!matrixObj || typeof matrixObj !== 'object') return null;
   const out = new Set<string>();
+  let unresolved = false;
   const direct = matrixObj[key];
   if (Array.isArray(direct)) {
     for (const v of direct) {
-      if (typeof v === 'string' && !v.includes('${{')) out.add(v.trim());
+      if (typeof v !== 'string') continue;
+      if (v.includes('${{')) {
+        unresolved = true;
+        for (const lit of extractQuotedRunnerLiterals(v)) out.add(lit);
+      } else {
+        out.add(v.trim());
+      }
     }
   } else if (typeof direct === 'string' && direct.includes('${{')) {
-    return null;
+    unresolved = true;
+    for (const lit of extractQuotedRunnerLiterals(direct)) out.add(lit);
   }
   const inc = matrixObj.include;
   if (Array.isArray(inc)) {
     for (const entry of inc) {
       if (entry && typeof entry === 'object') {
         const val = (entry as Record<string, unknown>)[key];
-        if (typeof val === 'string' && !val.includes('${{')) out.add(val.trim());
+        if (typeof val !== 'string') continue;
+        if (val.includes('${{')) {
+          unresolved = true;
+          for (const lit of extractQuotedRunnerLiterals(val)) out.add(lit);
+        } else {
+          out.add(val.trim());
+        }
       }
     }
   }
-  return out.size > 0 ? [...out] : null;
+  return out.size > 0 || unresolved ? { labels: [...out], unresolved } : null;
 }
 
 /** Classify a job's runs-on field into literal, matrix, runtime_dynamic, or unknown. */
@@ -245,32 +278,41 @@ export function classifyRunsOn(
     }
     const matrixExpr = trimmed.match(/^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$/);
     if (matrixExpr) {
-      const vals = extractMatrixValues(matrixObj, matrixExpr[1]!);
-      if (vals && vals.length > 0) {
-        return { kind: 'matrix', raw: trimmed, labels: vals, unresolved: false };
+      const mat = extractMatrixValues(matrixObj, matrixExpr[1]!);
+      if (mat) {
+        return {
+          kind: mat.unresolved ? 'runtime_dynamic' : 'matrix',
+          raw: trimmed,
+          labels: mat.labels,
+          unresolved: mat.unresolved,
+        };
       }
     }
-    return { kind: 'runtime_dynamic', raw: trimmed, labels: [], unresolved: true };
+    return {
+      kind: 'runtime_dynamic',
+      raw: trimmed,
+      labels: extractQuotedRunnerLiterals(trimmed),
+      unresolved: true,
+    };
   }
 
   if (Array.isArray(rawRunsOn)) {
     const raw = JSON.stringify(rawRunsOn);
     const labels: string[] = [];
     let hasMatrix = false;
+    let unresolved = false;
     for (const entry of rawRunsOn) {
       if (typeof entry !== 'string') continue;
       const sub = classifyRunsOn(entry, matrixObj);
-      if (sub.kind === 'runtime_dynamic') {
-        return { kind: 'runtime_dynamic', raw, labels: [], unresolved: true };
-      }
+      if (sub.unresolved) unresolved = true;
       if (sub.kind === 'matrix') hasMatrix = true;
       labels.push(...sub.labels);
     }
     return {
-      kind: hasMatrix ? 'matrix' : labels.length > 0 ? 'literal' : 'unknown',
+      kind: unresolved ? 'runtime_dynamic' : hasMatrix ? 'matrix' : labels.length > 0 ? 'literal' : 'unknown',
       raw,
       labels: [...new Set(labels)],
-      unresolved: false,
+      unresolved,
     };
   }
 
@@ -278,24 +320,25 @@ export function classifyRunsOn(
     const obj = rawRunsOn as Record<string, unknown>;
     const raw = JSON.stringify(obj);
     const labels: string[] = [];
+    let unresolved = false;
     if (typeof obj.group === 'string') {
       if (obj.group.includes('${{')) {
-        return { kind: 'runtime_dynamic', raw, labels: [], unresolved: true };
+        unresolved = true;
+        labels.push(...extractQuotedRunnerLiterals(obj.group));
+      } else {
+        labels.push(obj.group.trim());
       }
-      labels.push(obj.group.trim());
     }
     if (obj.labels !== undefined) {
       const sub = classifyRunsOn(obj.labels, matrixObj);
-      if (sub.kind === 'runtime_dynamic') {
-        return { kind: 'runtime_dynamic', raw, labels: [], unresolved: true };
-      }
+      if (sub.unresolved) unresolved = true;
       labels.push(...sub.labels);
     }
     return {
-      kind: labels.length > 0 ? 'literal' : 'unknown',
+      kind: unresolved ? 'runtime_dynamic' : labels.length > 0 ? 'literal' : 'unknown',
       raw,
       labels: [...new Set(labels)],
-      unresolved: false,
+      unresolved,
     };
   }
 
@@ -355,6 +398,7 @@ function parseTriggers(rawOn: unknown): Record<string, unknown> {
 function parseSteps(jobId: string, rawSteps: unknown, lineMap: Map<string, number>): WorkflowStep[] {
   if (!Array.isArray(rawSteps)) return [];
   const steps: WorkflowStep[] = [];
+  const seenStable = new Map<string, number>();
   for (let idx = 0; idx < rawSteps.length; idx++) {
     const entry = rawSteps[idx];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -363,6 +407,10 @@ function parseSteps(jobId: string, rawSteps: unknown, lineMap: Map<string, numbe
     const name = typeof s.name === 'string' ? s.name : undefined;
     const uses = typeof s.uses === 'string' ? s.uses : undefined;
     const run = typeof s.run === 'string' ? s.run : undefined;
+    const baseStableId = stableStepId({ id, name, uses, run });
+    const count = (seenStable.get(baseStableId) ?? 0) + 1;
+    seenStable.set(baseStableId, count);
+    const stableId = count === 1 ? baseStableId : `${baseStableId}#${count}`;
     steps.push({
       index: idx,
       id,
@@ -379,7 +427,7 @@ function parseSteps(jobId: string, rawSteps: unknown, lineMap: Map<string, numbe
       timeoutMinutes: typeof s['timeout-minutes'] === 'number' || typeof s['timeout-minutes'] === 'string'
         ? s['timeout-minutes']
         : undefined,
-      stableId: stableStepId({ id, name, uses, run }),
+      stableId,
       line: lineMap.get(`jobs.${jobId}.steps[${idx}]`),
     });
   }

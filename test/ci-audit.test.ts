@@ -21,7 +21,7 @@ afterAll(() => {
 });
 
 function makeDir(prefix: string): string {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const d = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
   tmpDirs.push(d);
   return d;
 }
@@ -235,7 +235,7 @@ describe('ci-audit static checks (positive + clean negative controls)', () => {
     expect(ci06.map((f) => [f.fingerprint, f.severity])).toEqual([
       ['CI-06:.github/workflows/missing-pr.yml:workflow', 'high'],
       ['CI-06:.github/workflows/pr-and-merge-group.yml:workflow', 'high'],
-      ['CI-06:.github/workflows/branchless-push.yml:workflow', 'medium'],
+      ['CI-06:.github/workflows/branchless-push.yml:workflow:push', 'medium'],
     ]);
     const mqFinding = ci06.find((f) => f.file.includes('pr-and-merge-group.yml'))!;
     expect(mqFinding.recommendation).toContain("github.event_name == 'pull_request'");
@@ -710,10 +710,10 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
   test('--public-safe scrubs tokens, @mentions, and HTML in filenames/fingerprints and --out enforces 0600 on private reports', () => {
     const dir = makeDir('ci-audit-pub-priv-');
     const fakePat = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
-    const wfName = '.github/workflows/ci-' + fakePat + '-@octocat-<img>.yml';
+    const wfName = '.github/workflows/ci-' + fakePat + '-@octocat.yml';
     writeFiles(dir, {
       [wfName]: [
-        'name: Leak Check',
+        'name: Leak Check <img>',
         'on:',
         '  pull_request:',
         'jobs:',
@@ -735,11 +735,15 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
     const privOut = path.join(dir, 'private-report.json');
     const privRes = runCli(['static', '--json', '--root', dir, '--out', privOut]);
     expect(privRes.status).toBe(0);
-    expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+    }
 
     const pubOutRes = runCli(['static', '--public-safe', '--json', '--root', dir, '--out', privOut]);
     expect(pubOutRes.status).toBe(0);
-    expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+    }
   });
 
   test('relative --root works with .gstack/ci-audit.json, --no-config ignores worktree config, and oversized base config fails closed', () => {
@@ -853,5 +857,129 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
     expect(c3[0]!.severity).toBe('medium');
     const c8 = report.findings.filter((f) => f.id === 'CI-08');
     expect(c8.map((f) => f.fingerprint)).toEqual(['CI-08:scripts/api-checks.sh:unpaginated-gh:fetch_collection_bug']);
+  });
+
+  test('round-2 regressions: --public-safe stderr, duplicate steps, push-vs-PR CI-06 waiver, mixed matrix, run_attempt, actions/artifacts, oversize script, dynamic downgrade', () => {
+    const dir = makeDir('ci-audit-r2-');
+    const missingCfg = path.join(dir, 'missing-config.json');
+    const errRes = runCli(['static', '--public-safe', '--root', dir, '--config', missingCfg]);
+    expect(errRes.status).toBe(2);
+    expect(errRes.stderr).not.toContain(dir);
+    expect(errRes.stderr).toContain('[repo]');
+
+    const mixed = classifyRunsOn('${{ matrix.os }}', { os: ['ubuntu-latest', '${{ inputs.custom_runner }}'] });
+    expect(mixed.labels).toContain('ubuntu-latest');
+    expect(mixed.unresolved).toBe(true);
+    const quoted = classifyRunsOn("${{ 'ubicloud-premium-32' }}");
+    expect(quoted.labels).toContain('ubicloud-premium-32');
+    expect(quoted.unresolved).toBe(true);
+
+    writeFiles(dir, {
+      '.github/workflows/r2.yml': [
+        'name: R2 Checks',
+        'on:',
+        '  pull_request:',
+        'concurrency:',
+        '  group: r2-${{ github.event.pull_request.number || github.run_id }}',
+        '  cancel-in-progress: ${{ github.event.pull_request.number == null }}',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - name: Save cache',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: a',
+        '          key: a-${{ github.run_id }}',
+        '      - name: Save cache',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: b',
+        '          key: b-${{ github.run_id }}',
+        '      - id: attempt-cache',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: c',
+        '          key: deps-${{ hashFiles(\'bun.lock\') }}-${{ github.run_attempt }}',
+        '',
+      ].join('\n'),
+      'scripts/list-artifacts.sh': [
+        '#!/usr/bin/env bash',
+        'list_art() {',
+        '  gh api repos/org/repo/actions/artifacts',
+        '}',
+        'list_wf() {',
+        '  gh api repos/org/repo/actions/workflows',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const r2Res = runCli(['static', '--json', '--root', dir]);
+    expect(r2Res.status).toBe(0);
+    const r2Report = JSON.parse(r2Res.stdout) as AuditReport;
+    const c3Fps = r2Report.findings.filter((f) => f.id === 'CI-03c').map((f) => f.fingerprint).sort();
+    expect(c3Fps).toEqual([
+      'CI-03c:.github/workflows/r2.yml:jobs.build:name-save-cache',
+      'CI-03c:.github/workflows/r2.yml:jobs.build:name-save-cache#2',
+    ]);
+    expect(r2Report.findings.some((f) => f.id === 'CI-06' && f.file === '.github/workflows/r2.yml')).toBe(true);
+    const c8Fps = r2Report.findings.filter((f) => f.id === 'CI-08').map((f) => f.fingerprint).sort();
+    expect(c8Fps).toEqual([
+      'CI-08:scripts/list-artifacts.sh:unpaginated-gh:list_art',
+      'CI-08:scripts/list-artifacts.sh:unpaginated-gh:list_wf',
+    ]);
+
+    const repo = makeDir('ci-audit-r2-git-');
+    const git = initGitRepo(repo);
+    writeFiles(repo, {
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        waivers: [{ fingerprint: 'CI-06:.github/workflows/push.yml:workflow:push', check: 'CI-06', reason: 'feature push ok', expires: '2028-01-01' }],
+      }),
+      '.github/workflows/push.yml': [
+        'name: Push WF',
+        'on:',
+        '  push:',
+        '    branches: [feature/*]',
+        'jobs:',
+        '  big:',
+        '    runs-on: ubicloud-premium-32',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+    });
+    git(['add', '.']);
+    git(['commit', '-m', 'base']);
+
+    writeFiles(repo, {
+      '.github/workflows/push.yml': [
+        'name: Push WF',
+        'on:',
+        '  pull_request:',
+        '  push:',
+        '    branches: [feature/*]',
+        'jobs:',
+        '  big:',
+        '    runs-on: ${{ vars.RUNNER }}',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+    });
+    const diffRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
+    expect(diffRes.status).toBe(4);
+    const diffReport = JSON.parse(diffRes.stdout) as AuditReport;
+    expect(diffReport.status).toBe('incomplete');
+    expect(diffReport.diff?.new_findings.some((f) => f.fingerprint === 'CI-06:.github/workflows/push.yml:workflow' && f.severity === 'high')).toBe(true);
+    expect(diffReport.diff?.resolved_fingerprints).not.toContain('CI-01:.github/workflows/push.yml:jobs.big:ubicloud-premium-32');
+
+    const bigDir = makeDir('ci-audit-bigscript-');
+    writeFiles(bigDir, {
+      'scripts/huge.ts': '// ' + 'x'.repeat(530_000) + '\n',
+    });
+    const bigRes = runCli(['static', '--json', '--root', bigDir]);
+    expect(bigRes.status).toBe(4);
+    expect((JSON.parse(bigRes.stdout) as AuditReport).status).toBe('incomplete');
   });
 });
