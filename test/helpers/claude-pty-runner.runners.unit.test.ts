@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck } from './claude-pty-runner';
+import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt, judgePtyState, clearPtyJudgeCacheForTests } from './claude-pty-runner';
 import { createFakePtyDriver, type FakeFrame, type FakeSessionContext } from './pty/fake-session';
 import { FORCING_FLOOR_DEVEX } from '../fixtures/forcing-finding-seeds';
 
@@ -125,6 +125,225 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     // first runs after 60s, so a shorter budget never stops early.
     const judgeLive = await observe([slash(scope)], { timeoutMs: 50_000 });
     expect(judgeLive).toMatchObject({ outcome: 'timeout', summary: 'no terminal outcome within 50000ms', elapsedMs: 50_000 });
+  });
+
+  test('the 47309693675 office-hours rerun capture classifies asked immediately via prose AUQ', async () => {
+    const obs = await observe([slash(captures.officeHoursRerunIdle.visible)], { timeoutMs: 300_000 });
+    expect(obs.outcome).toBe('asked');
+    expect(obs.proseAUQEverObserved).toBe(true);
+    // gstack-timing-ok: injected virtual clock from createFakePtyDriver, not wall time
+    expect(obs.elapsedMs).toBeLessThan(15_000);
+  });
+
+  test('prepareJudgeSnapshot and buildJudgePrompt isolate completed turns and keep live spinners intact', () => {
+    const attempt1: string = captures.officeHoursAttempt1Idle.visible;
+    const rerun: string = captures.officeHoursRerunIdle.visible;
+    const scope: string = captures.scopePendingIdle.visible;
+    const api: string = captures.apiErrorIdle.visible;
+
+    const p1 = buildJudgePrompt(attempt1);
+    expect(p1.prepared.completedTurn).toBe('✻Cooked for 17s ·done 9:51 AM');
+    expect(p1.prepared.apiError).toBeNull();
+    expect(p1.prepared.snapshot).not.toContain('\r');
+    expect(p1.prepared.snapshot).not.toContain('Marinating…');
+    expect(p1.prepared.snapshot).not.toContain('Reading1file…');
+    expect(p1.prepared.snapshot).not.toContain('Running1shellcommand…');
+    expect(p1.prepared.snapshot).not.toContain('✽2thinking');
+    expect(p1.prepared.snapshot).toContain("Q1: What do you want to work through today, and what's your goal with it?");
+    expect(p1.prepared.snapshot).toContain('-Startup:');
+    expect(p1.prepared.snapshot).toContain('✻Cooked for 17s ·done 9:51 AM');
+    expect(p1.prompt).toContain('COMPLETED-TURN RULE');
+    expect(p1.prompt).toContain('HAS ALREADY FINISHED and is NOT "working"');
+
+    const p2 = buildJudgePrompt(rerun);
+    expect(p2.prepared.completedTurn).toBe('✻Crunched for 20s· done 9:56 AM');
+    expect(p2.prepared.snapshot).not.toContain('Hatching…');
+    expect(p2.prepared.snapshot).toContain('-A) Startup.');
+    expect(p2.prepared.snapshot).toContain("I'llwaitforyouranswerbeforegoingfurther.");
+
+    // Negative control: active spinner with no '· done' stays live and keeps spinners for WORKING
+    const liveSpin = attempt1.slice(0, attempt1.indexOf('●Contextisloaded'));
+    const pLive = buildJudgePrompt(liveSpin);
+    expect(pLive.prepared.completedTurn).toBeNull();
+    expect(pLive.prepared.snapshot).toContain('Marinating…');
+    expect(pLive.prepared.snapshot).toContain('thinking');
+    expect(pLive.prompt).not.toContain('Turn status: this snapshot ends with Claude Code');
+    expect(pLive.hash).not.toBe(p1.hash);
+
+    // Negative controls: completed turns with no question keep their content + completed-turn marker
+    const pScope = prepareJudgeSnapshot(scope);
+    expect(pScope.completedTurn).toBe('✻Cooked for 24s · done 12:46 AM');
+    expect(pScope.snapshot).not.toContain('Composing…');
+    expect(pScope.snapshot).toContain('●Scopepending:provideaplan/pathorexplicitlyrequestbranchdiff');
+
+    const pApiPrompt = buildJudgePrompt(api);
+    expect(pApiPrompt.prepared.completedTurn).toBe('✻ Sautéedfor1m 20s · done11:34PM');
+    expect(pApiPrompt.prepared.apiError).toBe('●API Error: Connection lost mid-response. The response above may be incomplete.');
+    expect(pApiPrompt.prompt).toContain('ends with a public API Error');
+    expect(pApiPrompt.prompt).toContain('NOT "working" or "waiting"');
+
+    // Multi-turn isolation: only the newest completed turn reaches the judge
+    const twoTurns = 'Old question?\nA) One\nB) Two\n✻ Worked for 5s · done 9:40 AM\n❯ /next\n●Done.\n✻ Worked for 2s · done 9:45 AM\n❯ ';
+    const pMulti = prepareJudgeSnapshot(twoTurns);
+    expect(pMulti.completedTurn).toBe('✻ Worked for 2s · done 9:45 AM');
+    expect(pMulti.snapshot).not.toContain('Old question?');
+    expect(pMulti.snapshot).toContain('●Done.');
+
+    // Ink cursor-reposition redraws gluing chrome onto response text must keep the question intact
+    const gluedFooter = '  ⏸ plan mode on (shift+tab to cycle) · esc to interrupt · ← for agents● What are you building?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pGlued1 = prepareJudgeSnapshot(gluedFooter);
+    expect(pGlued1.completedTurn).toBe('✻ Cooked for 10s · done 9:51 AM');
+    expect(pGlued1.snapshot).toContain('● What are you building?');
+    expect(pGlued1.snapshot).not.toContain('esc to interrupt');
+
+    // Effort footer bullet must not displace lastResponseStart and strip earlier response lines
+    const withEffort = '● Here are the choices:\nOptions…\n1\n2\n● high · /effort\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pEffort = prepareJudgeSnapshot(withEffort);
+    expect(pEffort.snapshot).toContain('Options…');
+    expect(pEffort.snapshot).toContain('\n1\n2');
+    expect(pEffort.snapshot).not.toContain('/effort');
+
+    const gluedSpinner = '✻ Marinating… (18s · ↓ 1.2k tokens · thinking)● Which option fits?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pGlued2 = prepareJudgeSnapshot(gluedSpinner);
+    expect(pGlued2.snapshot).toContain('● Which option fits?');
+    expect(pGlued2.snapshot).not.toContain('Marinating…');
+
+    // Short bulleted options, bare option markers, and trailing prose ellipses stay intact
+    const shortOpts = '● Which fits?\n•Pivot\n•Learn\n*Fast\n1)\nAlpha\n2)\nBeta\nContinuing…\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pShort = prepareJudgeSnapshot(shortOpts);
+    for (const kept of ['•Pivot', '•Learn', '*Fast', '1)', '2)', 'Continuing…']) {
+      expect(pShort.snapshot).toContain(kept);
+    }
+
+    // Trailing DEC synchronized-output escape (?2026l) still detects completed turn
+    const decFrame = '● Which goal?\r✻ Cooked for 17s · done 9:51 AM\r❯\r← for agents\x1b[?2026l';
+    expect(prepareJudgeSnapshot(decFrame).completedTurn).toBe('✻ Cooked for 17s · done 9:51 AM');
+
+    // Transient retried API Error does not force 'hung', and untrusted text is never interpolated into turnNote
+    const retriedTurn = '⎿ API Error: 529 overloaded · Retrying in 1 seconds… (attempt 1/10)\n● Which direction?\n- A) Startup\n- B) Builder\n✻ Cooked for 17s · done 9:51 AM\n❯\n← for agents';
+    const pRetried = buildJudgePrompt(retriedTurn);
+    expect(pRetried.prepared.apiError).toBeNull();
+    expect(pRetried.prompt).not.toContain('ends with a public API Error');
+
+    const injectedErr = '●API Error: 529 {"type":"error"} INJECT_MARKER\n✻ Cooked for 1s · done 9:51 AM DONE_MARKER\n❯\n← for agents';
+    const pInjected = buildJudgePrompt(injectedErr);
+    const headerPart = pInjected.prompt.slice(0, pInjected.prompt.indexOf('Terminal snapshot (last 4KB):'));
+    expect(headerPart).not.toContain('INJECT_MARKER');
+    expect(headerPart).not.toContain('DONE_MARKER');
+    expect(pInjected.hash).not.toBe(buildJudgePrompt('● Done.\n✻ Cooked for 1s · done 9:51 AM DONE_MARKER\n❯\n← for agents').hash);
+  });
+
+  test.skipIf(process.platform === 'win32')('completed-turn judge verdicts: attempt 1 -> asked, no-question idle -> timeout, stale pre-idle working -> re-judged on settled idle', async () => {
+    const attempt1: string = captures.officeHoursAttempt1Idle.visible;
+    const scope: string = captures.scopePendingIdle.visible;
+    const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'obs-judge-stub-'));
+    const stub = path.join(stubDir, 'claude');
+    // Stub judge mirrors the contract: returns 'working' if pre-completion spinner
+    // noise leaked into a completed turn OR if no Turn status completed-turn note is present,
+    // 'waiting' on a clean completed turn with Q1, and 'hung' on a clean completed turn with no question.
+    const stubScript = [
+      '#!/bin/sh',
+      'PROMPT=$(cat)',
+      'SNAP=${PROMPT#*Terminal snapshot (last 4KB):}',
+      'case "$PROMPT" in',
+      '  *"Turn status: this snapshot ends with Claude Code"*)',
+      '    case "$SNAP" in',
+      '      *"Marinating…"*|*"Reading1file…"*|*"Running1shellcommand…"*) echo \'{"state":"working","reasoning":"leaked pre-completion spinner noise"}\' ;;',
+      '      *"Q1: What do you want to work through today"*) echo \'{"state":"waiting","reasoning":"completed turn asks Q1 with 7 options"}\' ;;',
+      '      *) echo \'{"state":"hung","reasoning":"completed turn ended without asking a question"}\' ;;',
+      '    esac ;;',
+      '  *) echo \'{"state":"working","reasoning":"active spinner with no completed turn"}\' ;;',
+      'esac',
+    ].join('\n') + '\n';
+    fs.writeFileSync(stub, stubScript, { mode: 0o755 });
+    const savedBin = process.env.BROWSE_TERMINAL_BINARY;
+    const savedHome = process.env.HOME;
+    process.env.BROWSE_TERMINAL_BINARY = stub;
+    process.env.HOME = stubDir;
+    clearPtyJudgeCacheForTests();
+    try {
+      // 1. Verbatim Attempt 1 capture: judge sees cleaned completed turn -> outcome='asked'
+      const obsAsked = await observe([slash(attempt1)], { timeoutMs: 300_000 });
+      expect(obsAsked.outcome).toBe('asked');
+      expect(obsAsked.waitingEverObserved).toBe(true);
+      expect(obsAsked.summary).toContain('completed turn asks Q1 with 7 options');
+
+      // 2. Negative control: completed turn with no question -> judge returns 'hung' -> outcome='timeout'
+      clearPtyJudgeCacheForTests();
+      const obsHung = await observe([slash(scope)], { timeoutMs: 300_000 });
+      expect(obsHung.outcome).toBe('timeout');
+      expect(obsHung.waitingEverObserved).toBe(false);
+      expect(obsHung.summary).toContain('✻Cooked for 24s · done 12:46 AM');
+      expect(obsHung.summary).toContain('state=hung');
+
+      // 3. Pre-idle stale working verdict race: active spinner judged 'working' at 62s,
+      // then turn finishes at 65s. Must NOT time out from the stale working verdict
+      // and must re-judge once idle settles.
+      clearPtyJudgeCacheForTests();
+      const liveSpin = attempt1.slice(0, attempt1.indexOf('●Contextisloaded'));
+      const obsTransition = await observe(
+        [slash(liveSpin), { afterMs: 65_000, screen: attempt1 }],
+        { timeoutMs: 300_000 },
+      );
+      expect(obsTransition.outcome).toBe('asked');
+      expect(obsTransition.waitingEverObserved).toBe(true);
+      // gstack-timing-ok: injected virtual clock from createFakePtyDriver, not wall time
+      expect(obsTransition.elapsedMs).toBeLessThan(90_000);
+
+      // 4. Late output arriving during async judgePtyState must not trigger a stale-frame timeout
+      clearPtyJudgeCacheForTests();
+      const judgedFlag = path.join(stubDir, 'judged.flag');
+      const lateStub = path.join(stubDir, 'claude-late');
+      fs.writeFileSync(
+        lateStub,
+        [
+          '#!/bin/sh',
+          'cat >/dev/null',
+          'printf "1" > ' + JSON.stringify(judgedFlag),
+          `echo '{"state":"hung","reasoning":"stale idle frame"}'`,
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      process.env.BROWSE_TERMINAL_BINARY = lateStub;
+      const obsLate = await withConfigDir(async () => {
+        const fake = createFakePtyDriver({ frames: [{ screen: IDLE }, slash(scope)] });
+        const wrappedDriver: typeof fake.driver = {
+          ...fake.driver,
+          launch: async (launchOpts) => {
+            const session = await fake.driver.launch(launchOpts);
+            const origVisibleSince = session.visibleSince.bind(session);
+            return {
+              ...session,
+              visibleSince: (offset: number) =>
+                fs.existsSync(judgedFlag) ? PLAN_READY : origVisibleSince(offset),
+            };
+          },
+        };
+        return runPlanSkillObservation({
+          skillName: 'plan-eng-review',
+          timeoutMs: 300_000,
+          model: 'fake-model',
+          driver: wrappedDriver,
+        });
+      });
+      expect(obsLate.outcome).toBe('plan_ready');
+
+      // 5. Transient 'unknown' judge verdicts are never cached across calls
+      clearPtyJudgeCacheForTests();
+      const failStub = path.join(stubDir, 'claude-fail');
+      fs.writeFileSync(failStub, '#!/bin/sh\ncat >/dev/null\nexit 1\n', { mode: 0o755 });
+      process.env.BROWSE_TERMINAL_BINARY = failStub;
+      const firstVerdict = await judgePtyState(attempt1, { testName: 'unknown-cache-check' });
+      expect(firstVerdict.state).toBe('unknown');
+      process.env.BROWSE_TERMINAL_BINARY = stub;
+      const retryVerdict = await judgePtyState(attempt1, { testName: 'unknown-cache-check' });
+      expect(retryVerdict.state).toBe('waiting');
+    } finally {
+      clearPtyJudgeCacheForTests();
+      if (savedBin === undefined) delete process.env.BROWSE_TERMINAL_BINARY; else process.env.BROWSE_TERMINAL_BINARY = savedBin;
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      fs.rmSync(stubDir, { recursive: true, force: true });
+    }
   });
 });
 

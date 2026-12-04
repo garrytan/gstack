@@ -4,6 +4,7 @@
  * tests import the public barrel, test/helpers/claude-pty-runner.ts.
  */
 import { describe, test, expect } from 'bun:test';
+import * as fs from 'node:fs';
 import {
   isNumberedOptionListVisible,
   isProseAUQVisible,
@@ -327,6 +328,75 @@ What should we do about this?
     const sample =
       'As noted (see option B) above, and the earlier point A) we discussed, this is fine.';
     expect(isProseAUQVisible(sample)).toBe(false);
+  });
+
+  test('matches verbatim 47309693675 rerun capture (bare-CR bulleted -A)..-G) + pick B / wait for your answer)', () => {
+    const captures = JSON.parse(fs.readFileSync(new URL('../fixtures/pty-idle-turn-end.json', import.meta.url), 'utf8'));
+    const rerun: string = captures.officeHoursRerunIdle.visible;
+    expect(isProseAUQVisible(rerun)).toBe(true);
+    // Single-line collapsed form (all CRs removed, as when cursor escapes collapse newlines)
+    const collapsed = rerun.replace(/\r+/g, '');
+    expect(isProseAUQVisible(collapsed)).toBe(true);
+  });
+
+  test('Pattern 3b matches sequential bulleted -A)/-B)/-C) after ? without reply/pick cues and rejects <3 or out-of-order', () => {
+    expect(isProseAUQVisible('Which direction fits?\n-A) Fast\n-B) Safe\n-C) Balanced')).toBe(true);
+    expect(isProseAUQVisible('Which direction fits?-A) Fast.-B) Safe.-C) Balanced')).toBe(true);
+    expect(isProseAUQVisible('Note on flag -A) legacy mode.\nWhich option should we take?\n-A) Keep current\n-B) Refactor\n-C) Remove')).toBe(true);
+    expect(isProseAUQVisible('Summary:\n-A) One\n-B) Two\n-C) Three\nWhich next?\n-A) Ship\n-B) Hold\n-C) Split')).toBe(true);
+    expect(isProseAUQVisible('Which direction fits?\n-A) Fast\n-B) Safe')).toBe(false);
+    expect(isProseAUQVisible('Which direction fits?\n-B) Safe\n-A) Fast\n-C) Balanced')).toBe(false);
+  });
+
+  test('matches bare-CR line-started lettered options and collapsed 2-option pick/wait cues', () => {
+    expect(isProseAUQVisible('Pick one:\rA) Fast path\rB) Careful path\r❯ ')).toBe(true);
+    expect(
+      isProseAUQVisible('Describe your goal.-A) Startup.-B) Builder.If it is internal,pickB.'),
+    ).toBe(true);
+    expect(
+      isProseAUQVisible('-A) Fast.-B) Safe.I\'llwaitforyouranswerbeforegoingfurther.'),
+    ).toBe(true);
+  });
+
+  test('negative controls: plain non-lettered bullets (attempt 1), non-question bulleted letters, and prose reports stay false', () => {
+    const captures = JSON.parse(fs.readFileSync(new URL('../fixtures/pty-idle-turn-end.json', import.meta.url), 'utf8'));
+    // Attempt 1 uses plain "-Startup:" .. "-Having fun:" bullets without letter or bold markers;
+    // isProseAUQVisible must stay false so reports do not false-positive (fixed judgePtyState handles it).
+    expect(isProseAUQVisible(captures.officeHoursAttempt1Idle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.scopePendingIdle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.apiErrorIdle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.planModeApiErrorIdle.visible)).toBe(false);
+    // Non-question bulleted letter list without '?' or reply instruction
+    const reportList = [
+      'Summary of findings:',
+      '- A) Cache misses on cold start.',
+      '- B) Retry jitter too narrow.',
+      '- C) Log rotation disabled.',
+    ].join('\n');
+    expect(isProseAUQVisible(reportList)).toBe(false);
+    // Lowercase article "pick a" + single letter citation stays false
+    expect(
+      isProseAUQVisible('We should pick a path and revisit option B) later. I\'ll wait for your answer.'),
+    ).toBe(false);
+    // Pattern 3b '?' gate must not be satisfied by Claude Code's '? for shortcuts'
+    // idle footer, DEC private-mode residue ('[?25l'), URL query strings, or a '?' after the list.
+    expect(
+      isProseAUQVisible(
+        'Summary of what I changed:\n- A) Added retry test\n- B) Fixed parser\n- C) Updated docs\nNo open questions remain.\n✻ Cooked for 12s · done 9:51 AM\n❯\n? for shortcuts',
+      ),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary:[?25l\n- A) One\n- B) Two\n- C) Three'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary (see https://example.com?foo=1):\n- A) One\n- B) Two\n- C) Three'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary:\n- A) One\n- B) Two\n- C) Three\nAny questions?'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Phase A: done. Phase B: done. I will wait for your input on the next step.'),
+    ).toBe(false);
   });
 });
 
