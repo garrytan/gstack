@@ -365,14 +365,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
       };
     };
 
-    const payload = JSON.stringify({
-      skill: 'qa',
-      type: 'operational',
-      key: 'esm-vm-modules-flag',
-      insight: 'Pass --experimental-vm-modules when running ESM tests in this repo.',
-      confidence: 8,
-      source: 'observed',
-    });
+    const payload = '{"skill":"qa","type":"operational","key":"k-op","insight":"Pass --experimental-vm-modules when running ESM tests.","confidence":8,"source":"observed"}';
 
     const cases = [
       { relPath: 'test/skill-e2e-bws.test.ts', anchor: "testConcurrentIfSelected('operational-learning'", checkMissingConfig: true },
@@ -387,7 +380,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
         const gstackHome = path.join(fixtureDir, '.gstack-home');
         const git = (args: string[]) => spawnSync('git', args, { cwd: fixtureDir, encoding: 'utf8', timeout: 5000 });
         expect(git(['init', '-b', 'main']).status).toBe(0);
-        expect(git(['config', 'user.email', 'test@test.com']).status).toBe(0);
+        expect(git(['config', 'user.email', 'test@example.com']).status).toBe(0);
         expect(git(['config', 'user.name', 'Test']).status).toBe(0);
         fs.writeFileSync(path.join(fixtureDir, 'app.ts'), 'console.log("hello");\n');
         expect(git(['add', '.']).status).toBe(0);
@@ -425,7 +418,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
         expect(slugs.length, c.relPath).toBe(1);
         const raw = fs.readFileSync(path.join(projectsDir, slugs[0]!, 'learnings.jsonl'), 'utf8').trim();
         const entries = raw.split('\n').map(line => JSON.parse(line));
-        expect(entries.some(e => e.type === 'operational' && e.key === 'esm-vm-modules-flag'), c.relPath).toBe(true);
+        expect(entries.some(e => e.type === 'operational' && e.key === 'k-op'), c.relPath).toBe(true);
 
         if (c.checkMissingConfig) {
           // Removing gstack-config beside gstack-learnings-log reproduces the fail-closed skip.
