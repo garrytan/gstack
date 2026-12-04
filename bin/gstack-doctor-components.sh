@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -66,7 +66,7 @@ gstack_doctor_skill_requires() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
-    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
+    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
   esac
@@ -78,7 +78,7 @@ gstack_doctor_skill_optional() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
-    benchmark-models|captain|careful|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
+    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
   esac
@@ -502,6 +502,21 @@ gstack_result_anchor() {
     E2E_CONTRACT_UNVERIFIED) printf '%s' 'e2e-contract-unverified' ;;
     E2E_PARTIAL_SKIP) printf '%s' 'e2e-partial-skip' ;;
     E2E_LOG_OVERSIZE) printf '%s' 'e2e-log-oversize' ;;
+    CI_AUDIT_USAGE) printf '%s' 'ci-audit-usage' ;;
+    CI_AUDIT_CONFIG_INVALID) printf '%s' 'ci-audit-config-invalid' ;;
+    CI_AUDIT_CSV_INVALID) printf '%s' 'ci-audit-csv-invalid' ;;
+    CI_AUDIT_CSV_PERIOD_MISMATCH) printf '%s' 'ci-audit-csv-period-mismatch' ;;
+    CI_AUDIT_BASE_REF_MISSING) printf '%s' 'ci-audit-base-ref-missing' ;;
+    CI_AUDIT_UNSAFE_OUTPUT_PATH) printf '%s' 'ci-audit-unsafe-output-path' ;;
+    CI_AUDIT_RUN_UNAVAILABLE) printf '%s' 'ci-audit-run-unavailable' ;;
+    CI_AUDIT_GH_MISSING) printf '%s' 'ci-audit-gh-missing' ;;
+    CI_AUDIT_GH_UNAUTHENTICATED) printf '%s' 'ci-audit-gh-unauthenticated' ;;
+    CI_AUDIT_REPO_NOT_FOUND) printf '%s' 'ci-audit-repo-not-found' ;;
+    CI_AUDIT_RATE_LIMIT_LOW) printf '%s' 'ci-audit-rate-limit-low' ;;
+    CI_AUDIT_GH_API_ERROR) printf '%s' 'ci-audit-gh-api-error' ;;
+    CI_AUDIT_TRUNCATED) printf '%s' 'ci-audit-truncated' ;;
+    CI_AUDIT_INCOMPLETE) printf '%s' 'ci-audit-incomplete' ;;
+    CI_AUDIT_INTERNAL) printf '%s' 'ci-audit-internal' ;;
     *) return 1 ;;
   esac
 }
@@ -902,6 +917,21 @@ gstack_result_doc() {
     E2E_CONTRACT_UNVERIFIED) printf '%s' 'docs/troubleshooting.md' ;;
     E2E_PARTIAL_SKIP) printf '%s' 'docs/troubleshooting.md' ;;
     E2E_LOG_OVERSIZE) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_CONFIG_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_CSV_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_CSV_PERIOD_MISMATCH) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_BASE_REF_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_UNSAFE_OUTPUT_PATH) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_RUN_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_GH_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_GH_UNAUTHENTICATED) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_REPO_NOT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_RATE_LIMIT_LOW) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_GH_API_ERROR) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_TRUNCATED) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    CI_AUDIT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     *) return 1 ;;
   esac
 }

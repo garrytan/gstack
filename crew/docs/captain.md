@@ -944,6 +944,10 @@ share (merged PRs that changed only the team's own tooling, out of all merged PR
 owner's reaction on first use of each thing shipped to them that week, and the product
 outcomes published that week.
 
+### CI and runner cost audits
+
+Before merging workflow or ephemeral-VM changes, crews catch runner pricing regressions, missing `cancel-in-progress` concurrency, unpaginated CI history scripts, and oversized VM defaults offline with `/ci-audit` (`gstack-ci-audit static` and `gstack-ci-audit diff --base origin/main`). Record provider spend-alert verification in `.gstack/ci-audit.json` (`billing_alert.verified_at`) and refresh it at least every 90 days.
+
 **The blind self-audit.** At a cadence the crew sets, and after any run of reverts or red
 mains, the controller runs the [self-audit template](../../captain/templates/self-audit.md):
 two or three model families, read-only and blind to each other, read the crew's workflow

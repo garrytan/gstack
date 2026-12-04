@@ -121,6 +121,13 @@
       "plan": "GEVA-2 registry row R56-11 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
       "seed": "GEVA-2, 2026-11-02: devex-review: untested (never measured)"
     },
+    "ci-audit": {
+      "status": "untested",
+      "plan": "docs/evals/ci-audit-prereg.md",
+      "reason": "new opt-in skill for deterministic offline CI and GitHub Actions cost/hygiene auditing via bin/gstack-ci-audit; checks are verified with deterministic unit, self-test ratchet, and replay fixtures",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "digital-twin": {
       "status": "untested",
       "plan": "docs/evals/digital-twin-prereg.md",

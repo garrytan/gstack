@@ -130,9 +130,13 @@ import { skillCensus } from './helpers/skill-census';
  *           parsing to Bun.YAML.parse (fixing block-scalar | measurement for
  *           eval-plan); measured 8,702 bytes = 2,176 token-equivalents across
  *           62 authored skills + root router (Core-10 + upgrade: 1,534 -> 1,469 B).
- * New ceiling: 2,176 token-equivalents (8,704 bytes), leaving 2 bytes.
+ * ci-audit (2026-12-04): new opt-in /ci-audit skill in ops pack adds 161 bytes
+ *           (name 8 + trimmed description 153; +0 B on Core-10 default installs);
+ *           measured 8,857 bytes = 2,215 token-equivalents across 63 authored
+ *           skills + root router.
+ * New ceiling: 2,215 token-equivalents (8,860 bytes), leaving 3 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_176;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_215;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.

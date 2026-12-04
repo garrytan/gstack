@@ -1,0 +1,16 @@
+name: Duration recorder
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: duration-recorder
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 45
+    steps:
+      - run: echo "record durations"

@@ -221,3 +221,7 @@ review bounces, 2+ failed `gstack-first-use` checks, or >=150M own tokens / >2h 
 - **Guardrails:** `$25-$100` per escalated leg (`cap_usd`), max 2 hops (`hops >= 2` refuses), eval subjects are always
   immune (`GSTACK_EVAL_SUBJECT=1` or `--eval-subject`), and tag PRs `escalated:hard|broken|mission-critical`. Auto-escalation
   defaults to `off` until measured; opt in with `gstack-config set auto_escalate on` or `GSTACK_AUTO_ESCALATE=on` (`docs/model-policy.md#auto-escalation`).
+
+## 7. CI and runner cost audits
+
+Run `/ci-audit` (`gstack-ci-audit static` and `diff --base origin/main`) on workflow, CI script, and VM runner changes before merge; details and 90-day billing-alert attestation live in `crew/docs/captain.md#ci-and-runner-cost-audits`.

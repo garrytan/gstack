@@ -1,0 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+import { ciAuditMain } from '../lib/ci-audit/cli';
+
+process.exitCode = await ciAuditMain(process.argv.slice(2));

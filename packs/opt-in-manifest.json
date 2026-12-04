@@ -67,11 +67,12 @@
     },
     "ops": {
       "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
-      "count": 11,
+      "count": 12,
       "skills": [
         "benchmark",
         "benchmark-models",
         "captain",
+        "ci-audit",
         "context-restore",
         "context-save",
         "eval-plan",
@@ -160,6 +161,14 @@
       "description": "Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes. Use for: captain, crew. (gstack)",
       "path": "captain/SKILL.md",
       "template_path": "captain/SKILL.md.tmpl"
+    },
+    {
+      "name": "ci-audit",
+      "dir": "ci-audit",
+      "pack": "ops",
+      "description": "Audit GitHub Actions workflows, runner spend, cache reuse, concurrency, and VM defaults. Use for: ci audit, audit github actions, ci cost audit. (gstack)",
+      "path": "ci-audit/SKILL.md",
+      "template_path": "ci-audit/SKILL.md.tmpl"
     },
     {
       "name": "claude-code",
