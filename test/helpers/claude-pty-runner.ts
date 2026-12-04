@@ -13,7 +13,7 @@ export { selectPtyNumberedOption, launchClaudePty } from './pty/launch';
 export type { ClaudePtyOptions, ClaudePtySession } from './pty/launch';
 export { runPtySession, realPtyDriver } from './pty/session';
 export type { PtyDriver, PtyStep, PtySessionPlan } from './pty/session';
-export { logPtySnapshot, judgePtyState, prepareJudgeSnapshot, buildJudgePrompt } from './pty/judge';
+export { logPtySnapshot, judgePtyState, prepareJudgeSnapshot, buildJudgePrompt, clearPtyJudgeCacheForTests } from './pty/judge';
 export type { PtyStateVerdict, PreparedJudgeSnapshot } from './pty/judge';
 export { isProseAUQVisible, isScopeGateQuestionVisible, isScopeGateAutoSelectVisible, parseNumberedOptions, MODE_RE, optionsSignature, classifyVisible, COMPLETION_SUMMARY_RE, classifyPlanCountFrame, planCountSubmissionInput } from './pty/classify';
 export type { ClassifyResult } from './pty/classify';

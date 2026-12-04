@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt } from './claude-pty-runner';
+import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt, clearPtyJudgeCacheForTests } from './claude-pty-runner';
 import { createFakePtyDriver, type FakeFrame, type FakeSessionContext } from './pty/fake-session';
 import { FORCING_FLOOR_DEVEX } from '../fixtures/forcing-finding-seeds';
 
@@ -175,9 +175,11 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     expect(pScope.snapshot).not.toContain('Composing…');
     expect(pScope.snapshot).toContain('●Scopepending:provideaplan/pathorexplicitlyrequestbranchdiff');
 
-    const pApi = prepareJudgeSnapshot(api);
-    expect(pApi.completedTurn).toBe('✻ Sautéedfor1m 20s · done11:34PM');
-    expect(pApi.apiError).toBe('●API Error: Connection lost mid-response. The response above may be incomplete.');
+    const pApiPrompt = buildJudgePrompt(api);
+    expect(pApiPrompt.prepared.completedTurn).toBe('✻ Sautéedfor1m 20s · done11:34PM');
+    expect(pApiPrompt.prepared.apiError).toBe('●API Error: Connection lost mid-response. The response above may be incomplete.');
+    expect(pApiPrompt.prompt).toContain('ends with a public API Error');
+    expect(pApiPrompt.prompt).toContain('NOT "working" or "waiting"');
 
     // Multi-turn isolation: only the newest completed turn reaches the judge
     const twoTurns = 'Old question?\nA) One\nB) Two\n✻ Worked for 5s · done 9:40 AM\n❯ /next\n●Done.\n✻ Worked for 2s · done 9:45 AM\n❯ ';
@@ -210,8 +212,11 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
       'esac',
     ].join('\n') + '\n';
     fs.writeFileSync(stub, stubScript, { mode: 0o755 });
-    const saved = process.env.BROWSE_TERMINAL_BINARY;
+    const savedBin = process.env.BROWSE_TERMINAL_BINARY;
+    const savedHome = process.env.HOME;
     process.env.BROWSE_TERMINAL_BINARY = stub;
+    process.env.HOME = stubDir;
+    clearPtyJudgeCacheForTests();
     try {
       // 1. Verbatim Attempt 1 capture: judge sees cleaned completed turn -> outcome='asked'
       const obsAsked = await observe([slash(attempt1)], { timeoutMs: 300_000 });
@@ -220,6 +225,7 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
       expect(obsAsked.summary).toContain('completed turn asks Q1 with 7 options');
 
       // 2. Negative control: completed turn with no question -> judge returns 'hung' -> outcome='timeout'
+      clearPtyJudgeCacheForTests();
       const obsHung = await observe([slash(scope)], { timeoutMs: 300_000 });
       expect(obsHung.outcome).toBe('timeout');
       expect(obsHung.waitingEverObserved).toBe(false);
@@ -227,19 +233,21 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
       expect(obsHung.summary).toContain('state=hung');
 
       // 3. Pre-idle stale working verdict race: active spinner judged 'working' at 62s,
-      // then turn finishes at 65s with a distinct timestamp so cache is bypassed. Must
-      // NOT time out from the stale working verdict and must re-judge once idle settles.
+      // then turn finishes at 65s. Must NOT time out from the stale working verdict
+      // and must re-judge once idle settles.
+      clearPtyJudgeCacheForTests();
       const liveSpin = attempt1.slice(0, attempt1.indexOf('●Contextisloaded'));
-      const freshIdle = attempt1.replace('done 9:51 AM', 'done 9:52 AM');
       const obsTransition = await observe(
-        [slash(liveSpin), { afterMs: 65_000, screen: freshIdle }],
+        [slash(liveSpin), { afterMs: 65_000, screen: attempt1 }],
         { timeoutMs: 300_000 },
       );
       expect(obsTransition.outcome).toBe('asked');
       expect(obsTransition.waitingEverObserved).toBe(true);
       expect(obsTransition.elapsedMs).toBeLessThan(90_000);
     } finally {
-      if (saved === undefined) delete process.env.BROWSE_TERMINAL_BINARY; else process.env.BROWSE_TERMINAL_BINARY = saved;
+      clearPtyJudgeCacheForTests();
+      if (savedBin === undefined) delete process.env.BROWSE_TERMINAL_BINARY; else process.env.BROWSE_TERMINAL_BINARY = savedBin;
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
       fs.rmSync(stubDir, { recursive: true, force: true });
     }
   });

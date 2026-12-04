@@ -98,7 +98,7 @@ export function isProseAUQVisible(visible: string): boolean {
     // line-separated and collapsed PTY renders where leading bullets hide
     // lettered options from Pattern 1, while requiring '?' AND sequential
     // A -> B -> C to prevent false positives on non-question lists or prose.
-    const bulletedLetterRe = /(?:^|[\n\s:;.,)])[-*•][ \t]*([A-Z])\)/g;
+    const bulletedLetterRe = /(?:^|[\n\s:;.,?)])[-*•][ \t]*([A-Z])\)/g;
     let expected = 0;
     let bm: RegExpExecArray | null;
     while ((bm = bulletedLetterRe.exec(tail)) !== null) {

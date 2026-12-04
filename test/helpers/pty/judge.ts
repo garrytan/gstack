@@ -44,6 +44,11 @@ export interface PtyStateVerdict {
 
 const PTY_VERDICT_CACHE = new Map<string, PtyStateVerdict>();
 
+/** Reset the in-process PTY verdict cache between deterministic unit tests. */
+export function clearPtyJudgeCacheForTests(): void {
+  PTY_VERDICT_CACHE.clear();
+}
+
 /**
  * Persist a verdict (or snapshot dump) to the analytics JSONL log.
  * Best-effort — failures (disk full, permission denied, etc.) are swallowed
