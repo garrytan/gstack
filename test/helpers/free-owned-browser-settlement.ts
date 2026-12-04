@@ -196,17 +196,33 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
       if (mode.endsWith('cold-probes')) {
         fs.mkdirSync(bin);
         for (const tool of ['ps', 'pgrep']) {
-          fs.writeFileSync(path.join(bin, tool), `#!/usr/bin/env bun
-  import * as fs from 'node:fs';
-  const args = process.argv.slice(2);
-  const record = (event) => fs.appendFileSync(${JSON.stringify(probeLog)}, JSON.stringify({event, pid:process.pid, parent:process.ppid, at:Date.now(), args}) + '\\n');
-  record('start');
-  await Bun.sleep(args.includes('lstart=') ? 1700 : 350);
-  const child = Bun.spawn([${JSON.stringify(Bun.which(tool))}, ...args], {stdout:'inherit', stderr:'inherit', timeout:1000});
-  const code = await child.exited;
-  record('complete');
-  process.exit(code);
-  `, { mode: 0o755 });
+          const realTool = Bun.which(tool);
+          if (!realTool) throw new Error(`missing required probe tool: ${tool}`);
+          const shim = [
+            '#!/bin/sh',
+            'set -u',
+            `log=${JSON.stringify(probeLog)}`,
+            'delay=0.35',
+            String.raw`dq='"'`,
+            String.raw`bs='\'`,
+            'args_json=""',
+            'for a in "$@"; do',
+            '  [ "$a" = "lstart=" ] && delay=1.7',
+            '  case "$a" in',
+            String.raw`    *"$bs"*|*"$dq"*) esc=$(printf '%s' "$a" | sed 's/\\/\\\\/g; s/"/\\"/g') ;;`,
+            '    *) esc=$a ;;',
+            '  esac',
+            '  if [ -n "$args_json" ]; then args_json="$args_json,$dq$esc$dq"; else args_json="$dq$esc$dq"; fi',
+            'done',
+            String.raw`printf '{"event":"start","pid":%d,"parent":%d,"at":%s,"args":[%s]}\n' "$$" "$PPID" "$(date +%s%3N)" "$args_json" >> "$log"`,
+            'sleep "$delay" </dev/null >/dev/null 2>&1',
+            `timeout 1 ${JSON.stringify(realTool)} "$@"`,
+            'code=$?',
+            String.raw`printf '{"event":"complete","pid":%d,"parent":%d,"at":%s,"args":[%s]}\n' "$$" "$PPID" "$(date +%s%3N)" "$args_json" >> "$log"`,
+            'exit "$code"',
+            '',
+          ].join('\n');
+          fs.writeFileSync(path.join(bin, tool), shim, { mode: 0o755 });
         }
       } else if (mode === 'identity-probe-exit') {
         // Run 44850005025 (quick-bun-default, 41729a02): an owned browser child exited while the runner's
