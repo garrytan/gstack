@@ -1,0 +1,1 @@
+- Fixed Windows script launching in `gstack-brain-cache` when reading `salience_allowlist` from `gstack-config` (#5054) and in `gstack-distill-apply` when applying `/plan-tune` preference proposals through `gstack-question-preference`, including Windows Git Bash path normalization and a 30-second write timeout (#5052).
