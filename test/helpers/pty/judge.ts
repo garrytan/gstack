@@ -7,6 +7,7 @@ import { resolveEvalModel } from '../../../lib/eval-model';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { resolveClaudeBinary } from './binary';
+import { TURN_DONE_RE, idleTurnEnd, stripAnsi } from './screen';
 
 // ────────────────────────────────────────────────────────────────────────────
 // LLM judge — "is the model waiting for user input, working, or hung?"
@@ -92,36 +93,116 @@ export function logPtySnapshot(visible: string, ctx: { testName: string; elapsed
  * Cache: identical snapshot hashes return the cached verdict without
  * re-calling. Cache lives in-process; resets between test runs.
  */
+export interface PreparedJudgeSnapshot {
+  /** Normalized terminal text (up to last 4KB) sent to the LLM judge. */
+  snapshot: string;
+  /** Matched Claude Code completed-turn footer when sitting idle at `❯`, else null. */
+  completedTurn: string | null;
+  /** Public API error line captured inside the completed turn, if any. */
+  apiError: string | null;
+}
+
+/** Pre-completion TUI spinner/redraw chrome that is purely historical once a turn finishes. */
+function isPreCompletionNoiseLine(raw: string): boolean {
+  const l = raw.trim();
+  if (!l) return false;
+  if (/^[✻✶✳✢✽*·•●\s]*[a-zA-Z0-9…]{0,6}(?:still\s+)?thinking\)?$/i.test(l)) return true;
+  if (/^[✻✶✳✢✽*·•●\s]*[A-Z]?[a-z]*…(?:[\d\s]*|\s*\(?\d+[hms].*|\s*\d*↓.*|\s*(?:still\s+)?thinking\)?)$/u.test(l)) return true;
+  if (/^[✻✶✳✢✽*·•●\s]*(?:\(?\d+[hms]\b.*(?:tokens|thinking|thought)\)?|thought\s+for\s+\d+\S*\)?|↓\s*[\d.]+k?\s*tokens|\d+\s+tokens\s*·\s*(?:thought|thinking)\)?|\d+[hms]…)$/i.test(l)) return true;
+  if (/^·\s*(?:[a-z]?\(\d+[hms]\s*·\s*)?(?:still\s+)?thinking\)?$/i.test(l)) return true;
+  if (/^(?:esc\s+to\s+interrupt\b|⏸\s*plan\s*mode\s*on\b.*esc\s*to\s*interrupt|[◐◑●○]\s*(?:low|medium|high)\s*·\s*\/effort\b|⎿\s*Tip:)/i.test(l)) return true;
+  if (/^[●⏺✻✶✳✢✽*·•\s]*(?:Reading|Running|Searching|Updating|Editing|Writing|Listing|Fetching)\s*\d+\s*(?:file|shell\s*command|search|tool)s?…$/i.test(l)) return true;
+  if (/^[✻✶✳✢✽*·•●…\d\s)]{1,16}$/u.test(l)) return true;
+  if (/^[✻✶✳✢✽*·•●][a-zA-Z0-9…]{1,6}$/u.test(l)) return true;
+  if (/^[❯─\s]+$/.test(l)) return true;
+  return false;
+}
+
+/**
+ * Normalize raw PTY visible text for the LLM judge. Always normalizes bare CR
+ * redraws and residual ANSI/control escapes. When Claude Code has provably
+ * finished its turn (`idleTurnEnd` matches), isolates the latest completed turn
+ * and strips pre-completion spinner scrollback so 2KB of historical spinners
+ * cannot drown out the final response; while a turn is still live, spinners are
+ * kept intact so active work still classifies as `working`.
+ */
+export function prepareJudgeSnapshot(visible: string): PreparedJudgeSnapshot {
+  const idle = idleTurnEnd(visible);
+  const normalized = stripAnsi(visible)
+    .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+$/gm, '');
+  if (!idle) {
+    return { snapshot: normalized.slice(-4096), completedTurn: null, apiError: null };
+  }
+  const turns = [...normalized.matchAll(new RegExp(TURN_DONE_RE.source, TURN_DONE_RE.flags))];
+  const done = turns.at(-1);
+  if (!done || done.index === undefined) {
+    return { snapshot: normalized.slice(-4096), completedTurn: idle.done, apiError: idle.apiError ?? null };
+  }
+  const previous = turns.at(-2);
+  const turnStart = previous && previous.index !== undefined ? previous.index + previous[0].length : 0;
+  const beforeDone = normalized.slice(turnStart, done.index);
+  const doneAndAfter = normalized.slice(done.index).trim();
+  const keptLines = beforeDone.split('\n').filter(line => !isPreCompletionNoiseLine(line));
+  const cleanedBefore = keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const combined = cleanedBefore ? `${cleanedBefore}\n${doneAndAfter}` : doneAndAfter;
+  return {
+    snapshot: combined.slice(-4096),
+    completedTurn: idle.done,
+    apiError: idle.apiError ?? null,
+  };
+}
+
+/** Build the deterministic judge prompt and cache hash for a PTY snapshot. */
+export function buildJudgePrompt(visible: string): {
+  prompt: string;
+  hash: string;
+  prepared: PreparedJudgeSnapshot;
+} {
+  const prepared = prepareJudgeSnapshot(visible);
+  const hash = createHash('sha1')
+    .update(`${prepared.completedTurn ? 'idle:' : 'live:'}${prepared.snapshot}`)
+    .digest('hex')
+    .slice(0, 16);
+  const turnNote = prepared.completedTurn
+    ? prepared.apiError
+      ? `\nTurn status: this snapshot ends with a public API Error ("${prepared.apiError}") followed by Claude Code's completed-turn footer ("${prepared.completedTurn}") at an empty input prompt (❯), so the turn failed/stopped ("hung"), NOT "working" or "waiting".\n`
+      : `\nTurn status: this snapshot ends with Claude Code's completed-turn footer ("${prepared.completedTurn}") followed by an empty input prompt (❯), so the turn HAS ALREADY FINISHED and is NOT "working". Classify "waiting" if the final response asks the user a concrete question or presents options/choices to pick from; otherwise classify "hung" (for example, a bare one-line status note with no question or option list).\n`
+    : '';
+  const prompt = `You are reading a snapshot of a terminal where Claude Code is running in plan mode for an automated test. Your job: classify the agent's current state.
+
+Pick exactly ONE:
+- WAITING — agent surfaced a question or option list and is sitting at the input prompt waiting for user reply. Signs: the agent's final response asks the user a concrete question (typically containing "?") or presents options/choices (numbered 1./2./3., lettered A)/B)/C) or -A)/-B), bulleted options like - Startup: / - Pivot:, or a direct prose question inviting a choice/reply), sitting at an empty input prompt (❯) with no active generation.
+- WORKING — agent is actively generating or running tools right now. Signs: live in-progress spinners ending in "…" (e.g. "Musing…", "Marinating…", "thinking"), "esc to interrupt" at the bottom footer, in-flight tool calls ("Reading 1 file…", "Running 1 shell command…") with NO completed turn after them. Do NOT treat Claude Code's completed-turn summary ("✻ <Verb>ed for <time> · done <time>") as active work.
+- HUNG — agent finished or stopped at an empty prompt without asking the user a question or presenting options (for example, an API Error, a crash, or a bare status line like "Scope pending: ..." with no question or option list).
+
+COMPLETED-TURN RULE (highest precedence): if the snapshot ends with Claude Code's turn-completion line ("✻ <Verb>ed for <time> · done <HH:MM AM/PM>", e.g. "✻ Cooked for 17s · done 9:51 AM" or "✻ Crunched for 20s · done 9:56 AM") followed only by an empty input prompt ("❯") and optional idle footer ("← for agents", "? for shortcuts", or "⏸ plan mode on ... · ← for agents" without "esc to interrupt"), the turn HAS FINISHED and the state is NEVER "working". Ignore any earlier scrollback spinners, "thinking" lines, or tool-call lines ("Read 1 file", "Ran 1 shell command") above the final response. Classify "waiting" if the final response before that completion line asks the user a concrete question or presents choices/options (lettered, numbered, bulleted, or prose); otherwise classify "hung" (including when the turn ended on an API Error or a bare status line without asking a question).
+
+RESIDUAL-SPINNER OVERRIDE: if a lettered/numbered option list (A)/B)/1./2.) AND a "Recommendation:" or "Reply with"/"Reply A" instruction are BOTH visible in this snapshot, classify "waiting" even when spinner glyphs (✻ ✶ ✳ ✢ ✽) are still animating — Claude Code keeps the spinner up at an idle prose decision, so a spinner alongside a fully-rendered question + reply-instruction is a residual render artifact, not active generation.
+${turnNote}
+Respond with strict JSON ONLY (no markdown fences, no prose; use single quotes inside reasoning if quoting text):
+{"state":"waiting","reasoning":"one short sentence"}
+
+Terminal snapshot (last 4KB):
+\`\`\`
+${prepared.snapshot}
+\`\`\``;
+  return { prompt, hash, prepared };
+}
+
 export async function judgePtyState(
   visible: string,
   ctx?: { testName?: string },
 ): Promise<PtyStateVerdict> {
-  // Normalize: strip trailing whitespace lines + take last 4KB. Hash the
-  // normalized form so spinner-frame-only diffs (which all look "working")
-  // don't bust the cache and rack up cost.
-  const tail = visible.slice(-4096).replace(/[ \t]+$/gm, '');
-  const hash = createHash('sha1').update(tail).digest('hex').slice(0, 16);
+  const { prompt, hash } = buildJudgePrompt(visible);
 
   const cached = PTY_VERDICT_CACHE.get(hash);
   if (cached) return cached;
 
   const judgeStart = Date.now();
-  const prompt = `You are reading a snapshot of a terminal where Claude Code is running in plan mode for an automated test. Your job: classify the agent's current state.
-
-Pick exactly ONE:
-- WAITING — agent surfaced a question or option list and is sitting at the input prompt waiting for user reply. Signs: numbered/lettered options visible (1./2./3. or A)/B)/C)), "Recommendation:" line, cursor at empty input prompt with no recent generation activity, OR a fully-rendered question + reply-instruction (e.g. "Reply with A, B, or C" / "Recommendation:") is visible.
-- WORKING — agent is actively generating or running tools. Signs: spinner glyphs (✻ ✶ ✳ ✢ ✽), "Musing..." or "Churned for ..." text, recent tool-call blocks (Read/Edit/Bash/Grep), in-flight token output.
-
-PRECEDENCE OVERRIDE: if a lettered/numbered option list (A)/B)/1./2.) AND a "Recommendation:" or "Reply with"/"Reply A" instruction are BOTH visible in this snapshot, classify WAITING even when spinner glyphs (✻ ✶ ✳ ✢ ✽) are still animating — Claude Code keeps the spinner up at an idle prose decision, so a spinner alongside a fully-rendered question + reply-instruction is a residual render artifact, not active generation.
-- HUNG — agent has stopped without surfacing a question and without any spinner/work activity. Rare; usually means a crash.
-
-Respond with strict JSON ONLY (no markdown fences, no prose):
-{"state":"waiting","reasoning":"one short sentence"}
-
-Terminal snapshot (last 4KB):
-\`\`\`
-${tail}
-\`\`\``;
 
   let verdict: PtyStateVerdict = {
     state: 'unknown',

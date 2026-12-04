@@ -43,7 +43,7 @@ import { TAIL_SCAN_BYTES, isAutoDecidedVisible, isNativeEditPermissionVisible, i
  * isPermissionDialogVisible callers in classifyVisible).
  */
 export function isProseAUQVisible(visible: string): boolean {
-  const tail = visible.length > 4096 ? visible.slice(-4096) : visible;
+  const tail = (visible.length > 4096 ? visible.slice(-4096) : visible).replace(/\r\n?/g, '\n');
 
   // Pattern 1: 2+ distinct lettered options at line starts. Allow leading
   // whitespace or `❯` cursor before the marker. PTY may collapse multiple
@@ -92,6 +92,21 @@ export function isProseAUQVisible(visible: string): boolean {
   if (/\?/.test(tail)) {
     const boldBulletHits = (tail.match(/[-*•]\s+\*\*/g) || []).length;
     if (boldBulletHits >= 3) return true;
+
+    // Pattern 3b: bulleted sequential lettered options (`-A)`, `-B)`, `-C)`
+    // or `- A)`, `- B)`, `- C)`) following a question stem. Handles both
+    // line-separated and collapsed PTY renders where leading bullets hide
+    // lettered options from Pattern 1, while requiring '?' AND sequential
+    // A -> B -> C to prevent false positives on non-question lists or prose.
+    const bulletedLetterRe = /(?:^|[\n\s:;.,)])[-*•][ \t]*([A-Z])\)/g;
+    let expected = 0;
+    let bm: RegExpExecArray | null;
+    while ((bm = bulletedLetterRe.exec(tail)) !== null) {
+      if (bm[1]!.charCodeAt(0) - 65 === expected) {
+        expected++;
+        if (expected >= 3) return true;
+      }
+    }
   }
 
   // Pattern 4/5: collapsed-form prose AUQ. stripAnsi removes the
@@ -102,18 +117,22 @@ export function isProseAUQVisible(visible: string): boolean {
   // plan-design smoke + floor timeout bytes). Detect via two INDEPENDENT
   // signals that must BOTH hold — the corroboration is what separates a real
   // AUQ from incidental report prose that happens to mention a recommendation:
-  //   (1) a reply-instruction matched space-insensitively OR a recommendation
-  //       marker, AND
+  //   (1) a reply/pick/waiting-for-answer instruction matched space-insensitively
+  //       OR a recommendation marker, AND
   //   (2) 2+ distinct A-D letter markers each punctuated by ) : or ( anywhere
   //       in the tail.
   // A single 'B)' + the word "recommendation", or a comma-only collapsed
   // "ReplywithA,B,orC" with no )/:/( punctuation on the letters, both stay
   // false — the two-signal contract is pinned by unit tests.
+  const squished = tail.replace(/\s+/g, '');
   const replyOrRec =
     /reply\s*(?:with)?\s*[A-D]/i.test(tail) ||
-    /reply(?:with)?[A-D]/i.test(tail.replace(/\s+/g, '')) ||
+    /reply(?:with)?[A-D]/i.test(squished) ||
     /\bRecommendation\s*:/i.test(tail) ||
-    /\(recommended\)/i.test(tail);
+    /\(recommended\)/i.test(tail) ||
+    /\b(?:[Pp]ick|[Cc]hoose)\s+[A-D]\b/.test(tail) ||
+    /(?:^|[^a-zA-Z])(?:[Pp]ick|[Cc]hoose)[A-D](?=[.,;:)\s]|or[A-D]|$)/.test(squished) ||
+    /wait(?:ing)?foryour(?:answer|reply|response|choice|input)/i.test(squished);
   if (replyOrRec) {
     const collapsedLetterRe = /\b([A-D])[):(]/g;
     const collapsedHits = new Set<string>();

@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck } from './claude-pty-runner';
+import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt } from './claude-pty-runner';
 import { createFakePtyDriver, type FakeFrame, type FakeSessionContext } from './pty/fake-session';
 import { FORCING_FLOOR_DEVEX } from '../fixtures/forcing-finding-seeds';
 
@@ -125,6 +125,123 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     // first runs after 60s, so a shorter budget never stops early.
     const judgeLive = await observe([slash(scope)], { timeoutMs: 50_000 });
     expect(judgeLive).toMatchObject({ outcome: 'timeout', summary: 'no terminal outcome within 50000ms', elapsedMs: 50_000 });
+  });
+
+  test('the 47309693675 office-hours rerun capture classifies asked immediately via prose AUQ', async () => {
+    const obs = await observe([slash(captures.officeHoursRerunIdle.visible)], { timeoutMs: 300_000 });
+    expect(obs.outcome).toBe('asked');
+    expect(obs.proseAUQEverObserved).toBe(true);
+    expect(obs.elapsedMs).toBeLessThan(15_000);
+  });
+
+  test('prepareJudgeSnapshot and buildJudgePrompt isolate completed turns and keep live spinners intact', () => {
+    const attempt1: string = captures.officeHoursAttempt1Idle.visible;
+    const rerun: string = captures.officeHoursRerunIdle.visible;
+    const scope: string = captures.scopePendingIdle.visible;
+    const api: string = captures.apiErrorIdle.visible;
+
+    const p1 = buildJudgePrompt(attempt1);
+    expect(p1.prepared.completedTurn).toBe('✻Cooked for 17s ·done 9:51 AM');
+    expect(p1.prepared.apiError).toBeNull();
+    expect(p1.prepared.snapshot).not.toContain('\r');
+    expect(p1.prepared.snapshot).not.toContain('Marinating…');
+    expect(p1.prepared.snapshot).not.toContain('Reading1file…');
+    expect(p1.prepared.snapshot).not.toContain('Running1shellcommand…');
+    expect(p1.prepared.snapshot).not.toContain('✽2thinking');
+    expect(p1.prepared.snapshot).toContain("Q1: What do you want to work through today, and what's your goal with it?");
+    expect(p1.prepared.snapshot).toContain('-Startup:');
+    expect(p1.prepared.snapshot).toContain('✻Cooked for 17s ·done 9:51 AM');
+    expect(p1.prompt).toContain('COMPLETED-TURN RULE');
+    expect(p1.prompt).toContain('HAS ALREADY FINISHED and is NOT "working"');
+
+    const p2 = buildJudgePrompt(rerun);
+    expect(p2.prepared.completedTurn).toBe('✻Crunched for 20s· done 9:56 AM');
+    expect(p2.prepared.snapshot).not.toContain('Hatching…');
+    expect(p2.prepared.snapshot).toContain('-A) Startup.');
+    expect(p2.prepared.snapshot).toContain("I'llwaitforyouranswerbeforegoingfurther.");
+
+    // Negative control: active spinner with no '· done' stays live and keeps spinners for WORKING
+    const liveSpin = attempt1.slice(0, attempt1.indexOf('●Contextisloaded'));
+    const pLive = buildJudgePrompt(liveSpin);
+    expect(pLive.prepared.completedTurn).toBeNull();
+    expect(pLive.prepared.snapshot).toContain('Marinating…');
+    expect(pLive.prepared.snapshot).toContain('thinking');
+    expect(pLive.prompt).not.toContain('Turn status: this snapshot ends with Claude Code');
+    expect(pLive.hash).not.toBe(p1.hash);
+
+    // Negative controls: completed turns with no question keep their content + completed-turn marker
+    const pScope = prepareJudgeSnapshot(scope);
+    expect(pScope.completedTurn).toBe('✻Cooked for 24s · done 12:46 AM');
+    expect(pScope.snapshot).not.toContain('Composing…');
+    expect(pScope.snapshot).toContain('●Scopepending:provideaplan/pathorexplicitlyrequestbranchdiff');
+
+    const pApi = prepareJudgeSnapshot(api);
+    expect(pApi.completedTurn).toBe('✻ Sautéedfor1m 20s · done11:34PM');
+    expect(pApi.apiError).toBe('●API Error: Connection lost mid-response. The response above may be incomplete.');
+
+    // Multi-turn isolation: only the newest completed turn reaches the judge
+    const twoTurns = 'Old question?\nA) One\nB) Two\n✻ Worked for 5s · done 9:40 AM\n❯ /next\n●Done.\n✻ Worked for 2s · done 9:45 AM\n❯ ';
+    const pMulti = prepareJudgeSnapshot(twoTurns);
+    expect(pMulti.completedTurn).toBe('✻ Worked for 2s · done 9:45 AM');
+    expect(pMulti.snapshot).not.toContain('Old question?');
+    expect(pMulti.snapshot).toContain('●Done.');
+  });
+
+  test.skipIf(process.platform === 'win32')('completed-turn judge verdicts: attempt 1 -> asked, no-question idle -> timeout, stale pre-idle working -> re-judged on settled idle', async () => {
+    const attempt1: string = captures.officeHoursAttempt1Idle.visible;
+    const scope: string = captures.scopePendingIdle.visible;
+    const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'obs-judge-stub-'));
+    const stub = path.join(stubDir, 'claude');
+    // Stub judge mirrors the contract: returns 'working' if pre-completion spinner
+    // noise leaked into a completed turn OR if no Turn status completed-turn note is present,
+    // 'waiting' on a clean completed turn with Q1, and 'hung' on a clean completed turn with no question.
+    const stubScript = [
+      '#!/bin/sh',
+      'PROMPT=$(cat)',
+      'SNAP=${PROMPT#*Terminal snapshot (last 4KB):}',
+      'case "$PROMPT" in',
+      '  *"Turn status: this snapshot ends with Claude Code"*)',
+      '    case "$SNAP" in',
+      '      *"Marinating…"*|*"Reading1file…"*|*"Running1shellcommand…"*) echo \'{"state":"working","reasoning":"leaked pre-completion spinner noise"}\' ;;',
+      '      *"Q1: What do you want to work through today"*) echo \'{"state":"waiting","reasoning":"completed turn asks Q1 with 7 options"}\' ;;',
+      '      *) echo \'{"state":"hung","reasoning":"completed turn ended without asking a question"}\' ;;',
+      '    esac ;;',
+      '  *) echo \'{"state":"working","reasoning":"active spinner with no completed turn"}\' ;;',
+      'esac',
+    ].join('\n') + '\n';
+    fs.writeFileSync(stub, stubScript, { mode: 0o755 });
+    const saved = process.env.BROWSE_TERMINAL_BINARY;
+    process.env.BROWSE_TERMINAL_BINARY = stub;
+    try {
+      // 1. Verbatim Attempt 1 capture: judge sees cleaned completed turn -> outcome='asked'
+      const obsAsked = await observe([slash(attempt1)], { timeoutMs: 300_000 });
+      expect(obsAsked.outcome).toBe('asked');
+      expect(obsAsked.waitingEverObserved).toBe(true);
+      expect(obsAsked.summary).toContain('completed turn asks Q1 with 7 options');
+
+      // 2. Negative control: completed turn with no question -> judge returns 'hung' -> outcome='timeout'
+      const obsHung = await observe([slash(scope)], { timeoutMs: 300_000 });
+      expect(obsHung.outcome).toBe('timeout');
+      expect(obsHung.waitingEverObserved).toBe(false);
+      expect(obsHung.summary).toContain('✻Cooked for 24s · done 12:46 AM');
+      expect(obsHung.summary).toContain('state=hung');
+
+      // 3. Pre-idle stale working verdict race: active spinner judged 'working' at 62s,
+      // then turn finishes at 65s with a distinct timestamp so cache is bypassed. Must
+      // NOT time out from the stale working verdict and must re-judge once idle settles.
+      const liveSpin = attempt1.slice(0, attempt1.indexOf('●Contextisloaded'));
+      const freshIdle = attempt1.replace('done 9:51 AM', 'done 9:52 AM');
+      const obsTransition = await observe(
+        [slash(liveSpin), { afterMs: 65_000, screen: freshIdle }],
+        { timeoutMs: 300_000 },
+      );
+      expect(obsTransition.outcome).toBe('asked');
+      expect(obsTransition.waitingEverObserved).toBe(true);
+      expect(obsTransition.elapsedMs).toBeLessThan(90_000);
+    } finally {
+      if (saved === undefined) delete process.env.BROWSE_TERMINAL_BINARY; else process.env.BROWSE_TERMINAL_BINARY = saved;
+      fs.rmSync(stubDir, { recursive: true, force: true });
+    }
   });
 });
 

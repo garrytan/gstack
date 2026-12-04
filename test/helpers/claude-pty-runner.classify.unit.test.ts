@@ -4,6 +4,7 @@
  * tests import the public barrel, test/helpers/claude-pty-runner.ts.
  */
 import { describe, test, expect } from 'bun:test';
+import * as fs from 'node:fs';
 import {
   isNumberedOptionListVisible,
   isProseAUQVisible,
@@ -327,6 +328,47 @@ What should we do about this?
     const sample =
       'As noted (see option B) above, and the earlier point A) we discussed, this is fine.';
     expect(isProseAUQVisible(sample)).toBe(false);
+  });
+
+  test('matches verbatim 47309693675 rerun capture (bare-CR bulleted -A)..-G) + pick B / wait for your answer)', () => {
+    const captures = JSON.parse(fs.readFileSync(new URL('../fixtures/pty-idle-turn-end.json', import.meta.url), 'utf8'));
+    const rerun: string = captures.officeHoursRerunIdle.visible;
+    expect(isProseAUQVisible(rerun)).toBe(true);
+    // Single-line collapsed form (all CRs removed, as when cursor escapes collapse newlines)
+    const collapsed = rerun.replace(/\r+/g, '');
+    expect(isProseAUQVisible(collapsed)).toBe(true);
+  });
+
+  test('matches bare-CR line-started lettered options and collapsed 2-option pick/wait cues', () => {
+    expect(isProseAUQVisible('Pick one:\rA) Fast path\rB) Careful path\r❯ ')).toBe(true);
+    expect(
+      isProseAUQVisible('Describe your goal.-A) Startup.-B) Builder.If it is internal,pickB.'),
+    ).toBe(true);
+    expect(
+      isProseAUQVisible('-A) Fast.-B) Safe.I\'llwaitforyouranswerbeforegoingfurther.'),
+    ).toBe(true);
+  });
+
+  test('negative controls: plain non-lettered bullets (attempt 1), non-question bulleted letters, and prose reports stay false', () => {
+    const captures = JSON.parse(fs.readFileSync(new URL('../fixtures/pty-idle-turn-end.json', import.meta.url), 'utf8'));
+    // Attempt 1 uses plain "-Startup:" .. "-Having fun:" bullets without letter or bold markers;
+    // isProseAUQVisible must stay false so reports do not false-positive (fixed judgePtyState handles it).
+    expect(isProseAUQVisible(captures.officeHoursAttempt1Idle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.scopePendingIdle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.apiErrorIdle.visible)).toBe(false);
+    expect(isProseAUQVisible(captures.planModeApiErrorIdle.visible)).toBe(false);
+    // Non-question bulleted letter list without '?' or reply instruction
+    const reportList = [
+      'Summary of findings:',
+      '- A) Cache misses on cold start.',
+      '- B) Retry jitter too narrow.',
+      '- C) Log rotation disabled.',
+    ].join('\n');
+    expect(isProseAUQVisible(reportList)).toBe(false);
+    // Lowercase article "pick a" + single letter citation stays false
+    expect(
+      isProseAUQVisible('We should pick a path and revisit option B) later. I\'ll wait for your answer.'),
+    ).toBe(false);
   });
 });
 
