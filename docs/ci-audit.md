@@ -1,6 +1,6 @@
 # CI & GitHub Actions Cost and Hygiene Audit (`/ci-audit`)
 
-`/ci-audit` and its standalone CLI `bin/gstack-ci-audit` audit GitHub Actions workflows, CI history/billing scripts, and ephemeral cloud VM defaults offline with zero credentials or API calls.
+`/ci-audit` and its standalone CLI `bin/gstack-ci-audit` audit GitHub Actions workflows, runtime runner-minute trends, provider billing CSVs, CI history/billing scripts, and ephemeral cloud VM defaults.
 
 ## Install
 
@@ -20,25 +20,10 @@ cd ~/.claude/skills/gstack && ./setup --pack ops
 
 ### `static` (default)
 
-Scan every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts under the target checkout:
+Scan every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts offline with zero credentials or API calls:
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-ci-audit static --root .
-```
-
-Useful flags:
-- `--json` — Emit pure JSON on stdout (warnings and diagnostics go to stderr).
-- `--public-safe` — Scrub secret-shaped spans, replace local paths with `[repo]`/`[home]`, and escape `@mentions` and raw HTML before pasting output into a public issue or PR.
-- `--no-waivers` — Ignore waivers in `.gstack/ci-audit.json` and report every finding open.
-- `--fail-on <critical|high|medium|low|none>` — Exit `1` when any open finding meets or exceeds this severity (default: `none` in `static`, `high` in `diff`).
-- `--config <path>` — Use an explicit config file (static mode only).
-- `--out <path>` — Write the report atomically to a file (rejecting symlink traversals).
-- `--allow-partial` — Exit `0` instead of `4` when workflow parsing is incomplete.
-
-In text mode, the last stdout line is always a machine-parseable summary:
-
-```text
-CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unverified=<N> coverage=static rates_as_of=<YYYY-MM-DD>
 ```
 
 ### `diff`
@@ -49,71 +34,69 @@ Compare the current checkout against a base git ref to block new CI regressions 
 ~/.claude/skills/gstack/bin/gstack-ci-audit diff --base origin/main
 ```
 
-- Defaults `--base` to `origin/$GITHUB_BASE_REF` when set, otherwise `origin/HEAD`.
+- Defaults `--base` to `origin/$GITHUB_BASE_REF` when set, otherwise `origin/HEAD`, pinning all base reads to the resolved commit OID.
 - Reads the entire `.gstack/ci-audit.json` (waivers, thresholds, rates, `reuse_jobs`, `billing_alert`) **exclusively from `--base`**, so pull requests cannot self-waive or loosen thresholds.
-- Fails loudly with exit `2` (`CI_AUDIT_BASE_REF_MISSING`) and the exact `git fetch --no-tags --depth=1 origin refs/heads/<branch>:refs/remotes/origin/<branch>` command in shallow clones missing the base ref.
-- Prints a copy-paste JSON waiver escape hatch when new blocking findings are intentional and require maintainer approval on the base branch.
+- Fails loudly with exit `2` (`CI_AUDIT_BASE_REF_MISSING`) and the exact single-ref `git fetch` command in shallow clones missing the base ref.
+- Prints a copy-paste JSON waiver escape hatch when new blocking findings require maintainer approval on the base branch.
 
-### `init-config` and `schema`
+### `run` (live telemetry, weekly alarm, billing CSV & fleet rollup)
+
+Collect unbiased GitHub Actions history with adaptive UTC bisection down to 1 second (never silently stopping at GitHub's 1,000-result query cap or 2,500 `total_count` clamp):
 
 ```bash
+~/.claude/skills/gstack/bin/gstack-ci-audit run --days 7 --public-safe
+```
+
+Key options:
+- `--repo <owner/name>` — Target GitHub repository (repeatable for multi-repo fleet rollups; remote repos read workflows via Contents API and mark local script checks `unavailable: no_local_checkout`).
+- `--days <N>` / `--since <YYYY-MM-DD>` / `--until <YYYY-MM-DD>` — Audit date window (default: 7 days; auto-aligns to CSV dates when `--billing-csv` is passed without explicit bounds, refusing disjoint explicit dates with `CI_AUDIT_CSV_PERIOD_MISMATCH`).
+- `--billing-csv <path>` — Reconcile GitHub Actions Usage CSV, Ubicloud Invoice/Usage CSV, or documented generic CSV (`date,provider,repo,runner_label,minutes,billed_usd`; repeatable). Add `--offline` to run CSV-internal rate checks (`CI-01`) and reconciled ledger with 0 GitHub API calls.
+- `--prior-snapshots <path>` / `--snapshot-out <path>` — Read prior rolling weekly snapshots (from a JSON file or a tracking issue body containing `<!-- gstack-ci-audit:snapshot ... -->`) for `CI-00` and persist updated history.
+- `--vms-json <path>` / `--check-ubicloud-vms` / `--keep-file <path>` — Opt-in live ephemeral VM inspection (`CI-09b`). `--check-ubicloud-vms` invokes only the trusted gstack install's `bin/gstack-ubi list` (repo config never runs shell commands). Failed explicit VM sources exit `4` unless `--allow-partial`.
+- `--max-list-calls <N>` (default 200) / `--max-job-calls <N>` (default 200) / `--deadline-s <N>` (default 120) — Call and time budgets; hitting a cap exits `4` (`CI_AUDIT_TRUNCATED`) naming the exact flag to raise.
+- `--json` / `--markdown-out <path>` / `--out <path>` / `--public-safe` / `--allow-partial` / `--fail-on <level>`.
+
+### `cache prune`, `init-config`, and `schema`
+
+```bash
+~/.claude/skills/gstack/bin/gstack-ci-audit cache prune
 ~/.claude/skills/gstack/bin/gstack-ci-audit init-config
 ~/.claude/skills/gstack/bin/gstack-ci-audit schema
 ```
 
-> **Live runtime analysis (`run` / `cache`):** This offline-first release supports `static`, `diff`, `init-config`, and `schema`. Invoking `run` or `cache` exits `2` with `CI_AUDIT_RUN_UNAVAILABLE` instead of silently substituting `static`.
+In text mode, the last stdout line is always machine-parseable:
 
-## Static Checks
-
-| Check | Severity | What it catches | Honesty & safety guard |
-|---|---|---|---|
-| **CI-01** | Critical / High | Explicit premium runner labels (`ubicloud-premium-*`, `*-premium-*`) or oversized `>=32 vCPU` runner labels | Static check only covers explicit YAML labels; live billing rate reconciliation requires billing data |
-| **CI-03c** | High / Medium | `actions/cache` or `actions/cache/save` keys containing `github.run_id`, `github.run_number`, or `github.sha` (even alongside `hashFiles()`, unless strictly a `||` fallback) | Read-only `actions/cache/restore` prefix lookups and literal non-expression strings are not flagged |
-| **CI-04** | High / Info | Long sleeps (`>=60s`), polling loops, or `gh run watch` idling on paid `>=8 vCPU` runners | Runtime-dynamic `runs-on` expressions (such as `${{ needs.*.outputs.runner }}`) are reported as `unverified_dynamic` instead of guessed; CPU-bound shards and short retry backoffs are excluded |
-| **CI-05** | Medium / Low (`candidate`) | Paid runner jobs that may be candidates for free standard GitHub-hosted runners | Always labeled `candidate` offline; never claims verified migration without public visibility and account-wide concurrency checks; private repos return `not_applicable`; GitHub larger runners stay paid even on public repos |
-| **CI-06** | High / Medium | PR or feature-branch workflows missing `concurrency: cancel-in-progress` | Accepts dynamic PR expressions (`github.event_name == 'pull_request'`, `!= 'push'`, `pull_request.number || github.run_id`), `workflow_call`, `merge_group`, terminal PR types (`closed`), and release/deploy protection; never recommends blanket cancellation over deploy/publish triggers |
-| **CI-08** | High | Repository CI/billing scripts (excluding `test/**`) with silent pagination caps on Actions/billing endpoints or silent `$0.00` error swallowing | Fingerprints by file and symbol name rather than line numbers |
-| **CI-09a** | High | Ephemeral cloud VM scripts with oversized default sizes (`>8 vCPU`), garbage collection disabled (`GC_HOURS=0`), or excessive TTL (`>24h`) | Returns `not_applicable` when no VM launcher scripts exist |
-| **CI-09c** | Medium | Missing, future-dated, or stale (`>90d`) provider billing-alert attestation in `.gstack/ci-audit.json` | Only runs when workflows use paid runners or the repository has ephemeral VM scripts; `init-config` omits `verified_at` until a human confirms alerts |
-
-## Configuration (`.gstack/ci-audit.json`)
-
-```json
-{
-  "schema_version": 1,
-  "repo_visibility": "public",
-  "reuse_jobs": ["reuse"],
-  "thresholds": {
-    "premium_vcpu_min": 32,
-    "soak_vcpu_min": 8,
-    "soak_seconds_min": 60,
-    "vm_vcpu_max": 8,
-    "vm_ttl_max_hours": 24,
-    "billing_alert_max_age_days": 90
-  },
-  "billing_alert": {
-    "provider": "github-actions",
-    "threshold_usd": 500,
-    "verified_at": "2026-12-04"
-  },
-  "waivers": [
-    {
-      "fingerprint": "CI-05:.github/workflows/evals.yml:jobs.eval-slices:ubicloud-standard-8",
-      "check": "CI-05",
-      "reason": "8-vCPU concurrency required for parallel evaluation slices",
-      "expires": "2027-03-01",
-      "approved_by": "maintainer"
-    }
-  ]
-}
+```text
+CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unverified=<N> coverage=<exact|lower_bound|static> rates_as_of=<YYYY-MM-DD>
 ```
 
-- **Stable fingerprints:** Fingerprints key on check ID, repo-relative path, job/step semantic identifier, or function symbol — never source line numbers — so unrelated edits do not break baselines or waivers.
-- **Expired waivers:** When `expires` is in the past, the waiver does not soften severity. The finding returns to `findings` at its **original severity** (`status: "expired_waiver"`) and is also listed in `expired_waivers`.
+## All 10 Checks (`CI-00` Alarm + `CI-01`..`CI-09` Diagnoses)
+
+| Check | Mode | What it catches | Honesty & safety guard |
+|---|---|---|---|
+| **CI-00** | Runtime | Weekly runner-minute or spend jump (`>=+25%` vs median of last 4 persisted weekly snapshots) | Labeled `estimated_minutes_only` without billing CSV; guarded by 95% CI half-width |
+| **CI-01** | Static + CSV | Explicit premium/`>=32 vCPU` labels and billed effective `$/min` divergence (`>=1.15x` or silent tier surcharge) | Compares CSV effective rate strictly against `rates.json`/config (never self-baselining); states monthly/export latency plainly; `unverified` without CSV |
+| **CI-02** | Runtime | Redundant same-workflow full CI dispatches per merged PR (`>1.5x`, floor `>=5` PRs) | Same-workflow duplicates only; joins via PR number, head repo+branch, and `merge_commit_sha` |
+| **CI-03a/b/c** | Static + Runtime | Low CI-reuse hit rate (`<70%`), 10 GB cache quota (`>=85%`) or unaccessed churn (`>40%`), and volatile cache write keys | Configurable `reuse_jobs` (default `["reuse"]`); `not_applicable` when repo has no reuse jobs |
+| **CI-04** | Static + Runtime | Wall-clock sleeps, soaks, or unbounded polls idling on paid `>=8 vCPU` runners | Dynamic `runs-on` marked `unverified_dynamic` offline, resolved via runtime `job.labels` |
+| **CI-05** | Static + Runtime | Public-repo paid workflows eligible for free standard GitHub runners | Standard GitHub SKUs only (larger runners stay paid on public repos); private repos never told `ubuntu-latest` is free; account-wide concurrency evaluated as a set |
+| **CI-06** | Static + Runtime | Missing/broken PR `concurrency: cancel-in-progress` and active overlapping uncancelled PR runs | Accepts dynamic PR expressions, `workflow_call`, `merge_group`, and deploy/release protection |
+| **CI-07** | Runtime | `>15%` failed or cancelled runner-minute waste per workflow (floor `>=5` runs, `>=30` min) | Separates observed failed execution (including bug-catching red PRs) from avoidable cancel/repeat waste; deduplicated per `job_attempt_id` |
+| **CI-08** | Static | Repository CI/billing scripts (excluding `test/**`) with silent pagination caps or silent `$0.00` error swallowing | Preserves duplicate call counts per function; `unavailable: no_local_checkout` for remote repos |
+| **CI-09a/b/c** | Static + Opt-in Runtime | Oversized ephemeral VM defaults (`>8 vCPU`), disabled GC (`0`), excessive TTL (`>24h`), aged live VMs, and missing/stale (`>90d`) billing-alert attestation | Opt-in live VM check is CLI-only (zero repo-config commands); age-only without `--keep-file` |
+
+Every savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
+
+## Weekly Automation & Downstream Repo Templates
+
+- On `garrytan/gstack`, `.github/workflows/ci-audit-weekly.yml` runs every Monday at 11:00 UTC on free `ubuntu-24.04` with `--public-safe`, minimal permissions (`contents: read`, `actions: read`, `pull-requests: read`, `issues: write`), and marker-based tracking-issue upsert carrying the rolling weekly snapshot.
+- For any other repository, copy the self-contained templates from:
+  - `ci-audit/templates/ci-audit-weekly.yml` (weekly alarm & runtime diagnosis)
+  - `ci-audit/templates/ci-audit-pr.yml` (pre-merge regression diff guard)
 
 ## Pre-Merge Self-Test Ratchet
 
-In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-config --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`). Any new High or Critical finding not recorded in the baseline fails CI immediately and cannot be bypassed by PR-local waivers or loosened thresholds.
+In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-config --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`). Any new High or Critical finding fails CI immediately, and fixed findings must be removed from the baseline.
 
 ## Exit Codes
 
@@ -121,7 +104,7 @@ In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a base
 |---|---|
 | `0` | Pass (complete run with zero findings `>= --fail-on`; `--allow-partial` converts exit `4` into the normal `0`/`1` verdict) |
 | `1` | Findings meeting or exceeding `--fail-on` |
-| `2` | Input error (bad arguments, invalid config, missing base ref, unsafe path, or `CI_AUDIT_RUN_UNAVAILABLE`) |
-| `3` | Dependency or API error (reserved for live API modes) |
-| `4` | Incomplete coverage (any workflow failed to parse cleanly or script scan truncated, without `--allow-partial`) |
+| `2` | Input error (bad arguments, invalid config, invalid CSV, `CI_AUDIT_CSV_PERIOD_MISMATCH`, missing base ref, unsafe path) |
+| `3` | Dependency or GitHub API error (missing `gh`/`GH_TOKEN`, 401 auth, 404 repo access, low rate limit, non-retryable API error) |
+| `4` | Incomplete or truncated coverage (`CI_AUDIT_TRUNCATED` naming exact budget/deadline flag or unsplittable 1s burst; `CI_AUDIT_INCOMPLETE` on parse failure or failed explicit VM source) |
 | `70` | Unexpected internal error (writes a redacted trace to `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`) |
