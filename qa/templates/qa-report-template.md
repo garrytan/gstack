@@ -9,6 +9,11 @@
 | **PR** | {PR_NUMBER} ({PR_URL}) or "—" |
 | **Tier** | Quick / Standard / Exhaustive |
 | **Scope** | {SCOPE or "Full app"} |
+| **Flow** | {NAMED SUCCESS PATH A→B→…→DONE, OR N/A WITH REASON} |
+| **Steps** | {EACH STEP: done / untested / blocked} |
+| **Proof** | {SUCCESS-STATE ARTIFACT PATHS OR COMMANDS} |
+| **Untested** | {REMAINING REQUIRED STEPS, OR EMPTY} |
+| **Waiver** | {REASON + RESIDUAL RISK, OR none} |
 | **Probe budget / guarded command time** | {CONFIGURED LIMIT / SUM OF MEASURED COMMAND SPANS} |
 | **Pages visited** | {COUNT} |
 | **Screenshots** | {COUNT} |

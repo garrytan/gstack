@@ -29,9 +29,9 @@ pass/fail/blocked/not run/inconclusive/not applicable (reason).
 
 | Contract | Observe |
 |---|---|
-| Successful execution | Expected return/output and final business effect, not just launch/acceptance |
+| Successful execution | Expected return/output **and** final business effect (confirmation ID, completed state, expected redirect), not just launch/acceptance/HTTP 2xx. An error body, OAuth failure or validation reject is a fail |
 | Invalid/missing input | One probe per documented input rule of each field (allowed characters, format, sign, range, arity) breaking only it: declared rejection, correct status and no forbidden state change |
-| Authentication/authorization | Valid identity, missing/invalid identity, wrong owner/role and durable no-effect boundary |
+| Authentication/authorization | Valid identity reaches an authenticated/authorized success state; missing/invalid identity, wrong owner/role and durable no-effect boundary. Error/OAuth failure UI is not a login success |
 | CLI process contract | Exact exit code, stdout and stderr separately; resulting file/state changes |
 | State transitions | Initial, intermediate and completed/failed states and their permitted transitions |
 | Timeout/cancellation | Deadline, partial state, termination of owned work and recovery |
