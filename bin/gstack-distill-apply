@@ -24,11 +24,26 @@
 #   gstack-distill-apply --list                        # show pending proposals
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$BIN_DIR"
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null || true)"
+# Anchor relative state roots before passing to gstack-question-preference,
+# which cd's to ROOT_DIR before opening PREF_FILE/EVENT_FILE.
+case "$GSTACK_HOME" in /*|[A-Za-z]:[\\/]*) ;; *) GSTACK_HOME="$PWD/$GSTACK_HOME" ;; esac
+# Windows git-bash (#1950): pwd and default HOME yield POSIX paths (/c/Users/...),
+# which Bun on Windows cannot resolve as ES module specifiers or fs paths.
+# cygpath -m converts to C:/Users/... which both Git Bash and Bun accept.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if command -v cygpath >/dev/null 2>&1; then
+      SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"
+      GSTACK_HOME="$(cygpath -m "$GSTACK_HOME")"
+    fi
+    ;;
+esac
+eval "$("$BIN_DIR/gstack-slug" 2>/dev/null || true)"
 SLUG="${SLUG:-unknown}"
 PROJECT_DIR="$GSTACK_HOME/projects/$SLUG"
 PROPOSAL_FILE="$PROJECT_DIR/distillation-proposals.json"
@@ -100,10 +115,11 @@ PROPOSAL_FILE_PATH="$PROPOSAL_FILE" \
 MEMORY_FILE_PATH="$MEMORY_FILE" \
 PROFILE_FILE_PATH="$PROFILE_FILE" \
 PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
+GSTACK_STATE_ROOT="$GSTACK_HOME" \
+GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
 GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   const fs = require("fs");
-  const { spawnSync } = require("child_process");
   const idx = parseInt(process.env.PROPOSAL_IDX, 10);
   const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));
   const proposals = p.proposals || [];
@@ -140,7 +156,8 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   // gate + event audit trail. source=plan-tune is the allowed value since
   // the user opt-in came from inside /plan-tune.
   if (pr.kind === "preference") {
-    const res = spawnSync(process.env.PREF_BIN, [
+    const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
+    const res = runScriptSync(process.env.PREF_BIN, [
       "--write",
       JSON.stringify({
         question_id: pr.question_id,
@@ -148,9 +165,10 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
         source: "plan-tune",
         free_text: (pr.source_quotes || []).join(" | ").slice(0, 300),
       }),
-    ], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
+    ], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
     if (res.status !== 0) {
-      process.stderr.write("preference apply failed: " + (res.stderr || res.stdout) + "\n");
+      const detail = (res.stderr || "").trim() || res.error?.message || (res.stdout || "").trim() || ("exit " + res.status);
+      process.stderr.write("preference apply failed: " + detail + "\n");
       process.exit(1);
     }
     console.log("APPLIED: preference " + pr.question_id + " → " + pr.preference);

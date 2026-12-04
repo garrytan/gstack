@@ -33,8 +33,6 @@ function spawnsBinConstant(source: string): RegExp | null {
 const KNOWN_SITES: Record<string, string> = {
   'lib/evidence-bundle.ts': 'outside this wave: bundle replay commands (bash -lc) move to runBashSync',
   'bin/gstack-brain-context-load.ts': 'outside this wave: the brain context loader moves to runBashSync',
-  // Found when the bin-constant rule was added (fix wave PR 5, item 10b).
-  'bin/gstack-brain-cache': 'outside this wave: the gstack-config salience read moves to runScriptSync',
   'lib/autoplan-admission.ts': 'returns before the spawn on win32; the bin/gstack-lease touch moves to runScriptSync with that bin\'s owner',
 };
 

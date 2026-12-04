@@ -22,7 +22,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, unlinkSync, readdirSync, openSync, closeSync } from 'fs';
 import { join, dirname } from 'path';
 import { homedir, hostname } from 'os';
-import { spawnSync } from 'child_process';
+import { runScriptSync } from '../lib/script-invocation';
 import { resolveStateRoot } from '../lib/state-root';
 import { execGbrainJson, spawnGbrain } from '../lib/gbrain-exec';
 import {
@@ -621,7 +621,7 @@ export function getSalienceAllowlist(): ReadonlyArray<string> {
     const skillRoot = join(homedir(), '.claude', 'skills', 'gstack');
     const bin = join(skillRoot, 'bin', 'gstack-config');
     if (!existsSync(bin)) return SALIENCE_DEFAULT_ALLOWLIST;
-    const result = spawnSync(bin, ['get', 'salience_allowlist'], { timeout: 2000, encoding: 'utf-8' });
+    const result = runScriptSync(bin, ['get', 'salience_allowlist'], { timeout: 15_000, encoding: 'utf-8', windowsHide: true });
     if (result.status !== 0 || !result.stdout) return SALIENCE_DEFAULT_ALLOWLIST;
     const trimmed = result.stdout.trim();
     if (!trimmed) return SALIENCE_DEFAULT_ALLOWLIST;

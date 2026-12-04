@@ -3,7 +3,6 @@
   "files": [
     "bin/gstack-approval-classes",
     "bin/gstack-approvals",
-    "bin/gstack-brain-cache",
     "bin/gstack-brain-context-load.ts",
     "bin/gstack-checks",
     "bin/gstack-contributor-mode",
