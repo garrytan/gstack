@@ -81,8 +81,9 @@ function repo(): string {
 /** The context-save flow: single-call save + stamp extracted from context-save/SKILL.md. */
 function save(cwd: string): string {
   const body = '---\nstatus: in-progress\nbranch: main\n---\n\n## Working on: login flow';
-  const script = SAVE_BLOCK
-    .replace('<lean checkpoint markdown from Step 1>', body);
+  const bodyFile = path.join(tmp, `body-${Date.now()}-${Math.random().toString(36).slice(2)}.md`).split(path.sep).join('/');
+  fs.writeFileSync(bodyFile, body);
+  const script = SAVE_BLOCK.replace('<the FILE path printed above>', bodyFile);
   const res = sh(script, cwd, { TITLE_RAW: 'login flow', GSTACK_CHECKPOINT_TIMESTAMP: '20261020-090000' });
   expect(res.status, res.stderr).toBe(0);
   expect(res.stdout).toContain('STAMPED');

@@ -100,8 +100,7 @@ _iso_timestamp() {
 _resolve_timestamp() {
   if [ -n "${GSTACK_CHECKPOINT_TIMESTAMP:-}" ]; then
     case "$GSTACK_CHECKPOINT_TIMESTAMP" in
-      *$'
-'*|*$''*)
+      *$'\n'*|*$'\r'*)
         echo "gstack-context-checkpoint: invalid GSTACK_CHECKPOINT_TIMESTAMP (expected YYYYMMDD-HHMMSS)" >&2
         exit 2
         ;;

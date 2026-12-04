@@ -65,8 +65,9 @@ function repo(name: string, origin?: string): string {
 /** The context-save flow: single-call save + stamp extracted from context-save/SKILL.md. */
 function save(cwd: string, title: string, timestamp: string, branch = 'main', extra: Record<string, string> = {}): string {
   const body = `---\nstatus: in-progress\nbranch: ${branch}\ntimestamp: ${timestamp}\n---\n\n## Working on: ${title}`;
-  const script = SAVE_BLOCK
-    .replace('<lean checkpoint markdown from Step 1>', body);
+  const bodyFile = path.join(tmp, `body-${Date.now()}-${Math.random().toString(36).slice(2)}.md`);
+  fs.writeFileSync(bodyFile, body);
+  const script = SAVE_BLOCK.replace('<the FILE path printed above>', bodyFile);
   const res = sh(script, cwd, { TITLE_RAW: title, GSTACK_CHECKPOINT_TIMESTAMP: timestamp, ...extra });
   expect(res.status, res.stderr).toBe(0);
   expect(res.stdout).toContain('STAMPED');
