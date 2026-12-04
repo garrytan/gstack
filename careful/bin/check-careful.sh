@@ -153,6 +153,9 @@ fi
 _CAREFUL_CWD="${_CAREFUL_CWD%/}"
 
 _TMPVARS=" "
+_SCRATCH_VAR_OK=" "
+_SCRATCH_VAR_BAD=" "
+_SCRATCH_CALLS=0
 _SCRATCH=0
 _CD_SEEN=0
 _CUR_DIR="$_CAREFUL_CWD"
@@ -224,11 +227,588 @@ _careful_resolve() {
   return 0
 }
 
+# Additive exemption (#5036): verify a derived scratch variable chain
+# (e.g. S=/var/tmp/dev/job-abc; for m in a b; do D=$S/m-$m; rm -rf $D; done)
+# using a narrow fail-closed grammar: top-level /tmp or /var/tmp literal root
+# assignments, derived IDENT=$BASE/... assignments (depth <= 4), simple
+# for v in <safe-literals>; do ... done loops (depth <= 4), and bare allowlisted
+# commands (rm, mkdir, touch, ls, echo, true, :) separated by ; or plain
+# newlines, with output redirections restricted to /dev/null. Existing path
+# components under the scratch root are checked against symlinks and resolved
+# physically against the scratch root. Anything outside this grammar (other
+# commands, quoted/path commands, single-quoted $, leading // UNC roots,
+# operators &&/||/|/&, subshells, command substitution, globs, >4 KB) fails
+# closed to base behavior. Kept outside $(...) with no single quotes for
+# bash 3.2.
+_AWK_SCRATCH='
+function is_ident(s) { return (s ~ /^[A-Za-z_][A-Za-z0-9_]*$/) }
+function has_dot_seg(s,    w) { w = "/" s "/"; return (index(w, "/../") > 0 || index(w, "/./") > 0) }
+function is_shell_managed(v) {
+  if (v == "_" || v == "PWD" || v == "OLDPWD" || v == "REPLY" || v == "OPTARG" || v == "OPTIND" || v == "OPTERR") return 1
+  if (v == "DIRSTACK" || v == "RANDOM" || v == "SRANDOM" || v == "SECONDS" || v == "LINENO" || v == "POSIXLY_CORRECT") return 1
+  if (v == "EPOCHSECONDS" || v == "EPOCHREALTIME" || v == "PIPESTATUS" || v == "FUNCNAME" || v == "FUNCNEST" || v == "GROUPS") return 1
+  if (v == "HISTCMD" || v == "SHLVL" || v == "PPID" || v == "UID" || v == "EUID" || v == "HOSTNAME" || v == "HOST") return 1
+  if (v == "HOSTTYPE" || v == "OSTYPE" || v == "MACHTYPE" || v == "COMPREPLY" || v == "MAPFILE" || v == "COPROC") return 1
+  if (v == "IFS" || v == "PATH" || v == "TMPDIR" || v == "HOME" || v == "ENV" || v == "SHELLOPTS" || v == "TTYIDLE") return 1
+  if (v == "CDPATH" || v == "FPATH" || v == "MANPATH" || v == "MAILPATH" || v == "MODULE_PATH" || v == "INFOPATH" || v == "PSVAR") return 1
+  if (v == "GLOBIGNORE" || v == "FIGNORE" || v == "WATCH" || v == "LINES" || v == "COLUMNS" || v == "ZDOTDIR" || v == "SPROMPT") return 1
+  if (v == "TMOUT" || v == "TIMEFORMAT" || v == "TIMEFMT" || v == "HISTFILE" || v == "HISTSIZE" || v == "HISTCHARS" || v == "SAVEHIST" || v == "MAILCHECK" || v == "FCEDIT") return 1
+  if (v == "KEYTIMEOUT" || v == "LISTMAX" || v == "LOGCHECK" || v == "BAUD" || v == "NULLCMD" || v == "READNULLCMD" || v == "TMPPREFIX" || v == "WORDCHARS") return 1
+  if (v == "status" || v == "reply" || v == "argv" || v == "path" || v == "cdpath" || v == "fpath" || v == "dirstack" || v == "pipestatus") return 1
+  if (v == "MATCH" || v == "match" || v == "MBEGIN" || v == "MEND" || v == "mbegin" || v == "mend" || v == "ARGC" || v == "ERRNO") return 1
+  if (v == "GID" || v == "EGID" || v == "USERNAME" || v == "TTY" || v == "TRY_BLOCK_ERROR" || v == "TRY_BLOCK_INTERRUPT" || v == "CPUTYPE" || v == "VENDOR" || v == "HISTNO") return 1
+  if (v == "KEYBOARD_HACK" || v == "LANG" || v == "TERM" || v == "PERIOD" || v == "REPORTTIME" || v == "REPORTMEMORY" || v == "HISTFILESIZE" || v == "RPROMPT" || v == "RPROMPT2" || v == "RPS1" || v == "RPS2" || v == "POSTEDIT") return 1
+  if (v == "BUFFER" || v == "LBUFFER" || v == "RBUFFER" || v == "PREBUFFER" || v == "KEYMAP" || v == "KEYS" || v == "LASTSEARCH" || v == "NUMERIC" || v == "CURSOR" || v == "MARK" || v == "PENDING" || v == "CUTBUFFER" || v == "KILLRING" || v == "BUFFERLINES" || v == "PREDISPLAY" || v == "POSTDISPLAY" || v == "WIDGET" || v == "LASTWIDGET" || v == "REGION_ACTIVE" || v == "UNDO_CHANGE_NO" || v == "UNDO_LIMIT_NO" || v == "YANK_START" || v == "YANK_END" || v == "YANK_ACTIVE") return 1
+  if (v == "psvar" || v == "manpath" || v == "mailpath" || v == "module_path" || v == "infopath" || v == "fignore" || v == "watch" || v == "prompt" || v == "signals" || v == "widgets" || v == "parameters") return 1
+  if (v == "aliases" || v == "galiases" || v == "saliases" || v == "builtins" || v == "commands" || v == "functions" || v == "options" || v == "history" || v == "historywords" || v == "histchars" || v == "keymaps" || v == "modules" || v == "nameddirs" || v == "patchars" || v == "reswords" || v == "sysparams" || v == "termcap" || v == "terminfo" || v == "userdirs" || v == "usergroups" || v == "epochtime" || v == "errnos" || v == "langinfo" || v == "mapfile") return 1
+  if (v ~ /^PS[0-9]$/ || v ~ /^(BASH|COMP_|READLINE_|LC_|ZSH_|zsh_|ZLE_|zle_|ZCURSES_|zcurses_|ZFTP_|zftp_|ISEARCHMATCH_|SUFFIX_|PROMPT|dis_|func|job)/) return 1
+  return 0
+}
+function strip_q(s) { gsub(sq, "", s); gsub(dq, "", s); return s }
+function unquote_lit(s,    n, c1, c2, inner) {
+  n = length(s)
+  if (n == 0) return "\001"
+  c1 = substr(s, 1, 1); c2 = substr(s, n, 1)
+  if (c1 == sq || c1 == dq) {
+    if (n < 2 || c2 != c1) return "\001"
+    inner = substr(s, 2, n - 2)
+    if (index(inner, sq) > 0 || index(inner, dq) > 0) return "\001"
+    return inner
+  }
+  if (index(s, sq) > 0 || index(s, dq) > 0) return "\001"
+  return s
+}
+function is_safe_suffix_val(s,    u) {
+  u = unquote_lit(s)
+  if (u == "\001" || u == "") return 0
+  return (u ~ /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/)
+}
+function check_lit_scratch(rhs,    val, norm) {
+  val = unquote_lit(rhs)
+  if (val == "\001" || val == "") return ""
+  if (val !~ /^[A-Za-z0-9._\/@+,%=-]+$/) return ""
+  if (substr(val, 1, 2) == "//") return ""
+  if (val !~ /^(\/private)?\/(tmp|var\/tmp)\//) return ""
+  if (has_dot_seg(val)) return ""
+  norm = val
+  while (gsub(/\/\//, "/", norm) > 0) {}
+  sub(/\/+$/, "", norm)
+  if (norm !~ /^(\/private)?\/(tmp|var\/tmp)\/[^\/]+/) return ""
+  return val
+}
+function check_suffix_syntax(s,    p, n, c, rest) {
+  n = length(s); p = 1
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "$") {
+      rest = substr(s, p)
+      if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) { p += RLENGTH; continue }
+      if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) { p += RLENGTH; continue }
+      return 0
+    }
+    if (c !~ /^[A-Za-z0-9._\/@+,%=-]$/) return 0
+    p++
+  }
+  return 1
+}
+function parse_derived(rhs,    n, par, suf) {
+  pd_parent = ""; pd_suffix = ""
+  n = length(rhs)
+  if (n >= 2 && substr(rhs, 1, 1) == dq && substr(rhs, n, 1) == dq) {
+    rhs = substr(rhs, 2, n - 2)
+  }
+  if (index(rhs, dq) > 0 || index(rhs, sq) > 0) return 0
+  if (match(rhs, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
+    par = substr(rhs, 2, RLENGTH - 1)
+    suf = substr(rhs, RLENGTH + 1)
+  } else if (match(rhs, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
+    par = substr(rhs, 3, RLENGTH - 3)
+    suf = substr(rhs, RLENGTH + 1)
+  } else {
+    return 0
+  }
+  if (suf != "" && substr(suf, 1, 1) != "/") return 0
+  if (suf != "" && !check_suffix_syntax(suf)) return 0
+  pd_parent = par; pd_suffix = suf
+  return 1
+}
+function replace_vars_x(s,    p, n, c, rest, out) {
+  out = ""; n = length(s); p = 1
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "$") {
+      rest = substr(s, p)
+      if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) { out = out "X"; p += RLENGTH; continue }
+      if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) { out = out "X"; p += RLENGTH; continue }
+    }
+    out = out c; p++
+  }
+  return out
+}
+function cur_lpath(    j, r) {
+  r = ""
+  for (j = 1; j <= loop_depth; j++) r = (j == 1 ? lstack[j] : r "," lstack[j])
+  return r
+}
+function lpath_dom(def_l, use_l) {
+  if (def_l == "") return 1
+  if (use_l == def_l) return 1
+  return (substr(use_l, 1, length(def_l) + 1) == def_l ",")
+}
+function check_suffix_vars(s, u_pos, u_lpath,    p, n, c, rest, v, ok) {
+  n = length(s); p = 1
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "$") {
+      rest = substr(s, p)
+      if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
+        v = substr(rest, 2, RLENGTH - 1); p += RLENGTH
+      } else if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
+        v = substr(rest, 3, RLENGTH - 3); p += RLENGTH
+      } else {
+        return 0
+      }
+      if (is_shell_managed(v) || poisoned[v] || bare_arg[v]) return 0
+      ok = 0
+      if (for_count[v] == 1 && any_assign[v] == 0 && for_def_pos[v] > 0 && for_def_pos[v] < u_pos && lpath_dom(for_lpath[v], u_lpath)) ok = 1
+      else if (any_assign[v] == 1 && for_count[v] == 0 && def_kind[v] == "safelit" && def_pos[v] > 0 && def_pos[v] < u_pos && lpath_dom(def_lpath[v], u_lpath)) ok = 1
+      if (!ok) return 0
+      continue
+    }
+    p++
+  }
+  return 1
+}
+function has_var_ref(word, vname,    rem, idx, vlen, ch) {
+  if (index(word, "$" vname) == 0 && index(word, "${" vname) == 0) return 0
+  if (index(word, "${" vname "}") > 0 || index(word, "${" vname ":?}") > 0) return 1
+  rem = word; vlen = length(vname)
+  while ((idx = index(rem, "$" vname)) > 0) {
+    ch = substr(rem, idx + 1 + vlen, 1)
+    if (ch == "" || ch !~ /^[A-Za-z0-9_]$/) return 1
+    rem = substr(rem, idx + 1)
+  }
+  return 0
+}
+function is_allowed_cmd(c) {
+  return (c == "rm" || c == "mkdir" || c == "touch" || c == "ls" || c == "echo" || c == "true" || c == ":")
+}
+function prescan(s,    p, n, c, nx, rest, after, q) {
+  n = length(s); p = 1; q = 0
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == cr) return 0
+    if (q == 1) {
+      if (c == sq) { q = 0; p++; continue }
+      if (c == "$" || c == ";" || c == "\n" || c == ">" || c == "{" || c == "}" || c == "?") return 0
+      p++; continue
+    }
+    if (q == 0 && c == sq) { q = 1; p++; continue }
+    if (c == dq) { q = (q == 2 ? 0 : 2); p++; continue }
+    if (q == 2 && (c == ";" || c == "\n" || c == ">")) return 0
+    if (c == "$") {
+      nx = substr(s, p + 1, 1)
+      if (nx == "{") {
+        rest = substr(s, p + 2)
+        if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*(:[?])?[}]/)) {
+          p += 2 + RLENGTH; continue
+        }
+        return 0
+      }
+      if (nx ~ /^[A-Za-z_]$/) {
+        rest = substr(s, p + 1)
+        match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)
+        after = substr(s, p + 1 + RLENGTH, 1)
+        if (after == ":") return 0
+        p += 1 + RLENGTH; continue
+      }
+      return 0
+    }
+    if (c == "{" || c == "}" || c == "?") return 0
+    p++
+  }
+  if (q != 0) return 0
+  return 1
+}
+function flush_cmd(end_op,    j, k, na, aw_name, aw_rhs, vname, rhs, lit, cmdw, u, lp, eqi) {
+  if (nw == 0) {
+    if (had_redir) { abort = 1; had_redir = 0; return }
+    if (expect_do && end_op == ";") { abort = 1; return }
+    return
+  }
+  if (expect_do) {
+    if (w[1] != "do" || (nw == 1 && had_redir)) { abort = 1; nw = 0; had_redir = 0; return }
+    loop_depth++
+    if (loop_depth > 4) { abort = 1; nw = 0; had_redir = 0; return }
+    next_lid++; lstack[loop_depth] = next_lid
+    stmt_pos++
+    for_def_pos[pending_for_var] = stmt_pos
+    for_lpath[pending_for_var] = cur_lpath()
+    expect_do = 0; pending_for_var = ""
+    for (j = 2; j <= nw; j++) w[j - 1] = w[j]
+    nw--
+    if (nw == 0) {
+      if (end_op == ";") abort = 1
+      return
+    }
+  }
+  if (w[1] == "done") {
+    if (nw != 1 || had_redir || loop_depth <= 0) { abort = 1; nw = 0; had_redir = 0; return }
+    loop_depth--; nw = 0; had_redir = 0; return
+  }
+  if (w[1] == "for") {
+    if (had_redir || nw < 4 || !is_ident(w[2]) || w[3] != "in") { abort = 1; nw = 0; had_redir = 0; return }
+    vname = w[2]
+    if (is_shell_managed(vname)) { abort = 1; nw = 0; had_redir = 0; return }
+    for_count[vname]++
+    if (for_count[vname] > 1) { abort = 1; nw = 0; had_redir = 0; return }
+    for_n[vname] = 0
+    for (j = 4; j <= nw; j++) {
+      if (!is_safe_suffix_val(w[j])) { abort = 1; nw = 0; had_redir = 0; return }
+      for_n[vname]++
+      for_val[vname, for_n[vname]] = unquote_lit(w[j])
+    }
+    expect_do = 1; pending_for_var = vname
+    nw = 0; had_redir = 0; return
+  }
+  na = 0; k = 1
+  while (k <= nw) {
+    if (w[k] ~ /^[A-Za-z_][A-Za-z0-9_]*[+]=/) { abort = 1; nw = 0; had_redir = 0; return }
+    if (match(w[k], /^[A-Za-z_][A-Za-z0-9_]*=/)) {
+      vname = substr(w[k], 1, RLENGTH - 1)
+      rhs = substr(w[k], RLENGTH + 1)
+      if (is_shell_managed(vname)) { abort = 1; nw = 0; had_redir = 0; return }
+      any_assign[vname]++
+      na++; aw_name[na] = vname; aw_rhs[na] = rhs
+      k++; continue
+    }
+    break
+  }
+  lp = cur_lpath()
+  if (k > nw) {
+    for (j = 1; j <= na; j++) {
+      stmt_pos++
+      vname = aw_name[j]; rhs = aw_rhs[j]
+      if (had_redir) { poisoned[vname] = 1; continue }
+      if ((lit = check_lit_scratch(rhs)) != "") {
+        def_kind[vname] = "lit"; def_val[vname] = lit; def_pos[vname] = stmt_pos; def_lpath[vname] = lp
+      } else if (parse_derived(rhs)) {
+        def_kind[vname] = "derived"; def_parent[vname] = pd_parent; def_suffix[vname] = pd_suffix; def_pos[vname] = stmt_pos; def_lpath[vname] = lp
+      } else if (is_safe_suffix_val(rhs)) {
+        def_kind[vname] = "safelit"; def_val[vname] = unquote_lit(rhs); def_pos[vname] = stmt_pos; def_lpath[vname] = lp
+      } else {
+        poisoned[vname] = 1
+      }
+    }
+    nw = 0; had_redir = 0; return
+  }
+  if (na > 0) { abort = 1; nw = 0; had_redir = 0; return }
+  cmdw = w[k]
+  if (!is_allowed_cmd(cmdw)) { abort = 1; nw = 0; had_redir = 0; return }
+  stmt_pos++
+  for (j = k + 1; j <= nw; j++) {
+    if (cmdw == "rm") {
+      if (index(w[j], " ") > 0 || index(w[j], "\t") > 0) { abort = 1; nw = 0; had_redir = 0; return }
+      u = unquote_lit(w[j])
+      if (has_var_ref(w[j], target)) {
+        if (u == "\001" || index(w[j], sq) > 0) { abort = 1; nw = 0; had_redir = 0; return }
+        n_ref_uses++; ref_pos[n_ref_uses] = stmt_pos; ref_lpath[n_ref_uses] = lp
+        if (u == "$" target target_rest || u == "${" target "}" target_rest || u == "${" target ":?}" target_rest) {
+          n_del_uses++; del_pos[n_del_uses] = stmt_pos; del_lpath[n_del_uses] = lp
+        }
+      }
+    } else {
+      u = strip_q(w[j])
+      if (is_ident(u)) bare_arg[u] = 1
+      else if (match(u, /^[A-Za-z_][A-Za-z0-9_]*[+]?=/)) {
+        eqi = index(u, "=")
+        vname = substr(u, 1, eqi - 1); sub(/\+$/, "", vname)
+        bare_arg[vname] = 1
+      }
+      if (has_var_ref(w[j], target)) {
+        n_ref_uses++; ref_pos[n_ref_uses] = stmt_pos; ref_lpath[n_ref_uses] = lp
+      }
+    }
+  }
+  nw = 0; had_redir = 0
+}
+function emit_expanded_paths(s,    dpos, lit_pref, p, n, c, rest, v, uv_n, uv, uv_seen, prod, idx, q, k, cur_val, out_p, out_n, out_paths) {
+  dpos = index(s, "$")
+  if (dpos == 0) {
+    lit_pref = s
+  } else {
+    lit_pref = substr(s, 1, dpos - 1)
+    sub(/\/[^\/]*$/, "", lit_pref)
+  }
+  if (substr(lit_pref, 1, 2) == "//" || lit_pref !~ /^(\/private)?\/(tmp|var\/tmp)\// || has_dot_seg(lit_pref)) return 0
+  while (gsub(/\/\//, "/", lit_pref) > 0) {}
+  sub(/\/+$/, "", lit_pref)
+  if (lit_pref !~ /^(\/private)?\/(tmp|var\/tmp)\/[^\/]+/) return 0
+  uv_n = 0; prod = 1
+  n = length(s); p = 1
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "$") {
+      rest = substr(s, p)
+      if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
+        v = substr(rest, 2, RLENGTH - 1); p += RLENGTH
+      } else if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
+        v = substr(rest, 3, RLENGTH - 3); p += RLENGTH
+      } else {
+        return 0
+      }
+      if (def_kind[v] == "safelit") continue
+      if (for_count[v] == 1 && for_n[v] > 0) {
+        if (!uv_seen[v]) {
+          uv_seen[v] = 1
+          uv_n++; uv[uv_n] = v
+          if (prod <= 64) prod = prod * for_n[v]
+        }
+        continue
+      }
+      return 0
+    }
+    p++
+  }
+  if (prod > 64) {
+    print "OK"
+    print "OVERFLOW " lit_pref
+    return 1
+  }
+  out_n = 0
+  for (idx = 0; idx < prod; idx++) {
+    q = idx
+    for (k = 1; k <= uv_n; k++) {
+      v = uv[k]
+      cur_val[v] = for_val[v, (q % for_n[v]) + 1]
+      q = int(q / for_n[v])
+    }
+    out_p = ""; p = 1
+    while (p <= n) {
+      c = substr(s, p, 1)
+      if (c == "$") {
+        rest = substr(s, p)
+        if (match(rest, /^\$[A-Za-z_][A-Za-z0-9_]*/)) {
+          v = substr(rest, 2, RLENGTH - 1); p += RLENGTH
+        } else if (match(rest, /^\$[{][A-Za-z_][A-Za-z0-9_]*[}]/)) {
+          v = substr(rest, 3, RLENGTH - 3); p += RLENGTH
+        } else {
+          return 0
+        }
+        out_p = out_p (def_kind[v] == "safelit" ? def_val[v] : cur_val[v])
+        continue
+      }
+      out_p = out_p c; p++
+    }
+    if (substr(out_p, 1, 2) == "//" || out_p !~ /^(\/private)?\/(tmp|var\/tmp)\// || has_dot_seg(out_p)) return 0
+    while (gsub(/\/\//, "/", out_p) > 0) {}
+    sub(/\/+$/, "", out_p)
+    if (out_p !~ /^(\/private)?\/(tmp|var\/tmp)\/[^\/]+/) return 0
+    out_n++; out_paths[out_n] = out_p
+  }
+  if (out_n < 1) return 0
+  print "OK"
+  for (k = 1; k <= out_n; k++) print "P " out_paths[k]
+  return 1
+}
+BEGIN {
+  sq = sprintf("%c", 39); dq = sprintf("%c", 34); cr = sprintf("%c", 13)
+  cmd = ""
+}
+{ cmd = (NR == 1 ? $0 : cmd "\n" $0) }
+END {
+  if (!is_ident(target) || is_shell_managed(target)) exit 0
+  if (target_rest != "" && (!check_suffix_syntax(target_rest) || has_dot_seg(target_rest))) exit 0
+  if (!prescan(cmd)) exit 0
+  abort = 0; nw = 0; had_redir = 0; expect_redir = 0
+  expect_do = 0; pending_for_var = ""; loop_depth = 0; next_lid = 0
+  stmt_pos = 0; n_ref_uses = 0; n_del_uses = 0
+  n = length(cmd); i = 1
+  while (i <= n && !abort) {
+    c = substr(cmd, i, 1)
+    if (c == " " || c == "\t") { i++; continue }
+    if (c == ";" || c == "\n") {
+      if (expect_redir) { abort = 1; break }
+      flush_cmd(c); i++; continue
+    }
+    if (c == ">") {
+      if (expect_redir) { abort = 1; break }
+      had_redir = 1; expect_redir = 1
+      i += (substr(cmd, i + 1, 1) == ">" ? 2 : 1)
+      continue
+    }
+    ws = i; q = 0
+    while (i <= n) {
+      c = substr(cmd, i, 1)
+      if (q == 0) {
+        if (c == " " || c == "\t" || c == ";" || c == "\n" || c == ">") break
+        if (c == sq) q = 1
+        else if (c == dq) q = 2
+      } else if (q == 1) {
+        if (c == sq) q = 0
+      } else if (q == 2) {
+        if (c == dq) q = 0
+      }
+      i++
+    }
+    if (q != 0) { abort = 1; break }
+    word = substr(cmd, ws, i - ws)
+    if (!expect_redir && i <= n && substr(cmd, i, 1) == ">" && word ~ /^[0-9]+$/) continue
+    if (expect_redir) {
+      if (unquote_lit(word) != "/dev/null") { abort = 1; break }
+      expect_redir = 0; continue
+    }
+    nw++; w[nw] = word
+  }
+  if (expect_redir) abort = 1
+  if (!abort) flush_cmd("EOF")
+  if (abort || expect_do || loop_depth != 0 || n_del_uses < 1) exit 0
+  if (any_assign[target] != 1 || for_count[target] != 0 || poisoned[target] || bare_arg[target] || def_kind[target] == "") exit 0
+  for (u = 1; u <= n_ref_uses; u++) {
+    if (def_pos[target] >= ref_pos[u] || !lpath_dom(def_lpath[target], ref_lpath[u])) exit 0
+  }
+  if (target_rest != "") {
+    for (u = 1; u <= n_del_uses; u++) {
+      if (!check_suffix_vars(target_rest, del_pos[u], del_lpath[u])) exit 0
+    }
+  }
+  cur = target; accum = target_rest; depth = 0
+  while (depth < 4) {
+    depth++
+    if (is_shell_managed(cur) || visited[cur]) exit 0
+    visited[cur] = 1
+    if (any_assign[cur] != 1 || for_count[cur] != 0 || poisoned[cur] || bare_arg[cur] || def_kind[cur] == "") exit 0
+    if (def_kind[cur] == "lit") {
+      full = def_val[cur] accum
+      if (substr(full, 1, 2) == "//" || full !~ /^(\/private)?\/(tmp|var\/tmp)\//) exit 0
+      if (has_dot_seg(full)) exit 0
+      cfull = replace_vars_x(full)
+      if (substr(cfull, 1, 2) == "//" || cfull !~ /^(\/private)?\/(tmp|var\/tmp)\//) exit 0
+      if (has_dot_seg(cfull)) exit 0
+      while (gsub(/\/\//, "/", cfull) > 0) {}
+      sub(/\/+$/, "", cfull)
+      if (cfull !~ /^(\/private)?\/(tmp|var\/tmp)\/[^\/]+/) exit 0
+      emit_expanded_paths(full)
+      exit 0
+    }
+    if (def_kind[cur] == "derived") {
+      par = def_parent[cur]
+      if (def_kind[par] == "" || def_pos[par] >= def_pos[cur] || !lpath_dom(def_lpath[par], def_lpath[cur])) exit 0
+      if (!check_suffix_vars(def_suffix[cur], def_pos[cur], def_lpath[cur])) exit 0
+      accum = def_suffix[cur] accum
+      cur = par; continue
+    }
+    exit 0
+  }
+}
+'
+_RX_SCRATCH_PLAIN='^[$]([A-Za-z_][A-Za-z0-9_]*)(/.*)?$'
+_RX_SCRATCH_BRACE='^[$][{]([A-Za-z_][A-Za-z0-9_]*)(:[?])?[}](/.*)?$'
+_SCR_ROOT=""
+_SCR_REL=""
+_careful_scratch_root_of() {
+  case "$1" in
+    /private/var/tmp/*) _SCR_ROOT=/private/var/tmp; _SCR_REL="${1#/private/var/tmp/}" ;;
+    /private/tmp/*)     _SCR_ROOT=/private/tmp;     _SCR_REL="${1#/private/tmp/}" ;;
+    /var/tmp/*)         _SCR_ROOT=/var/tmp;         _SCR_REL="${1#/var/tmp/}" ;;
+    /tmp/*)             _SCR_ROOT=/tmp;             _SCR_REL="${1#/tmp/}" ;;
+    *) return 1 ;;
+  esac
+  [ -n "$_SCR_REL" ]
+}
+_careful_scratch_path_ok() {
+  local p="$1" must_not_exist="${2:-0}"
+  _careful_scratch_root_of "$p" || return 1
+  local cur="$_SCR_ROOT" rem="$_SCR_REL" seg="" deep="" phys_root="" phys_deep=""
+  while [ -n "$rem" ]; do
+    case "$rem" in
+      */*) seg="${rem%%/*}"; rem="${rem#*/}" ;;
+      *)   seg="$rem"; rem="" ;;
+    esac
+    [ -n "$seg" ] || continue
+    cur="$cur/$seg"
+    if [ -L "$cur" ]; then return 1; fi
+    if [ ! -e "$cur" ]; then break; fi
+    deep="$cur"
+  done
+  if [ "$must_not_exist" -eq 1 ] && [ -e "$p" ]; then return 1; fi
+  if [ -n "$deep" ]; then
+    phys_root=$(cd -P -- "$_SCR_ROOT" 2>/dev/null && pwd -P) || return 1
+    phys_root="${phys_root%/}"
+    [ -n "$phys_root" ] || return 1
+    if [ -d "$deep" ]; then
+      phys_deep=$(cd -P -- "$deep" 2>/dev/null && pwd -P) || return 1
+    else
+      phys_deep=$(cd -P -- "${deep%/*}" 2>/dev/null && pwd -P) || return 1
+      phys_deep="${phys_deep%/}/${deep##*/}"
+    fi
+    phys_deep="${phys_deep%/}"
+    case "$phys_deep" in
+      "$phys_root"/*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+_careful_scratch_fs_ok() {
+  local out="$1" first=1 seen=0 line=""
+  while IFS= read -r line; do
+    if [ "$first" -eq 1 ]; then
+      [ "$line" = "OK" ] || return 1
+      first=0
+      continue
+    fi
+    case "$line" in
+      'P '*)
+        _careful_scratch_path_ok "${line#P }" 0 || return 1
+        seen=1
+        ;;
+      'OVERFLOW '*)
+        _careful_scratch_path_ok "${line#OVERFLOW }" 1 || return 1
+        seen=1
+        ;;
+      '') ;;
+      *) return 1 ;;
+    esac
+  done <<< "$out"
+  [ "$first" -eq 0 ] && [ "$seen" -eq 1 ]
+}
+_careful_resolve_scratch() {
+  case "$TOOL_NAME" in ''|Bash) ;; *) return 1 ;; esac
+  [ "${#CMD}" -le 4096 ] || return 1
+  local t="$1" name="" rest="" key="" out=""
+  if [[ $t =~ $_RX_SCRATCH_PLAIN ]]; then
+    name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
+  elif [[ $t =~ $_RX_SCRATCH_BRACE ]]; then
+    name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  case "/$rest/" in */../*|*/./*) return 1 ;; esac
+  case "$rest" in *'*'*|*'?'*|*'['*|*']'*|*'`'*|*'('*|*')'*|*'\'*|*"'"*|*'"'*|*' '*|*$'\t'*|*$'\n'*|*';'*|*'&'*|*'|'*|*'<'*|*'>'*|*'~'*|*'#'*|*'!'*|*':'*) return 1 ;; esac
+  case "$CMD" in *"${name}="*) ;; *) return 1 ;; esac
+  case "$CMD" in */tmp/*|*/var/tmp/*) ;; *) return 1 ;; esac
+  case "$CMD" in *'|'*|*'&'*|*'('*|*')'*|*'`'*|*'<'*|*'\'*|*'#'*|*'['*|*']'*|*'*'*|*'~'*|*'!'*) return 1 ;; esac
+  key="${name}|${rest}"
+  case "$_SCRATCH_VAR_OK" in *" $key "*) return 0 ;; esac
+  case "$_SCRATCH_VAR_BAD" in *" $key "*) return 1 ;; esac
+  [ "$_SCRATCH_CALLS" -lt 8 ] || return 1
+  _SCRATCH_CALLS=$((_SCRATCH_CALLS + 1))
+  out=$(printf '%s\n' "$CMD" | LC_ALL=C awk -v target="$name" -v target_rest="$rest" "$_AWK_SCRATCH" 2>/dev/null) || out=""
+  if _careful_scratch_fs_ok "$out"; then
+    _SCRATCH_VAR_OK="$_SCRATCH_VAR_OK$key "
+    return 0
+  fi
+  _SCRATCH_VAR_BAD="$_SCRATCH_VAR_BAD$key "
+  return 1
+}
+
 # Scratch a recursive delete may remove without asking: /tmp and /var/tmp,
 # a mktemp variable, regenerable caches, build artifacts, and relative paths
 # after a cd into scratch. Anything with a .. component is never scratch.
 _careful_rm_safe() {
   local t="$1"
+  _RISK=""
   if [[ $t =~ $_RX_VAR ]] && ! _careful_is_tmpvar "${BASH_REMATCH[1]}"; then _careful_resolve "$t"; t="$_R"; fi
   case "/$t/" in */../*) return 1 ;; esac
   [[ $t =~ $_RX_TMP ]] && return 0
@@ -238,6 +818,7 @@ _careful_rm_safe() {
   if [ "$_SCRATCH" -eq 1 ]; then
     case "$t" in /*|'~'*|'$'*|-*|*'`'*|*'('*|*'*'*) ;; *) return 0 ;; esac
   fi
+  if [ -n "$_RISK" ] && _careful_resolve_scratch "$1"; then return 0; fi
   return 1
 }
 
@@ -346,7 +927,10 @@ _careful_outside() {
   if [[ $t =~ $_RX_VAR ]]; then
     _careful_is_tmpvar "${BASH_REMATCH[1]}" && return 1
     _careful_resolve "$t"
-    [ "$_RISK" = unguarded ] && return 0
+    if [ "$_RISK" = unguarded ]; then
+      _careful_resolve_scratch "$t" && return 1
+      return 0
+    fi
     [ "$_RISK" = guarded ] && return 1
     t="$_R"
     case "/$t/" in */../*) return 0 ;; esac
