@@ -16,9 +16,11 @@ function scanVmScript(
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]!;
+    if (rawLine.length > 4096) continue;
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
-    const line = rawLine.replace(/\s+#.*$/, '');
+    const hashIdx = rawLine.search(/\s#/);
+    const line = hashIdx >= 0 ? rawLine.slice(0, hashIdx) : rawLine;
 
     const sizeMatch = line.match(/([A-Z0-9_]*SIZE[A-Z0-9_]*)\s*=\s*["']?(?:\$\{[A-Z0-9_]+:-)?((?:standard|premium|c\d|m\d|r\d)[-_]?(\d+))\}?["']?/i);
     if (sizeMatch) {

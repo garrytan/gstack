@@ -982,4 +982,187 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
     expect(bigRes.status).toBe(4);
     expect((JSON.parse(bigRes.stdout) as AuditReport).status).toBe('incomplete');
   });
+
+  test('round-3 regressions: gitignored bin binary skip, no --no-lazy-fetch, waived sha->run_id upgrade, nested symlinks, trigger-matched CI-06, matrix.exclude, shell comment sleep, reusable anchors', () => {
+    // 1. Gitignored compiled binary in bin/ (>512KB) does NOT trigger exit 4 (both gitignored and binary non-shebang)
+    const binRepo = makeDir('ci-audit-bin-ignore-');
+    const binGit = initGitRepo(binRepo);
+    writeFiles(binRepo, {
+      '.gitignore': 'bin/compiled-tool\n',
+      '.github/workflows/ok.yml': [
+        'name: OK',
+        'on: workflow_dispatch',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - run: echo ok',
+        '',
+      ].join('\n'),
+      'bin/real-script': '#!/usr/bin/env bash\necho ok\n',
+    });
+    binGit(['add', '.']);
+    binGit(['commit', '-m', 'base']);
+    // Write >1MB ELF-like binary (both gitignored and an untracked compiled binary in bin/)
+    const fakeBin = Buffer.alloc(1_100_000, 0);
+    fakeBin.write('\x7fELF', 0, 'binary');
+    fs.writeFileSync(path.join(binRepo, 'bin', 'compiled-tool'), fakeBin);
+    fs.writeFileSync(path.join(binRepo, 'bin', 'untracked-go-bin'), fakeBin);
+    expect(runCli(['static', '--json', '--root', binRepo], { cwd: binRepo }).status).toBe(0);
+    expect(runCli(['diff', '--base', 'HEAD', '--json', '--root', binRepo], { cwd: binRepo }).status).toBe(0);
+
+    // 2. Base waiver on CI-03c :sha (medium) does NOT silence upgrade to github.run_id (high)
+    const wavRepo = makeDir('ci-audit-r3-waiver-');
+    const wavGit = initGitRepo(wavRepo);
+    writeFiles(wavRepo, {
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        waivers: [{ fingerprint: 'CI-03c:.github/workflows/c.yml:jobs.build:id-cache-step', check: 'CI-03c', reason: 'legacy sha cache', expires: '2028-01-01' }],
+      }),
+      '.github/workflows/c.yml': [
+        'name: Cache',
+        'on: workflow_dispatch',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - id: cache-step',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: node_modules',
+        '          key: deps-${{ github.sha }}',
+        '',
+      ].join('\n'),
+    });
+    wavGit(['add', '.']);
+    wavGit(['commit', '-m', 'base sha']);
+    writeFiles(wavRepo, {
+      '.github/workflows/c.yml': [
+        'name: Cache',
+        'on: workflow_dispatch',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - id: cache-step',
+        '        uses: actions/cache@v4',
+        '        with:',
+        '          path: node_modules',
+        '          key: deps-${{ github.run_id }}',
+        '',
+      ].join('\n'),
+    });
+    const wavDiff = runCli(['diff', '--base', 'HEAD', '--json', '--root', wavRepo], { cwd: wavRepo });
+    expect(wavDiff.status).toBe(1);
+    const wavReport = JSON.parse(wavDiff.stdout) as AuditReport;
+    expect(wavReport.diff?.new_findings.some((f) => f.id === 'CI-03c' && f.severity === 'high')).toBe(true);
+
+    // 3. Nested script symlink marks static/diff incomplete (exit 4) instead of silently vanishing (POSIX)
+    if (process.platform !== 'win32') {
+      const symDir = makeDir('ci-audit-r3-symlink-');
+      writeFiles(symDir, {
+        'outside-helper.sh': '#!/usr/bin/env bash\necho ok\n',
+        'scripts/ok.sh': '#!/usr/bin/env bash\necho ok\n',
+      });
+      fs.symlinkSync(path.join(symDir, 'outside-helper.sh'), path.join(symDir, 'scripts', 'linked.sh'));
+      const symRes = runCli(['static', '--json', '--root', symDir]);
+      expect(symRes.status).toBe(4);
+      expect((JSON.parse(symRes.stdout) as AuditReport).status).toBe('incomplete');
+    }
+
+    // 4. CI-06 event-matched cancellation, matrix.exclude, shell comment sleep, and reusable YAML anchors
+    const checkDir = makeDir('ci-audit-r3-checks-');
+    writeFiles(checkDir, {
+      '.github/workflows/pr-target-mismatch.yml': [
+        'name: PR Target Mismatch',
+        'on:',
+        '  pull_request_target:',
+        'concurrency:',
+        '  group: prt-${{ github.event.pull_request.number || github.run_id }}',
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        'jobs:',
+        '  t:',
+        '    runs-on: ubuntu-24.04',
+        '    steps: [{ run: echo ok }]',
+        '',
+      ].join('\n'),
+      '.github/workflows/matrix-exclude-and-comment.yml': [
+        'name: Matrix Exclude And Comment',
+        'on: workflow_dispatch',
+        'x-s1: &s1 { run: echo 1 }',
+        'x-s2: &s2 { run: echo 2 }',
+        'x-s3: &s3 { run: echo 3 }',
+        'x-s4: &s4 { run: echo 4 }',
+        'jobs:',
+        '  build:',
+        '    strategy:',
+        '      matrix:',
+        '        runner: [ubuntu-24.04, ubuntu-latest-64-cores]',
+        '        exclude:',
+        '          - runner: ubuntu-latest-64-cores',
+        '    runs-on: ${{ matrix.runner }}',
+        '    steps:',
+        '      - *s1',
+        '      - *s2',
+        '      - *s3',
+        '      - *s4',
+        '      - *s1',
+        '      - *s2',
+        '      - *s3',
+        '      - *s4',
+        '      - *s1',
+        '      - *s2',
+        '      - *s3',
+        '      - *s4',
+        '  commented_sleep:',
+        '    runs-on: ubicloud-standard-16',
+        '    steps:',
+        '      - run: |',
+        '          # previously: sleep 60',
+        '          make all # sleep 120',
+        '',
+      ].join('\n'),
+    });
+    const chkRes = runCli(['static', '--json', '--root', checkDir]);
+    expect(chkRes.status).toBe(0);
+    const chkReport = JSON.parse(chkRes.stdout) as AuditReport;
+    expect(chkReport.workflows_parsed).toBe(2);
+    expect(chkReport.findings.some((f) => f.id === 'CI-06' && f.file === '.github/workflows/pr-target-mismatch.yml')).toBe(true);
+    expect(chkReport.findings.some((f) => f.id === 'CI-01')).toBe(false);
+    expect(chkReport.findings.some((f) => f.id === 'CI-04')).toBe(false);
+
+    // 5. Offline git flags omit --no-lazy-fetch so git < 2.44 works cleanly (uses GIT_NO_LAZY_FETCH=1 env var)
+    const cfgSrc = fs.readFileSync(path.join(ROOT, 'lib', 'ci-audit', 'config.ts'), 'utf8');
+    expect(cfgSrc).not.toContain("'--no-lazy-fetch'");
+    expect(cfgSrc).toContain("GIT_NO_LAZY_FETCH: '1'");
+
+    // 6. Missing local base blob (partial-clone BAD size in git ls-tree -l) marks diff incomplete instead of silently dropping file
+    const badBlobRepo = makeDir('ci-audit-bad-blob-');
+    const badGit = initGitRepo(badBlobRepo);
+    writeFiles(badBlobRepo, {
+      '.github/workflows/missing-base.yml': [
+        'name: Missing Base',
+        'on: workflow_dispatch',
+        'jobs:',
+        '  t:',
+        '    runs-on: ubuntu-24.04',
+        '    steps: [{ run: echo ok }]',
+        '',
+      ].join('\n'),
+    });
+    badGit(['add', '.']);
+    badGit(['commit', '-m', 'seed']);
+    const oidOut = spawnSync('git', ['-C', badBlobRepo, 'rev-parse', 'HEAD:.github/workflows/missing-base.yml'], { encoding: 'utf8', timeout: 10_000 });
+    const blobOid = oidOut.stdout.trim();
+    const looseObj = path.join(badBlobRepo, '.git', 'objects', blobOid.slice(0, 2), blobOid.slice(2));
+    if (fs.existsSync(looseObj)) {
+      fs.chmodSync(looseObj, 0o600);
+      fs.unlinkSync(looseObj);
+      const badRes = runCli(['diff', '--base', 'HEAD', '--json', '--root', badBlobRepo], { cwd: badBlobRepo });
+      expect(badRes.status).toBe(4);
+      const badReport = JSON.parse(badRes.stdout) as AuditReport;
+      expect(badReport.status).toBe('incomplete');
+      expect(badReport.workflows_failed.some((w) => w.file.includes('.github/workflows/missing-base.yml'))).toBe(true);
+    }
+  });
 });

@@ -15,9 +15,31 @@ function parseSleepSeconds(raw: string): number | null {
   return val;
 }
 
+function stripShellComments(script: string): string {
+  const outLines: string[] = [];
+  for (const line of script.split(/\r?\n/)) {
+    let inSingle = false;
+    let inDouble = false;
+    let cut = line.length;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle && line[i - 1] !== '\\') {
+        inDouble = !inDouble;
+      } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]!))) {
+        cut = i;
+        break;
+      }
+    }
+    outLines.push(line.slice(0, cut));
+  }
+  return outLines.join('\n');
+}
+
 function detectSoakInStep(step: WorkflowStep, minSeconds: number): string | null {
-  const run = step.run;
-  if (!run) return null;
+  if (!step.run) return null;
+  const run = stripShellComments(step.run);
 
   for (const m of run.matchAll(/\bsleep\s+(\d+(?:\.\d+)?[smhd]?)\b/gi)) {
     const secs = parseSleepSeconds(m[1]!);

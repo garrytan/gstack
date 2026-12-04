@@ -231,7 +231,7 @@ export function loadWorktreeConfig(
   }
 }
 
-export const OFFLINE_GIT_FLAGS = ['--no-pager', '--no-lazy-fetch', '--no-replace-objects'] as const;
+export const OFFLINE_GIT_FLAGS = ['--no-pager', '--no-replace-objects'] as const;
 
 export function offlineGitEnv(): NodeJS.ProcessEnv {
   return {
@@ -270,7 +270,8 @@ export function loadBaseRefConfig(
   const mode = meta[0];
   const objType = meta[1];
   const oid = meta[2];
-  const sizeBytes = Number.parseInt(meta[3] ?? '', 10);
+  const sizeRaw = meta[3] ?? '';
+  const sizeBytes = Number.parseInt(sizeRaw, 10);
   if (objType !== 'blob' || mode === '120000' || !oid) {
     throw new CiAuditError(
       'CI_AUDIT_CONFIG_INVALID',
@@ -278,7 +279,14 @@ export function loadBaseRefConfig(
       `Base ${DEFAULT_CONFIG_REL_PATH} at ${baseRef} must be a regular file (found mode ${mode ?? 'unknown'})`,
     );
   }
-  if (!Number.isFinite(sizeBytes) || sizeBytes > MAX_CONFIG_BYTES) {
+  if (!Number.isFinite(sizeBytes)) {
+    throw new CiAuditError(
+      'CI_AUDIT_BASE_REF_MISSING',
+      2,
+      `Base ${DEFAULT_CONFIG_REL_PATH} at ${baseRef} is unavailable locally (partial clone blob status: ${sizeRaw || 'unknown'})`,
+    );
+  }
+  if (sizeBytes > MAX_CONFIG_BYTES) {
     throw new CiAuditError(
       'CI_AUDIT_CONFIG_INVALID',
       2,

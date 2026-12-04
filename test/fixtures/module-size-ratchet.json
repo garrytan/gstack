@@ -222,6 +222,7 @@
     { "file": "lib/ci-audit/config.ts", "movedFrom": "(new: strict .gstack/ci-audit.json loader, base-ref reader, waiver expiry evaluator, and init-config)" },
     { "file": "lib/ci-audit/report.ts", "movedFrom": "(new: public-safe redaction, Markdown escaping, summary line renderer, atomic writer, and redacted error trace logger)" },
     { "file": "lib/ci-audit/cli.ts", "movedFrom": "(new: CLI entrypoint behind bin/gstack-ci-audit)" },
+    { "file": "lib/ci-audit/sources.ts", "movedFrom": "(new: worktree and offline git-ref source discovery for ci-audit)" },
     { "file": "lib/ci-audit/checks/registry.ts", "movedFrom": "(new: CI audit static and diff check orchestrator)" },
     { "file": "lib/ci-audit/checks/ci01-premium-labels.ts", "movedFrom": "(new: CI-01 static explicit premium and >=32 vCPU runner check)" },
     { "file": "lib/ci-audit/checks/ci03c-volatile-cache.ts", "movedFrom": "(new: CI-03c static volatile cache write key check)" },

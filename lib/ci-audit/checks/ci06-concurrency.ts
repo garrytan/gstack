@@ -18,17 +18,18 @@ const NON_SYNCHRONIZE_PR_TYPES = new Set([
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'stable', 'production', 'prod', 'release']);
 const DEPLOY_HINT_RE = /(?:^|[-_/\s])(deploy|release|publish|cut|promote)(?:$|[-_/\s.])/i;
 
-function hasActivePrTrigger(triggers: Record<string, unknown>): boolean {
-  for (const key of ['pull_request', 'pull_request_target']) {
-    if (!(key in triggers)) continue;
-    const cfg = triggers[key];
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return true;
-    const types = (cfg as Record<string, unknown>).types;
-    if (!Array.isArray(types) || types.length === 0) return true;
-    const hasPushSyncType = types.some((t) => typeof t === 'string' && !NON_SYNCHRONIZE_PR_TYPES.has(t));
-    if (hasPushSyncType) return true;
-  }
-  return false;
+function isPrTriggerActive(cfg: unknown): boolean {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return true;
+  const types = (cfg as Record<string, unknown>).types;
+  if (!Array.isArray(types) || types.length === 0) return true;
+  return types.some((t) => typeof t === 'string' && !NON_SYNCHRONIZE_PR_TYPES.has(t));
+}
+
+function activePrTriggerEvents(triggers: Record<string, unknown>): { hasPr: boolean; hasPrTarget: boolean } {
+  return {
+    hasPr: 'pull_request' in triggers && isPrTriggerActive(triggers.pull_request),
+    hasPrTarget: 'pull_request_target' in triggers && isPrTriggerActive(triggers.pull_request_target),
+  };
 }
 
 function classifyPushTrigger(triggers: Record<string, unknown>): 'none' | 'tags_only' | 'default_only' | 'branchless' | 'feature_branches' {
@@ -55,17 +56,50 @@ function isDeployOrReleaseWorkflow(wf: ParsedWorkflow): boolean {
   return false;
 }
 
-function isDynamicCancelExpression(val: string): boolean {
+interface RequiredCancelEvents {
+  needPr: boolean;
+  needPrTarget: boolean;
+  needPush: boolean;
+}
+
+function exprCoverage(clause: string): { pr: boolean; prTarget: boolean; push: boolean } {
+  const c = clause.trim().replace(/^\(+/, '').replace(/\)+$/, '').trim();
+  if (/^github\.event_name\s*==\s*['"]pull_request['"]$/.test(c)) {
+    return { pr: true, prTarget: false, push: false };
+  }
+  if (/^github\.event_name\s*==\s*['"]pull_request_target['"]$/.test(c)) {
+    return { pr: false, prTarget: true, push: false };
+  }
+  if (/^github\.event_name\s*!=\s*['"]push['"]$/.test(c)) {
+    return { pr: true, prTarget: true, push: false };
+  }
+  if (/^github\.ref\s*!=\s*['"]refs\/heads\/(?:main|master)['"]$/.test(c)) {
+    return { pr: true, prTarget: true, push: true };
+  }
+  if (
+    /^startsWith\s*\(\s*github\.ref\s*,\s*['"]refs\/pull\/['"]\s*\)$/.test(c) ||
+    /^github\.event\.pull_request(?:\.number)?$/.test(c) ||
+    /^github\.event\.pull_request(?:\.number)?\s*!=\s*(?:null|''|"")$/.test(c)
+  ) {
+    return { pr: true, prTarget: true, push: false };
+  }
+  return { pr: false, prTarget: false, push: false };
+}
+
+function isDynamicCancelExpression(val: string, req: RequiredCancelEvents): boolean {
   const inner = val.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
-  return (
-    /^github\.event_name\s*==\s*['"]pull_request(?:_target)?['"]$/.test(inner) ||
-    /\bgithub\.event_name\s*==\s*['"]pull_request(?:_target)?['"]/.test(inner) && !/[!]/.test(inner.split('github.event_name')[0] ?? '') ||
-    /\bgithub\.event_name\s*!=\s*['"]push['"]/.test(inner) ||
-    /\bgithub\.ref\s*!=\s*['"]refs\/heads\/(?:main|master)['"]/.test(inner) ||
-    /\bstartsWith\s*\(\s*github\.ref\s*,\s*['"]refs\/pull\//.test(inner) ||
-    /^github\.event\.pull_request(?:\.number)?$/.test(inner) ||
-    /^github\.event\.pull_request(?:\.number)?\s*!=\s*(?:null|''|"")$/.test(inner)
-  );
+  if (!inner || inner.includes('&&')) return false;
+  const covered = { pr: false, prTarget: false, push: false };
+  for (const branch of inner.split('||')) {
+    const cov = exprCoverage(branch);
+    covered.pr ||= cov.pr;
+    covered.prTarget ||= cov.prTarget;
+    covered.push ||= cov.push;
+  }
+  if (req.needPr && !covered.pr) return false;
+  if (req.needPrTarget && !covered.prTarget) return false;
+  if (req.needPush && !covered.push) return false;
+  return req.needPr || req.needPrTarget || req.needPush;
 }
 
 const PER_RUN_GROUP_TOKEN_RE = /\bgithub\.(?:run_id|run_number|sha|event\.after|event\.pull_request\.head\.sha)\b/i;
@@ -77,7 +111,6 @@ function concurrencyGroupDeduplicatesRuns(group: string): boolean {
     if (!PER_RUN_GROUP_TOKEN_RE.test(expr)) continue;
     const branches = expr.split('||');
     const primary = branches[0] ?? '';
-    // Only safe when the per-run token is strictly a fallback after a stable PR/branch discriminator (e.g. pull_request.number || github.run_id).
     if (PER_RUN_GROUP_TOKEN_RE.test(primary) || !STABLE_SCOPE_TOKEN_RE.test(primary)) {
       return false;
     }
@@ -87,6 +120,7 @@ function concurrencyGroupDeduplicatesRuns(group: string): boolean {
 
 function concurrencyCancelsStaleRuns(
   conc: { group?: string; cancelInProgress?: boolean | string } | undefined,
+  req: RequiredCancelEvents,
 ): boolean {
   if (!conc || !conc.group || !conc.group.trim()) return false;
   if (!concurrencyGroupDeduplicatesRuns(conc.group)) return false;
@@ -94,7 +128,7 @@ function concurrencyCancelsStaleRuns(
   if (typeof conc.cancelInProgress === 'string') {
     const trimmed = conc.cancelInProgress.trim();
     if (trimmed === 'true') return true;
-    return isDynamicCancelExpression(trimmed);
+    return isDynamicCancelExpression(trimmed, req);
   }
   return false;
 }
@@ -120,7 +154,8 @@ export function runCi06Static(ctx: StaticCheckContext): { summary: CheckSummary;
       continue;
     }
 
-    const activePr = hasActivePrTrigger(wf.triggers);
+    const prEvents = activePrTriggerEvents(wf.triggers);
+    const activePr = prEvents.hasPr || prEvents.hasPrTarget;
     const pushKind = classifyPushTrigger(wf.triggers);
     const hasMergeGroup = 'merge_group' in wf.triggers;
     const isDeploy = isDeployOrReleaseWorkflow(wf);
@@ -130,9 +165,14 @@ export function runCi06Static(ctx: StaticCheckContext): { summary: CheckSummary;
     }
     if (!activePr && isDeploy) continue;
 
+    const reqEvents: RequiredCancelEvents = {
+      needPr: prEvents.hasPr,
+      needPrTarget: prEvents.hasPrTarget,
+      needPush: !activePr && (pushKind === 'branchless' || pushKind === 'feature_branches'),
+    };
     const jobList = Object.values(wf.jobs);
-    const allJobsCancel = jobList.length > 0 && jobList.every((j) => concurrencyCancelsStaleRuns(j.concurrency));
-    if (concurrencyCancelsStaleRuns(wf.concurrency) || allJobsCancel) continue;
+    const allJobsCancel = jobList.length > 0 && jobList.every((j) => concurrencyCancelsStaleRuns(j.concurrency, reqEvents));
+    if (concurrencyCancelsStaleRuns(wf.concurrency, reqEvents) || allJobsCancel) continue;
 
     const hasAnyConcurrency = Boolean(wf.concurrency?.group) || jobList.some((j) => Boolean(j.concurrency?.group));
     const needsDynamic = isDeploy || hasMergeGroup || pushKind === 'default_only' || pushKind === 'branchless';

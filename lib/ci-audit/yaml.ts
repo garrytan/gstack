@@ -78,7 +78,7 @@ function checkAliasSafety(rawText: string): void {
       blockIndent = null;
     }
     const clean = stripYamlComments(rawLine);
-    if (/:\s*[|>][+-]?\d*\s*$/.test(clean)) {
+    if (/:\s*[|>](?:[+-]\d*|\d+[+-]?)\s*$/.test(clean)) {
       blockIndent = indent;
     }
 
@@ -98,7 +98,7 @@ function checkAliasSafety(rawText: string): void {
     if (aliasCount > MAX_YAML_ALIASES) {
       throw new Error(`YAML exceeds alias limit (${MAX_YAML_ALIASES})`);
     }
-    if (chainedAliases > 16 || (anchorCount >= 4 && aliasCount >= anchorCount * 3)) {
+    if (chainedAliases >= 12) {
       throw new Error('YAML alias expansion pattern rejected as potential alias bomb');
     }
   }
@@ -222,6 +222,52 @@ function extractQuotedRunnerLiterals(exprText: string): string[] {
   return [...found];
 }
 
+function expandReachableMatrixCombos(matrixObj: Record<string, unknown>, targetKey: string): Record<string, unknown>[] | null {
+  const axes: Array<[string, unknown[]]> = [];
+  let total = 1;
+  for (const [k, v] of Object.entries(matrixObj)) {
+    if (k === 'include' || k === 'exclude') continue;
+    if (!Array.isArray(v)) continue;
+    axes.push([k, v]);
+    total *= Math.max(v.length, 1);
+  }
+  if (axes.length === 0 || !axes.some(([k]) => k === targetKey) || total > 256) return null;
+
+  let combos: Record<string, unknown>[] = [{}];
+  for (const [axisKey, values] of axes) {
+    const next: Record<string, unknown>[] = [];
+    for (const combo of combos) {
+      for (const val of values) {
+        next.push({ ...combo, [axisKey]: val });
+      }
+    }
+    combos = next;
+  }
+
+  const excludes = Array.isArray(matrixObj.exclude)
+    ? matrixObj.exclude.filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object' && !Array.isArray(e)))
+    : [];
+  if (excludes.length > 0) {
+    combos = combos.filter((combo) =>
+      !excludes.some((ex) => {
+        const entries = Object.entries(ex);
+        return entries.length > 0 && entries.every(([k, v]) => combo[k] === v);
+      }),
+    );
+  }
+  return combos;
+}
+
+function collectMatrixStringValue(val: unknown, out: Set<string>): boolean {
+  if (typeof val !== 'string') return false;
+  if (val.includes('${{')) {
+    for (const lit of extractQuotedRunnerLiterals(val)) out.add(lit);
+    return true;
+  }
+  out.add(val.trim());
+  return false;
+}
+
 function extractMatrixValues(
   matrixObj: Record<string, unknown> | undefined,
   key: string,
@@ -229,33 +275,38 @@ function extractMatrixValues(
   if (!matrixObj || typeof matrixObj !== 'object') return null;
   const out = new Set<string>();
   let unresolved = false;
-  const direct = matrixObj[key];
-  if (Array.isArray(direct)) {
-    for (const v of direct) {
-      if (typeof v !== 'string') continue;
-      if (v.includes('${{')) {
-        unresolved = true;
-        for (const lit of extractQuotedRunnerLiterals(v)) out.add(lit);
-      } else {
-        out.add(v.trim());
+
+  const combos = expandReachableMatrixCombos(matrixObj, key);
+  if (combos !== null) {
+    for (const combo of combos) {
+      if (collectMatrixStringValue(combo[key], out)) unresolved = true;
+    }
+  } else {
+    const direct = matrixObj[key];
+    const singleAxisExcluded = new Set<unknown>();
+    if (Array.isArray(matrixObj.exclude)) {
+      for (const ex of matrixObj.exclude) {
+        if (ex && typeof ex === 'object' && !Array.isArray(ex)) {
+          const entries = Object.entries(ex as Record<string, unknown>);
+          if (entries.length === 1 && entries[0]![0] === key) singleAxisExcluded.add(entries[0]![1]);
+        }
       }
     }
-  } else if (typeof direct === 'string' && direct.includes('${{')) {
-    unresolved = true;
-    for (const lit of extractQuotedRunnerLiterals(direct)) out.add(lit);
+    if (Array.isArray(direct)) {
+      for (const v of direct) {
+        if (singleAxisExcluded.has(v)) continue;
+        if (collectMatrixStringValue(v, out)) unresolved = true;
+      }
+    } else if (collectMatrixStringValue(direct, out)) {
+      unresolved = true;
+    }
   }
+
   const inc = matrixObj.include;
   if (Array.isArray(inc)) {
     for (const entry of inc) {
-      if (entry && typeof entry === 'object') {
-        const val = (entry as Record<string, unknown>)[key];
-        if (typeof val !== 'string') continue;
-        if (val.includes('${{')) {
-          unresolved = true;
-          for (const lit of extractQuotedRunnerLiterals(val)) out.add(lit);
-        } else {
-          out.add(val.trim());
-        }
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        if (collectMatrixStringValue((entry as Record<string, unknown>)[key], out)) unresolved = true;
       }
     }
   }

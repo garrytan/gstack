@@ -1,11 +1,4 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {
-  SafeReportRootError,
-  assertOwnedPath,
-  assertSafeReportRoot,
-  readRegularFileBounded,
-} from '../../safe-report-root';
 import { spawnSync } from '../../spawn-sync';
 import {
   OFFLINE_GIT_FLAGS,
@@ -16,6 +9,12 @@ import {
   resolveThresholds,
 } from '../config';
 import { RATES_AS_OF } from '../pricing';
+import {
+  compareAscii,
+  discoverGitRefSources,
+  discoverWorktreeSources,
+  type DiscoveredSources,
+} from '../sources';
 import {
   CI_AUDIT_SCHEMA_VERSION,
   CiAuditError,
@@ -29,7 +28,6 @@ import {
   type ReportCounts,
   type WorkflowParseFailure,
 } from '../types';
-import { MAX_WORKFLOW_BYTES, parseWorkflowYaml, type ParsedWorkflow } from '../yaml';
 import { runCi01Static, type StaticCheckContext } from './ci01-premium-labels';
 import { runCi03cStatic } from './ci03c-volatile-cache';
 import { runCi04Static } from './ci04-soak-paid-runner';
@@ -37,314 +35,6 @@ import { runCi05Static } from './ci05-free-runner-candidates';
 import { runCi06Static } from './ci06-concurrency';
 import { runCi08Static } from './ci08-cost-scripts';
 import { runCi09aStatic, runCi09cStatic } from './ci09-ephemeral-vms';
-
-const SCRIPT_DIRS = ['.github/scripts', 'bin', 'lib', 'scripts'] as const;
-const SCRIPT_EXTS = new Set(['.ts', '.js', '.mjs', '.cjs', '.sh', '.bash', '.py', '']);
-const MAX_SCRIPT_BYTES = 512 * 1024;
-const MAX_TOTAL_SCRIPT_BYTES = 32 * 1024 * 1024;
-const MAX_SCRIPTS_SCANNED = 10_000;
-const GIT_BATCH_MAX_FILES = 100;
-const GIT_BATCH_MAX_BYTES = 8 * 1024 * 1024;
-
-interface DiscoveredSources {
-  workflows: ParsedWorkflow[];
-  workflowsDiscovered: number;
-  workflowsFailed: WorkflowParseFailure[];
-  scriptFiles: Array<{ relPath: string; content: string }>;
-  skippedScripts: string[];
-}
-
-interface GitTreeBlob {
-  relPosix: string;
-  oid: string;
-  size: number;
-}
-
-function compareAscii(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function toPosix(rel: string): string {
-  return rel.split(path.sep).join('/');
-}
-
-function isExcludedScriptPath(relPosix: string): boolean {
-  const parts = relPosix.split('/');
-  if (parts.some((p) => p === 'test' || p === 'tests' || p === '__tests__' || p === 'node_modules' || p === 'dist' || p === 'fixtures' || p === '.git')) {
-    return true;
-  }
-  if (relPosix.startsWith('lib/ci-audit/')) return true;
-  if (/\.(?:test|spec)\.[a-z0-9]+$/i.test(relPosix)) return true;
-  return false;
-}
-
-function isEligibleScriptPath(relPosix: string): boolean {
-  if (isExcludedScriptPath(relPosix)) return false;
-  const ext = path.extname(relPosix).toLowerCase();
-  if (!SCRIPT_EXTS.has(ext)) return false;
-  if (ext === '' && !relPosix.startsWith('bin/')) return false;
-  return true;
-}
-
-function isWorkflowFile(relPosix: string): boolean {
-  return /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(relPosix);
-}
-
-function collectWorktreeScriptPaths(
-  safeRoot: string,
-  dirAbs: string,
-  out: Array<{ relPosix: string; fullPath: string }>,
-  skippedScripts: string[],
-): void {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dirAbs, { withFileTypes: true });
-  } catch {
-    skippedScripts.push(toPosix(path.relative(safeRoot, dirAbs)));
-    return;
-  }
-  entries.sort((a, b) => compareAscii(a.name, b.name));
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    const full = path.join(dirAbs, entry.name);
-    const relPosix = toPosix(path.relative(safeRoot, full));
-    if (isExcludedScriptPath(relPosix)) continue;
-    if (entry.isDirectory()) {
-      collectWorktreeScriptPaths(safeRoot, full, out, skippedScripts);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    if (!isEligibleScriptPath(relPosix)) continue;
-    out.push({ relPosix, fullPath: full });
-  }
-}
-
-function discoverWorktreeSources(repoRoot: string): DiscoveredSources {
-  let safeRoot: string;
-  try {
-    safeRoot = assertSafeReportRoot(repoRoot);
-  } catch (err) {
-    throw new CiAuditError('CI_AUDIT_UNSAFE_OUTPUT_PATH', 2, (err as Error).message);
-  }
-
-  const workflows: ParsedWorkflow[] = [];
-  const workflowsFailed: WorkflowParseFailure[] = [];
-  let workflowsDiscovered = 0;
-
-  const wfDir = path.join(safeRoot, '.github', 'workflows');
-  if (fs.existsSync(wfDir)) {
-    try {
-      assertOwnedPath(safeRoot, wfDir);
-      const entries = fs.readdirSync(wfDir, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
-      for (const entry of entries) {
-        if (!/\.ya?ml$/i.test(entry.name)) continue;
-        const full = path.join(wfDir, entry.name);
-        const relPosix = `.github/workflows/${entry.name}`;
-        workflowsDiscovered++;
-        try {
-          const safeFile = assertOwnedPath(safeRoot, full);
-          const read = readRegularFileBounded(safeFile, MAX_WORKFLOW_BYTES);
-          if (read.oversize) {
-            throw new Error(`Workflow exceeds ${MAX_WORKFLOW_BYTES} byte limit`);
-          }
-          workflows.push(parseWorkflowYaml(relPosix, read.data.toString('utf8')));
-        } catch (err) {
-          workflowsFailed.push({
-            file: relPosix,
-            error: err instanceof SafeReportRootError ? err.message : (err as Error).message,
-          });
-        }
-      }
-    } catch (err) {
-      workflowsFailed.push({
-        file: '.github/workflows',
-        error: (err as Error).message,
-      });
-    }
-  }
-
-  const candidates: Array<{ relPosix: string; fullPath: string }> = [];
-  const skippedScripts: string[] = [];
-  for (const sub of SCRIPT_DIRS) {
-    const dirAbs = path.join(safeRoot, sub);
-    if (!fs.existsSync(dirAbs)) continue;
-    try {
-      assertOwnedPath(safeRoot, dirAbs);
-      collectWorktreeScriptPaths(safeRoot, dirAbs, candidates, skippedScripts);
-    } catch {
-      skippedScripts.push(sub);
-    }
-  }
-  candidates.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
-
-  const bounded = candidates.slice(0, MAX_SCRIPTS_SCANNED);
-  for (let i = MAX_SCRIPTS_SCANNED; i < candidates.length; i++) {
-    skippedScripts.push(candidates[i]!.relPosix);
-  }
-
-  const scriptFiles: Array<{ relPath: string; content: string }> = [];
-  let totalScriptBytes = 0;
-  for (const item of bounded) {
-    try {
-      const read = readRegularFileBounded(item.fullPath, MAX_SCRIPT_BYTES);
-      if (read.oversize || totalScriptBytes + read.data.length > MAX_TOTAL_SCRIPT_BYTES) {
-        skippedScripts.push(item.relPosix);
-        continue;
-      }
-      totalScriptBytes += read.data.length;
-      scriptFiles.push({ relPath: item.relPosix, content: read.data.toString('utf8') });
-    } catch {
-      skippedScripts.push(item.relPosix);
-    }
-  }
-
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts };
-}
-
-function readGitBlobsBatch(absRoot: string, blobs: GitTreeBlob[]): Map<string, string> {
-  const out = new Map<string, string>();
-  const env = offlineGitEnv();
-  let idx = 0;
-  while (idx < blobs.length) {
-    const chunk: GitTreeBlob[] = [];
-    let chunkBytes = 0;
-    while (idx < blobs.length && chunk.length < GIT_BATCH_MAX_FILES) {
-      const next = blobs[idx]!;
-      if (chunk.length > 0 && chunkBytes + next.size > GIT_BATCH_MAX_BYTES) break;
-      chunk.push(next);
-      chunkBytes += next.size;
-      idx++;
-    }
-    const input = chunk.map((b) => b.oid).join('\n') + '\n';
-    const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'cat-file', '--batch'], {
-      input,
-      env,
-      timeout: 30_000,
-      maxBuffer: Math.max(chunkBytes + chunk.length * 128 + 65_536, 1024 * 1024),
-    });
-    if (res.status !== 0 || res.error) {
-      const stderr = res.stderr ? res.stderr.toString('utf8').trim() : '';
-      throw new CiAuditError(
-        'CI_AUDIT_BASE_REF_MISSING',
-        2,
-        'git cat-file --batch failed while reading local base objects (partial clone objects may be missing locally)',
-        stderr || res.error?.message,
-      );
-    }
-    const buf = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout ?? '', 'utf8');
-    let offset = 0;
-    for (const blob of chunk) {
-      const nl = buf.indexOf(0x0a, offset);
-      if (nl < 0) break;
-      const header = buf.subarray(offset, nl).toString('utf8');
-      offset = nl + 1;
-      const parts = header.split(' ');
-      if (parts[1] === 'missing') continue;
-      const byteLen = Number.parseInt(parts[2] ?? '', 10);
-      if (!Number.isFinite(byteLen) || offset + byteLen > buf.length) break;
-      out.set(blob.relPosix, buf.subarray(offset, offset + byteLen).toString('utf8'));
-      offset += byteLen + 1;
-    }
-  }
-  return out;
-}
-
-function discoverGitRefSources(repoRoot: string, ref: string): DiscoveredSources {
-  const absRoot = path.resolve(repoRoot);
-  const lsRes = spawnSync(
-    'git',
-    [...OFFLINE_GIT_FLAGS, '-C', absRoot, 'ls-tree', '-r', '-l', '-z', ref, '--', '.github/workflows', ...SCRIPT_DIRS],
-    { encoding: 'utf8', env: offlineGitEnv(), timeout: 20_000, maxBuffer: 8 * 1024 * 1024 },
-  );
-  if (lsRes.status !== 0 || lsRes.error) {
-    throw new CiAuditError(
-      'CI_AUDIT_BASE_REF_MISSING',
-      2,
-      `Could not list local files at base ref "${ref}"`,
-      lsRes.stderr?.trim() || lsRes.error?.message,
-    );
-  }
-
-  const workflowBlobs: GitTreeBlob[] = [];
-  const scriptCandidates: GitTreeBlob[] = [];
-  const workflowsFailed: WorkflowParseFailure[] = [];
-  const skippedScripts: string[] = [];
-  let workflowsDiscovered = 0;
-
-  for (const record of lsRes.stdout.split('\0')) {
-    if (!record) continue;
-    const tabIdx = record.indexOf('\t');
-    if (tabIdx < 0) continue;
-    const meta = record.slice(0, tabIdx).trim().split(/\s+/);
-    const relPosix = record.slice(tabIdx + 1);
-    const mode = meta[0];
-    const objType = meta[1];
-    const oid = meta[2];
-    const size = Number.parseInt(meta[3] ?? '', 10);
-    if (!oid || !Number.isFinite(size)) continue;
-
-    if (isWorkflowFile(relPosix)) {
-      workflowsDiscovered++;
-      if (objType !== 'blob' || mode === '120000') {
-        workflowsFailed.push({ file: relPosix, error: `Unsupported git object mode ${mode ?? 'unknown'}` });
-        continue;
-      }
-      if (size > MAX_WORKFLOW_BYTES) {
-        workflowsFailed.push({ file: relPosix, error: `Workflow exceeds ${MAX_WORKFLOW_BYTES} byte limit` });
-        continue;
-      }
-      workflowBlobs.push({ relPosix, oid, size });
-      continue;
-    }
-
-    if (objType !== 'blob' || mode === '120000') continue;
-    if (!isEligibleScriptPath(relPosix)) continue;
-    if (size > MAX_SCRIPT_BYTES) {
-      skippedScripts.push(relPosix);
-      continue;
-    }
-    scriptCandidates.push({ relPosix, oid, size });
-  }
-
-  workflowBlobs.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
-  scriptCandidates.sort((a, b) => compareAscii(a.relPosix, b.relPosix));
-
-  const boundedScripts: GitTreeBlob[] = [];
-  let totalScriptBytes = 0;
-  for (let i = 0; i < scriptCandidates.length; i++) {
-    const sc = scriptCandidates[i]!;
-    if (boundedScripts.length >= MAX_SCRIPTS_SCANNED || totalScriptBytes + sc.size > MAX_TOTAL_SCRIPT_BYTES) {
-      skippedScripts.push(sc.relPosix);
-      continue;
-    }
-    totalScriptBytes += sc.size;
-    boundedScripts.push(sc);
-  }
-
-  const contents = readGitBlobsBatch(absRoot, [...workflowBlobs, ...boundedScripts]);
-  const workflows: ParsedWorkflow[] = [];
-  for (const wf of workflowBlobs) {
-    const raw = contents.get(wf.relPosix);
-    if (raw === undefined) {
-      workflowsFailed.push({ file: wf.relPosix, error: 'git cat-file did not return local blob' });
-      continue;
-    }
-    try {
-      workflows.push(parseWorkflowYaml(wf.relPosix, raw));
-    } catch (err) {
-      workflowsFailed.push({ file: wf.relPosix, error: (err as Error).message });
-    }
-  }
-
-  const scriptFiles: Array<{ relPath: string; content: string }> = [];
-  for (const sc of boundedScripts) {
-    const raw = contents.get(sc.relPosix);
-    if (raw !== undefined) scriptFiles.push({ relPath: sc.relPosix, content: raw });
-    else skippedScripts.push(sc.relPosix);
-  }
-
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts };
-}
 
 function executeStaticChecks(
   repoRoot: string,
@@ -428,7 +118,7 @@ function effectiveFindingRank(f: Finding): number {
 }
 
 function findingJobScope(f: Finding): string | null {
-  const m = f.fingerprint.match(/^[^:]+:([^:]+:jobs.[^:]+):/);
+  const m = f.fingerprint.match(/^[^:]+:([^:]+:jobs\.[^:]+):/);
   return m ? m[1]! : null;
 }
 
@@ -489,7 +179,6 @@ function diffActiveFindings(
     (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint),
   );
 
-  // Detect jobs that traded a literal base CI-01/CI-04 finding for an unverified_dynamic runner on head
   const headDynamicJobs = new Set<string>();
   for (const hf of headActive) {
     if (hf.status === 'unverified_dynamic') {
@@ -595,6 +284,16 @@ function resolveDefaultBaseRef(repoRoot: string, requestedBase?: string): string
   );
   if (verify.status === 0) return candidate;
 
+  const stderr = (verify.stderr ?? '').trim();
+  if (verify.error || (stderr && !/needed a single revision|unknown revision|not a valid object name/i.test(stderr))) {
+    throw new CiAuditError(
+      'CI_AUDIT_BASE_REF_MISSING',
+      2,
+      `git failed while resolving base ref "${candidate}": ${stderr || verify.error?.message || 'unknown error'}`,
+      stderr || verify.error?.message,
+    );
+  }
+
   const branchName = candidate.replace(/^origin\//, '').replace(/^HEAD$/, 'main');
   const fetchCmd = `git fetch --no-tags --depth=1 origin refs/heads/${branchName}:refs/remotes/origin/${branchName}`;
   throw new CiAuditError(
@@ -650,7 +349,30 @@ export function runDiffAudit(opts: DiffAuditOptions): { report: AuditReport; exi
   const headRaw = executeStaticChecks(opts.repoRoot, headSources, baseConfig, todayIsoDate);
 
   const baseEvaluated = applyWaivers(baseRaw.findings, baseConfig, todayIsoDate, opts.noWaivers);
-  const headEvaluated = applyWaivers(headRaw.findings, baseConfig, todayIsoDate, opts.noWaivers);
+
+  // Never allow a base waiver granted at a lower severity to silence a head severity upgrade on the same fingerprint
+  const baseMaxRankByFp = new Map<string, number>();
+  for (const bf of baseRaw.findings) {
+    const r = effectiveFindingRank(bf);
+    const prev = baseMaxRankByFp.get(bf.fingerprint);
+    if (prev === undefined || r > prev) baseMaxRankByFp.set(bf.fingerprint, r);
+  }
+  const headWaivable: Finding[] = [];
+  const headUpgradedUnwaivable: Finding[] = [];
+  for (const hf of headRaw.findings) {
+    const baseMax = baseMaxRankByFp.get(hf.fingerprint);
+    if (baseMax !== undefined && effectiveFindingRank(hf) > baseMax) {
+      headUpgradedUnwaivable.push(hf);
+    } else {
+      headWaivable.push(hf);
+    }
+  }
+  const headWaivedEval = applyWaivers(headWaivable, baseConfig, todayIsoDate, opts.noWaivers);
+  const headEvaluated = {
+    active: [...headWaivedEval.active, ...headUpgradedUnwaivable],
+    waived: headWaivedEval.waived,
+    expired: headWaivedEval.expired,
+  };
 
   const headUncoveredPaths = new Set<string>([
     ...headSources.workflowsFailed.map((w) => w.file),

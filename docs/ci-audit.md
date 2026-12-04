@@ -119,7 +119,7 @@ In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a base
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Pass (complete run with zero findings `>= --fail-on`, or `--allow-partial`) |
+| `0` | Pass (complete run with zero findings `>= --fail-on`; `--allow-partial` converts exit `4` into the normal `0`/`1` verdict) |
 | `1` | Findings meeting or exceeding `--fail-on` |
 | `2` | Input error (bad arguments, invalid config, missing base ref, unsafe path, or `CI_AUDIT_RUN_UNAVAILABLE`) |
 | `3` | Dependency or API error (reserved for live API modes) |
