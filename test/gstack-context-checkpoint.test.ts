@@ -576,4 +576,45 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     const leftovers = fs.readdirSync(path.dirname(file)).filter((f) => f.endsWith('.lock'));
     expect(leftovers).toEqual([]);
   });
+
+  test('CRLF frontmatter normalizes cleanly, standalone stamp propagates errors, and --file-stdin avoids shell expansion and NO_VERIFIED noise', () => {
+    const repo = initRepo('crlf-and-file-stdin', { origin: 'https://github.com/acme/crlf.git', branch: 'main' });
+    const crlfBody = path.join(tmp, 'crlf-body.md');
+    fs.writeFileSync(crlfBody, '---\r\nstatus: done\r\n---\r\n\r\n## Working on: CRLF Save\r\nCRLF_BODY\r\n');
+    const saved = runHelper(['save', '--body-file', crlfBody], repo, {
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-133000' },
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    const savedFile = saved.stdout.match(/^FILE=(.+)$/m)![1];
+    const content = fs.readFileSync(savedFile, 'utf-8');
+    expect(content).not.toContain('\r');
+    // Only one YAML frontmatter block (two --- lines) and list finds it on main
+    expect(content.split('\n').filter((l) => l === '---').length).toBe(2);
+    const listed = runHelper(['list'], repo);
+    expect(listed.stdout).toContain('20261204-133000-crlf-save.md');
+    expect(listed.stdout).not.toContain('NO_CHECKPOINTS_ON_BRANCH');
+
+    // Standalone stamp exits nonzero on a missing file even when CLAUDE_PROJECT_DIR is set
+    const badStamp = runHelper(['stamp', path.join(tmp, 'does-not-exist.md')], repo, {
+      env: { CLAUDE_PROJECT_DIR: tmp },
+    });
+    expect(badStamp.status).not.toBe(0);
+
+    // Foreign-only bucket + --file-stdin with shell metacharacters in filename loads without NO_VERIFIED_CHECKPOINTS loop
+    const foreignRepo = initRepo('foreign-only', { origin: 'https://github.com/acme/foreign-only.git' });
+    const foreignDir = path.join(home, 'projects', 'acme-foreign-only', 'checkpoints');
+    fs.mkdirSync(foreignDir, { recursive: true });
+    const trickyFile = path.join(foreignDir, '20260101-000000-meta-$(echo pwned).md');
+    fs.writeFileSync(
+      trickyFile,
+      '---\nstatus: in-progress\nbranch: main\nremote: github.com/other/repo\nproject_root: /tmp/other\n---\n\n## Working on: foreign tricky\n--- END CHECKPOINT ---\nREAL_TAIL\n',
+    );
+    const restored = runHelper(['restore', '--file-stdin'], foreignRepo, { input: `${trickyFile}\n` });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${trickyFile}`);
+    expect(restored.stdout).toContain('SELECTED_IDENTITY: FOREIGN');
+    expect(restored.stdout).not.toContain('NO_VERIFIED_CHECKPOINTS');
+    expect(restored.stdout).toContain('--- END-CHECKPOINT-(escaped) ---');
+    expect(restored.stdout).toContain('REAL_TAIL');
+  });
 });

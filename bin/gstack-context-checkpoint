@@ -12,13 +12,14 @@
 #   stamp <file>                               Stamp project identity + HEAD on an existing file.
 #   duration                                   Print SESSION_DURATION_S=<seconds|unknown>.
 #   head-check <file>                          Compare checkpoint frontmatter head: with current HEAD.
-#   restore [--no-read] [--fragment <q> | --fragment-stdin] [--file <path>]
+#   restore [--no-read] [--fragment <q> | --fragment-stdin] [--file <path> | --file-stdin]
 #                                              Discover & verify checkpoints (current branch first,
 #                                              cross-branch fallback), check HEAD drift, and print
 #                                              the selected checkpoint body in one call.
 #   list [--all]                               List saved checkpoints (current branch or --all),
 #                                              matching restore's verified candidate numbering.
 
+BASH_COMPAT=50
 set -uo pipefail
 
 _BIN=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
@@ -35,7 +36,9 @@ _current_branch() {
 }
 
 _sanitize() {
-  sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' -e 's/^SESSION_ID:/SESSION-ID-(stripped):/'
+  sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' \
+      -e 's/^SESSION_ID:/SESSION-ID-(stripped):/' \
+      -e 's/^--- END CHECKPOINT ---$/--- END-CHECKPOINT-(escaped) ---/'
 }
 
 _require_arg() {
@@ -361,7 +364,8 @@ case "$MODE" in
   stamp)
     FILE="${1:-}"
     [ -n "$FILE" ] || { echo "usage: gstack-context-checkpoint stamp <file>" >&2; exit 2; }
-    "$_BIN/gstack-slug" --stamp-checkpoint "$FILE" && echo "STAMPED"
+    "$_BIN/gstack-slug" --stamp-checkpoint "$FILE" || exit $?
+    echo "STAMPED"
     [ -z "${CLAUDE_PROJECT_DIR:-}" ] || "$_BIN/gstack-slug" --point-from "$CLAUDE_PROJECT_DIR" "$FILE" 2>/dev/null || true
     ;;
 
@@ -439,13 +443,13 @@ case "$MODE" in
         echo "gstack-context-checkpoint: unreadable --body-file: $BODY_FILE" >&2
         exit 2
       fi
-      cat "$BODY_FILE" > "$BODY_TMP" || { echo "gstack-context-checkpoint: failed reading $BODY_FILE" >&2; exit 1; }
+      tr -d '\r' < "$BODY_FILE" > "$BODY_TMP" || { echo "gstack-context-checkpoint: failed reading $BODY_FILE" >&2; exit 1; }
     else
       if [ -t 0 ]; then
         echo "gstack-context-checkpoint: empty checkpoint body (pipe body on stdin or pass --body-file)" >&2
         exit 2
       fi
-      cat > "$BODY_TMP" || { echo "gstack-context-checkpoint: failed reading checkpoint body from stdin" >&2; exit 1; }
+      tr -d '\r' > "$BODY_TMP" || { echo "gstack-context-checkpoint: failed reading checkpoint body from stdin" >&2; exit 1; }
     fi
 
     if ! grep -q '[^[:space:]]' "$BODY_TMP" 2>/dev/null; then
@@ -460,10 +464,12 @@ case "$MODE" in
     RAW="${RAW:-untitled}"
     _compute_save_path "$RAW"
 
-    MOD_FILES=$(git status --short 2>/dev/null | sed 's/^...//; s/.* -> //' | grep -v '^[[:space:]]*$' | head -30 || true)
+    ALL_MOD_FILES=$(git status --short 2>/dev/null | sed 's/^...//; s/.* -> //' | grep -v '^[[:space:]]*$' || true)
     MOD_COUNT=0
-    if [ -n "$MOD_FILES" ]; then
-      MOD_COUNT=$(printf '%s\n' "$MOD_FILES" | wc -l | tr -d ' ')
+    MOD_FILES=""
+    if [ -n "$ALL_MOD_FILES" ]; then
+      MOD_COUNT=$(printf '%s\n' "$ALL_MOD_FILES" | wc -l | tr -d ' ')
+      MOD_FILES=$(printf '%s\n' "$ALL_MOD_FILES" | head -30)
     fi
 
     FIRST_LINE=$(head -n 1 "$BODY_TMP" 2>/dev/null | tr -d '\r' || true)
@@ -538,8 +544,9 @@ case "$MODE" in
       _try=0
       while [ "$_try" -lt 16 ]; do
         [ "$_try" -eq 0 ] || _compute_save_path "$RAW" 1
-        LOCK_FILE="${CHECKPOINT_DIR}/.$(basename "$FILE").lock"
-        if ( set -o noclobber; : > "$LOCK_FILE" ) 2>/dev/null; then
+        CAND_LOCK="${CHECKPOINT_DIR}/.$(basename "$FILE").lock"
+        if ( set -o noclobber; : > "$CAND_LOCK" ) 2>/dev/null; then
+          LOCK_FILE="$CAND_LOCK"
           if [ ! -e "$FILE" ] && mv "$OUT_TMP" "$FILE" 2>/dev/null; then
             PUBLISHED=1
             rm -f "$LOCK_FILE"
@@ -576,6 +583,7 @@ case "$MODE" in
     NO_READ=0
     FRAG="${FRAGMENT:-}"
     FRAG_STDIN=0
+    FILE_STDIN=0
     EXPLICIT_FILE=""
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -583,16 +591,28 @@ case "$MODE" in
         --fragment) _require_arg "$1" $#; FRAG="$2"; shift 2 ;;
         --fragment-stdin) FRAG_STDIN=1; shift ;;
         --file) _require_arg "$1" $#; EXPLICIT_FILE="$2"; shift 2 ;;
+        --file-stdin) FILE_STDIN=1; shift ;;
         -*) echo "gstack-context-checkpoint restore: unknown option $1" >&2; exit 2 ;;
         *) [ -z "$FRAG" ] && FRAG="$1"; shift ;;
       esac
     done
+    if [ "$FRAG_STDIN" -eq 1 ] && [ "$FILE_STDIN" -eq 1 ]; then
+      echo "gstack-context-checkpoint restore: cannot combine --fragment-stdin and --file-stdin" >&2
+      exit 2
+    fi
     if [ "$FRAG_STDIN" -eq 1 ]; then
       if [ -t 0 ]; then
         echo "gstack-context-checkpoint restore: --fragment-stdin requires stdin" >&2
         exit 2
       fi
       FRAG=$(cat | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | head -n 1)
+    fi
+    if [ "$FILE_STDIN" -eq 1 ]; then
+      if [ -t 0 ]; then
+        echo "gstack-context-checkpoint restore: --file-stdin requires stdin" >&2
+        exit 2
+      fi
+      EXPLICIT_FILE=$(cat | tr -d '\r' | head -n 1)
     fi
 
     _resolve_project_identity
@@ -612,35 +632,36 @@ case "$MODE" in
 
     NEWER_TASK_LINES=""
     VERIFIED_FILES=""
-    if [ "$IDENTITY_STATE" = "EMPTY" ]; then
-      echo "NO_CHECKPOINTS"
-    elif [ "$IDENTITY_STATE" = "FAILED" ]; then
-      echo "IDENTITY_CHECK_FAILED"
-      printf '%s\n' "$UNVERIFIED_LINES" | head -20
-    else
-      if [ -n "$VERIFIED_ALL" ]; then
-        VERIFIED_FILES=$(printf '%s\n' "$VERIFIED_ALL" | head -20)
-        printf '%s\n' "$VERIFIED_FILES"
-        NEWER_TASK_LINES=$(printf '%s\n' "$VERIFIED_ALL" | "$_BIN/gstack-slug" --newer-task "$CURRENT_BRANCH" 2>/dev/null || true)
-        [ -z "$NEWER_TASK_LINES" ] || printf '%s\n' "$NEWER_TASK_LINES"
-      else
-        echo "NO_VERIFIED_CHECKPOINTS"
-      fi
-      PREFIXED_OUT=""
-      [ -z "$ROOT_DIFFERS_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
-}${ROOT_DIFFERS_LINES}"
-      [ -z "$FOREIGN_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
-}${FOREIGN_LINES}"
-      [ -z "$UNVERIFIED_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
-}${UNVERIFIED_LINES}"
-      [ -z "$PREFIXED_OUT" ] || printf '%s\n' "$PREFIXED_OUT" | head -40
-      if [ "$FOREIGN_N" -gt 0 ]; then
-        echo "SHARED_BUCKET: $FOREIGN_N checkpoint(s) here were saved by another project"
-      fi
-    fi
-
     BELOW_LINES=$("$_BIN/gstack-slug" --checkpoints-below 2>/dev/null || true)
-    [ -z "$BELOW_LINES" ] || printf '%s\n' "$BELOW_LINES"
+    if [ -z "$EXPLICIT_FILE" ]; then
+      if [ "$IDENTITY_STATE" = "EMPTY" ]; then
+        echo "NO_CHECKPOINTS"
+      elif [ "$IDENTITY_STATE" = "FAILED" ]; then
+        echo "IDENTITY_CHECK_FAILED"
+        printf '%s\n' "$UNVERIFIED_LINES" | head -20
+      else
+        if [ -n "$VERIFIED_ALL" ]; then
+          VERIFIED_FILES=$(printf '%s\n' "$VERIFIED_ALL" | head -20)
+          printf '%s\n' "$VERIFIED_FILES"
+          NEWER_TASK_LINES=$(printf '%s\n' "$VERIFIED_ALL" | "$_BIN/gstack-slug" --newer-task "$CURRENT_BRANCH" 2>/dev/null || true)
+          [ -z "$NEWER_TASK_LINES" ] || printf '%s\n' "$NEWER_TASK_LINES"
+        else
+          echo "NO_VERIFIED_CHECKPOINTS"
+        fi
+        PREFIXED_OUT=""
+        [ -z "$ROOT_DIFFERS_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
+}${ROOT_DIFFERS_LINES}"
+        [ -z "$FOREIGN_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
+}${FOREIGN_LINES}"
+        [ -z "$UNVERIFIED_LINES" ] || PREFIXED_OUT="${PREFIXED_OUT:+${PREFIXED_OUT}
+}${UNVERIFIED_LINES}"
+        [ -z "$PREFIXED_OUT" ] || printf '%s\n' "$PREFIXED_OUT" | head -40
+        if [ "$FOREIGN_N" -gt 0 ]; then
+          echo "SHARED_BUCKET: $FOREIGN_N checkpoint(s) here were saved by another project"
+        fi
+      fi
+      [ -z "$BELOW_LINES" ] || printf '%s\n' "$BELOW_LINES"
+    fi
 
     [ "$NO_READ" -eq 0 ] || exit 0
 
@@ -699,7 +720,10 @@ EOF
       # and UNVERIFIED so both numeric picks and fragment matches stay consistent.
       POOL_PATHS=""
       if [ -n "$VERIFIED_ALL" ]; then
-        POOL_PATHS=$(printf '%s\n' "$VERIFIED_ALL" | sed "s/^/OK${_TAB}/")
+        POOL_PATHS=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' -v f="$FOREIGN_N" '
+          $1 == "match" || ($1 == "unstamped" && f == 0) { print "OK\t" $2 }
+          $1 == "match-root" { print "ROOT_DIFFERS\t" $2 }
+        ')
       fi
       if [ -n "$BELOW_LINES" ]; then
         while IFS= read -r bl; do
@@ -850,7 +874,11 @@ EOF
       fi
     fi
 
-    _emit_selected "$FIRST_FILE" "OK"
+    FIRST_TAG="OK"
+    if printf '%s\n' "$ROOT_DIFFERS_LINES" | grep -qxF "ROOT_DIFFERS $FIRST_FILE"; then
+      FIRST_TAG="ROOT_DIFFERS"
+    fi
+    _emit_selected "$FIRST_FILE" "$FIRST_TAG"
     ;;
 
   list)

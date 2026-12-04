@@ -58,8 +58,10 @@ checkpoint body in one shot when unambiguous.
 
 Handle sentinel lines before any summary:
 - `NO_CHECKPOINTS` (and no `BELOW_CWD`/`POINTER`) → go to `## If no saved contexts exist`.
-- `NO_VERIFIED_CHECKPOINTS` or `IDENTITY_CHECK_FAILED` → never present any file as latest; say `"No checkpoint in this directory is verified as this project's"`, list `FOREIGN`/`UNVERIFIED` titles + `remote:`/`project_root:`, and ask via `AskUserQuestion`.
-- `AMBIGUOUS:` (`newer-task`, `below-cwd-or-pointer`, `no-branch-discriminator`, `multiple-fragment-matches`) → show competing options (title, branch, timestamp; for `BELOW_CWD`/`POINTER`, say `"Saved in {project_root}, below this directory."`, not a mismatch), recommend newest, ask via `AskUserQuestion`, then run `~/.claude/skills/gstack/bin/gstack-context-checkpoint restore --file "<chosen>"`.
+- `SELECTED_FILE:` takes precedence (apply any `SELECTED_IDENTITY:` banner below).
+- `NO_VERIFIED_CHECKPOINTS` / `IDENTITY_CHECK_FAILED` (no `SELECTED_FILE:`) → never present any file as latest; say `"No checkpoint in this directory is verified as this project's"`, list `FOREIGN`/`UNVERIFIED` titles + `remote:`/`project_root:`, and ask via `AskUserQuestion`.
+- `AMBIGUOUS:` (`newer-task`, `below-cwd-or-pointer`, `no-branch-discriminator`, `multiple-fragment-matches`) → show options (title, branch, timestamp; for `BELOW_CWD`/`POINTER` say `"Saved in {project_root}, below this directory."`), recommend newest, ask via `AskUserQuestion`, then pass the chosen path via `~/.claude/skills/gstack/bin/gstack-context-checkpoint restore --file-stdin` with a unique quoted heredoc delimiter absent from the path.
+- `FRAGMENT_NOT_FOUND:` / `FILE_NOT_FOUND:` → say none matched, list candidates, and ask; never load another file.
 - `SELECTED_IDENTITY: BELOW` → note `"Saved in {project_root}, below this directory."` (not a project mismatch).
 - `SELECTED_IDENTITY: FOREIGN`, `UNVERIFIED`, or `IDENTITY_CHECK_FAILED` → open with `"PROJECT MISMATCH: this checkpoint was saved by {remote/project_root or 'an unknown project'}, not this project ({PROJECT_IDENTITY})."`
 - Relay `SHARED_BUCKET`, `LEGACY_BUCKET`, and `ROOT_DIFFERS` (`"Saved from another checkout at {project_root}."`) concisely if printed.
