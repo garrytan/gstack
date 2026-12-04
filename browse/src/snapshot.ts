@@ -37,7 +37,7 @@ const INTERACTIVE_ROLES = new Set([
   'treeitem',
 ]);
 
-interface ParsedNode {
+export interface ParsedNode {
   indent: number;
   role: string;
   name: string | null;
@@ -70,6 +70,143 @@ export function parseSnapshotArgs(args: string[]): SnapshotOptions {
   return opts;
 }
 
+function unwrapYamlQuotedKey(str: string): { key: string; rest: string } | null {
+  const quote = str[0];
+  if (quote === "'") {
+    let key = '';
+    for (let i = 1; i < str.length; i++) {
+      if (str[i] === "'") {
+        if (str[i + 1] === "'") {
+          key += "'";
+          i++;
+          continue;
+        }
+        return { key, rest: str.slice(i + 1) };
+      }
+      key += str[i];
+    }
+    return null;
+  }
+
+  if (quote === '"') {
+    let key = '';
+    for (let i = 1; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '\\') {
+        if (i + 1 >= str.length) return null;
+        const next = str[++i];
+        switch (next) {
+          case '"': key += '"'; break;
+          case '\\': key += '\\'; break;
+          case '/': key += '/'; break;
+          case ' ': key += ' '; break;
+          case 'a': key += '\x07'; break;
+          case 'b': key += '\b'; break;
+          case 'e': key += '\x1b'; break;
+          case 'f': key += '\f'; break;
+          case 'n': key += '\n'; break;
+          case 'r': key += '\r'; break;
+          case 't': key += '\t'; break;
+          case 'v': key += '\v'; break;
+          case '0': key += '\0'; break;
+          case 'x': {
+            const hex = str.slice(i + 1, i + 3);
+            if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+            key += String.fromCharCode(parseInt(hex, 16));
+            i += 2;
+            break;
+          }
+          case 'u': {
+            const hex = str.slice(i + 1, i + 5);
+            if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+            key += String.fromCharCode(parseInt(hex, 16));
+            i += 4;
+            break;
+          }
+          case 'U': {
+            const hex = str.slice(i + 1, i + 9);
+            if (!/^[0-9a-fA-F]{8}$/.test(hex)) return null;
+            const cp = parseInt(hex, 16);
+            if (cp > 0x10ffff) return null;
+            key += String.fromCodePoint(cp);
+            i += 8;
+            break;
+          }
+          default:
+            return null;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        return { key, rest: str.slice(i + 1) };
+      }
+      key += ch;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function parseAriaKey(
+  input: string,
+  allowTrailingColon: boolean,
+): { role: string; name: string | null; props: string; children: string } | null {
+  const roleMatch = input.match(/^(\w+)/);
+  if (!roleMatch) return null;
+  const role = roleMatch[1];
+  let pos = role.length;
+
+  let name: string | null = null;
+  const nameWsMatch = input.slice(pos).match(/^(\s+)"/);
+  if (nameWsMatch) {
+    const startQuote = pos + nameWsMatch[1].length;
+    let endQuote = -1;
+    for (let i = startQuote + 1; i < input.length; i++) {
+      if (input[i] === '\\') {
+        i++;
+        continue;
+      }
+      if (input[i] === '"') {
+        endQuote = i;
+        break;
+      }
+    }
+    if (endQuote === -1) return null;
+    const rawJsonString = input.slice(startQuote, endQuote + 1);
+    const jsonSafe = rawJsonString.replace(
+      /[\x00-\x1f]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+    try {
+      name = JSON.parse(jsonSafe);
+    } catch {
+      name = input.slice(startQuote + 1, endQuote);
+    }
+    pos = endQuote + 1;
+  }
+
+  let props = '';
+  const propsMatch = input.slice(pos).match(/^\s+(\[[^\]]+\](?:\s+\[[^\]]+\])*)/);
+  if (propsMatch) {
+    props = propsMatch[1];
+    pos += propsMatch[0].length;
+  }
+
+  const tail = input.slice(pos);
+  if (allowTrailingColon) {
+    if (/^\s*$/.test(tail)) {
+      return { role, name, props, children: '' };
+    }
+    const colonMatch = tail.match(/^\s*:\s*(.*)$/);
+    if (!colonMatch) return null;
+    return { role, name, props, children: colonMatch[1].trim() };
+  }
+
+  if (!/^\s*$/.test(tail)) return null;
+  return { role, name, props, children: '' };
+}
+
 /**
  * Parse one line of ariaSnapshot output.
  *
@@ -77,23 +214,52 @@ export function parseSnapshotArgs(args: string[]): SnapshotOptions {
  *   - heading "Test" [level=1]
  *   - link "Link A":
  *     - /url: /a
- *   - textbox "Name"
+ *   - 'textbox "Which colour: dark OR light?"'
+ *   - 'link "Step 1: start"':
  *   - paragraph: Some text
  *   - combobox "Role":
  */
-function parseLine(line: string): ParsedNode | null {
-  // Match: (indent)(- )(role)( "name")?( [props])?(: inline)?
-  const match = line.match(/^(\s*)-\s+(\w+)(?:\s+"([^"]*)")?(?:\s+(\[.*?\]))?\s*(?::\s*(.*))?$/);
-  if (!match) {
-    // Skip metadata lines like "- /url: /a"
-    return null;
+export function parseLine(line: string): ParsedNode | null {
+  const cleanLine = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const prefixMatch = cleanLine.match(/^(\s*)-\s+(.*)$/);
+  if (!prefixMatch) return null;
+
+  const indent = prefixMatch[1].length;
+  const rest = prefixMatch[2];
+
+  if (rest[0] === "'" || rest[0] === '"') {
+    const unwrapped = unwrapYamlQuotedKey(rest);
+    if (!unwrapped) return null;
+
+    let children = '';
+    if (!/^\s*$/.test(unwrapped.rest)) {
+      const colonMatch = unwrapped.rest.match(/^\s*:\s*(.*)$/);
+      if (!colonMatch) return null;
+      children = colonMatch[1].trim();
+    }
+
+    const parsed = parseAriaKey(unwrapped.key, false);
+    if (!parsed) return null;
+
+    return {
+      indent,
+      role: parsed.role,
+      name: parsed.name,
+      props: parsed.props,
+      children,
+      rawLine: line,
+    };
   }
+
+  const parsed = parseAriaKey(rest, true);
+  if (!parsed) return null;
+
   return {
-    indent: match[1].length,
-    role: match[2],
-    name: match[3] ?? null,
-    props: match[4] || '',
-    children: match[5]?.trim() || '',
+    indent,
+    role: parsed.role,
+    name: parsed.name,
+    props: parsed.props,
+    children: parsed.children,
     rawLine: line,
   };
 }
@@ -230,7 +396,8 @@ export async function handleSnapshot(
           const style = getComputedStyle(el);
           const hasCursorPointer = style.cursor === 'pointer';
           const hasOnclick = el.hasAttribute('onclick');
-          const hasTabindex = el.hasAttribute('tabindex') && parseInt(el.getAttribute('tabindex')!, 10) >= 0;
+          const parsedTabindex = el.hasAttribute('tabindex') ? parseInt(el.getAttribute('tabindex')!, 10) : NaN;
+          const hasTabindex = !Number.isNaN(parsedTabindex) && parsedTabindex >= 0;
           const hasRole = el.hasAttribute('role');
 
           // Check if element is inside a floating container (portal/popover/dropdown)
@@ -283,8 +450,11 @@ export async function handleSnapshot(
           if (isInFloating) reasons.push('popover-child');
           if (hasCursorPointer) reasons.push('cursor:pointer');
           if (hasOnclick) reasons.push('onclick');
-          if (hasTabindex) reasons.push(`tabindex=${el.getAttribute('tabindex')}`);
-          if (hasRole) reasons.push(`role=${el.getAttribute('role')}`);
+          if (hasTabindex) reasons.push(`tabindex=${parsedTabindex}`);
+          if (hasRole) {
+            const safeAttrRole = (el.getAttribute('role') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+            if (safeAttrRole) reasons.push(`role=${safeAttrRole}`);
+          }
 
           results.push({ selector, text, reason: reasons.join(', ') });
         }
@@ -627,11 +797,12 @@ export async function handleSnapshot(
       const refMatch = line.match(/^(\s*)@(e\d+|c\d+)\s+\[([^\]]+)\]\s*(.*)/);
       if (refMatch) {
         const [, indent, ref, role, rest] = refMatch;
-        // Truncate element name/content to 50 chars for trusted section
-        const nameMatch = rest.match(/^"(.+?)"/);
-        let truncName = nameMatch ? nameMatch[1] : rest.trim();
+        const entry = refMap.get(ref);
+        const safeRole = escapeEnvelopeSentinels((entry?.role || role).replace(/[\r\n]+/g, ' ').slice(0, 50));
+        let truncName = (entry?.name ? entry.name : rest.trim()).replace(/[\r\n]+/g, ' ');
         if (truncName.length > 50) truncName = truncName.slice(0, 47) + '...';
-        trustedRefs.push(`${indent}@${ref} [${role}] "${truncName}"`);
+        truncName = escapeEnvelopeSentinels(truncName);
+        trustedRefs.push(`${indent}@${ref} [${safeRole}] "${truncName}"`);
       }
       // All lines go to untrusted section (full content)
       untrustedLines.push(line);
