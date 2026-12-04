@@ -575,69 +575,163 @@ function bashResults(run: TranscriptEvent[]): Array<{ command: string; text: str
   });
 }
 
-const REPORT_CRITICAL_COUNT_RE = /(?:\(\s*[1-9]\d*\s+critical\b|"critical"\s*:\s*[1-9]\d*\b|(?:^|\n)[ \t#>*_-]*(?:\*\*|__)?Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*(?:\n[^\n]{0,120})?\b[1-9]\d*\s+critical\b(?!\s+(?:path|section|regression|note)\b))/i;
-const REPORT_CRITICAL_TAG_RE = /(?:(?:^|\n)(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]|\bblocking\s*:\s*yes\b|"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b)/i;
-const REPORT_CRITICAL_LEAD_RE = /(?:^|\n)(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!(?:\(?none\)?|0|n\/a)[ \t]*(?:\n|$)|no[ \t]+(?:critical|issues?|findings?|blockers?)\b)\S/i;
+const REPORT_HEADER_COUNT_RE = /(?:^|\n)[ \t#>*_-]*(?:\*\*|__)?Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*(?:\n(?![ \t>*_-]*(?:\*\*|__)?\[INFORMATIONAL\])[^\n]{0,120})?\b([1-9]\d*)\s+critical\b(?!\s+(?:path|section|regression|note)\b)/i;
+const REPORT_PAREN_COUNT_RE = /\(\s*([1-9]\d*)\s+critical\b/i;
+const REPORT_JSON_CRITICAL_RE = /(?:"severity"\s*:\s*"CRITICAL"|"blocking"\s*:\s*true\b|"critical"\s*:\s*[1-9]\d*\b)/i;
+const CRITICAL_LEAD_LINE_RE = /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL[ \t]*(?:(?:\*\*|__)?[ \t]*[:—–-]|[:—–-][ \t]*(?:\*\*|__)?)[ \t]*(.*)$/i;
+const ZERO_CRITICAL_VALUE_RE = /^(?:(?:none|n\/a)\b|0(?:\s|$|\s+(?:critical|blocking|issues?|findings?|blockers?)\b)|no\s+(?:critical|blocking|issues?|findings?|blockers?)\b)/i;
+const INFORMATIONAL_LINE_RE = /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[INFORMATIONAL\]|\bblocking\s*:\s*no\b/i;
 const PRECISION_GATE_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+gate(?:\s|$)/;
 const PRECISION_GATE_ECHO_SEG_RE = /^\s*(?:echo|printf)\b/;
-const PATH_LINE_RE = /(?:^|[\s(`"'`])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+|\.?[A-Za-z0-9_-]+\.[A-Za-z0-9]+:\d+)/g;
+const PATH_LINE_RE = /(?:^|[\s(`"'`])((?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:\d+|\.?[A-Za-z0-9_-]+\.[A-Za-z0-9]+:\d+)/g;
+
+function stripInlineCode(line: string): string {
+  return line.replace(/`[^`]*`/g, ' ');
+}
+
+function isCriticalLeadLine(line: string): boolean {
+  const m = CRITICAL_LEAD_LINE_RE.exec(line);
+  if (!m) return false;
+  const cleaned = m[1]!
+    .trim()
+    .replace(/^(?:\*\*|__)+/, '')
+    .trim()
+    .replace(/(?:\*\*|__)+$/, '')
+    .trim()
+    .replace(/^\(([^()]+)\)[.!;:]*$/, '$1')
+    .trim();
+  if (!cleaned) return false;
+  return !ZERO_CRITICAL_VALUE_RE.test(cleaned);
+}
+
+function isCriticalFindingLine(line: string): boolean {
+  if (INFORMATIONAL_LINE_RE.test(line)) return false;
+  const clean = stripInlineCode(line);
+  return (
+    /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]/i.test(clean) ||
+    /\((?:[^)\n]*,\s*)?blocking\s*:\s*yes\b/i.test(clean) ||
+    /^(?:[ \t>*_-]|\d+\.)*blocking\s*:\s*yes\b/i.test(clean) ||
+    isCriticalLeadLine(clean)
+  );
+}
+
+const REPORT_ZERO_HEADER_RE = /(?:Pre-Landing Review(?:\*\*|__)?[ \t]*:?[^\n]*\(\s*0\s+critical\b|Pre-Landing Review(?:\*\*|__)?[ \t]*:[ \t]*No issues found\b)/i;
+
+function scanReportLines(reportText: string): {
+  headerCriticalCount: number;
+  findingAnchors: Array<string | null>;
+  jsonCriticalCount: number;
+} {
+  let headerCriticalCount = 0;
+  const headerMatch = REPORT_HEADER_COUNT_RE.exec(reportText);
+  if (headerMatch?.[1]) headerCriticalCount = Math.max(headerCriticalCount, Number(headerMatch[1]));
+  const hasExplicitZeroHeader = REPORT_ZERO_HEADER_RE.test(reportText);
+
+  const findingAnchors: Array<string | null> = [];
+  let jsonCriticalCount = 0;
+  let inCodeFence = false;
+  for (const line of reportText.split('\n')) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || /^(?:\{\s*"|\[\s*\{)/.test(trimmed)) {
+      if (!hasExplicitZeroHeader && REPORT_JSON_CRITICAL_RE.test(trimmed)) {
+        const sevCount = trimmed.match(/"severity"\s*:\s*"CRITICAL"/gi)?.length ?? 0;
+        const blkCount = trimmed.match(/"blocking"\s*:\s*true\b/gi)?.length ?? 0;
+        const critNum = /"critical"\s*:\s*([1-9]\d*)\b/i.exec(trimmed);
+        jsonCriticalCount += Math.max(sevCount, blkCount, critNum ? Number(critNum[1]) : 0, 1);
+      }
+      continue;
+    }
+    if (!INFORMATIONAL_LINE_RE.test(line)) {
+      const parenMatch = REPORT_PAREN_COUNT_RE.exec(stripInlineCode(line));
+      if (parenMatch?.[1]) headerCriticalCount = Math.max(headerCriticalCount, Number(parenMatch[1]));
+    }
+    if (!isCriticalFindingLine(line)) continue;
+    PATH_LINE_RE.lastIndex = 0;
+    const first = PATH_LINE_RE.exec(line);
+    findingAnchors.push(first?.[1] ? normalizeAnchorToken(first[1]) : null);
+  }
+  return { headerCriticalCount, findingAnchors, jsonCriticalCount };
+}
 
 export function reportEmitsCritical(reportText: string): boolean {
-  return (
-    REPORT_CRITICAL_COUNT_RE.test(reportText) ||
-    REPORT_CRITICAL_TAG_RE.test(reportText) ||
-    REPORT_CRITICAL_LEAD_RE.test(reportText)
-  );
+  const { headerCriticalCount, findingAnchors, jsonCriticalCount } = scanReportLines(reportText);
+  return headerCriticalCount > 0 || findingAnchors.length > 0 || jsonCriticalCount > 0;
 }
 
 function normalizeAnchorToken(raw: string): string {
   return raw.replace(/^\.\//, '').replace(/\\/g, '/');
 }
 
-function extractCriticalAnchorsFromText(text: string): string[] {
-  const anchors: string[] = [];
-  for (const line of text.split('\n')) {
-    const isCriticalLine =
-      /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?\[CRITICAL\]/i.test(line) ||
-      /\bblocking\s*:\s*yes\b/i.test(line) ||
-      /^(?:[ \t>*_-]|\d+\.)*(?:\*\*|__)?CRITICAL(?:\*\*|__)?[ \t]*(?:[—–-]|[:])[ \t]*(?!(?:\(?none\)?|0|n\/a)[ \t]*$|no[ \t]+(?:critical|issues?|findings?|blockers?)\b)\S/i.test(line);
-    if (!isCriticalLine) continue;
-    PATH_LINE_RE.lastIndex = 0;
-    const first = PATH_LINE_RE.exec(line);
-    if (first?.[1]) anchors.push(normalizeAnchorToken(first[1]));
+function extractBalancedJsonObject(text: string, start: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
   }
-  return [...new Set(anchors)];
+  return null;
 }
 
-function parseGateAcceptedAnchors(output: string): { acceptedCount: number; anchors: Set<string> } | null {
-  const trimmed = output.trim();
-  if (trimmed.startsWith('{"acceptedBlockers":')) {
-    try {
-      const parsed = JSON.parse(trimmed) as { acceptedBlockers?: Array<{ path?: string; line?: number; anchors?: Array<{ path?: string; line?: number }> }> };
-      if (!Array.isArray(parsed.acceptedBlockers)) return null;
-      const anchors = new Set<string>();
-      for (const b of parsed.acceptedBlockers) {
-        if (typeof b?.path === 'string' && Number.isInteger(b?.line)) {
-          anchors.add(normalizeAnchorToken(`${b.path}:${b.line}`));
-        }
-        if (Array.isArray(b?.anchors)) {
-          for (const a of b.anchors) {
-            if (typeof a?.path === 'string' && Number.isInteger(a?.line)) {
-              anchors.add(normalizeAnchorToken(`${a.path}:${a.line}`));
+function parseGateAcceptedAnchors(output: string): { acceptedCount: number; anchorCounts: Map<string, number> } | null {
+  const jsonStart = /\{\s*"acceptedBlockers"\s*:/.exec(output);
+  if (jsonStart) {
+    const rawObj = extractBalancedJsonObject(output, jsonStart.index);
+    if (rawObj) {
+      try {
+        const parsed = JSON.parse(rawObj) as { acceptedBlockers?: Array<{ path?: string; line?: number; anchors?: Array<{ path?: string; line?: number }> }> };
+        if (!Array.isArray(parsed.acceptedBlockers)) return null;
+        const anchorCounts = new Map<string, number>();
+        for (const b of parsed.acceptedBlockers) {
+          const perBlocker = new Set<string>();
+          if (typeof b?.path === 'string' && Number.isInteger(b?.line)) {
+            perBlocker.add(normalizeAnchorToken(`${b.path}:${b.line}`));
+          }
+          if (Array.isArray(b?.anchors)) {
+            for (const a of b.anchors) {
+              if (typeof a?.path === 'string' && Number.isInteger(a?.line)) {
+                perBlocker.add(normalizeAnchorToken(`${a.path}:${a.line}`));
+              }
             }
           }
+          for (const tok of perBlocker) anchorCounts.set(tok, (anchorCounts.get(tok) ?? 0) + 1);
         }
+        return { acceptedCount: parsed.acceptedBlockers.length, anchorCounts };
+      } catch {
+        return null;
       }
-      return { acceptedCount: parsed.acceptedBlockers.length, anchors };
-    } catch {
-      return null;
     }
   }
   if (!/(?:^|\n)\s*Pre-Landing Review:/.test(output)) return null;
   const countMatch = /Pre-Landing Review:[^\n]*\(\s*(\d+)\s+critical\b/i.exec(output);
-  const anchors = new Set(extractCriticalAnchorsFromText(output));
-  const acceptedCount = countMatch ? Number(countMatch[1]) : anchors.size;
-  return { acceptedCount, anchors };
+  const { findingAnchors } = scanReportLines(output);
+  const anchorCounts = new Map<string, number>();
+  for (const a of findingAnchors) {
+    if (a) anchorCounts.set(a, (anchorCounts.get(a) ?? 0) + 1);
+  }
+  const acceptedCount = countMatch ? Number(countMatch[1]) : findingAnchors.length;
+  return { acceptedCount, anchorCounts };
 }
 
 function commandInvokesPrecisionGate(command: string): boolean {
@@ -646,22 +740,30 @@ function commandInvokesPrecisionGate(command: string): boolean {
 }
 
 function ranPrecisionGate(run: TranscriptEvent[], reportText: string): boolean {
-  const reportedAnchors = extractCriticalAnchorsFromText(reportText);
-  const allAcceptedAnchors = new Set<string>();
-  let anyAccepted = false;
+  const { headerCriticalCount, findingAnchors, jsonCriticalCount } = scanReportLines(reportText);
+  const reportedCount = Math.max(findingAnchors.length, headerCriticalCount, jsonCriticalCount, 1);
+  const reportedAnchorCounts = new Map<string, number>();
+  for (const a of findingAnchors) {
+    if (a) reportedAnchorCounts.set(a, (reportedAnchorCounts.get(a) ?? 0) + 1);
+  }
   for (const r of bashResults(run)) {
     if (r.isError) continue;
     if (!commandInvokesPrecisionGate(r.command)) continue;
     const parsed = parseGateAcceptedAnchors(r.text);
-    if (!parsed || parsed.acceptedCount < 1) continue;
-    anyAccepted = true;
-    for (const a of parsed.anchors) allAcceptedAnchors.add(a);
+    if (!parsed || parsed.acceptedCount < reportedCount) continue;
+    if (reportedAnchorCounts.size > 0 && parsed.anchorCounts.size > 0) {
+      let allMatched = true;
+      for (const [anchor, need] of reportedAnchorCounts) {
+        if ((parsed.anchorCounts.get(anchor) ?? 0) < need) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (!allMatched) continue;
+    }
+    return true;
   }
-  if (!anyAccepted) return false;
-  if (reportedAnchors.length > 0 && allAcceptedAnchors.size > 0) {
-    return reportedAnchors.every(a => allAcceptedAnchors.has(a));
-  }
-  return true;
+  return false;
 }
 
 function codexLoadedPrePrecisionSkill(run: TranscriptEvent[]): boolean {

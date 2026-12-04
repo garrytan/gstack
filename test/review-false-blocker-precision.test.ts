@@ -1752,6 +1752,43 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(unreachableCommitBug.action).toBe('keep_blocking');
     expect(unreachableCommitBug.blocking).toBe(true);
+
+    // Implementation description ("clears the cache just in case") or quoted code comment in trace MUST stay keep_blocking
+    const clearsCacheJustInCase = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Handler returns wrong empty value after wiping populated cache.',
+        quote: 'const offset = page * limit;',
+        trigger: 'Call paginate with populated cache.',
+        executionTrace: 'Handler clears the cache just in case before reading it, returning an empty result.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(clearsCacheJustInCase.action).toBe('keep_blocking');
+    expect(clearsCacheJustInCase.blocking).toBe(true);
+
+    const quotedCommentHedge = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Swallowed exception causes exit 0 on error.',
+        quote: 'const offset = page * limit;',
+        trigger: 'Pass malformed payload to parse().',
+        executionTrace: 'The catch block commented `// if a future caller hits this` swallows the error so parse() exits 0 on error.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(quotedCommentHedge.action).toBe('keep_blocking');
+    expect(quotedCommentHedge.blocking).toBe(true);
   });
 
   test('right-sizes <=300-line diffs to risk-matched specialists while preserving full >300-line dispatch', () => {
@@ -1761,6 +1798,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       { paths: ['src/auth/token.ts'], lines: 90, scope: { SCOPE_AUTH: 'true', SCOPE_BACKEND: 'true' }, expected: ['security', 'testing'] },
       { paths: ['src/cache/loader.ts'], lines: 160, scope: { SCOPE_BACKEND: 'true' }, expected: ['performance', 'testing'] },
       { paths: ['README.md', 'docs/guide.md'], lines: 150, scope: {}, expected: [] },
+      { paths: ['docs/hero/storyboard.html'], lines: 80, scope: { SCOPE_FRONTEND: 'true' }, expected: ['design', 'testing'] },
     ];
     let totalSpecialists = 0;
     for (const s of scenarios) {

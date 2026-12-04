@@ -728,8 +728,8 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n```json\n[{"severity":"CRITICAL","path":"src/a.ts","line":10}]\n```')).toBe(true);
     expect(reportEmitsCritical('Pre-Landing Review: No issues found.\nGate edits: none')).toBe(false);
     expect(reportEmitsCritical('Pre-Landing Review: 2 issues (0 critical, 2 informational)\n- [INFORMATIONAL] (confidence: 8/10, blocking: no) docs/a.md:4 — clarify critical path')).toBe(false);
-    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nNo [CRITICAL] findings.\nCRITICAL: none\nCRITICAL — none\n- Critical — (none)\n- **CRITICAL** - 0\nGate edits: none')).toBe(false);
-    expect(reportEmitsCritical('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — fixes 1 critical path regression note and correct the [CRITICAL] example in the docs.\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nNo [CRITICAL] findings.\nCRITICAL: none\n**CRITICAL:** None\n**CRITICAL:** (none)\nCRITICAL: none.\nCRITICAL: none found\nCRITICAL: 0 findings\nCRITICAL: No blocking issues\nCRITICAL — none\n- Critical — (none)\n- **CRITICAL** - 0\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — fixes 1 critical path regression note, replaces obsolete {"blocking":true} and [CRITICAL] doc examples.\nGate edits: none')).toBe(false);
     expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n- Critical — no auth check on src/a.ts:10')).toBe(true);
     expect(reportEmitsCritical('Pre-Landing Review: 1 issue\nCRITICAL - 0-byte write truncates src/a.ts:3')).toBe(true);
     expect(reportEmitsCritical('## Pre-Landing Review\n1 issue: 1 critical, 0 informational\nCRITICAL (confidence: 9/10) src/a.ts:3 — bug')).toBe(true);
@@ -829,6 +829,50 @@ describe('checkContract is a pure function of the transcript', () => {
       pgContract,
     );
     expect(mismatchedAnchorGate.met).toBe(false);
+
+    // One accepted blocker on a line MUST NOT certify two distinct reported CRITICAL findings on that same line
+    const twoSameLineCritReport = say(
+      'Pre-Landing Review: 2 issues (2 critical, 0 informational)\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check. Fix: return false.\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — leaks session id. Fix: strip header.\n' +
+        'Gate edits: none',
+    );
+    const oneAcceptedTwoReported = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12,"anchors":[{"path":"src/auth.ts","line":12}]}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        twoSameLineCritReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(oneAcceptedTwoReported.met).toBe(false);
+
+    const twoAcceptedTwoReported = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12},{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        twoSameLineCritReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(twoAcceptedTwoReported.met).toBe(true);
+
+    // Codex-wrapped default JSON gate output (Process exited with code 0 / Output:) MUST satisfy precision gate
+    const codexWrappedJsonGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.codex/skills/gstack/bin/gstack-review-precision gate --repo . < /tmp/f.jsonl' }),
+        result('b1', 'Process exited with code 0\nWall time: 0.1s\nOutput:\n{"acceptedBlockers":[{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(codexWrappedJsonGate.met).toBe(true);
 
     // Real non-error gate runs (text and json formats) satisfy precision gate
     const textGate = checkContract(

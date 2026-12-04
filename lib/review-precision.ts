@@ -106,7 +106,7 @@ const SPECULATIVE_RE =
   /\b(?:could potentially|might possibly|what if in the future|what if a future|what if someone|hypothetically|in theory|may someday|might someday|consider whether|consider adding|consider handling|consider checking|consider validating|just in case|just to be safe|for future callers|if a future caller|if someone later|if callers ever|if this ever|for defense in depth|as a precaution|might be worth|would be safer to|would be nice to|you may want to|nice to have)\b/i;
 
 const SPECULATIVE_TRIGGER_RE =
-  /\b(?:hypothetically|what if in the future|what if a future|if a future caller|if someone later|if callers ever|for future callers|may someday|might someday|just in case|just to be safe|no current caller (?:passes|calls|invokes|triggers|reaches|sends|supplies)|(?:trigger|path|branch|condition|bug|issue|case) is (?:not currently reachable|currently unreachable|unreachable today))\b/i;
+  /\b(?:hypothetically|what if in the future|what if a future|if a future caller|if someone later|if callers ever|for future callers|may someday|might someday|no current caller (?:passes|calls|invokes|triggers|reaches|sends|supplies)|(?:trigger|path|branch|condition|bug|issue|case) is (?:not currently reachable|currently unreachable|unreachable today))\b/i;
 
 const SPECULATIVE_SUMMARY_LEAD_RE =
   /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
@@ -338,6 +338,10 @@ function isConcreteText(val: string | undefined): boolean {
   return trimmed.length > 0 && !PLACEHOLDER_TEXT_RE.test(trimmed);
 }
 
+function stripQuotedSpans(text: string): string {
+  return text.replace(/`[^`]*`/g, ' ').replace(/"[^"]*"/g, ' ').replace(/'[^']*'/g, ' ');
+}
+
 function countPhysicalLines(source: string): number {
   if (source.length === 0) return 0;
   const lines = source.replace(/\r\n/g, '\n').split('\n');
@@ -350,7 +354,7 @@ export function detectBannedBlockerClass(finding: CandidateFinding): BlockerReje
   const traceText = finding.executionTrace ?? '';
   const combined = [finding.summary, triggerText, traceText].join(' ');
   const hasConcreteHarm = CONCRETE_HARM_RE.test(combined);
-  const triggerOrTraceSpeculative = SPECULATIVE_TRIGGER_RE.test(triggerText + ' ' + traceText);
+  const triggerOrTraceSpeculative = SPECULATIVE_TRIGGER_RE.test(stripQuotedSpans(triggerText + ' ' + traceText));
   const hasTrace = isConcreteText(triggerText) && isConcreteText(traceText) && !triggerOrTraceSpeculative;
 
   if (STYLE_NIT_RE.test(combined) && !hasConcreteHarm) {
@@ -715,7 +719,9 @@ export function verifyAndDeduplicateFindings(
   return { acceptedBlockers, needsEvidence, nonBlocking, dropped, mergedDuplicates };
 }
 
-const DOC_ONLY_PATH = /^(?:docs\/|README|CHANGELOG|LICENSE|CONTRIBUTING)|(?:\.(?:md|mdx|txt|rst|adoc))$/i;
+const DOC_EXTENSION_PATH = /\.(?:md|mdx|txt|rst|adoc)$/i;
+const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.[^/]+)?$/i;
+const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sql|json|ya?ml|toml|graphql|proto|wasm)$/i;
 const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|\/sections\/|\/specialists\/|checklist\.md|\.tmpl$)/;
 const AUTH_SECURITY_PATH =
   /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook)/i;
@@ -748,11 +754,13 @@ function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boole
   return val === true || val === 'true';
 }
 
+function isDocOnlyPath(p: string): boolean {
+  if (SKILL_OR_PROMPT_PATH.test(p) || CODE_OR_FRONTEND_EXT.test(p)) return false;
+  return DOC_EXTENSION_PATH.test(p) || ROOT_DOC_BASENAME.test(p) || /^docs\//i.test(p);
+}
+
 function isPureDocsDiff(paths: string[]): boolean {
-  return (
-    paths.length > 0 &&
-    paths.every((p) => DOC_ONLY_PATH.test(p) && !SKILL_OR_PROMPT_PATH.test(p))
-  );
+  return paths.length > 0 && paths.every(isDocOnlyPath);
 }
 
 export function selectDiffTriggeredSpecialists(
