@@ -66,7 +66,7 @@ verbose banners.
 ## Detect command
 
 - `/context-restore` → load latest (current branch first, cross-branch fallback for Conductor handoff; never hard-filter other branches out)
-- `/context-restore <title-fragment-or-number>` → pass the argument via `--fragment-stdin <<'GSTACK_FRAGMENT_END'` (never double-quoted in shell)
+- `/context-restore <title-fragment-or-number>` → pass the argument via `--fragment-stdin` with a quoted heredoc whose delimiter is absent from the argument (default `<<'GSTACK_FRAGMENT_END'`; never shell-interpolate)
 - `/context-restore list` → reply `"Use /context-save list — listing lives on the save side"` and exit.
 
 ---
@@ -84,7 +84,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ### Step 1: Find saved contexts
 
-Run one command (for a title fragment or 1-based number from `/context-save list`, append `--fragment-stdin <<'GSTACK_FRAGMENT_END'` with the raw argument):
+Run one command (for a title fragment or 1-based number from `/context-save list`, append `--fragment-stdin` with a quoted heredoc whose delimiter is absent from the argument, e.g. `<<'GSTACK_FRAGMENT_END'`):
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-context-checkpoint restore

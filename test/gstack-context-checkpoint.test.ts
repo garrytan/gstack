@@ -481,4 +481,99 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(pick2.stdout).toContain('sibling-104.md');
     expect(pick2.stdout).toContain('SIBLING_104_BODY');
   }, 15_000);
+
+  test('restore --file keeps unstamped files in other buckets UNVERIFIED and reports HIDDEN in list', () => {
+    const repo = initRepo('own-clean', { origin: 'https://github.com/acme/own-clean.git' });
+    const saved = runHelper(['save'], repo, {
+      input: '## Working on: Own Stamped\nOWN_BODY\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-130000' },
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+
+    const otherDir = path.join(home, 'projects', 'other-legacy', 'checkpoints');
+    fs.mkdirSync(otherDir, { recursive: true });
+    const unstampedOther = path.join(otherDir, '20260101-000000-sibling-legacy.md');
+    fs.writeFileSync(unstampedOther, '---\nstatus: in-progress\nbranch: main\n---\n\n## Working on: sibling legacy\nSIBLING_LEGACY\n');
+
+    const res = runHelper(['restore', '--file', unstampedOther], repo);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('SELECTED_IDENTITY: UNVERIFIED');
+
+    const ownDir = path.join(home, 'projects', 'acme-own-clean', 'checkpoints');
+    fs.writeFileSync(
+      path.join(ownDir, '20260102-000000-foreign.md'),
+      '---\nstatus: in-progress\nbranch: main\nremote: github.com/other/repo\nproject_root: /tmp/other-repo\n---\n\n## Working on: foreign\n',
+    );
+    const listed = runHelper(['list'], repo);
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stdout).toContain('HIDDEN: 1 other-project/unverified');
+  });
+
+  test('sibling-repo POINTER stays FOREIGN (not BELOW) and nested BELOW checks its own worktree HEAD', () => {
+    const siblingA = initRepo('sib-a', { origin: 'https://github.com/acme/sib-a.git' });
+    const siblingB = initRepo('sib-b', { origin: 'https://github.com/acme/sib-b.git' });
+    const sibSave = runHelper(['save'], siblingB, {
+      input: '## Working on: Sibling Secret\nSIBLING_B_BODY\n',
+      env: { CLAUDE_PROJECT_DIR: siblingA, GSTACK_CHECKPOINT_TIMESTAMP: '20261204-131000' },
+    });
+    expect(sibSave.status, sibSave.stderr).toBe(0);
+    const sibFile = sibSave.stdout.match(/^FILE=(.+)$/m)![1];
+
+    const sibByFile = runHelper(['restore', '--file', sibFile], siblingA);
+    expect(sibByFile.stdout).toContain('SELECTED_IDENTITY: FOREIGN');
+    expect(sibByFile.stdout).not.toContain('SELECTED_IDENTITY: BELOW');
+
+    const sibByFrag = runHelper(['restore', '--fragment-stdin'], siblingA, { input: 'sibling secret\n' });
+    expect(sibByFrag.stdout).toContain('SELECTED_IDENTITY: FOREIGN');
+    expect(sibByFrag.stdout).not.toContain('SELECTED_IDENTITY: BELOW');
+
+    const parentGit = path.join(tmp, 'parent-unborn');
+    fs.mkdirSync(parentGit);
+    spawnSync('git', ['init', '-b', 'main'], { cwd: parentGit, env: makeEnv(), timeout: 10_000 });
+    const nested = initRepo('parent-unborn/child', { origin: 'https://github.com/acme/child.git' });
+    const childSave = runHelper(['save'], nested, {
+      input: '## Working on: Child Drift\nCHILD_BODY\n',
+      env: { CLAUDE_PROJECT_DIR: parentGit, GSTACK_CHECKPOINT_TIMESTAMP: '20261204-131500' },
+    });
+    expect(childSave.status, childSave.stderr).toBe(0);
+    fs.writeFileSync(path.join(nested, 'next.txt'), 'moved\n');
+    spawnSync('git', ['add', 'next.txt'], { cwd: nested, env: makeEnv(), timeout: 10_000 });
+    spawnSync('git', ['commit', '-m', 'nested advance'], { cwd: nested, env: makeEnv(), timeout: 10_000 });
+
+    const driftRestore = runHelper(['restore', '--fragment-stdin'], parentGit, { input: 'child drift\n' });
+    expect(driftRestore.status, driftRestore.stderr).toBe(0);
+    expect(driftRestore.stdout).toContain('SELECTED_IDENTITY: BELOW');
+    expect(driftRestore.stdout).toContain('HEAD_STATUS: HEAD_MOVED 1');
+    expect(driftRestore.stdout).toContain('nested advance');
+  }, 15_000);
+
+  test('multiline GSTACK_CHECKPOINT_TIMESTAMP is rejected and hardlink-less fallback publishes atomically at 0600', () => {
+    const repo = initRepo('hardlink-fallback', { origin: 'https://github.com/acme/hl.git' });
+    const badMulti = runHelper(['save', '--title', 'nl'], repo, {
+      input: '## Working on: nl\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-132000\ninvalid suffix' },
+    });
+    expect(badMulti.status).toBe(2);
+
+    const stubBin = path.join(tmp, 'no-ln-bin');
+    fs.mkdirSync(stubBin, { recursive: true });
+    const lnStub = path.join(stubBin, 'ln');
+    fs.writeFileSync(lnStub, '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+
+    const res = runHelper(['save'], repo, {
+      input: '## Working on: Fallback Publish\nFALLBACK_OK\n',
+      env: {
+        PATH: `${stubBin}:${process.env.PATH}`,
+        GSTACK_CHECKPOINT_TIMESTAMP: '20261204-132500',
+      },
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const file = res.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(file, 'utf-8')).toContain('FALLBACK_OK');
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
+    const leftovers = fs.readdirSync(path.dirname(file)).filter((f) => f.endsWith('.lock'));
+    expect(leftovers).toEqual([]);
+  });
 });

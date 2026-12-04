@@ -82,9 +82,8 @@ modified files are not already in context).
 
 Pass the body via a quoted heredoc `<<'GSTACK_CHECKPOINT_BODY_END'` (or write it
 to a temp file and pass `--body-file <path>` if the body contains that marker).
-Omit `TITLE_RAW` to derive the filename slug safely from `## Working on:`, or
-pass single-quoted `TITLE_RAW='<title>'` (never double-quoted, so backticks and
-`$(...)` never expand). The helper adds YAML frontmatter (`status`, `branch`,
+The helper derives the filename slug safely from `## Working on:` in the body
+(never interpolate titles into the shell command), adds YAML frontmatter (`status`, `branch`,
 `timestamp`, `session_duration_s`, `files_modified`), stamps `remote:`,
 `project_root:`, `worktree:`, and `head:` (do not write `remote:`,
 `project_root:`, `worktree:` or `head:` yourself), publishes atomically
@@ -112,7 +111,8 @@ Run one command (add `--all` when passed):
 
 - `NO_CHECKPOINTS` → `"No saved contexts yet. Run /context-save to save your current working state."`
 - `NO_CHECKPOINTS_ON_BRANCH` → say none on this branch and suggest `/context-save list --all`.
-- Otherwise print the rows as a compact table (`#`, `Date`, `Title`, `Status`; add `Branch` for `--all`).
+- `NO_VERIFIED_CHECKPOINTS` / `IDENTITY_CHECK_FAILED` → report unverified (relay `HIDDEN:`).
+- Otherwise print a table (`#`, `Date`, `Title`, `Status`; `Branch` for `--all`) + any `HIDDEN:`/`TRUNCATED:`.
 
 ---
 
