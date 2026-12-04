@@ -293,6 +293,8 @@ If `gh` is not available, print: "`gh` not authenticated — title and body belo
 for paste into https://github.com/{owner}/{repo}/issues/new with zero
 reformatting needed." Then emit the rendered title + body.
 
+**Filing into another repository your team owns.** `gstack-post issue-create` sends the issue to the repository `gh` resolves, honoring `GH_REPO` and `gh repo set-default` (and exits `3` when none resolves). To file from a product repository checkout into a separate tracker repository your team owns, pass `GH_REPO=<owner>/<repo>` on the invocation (for example, `GH_REPO=acme/tracker ~/.claude/skills/gstack/bin/gstack-post issue-create --title-file "$TITLE_FILE" --body-file "$REDACT_FILE"`). If `gh` cannot publish there (exit `3`, unauthenticated or missing repository access), report the error and emit the rendered title and body for pasting into `https://github.com/<owner>/<repo>/issues/new`. On Capy (`GSTACK_CAPY=1`), `gstack-post` writes the checked files locally and prints `HOST_PUBLISH:`; because Capy has no GitHub issue tool, hand the checked title and body files (and target `repo=<owner>/<repo>`) to the user or whoever owns the work.
+
 **Capture `$ISSUE_NUMBER`** — it goes in the archive frontmatter (next step) and
 is consumed by `/gstack-ship` for auto-close.
 

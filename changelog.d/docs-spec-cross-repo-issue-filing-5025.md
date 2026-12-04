@@ -1,0 +1,1 @@
+- Document how `/spec` files issues into another repository your team owns via `GH_REPO` or `gh repo set-default`, including fallback and Capy `HOST_PUBLISH:` hand-off behavior.
