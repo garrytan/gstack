@@ -1062,7 +1062,8 @@ against the project's VM list after teardown; anything but `left=0` turns a
 passing command into exit 1. pregate-remote.sh reads that line from the file
 named by `UBI_LEFT_FILE`, never from the command's output. An owner-age sweep defaults to 4 hours (`UBI_GC_HOURS=4`; set `0` to disable
 while keeping the TTL reaper below, or run `gc [HOURS]`; `gc 0` is a no-op),
-destroying only this owner's VMs older than that on every `up` (skipped when
+destroying only this owner's TTL-less or expired VMs older than that on every
+`up` (sparing VMs still inside their declared `-t<hours>` TTL; skipped when
 `UBI_REAP=0`). For other commands, use the runner
 directly: `scripts/ubicloud/ubi-runner.sh run --setup <script> -- '<command>'`,
 or its `up` / `ssh` / `sync` / `pull` / `down` steps (`--help` lists them).

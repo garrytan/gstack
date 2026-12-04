@@ -60,7 +60,8 @@
 #
 # Owner-age sweep: UBI_GC_HOURS defaults to 4 (set 0 to disable; the TTL reap
 # below always runs unless UBI_REAP=0). With UBI_GC_HOURS > 0, every `up` first
-# destroys this owner's VMs older than that; `gc [HOURS]` runs the same sweep
+# destroys this owner's TTL-less or expired VMs older than that (sparing VMs
+# still inside their declared -t<hours> TTL); `gc [HOURS]` runs the same sweep
 # on demand. Neither ever touches another owner's VMs.
 #
 # TTL and reaper: a name this script generates ends in -t<hours> (UBI_TTL_HOURS,
@@ -994,15 +995,16 @@ cmd_sweep() {
 }
 
 cmd_gc() {
-  local hours=${1:-$GC_HOURS} now rows loc name owner failed=0
+  local hours=${1:-$GC_HOURS} now rows loc name owner expires created failed=0
   [[ "$hours" =~ ^[0-9]+$ ]] || die "gc: HOURS must be a whole number (or set UBI_GC_HOURS)"
   if [ "$hours" -eq 0 ]; then log "gc: no sweep (HOURS=0; give HOURS > 0 or set UBI_GC_HOURS > 0); nothing listed, nothing destroyed"; return 0; fi
   now=$(date +%s)
   rows=$(vm_rows) || { log "gc: could not list the project's VMs; nothing destroyed"; return 1; }
-  while read -r loc name owner _; do
+  while read -r loc name owner expires created; do
     [ "$owner" = "$OWNER" ] || continue
-    [[ "$name" =~ -([0-9]{10})- ]] || continue
-    if [ $(( (now - BASH_REMATCH[1]) / 3600 )) -ge "$hours" ]; then
+    [ "$created" != - ] || continue
+    [ "$expires" = - ] || [ "$now" -ge "$expires" ] || continue
+    if [ $(( (now - 10#$created) / 3600 )) -ge "$hours" ]; then
       log "destroying stale $loc/$name (owner $OWNER, older than ${hours}h)"
       cmd_down "$name" -l "$loc" || { failed=$(( failed + 1 )); log "failed to destroy $loc/$name"; }
     fi
@@ -2364,8 +2366,9 @@ usage: ubi-runner.sh <command> [args]
                          a fan-out can size each batch to the room left
   owner                  print this caller's owner tag ($OWNER)
   records                VMs this machine created and has not confirmed gone ($VM_RECORD)
-  gc [HOURS]             destroy this owner's VMs older than HOURS (default UBI_GC_HOURS=${GC_HOURS};
-                         0 disables; never touches other owners')
+  gc [HOURS]             destroy this owner's TTL-less or expired VMs older than HOURS
+                         (default UBI_GC_HOURS=${GC_HOURS}; 0 disables; spares VMs still inside
+                         their declared -t<hours> TTL and never touches other owners')
   reap                   destroy this owner's VMs whose -t<hours> TTL has ended and its
                          TTL-less ubirun-* VMs older than UBI_LEGACY_HOURS (never other owners')
   sweep [--apply] [--keep-file PATH]

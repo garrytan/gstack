@@ -74,9 +74,9 @@ forgets it. A VM in the project under another owner is theirs; leave it.
 Every `up` runs `$U reap` and `$U gc` first (`UBI_REAP=0` skips both): `reap`
 destroys only this owner's `ubirun-<UBI_OWNER>-*` VMs whose `-t<hours>` TTL
 ended more than ten minutes ago and TTL-less ones past `UBI_LEGACY_HOURS`
-(default 4); `gc` destroys only this owner's VMs older than `UBI_GC_HOURS`
-(default 4; set `0` to disable while keeping TTL reap, or raise it above your
-run duration for concurrent multi-hour runs under one owner). Other owners'
+(default 4); `gc` destroys only this owner's TTL-less or expired VMs older than
+`UBI_GC_HOURS` (default 4; set `0` to disable while keeping TTL reap; VMs still
+inside their declared `-t<hours>` TTL are spared). Other owners'
 VMs, untagged ones, and names outside `ubirun-` are never touched.
 
 A VM whose owner never runs again needs a cleaner that works across owners:
