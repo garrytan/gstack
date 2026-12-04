@@ -63,6 +63,45 @@ describe("appendJsonl", () => {
   });
 });
 
+describe("appendJsonl after a file that does not end in a newline", () => {
+  it("keeps the last record and the new one when the file lacks a final newline", () => {
+    const p = tmp();
+    writeFileSync(p, JSON.stringify({ id: "a" }) + "\n" + JSON.stringify({ id: "b" }));
+    appendJsonl(p, { id: "c" });
+    expect(readJsonl<{ id: string }>(p).map((r) => r.id)).toEqual(["a", "b", "c"]);
+    expect(readFileSync(p, "utf-8").endsWith("\n")).toBe(true);
+    rmSync(p, { force: true });
+  });
+  it("keeps the new record after a truncated tail, which stays skipped", () => {
+    const p = tmp();
+    writeFileSync(p, JSON.stringify({ id: 1 }) + "\n" + '{"id": 3, "partial":');
+    appendJsonl(p, { id: 4 });
+    expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 4]);
+    rmSync(p, { force: true });
+  });
+  it("adds no blank line when the file already ends in a newline", () => {
+    const p = tmp();
+    const before = JSON.stringify({ id: 1 }) + "\n";
+    writeFileSync(p, before);
+    appendJsonl(p, { id: 2 });
+    expect(readFileSync(p, "utf-8")).toBe(before + JSON.stringify({ id: 2 }) + "\n");
+    rmSync(p, { force: true });
+  });
+  it("writes no leading newline into an existing empty file", () => {
+    const p = tmp();
+    writeFileSync(p, "");
+    appendJsonl(p, { id: 1 });
+    expect(readFileSync(p, "utf-8")).toBe(JSON.stringify({ id: 1 }) + "\n");
+    rmSync(p, { force: true });
+  });
+  it("creates a missing file with exactly one line", () => {
+    const p = tmp();
+    appendJsonl(p, { id: 1 });
+    expect(readFileSync(p, "utf-8")).toBe(JSON.stringify({ id: 1 }) + "\n");
+    rmSync(p, { force: true });
+  });
+});
+
 describe("readJsonl (tolerant)", () => {
   it("returns [] for a missing file", () => {
     expect(readJsonl("/nonexistent/path/x.jsonl")).toEqual([]);
