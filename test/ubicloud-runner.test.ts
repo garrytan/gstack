@@ -42,7 +42,7 @@ describe('ubicloud free-suite runner', () => {
     const wrapper = read('scripts/ubicloud/test-free.sh');
     expect(ciEnv.GSTACK_EXPECT_BINARIES).toBe('1');
     expect(ciEnv.GSTACK_FREE_RETRY_FLAKY).toBe('1');
-    expect(wrapper).toContain('-s "${UBI_SIZE:-standard-16}"');
+    expect(wrapper).toContain('-s "${UBI_SIZE:-standard-16}"'); // pregate-literal: DEFAULT_SIZE="${UBI_SIZE:-standard-16}" test-free.sh intentionally requests 16 vCPUs
     expect(wrapper).toContain('--env GSTACK_EXPECT_BINARIES=1');
     expect(wrapper).toContain('--env GSTACK_FREE_RETRY_FLAKY=1');
     expect(wrapper).toContain('--env GSTACK_FLAKE_LEDGER=/tmp/gstack-free-test-flake-ledger.jsonl');

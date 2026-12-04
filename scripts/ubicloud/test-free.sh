@@ -17,13 +17,16 @@ logs="$root/.context/ubicloud/$(date +%Y%m%d-%H%M%S)"
 
 if [ "${1:-}" = --diagnostic ]; then
   shift
-  exec "$here/ubi-runner.sh" run -s "${UBI_SIZE:-standard-16}" --src "$root" --setup "$here/setup-free-suite.sh" \
+  diag_args=(-s "${UBI_SIZE:-standard-16}")  # pregate-literal: DEFAULT_SIZE="${UBI_SIZE:-standard-16}" full free-suite diagnostic keeps 16 vCPUs
+  exec "$here/ubi-runner.sh" run "${diag_args[@]}" --src "$root" --setup "$here/setup-free-suite.sh" \
     --env GSTACK_EXPECT_BINARIES=1 --env GSTACK_FREE_RETRY_FLAKY=0 \
     --pull "work/$(basename "$root")/.context/ship-measure:$logs" \
     -- "xvfb-run -a bun --no-env-file --config=/dev/null run scripts/ship-measure.ts free --backend local $*"
 fi
 
-args=(-s "${UBI_SIZE:-standard-16}" --src "$root" --setup "$here/setup-free-suite.sh"
+args=(
+  -s "${UBI_SIZE:-standard-16}"  # pregate-literal: DEFAULT_SIZE="${UBI_SIZE:-standard-16}" full free-suite wrapper keeps 16 vCPUs
+  --src "$root" --setup "$here/setup-free-suite.sh"
   --env GSTACK_EXPECT_BINARIES=1 --env GSTACK_FREE_RETRY_FLAKY=1
   --env GSTACK_FLAKE_LEDGER=/tmp/gstack-free-test-flake-ledger.jsonl
   --pull "/tmp/gstack-free-test-*:$logs"
