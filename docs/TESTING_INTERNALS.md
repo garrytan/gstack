@@ -1023,9 +1023,11 @@ in the CI lane's environment. It needs `UBICLOUD_API_KEY` (a project token from
 the Ubicloud console) plus `bash`, `curl`, `python3`, `ssh`, `ssh-keygen`, and
 `tar` locally.
 
-`scripts/ubicloud/ubi-runner.sh` creates the VM (`UBI_SIZE`, default
-`standard-4`, 4 vCPU; pass `-s standard-16/30/60` only when a build or test
-suite needs extra CPU or RAM; `UBI_LOCATION`, default `eu-central-h1`) and
+`scripts/ubicloud/test-free.sh` invokes `scripts/ubicloud/ubi-runner.sh` with
+`-s "${UBI_SIZE:-standard-16}"` (16 vCPU by default for the full free suite;
+override with `UBI_SIZE`), while bare `scripts/ubicloud/ubi-runner.sh` creates
+`standard-4` (4 vCPU) VMs by default (`UBI_LOCATION`, default `eu-central-h1`;
+pass `-s standard-16/30/60` only when extra CPU or RAM is needed). The runner
 streams the
 checkout to it: tracked files, untracked files that are not ignored, and
 `.git`, so uncommitted edits are tested. It then runs
@@ -1063,8 +1065,8 @@ passing command into exit 1. pregate-remote.sh reads that line from the file
 named by `UBI_LEFT_FILE`, never from the command's output. An owner-age sweep defaults to 4 hours (`UBI_GC_HOURS=4`; set `0` to disable
 while keeping the TTL reaper below, or run `gc [HOURS]`; `gc 0` is a no-op),
 destroying only this owner's TTL-less or expired VMs older than that on every
-`up` (sparing VMs still inside their declared `-t<hours>` TTL; skipped when
-`UBI_REAP=0`). For other commands, use the runner
+`up` (sparing VMs still inside their declared `-t<hours>` TTL plus the
+ten-minute grace; skipped when `UBI_REAP=0`). For other commands, use the runner
 directly: `scripts/ubicloud/ubi-runner.sh run --setup <script> -- '<command>'`,
 or its `up` / `ssh` / `sync` / `pull` / `down` steps (`--help` lists them).
 

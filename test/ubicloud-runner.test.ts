@@ -249,15 +249,16 @@ esac
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
-  test('gc defaults to 4h (UBI_GC_HOURS=4), spares VMs inside their declared TTL, and UBI_GC_HOURS=0 / gc 0 do nothing', () => {
+  test('gc defaults to 4h (UBI_GC_HOURS=4), spares VMs inside their TTL plus 10-minute grace, and UBI_GC_HOURS=0 / gc 0 do nothing', () => {
     const now = Math.floor(Date.now() / 1000);
     const oldTtlLess = `ubirun-thrd1-${now - 5 * 3600}-aaaa`;
     const oldExpired = `ubirun-thrd1-${now - 5 * 3600}-eeee-t3`;
+    const oldExpiredInGrace = `ubirun-thrd1-${now - 4 * 3600 - 120}-gggg-t4`;
     const oldLiveTtl = `ubirun-thrd1-${now - 5 * 3600}-live-t7`;
     const freshOwn = `ubirun-thrd1-${now - 2 * 3600}-bbbb`;
     const oldOther = `ubirun-other-${now - 5 * 3600}-cccc-t1`;
     const untagged = 'ubirun-1000000000-deadbeef';
-    const listed = [oldTtlLess, oldExpired, oldLiveTtl, freshOwn, oldOther, untagged].map(n => `eu-central-h1 ${n}\n`).join('');
+    const listed = [oldTtlLess, oldExpired, oldExpiredInGrace, oldLiveTtl, freshOwn, oldOther, untagged].map(n => `eu-central-h1 ${n}\n`).join('');
     const f = fakeApi({ destroy: 200, listed });
     try {
       expect(f.runWith({ UBI_GC_HOURS: '0' }, 'gc').exitCode).toBe(0);
@@ -269,12 +270,12 @@ esac
       expect(r.stderr.toString()).toContain(`destroying stale eu-central-h1/${oldExpired} (owner thrd1, older than 4h)`);
       const destroyed = f.calls().split('\n').filter(l => l.includes('destroy')).map(l => l.match(/ubirun-[a-z0-9-]+/)?.[0]).sort();
       expect(destroyed).toEqual([oldTtlLess, oldExpired].sort());
-      for (const kept of [oldLiveTtl, freshOwn, oldOther, untagged]) expect(readFileSync(f.listed, 'utf8')).toContain(kept);
+      for (const kept of [oldExpiredInGrace, oldLiveTtl, freshOwn, oldOther, untagged]) expect(readFileSync(f.listed, 'utf8')).toContain(kept);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
-  // Value: protects=up runs the default 4h owner-age sweep (UBI_GC_HOURS=4) on this owner's TTL-less and expired VMs while sparing VMs still inside their declared -t<hours> TTL, and UBI_GC_HOURS=0 disables only gc while leaving TTL reap on; fails_when=default UBI_GC_HOURS drifts back to 0, gc destroys a live VM inside its TTL (e.g. a 6h merge-train gate with -t7), or UBI_GC_HOURS=0 stops TTL reap; why_new=default UBI_GC_HOURS moved from 0 to 4 and cmd_gc must respect -t<hours> expiry; seam=none; no_claim=real Ubicloud API (fake curl)
-  test('up runs the default 4h owner-age sweep while sparing VMs inside their TTL; UBI_GC_HOURS=0 disables gc while keeping TTL reap', () => {
+  // Value: protects=up runs the default 4h owner-age sweep (UBI_GC_HOURS=4) on this owner's TTL-less and past-grace expired VMs while sparing VMs still inside their declared -t<hours> TTL or ten-minute REAP_GRACE window, and UBI_GC_HOURS=0 disables only gc while leaving TTL reap on; fails_when=default UBI_GC_HOURS drifts back to 0, gc destroys a live VM inside its TTL or 10m grace (e.g. a sibling VM pulling artifacts), or UBI_GC_HOURS=0 stops TTL reap; why_new=default UBI_GC_HOURS moved from 0 to 4 and cmd_gc must respect -t<hours> expiry plus REAP_GRACE; seam=none; no_claim=real Ubicloud API (fake curl)
+  test('up runs the default 4h owner-age sweep while sparing VMs inside their TTL or 10m grace; UBI_GC_HOURS=0 disables gc while keeping TTL reap', () => {
     const now = Math.floor(Date.now() / 1000);
     const oldTtlLess = `ubirun-thrd1-${now - 5 * 3600}-aaaa`;
     const oldExpiredInGrace = `ubirun-thrd1-${now - 4 * 3600 - 120}-gggg-t4`;
@@ -288,10 +289,9 @@ esac
       const r = f1.runWith({ UBI_LEGACY_HOURS: '24', UBI_QUOTA_VCPUS: '1' }, 'up');
       expect(r.exitCode).toBe(1);
       expect(r.stderr.toString()).toContain(`destroying stale eu-central-h1/${oldTtlLess} (owner thrd1, older than 4h)`);
-      expect(r.stderr.toString()).toContain(`destroying stale eu-central-h1/${oldExpiredInGrace} (owner thrd1, older than 4h)`);
       const destroyed = f1.calls().split('\n').filter(l => l.includes('destroy')).map(l => l.match(/ubirun-[a-z0-9-]+/)?.[0]).sort();
-      expect(destroyed).toEqual([expired, oldTtlLess, oldExpiredInGrace].sort());
-      for (const kept of [oldLiveTtl, freshOwn, oldOther]) expect(readFileSync(f1.listed, 'utf8')).toContain(kept);
+      expect(destroyed).toEqual([expired, oldTtlLess].sort());
+      for (const kept of [oldExpiredInGrace, oldLiveTtl, freshOwn, oldOther]) expect(readFileSync(f1.listed, 'utf8')).toContain(kept);
     } finally { rmSync(f1.root, { recursive: true, force: true }); }
     const f2 = fakeApi({ destroy: 200, listed });
     try {
