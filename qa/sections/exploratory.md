@@ -51,9 +51,9 @@ Never reset DEADLINE_FILE/bypass DEADLINE_TOOL. Expiry or an invalid/missing DEA
 Each probe is one native command/interaction plus checks, excluding bookkeeping.
 Never batch probes.
 
-1. First demonstrate success on the **named success path** when one exists (scope step 2):
-   output AND durable effects for that path's success state. Prefer that path over generic
-   smoke. An error page, OAuth failure or validation fail is not success. Guard if bounded; await completion.
+1. First demonstrate success: output AND durable effects on the **named success path** when one
+   exists (scope step 2). Prefer that path over generic smoke. An error page, OAuth failure or
+   validation fail is not success. Guard if bounded; await completion.
    Same failing step: at most **3** attempts without a new hypothesis (new input, env check or
    different approach); then STOP that chain, record the remainder and continue other safe coverage.
 2. **Decide whether another probe is needed.** If bounded, run `bun DEADLINE_TOOL status DEADLINE_FILE`.
