@@ -828,10 +828,20 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
       expect(wf).toContain('if [ -z "$SNAPSHOT_LINE" ] && [ -s "$RUNNER_TEMP/prior-issue.md" ]');
     }
 
-    // Downstream templates must ship pinned to a release tag/SHA rather than floating main.
+    // Downstream templates must never default to floating main; weekly template ships
+    // a fail-loud placeholder until a post-merge release tag exists, and every flag it
+    // passes is supported by lib/ci-audit/cli.ts.
     for (const tpl of [tplWeeklyRaw, tplPrRaw]) {
       expect(tpl).not.toMatch(/GSTACK_REF:\s*main\b/);
-      expect(tpl).toMatch(/GSTACK_REF:\s*v\d+\.\d+/);
+    }
+    expect(tplWeeklyRaw).not.toContain('GSTACK_REF: v1.107.0.0');
+    expect(tplWeeklyRaw).toContain('GSTACK_REF: "<pin-to-gstack-release-tag-or-40-char-sha>"');
+    expect(tplWeeklyRaw).toContain('exit 2');
+    expect(tplPrRaw).toMatch(/GSTACK_REF:\s*v\d+\.\d+/);
+    const cliSrc = fs.readFileSync(path.join(ROOT, 'lib/ci-audit/cli.ts'), 'utf8');
+    for (const flag of ['--repo', '--root', '--days', '--public-safe', '--fail-on', '--allow-partial', '--prior-snapshots', '--snapshot-out', '--markdown-out', '--json']) {
+      expect(tplWeeklyRaw).toContain(flag);
+      expect(cliSrc).toContain(`'${flag}'`);
     }
 
     // Exercise the exact bot-author selection logic against a list containing a newer
