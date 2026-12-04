@@ -376,6 +376,25 @@ What should we do about this?
     expect(
       isProseAUQVisible('We should pick a path and revisit option B) later. I\'ll wait for your answer.'),
     ).toBe(false);
+    // Pattern 3b '?' gate must not be satisfied by Claude Code's '? for shortcuts'
+    // idle footer, DEC private-mode residue ('[?25l'), URL query strings, or a '?' after the list.
+    expect(
+      isProseAUQVisible(
+        'Summary of what I changed:\n- A) Added retry test\n- B) Fixed parser\n- C) Updated docs\nNo open questions remain.\n✻ Cooked for 12s · done 9:51 AM\n❯\n? for shortcuts',
+      ),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary:[?25l\n- A) One\n- B) Two\n- C) Three'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary (see https://example.com?foo=1):\n- A) One\n- B) Two\n- C) Three'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Summary:\n- A) One\n- B) Two\n- C) Three\nAny questions?'),
+    ).toBe(false);
+    expect(
+      isProseAUQVisible('Phase A: done. Phase B: done. I will wait for your input on the next step.'),
+    ).toBe(false);
   });
 });
 

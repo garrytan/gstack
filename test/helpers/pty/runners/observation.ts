@@ -428,6 +428,7 @@ async function observationTick(run: ObservationRun, session: ClaudePtySession): 
         ...observationFlags(run, session),
       } };
     }
+    if (session.visibleSince(run.since) !== visible) return 'continue';
   }
   return idleTurnStep(run, session, visible);
 }

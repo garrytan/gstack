@@ -107,18 +107,33 @@ export interface PreparedJudgeSnapshot {
   apiError: string | null;
 }
 
+/** Strip known Ink TUI chrome prefixes glued onto an assistant response line by cursor-reposition redraws. */
+function stripLeadingInkChrome(line: string): string {
+  let out = line;
+  const prefixRe = /^(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[^\n●⏺]{0,80}?esc[ \t]*to[ \t]*interrupt|esc[ \t]*to[ \t]*interrupt|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n●⏺]{0,160}|[✻✶✳✢✽][ \t]*[A-Za-z]{0,24}…(?:[ \t]*\([^)\n●⏺]{1,80}\)|[ \t]*\d*[ \t]*[↓↑][ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?thinking)?|[ \t]*(?:still[ \t]+)?thinking\)?)?)[ \t]*(?=[●⏺])/iu;
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(prefixRe, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
 /** Pre-completion TUI spinner/redraw chrome that is purely historical once a turn finishes. */
-function isPreCompletionNoiseLine(raw: string): boolean {
+function isPreCompletionNoiseLine(raw: string, beforeFinalResponse = false): boolean {
   const l = raw.trim();
   if (!l) return false;
-  if (/^[✻✶✳✢✽*·•●\s]*[a-zA-Z0-9…]{0,6}(?:still\s+)?thinking\)?$/i.test(l)) return true;
-  if (/^[✻✶✳✢✽*·•●\s]*[A-Z]?[a-z]*…(?:[\d\s]*|\s*\(?\d+[hms].*|\s*\d*↓.*|\s*(?:still\s+)?thinking\)?)$/u.test(l)) return true;
-  if (/^[✻✶✳✢✽*·•●\s]*(?:\(?\d+[hms]\b.*(?:tokens|thinking|thought)\)?|thought\s+for\s+\d+\S*\)?|↓\s*[\d.]+k?\s*tokens|\d+\s+tokens\s*·\s*(?:thought|thinking)\)?|\d+[hms]…)$/i.test(l)) return true;
-  if (/^·\s*(?:[a-z]?\(\d+[hms]\s*·\s*)?(?:still\s+)?thinking\)?$/i.test(l)) return true;
-  if (/^(?:esc\s+to\s+interrupt\b|⏸\s*plan\s*mode\s*on\b.*esc\s*to\s*interrupt|[◐◑●○]\s*(?:low|medium|high)\s*·\s*\/effort\b|⎿\s*Tip:)/i.test(l)) return true;
-  if (/^[●⏺✻✶✳✢✽*·•\s]*(?:Reading|Running|Searching|Updating|Editing|Writing|Listing|Fetching)\s*\d+\s*(?:file|shell\s*command|search|tool)s?…$/i.test(l)) return true;
-  if (/^[✻✶✳✢✽*·•●…\d\s)]{1,16}$/u.test(l)) return true;
-  if (/^[✻✶✳✢✽*·•●][a-zA-Z0-9…]{1,6}$/u.test(l)) return true;
+  if (/^[✻✶✳✢✽*·\s]*[a-zA-Z0-9…]{0,6}(?:still[ \t]+)?thinking\)?$/i.test(l)) return true;
+  if (/^[✻✶✳✢✽*·][ \t]*[A-Za-z]{0,24}…(?:[ \t\d]*|[ \t]*\([\d.a-zA-Z·↓↑, \t]{1,64}\)|[ \t]*\d*[ \t]*[↓↑][ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?(?:thinking|thought))?\)?|[ \t]*(?:still[ \t]+)?thinking\)?)$/u.test(l)) return true;
+  if (/^[A-Z]?[a-z]{0,24}…(?:\d+|[ \t]*\([\d.a-zA-Z·↓↑, \t]{1,64}\)|[ \t]*\d+[hms](?:[ \t]*\d+[ms])?[ \t]*·[ \t]*[↓↑]?[ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?(?:thinking|thought))?\)?)$/u.test(l)) return true;
+  if (beforeFinalResponse && /^[A-Z][a-z]{2,24}…$/u.test(l)) return true;
+  if (/^[✻✶✳✢✽*·\s]*(?:\(?\d+[hms](?:[ \t]*\d+[ms])?(?:[ \t]*·[ \t]*(?:[↓↑][ \t]*[\d.]+k?[ \t]*tokens|(?:still[ \t]+)?thinking|thought(?:[ \t]+for[ \t]+\d+\S*)?))+\)?|thought[ \t]+for[ \t]+\d+[hms]\S*\)?|[↓↑][ \t]*[\d.]+k?[ \t]*tokens(?:[ \t]*·[ \t]*(?:still[ \t]+)?(?:thinking|thought))?\)?|\d+[ \t]+tokens[ \t]*·[ \t]*(?:thought(?:[ \t]+for[ \t]+\d+\S*)?|thinking)\)?|\d+[hms]…)$/i.test(l)) return true;
+  if (/^·[ \t]*(?:[a-z]?\(\d+[hms][ \t]*·[ \t]*)?(?:still[ \t]+)?thinking\)?$/i.test(l)) return true;
+  if (/^(?:esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|⏸[ \t]*plan[ \t]*mode[ \t]*on[ \t]*\([^)\n]{1,40}\)[ \t]*·[ \t]*esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n●⏺]{0,160})$/i.test(l)) return true;
+  if (/^[●⏺✻✶✳✢✽*·\s]*(?:Reading|Running|Searching|Updating|Editing|Writing|Listing|Fetching)[ \t]*\d+[ \t]*(?:file|shell[ \t]*command|search|tool)s?…$/i.test(l)) return true;
+  if (/^(?=.*[✻✶✳✢✽])[✻✶✳✢✽*·…\d\s)]{1,16}$/u.test(l)) return true;
+  if (/^[✻✶✳✢✽][a-zA-Z0-9…]{1,6}$/u.test(l)) return true;
+  if (beforeFinalResponse && /^(?:\*[\d…]{1,6}|[●·*)]|[✻✶✳✢✽*]\d+[hms]?|\d{1,3})$/u.test(l)) return true;
   if (/^[❯─\s]+$/.test(l)) return true;
   return false;
 }
@@ -132,13 +147,13 @@ function isPreCompletionNoiseLine(raw: string): boolean {
  * kept intact so active work still classifies as `working`.
  */
 export function prepareJudgeSnapshot(visible: string): PreparedJudgeSnapshot {
-  const idle = idleTurnEnd(visible);
   const normalized = stripAnsi(visible)
     .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+$/gm, '');
+  const idle = idleTurnEnd(normalized);
   if (!idle) {
     return { snapshot: normalized.slice(-4096), completedTurn: null, apiError: null };
   }
@@ -151,7 +166,18 @@ export function prepareJudgeSnapshot(visible: string): PreparedJudgeSnapshot {
   const turnStart = previous && previous.index !== undefined ? previous.index + previous[0].length : 0;
   const beforeDone = normalized.slice(turnStart, done.index);
   const doneAndAfter = normalized.slice(done.index).trim();
-  const keptLines = beforeDone.split('\n').filter(line => !isPreCompletionNoiseLine(line));
+  const strippedLines = beforeDone.split('\n').map(stripLeadingInkChrome);
+  let lastResponseStart = -1;
+  for (let i = strippedLines.length - 1; i >= 0; i--) {
+    const trimmed = strippedLines[i]!.trim();
+    if (/^[●⏺][^\s]/.test(trimmed) || /^[●⏺][ \t]+\S/.test(trimmed)) {
+      if (!/^[●⏺][ \t]*(?:Reading|Running|Searching|Updating|Editing|Writing|Listing|Fetching)[ \t]*\d+/i.test(trimmed)) {
+        lastResponseStart = i;
+        break;
+      }
+    }
+  }
+  const keptLines = strippedLines.filter((line, idx) => !isPreCompletionNoiseLine(line, lastResponseStart >= 0 && idx < lastResponseStart));
   const cleanedBefore = keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   const combined = cleanedBefore ? `${cleanedBefore}\n${doneAndAfter}` : doneAndAfter;
   return {
@@ -168,14 +194,10 @@ export function buildJudgePrompt(visible: string): {
   prepared: PreparedJudgeSnapshot;
 } {
   const prepared = prepareJudgeSnapshot(visible);
-  const hash = createHash('sha1')
-    .update(`${prepared.completedTurn ? 'idle:' : 'live:'}${prepared.snapshot}`)
-    .digest('hex')
-    .slice(0, 16);
   const turnNote = prepared.completedTurn
     ? prepared.apiError
-      ? `\nTurn status: this snapshot ends with a public API Error ("${prepared.apiError}") followed by Claude Code's completed-turn footer ("${prepared.completedTurn}") at an empty input prompt (❯), so the turn failed/stopped ("hung"), NOT "working" or "waiting".\n`
-      : `\nTurn status: this snapshot ends with Claude Code's completed-turn footer ("${prepared.completedTurn}") followed by an empty input prompt (❯), so the turn HAS ALREADY FINISHED and is NOT "working". Classify "waiting" if the final response asks the user a concrete question or presents options/choices to pick from; otherwise classify "hung" (for example, a bare one-line status note with no question or option list).\n`
+      ? '\nTurn status: this snapshot ends with a public API Error panel followed by Claude Code\'s completed-turn footer at an empty input prompt (❯), so the turn failed/stopped ("hung"), NOT "working" or "waiting".\n'
+      : '\nTurn status: this snapshot ends with Claude Code\'s completed-turn footer followed by an empty input prompt (❯), so the turn HAS ALREADY FINISHED and is NOT "working". Classify "waiting" if the final response asks the user a concrete question or presents options/choices to pick from; otherwise classify "hung" (for example, a bare one-line status note with no question or option list).\n'
     : '';
   const prompt = `You are reading a snapshot of a terminal where Claude Code is running in plan mode for an automated test. Your job: classify the agent's current state.
 
@@ -195,6 +217,7 @@ Terminal snapshot (last 4KB):
 \`\`\`
 ${prepared.snapshot}
 \`\`\``;
+  const hash = createHash('sha1').update(prompt).digest('hex').slice(0, 16);
   return { prompt, hash, prepared };
 }
 
@@ -276,7 +299,7 @@ export async function judgePtyState(
     };
   }
 
-  PTY_VERDICT_CACHE.set(hash, verdict);
+  if (verdict.state !== 'unknown') PTY_VERDICT_CACHE.set(hash, verdict);
   logPtyJudge({
     ts: new Date().toISOString(),
     testName: ctx?.testName ?? 'unknown',

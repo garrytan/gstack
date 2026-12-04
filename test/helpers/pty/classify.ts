@@ -92,19 +92,29 @@ export function isProseAUQVisible(visible: string): boolean {
   if (/\?/.test(tail)) {
     const boldBulletHits = (tail.match(/[-*•]\s+\*\*/g) || []).length;
     if (boldBulletHits >= 3) return true;
+  }
 
-    // Pattern 3b: bulleted sequential lettered options (`-A)`, `-B)`, `-C)`
-    // or `- A)`, `- B)`, `- C)`) following a question stem. Handles both
-    // line-separated and collapsed PTY renders where leading bullets hide
-    // lettered options from Pattern 1, while requiring '?' AND sequential
-    // A -> B -> C to prevent false positives on non-question lists or prose.
+  // Pattern 3b: bulleted sequential lettered options (`-A)`, `-B)`, `-C)`
+  // or `- A)`, `- B)`, `- C)`) preceded by a real question mark in the stem.
+  // Strip PTY private-mode residue (`[?25l`/`[?25h`), Claude Code's idle
+  // footer (`? for shortcuts`), and URL query strings so non-question summaries
+  // at an idle prompt do not satisfy the '?' gate.
+  const stemClean = stripPtyResidue(tail)
+    .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
+    .replace(/\?[ \t]*for[ \t]*shortcuts/gi, '')
+    .replace(/https?:\/\/\S+/gi, '');
+  if (/\?/.test(stemClean)) {
     const bulletedLetterRe = /(?:^|[\n\s:;.,?)])[-*•][ \t]*([A-Z])\)/g;
     let expected = 0;
+    let firstIdx = -1;
     let bm: RegExpExecArray | null;
-    while ((bm = bulletedLetterRe.exec(tail)) !== null) {
+    while ((bm = bulletedLetterRe.exec(stemClean)) !== null) {
       if (bm[1]!.charCodeAt(0) - 65 === expected) {
+        if (expected === 0) firstIdx = bm.index;
         expected++;
-        if (expected >= 3) return true;
+        if (expected >= 3 && firstIdx >= 0 && /\?/.test(stemClean.slice(0, firstIdx + 1))) {
+          return true;
+        }
       }
     }
   }
@@ -132,7 +142,7 @@ export function isProseAUQVisible(visible: string): boolean {
     /\(recommended\)/i.test(tail) ||
     /\b(?:[Pp]ick|[Cc]hoose)\s+[A-D]\b/.test(tail) ||
     /(?:^|[^a-zA-Z])(?:[Pp]ick|[Cc]hoose)[A-D](?=[.,;:)\s]|or[A-D]|$)/.test(squished) ||
-    /wait(?:ing)?foryour(?:answer|reply|response|choice|input)/i.test(squished);
+    /wait(?:ing)?foryour(?:answer|reply|response|choice)/i.test(squished);
   if (replyOrRec) {
     const collapsedLetterRe = /\b([A-D])[):(]/g;
     const collapsedHits = new Set<string>();

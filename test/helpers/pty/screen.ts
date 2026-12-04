@@ -436,19 +436,50 @@ export const TURN_DONE_RE = /✻[ \t]*\p{L}[\p{L}'’-]*[ \t]*for[ \t]*(?=\d)(?:
  *  without its running "esc to interrupt" segment (run 40851840940, plan-devex-finding-floor). */
 const IDLE_PROMPT_RE = /^[\s─]*❯[\s─]*(?:(?:(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[ \t]*\(shift\+tab[ \t]*to[ \t]*cycle\)[ \t]*·[ \t]*)?←[ \t]*for[ \t]*agents|\?[ \t]*for[ \t]*shortcuts)[\s─]*)*$/;
 
+/** Return the turn-terminating public API Error line, ignoring transient retried errors or earlier errors superseded by assistant output. */
+function terminalTurnApiError(turn: string): string | undefined {
+  const matches = [...turn.matchAll(new RegExp(`${API_ERROR_PANEL.source}[^\\n]*`, 'gi'))];
+  const last = matches.at(-1);
+  if (!last || last.index === undefined) return undefined;
+  const line = last[0].trim();
+  if (/\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(line)) return undefined;
+  const after = turn.slice(last.index + last[0].length);
+  const nonBlankAfter = after
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !/^[❯─\s]+$/.test(l));
+  if (
+    nonBlankAfter.length > 2 ||
+    nonBlankAfter.some(
+      l =>
+        /^[●⏺]/.test(l) ||
+        /\?/.test(l) ||
+        /(?:^|[\s:;.,])(?:[-*•][ \t]*)?[A-D]\)/.test(l) ||
+        /\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(l),
+    )
+  ) {
+    return undefined;
+  }
+  return line;
+}
+
 /**
  * The CLI ended its turn and sits at an empty prompt: the last end-of-turn
  * line is followed only by the prompt and an idle footer. A spinner, menu,
  * background task or any other text after it means the turn is not idle.
- * Returns that line and the last public API Error panel line of the same turn.
+ * Returns that line and the turn-terminating public API Error panel line, if any.
  */
 export function idleTurnEnd(visible: string): { done: string; apiError?: string } | null {
-  const text = visible.replace(/\x1b?\[\?25[lh]/g, '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
-  const turns = [...text.matchAll(TURN_DONE_RE)];
+  const text = stripAnsi(visible)
+    .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ');
+  const turns = [...text.matchAll(new RegExp(TURN_DONE_RE.source, TURN_DONE_RE.flags))];
   const done = turns.at(-1);
   if (!done || !IDLE_PROMPT_RE.test(text.slice(done.index + done[0].length))) return null;
   const previous = turns.at(-2);
   const turn = text.slice(previous ? previous.index + previous[0].length : 0, done.index);
-  const apiError = [...turn.matchAll(new RegExp(`${API_ERROR_PANEL.source}[^\\n]*`, 'gi'))].at(-1)?.[0].trim();
+  const apiError = terminalTurnApiError(turn);
   return { done: done[0].trim(), ...(apiError ? { apiError: apiError.slice(0, 300) } : {}) };
 }

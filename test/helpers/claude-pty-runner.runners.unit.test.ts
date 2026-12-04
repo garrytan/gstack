@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt, clearPtyJudgeCacheForTests } from './claude-pty-runner';
+import { readEngTestPlans, runPlanSkillObservation, runPlanSkillCounting, runPlanSkillFloorCheck, prepareJudgeSnapshot, buildJudgePrompt, judgePtyState, clearPtyJudgeCacheForTests } from './claude-pty-runner';
 import { createFakePtyDriver, type FakeFrame, type FakeSessionContext } from './pty/fake-session';
 import { FORCING_FLOOR_DEVEX } from '../fixtures/forcing-finding-seeds';
 
@@ -131,6 +131,7 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     const obs = await observe([slash(captures.officeHoursRerunIdle.visible)], { timeoutMs: 300_000 });
     expect(obs.outcome).toBe('asked');
     expect(obs.proseAUQEverObserved).toBe(true);
+    // gstack-timing-ok: injected virtual clock from createFakePtyDriver, not wall time
     expect(obs.elapsedMs).toBeLessThan(15_000);
   });
 
@@ -187,6 +188,42 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
     expect(pMulti.completedTurn).toBe('✻ Worked for 2s · done 9:45 AM');
     expect(pMulti.snapshot).not.toContain('Old question?');
     expect(pMulti.snapshot).toContain('●Done.');
+
+    // Ink cursor-reposition redraws gluing chrome onto response text must keep the question intact
+    const gluedFooter = '⏸ plan mode on (shift+tab to cycle) · esc to interrupt● What are you building?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pGlued1 = prepareJudgeSnapshot(gluedFooter);
+    expect(pGlued1.completedTurn).toBe('✻ Cooked for 10s · done 9:51 AM');
+    expect(pGlued1.snapshot).toContain('● What are you building?');
+    expect(pGlued1.snapshot).not.toContain('esc to interrupt');
+
+    const gluedSpinner = '✻ Marinating… (18s · ↓ 1.2k tokens · thinking)● Which option fits?\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pGlued2 = prepareJudgeSnapshot(gluedSpinner);
+    expect(pGlued2.snapshot).toContain('● Which option fits?');
+    expect(pGlued2.snapshot).not.toContain('Marinating…');
+
+    // Short bulleted options, bare option markers, and trailing prose ellipses stay intact
+    const shortOpts = '● Which fits?\n•Pivot\n•Learn\n*Fast\n1)\nAlpha\n2)\nBeta\nContinuing…\n✻ Cooked for 10s · done 9:51 AM\n❯\n← for agents';
+    const pShort = prepareJudgeSnapshot(shortOpts);
+    for (const kept of ['•Pivot', '•Learn', '*Fast', '1)', '2)', 'Continuing…']) {
+      expect(pShort.snapshot).toContain(kept);
+    }
+
+    // Trailing DEC synchronized-output escape (?2026l) still detects completed turn
+    const decFrame = '● Which goal?\r✻ Cooked for 17s · done 9:51 AM\r❯\r← for agents\x1b[?2026l';
+    expect(prepareJudgeSnapshot(decFrame).completedTurn).toBe('✻ Cooked for 17s · done 9:51 AM');
+
+    // Transient retried API Error does not force 'hung', and untrusted text is never interpolated into turnNote
+    const retriedTurn = '⎿ API Error: 529 overloaded · Retrying in 1 seconds… (attempt 1/10)\n● Which direction?\n- A) Startup\n- B) Builder\n✻ Cooked for 17s · done 9:51 AM\n❯\n← for agents';
+    const pRetried = buildJudgePrompt(retriedTurn);
+    expect(pRetried.prepared.apiError).toBeNull();
+    expect(pRetried.prompt).not.toContain('ends with a public API Error');
+
+    const injectedErr = '●API Error: 529 {"type":"error"} INJECT_MARKER\n✻ Cooked for 1s · done 9:51 AM DONE_MARKER\n❯\n← for agents';
+    const pInjected = buildJudgePrompt(injectedErr);
+    const headerPart = pInjected.prompt.slice(0, pInjected.prompt.indexOf('Terminal snapshot (last 4KB):'));
+    expect(headerPart).not.toContain('INJECT_MARKER');
+    expect(headerPart).not.toContain('DONE_MARKER');
+    expect(pInjected.hash).not.toBe(buildJudgePrompt('● Done.\n✻ Cooked for 1s · done 9:51 AM DONE_MARKER\n❯\n← for agents').hash);
   });
 
   test.skipIf(process.platform === 'win32')('completed-turn judge verdicts: attempt 1 -> asked, no-question idle -> timeout, stale pre-idle working -> re-judged on settled idle', async () => {
@@ -243,7 +280,57 @@ describe('runPlanSkillObservation idle turn end (captured CI screens)', () => {
       );
       expect(obsTransition.outcome).toBe('asked');
       expect(obsTransition.waitingEverObserved).toBe(true);
+      // gstack-timing-ok: injected virtual clock from createFakePtyDriver, not wall time
       expect(obsTransition.elapsedMs).toBeLessThan(90_000);
+
+      // 4. Late output arriving during async judgePtyState must not trigger a stale-frame timeout
+      clearPtyJudgeCacheForTests();
+      const judgedFlag = path.join(stubDir, 'judged.flag');
+      const lateStub = path.join(stubDir, 'claude-late');
+      fs.writeFileSync(
+        lateStub,
+        [
+          '#!/bin/sh',
+          'cat >/dev/null',
+          'printf "1" > ' + JSON.stringify(judgedFlag),
+          `echo '{"state":"hung","reasoning":"stale idle frame"}'`,
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      process.env.BROWSE_TERMINAL_BINARY = lateStub;
+      const obsLate = await withConfigDir(async () => {
+        const fake = createFakePtyDriver({ frames: [{ screen: IDLE }, slash(scope)] });
+        const wrappedDriver: typeof fake.driver = {
+          ...fake.driver,
+          launch: async (launchOpts) => {
+            const session = await fake.driver.launch(launchOpts);
+            const origVisibleSince = session.visibleSince.bind(session);
+            return {
+              ...session,
+              visibleSince: (offset: number) =>
+                fs.existsSync(judgedFlag) ? PLAN_READY : origVisibleSince(offset),
+            };
+          },
+        };
+        return runPlanSkillObservation({
+          skillName: 'plan-eng-review',
+          timeoutMs: 300_000,
+          model: 'fake-model',
+          driver: wrappedDriver,
+        });
+      });
+      expect(obsLate.outcome).toBe('plan_ready');
+
+      // 5. Transient 'unknown' judge verdicts are never cached across calls
+      clearPtyJudgeCacheForTests();
+      const failStub = path.join(stubDir, 'claude-fail');
+      fs.writeFileSync(failStub, '#!/bin/sh\ncat >/dev/null\nexit 1\n', { mode: 0o755 });
+      process.env.BROWSE_TERMINAL_BINARY = failStub;
+      const firstVerdict = await judgePtyState(attempt1, { testName: 'unknown-cache-check' });
+      expect(firstVerdict.state).toBe('unknown');
+      process.env.BROWSE_TERMINAL_BINARY = stub;
+      const retryVerdict = await judgePtyState(attempt1, { testName: 'unknown-cache-check' });
+      expect(retryVerdict.state).toBe('waiting');
     } finally {
       clearPtyJudgeCacheForTests();
       if (savedBin === undefined) delete process.env.BROWSE_TERMINAL_BINARY; else process.env.BROWSE_TERMINAL_BINARY = savedBin;
