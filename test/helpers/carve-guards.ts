@@ -842,8 +842,8 @@ do not launch the downstream skill or open a browser.`,
       gateAfterStop: undefined, // operational skill, no plan-mode gate
     },
     behavioral: 'prompt',
-    maxSkeletonBytes: 24_535, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 24_528. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 24_514. GSTA-96 hoist (2026-10-27): lowered from 46_300 by the shared preamble that moved to sections/preamble.md, keeping main's headroom of 452 bytes; measured 24,062 on the v1.91.273.0 merge. Before: first carve: Section index and one STOP pointer on the 45.0k monolith; measured 45,848 (2026-10-26)
-    minUnionBytes: 25_900, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 28,800
+    maxSkeletonBytes: 10_600, // Lean 1-step restore via bin/gstack-context-checkpoint (moved inline discovery/head-check bash out of SKILL.md; measured 10,118 B, down from 20,665 B)
+    minUnionBytes: 15_500, // Lean 1-step restore + transcripts.md section union (measured 18,295 B, down from 28,842 B)
     mustContain: ['NO_CHECKPOINTS', 'RESUMING CONTEXT', '[merged #N]', "never open another project's", 'gstack-redact', 'last 7 days'],
     // The v1.64.1.0 baseline measured the 53.5k monolith; the carved union is below it.
   },

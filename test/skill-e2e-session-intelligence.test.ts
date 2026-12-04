@@ -214,7 +214,7 @@ IMPORTANT:
     const result = await runSkillTest({
       prompt: `You are testing the /context-save skill. Follow these instructions to save a context file.
 
-${saveSection.slice(0, 2000)}
+${saveSection.slice(0, 4000)}
 
 IMPORTANT:
 - Use GSTACK_HOME="${gstackHome}" as an environment variable when running bin scripts.
