@@ -73,8 +73,8 @@ env:
 
 jobs:
   build-image:
-    runs-on: ubicloud-standard-8
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -126,7 +126,7 @@ jobs:
             ${{ env.IMAGE }}:latest
 
   plan-slices:
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The daily schedule and a canary-only dispatch run schema-canary alone;
     # every census job needs this one, so they all skip with it.
@@ -229,7 +229,7 @@ jobs:
   # weekly census also runs it. Read-only token; the key's spend is capped by
   # the case (one haiku session, about $0.02).
   schema-canary:
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     needs: build-image
     if: ${{ github.event.schedule == '30 7 * * *' || inputs.schema_canary_only }}
     timeout-minutes: 20
@@ -670,7 +670,7 @@ jobs:
           retention-days: 90
 
   report:
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     needs: [plan-slices, eval-slices, eval-codex-slices, gate-census]
     # !cancelled(): the report must run (and FAIL) when an executor died — a
     # missing slice artifact reading as green is the class this lane kills —
@@ -990,7 +990,7 @@ jobs:
   # job keeps no actions:write; the new run's concurrency group differs, so it
   # never cancels this run.
   redispatch:
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     needs: report
     if: ${{ !cancelled() && needs.report.outputs.redispatch == 'true' }}
     timeout-minutes: 5
