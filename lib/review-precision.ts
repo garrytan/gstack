@@ -36,6 +36,7 @@ export interface CandidateFinding {
 
 export type BlockerRejectionReason =
   | 'malformed_candidate' | 'advisory_finding' | 'missing_primary_line_anchor'
+  | 'invalid_primary_line_anchor'
   | 'missing_secondary_line_anchor' | 'invalid_secondary_line_anchor' | 'file_absent_at_head'
   | 'missing_source_quote' | 'source_quote_mismatch' | 'missing_trigger_or_trace'
   | 'missing_caller_guard_check' | 'speculative_what_if' | 'style_or_nit'
@@ -102,10 +103,19 @@ export interface SpecialistSelectionInput {
 const SAFE_RELATIVE_PATH = /^(?![\\/])(?![A-Za-z]:)[^\x00\r\n]+$/;
 
 const SPECULATIVE_RE =
-  /\b(?:could potentially|might possibly|what if in the future|hypothetically|in theory|may someday|might someday|consider whether|just in case|for future callers)\b/i;
+  /\b(?:could potentially|might possibly|what if in the future|what if a future|what if someone|hypothetically|in theory|may someday|might someday|consider whether|consider adding|consider handling|consider checking|consider validating|just in case|just to be safe|for future callers|if a future caller|if someone later|if callers ever|if this ever|for defense in depth|as a precaution|might be worth|would be safer to|would be nice to|you may want to|nice to have)\b/i;
+
+const SPECULATIVE_TRIGGER_RE =
+  /\b(?:hypothetically|in theory|what if in the future|what if a future|if a future caller|if someone later|if callers ever|for future callers|may someday|might someday|just in case|just to be safe|not currently reachable|no current caller|unreachable today|currently unreachable)\b/i;
+
+const SPECULATIVE_SUMMARY_LEAD_RE =
+  /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
+
+const PLACEHOLDER_TEXT_RE =
+  /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,})$/i;
 
 const STYLE_NIT_RE =
-  /\b(?:naming nit|style nit|formatting nit|code style|prefer renaming|rename variable|add a comment explaining|more readable|readability preference|i would have written|cosmetic)\b/i;
+  /(?:^\s*(?:\(nit\)|nit\s*:)|\b(?:naming\s+nit|style\s+nit|formatting\s+nit|code\s+style|style\s+preference|prefer\s+renaming|rename\s+(?:variable|function|method|param(?:eter)?|field|class|symbol|constant|this)|better\s+name|inconsistent\s+naming|naming\s+convention|add\s+a\s+comment|missing\s+comment|comment\s+typo|stale\s+comment|add\s+(?:a\s+)?(?:jsdoc|docstring)|docs?\s+polish|comment\s+polish|documentation\s+(?:nit|polish)|more\s+readable|readability\s+preference|for\s+readability|for\s+clarity|i\s+would\s+have\s+written|prefer\s+writing|cleaner\s+to\s+write|minor\s+refactor(?:ing)?|refactoring\s+(?:preference|suggestion|nit)|could\s+be\s+simplified|extract\s+(?:a\s+)?helper|cosmetic|nice[- ]to[- ]have\s+tests?|(?:consider|recommend)\s+adding\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?|could\s+add\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?)\b)/i;
 
 const DEFENSIVE_NULL_RE =
   /\b(?:possible null dereference|might be null|could be null|might be undefined|could be undefined|missing null check|missing undefined check|defensive null)\b/i;
@@ -114,7 +124,7 @@ const INVENTED_RESTRICTION_RE =
   /\b(?:policy not yet confirmed|not yet approved|should not send internal|prohibit sending internal|restrict endpoint access|security policy unclear|unapproved ai endpoint|restrict tool access)\b/i;
 
 const CONCRETE_HARM_RE =
-  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public exposure|unauthorized third party|data loss|corrupt|bypass\w*|fail[- ]open|silent(?:ly)?\s+(?:bypass|skip|ignore|swallow|drop)\w*|skips?\s+(?:a\s+|the\s+)?(?:safety|upgrade|verification|preflight|integrity)\s+(?:gate|check|guard)|exit(?:s|ing)?\s+0\s+on\s+(?:error|fail\w*)|wrong\s+exit\s+(?:code|status)|non-zero\s+exit\s+(?:on\s+success|ignored|swallowed|masked)|broken\s+cli\s+(?:flag|option|arg(?:ument)?|contract)|(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)\s+(?:is\s+|are\s+|gets?\s+)?(?:ignored|dropped|misparsed|broken|rejected|no-op|overridden)|(?:ignores?|drops?|misparses?|breaks?)\s+(?:the\s+|a\s+)?(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)|denial of service|dos|exhaust|crash|exception|throw|sql injection|xss|rce|command injection|privilege escalation|broken contract|wrong result|mismatch|deadlock|race condition|truncate|leak)\b/i;
+  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public\s+exposure|unauthorized\s+third\s+party|data\s+loss|corrupt\w*|state\s+corruption|stale\s+state|dropped?\s+write|partial\s+write|overwrites?\s+(?:existing|unrelated|valid)|bypass\w*|fail[- ]open|silent(?:ly)?\s+(?:bypass|skip|ignore|swallow|drop|fail|regress)\w*|skips?\s+(?:a\s+|the\s+)?(?:safety|upgrade|verification|preflight|integrity|auth|validation|permission|policy)\s+(?:gate|check|guard)|exit(?:s|ing)?\s+0\s+on\s+(?:error|fail\w*)|wrong\s+exit\s+(?:code|status)|non-zero\s+exit\s+(?:on\s+success|ignored|swallowed|masked)|broken\s+(?:cli|api)\s+(?:flag|option|arg(?:ument)?|contract|response|endpoint)|(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)\s+(?:is\s+|are\s+|gets?\s+)?(?:ignored|dropped|misparsed|broken|rejected|no-op|overridden)|(?:ignores?|drops?|misparses?|breaks?)\s+(?:the\s+|a\s+)?(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)|wrong\s+(?:output|return(?:\s+value)?|result|value|status|behavior|calculation|order|count|precedence|slice|index)|returns?\s+(?:the\s+)?wrong|off[- ]by[- ]one|incorrect(?:ly)?\s+(?:returns?|computes?|calculates?|parses?|handles?|formats?|maps?|filters?|sorts?|compares?|matches?|writes?|reads?)|denial\s+of\s+service|dos|exhaust\w*|crash(?:es|ing)?|unhandled\s+(?:error|exception|rejection|promise)|exception|throws?|panic(?:s|king)?|segfault|typeerror|referenceerror|zero[- ]?division|divide\s+by\s+zero|infinite\s+loop|stack\s+overflow|oom|hangs?|sql\s+injection|xss|ssrf|rce|command\s+injection|path\s+traversal|privilege\s+escalation|broken\s+contract|mismatch|deadlock|race\s+condition|data\s+race|toctou|lost\s+update|truncat\w*|(?:resource|memory|fd|file\s+descriptor|socket|connection|handle|process)\s+leak|leaks?\s+(?:a\s+|the\s+)?(?:file\s+descriptor|fd|socket|connection|handle|process|memory|resource|child\s+process)|zombie\s+process|orphan(?:ed)?\s+process|unclosed\s+(?:file|handle|socket|connection|stream)|regression|never\s+executes|always\s+returns|leak)\b/i;
 
 const STOP_WORDS = new Set([
   'this', 'that', 'with', 'from', 'into', 'when', 'where', 'does', 'will',
@@ -323,16 +333,28 @@ export function defaultRepoReader(repoRoot: string): (relativePath: string) => s
   };
 }
 
+function isConcreteText(val: string | undefined): boolean {
+  const trimmed = val?.trim() ?? '';
+  return trimmed.length > 0 && !PLACEHOLDER_TEXT_RE.test(trimmed);
+}
+
 export function detectBannedBlockerClass(finding: CandidateFinding): BlockerRejectionReason[] {
   const reasons: BlockerRejectionReason[] = [];
-  const combined = [finding.summary, finding.trigger ?? '', finding.executionTrace ?? ''].join(' ');
+  const triggerText = finding.trigger ?? '';
+  const traceText = finding.executionTrace ?? '';
+  const combined = [finding.summary, triggerText, traceText].join(' ');
   const hasConcreteHarm = CONCRETE_HARM_RE.test(combined);
-  const hasTrace = Boolean(finding.trigger?.trim() && finding.executionTrace?.trim());
+  const triggerOrTraceSpeculative = SPECULATIVE_TRIGGER_RE.test(triggerText + ' ' + traceText);
+  const hasTrace = isConcreteText(triggerText) && isConcreteText(traceText) && !triggerOrTraceSpeculative;
 
   if (STYLE_NIT_RE.test(combined) && !hasConcreteHarm) {
     reasons.push('style_or_nit');
   }
-  if (SPECULATIVE_RE.test(combined) && !hasTrace) {
+  if (
+    triggerOrTraceSpeculative ||
+    (SPECULATIVE_RE.test(combined) && !hasTrace) ||
+    (SPECULATIVE_SUMMARY_LEAD_RE.test(finding.summary) && !hasConcreteHarm)
+  ) {
     reasons.push('speculative_what_if');
   }
   if (DEFENSIVE_NULL_RE.test(combined) && (!finding.callerGuardChecked || !hasTrace)) {
@@ -371,12 +393,10 @@ export function evaluateBlockerGate(
 
   const quote = typeof finding.quote === 'string' ? finding.quote.trim() : '';
   let sourceVerified: boolean | null = null;
-  if (!quote) {
-    reasons.push('missing_source_quote');
-  } else if (reader && anchors[0]) {
+  if (reader && anchors[0]) {
     const headSource = reader(anchors[0].path);
     if (headSource === null) {
-      if (opts.preImageReadFile) {
+      if (quote && opts.preImageReadFile) {
         sourceVerified = verifyQuoteAgainstSource(
           anchors[0].path,
           anchors[0].line,
@@ -386,21 +406,32 @@ export function evaluateBlockerGate(
         );
         if (!sourceVerified) reasons.push('source_quote_mismatch');
       } else {
+        if (!quote) reasons.push('missing_source_quote');
         sourceVerified = false;
         reasons.push('file_absent_at_head');
       }
     } else {
-      sourceVerified = verifyQuoteAgainstSource(
-        anchors[0].path,
-        anchors[0].line,
-        quote,
-        () => headSource,
-        opts.lineWindow ?? 2,
-      );
-      if (!sourceVerified) {
-        reasons.push('source_quote_mismatch');
+      const headLineCount = headSource.split(/\r?\n/).length;
+      if (anchors[0].line < 1 || anchors[0].line > headLineCount) {
+        sourceVerified = false;
+        reasons.push('invalid_primary_line_anchor');
+      } else if (!quote) {
+        reasons.push('missing_source_quote');
+      } else {
+        sourceVerified = verifyQuoteAgainstSource(
+          anchors[0].path,
+          anchors[0].line,
+          quote,
+          () => headSource,
+          opts.lineWindow ?? 2,
+        );
+        if (!sourceVerified) {
+          reasons.push('source_quote_mismatch');
+        }
       }
     }
+  } else if (!quote) {
+    reasons.push('missing_source_quote');
   }
 
   if (reader) {
@@ -417,7 +448,7 @@ export function evaluateBlockerGate(
   const normalizedCategory = (finding.category ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
   const alwaysBlockingClass = !finding.advisory && (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(normalizedCategory);
   const wantsBlocking = finding.blocking === true || finding.severity === 'CRITICAL' || alwaysBlockingClass;
-  const hasTriggerAndTrace = Boolean(finding.trigger?.trim() && finding.executionTrace?.trim());
+  const hasTriggerAndTrace = isConcreteText(finding.trigger) && isConcreteText(finding.executionTrace);
   if (wantsBlocking && !hasTriggerAndTrace) {
     reasons.push('missing_trigger_or_trace');
   }
@@ -443,7 +474,15 @@ export function evaluateBlockerGate(
     calibratedReadOnly = false,
   ): BlockerGateDecision => ({ action, blocking, severity, reasons: outReasons, anchors, calibratedReadOnly, sourceVerified });
 
-  if (reasons.includes('source_quote_mismatch') || dropForMissingAnchor || confidence <= 4) {
+  const absentAndUnquotedBlocker =
+    wantsBlocking && reasons.includes('file_absent_at_head') && reasons.includes('missing_source_quote');
+  if (
+    reasons.includes('source_quote_mismatch') ||
+    reasons.includes('invalid_primary_line_anchor') ||
+    absentAndUnquotedBlocker ||
+    dropForMissingAnchor ||
+    confidence <= 4
+  ) {
     return makeDecision('drop', 'INFORMATIONAL', false, reasons);
   }
   if (!wantsBlocking) {
@@ -727,9 +766,10 @@ export function selectDiffTriggeredSpecialists(
 
   const pureDocs = isPureDocsDiff(paths);
   const smallDiff = input.diffLines < 50;
+  const isLargeDiff = input.diffLines > 300;
 
   const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || paths.some((p) => AUTH_SECURITY_PATH.test(p));
-  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && input.diffLines > 100;
+  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
   const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || paths.some((p) => MIGRATION_PATH.test(p));
   const hasApi = scopeTrue(input.scope, 'SCOPE_API') || paths.some((p) => API_CONTRACT_PATH.test(p));
   const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || paths.some((p) => FRONTEND_DESIGN_PATH.test(p));
@@ -749,7 +789,7 @@ export function selectDiffTriggeredSpecialists(
     {
       name: 'security',
       triggered: !pureDocs && (hasAuth || hasLargeBackend),
-      reason: hasAuth ? 'auth/security paths touched' : 'SCOPE_BACKEND with >100 diff lines',
+      reason: hasAuth ? 'auth/security paths touched' : 'SCOPE_BACKEND with >300 diff lines',
       advisoryOnly: false,
     },
     { name: 'data-migration', triggered: !pureDocs && hasMigrations, reason: 'migration/schema paths touched', advisoryOnly: false },
@@ -759,7 +799,7 @@ export function selectDiffTriggeredSpecialists(
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
     { name: 'testing', triggered: !pureDocs && !smallDiff && paths.length > 0, reason: 'non-doc code diff >= 50 lines', advisoryOnly: false },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
-    { name: 'simplification', triggered: !pureDocs && input.diffLines > 100, reason: 'code diff > 100 lines (advisory only)', advisoryOnly: true },
+    { name: 'simplification', triggered: !pureDocs && isLargeDiff, reason: 'code diff > 300 lines (advisory only)', advisoryOnly: true },
     {
       name: 'red-team',
       triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),

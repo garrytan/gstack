@@ -24,6 +24,7 @@ import {
   verifyAndDeduplicateFindings,
   verifyQuoteAgainstSource,
   type CandidateFinding,
+  type FocusedSpecialist,
 } from '../lib/review-precision';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -915,13 +916,21 @@ describe('diff-triggered focused specialist selection', () => {
     });
     expect(barrelIndexDiff.selected.map((s) => s.name)).toEqual(['testing']);
 
-    const backendDiff = selectDiffTriggeredSpecialists({
+    const smallBackendDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/orders.ts'],
       diffLines: 120,
       scope: { SCOPE_BACKEND: 'true' },
     });
-    expect(backendDiff.selected.map((s) => s.name)).toContain('security');
-    expect(backendDiff.selected.map((s) => s.name)).toContain('simplification');
+    expect(smallBackendDiff.selected.map((s) => s.name)).toEqual(['testing']);
+
+    const largeBackendDiff = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/orders.ts'],
+      diffLines: 320,
+      scope: { SCOPE_BACKEND: 'true' },
+    });
+    expect(largeBackendDiff.selected.map((s) => s.name)).toContain('security');
+    expect(largeBackendDiff.selected.map((s) => s.name)).toContain('simplification');
+    expect(largeBackendDiff.selected.map((s) => s.name)).toContain('red-team');
 
     const largeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/api/routes.ts'],
@@ -1247,7 +1256,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('specialist-dispatch.md aligns with full >300-line dispatch and review/SKILL.md inlines Step-4 blocker and dedup rules', () => {
+  test('specialist-dispatch.md right-sizes <=300-line diffs while preserving uncapped >300-line dispatch and review/SKILL.md calibrates CRITICAL vs INFORMATIONAL symmetrically', () => {
     const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
     const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
     const blockerDoc = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
@@ -1255,22 +1264,28 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
     expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
     expect(dispatchDoc).toContain('DIFF_LINES > 200');
-    expect(dispatchDoc).not.toContain('DIFF_LINES > 300');
+    expect(dispatchDoc).toContain('DIFF_LINES <= 300');
+    expect(dispatchDoc).toContain('no fan-out cap');
     expect(dispatchDoc).toContain('review-army.md');
     expect(armyDoc).toContain('DIFF_LINES > 200');
-    expect(armyDoc).not.toContain('DIFF_LINES > 300');
+    expect(armyDoc).toContain('50 <= DIFF_LINES <= 300');
+    expect(armyDoc).toContain('no fan-out cap');
     expect(armyDoc).not.toContain('at most 4');
+    expect(blockerDoc).toContain('Symmetric Severity Calibration');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
     expect(dispatchDoc).toContain('--force <name>');
     expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
+      expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
+      expect(doc).toContain('Never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution');
       expect(doc).toContain('Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
-      expect(doc).toContain('highest 4-gate severity');
+      expect(doc).toContain('REQUIRED if `CRITICAL >= 1`');
       expect(doc).toContain('gstack-review-precision gate');
     }
+    expect(skillDoc).toContain('precision_gate: true');
     expect(skillDoc).toContain('over: 200, names: [red-team]');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
@@ -1469,6 +1484,22 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(missingDiffLines.status).toBe(2);
 
+    const eqFlagsGate = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', `--repo=${repo}`, '--format=text'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000, input: 'NO FINDINGS\n' },
+    );
+    expect(eqFlagsGate.status).toBe(0);
+    expect(eqFlagsGate.stdout).toContain('Pre-Landing Review: No issues found.');
+
+    const eqFlagsSelect = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines=120', '--paths=src/orders.ts', '--scope=SCOPE_BACKEND=true'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(eqFlagsSelect.status).toBe(0);
+    expect(JSON.parse(eqFlagsSelect.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['testing']);
+
     const budgetRun = spawnSync(
       'bun',
       [...bunIsolationArgs(), cli, 'budget', '--root', ROOT],
@@ -1476,5 +1507,206 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     );
     expect(budgetRun.status).toBe(0);
     expect(JSON.parse(budgetRun.stdout).ok).toBe(true);
+  });
+
+  test('preserves verified concrete behavioral CRITICALs while downgrading speculative, style, and invalid-anchor false blockers', () => {
+    const repo = makeTempRepo({
+      'src/worker.ts': [
+        'export function paginate(items: string[], page: number, limit: number) {',
+        '  const offset = page * limit;',
+        '  return items.slice(offset, offset + limit);',
+        '}',
+        'export function spawnJob(cmd: string) {',
+        '  const child = spawn(cmd);',
+        '  return child.pid;',
+        '}',
+      ].join('\n'),
+    });
+
+    // Verified concrete behavioral defects (wrong return value + process leak) MUST stay CRITICAL
+    const concreteWrongOutput = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        category: 'correctness',
+        summary: '1-indexed page computes offset = page * limit instead of (page - 1) * limit, returning the wrong slice and dropping page 1.',
+        quote: 'const offset = page * limit;',
+        trigger: 'paginate(items, 1, 10) from the REST list handler',
+        executionTrace: 'page=1 sets offset=10, slicing items[10..20] and skipping items[0..9].',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(concreteWrongOutput.action).toBe('keep_blocking');
+    expect(concreteWrongOutput.severity).toBe('CRITICAL');
+    expect(concreteWrongOutput.blocking).toBe(true);
+
+    const concreteProcessLeak = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 6,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        category: 'reliability',
+        summary: 'Child process handle is never reaped or killed on timeout, causing a process leak of zombie processes.',
+        quote: 'const child = spawn(cmd);',
+        trigger: 'spawnJob("worker") when job runner exits early',
+        executionTrace: 'spawn(cmd) creates child without storing handle or attaching timeout cleanup, leaking orphan processes.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(concreteProcessLeak.action).toBe('keep_blocking');
+    expect(concreteProcessLeak.severity).toBe('CRITICAL');
+    expect(concreteProcessLeak.blocking).toBe(true);
+
+    // Speculative/hedging summary with non-empty generic trigger/trace MUST downgrade to INFORMATIONAL
+    const hedgingConsider = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 1,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        summary: 'Consider adding a runtime validation wrapper around paginate options for defense in depth.',
+        quote: 'export function paginate(items: string[], page: number, limit: number) {',
+        trigger: 'Any caller invoking paginate',
+        executionTrace: 'Function accepts page and limit directly without extra validation wrapper.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(hedgingConsider.action).toBe('downgrade_non_blocking');
+    expect(hedgingConsider.severity).toBe('INFORMATIONAL');
+    expect(hedgingConsider.blocking).toBe(false);
+    expect(hedgingConsider.reasons).toContain('speculative_what_if');
+
+    // Hypothetical/future-caller trigger MUST downgrade even when trace mentions a runtime error
+    const hypotheticalTrigger = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 3,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        summary: 'Calling items.slice without a null check could throw TypeError.',
+        quote: 'return items.slice(offset, offset + limit);',
+        trigger: 'If a future caller ever passes undefined for items',
+        executionTrace: 'Hypothetically items.slice throws TypeError.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(hypotheticalTrigger.action).toBe('downgrade_non_blocking');
+    expect(hypotheticalTrigger.severity).toBe('INFORMATIONAL');
+    expect(hypotheticalTrigger.reasons).toContain('speculative_what_if');
+
+    // Style/naming/comment/refactor/nice-to-have-test nits MUST downgrade to INFORMATIONAL
+    const namingNit = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        summary: 'Rename variable offset to startIndex for clarity.',
+        quote: 'const offset = page * limit;',
+        trigger: 'Reading paginate implementation',
+        executionTrace: 'Variable name is less clear than startIndex.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(namingNit.action).toBe('downgrade_non_blocking');
+    expect(namingNit.severity).toBe('INFORMATIONAL');
+    expect(namingNit.reasons).toContain('style_or_nit');
+
+    const niceToHaveTest = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 1,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        summary: 'Consider adding unit tests covering paginate happy path.',
+        quote: 'export function paginate(items: string[], page: number, limit: number) {',
+        trigger: 'Running test suite',
+        executionTrace: 'No dedicated unit test file exists yet.',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(niceToHaveTest.action).toBe('downgrade_non_blocking');
+    expect(niceToHaveTest.severity).toBe('INFORMATIONAL');
+
+    // Placeholder trigger/trace ("n/a", "none") MUST NOT pass as verified blocker
+    const placeholderTrigger = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 8,
+        summary: 'Offset calculation might be unexpected.',
+        quote: 'const offset = page * limit;',
+        trigger: 'n/a',
+        executionTrace: 'none',
+        callerGuardChecked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(placeholderTrigger.blocking).toBe(false);
+    expect(placeholderTrigger.reasons).toContain('missing_trigger_or_trace');
+
+    // Out-of-range primary line anchor (even WITHOUT quote) MUST drop cleanly instead of needs_evidence
+    const outOfRangeLineNoQuote = evaluateBlockerGate(
+      {
+        path: 'src/worker.ts',
+        line: 999,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Off-by-one bug at nonexistent line 999.',
+      },
+      { repoRoot: repo },
+    );
+    expect(outOfRangeLineNoQuote.action).toBe('drop');
+    expect(outOfRangeLineNoQuote.reasons).toContain('invalid_primary_line_anchor');
+
+    // Nonexistent file with no quote MUST drop cleanly instead of leaking into needs_evidence as CRITICAL
+    const phantomFileNoQuote = evaluateBlockerGate(
+      {
+        path: 'src/does-not-exist.ts',
+        line: 12,
+        severity: 'CRITICAL',
+        blocking: true,
+        confidence: 9,
+        summary: 'Hallucinated crash in nonexistent file.',
+      },
+      { repoRoot: repo },
+    );
+    expect(phantomFileNoQuote.action).toBe('drop');
+    expect(phantomFileNoQuote.reasons).toContain('file_absent_at_head');
+  });
+
+  test('right-sizes <=300-line diffs to risk-matched specialists while preserving full >300-line dispatch', () => {
+    const scenarios: Array<{ paths: string[]; lines: number; scope: Record<string, string>; expected: FocusedSpecialist[] }> = [
+      { paths: ['src/orders.ts'], lines: 120, scope: { SCOPE_BACKEND: 'true' }, expected: ['testing'] },
+      { paths: ['src/utils/format.ts'], lines: 240, scope: { SCOPE_BACKEND: 'true' }, expected: ['testing', 'red-team'] },
+      { paths: ['src/auth/token.ts'], lines: 90, scope: { SCOPE_AUTH: 'true', SCOPE_BACKEND: 'true' }, expected: ['security', 'testing'] },
+      { paths: ['src/cache/loader.ts'], lines: 160, scope: { SCOPE_BACKEND: 'true' }, expected: ['performance', 'testing'] },
+      { paths: ['README.md', 'docs/guide.md'], lines: 150, scope: {}, expected: [] },
+    ];
+    let totalSpecialists = 0;
+    for (const s of scenarios) {
+      const res = selectDiffTriggeredSpecialists({ changedPaths: s.paths, diffLines: s.lines, scope: s.scope });
+      expect(res.selected.map((x) => x.name)).toEqual(s.expected);
+      totalSpecialists += res.selected.length;
+    }
+    expect(totalSpecialists / scenarios.length).toBeLessThanOrEqual(2);
   });
 });

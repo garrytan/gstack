@@ -371,6 +371,66 @@ describe('never blocks the wrong turn', () => {
     }
   });
 
+  test('/review Stop hook enforces gstack-review-precision gate when CRITICAL >= 1 and never false-blocks when CRITICAL == 0', () => {
+    const pgSkills = skillsDir([], {
+      review: [
+        '---',
+        'name: review',
+        'contract:',
+        '  version: 1',
+        '  items:',
+        '    - { id: outside-voice, kind: outside_voice, pass: adversarial }',
+        '    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }',
+        '---',
+        '',
+      ].join('\n'),
+    });
+    try {
+      fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: disabled\n');
+
+      // CRITICAL == 0 + outside voice disabled -> zero false blocks
+      const infoOnly = transcript([
+        slash('review'),
+        say('Pre-Landing Review: 1 issue (0 critical, 1 informational)\n[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:3 — comment polish\nGate edits: none\nSTATUS: DONE'),
+      ], 'review-pg-zero.jsonl');
+      expect(
+        runHook(CONTRACT_HOOK, payload(infoOnly, { session_id: 'sess-pg-zero' }), hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' })),
+      ).toEqual({ code: 0, stdout: '', stderr: '' });
+
+      // CRITICAL >= 1 WITHOUT precision gate -> blocks once with precision gate fix + preserve-findings instruction
+      const critNoGate = transcript([
+        slash('review'),
+        say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check\nGate edits: none\nSTATUS: DONE'),
+      ], 'review-pg-miss.jsonl');
+      const blocked = runHook(CONTRACT_HOOK, payload(critNoGate, { session_id: 'sess-pg-miss' }), hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' }));
+      expect(blocked.code).toBe(0);
+      const out = JSON.parse(blocked.stdout);
+      expect(out.decision).toBe('block');
+      expect(out.reason).toContain('gstack-review-precision gate');
+      expect(out.reason).toContain('preserve and re-emit the complete final review summary');
+
+      // After running gstack-review-precision gate and re-emitting the report -> met_after_block, allows stop
+      fs.appendFileSync(
+        critNoGate,
+        [
+          tool('pg1', 'Bash', { command: 'cat <<\x27EOF\x27 | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text\n{"path":"src/auth.ts","line":12}\nEOF' }),
+          result('pg1', 'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check'),
+          say('Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips check\nGate edits: none\nSTATUS: DONE'),
+        ].join('\n') + '\n',
+      );
+      const afterGate = runHook(
+        CONTRACT_HOOK,
+        payload(critNoGate, { session_id: 'sess-pg-miss', stop_hook_active: true }),
+        hookEnv(state, pgSkills, { GSTACK_SKILL_CONTRACTS: 'on' }),
+      );
+      expect(afterGate).toEqual({ code: 0, stdout: '', stderr: '' });
+      const rec = JSON.parse(fs.readFileSync(path.join(state, 'skill-contracts', 'sess-pg-miss.json'), 'utf8'));
+      expect(Object.values(rec.runs)[0]).toMatchObject({ outcome: 'met_after_block', missing: [] });
+    } finally {
+      fs.rmSync(pgSkills, { recursive: true, force: true });
+    }
+  });
+
   test('/review legitimate Stop block explicitly instructs preserving and re-emitting structured final findings', () => {
     const incompleteReview = [
       slash('review'),

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  DEFAULT_MATCHERS, EXIT, STATUS_RE, blockMessage, checkContract, isMiss, isPlaceholder, parseContract, parseTranscript, reportRows, skillLoads, UnknownShape,
+  DEFAULT_MATCHERS, EXIT, STATUS_RE, blockMessage, checkContract, isMiss, isPlaceholder, parseContract, parseTranscript, reportEmitsCritical, reportRows, skillLoads, UnknownShape,
   type CheckResult,
   type Contract,
 } from '../lib/skill-contract';
@@ -47,6 +47,8 @@ describe('schema v1', () => {
       ['contract: [unclosed', 'not valid YAML'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], task_name: z}]', 'task_name applies only to agent_dispatch'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, task_name: "two words"}]', 'task_name must match'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, precision_gate: true}]', 'precision_gate applies only to report_labels'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], precision_gate: "yes"}]', 'precision_gate applies only to report_labels and must be a boolean'],
     ];
     for (const [fm, msg] of bad) {
       const r = parseContract(fm);
@@ -711,6 +713,106 @@ describe('checkContract is a pure function of the transcript', () => {
       fs.rmSync(disabledState, { recursive: true, force: true });
       fs.rmSync(enabledState, { recursive: true, force: true });
     }
+  });
+
+  test('report_labels with precision_gate enforces gstack-review-precision gate when CRITICAL >= 1 and never false-blocks when CRITICAL == 0', () => {
+    const pgContract: Contract = {
+      version: 1,
+      items: [{ id: 'review-report', kind: 'report_labels', heading: 'Pre-Landing Review', labels: ['Gate edits'], precision_gate: true }],
+    };
+
+    // reportEmitsCritical positive and negative controls
+    expect(reportEmitsCritical('Pre-Landing Review: 2 issues (1 critical, 1 informational)\nGate edits: none')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n[CRITICAL] (confidence: 9/10, blocking: yes) src/a.ts:10 — crash')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n- Critical — src/a.ts:10: wrong output')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: 1 issue\n```json\n[{"severity":"CRITICAL","path":"src/a.ts","line":10}]\n```')).toBe(true);
+    expect(reportEmitsCritical('Pre-Landing Review: No issues found.\nGate edits: none')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 2 issues (0 critical, 2 informational)\n- [INFORMATIONAL] (confidence: 8/10, blocking: no) docs/a.md:4 — clarify critical path')).toBe(false);
+    expect(reportEmitsCritical('Pre-Landing Review: 0 issues (0 critical, 0 informational)\nNo CRITICAL issues found.\nCRITICAL: none\nGate edits: none')).toBe(false);
+
+    const critReport = say(
+      'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n' +
+        '[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check. Fix: return false.\n' +
+        'Gate edits: none',
+    );
+    const infoReport = say(
+      'Pre-Landing Review: 2 issues (0 critical, 2 informational)\n' +
+        '[INFORMATIONAL] (confidence: 8/10, blocking: no) src/a.ts:5 — rename helper for clarity.\n' +
+        'Gate edits: none',
+    );
+    const cleanReport = say('Pre-Landing Review: No issues found.\nGate edits: none');
+
+    // CRITICAL == 0 (clean or informational-only): met WITHOUT calling gstack-review-precision gate
+    expect(checkContract(parseTranscript([slash('review'), cleanReport].join('\n')), 'review', pgContract).met).toBe(true);
+    expect(checkContract(parseTranscript([slash('review'), infoReport].join('\n')), 'review', pgContract).met).toBe(true);
+
+    // CRITICAL >= 1 WITHOUT precision gate: unmet
+    const missingGate = checkContract(parseTranscript([slash('review'), critReport].join('\n')), 'review', pgContract);
+    expect(missingGate.met).toBe(false);
+    expect(missingGate.missing).toEqual(['review-report']);
+    expect(missingGate.items[0].detail).toContain('without running gstack-review-precision gate');
+
+    // Negative controls: select, errored gate, or echoed string do NOT satisfy precision gate
+    const selectOnly = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines 80 --paths src/auth.ts' }),
+        result('b1', '{"selected":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(selectOnly.met).toBe(false);
+
+    const erroredGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text' }),
+        result('b1', 'gstack-review-precision: empty input', true),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(erroredGate.met).toBe(false);
+
+    const echoedGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: 'echo "gstack-review-precision gate"; echo "Pre-Landing Review: 1 issues (1 critical, 0 informational)"' }),
+        result('b1', 'gstack-review-precision gate\nPre-Landing Review: 1 issues (1 critical, 0 informational)'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(echoedGate.met).toBe(false);
+
+    // Real non-error gate runs (text and json formats) satisfy precision gate
+    const textGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: 'cat <<\x27EOF\x27 | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text\n{"path":"src/auth.ts","line":12}\nEOF' }),
+        result('b1', 'Pre-Landing Review: 1 issues (1 critical, 0 informational)\n[CRITICAL] (confidence: 9/10, blocking: yes) src/auth.ts:12 — skips token check'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(textGate.met).toBe(true);
+
+    const jsonGate = checkContract(
+      parseTranscript([
+        slash('review'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format json < /tmp/f.jsonl' }),
+        result('b1', '{"acceptedBlockers":[{"path":"src/auth.ts","line":12}],"needsEvidence":[],"nonBlocking":[],"dropped":[],"mergedDuplicates":[]}'),
+        critReport,
+      ].join('\n')),
+      'review',
+      pgContract,
+    );
+    expect(jsonGate.met).toBe(true);
   });
 
   test('blockMessage instructs /review follow-ups to preserve and re-emit structured final findings while leaving non-review skills unchanged', () => {
