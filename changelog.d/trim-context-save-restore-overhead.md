@@ -1,0 +1,1 @@
+- Trim `/context-save` and `/context-restore` prompt size by over 50% and move checkpoint path, identity, commit-drift, and listing mechanics into `bin/gstack-context-checkpoint` so saving and restoring complete in a single pass with a lean ~20-30 line format focused on active decisions, reversals, and exact next steps while remaining backward-compatible with older checkpoints.

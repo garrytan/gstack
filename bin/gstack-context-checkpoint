@@ -1,0 +1,652 @@
+#!/usr/bin/env bash
+# gstack-context-checkpoint — single-call helper for /context-save and /context-restore.
+#
+# Modes:
+#   save [--title <raw>] [--status <status>]   Write a lean checkpoint from stdin, auto-fill
+#                                              frontmatter, stamp project identity + HEAD, and
+#                                              leave a nested-repo pointer when CLAUDE_PROJECT_DIR differs.
+#   prep [--title <raw>]                       Compute collision-safe path, branch, duration, and
+#                                              minimal modified-file list without writing.
+#   stamp <file>                               Stamp project identity + HEAD on an existing file.
+#   duration                                   Print SESSION_DURATION_S=<seconds|unknown>.
+#   head-check <file>                          Compare checkpoint frontmatter head: with current HEAD.
+#   restore [--no-read] [--fragment <q>] [--file <path>]
+#                                              Discover & verify checkpoints (current branch first,
+#                                              cross-branch fallback), check HEAD drift, and print
+#                                              the selected checkpoint body in one call.
+#   list [--all]                               List saved checkpoints (current branch or --all).
+
+set -uo pipefail
+
+_BIN=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+. "$_BIN/gstack-state-root.sh" 2>/dev/null || {
+  echo "$0: cannot resolve the gstack state root: $_BIN/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2
+  exit 1
+}
+gstack_state_root_select
+GSTACK_STATE_ROOT="$_gstack_sr_root"
+_TAB=$(printf '\t')
+
+_current_branch() {
+  git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true
+}
+
+_sanitize() {
+  sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' -e 's/^SESSION_ID:/SESSION-ID-(stripped):/'
+}
+
+_compute_duration() {
+  local start_epoch="" lstart="" now=""
+  if [ -n "${_TEL_START:-}" ]; then
+    start_epoch="$_TEL_START"
+  elif [ -n "${PPID:-}" ]; then
+    lstart=$(ps -o lstart= -p "$PPID" 2>/dev/null || true)
+    # BSD date (macOS) parses with -jf; GNU date (Linux) with -d. Never parse an
+    # empty start: GNU date -d "" means today at midnight.
+    if [ -n "$lstart" ]; then
+      start_epoch=$(date -jf "%c" "$lstart" "+%s" 2>/dev/null || date -d "$lstart" "+%s" 2>/dev/null || echo "")
+    fi
+  fi
+  case "$start_epoch" in
+    ''|*[!0-9]*)
+      SESSION_DURATION_S="unknown"
+      ;;
+    *)
+      now=$(date +%s)
+      if [ "$now" -ge "$start_epoch" ] 2>/dev/null; then
+        SESSION_DURATION_S=$((now - start_epoch))
+      else
+        SESSION_DURATION_S="unknown"
+      fi
+      ;;
+  esac
+}
+
+_iso_timestamp() {
+  local tz
+  tz=$(date +%z 2>/dev/null || echo "+0000")
+  case "$tz" in
+    [+-][0-9][0-9][0-9][0-9]) tz="${tz%??}:${tz#???}" ;;
+    *) tz="Z" ;;
+  esac
+  printf '%s%s' "$(date +%Y-%m-%dT%H:%M:%S)" "$tz"
+}
+
+_compute_save_path() {
+  local raw="$1"
+  local ts suffix i
+  TITLE_SLUG=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | tr -s ' \t' '-' | tr -cd 'a-z0-9.-' | cut -c1-60)
+  TITLE_SLUG="${TITLE_SLUG:-untitled}"
+  TIMESTAMP="${GSTACK_CHECKPOINT_TIMESTAMP:-$(date +%Y%m%d-%H%M%S)}"
+  ts="$TIMESTAMP"
+  FILE="${CHECKPOINT_DIR}/${ts}-${TITLE_SLUG}.md"
+  if [ -e "$FILE" ]; then
+    i=0
+    while [ -e "$FILE" ] && [ "$i" -lt 8 ]; do
+      suffix=$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom 2>/dev/null | head -c 4 || true)
+      [ -n "$suffix" ] || suffix=$(printf '%04x' "$$")
+      FILE="${CHECKPOINT_DIR}/${ts}-${TITLE_SLUG}-${suffix}.md"
+      i=$((i + 1))
+    done
+    if [ -e "$FILE" ]; then
+      FILE="${CHECKPOINT_DIR}/${ts}-${TITLE_SLUG}-$$.md"
+    fi
+  fi
+}
+
+_head_check() {
+  local file="$1"
+  local saved_head repo_dir current_head
+  saved_head=$(tr -d '\r' < "$file" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^head:/{s/^head:[[:space:]]*//p;q;}')
+  repo_dir="."
+  git rev-parse --git-dir >/dev/null 2>&1 || repo_dir=$(tr -d '\r' < "$file" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^worktree:/{s/^worktree:[[:space:]]*//p;q;}')
+  [ -n "$repo_dir" ] || repo_dir=$(tr -d '\r' < "$file" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^project_root:/{s/^project_root:[[:space:]]*//p;q;}')
+  current_head=$(git -C "${repo_dir:-.}" rev-parse --verify -q HEAD 2>/dev/null || true)
+  if [ -z "$saved_head" ]; then
+    echo "HEAD_UNTRACKED"
+  elif [ -z "$current_head" ]; then
+    echo "HEAD_NOT_CHECKED"
+  elif [ "$saved_head" = "$current_head" ]; then
+    echo "HEAD_UNCHANGED"
+  elif ! printf '%s\n' "$saved_head" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' \
+    || ! git -C "$repo_dir" cat-file -e "${saved_head}^{commit}" 2>/dev/null; then
+    echo "HEAD_UNKNOWN $saved_head"
+  elif git -C "$repo_dir" merge-base --is-ancestor "$saved_head" "$current_head" 2>/dev/null; then
+    echo "HEAD_MOVED $(git -C "$repo_dir" rev-list --count "$saved_head..$current_head")"
+    git -C "$repo_dir" log --oneline -10 "$saved_head..$current_head"
+  else
+    echo "HEAD_DIVERGED $saved_head"
+  fi
+}
+
+_checkpoint_branch() {
+  tr -d '\r' < "$1" 2>/dev/null | awk '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm && $0 == "---" { exit }
+    fm && /^branch:/ { sub(/^branch:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }
+  '
+}
+
+_checkpoint_title() {
+  local f="$1"
+  local t
+  t=$(tr -d '\r' < "$f" 2>/dev/null | awk '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm && $0 == "---" { fm = 0; next }
+    !fm && /^## Working on:/ { sub(/^## Working on:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }
+  ')
+  if [ -z "$t" ]; then
+    t=$(basename "$f" .md | sed -E 's/^[0-9]{8}-[0-9]{6}-?//')
+  fi
+  printf '%s' "$t"
+}
+
+_norm_title() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/^[[:space:]]*[0-9]{4}-?[0-9]{2}-?[0-9]{2}([-_t ]?[0-9]{2}:?[0-9]{2}(:?[0-9]{2})?)?//; s/[[:punct:][:space:]]+/ /g; s/^ //; s/ $//'
+}
+
+_basename_ts() {
+  basename "$1" .md | sed -nE 's/^([0-9]{8}-[0-9]{6}).*/\1/p'
+}
+
+_emit_selected() {
+  local file="$1"
+  local id_tag="${2:-OK}"
+  local head_out first_head
+  echo "SELECTED_FILE: $file"
+  [ "$id_tag" = "OK" ] || echo "SELECTED_IDENTITY: $id_tag"
+  head_out=$(_head_check "$file")
+  first_head=$(printf '%s\n' "$head_out" | head -1)
+  echo "HEAD_STATUS: $first_head"
+  if [ "$(printf '%s\n' "$head_out" | wc -l | tr -d ' ')" -gt 1 ]; then
+    printf '%s\n' "$head_out" | tail -n +2 | _sanitize
+  fi
+  echo "--- CHECKPOINT ---"
+  _sanitize < "$file" | awk '1'
+  echo "--- END CHECKPOINT ---"
+}
+
+MODE="${1:-}"
+[ -n "$MODE" ] && shift || true
+
+case "$MODE" in
+  duration)
+    _compute_duration
+    echo "SESSION_DURATION_S=$SESSION_DURATION_S"
+    ;;
+
+  stamp)
+    FILE="${1:-}"
+    [ -n "$FILE" ] || { echo "usage: gstack-context-checkpoint stamp <file>" >&2; exit 2; }
+    "$_BIN/gstack-slug" --stamp-checkpoint "$FILE" && echo "STAMPED"
+    [ -z "${CLAUDE_PROJECT_DIR:-}" ] || "$_BIN/gstack-slug" --point-from "$CLAUDE_PROJECT_DIR" "$FILE" 2>/dev/null || true
+    ;;
+
+  head-check)
+    FILE="${1:-}"
+    [ -n "$FILE" ] || { echo "usage: gstack-context-checkpoint head-check <file>" >&2; exit 2; }
+    _head_check "$FILE"
+    ;;
+
+  prep)
+    RAW="${TITLE_RAW:-untitled}"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --title) RAW="${2:-untitled}"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    SLUG=$("$_BIN/gstack-slug" --get SLUG 2>/dev/null || echo "unknown")
+    SLUG="${SLUG:-unknown}"
+    CHECKPOINT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/checkpoints"
+    mkdir -p "$CHECKPOINT_DIR"
+    _compute_save_path "$RAW"
+    _compute_duration
+    BRANCH=$(_current_branch)
+    BRANCH="${BRANCH:-unknown}"
+    ISO_TS=$(_iso_timestamp)
+    echo "CHECKPOINT_DIR=$CHECKPOINT_DIR"
+    echo "TIMESTAMP=$TIMESTAMP"
+    echo "ISO_TIMESTAMP=$ISO_TS"
+    echo "TITLE_SLUG=$TITLE_SLUG"
+    echo "FILE=$FILE"
+    echo "BRANCH=$BRANCH"
+    echo "SESSION_DURATION_S=$SESSION_DURATION_S"
+    MOD_LINES=$(git status --short 2>/dev/null | head -20 || true)
+    if [ -n "$MOD_LINES" ]; then
+      echo "MODIFIED_FILES:"
+      printf '%s\n' "$MOD_LINES"
+    fi
+    ;;
+
+  save)
+    RAW="${TITLE_RAW:-untitled}"
+    STATUS="in-progress"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --title) RAW="${2:-untitled}"; shift 2 ;;
+        --status) STATUS="${2:-in-progress}"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    STATUS=$(printf '%s' "$STATUS" | tr -cd 'a-zA-Z0-9_-')
+    STATUS="${STATUS:-in-progress}"
+    SLUG=$("$_BIN/gstack-slug" --get SLUG 2>/dev/null || echo "unknown")
+    SLUG="${SLUG:-unknown}"
+    CHECKPOINT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/checkpoints"
+    mkdir -p "$CHECKPOINT_DIR"
+    _compute_save_path "$RAW"
+    _compute_duration
+    BRANCH=$(_current_branch)
+    BRANCH="${BRANCH:-unknown}"
+    ISO_TS=$(_iso_timestamp)
+
+    BODY_TMP=$(mktemp "${CHECKPOINT_DIR}/.body-XXXXXX")
+    OUT_TMP=$(mktemp "${CHECKPOINT_DIR}/.out-XXXXXX")
+    trap 'rm -f "$BODY_TMP" "$OUT_TMP"' EXIT
+    if [ ! -t 0 ]; then
+      cat > "$BODY_TMP"
+    fi
+
+    MOD_FILES=$(git status --short 2>/dev/null | sed 's/^...//; s/.* -> //' | grep -v '^[[:space:]]*$' | head -30 || true)
+    MOD_COUNT=0
+    if [ -n "$MOD_FILES" ]; then
+      MOD_COUNT=$(printf '%s\n' "$MOD_FILES" | wc -l | tr -d ' ')
+    fi
+
+    FIRST_LINE=$(head -n 1 "$BODY_TMP" 2>/dev/null | tr -d '\r' || true)
+    if [ "$FIRST_LINE" = "---" ] && awk 'NR>1 && /^---[[:space:]]*$/ { f=1; exit } END { exit !f }' "$BODY_TMP" 2>/dev/null; then
+      HAS_STATUS=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^status:/{f=1} END{print f+0}' "$BODY_TMP")
+      HAS_BRANCH=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^branch:/{f=1} END{print f+0}' "$BODY_TMP")
+      HAS_TS=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^timestamp:/{f=1} END{print f+0}' "$BODY_TMP")
+      HAS_DUR=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^session_duration_s:/{f=1} END{print f+0}' "$BODY_TMP")
+      HAS_MOD=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^files_modified:/{f=1} END{print f+0}' "$BODY_TMP")
+      GSTACK_MOD_FILES="$MOD_FILES" awk -v st="$STATUS" -v br="$BRANCH" -v ts="$ISO_TS" -v dur="$SESSION_DURATION_S" \
+          -v hst="$HAS_STATUS" -v hbr="$HAS_BRANCH" -v hts="$HAS_TS" -v hdur="$HAS_DUR" \
+          -v hmod="$HAS_MOD" '
+        NR == 1 { infm = 1; print; next }
+        infm && /^---[[:space:]]*$/ {
+          if (!hst) print "status: " st
+          if (!hbr) print "branch: " br
+          if (!hts) print "timestamp: " ts
+          if (!hdur && dur != "unknown") print "session_duration_s: " dur
+          modfiles = ENVIRON["GSTACK_MOD_FILES"]
+          if (!hmod && modfiles != "") {
+            print "files_modified:"
+            n = split(modfiles, arr, "\n")
+            for (i = 1; i <= n; i++) if (arr[i] != "") print "  - " arr[i]
+          }
+          print
+          infm = 0
+          next
+        }
+        infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/) { next }
+        { print }
+      ' "$BODY_TMP" > "$OUT_TMP"
+    else
+      {
+        echo "---"
+        echo "status: $STATUS"
+        echo "branch: $BRANCH"
+        echo "timestamp: $ISO_TS"
+        [ "$SESSION_DURATION_S" = "unknown" ] || echo "session_duration_s: $SESSION_DURATION_S"
+        if [ -n "$MOD_FILES" ]; then
+          echo "files_modified:"
+          printf '%s\n' "$MOD_FILES" | sed 's/^/  - /'
+        fi
+        echo "---"
+        echo ""
+        cat "$BODY_TMP"
+      } > "$OUT_TMP"
+    fi
+
+    # Final collision guard before atomic move (append-only contract).
+    if [ -e "$FILE" ]; then
+      _compute_save_path "$RAW"
+    fi
+    mv "$OUT_TMP" "$FILE"
+    rm -f "$BODY_TMP"
+    trap - EXIT
+
+    "$_BIN/gstack-slug" --stamp-checkpoint "$FILE" || { echo "gstack-context-checkpoint: failed to stamp $FILE" >&2; exit 1; }
+    [ -z "${CLAUDE_PROJECT_DIR:-}" ] || "$_BIN/gstack-slug" --point-from "$CLAUDE_PROJECT_DIR" "$FILE" 2>/dev/null || true
+
+    echo "CHECKPOINT_DIR=$CHECKPOINT_DIR"
+    echo "TIMESTAMP=$TIMESTAMP"
+    echo "TITLE_SLUG=$TITLE_SLUG"
+    echo "FILE=$FILE"
+    echo "BRANCH=$BRANCH"
+    echo "MODIFIED=$MOD_COUNT"
+    echo "SESSION_DURATION_S=$SESSION_DURATION_S"
+    echo "STAMPED"
+    ;;
+
+  restore)
+    NO_READ=0
+    FRAG="${FRAGMENT:-}"
+    EXPLICIT_FILE=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --no-read) NO_READ=1; shift ;;
+        --fragment) FRAG="${2:-}"; shift 2 ;;
+        --file) EXPLICIT_FILE="${2:-}"; shift 2 ;;
+        *) [ -z "$FRAG" ] && FRAG="$1"; shift ;;
+      esac
+    done
+
+    SLUG=""; PROJECT_REMOTE=""; PROJECT_ROOT=""; LEGACY_SLUG=""
+    _ID_OUT=$("$_BIN/gstack-slug" --identity 2>/dev/null || true)
+    if [ -n "$_ID_OUT" ]; then
+      eval "$(printf '%s\n' "$_ID_OUT" | grep -E '^(SLUG|PROJECT_REMOTE|PROJECT_ROOT|LEGACY_SLUG)=')" 2>/dev/null || true
+    fi
+    SLUG="${SLUG:-unknown}"
+    CHECKPOINT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/checkpoints"
+    echo "PROJECT_IDENTITY: ${PROJECT_REMOTE:-${PROJECT_ROOT:-unknown}}"
+    echo "PROJECT_ROOT: ${PROJECT_ROOT:-unknown}"
+    if [ -n "${LEGACY_SLUG:-}" ] && [ -d "$GSTACK_STATE_ROOT/projects/$LEGACY_SLUG/checkpoints" ]; then
+      LEGACY_N=$(find "$GSTACK_STATE_ROOT/projects/$LEGACY_SLUG/checkpoints" -maxdepth 1 -name "*.md" -type f 2>/dev/null | wc -l | tr -d ' ')
+      if [ "$LEGACY_N" -gt 0 ]; then
+        echo "LEGACY_BUCKET: projects/$LEGACY_SLUG holds $LEGACY_N earlier checkpoint(s) from the bucket this project shared with other nested-group repos; review and copy with: $_BIN/gstack-slug --adopt-legacy"
+      fi
+    fi
+
+    : "${CURRENT_BRANCH:=$(_current_branch)}"
+    VERIFIED_FILES=""
+    FOREIGN_LINES=""
+    UNVERIFIED_LINES=""
+    ROOT_DIFFERS_LINES=""
+    NEWER_TASK_LINES=""
+    IDENTITY_STATE="OK"
+
+    if [ ! -d "$CHECKPOINT_DIR" ]; then
+      echo "NO_CHECKPOINTS"
+      IDENTITY_STATE="EMPTY"
+    else
+      ALL=$(find "$CHECKPOINT_DIR" -maxdepth 1 -name "*.md" -type f 2>/dev/null | LC_ALL=C sort -r | head -200)
+      if [ -z "$ALL" ]; then
+        echo "NO_CHECKPOINTS"
+        IDENTITY_STATE="EMPTY"
+      else
+        SAME=""; OTHER=""
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          b=$(_checkpoint_branch "$f")
+          if [ -n "$CURRENT_BRANCH" ] && [ "$b" = "$CURRENT_BRANCH" ]; then
+            SAME="${SAME}${f}
+"
+          else
+            OTHER="${OTHER}${f}
+"
+          fi
+        done <<EOF
+$ALL
+EOF
+        ORDERED=$(printf '%s%s' "$SAME" "$OTHER" | grep -v '^[[:space:]]*$' || true)
+        CLASSIFIED=$(printf '%s\n' "$ORDERED" | "$_BIN/gstack-slug" --classify-checkpoints 2>/dev/null || true)
+        if [ -z "$CLASSIFIED" ]; then
+          echo "IDENTITY_CHECK_FAILED"
+          IDENTITY_STATE="FAILED"
+          UNVERIFIED_LINES=$(printf '%s\n' "$ORDERED" | head -20 | sed 's/^/UNVERIFIED /')
+          printf '%s\n' "$UNVERIFIED_LINES"
+        else
+          FOREIGN_N=$(printf '%s\n' "$CLASSIFIED" | grep -c '^foreign' || true)
+          VERIFIED=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' -v f="$FOREIGN_N" \
+            '$1 == "match" || $1 == "match-root" || ($1 == "unstamped" && f == 0) { print $2 }')
+          VERIFIED_FILES=$(printf '%s\n' "$VERIFIED" | grep -v '^[[:space:]]*$' | head -20 || true)
+          if [ -n "$VERIFIED_FILES" ]; then
+            printf '%s\n' "$VERIFIED_FILES"
+          else
+            echo "NO_VERIFIED_CHECKPOINTS"
+            IDENTITY_STATE="NO_VERIFIED"
+          fi
+          if [ -n "$VERIFIED" ]; then
+            NEWER_TASK_LINES=$(printf '%s\n' "$VERIFIED" | "$_BIN/gstack-slug" --newer-task "$CURRENT_BRANCH" 2>/dev/null || true)
+            [ -z "$NEWER_TASK_LINES" ] || printf '%s\n' "$NEWER_TASK_LINES"
+          fi
+          PREFIXED=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' -v f="$FOREIGN_N" \
+            '$1 == "match-root" { print "ROOT_DIFFERS " $2 }
+             $1 == "foreign" { print "FOREIGN " $2 }
+             $1 == "unstamped" && f > 0 { print "UNVERIFIED " $2 }' | head -40 || true)
+          if [ -n "$PREFIXED" ]; then
+            printf '%s\n' "$PREFIXED"
+            ROOT_DIFFERS_LINES=$(printf '%s\n' "$PREFIXED" | grep '^ROOT_DIFFERS ' || true)
+            FOREIGN_LINES=$(printf '%s\n' "$PREFIXED" | grep '^FOREIGN ' || true)
+            UNVERIFIED_LINES=$(printf '%s\n' "$PREFIXED" | grep '^UNVERIFIED ' || true)
+          fi
+          if [ "$FOREIGN_N" -gt 0 ]; then
+            echo "SHARED_BUCKET: $FOREIGN_N checkpoint(s) here were saved by another project"
+          fi
+        fi
+      fi
+    fi
+
+    BELOW_LINES=$("$_BIN/gstack-slug" --checkpoints-below 2>/dev/null || true)
+    [ -z "$BELOW_LINES" ] || printf '%s\n' "$BELOW_LINES"
+
+    [ "$NO_READ" -eq 0 ] || exit 0
+
+    if [ -n "$EXPLICIT_FILE" ]; then
+      STATE_PHYS=$(cd "$GSTACK_STATE_ROOT" 2>/dev/null && pwd -P) || STATE_PHYS="$GSTACK_STATE_ROOT"
+      EXP_DIR=$(cd "$(dirname "$EXPLICIT_FILE")" 2>/dev/null && pwd -P) || EXP_DIR=""
+      if [ -f "$EXPLICIT_FILE" ] && [ ! -L "$EXPLICIT_FILE" ] \
+         && [ "$(basename "$EXP_DIR")" = "checkpoints" ] \
+         && [ "$(dirname "$(dirname "$EXP_DIR")")" = "$STATE_PHYS/projects" ]; then
+        EXP_CLS=$(printf '%s\n' "$EXPLICIT_FILE" | "$_BIN/gstack-slug" --classify-checkpoints 2>/dev/null | cut -f1)
+        case "$EXP_CLS" in
+          foreign) EXP_TAG="FOREIGN" ;;
+          unstamped) EXP_TAG="UNVERIFIED" ;;
+          match-root) EXP_TAG="ROOT_DIFFERS" ;;
+          *) EXP_TAG="OK" ;;
+        esac
+        _emit_selected "$EXPLICIT_FILE" "$EXP_TAG"
+      else
+        echo "FILE_NOT_FOUND: $EXPLICIT_FILE"
+        exit 1
+      fi
+      exit 0
+    fi
+
+    if [ -n "$FRAG" ]; then
+      POOL_PATHS=""
+      if [ -n "$VERIFIED_FILES" ]; then
+        POOL_PATHS=$(printf '%s\n' "$VERIFIED_FILES" | sed "s/^/OK${_TAB}/")
+      fi
+      if [ -n "$FOREIGN_LINES" ]; then
+        FP=$(printf '%s\n' "$FOREIGN_LINES" | sed "s/^FOREIGN /FOREIGN${_TAB}/")
+        POOL_PATHS="${POOL_PATHS:+${POOL_PATHS}
+}${FP}"
+      fi
+      if [ -n "$UNVERIFIED_LINES" ]; then
+        UP=$(printf '%s\n' "$UNVERIFIED_LINES" | sed "s/^UNVERIFIED /UNVERIFIED${_TAB}/")
+        POOL_PATHS="${POOL_PATHS:+${POOL_PATHS}
+}${UP}"
+      fi
+      if [ -z "$POOL_PATHS" ]; then
+        echo "FRAGMENT_NOT_FOUND: $FRAG"
+        exit 0
+      fi
+      case "$FRAG" in
+        *[!0-9]*)
+          FRAG_LC=$(printf '%s' "$FRAG" | tr '[:upper:]' '[:lower:]')
+          MATCHES=""
+          MATCH_N=0
+          while IFS="$_TAB" read -r tag fpath; do
+            [ -n "$fpath" ] || continue
+            bname_lc=$(basename "$fpath" | tr '[:upper:]' '[:lower:]')
+            title_lc=$(_checkpoint_title "$fpath" | tr '[:upper:]' '[:lower:]')
+            case "$bname_lc" in
+              *"$FRAG_LC"*) matched=1 ;;
+              *)
+                case "$title_lc" in
+                  *"$FRAG_LC"*) matched=1 ;;
+                  *) matched=0 ;;
+                esac
+                ;;
+            esac
+            if [ "$matched" -eq 1 ]; then
+              MATCH_N=$((MATCH_N + 1))
+              MATCHES="${MATCHES:+${MATCHES}
+}${tag}${_TAB}${fpath}"
+            fi
+          done <<EOF
+$POOL_PATHS
+EOF
+          if [ "$MATCH_N" -eq 0 ]; then
+            echo "FRAGMENT_NOT_FOUND: $FRAG"
+          elif [ "$MATCH_N" -eq 1 ]; then
+            SEL_TAG=$(printf '%s' "$MATCHES" | cut -f1)
+            SEL_PATH=$(printf '%s' "$MATCHES" | cut -f2-)
+            _emit_selected "$SEL_PATH" "$SEL_TAG"
+          else
+            echo "AMBIGUOUS: multiple-fragment-matches"
+            printf '%s\n' "$MATCHES" | while IFS="$_TAB" read -r tag fpath; do
+              echo "MATCH: $fpath ($(_checkpoint_title "$fpath"))"
+            done
+          fi
+          ;;
+        *)
+          if [ "$FRAG" -ge 1 ] 2>/dev/null; then
+            PICK=$(printf '%s\n' "$POOL_PATHS" | sed -n "${FRAG}p")
+            if [ -n "$PICK" ]; then
+              SEL_TAG=$(printf '%s' "$PICK" | cut -f1)
+              SEL_PATH=$(printf '%s' "$PICK" | cut -f2-)
+              _emit_selected "$SEL_PATH" "$SEL_TAG"
+            else
+              echo "FRAGMENT_NOT_FOUND: $FRAG"
+            fi
+          else
+            echo "FRAGMENT_NOT_FOUND: $FRAG"
+          fi
+          ;;
+      esac
+      exit 0
+    fi
+
+    if [ "$IDENTITY_STATE" != "OK" ] || [ -z "$VERIFIED_FILES" ]; then
+      if [ -n "$BELOW_LINES" ]; then
+        echo "AMBIGUOUS: below-cwd-or-pointer"
+      fi
+      exit 0
+    fi
+
+    FIRST_FILE=$(printf '%s\n' "$VERIFIED_FILES" | head -1)
+
+    if [ -n "$NEWER_TASK_LINES" ]; then
+      echo "AMBIGUOUS: newer-task"
+      exit 0
+    fi
+
+    if [ -n "$BELOW_LINES" ]; then
+      FIRST_TS=$(_basename_ts "$FIRST_FILE")
+      NEWER_BELOW=0
+      while IFS= read -r bl; do
+        [ -n "$bl" ] || continue
+        bpath=${bl#* }
+        bts=$(_basename_ts "$bpath")
+        if [ -n "$bts" ] && { [ -z "$FIRST_TS" ] || [[ "$bts" > "$FIRST_TS" ]]; }; then
+          NEWER_BELOW=1
+          break
+        fi
+      done <<EOF
+$BELOW_LINES
+EOF
+      if [ "$NEWER_BELOW" -eq 1 ]; then
+        echo "AMBIGUOUS: below-cwd-or-pointer"
+        exit 0
+      fi
+    fi
+
+    if [ -z "$CURRENT_BRANCH" ] || [ "$CURRENT_BRANCH" = "HEAD" ]; then
+      TOP3=$(printf '%s\n' "$VERIFIED_FILES" | head -3)
+      FIRST_NORM=""
+      DIFF_TITLE=0
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        nt=$(_norm_title "$(_checkpoint_title "$f")")
+        if [ -z "$FIRST_NORM" ]; then
+          FIRST_NORM="$nt"
+        elif [ "$nt" != "$FIRST_NORM" ]; then
+          DIFF_TITLE=1
+          break
+        fi
+      done <<EOF
+$TOP3
+EOF
+      if [ "$DIFF_TITLE" -eq 1 ]; then
+        echo "AMBIGUOUS: no-branch-discriminator"
+        exit 0
+      fi
+    fi
+
+    _emit_selected "$FIRST_FILE" "OK"
+    ;;
+
+  list)
+    SHOW_ALL=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --all) SHOW_ALL=1; shift ;;
+        *) shift ;;
+      esac
+    done
+    SLUG=$("$_BIN/gstack-slug" --get SLUG 2>/dev/null || echo "unknown")
+    SLUG="${SLUG:-unknown}"
+    CHECKPOINT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/checkpoints"
+    : "${CURRENT_BRANCH:=$(_current_branch)}"
+    if [ ! -d "$CHECKPOINT_DIR" ]; then
+      echo "NO_CHECKPOINTS"
+      exit 0
+    fi
+    ALL=$(find "$CHECKPOINT_DIR" -maxdepth 1 -name "*.md" -type f 2>/dev/null | LC_ALL=C sort -r | head -100)
+    if [ -z "$ALL" ]; then
+      echo "NO_CHECKPOINTS"
+      exit 0
+    fi
+    echo "CHECKPOINT_DIR=$CHECKPOINT_DIR"
+    echo "CURRENT_BRANCH=${CURRENT_BRANCH:-unknown}"
+    IDX=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      META=$(tr -d '\r' < "$f" 2>/dev/null | awk '
+        NR == 1 && $0 == "---" { fm = 1; next }
+        fm && $0 == "---" { exit }
+        fm && /^branch:/ && !hb { sub(/^branch:[ \t]*/, ""); sub(/[ \t]+$/, ""); b = $0; hb = 1 }
+        fm && /^status:/ && !hs { sub(/^status:[ \t]*/, ""); sub(/[ \t]+$/, ""); s = $0; hs = 1 }
+        fm && /^timestamp:/ && !ht { sub(/^timestamp:[ \t]*/, ""); sub(/[ \t]+$/, ""); t = $0; ht = 1 }
+        END { printf "%s\t%s\t%s\n", b, s, t }
+      ')
+      br=$(printf '%s' "$META" | cut -f1)
+      st=$(printf '%s' "$META" | cut -f2)
+      ts=$(printf '%s' "$META" | cut -f3)
+      if [ "$SHOW_ALL" -eq 0 ] && [ -n "$CURRENT_BRANCH" ] && [ "$br" != "$CURRENT_BRANCH" ]; then
+        continue
+      fi
+      IDX=$((IDX + 1))
+      bname=$(basename "$f" .md)
+      date_part=$(printf '%s' "$ts" | cut -c1-10)
+      if [ -z "$date_part" ]; then
+        d8=$(printf '%s' "$bname" | sed -nE 's/^([0-9]{4})([0-9]{2})([0-9]{2})-.*/\1-\2-\3/p')
+        date_part="${d8:-unknown}"
+      fi
+      title_part=$(printf '%s' "$bname" | sed -E 's/^[0-9]{8}-[0-9]{6}-?//')
+      st="${st:-in-progress}"
+      br="${br:-unknown}"
+      if [ "$SHOW_ALL" -eq 1 ]; then
+        printf '%d\t%s\t%s\t%s\t%s\n' "$IDX" "$date_part" "$title_part" "$br" "$st"
+      else
+        printf '%d\t%s\t%s\t%s\n' "$IDX" "$date_part" "$title_part" "$st"
+      fi
+    done <<EOF
+$ALL
+EOF
+    if [ "$IDX" -eq 0 ]; then
+      echo "NO_CHECKPOINTS_ON_BRANCH: ${CURRENT_BRANCH:-unknown}"
+    fi
+    ;;
+
+  *)
+    echo "usage: gstack-context-checkpoint <save|prep|stamp|duration|head-check|restore|list> [args...]" >&2
+    exit 2
+    ;;
+esac
