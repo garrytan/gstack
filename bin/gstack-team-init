@@ -40,6 +40,51 @@ REPO_ROOT=$(git rev-parse --show-toplevel)
 CLAUDE_MD="$REPO_ROOT/CLAUDE.md"
 GENERATED=()
 
+emit_check_gstack_cjs() {
+  cat << 'HOOK_EOF'
+'use strict';
+// Block skill usage when gstack is not installed globally.
+//
+// Resolve the install root the way gstack skill preambles do: the GSTACK_ROOT
+// env var first, then every host's global install location, then the migrated
+// repo location. Block only when NONE exist (#2500 — hardcoding
+// ~/.claude/skills/gstack false-blocked Codex-host and migrated-repo installs).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const roots = [process.env.GSTACK_ROOT || ''].concat([
+  '.claude/skills/gstack', '.codex/skills/gstack', '.factory/skills/gstack', '.kiro/skills/gstack',
+  '.config/opencode/skills/gstack', '.slate/skills/gstack', '.cursor/skills/gstack', '.openclaw/skills/gstack',
+  '.hermes/skills/gstack', '.gbrain/skills/gstack', '.copilot/skills/gstack', '.gemini/antigravity-cli/skills/gstack', '.gemini/skills/gstack', '.gstack/repos/gstack',
+].map((rel) => path.join(home, rel)));
+const gstackRoot = roots.find((root) => {
+  try { return root !== '' && fs.statSync(path.join(root, 'bin')).isDirectory(); } catch { return false; }
+});
+
+if (gstackRoot) {
+  process.stdout.write('{}\n');
+} else {
+  process.stderr.write(`BLOCKED: gstack is not installed globally.
+
+gstack is required for AI-assisted work in this repo.
+
+Install it:
+  git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+  cd ~/.claude/skills/gstack && ./setup --team
+
+Then restart your AI coding tool.
+`);
+  // Exit 2 denies on Claude Code (#2413) and on Copilot CLI, which treats a
+  // preToolUse exit 2 as deny (#2229).
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+    permissionDecisionReason: 'gstack is required but not installed. See stderr for install instructions.' } }) + '\n');
+  process.exitCode = 2;
+}
+HOOK_EOF
+}
+
 # ── Migrate vendored copy if present ──────────────────────────
 
 if [ -d "$REPO_ROOT/.claude/skills/gstack" ] && [ ! -L "$REPO_ROOT/.claude/skills/gstack" ]; then
@@ -63,50 +108,85 @@ fi
 # ── Optional mode: clean up required-mode enforcement hook first ─
 # Run before mutating CLAUDE.md so a downgrade that cannot update
 # .claude/settings.json never leaves instructions claiming optional while the
-# blocking PreToolUse hook still rejects skills.
+# blocking PreToolUse hook still rejects skills. Refuse custom matchers and
+# only remove unmodified generated hook files when a managed registration was
+# actually removed.
 if [ "$MODE" = "optional" ]; then
   OPT_HOOKS_DIR="$REPO_ROOT/.claude/hooks"
   OPT_SETTINGS="$REPO_ROOT/.claude/settings.json"
+  REMOVED_CHECK_GSTACK_REG=0
   if [ -f "$OPT_SETTINGS" ] && grep -q 'check-gstack' "$OPT_SETTINGS" 2>/dev/null; then
     if ! command -v bun >/dev/null 2>&1; then
       echo "Error: cannot switch from required to optional mode without bun to remove the check-gstack hook from .claude/settings.json." >&2
       echo "  Install bun or remove the check-gstack PreToolUse entry from .claude/settings.json, then re-run." >&2
       exit 1
     fi
-    if GSTACK_SETTINGS_PATH="$OPT_SETTINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+    OPT_SETTINGS_OUT=""
+    if OPT_SETTINGS_OUT=$(GSTACK_SETTINGS_PATH="$OPT_SETTINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
       const fs = require('fs');
       const settingsPath = process.env.GSTACK_SETTINGS_PATH;
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      const isOurs = h => h && typeof h.command === 'string' && h.command.includes('check-gstack');
+      const isOurs = h => h && typeof h.command === 'string' && (h.command.includes('check-gstack.cjs') || h.command.includes('check-gstack.sh'));
+      let removed = 0;
       if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
         settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(entry => {
           if (entry.matcher !== 'Skill' && entry.matcher !== 'Skill|skill') return true;
           if (!Array.isArray(entry.hooks) || !entry.hooks.some(isOurs)) return true;
+          const before = entry.hooks.length;
           entry.hooks = entry.hooks.filter(h => !isOurs(h));
+          removed += before - entry.hooks.length;
           return entry.hooks.length > 0;
         });
         if (settings.hooks.PreToolUse.length === 0) delete settings.hooks.PreToolUse;
         if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
       }
-      const tmp = settingsPath + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
-      fs.renameSync(tmp, settingsPath);
-    "; then
-      GENERATED+=(".claude/settings.json")
-      echo "  - .claude/settings.json — removed check-gstack PreToolUse hook"
+      if (JSON.stringify(settings).includes('check-gstack')) {
+        process.stderr.write('Error: custom check-gstack hook registration remains in .claude/settings.json; remove it manually before switching to optional mode.\n');
+        process.exit(2);
+      }
+      if (removed > 0) {
+        const tmp = settingsPath + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
+        fs.renameSync(tmp, settingsPath);
+        process.stdout.write('REMOVED\n');
+      } else {
+        process.stdout.write('NONE\n');
+      }
+    "); then
+      if [ "$OPT_SETTINGS_OUT" = "REMOVED" ]; then
+        REMOVED_CHECK_GSTACK_REG=1
+        GENERATED+=(".claude/settings.json")
+        echo "  - .claude/settings.json — removed check-gstack PreToolUse hook"
+      fi
     else
       echo "Error: could not update .claude/settings.json to remove the check-gstack hook; aborting before updating CLAUDE.md." >&2
       exit 1
     fi
   fi
-  for _LEGACY_HOOK in check-gstack.cjs check-gstack.sh; do
-    if [ -e "$OPT_HOOKS_DIR/$_LEGACY_HOOK" ]; then
-      git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/$_LEGACY_HOOK" >/dev/null 2>&1 \
-        && GENERATED+=(".claude/hooks/$_LEGACY_HOOK")
-      rm -f "$OPT_HOOKS_DIR/$_LEGACY_HOOK"
-      echo "  - .claude/hooks/$_LEGACY_HOOK — removed required-mode enforcement hook"
+  if [ "$REMOVED_CHECK_GSTACK_REG" = 1 ]; then
+    if [ -f "$OPT_HOOKS_DIR/check-gstack.cjs" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.cjs" ]; then
+      EXPECTED_HOOK_HASH=$(emit_check_gstack_cjs | git -C "$REPO_ROOT" hash-object --stdin)
+      ACTUAL_HOOK_HASH=$(git -C "$REPO_ROOT" hash-object -- "$OPT_HOOKS_DIR/check-gstack.cjs")
+      if [ "$ACTUAL_HOOK_HASH" = "$EXPECTED_HOOK_HASH" ]; then
+        git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.cjs" >/dev/null 2>&1 \
+          && GENERATED+=(".claude/hooks/check-gstack.cjs")
+        rm -f "$OPT_HOOKS_DIR/check-gstack.cjs"
+        echo "  - .claude/hooks/check-gstack.cjs — removed required-mode enforcement hook"
+      else
+        echo "  ! .claude/hooks/check-gstack.cjs was customized — kept on disk (registration removed from .claude/settings.json)"
+      fi
     fi
-  done
+    if [ -f "$OPT_HOOKS_DIR/check-gstack.sh" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.sh" ]; then
+      if grep -qF 'BLOCKED: gstack is not installed globally.' "$OPT_HOOKS_DIR/check-gstack.sh" 2>/dev/null; then
+        git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.sh" >/dev/null 2>&1 \
+          && GENERATED+=(".claude/hooks/check-gstack.sh")
+        rm -f "$OPT_HOOKS_DIR/check-gstack.sh"
+        echo "  - .claude/hooks/check-gstack.sh — removed required-mode enforcement hook"
+      else
+        echo "  ! .claude/hooks/check-gstack.sh was customized — kept on disk (registration removed from .claude/settings.json)"
+      fi
+    fi
+  fi
 fi
 
 # ── CLAUDE.md snippet ──────────────────────────────────────────
@@ -318,48 +398,7 @@ if [ "$MODE" = "required" ]; then
   # CLAUDE_PROJECT_DIR through process.env. `.cjs` keeps a project's
   # package.json "type" from changing how node loads it.
   mkdir -p "$HOOKS_DIR"
-  cat > "$HOOKS_DIR/check-gstack.cjs" << 'HOOK_EOF'
-'use strict';
-// Block skill usage when gstack is not installed globally.
-//
-// Resolve the install root the way gstack skill preambles do: the GSTACK_ROOT
-// env var first, then every host's global install location, then the migrated
-// repo location. Block only when NONE exist (#2500 — hardcoding
-// ~/.claude/skills/gstack false-blocked Codex-host and migrated-repo installs).
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
-const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-const roots = [process.env.GSTACK_ROOT || ''].concat([
-  '.claude/skills/gstack', '.codex/skills/gstack', '.factory/skills/gstack', '.kiro/skills/gstack',
-  '.config/opencode/skills/gstack', '.slate/skills/gstack', '.cursor/skills/gstack', '.openclaw/skills/gstack',
-  '.hermes/skills/gstack', '.gbrain/skills/gstack', '.copilot/skills/gstack', '.gemini/antigravity-cli/skills/gstack', '.gemini/skills/gstack', '.gstack/repos/gstack',
-].map((rel) => path.join(home, rel)));
-const gstackRoot = roots.find((root) => {
-  try { return root !== '' && fs.statSync(path.join(root, 'bin')).isDirectory(); } catch { return false; }
-});
-
-if (gstackRoot) {
-  process.stdout.write('{}\n');
-} else {
-  process.stderr.write(`BLOCKED: gstack is not installed globally.
-
-gstack is required for AI-assisted work in this repo.
-
-Install it:
-  git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
-  cd ~/.claude/skills/gstack && ./setup --team
-
-Then restart your AI coding tool.
-`);
-  // Exit 2 denies on Claude Code (#2413) and on Copilot CLI, which treats a
-  // preToolUse exit 2 as deny (#2229).
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-    permissionDecisionReason: 'gstack is required but not installed. See stderr for install instructions.' } }) + '\n');
-  process.exitCode = 2;
-}
-HOOK_EOF
+  emit_check_gstack_cjs > "$HOOKS_DIR/check-gstack.cjs"
   chmod +x "$HOOKS_DIR/check-gstack.cjs"
   GENERATED+=(".claude/hooks/check-gstack.cjs")
   echo "  + .claude/hooks/check-gstack.cjs — enforcement hook"

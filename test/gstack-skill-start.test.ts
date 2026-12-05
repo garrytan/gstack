@@ -1183,6 +1183,43 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(attention(out)).toEqual([]);
       expect(git(['rev-parse', 'HEAD'], gh)).toBe(nextSha);
       expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
+
+      // 2. Unconsented unpublished transcript commit on local HEAD: neither --pull nor
+      //    skill-start's subsequent --once empty-queue fast path may advance the brain worktree.
+      const wtBeforeTranscript = git(['rev-parse', 'HEAD'], wt);
+      fs.mkdirSync(path.join(gh, 'transcripts'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'transcripts', 'unconsented.md'), '# private transcript\n');
+      git(['add', 'transcripts/unconsented.md'], gh);
+      git(['commit', '-q', '-m', 'manual transcript commit'], gh);
+      const unconsentedSha = git(['rev-parse', 'HEAD'], gh);
+      // Force daily pull due + verify skill-start (--pull + --once) leaves wt at wtBeforeTranscript.
+      fs.writeFileSync(path.join(gh, '.brain-last-pull'), '0\n');
+      runStart([], env);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(wtBeforeTranscript);
+      expect(git(['rev-parse', 'HEAD'], wt)).not.toBe(unconsentedSha);
+      git(['reset', '-q', '--hard', nextSha], gh);
+
+      // 3. Remote branch renamed/deleted (origin/main deleted, origin/trunk created):
+      //    fetch --prune removes stale origin/main so --pull fails with missing_remote_branch
+      //    (even if @{u} points at origin/trunk, keeping pull aligned with subcmd_once's origin/<branch>).
+      git(['checkout', '-q', '-B', 'trunk'], other);
+      fs.writeFileSync(path.join(other, 'trunk.txt'), 'trunk\n');
+      git(['add', 'trunk.txt'], other);
+      git(['commit', '-q', '-m', 'trunk commit'], other);
+      git(['push', '-q', 'origin', 'trunk'], other);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/trunk'], remote);
+      git(['push', '-q', 'origin', '--delete', 'main'], other);
+      fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const renamedPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(renamedPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const renamedDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(renamedDiag.category).toBe('missing_remote_branch');
+      // Even with branch.main.merge pointing at trunk, pull stays aligned with origin/main.
+      git(['branch', '--set-upstream-to=origin/trunk', 'main'], gh);
+      const mismatchPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(mismatchPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

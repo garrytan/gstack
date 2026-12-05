@@ -452,6 +452,42 @@ describe('gstack-team-init', () => {
     }
   });
 
+  test('optional mode refuses custom matchers, keeps customized hooks, and ignores unregistered hooks (#5071)', () => {
+    // 1. Unregistered hook file with no .claude/settings.json registration stays untouched
+    const hookDir = path.join(tmpDir, '.claude', 'hooks');
+    const hookPath = path.join(hookDir, 'check-gstack.cjs');
+    fs.mkdirSync(hookDir, { recursive: true });
+    fs.writeFileSync(hookPath, '// local untracked script\n');
+    const optClean = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(optClean.exitCode).toBe(0);
+    expect(fs.readFileSync(hookPath, 'utf-8')).toBe('// local untracked script\n');
+
+    // 2. Switching to required installs the hook; customizing the matcher in settings.json causes optional to refuse cleanly
+    const req = run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    expect(req.exitCode).toBe(0);
+    const settingsPath = path.join(tmpDir, '.claude', 'settings.json');
+    const claudeBefore = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
+    const settingsBefore = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    settingsBefore.hooks.PreToolUse[0].matcher = 'Bash';
+    fs.writeFileSync(settingsPath, JSON.stringify(settingsBefore, null, 2) + '\n');
+    const refused = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain('custom check-gstack hook registration');
+    expect(fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8')).toBe(claudeBefore);
+    expect(fs.existsSync(hookPath)).toBe(true);
+
+    // 3. Restoring Skill|skill matcher + customizing check-gstack.cjs: optional removes registration, updates CLAUDE.md, keeps customized script
+    settingsBefore.hooks.PreToolUse[0].matcher = 'Skill|skill';
+    fs.writeFileSync(settingsPath, JSON.stringify(settingsBefore, null, 2) + '\n');
+    fs.appendFileSync(hookPath, '// custom org policy\n');
+    const customOpt = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(customOpt.exitCode).toBe(0);
+    expect(customOpt.stdout).toContain('was customized');
+    expect(fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8')).toContain('## gstack (recommended)');
+    expect(fs.readFileSync(hookPath, 'utf-8')).toContain('// custom org policy');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).not.toContain('check-gstack');
+  });
+
   test('leaves symlinked CLAUDE.md intact without replacing the symlink (#5071)', () => {
     const agentsPath = path.join(tmpDir, 'AGENTS.md');
     const claudePath = path.join(tmpDir, 'CLAUDE.md');
