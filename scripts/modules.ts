@@ -33,7 +33,7 @@ export const IMPLICIT_PINS = ['skill:gstack', 'skill:gstack-upgrade', 'preamble:
 export const LEGACY_MODULE_ALIASES: Readonly<Record<string, string>> = {
   'section:review/adversarial': 'section:review/edge-case-audit',
 };
-const resolveModuleId = (id: string) => LEGACY_MODULE_ALIASES[id] ?? id;
+const resolveModuleId = (id: string) => (Object.hasOwn(LEGACY_MODULE_ALIASES, id) ? LEGACY_MODULE_ALIASES[id]! : id);
 const NAME_RE = /^[a-z0-9-]+$/;
 
 export type ModuleKind = 'skill' | 'section' | 'overlay' | 'preamble';
@@ -94,7 +94,7 @@ export function loadLoadouts(root = ROOT): LoadoutsManifest {
 
 /** Every module id with its kind and source, derived from the files that define them. */
 export function moduleCatalog(manifest: LoadoutsManifest, root = ROOT): ModuleEntry[] {
-  const pinned = new Set([...manifest.pinned, ...IMPLICIT_PINS]);
+  const pinned = new Set([...(manifest.pinned ?? []).map(resolveModuleId), ...IMPLICIT_PINS]);
   const entries: Omit<ModuleEntry, 'pinned'>[] = [];
   for (const { tmpl } of discoverTemplates(root)) {
     const dir = path.dirname(tmpl);
@@ -141,13 +141,13 @@ export function rungFor(manifest: LoadoutsManifest, raw: string): Rung {
 export function validateLoadouts(manifest: LoadoutsManifest, catalog: ModuleEntry[], corpus: string[] = []): string[] {
   const problems: string[] = [];
   const ids = new Set(catalog.map(e => e.id));
-  const pinned = new Set([...(manifest.pinned ?? []), ...IMPLICIT_PINS]);
+  const pinned = new Set([...(manifest.pinned ?? []).map(resolveModuleId), ...IMPLICIT_PINS]);
   if (manifest.version !== 1) problems.push(`version must be 1 (got ${clamp(String(manifest.version))})`);
   for (const rung of RUNGS) if (!Array.isArray(manifest.rungs?.[rung])) problems.push(`rungs.${rung} must be a list of model-id patterns`);
   for (const [alias, rung] of Object.entries(manifest.aliases ?? {})) {
     if (!(RUNGS as readonly string[]).includes(rung)) problems.push(`aliases.${alias} names no rung (${clamp(rung)})`);
   }
-  for (const id of manifest.pinned ?? []) if (!ids.has(id)) problems.push(`pinned id ${clamp(id)} is not a module`);
+  for (const rawId of manifest.pinned ?? []) if (!ids.has(resolveModuleId(rawId))) problems.push(`pinned id ${clamp(rawId)} is not a module`);
   const loadouts = manifest.loadouts ?? {};
   const has = (name: string | undefined) => name !== undefined && Object.hasOwn(loadouts, name);
   if (!has(FULL) || loadouts[FULL].include !== '*') problems.push('loadouts.full must exist with include "*"');

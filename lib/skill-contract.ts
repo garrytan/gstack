@@ -1110,7 +1110,8 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
     const r = checkItem(item, run, codex);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
-    const reason = waived.get(item.id) ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
+    const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
+    const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
     return reason ? { id: item.id, kind: item.kind, status: 'waived', detail: r.detail, fix: r.fix, reason } : { id: item.id, kind: item.kind, status: 'missing', detail: r.detail, fix: r.fix };
   }) : [];
   const pendingAgents = run.flatMap((e, i) => {

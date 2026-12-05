@@ -140,6 +140,20 @@ describe('selectModules', () => {
     const custom = structuredClone(manifest);
     custom.loadouts.custom = { base: 'full', exclude: ['section:review/adversarial'] };
     expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
+    const legacyPinned = structuredClone(manifest);
+    legacyPinned.pinned = [...legacyPinned.pinned, 'section:review/adversarial'];
+    const pinnedCatalog = moduleCatalog(legacyPinned);
+    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS)).toEqual([]);
+    expect(pinnedCatalog.find(e => e.id === 'section:review/edge-case-audit')?.pinned).toBe(true);
+    legacyPinned.loadouts.drop = { base: 'full', exclude: ['section:review/edge-case-audit'] };
+    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS).join('\n')).toContain('excludes pinned section:review/edge-case-audit');
+    const protoBad = structuredClone(manifest);
+    protoBad.loadouts.bad = { base: 'full', exclude: ['constructor'] };
+    protoBad.pinned = [...protoBad.pinned, 'constructor'];
+    const protoProblems = validateLoadouts(protoBad, catalog, CORPUS).join('\n');
+    expect(protoProblems).toContain('pinned id "constructor" is not a module');
+    expect(protoProblems).toContain('loadouts.bad names "constructor", which is not a module');
+    expect(codeOf(() => selectModules({ modules: 'full,-constructor' }))).toBe('MODULE_UNKNOWN');
   });
 
   test('bad input is refused with a code, never a fallback to full', () => {
