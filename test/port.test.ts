@@ -3299,5 +3299,334 @@ test('parses valid json', () => {
     expect(stBrokenJ.open_source).toBe('unknown');
     expect(stBrokenJ.open_cap_cleared).toBe(false);
   }, 45_000);
+
+  test('member-level hard/soft edges break false interface cycles while preserving true new-member and namespace dependencies', () => {
+    // 1. Minimal 2-file repro: Engine adds b(), helper.ts imports type { Engine } and only calls e.a(),
+    //    engine.ts imports { helper } and calls helper(e) + e.b().
+    //    With --trust worktree --cap 8, plan MUST return status=ok, 2 slices, helper BEFORE engine!
+    const repro = initBaseRepo();
+    writeFileRel(
+      repro.repo,
+      'src/engine.ts',
+      'export interface Engine { a(): void; }\nexport const VERSION = 1;\n',
+    );
+    commitAll(repro.repo, 'base engine');
+
+    git(repro.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repro.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(
+      repro.repo,
+      'src/helper.ts',
+      "import type { Engine } from './engine';\nexport function helper(e: Engine): void {\n  e.a();\n}\nexport const HELPER_V = 1;\n",
+    );
+    writeFileRel(
+      repro.repo,
+      'src/engine.ts',
+      "import { helper } from './helper';\nexport interface Engine { a(): void; b(): void; }\nexport const VERSION = 1;\nexport function run(e: Engine): void {\n  helper(e);\n  e.b();\n}\n",
+    );
+    commitAll(repro.repo, 'trunk adds helper and Engine.b');
+
+    const planText = runPort(['plan', '--trust', 'worktree', '--cap', '8'], {
+      cwd: repro.repo,
+      stateRoot: repro.stateRoot,
+    });
+    expect(planText.status).toBe(0);
+    expect(planText.stdout).toContain('PORT: cmd=plan status=ok');
+    expect(planText.stderr).not.toContain('PORT_SLICE_SCC_OVERSIZED');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repro.repo,
+      stateRoot: repro.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const plan = JSON.parse(planJson.stdout).result as {
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(plan.oversized_sccs).toEqual([]);
+    expect(plan.slices.length).toBe(2);
+    expect(plan.slices[0]!.files).toEqual(['src/helper.ts']);
+    expect(plan.slices[1]!.files).toEqual(['src/engine.ts']);
+    expect(plan.slices[1]!.depends_on_slices).toEqual([plan.slices[0]!.id]);
+
+    // 2. Positive control: if helper.ts actually accesses NEW member e.b(), it keeps a hard edge -> oversized SCC!
+    writeFileRel(
+      repro.repo,
+      'src/helper.ts',
+      "import type { Engine } from './engine';\nexport function helper(e: Engine): void {\n  e.b();\n}\nexport const HELPER_V = 1;\n",
+    );
+    commitAll(repro.repo, 'helper now accesses new member e.b()');
+    const hardCycle = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repro.repo,
+      stateRoot: repro.stateRoot,
+    });
+    expect(hardCycle.status).toBe(1);
+    expect(JSON.parse(hardCycle.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+
+    // Destructuring { b } = e also keeps a hard edge
+    writeFileRel(
+      repro.repo,
+      'src/helper.ts',
+      "import type { Engine } from './engine';\nexport function helper(e: Engine): void {\n  const { b } = e;\n  b();\n}\n",
+    );
+    commitAll(repro.repo, 'helper destructures new member b');
+    const destrCycle = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repro.repo,
+      stateRoot: repro.stateRoot,
+    });
+    expect(destrCycle.status).toBe(1);
+    expect(JSON.parse(destrCycle.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+
+    // Unrelated object other.b() does NOT trigger a false hard edge when e only calls e.a()
+    writeFileRel(
+      repro.repo,
+      'src/helper.ts',
+      "import type { Engine } from './engine';\nexport function helper(e: Engine, other: { b(): void }): void {\n  e.a();\n  other.b();\n}\n",
+    );
+    commitAll(repro.repo, 'helper only calls e.a() plus unrelated other.b()');
+    const unrelatedOk = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repro.repo,
+      stateRoot: repro.stateRoot,
+    });
+    expect(unrelatedOk.status).toBe(0);
+    const unrelatedSlices = JSON.parse(unrelatedOk.stdout).result.slices as Array<{ files: string[] }>;
+    expect(unrelatedSlices.length).toBe(2);
+    expect(unrelatedSlices[0]!.files).toEqual(['src/helper.ts']);
+    expect(unrelatedSlices[1]!.files).toEqual(['src/engine.ts']);
+
+    // 3. Namespace controls: bare namespace import OR accessing only unchanged eng.VERSION does NOT add a hard edge;
+    //    accessing newly added eng.run() DOES add a hard edge!
+    const nsRepo = initBaseRepo();
+    writeFileRel(
+      nsRepo.repo,
+      'src/engine.ts',
+      'export interface Engine { a(): void; }\nexport const VERSION = 1;\nexport function calc(x: number): number { return x; }\n',
+    );
+    commitAll(nsRepo.repo, 'base ns engine');
+    git(nsRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      nsRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(
+      nsRepo.repo,
+      'src/ns-unchanged.ts',
+      "import * as eng from './engine';\nexport function ver(): number {\n  return eng.VERSION;\n}\nexport const TAG = 1;\n",
+    );
+    writeFileRel(
+      nsRepo.repo,
+      'src/ns-bare.ts',
+      "import * as eng from './engine';\nexport function noop(): number {\n  void eng;\n  return 1;\n}\n",
+    );
+    writeFileRel(
+      nsRepo.repo,
+      'src/ns-added.ts',
+      "import * as eng from './engine';\nexport function go(e: eng.Engine): void {\n  eng.run(e);\n}\nexport const GO = 1;\n",
+    );
+    writeFileRel(
+      nsRepo.repo,
+      'src/engine.ts',
+      "import { ver } from './ns-unchanged';\nimport { noop } from './ns-bare';\nexport interface Engine { a(): void; b(): void; }\nexport const VERSION = 1;\nexport function calc(x: number): number { return x + ver() + noop(); }\nexport function run(e: Engine): void { e.b(); }\n",
+    );
+    commitAll(nsRepo.repo, 'trunk namespace controls');
+
+    const nsPlan = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: nsRepo.repo,
+      stateRoot: nsRepo.stateRoot,
+    });
+    expect(nsPlan.status).toBe(0);
+    const nsSlices = JSON.parse(nsPlan.stdout).result.slices as Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    const idxOf = (f: string) => nsSlices.findIndex((s) => s.files.includes(f));
+    expect(idxOf('src/ns-unchanged.ts')).toBeLessThan(idxOf('src/engine.ts'));
+    expect(idxOf('src/ns-bare.ts')).toBeLessThan(idxOf('src/engine.ts'));
+    expect(idxOf('src/ns-added.ts')).toBeGreaterThan(idxOf('src/engine.ts'));
+    expect(nsSlices[idxOf('src/ns-added.ts')]!.depends_on_slices).toContain(nsSlices[idxOf('src/engine.ts')]!.id);
+
+    // 4. Non-cyclic soft edge is preserved outside oversized cycles, and breaking function arity stays hard
+    const fnRepo = initBaseRepo();
+    writeFileRel(
+      fnRepo.repo,
+      'src/z-lib.ts',
+      'export function compute(x: number): number { return x + 1; }\nexport function strictArity(a: number): number { return a; }\n',
+    );
+    commitAll(fnRepo.repo, 'base fn repo');
+    git(fnRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      fnRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(
+      fnRepo.repo,
+      'src/z-lib.ts',
+      'export function compute(x: number): number {\n  const y = x * 2;\n  return y + 1;\n}\nexport function strictArity(a: number): number { return a; }\n',
+    );
+    writeFileRel(
+      fnRepo.repo,
+      'src/a-caller.ts',
+      "import { compute } from './z-lib';\nexport function runCaller(n: number): number {\n  return compute(n);\n}\nexport const C = 1;\n",
+    );
+    commitAll(fnRepo.repo, 'body-only modified function with non-cyclic caller');
+    const softOrder = runPort(['plan', '--trust', 'worktree', '--cap', '6', '--json'], {
+      cwd: fnRepo.repo,
+      stateRoot: fnRepo.stateRoot,
+    });
+    expect(softOrder.status).toBe(0);
+    const softSlices = JSON.parse(softOrder.stdout).result.slices as Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    // Even though a-caller < z-lib alphabetically, non-cyclic soft edge orders z-lib BEFORE a-caller!
+    const zIdx = softSlices.findIndex((s) => s.files.includes('src/z-lib.ts'));
+    const aIdx = softSlices.findIndex((s) => s.files.includes('src/a-caller.ts'));
+    expect(zIdx).toBeLessThan(aIdx);
+    expect(softSlices[aIdx]!.depends_on_slices).toContain(softSlices[zIdx]!.id);
+
+    // Breaking required arity creates a hard edge (so mutual import with caller produces oversized SCC)
+    writeFileRel(
+      fnRepo.repo,
+      'src/z-lib.ts',
+      "import { runCaller } from './a-caller';\nexport function compute(x: number): number { return runCaller(x); }\nexport function strictArity(a: number, b: string): number { return a + b.length; }\n",
+    );
+    writeFileRel(
+      fnRepo.repo,
+      'src/a-caller.ts',
+      "import { strictArity } from './z-lib';\nexport function runCaller(n: number): number {\n  return strictArity(n, 'ok');\n}\nexport const C = 1;\n",
+    );
+    commitAll(fnRepo.repo, 'breaking required arity mutual cycle');
+    const arityCycle = runPort(['plan', '--trust', 'worktree', '--cap', '6', '--json'], {
+      cwd: fnRepo.repo,
+      stateRoot: fnRepo.stateRoot,
+    });
+    expect(arityCycle.status).toBe(1);
+    expect(JSON.parse(arityCycle.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+  }, 45_000);
+
+  test('companion polish: oversized blob warning in plan, status plan_error without partial ratio, and --detect excluding scripts/**', () => {
+    // 1. Oversized blob (> 512 KiB) skipped by name-deps records a visible warning in plan output
+    const bigBlob = initBaseRepo();
+    writeFileRel(
+      bigBlob.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+        limits: { cap_source_lines: 100 },
+      }),
+    );
+    commitAll(bigBlob.repo, 'base big blob');
+    git(bigBlob.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(bigBlob.repo, 'src/huge.ts', 'export const PAYLOAD = "' + 'x'.repeat(540 * 1024) + '";\n');
+    writeFileRel(bigBlob.repo, 'src/small.ts', 'export const SMALL = 1;\n');
+    commitAll(bigBlob.repo, 'add >512 KiB ts file and small file');
+
+    const bigPlanJson = runPort(['plan', '--json'], { cwd: bigBlob.repo, stateRoot: bigBlob.stateRoot });
+    expect(bigPlanJson.status).toBe(0);
+    const bigEnv = JSON.parse(bigPlanJson.stdout) as { warnings?: string[]; result: { warnings?: string[] } };
+    expect(bigEnv.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('512 KiB'))).toBe(true);
+    expect(bigEnv.result.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('512 KiB'))).toBe(true);
+    expect(bigPlanJson.stderr).toContain('src/huge.ts');
+
+    const bigPlanText = runPort(['plan'], { cwd: bigBlob.repo, stateRoot: bigBlob.stateRoot });
+    expect(bigPlanText.status).toBe(0);
+    expect(bigPlanText.stdout).toContain('Warnings:');
+    expect(bigPlanText.stdout).toContain('src/huge.ts');
+
+    // 2. status when planning fails (oversized hard SCC) reports slices_planned=null, slices_landed=null,
+    //    plan_error + clean warning, and text omits any stale 0/N ratio
+    const badStatus = initBaseRepo();
+    writeFileRel(
+      badStatus.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['crates/**'] },
+        limits: { cap_source_lines: 30 },
+        member_map: [
+          { id: 'alpha', paths: ['crates/alpha/**'], depends_on: ['beta'] },
+          { id: 'beta', paths: ['crates/beta/**'], depends_on: ['alpha'] },
+        ],
+      }),
+    );
+    commitAll(badStatus.repo, 'base hard cycle');
+    git(badStatus.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(badStatus.repo, 'crates/alpha/a.rs', linesOf('a', 20));
+    writeFileRel(badStatus.repo, 'crates/beta/b.rs', linesOf('b', 20));
+    commitAll(badStatus.repo, 'oversized cycle trunk');
+
+    const stFailJson = runPort(['status', '--json'], { cwd: badStatus.repo, stateRoot: badStatus.stateRoot });
+    expect(stFailJson.status).toBe(0);
+    const stRes = JSON.parse(stFailJson.stdout).result as {
+      slices_planned: number | null;
+      slices_landed: number | null;
+      unlanded_slices: number;
+      slice_progress: unknown[];
+      plan_error?: string;
+      warnings: string[];
+      overall_status: string;
+    };
+    expect(stRes.slices_planned).toBeNull();
+    expect(stRes.slices_landed).toBeNull();
+    expect(stRes.slice_progress).toEqual([]);
+    expect(stRes.unlanded_slices).toBe(2);
+    expect(stRes.plan_error).toContain('dependency cycle(s) exceed 30 source lines');
+    expect(stRes.warnings.some((w) => w.includes('slice planning failed'))).toBe(true);
+    expect(stRes.overall_status).toBe('warn');
+
+    const stFailText = runPort(['status'], { cwd: badStatus.repo, stateRoot: badStatus.stateRoot });
+    expect(stFailText.status).toBe(0);
+    expect(stFailText.stdout).toContain('Slices: plan=failed (estimated_unlanded=2)');
+    expect(stFailText.stdout).not.toContain('landed=0/');
+
+    // 3. init-config --detect excludes scripts/** when primary code dirs exist, and keeps scripts/** when sole dir
+    const detMixed = initBaseRepo();
+    git(detMixed.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(detMixed.repo, 'src/core.ts', linesOf('core', 300));
+    writeFileRel(detMixed.repo, 'rust/src/lib.rs', linesOf('rs', 150));
+    writeFileRel(detMixed.repo, 'scripts/helper.ts', linesOf('helper', 500));
+    commitAll(detMixed.repo, 'add src, rust, and scripts');
+    const detMixedRes = runPort(['init-config', '--detect', '--base', 'main', '--trunk', 'port/main', '--json'], {
+      cwd: detMixed.repo,
+      stateRoot: detMixed.stateRoot,
+    });
+    expect(detMixedRes.status).toBe(0);
+    const mixedPaths = JSON.parse(detMixedRes.stdout).result.config.paths.port_paths as string[];
+    expect(mixedPaths).toContain('src/**');
+    expect(mixedPaths).toContain('rust/**');
+    expect(mixedPaths).not.toContain('scripts/**');
+
+    const detScriptsOnly = initBaseRepo();
+    git(detScriptsOnly.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(detScriptsOnly.repo, 'scripts/only.ts', linesOf('only', 120));
+    commitAll(detScriptsOnly.repo, 'add scripts only');
+    const detOnlyRes = runPort(['init-config', '--detect', '--base', 'main', '--trunk', 'port/main', '--json'], {
+      cwd: detScriptsOnly.repo,
+      stateRoot: detScriptsOnly.stateRoot,
+    });
+    expect(detOnlyRes.status).toBe(0);
+    expect(JSON.parse(detOnlyRes.stdout).result.config.paths.port_paths).toEqual(['scripts/**']);
+  }, 45_000);
 });
+
 

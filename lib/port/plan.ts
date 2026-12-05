@@ -14,7 +14,7 @@ import {
   matchesAnyGlob,
   revParse,
 } from './git';
-import { extractNameLevelDiffEdges, tarjanScc, topoOrderSccs } from './name-deps';
+import { extractNameLevelDiffEdges, orderUnitsWithSoftEdgeBreaking } from './name-deps';
 import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
 import {
   PortError,
@@ -31,20 +31,9 @@ import {
 } from './types';
 
 const DEFAULT_LOCKFILE_GLOBS = [
-  '**/Cargo.lock',
-  '**/bun.lock',
-  '**/bun.lockb',
-  '**/package-lock.json',
-  '**/pnpm-lock.yaml',
-  '**/yarn.lock',
-  '**/poetry.lock',
-  '**/uv.lock',
-  '**/go.sum',
-  'Cargo.lock',
-  'bun.lock',
-  'package-lock.json',
-  'pnpm-lock.yaml',
-  'yarn.lock',
+  '**/Cargo.lock', '**/bun.lock', '**/bun.lockb', '**/package-lock.json', '**/pnpm-lock.yaml',
+  '**/yarn.lock', '**/poetry.lock', '**/uv.lock', '**/go.sum',
+  'Cargo.lock', 'bun.lock', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
 ];
 
 const WORKFLOW_GLOBS = ['.github/workflows/**', '.github/workflows/*'];
@@ -220,22 +209,25 @@ function mergeStaticAndNameDeps(
   diffEntries: readonly GitDiffEntry[],
   trunkTree: ReadonlyMap<string, TreeEntry>,
   units: ReadonlyMap<string, SliceUnit>,
-): { edges: Map<string, Set<string>>; edgeCount: number } {
+): { hardEdges: Map<string, Set<string>>; softEdges: Map<string, Set<string>>; edgeCount: number; warnings: string[] } {
   const unitIds = new Set(units.keys());
-  const { edges, count: memberCount } = collectStaticMemberEdges(loaded.memberMap, unitIds);
+  const { edges: hardEdges, count: memberCount } = collectStaticMemberEdges(loaded.memberMap, unitIds);
+  const softEdges = new Map<string, Set<string>>();
+  for (const id of unitIds) softEdges.set(id, new Set());
   let edgeCount = memberCount;
-  const nameEdges = extractNameLevelDiffEdges({ repoRoot, diffEntries, trunkTree, units });
-  for (const [from, tos] of nameEdges) {
-    const bucket = edges.get(from);
-    if (!bucket) continue;
-    for (const to of tos) {
-      if (from !== to && unitIds.has(to) && !bucket.has(to)) {
-        bucket.add(to);
-        edgeCount++;
+  const nameRes = extractNameLevelDiffEdges({ repoRoot, diffEntries, trunkTree, units });
+  const mergeInto = (src: ReadonlyMap<string, Set<string>>, dst: Map<string, Set<string>>, skip?: ReadonlyMap<string, Set<string>>) => {
+    for (const [from, tos] of src) {
+      const b = dst.get(from);
+      if (!b) continue;
+      for (const to of tos) {
+        if (from !== to && unitIds.has(to) && !skip?.get(from)?.has(to) && !b.has(to)) { b.add(to); edgeCount++; }
       }
     }
-  }
-  return { edges, edgeCount };
+  };
+  mergeInto(nameRes.hardEdges, hardEdges);
+  mergeInto(nameRes.softEdges, softEdges, hardEdges);
+  return { hardEdges, softEdges, edgeCount, warnings: nameRes.warnings };
 }
 
 async function resolveAdapterDeps(
@@ -246,19 +238,22 @@ async function resolveAdapterDeps(
   trunkTree: ReadonlyMap<string, TreeEntry>,
   units: ReadonlyMap<string, SliceUnit>,
   opts: { allowRepoCommands: boolean; maxOutputBytes: number },
-): Promise<{ edges: Map<string, Set<string>>; mode: PlanResult['dep_order']; warning?: string }> {
+): Promise<{ hardEdges: Map<string, Set<string>>; softEdges: Map<string, Set<string>>; mode: PlanResult['dep_order']; warnings: string[] }> {
   const unitIds = new Set(units.keys());
   const depsCmd = loaded.config.commands?.deps_cmd;
   if (!depsCmd) {
-    const { edges, edgeCount } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
-    return { edges, mode: edgeCount > 0 ? 'static' : 'none' };
+    const { hardEdges, softEdges, edgeCount, warnings } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
+    return { hardEdges, softEdges, mode: edgeCount > 0 ? 'static' : 'none', warnings };
   }
   const { edges } = collectStaticMemberEdges(loaded.memberMap, unitIds);
+  const emptySoft = new Map<string, Set<string>>();
+  for (const id of unitIds) emptySoft.set(id, new Set());
   if (!opts.allowRepoCommands) {
     return {
-      edges,
+      hardEdges: edges,
+      softEdges: emptySoft,
       mode: 'partial_no_exec',
-      warning: 'commands.deps_cmd is configured but --allow-repo-commands was not passed; using static dependency edges only (dep_order=partial_no_exec)',
+      warnings: ['commands.deps_cmd is configured but --allow-repo-commands was not passed; using static dependency edges only (dep_order=partial_no_exec)'],
     };
   }
   const wtParent = path.join(getPortStateDir(repoRoot), 'worktrees');
@@ -322,7 +317,7 @@ async function resolveAdapterDeps(
       }
     }
   }
-  return { edges, mode: 'full' };
+  return { hardEdges: edges, softEdges: emptySoft, mode: 'full', warnings: [] };
 }
 
 function buildUnitFromClassified(unitId: string, items: readonly ClassifiedFile[], strict: boolean): SliceUnit {
@@ -622,6 +617,13 @@ function packSccsIntoSlices(
   return { slices, oversizedUnits, oversizedSccs, mixedStrictSccs };
 }
 
+export interface StaticPlanOutcome {
+  ok: boolean;
+  slices: SliceSpec[];
+  planError?: string;
+  warnings: string[];
+}
+
 export function computeStaticPlannedSlices(opts: {
   repoRoot: string;
   loaded: LoadedPortConfig;
@@ -629,7 +631,7 @@ export function computeStaticPlannedSlices(opts: {
   trunkSha: string;
   diffEntries: readonly GitDiffEntry[];
   trunkTree: ReadonlyMap<string, TreeEntry>;
-}): SliceSpec[] {
+}): StaticPlanOutcome {
   const { repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree } = opts;
   const cap = loaded.limits.cap_source_lines;
   const lineMode = loaded.limits.line_count_mode;
@@ -637,25 +639,31 @@ export function computeStaticPlannedSlices(opts: {
   const allCiParityFiles = ciParityGlobs.length > 0
     ? [...trunkTree.keys()].filter((p) => matchesAnyGlob(p, ciParityGlobs)).sort()
     : [];
-  const changedParityFiles = new Set(
-    diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)),
-  );
-  const { units, floatingTests } = collectSliceUnits(
+  const changedParityFiles = new Set(diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)));
+  const { units, floatingTests, uncountableSources } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const { edges } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
-  const sccs = topoOrderSccs(tarjanScc([...units.keys()], edges), edges);
+  const { hardEdges, softEdges, warnings } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
+  const { sccs, effectiveEdges } = orderUnitsWithSoftEdgeBreaking(units, hardEdges, softEdges, cap);
   const cutMode: SliceSpec['cut_mode'] = isAncestor(repoRoot, loaded.baseSha, trunkSha)
     ? 'base_ancestor_of_trunk'
     : 'diverged_3way';
-  const { slices } = packSccsIntoSlices(sccs, units, edges, cap, cutMode, mergeBase, trunkSha);
+  const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
+    sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha,
+  );
+  const planErrors: string[] = [];
+  if (uncountableSources.length > 0) planErrors.push(uncountableSources.length + ' uncountable binary source file(s)');
+  if (mixedStrictSccs.length > 0) planErrors.push(mixedStrictSccs.length + ' strict/non-strict dependency cycle(s)');
+  if (oversizedSccs.length > 0) planErrors.push(oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines');
+  if (oversizedUnits.length > 0) planErrors.push(oversizedUnits.length + ' unit(s) exceed cap ' + cap + ' source lines');
+  if (planErrors.length > 0) return { ok: false, slices: [], planError: planErrors.join('; '), warnings };
   attachTestsToPlannedSlices({
     repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
     ciGlobs: ciParityGlobs, floatingTests: toFloatingMeta(floatingTests), trunkTree, allCiParityFiles,
     changedParityFiles, cap, cutMode,
     buildCut: (present, deleted) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted),
   });
-  return slices;
+  return { ok: true, slices, warnings };
 }
 
 export interface RunPlanOpts {
@@ -702,11 +710,11 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     allowRepoCommands: Boolean(opts.allowRepoCommands),
     maxOutputBytes,
   });
-  if (depRes.warning) loaded.warnings.push(depRes.warning);
+  for (const w of depRes.warnings) loaded.warnings.push(w);
 
-  const sccs = topoOrderSccs(tarjanScc([...units.keys()], depRes.edges), depRes.edges);
+  const { sccs, effectiveEdges } = orderUnitsWithSoftEdgeBreaking(units, depRes.hardEdges, depRes.softEdges, cap);
   const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
-    sccs, units, depRes.edges, cap, cutMode, mergeBase, trunkSha,
+    sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha,
   );
   attachTestsToPlannedSlices({
     repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
@@ -738,6 +746,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ...(mixedStrictSccs.length > 0 ? { mixed_strict_sccs: mixedStrictSccs } : {}),
     missing_parity_slices: missingParitySlices,
     uncountable_sources: uncountableSources.sort(),
+    ...(depRes.warnings.length > 0 ? { warnings: depRes.warnings } : {}),
   };
 
   if (opts.writePath) {
@@ -752,37 +761,13 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     result.written_path = safeTarget;
   }
 
-  if (uncountableSources.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_UNCOUNTABLE_SOURCE',
-      'uncountable binary source file(s): ' + uncountableSources.join(', '),
-      { gateResult: result },
-    );
-  }
+  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
   if (mixedStrictSccs.length > 0) {
     const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
     throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
   }
-  if (oversizedSccs.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_SCC_OVERSIZED',
-      oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines',
-      { gateResult: result },
-    );
-  }
-  if (oversizedUnits.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_OVERSIZED',
-      oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap,
-      { gateResult: result },
-    );
-  }
-  if (missingParitySlices.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_MISSING_PARITY',
-      'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '),
-      { gateResult: result },
-    );
-  }
+  if (oversizedSccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
+  if (oversizedUnits.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
+  if (missingParitySlices.length > 0) throw new PortError('PORT_SLICE_MISSING_PARITY', 'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '), { gateResult: result });
   return result;
 }

@@ -231,8 +231,8 @@ function computeSliceLandingProgress(
   diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
-): StatusSliceProgress[] {
-  const plannedSlices = computeStaticPlannedSlices({
+): { ok: boolean; progress: StatusSliceProgress[]; planError?: string; warnings: string[] } {
+  const outcome = computeStaticPlannedSlices({
     repoRoot,
     loaded,
     mergeBase,
@@ -240,9 +240,12 @@ function computeSliceLandingProgress(
     diffEntries,
     trunkTree,
   });
+  if (!outcome.ok) {
+    return { ok: false, progress: [], planError: outcome.planError, warnings: outcome.warnings };
+  }
 
   const out: StatusSliceProgress[] = [];
-  for (const slice of plannedSlices) {
+  for (const slice of outcome.slices) {
     const paths = [...new Set([...slice.files, ...slice.deleted_files])].sort();
     const unlanded: string[] = [];
     for (const p of paths) {
@@ -257,7 +260,7 @@ function computeSliceLandingProgress(
       unlanded_paths: unlanded,
     });
   }
-  return out;
+  return { ok: true, progress: out, warnings: outcome.warnings };
 }
 
 export interface RunStatusOpts {
@@ -334,15 +337,17 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
   const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree);
 
-  const sliceProgress = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
-  const slicesPlanned = sliceProgress.length;
-  const slicesLanded = sliceProgress.filter((s) => s.landed).length;
+  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
+  const sliceProgress = slicePlan.progress;
+  const slicesPlanned = slicePlan.ok ? sliceProgress.length : null;
+  const slicesLanded = slicePlan.ok ? sliceProgress.filter((s) => s.landed).length : null;
   const totalGapSourceLines = distinctSourceLines;
   const estimatedByLines = totalGapSourceLines > 0
     ? Math.ceil(totalGapSourceLines / loaded.limits.cap_source_lines)
     : 0;
-  const unlandedByUnits = slicesPlanned - slicesLanded;
-  const unlandedSlices = Math.max(estimatedByLines, unlandedByUnits);
+  const unlandedSlices = slicePlan.ok
+    ? Math.max(estimatedByLines, (slicesPlanned ?? 0) - (slicesLanded ?? 0))
+    : estimatedByLines;
 
   const baseRevList = runGit(
     repoRoot,
@@ -383,7 +388,10 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     openInfo.count !== null &&
     openInfo.count <= loaded.limits.max_open_slices;
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...slicePlan.warnings];
+  if (!slicePlan.ok && slicePlan.planError) {
+    warnings.push(`slice planning failed (${slicePlan.planError}); run gstack-port plan to inspect blockers`);
+  }
   if (unlandedSlices > loaded.limits.gap_warn_slices) {
     warnings.push(
       `unlanded gap is ${unlandedSlices} slices (> ${loaded.limits.gap_warn_slices}): stop new trunk work and land existing slices`,
@@ -415,6 +423,7 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     slices_landed: slicesLanded,
     unlanded_slices: unlandedSlices,
     slice_progress: sliceProgress,
+    ...(slicePlan.planError ? { plan_error: slicePlan.planError } : {}),
     open_slices: openInfo.count,
     max_open_slices: loaded.limits.max_open_slices,
     open_source: openInfo.source,

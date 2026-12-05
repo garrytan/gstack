@@ -244,6 +244,7 @@ export interface PlanResult {
   mixed_strict_sccs?: OversizedScc[];
   missing_parity_slices: string[];
   uncountable_sources: string[];
+  warnings?: string[];
   written_path?: string;
 }
 
@@ -317,10 +318,11 @@ export interface StatusResult {
     port_named_globs: StatusGapBucket;
     shared_paths: StatusGapBucket;
   };
-  slices_planned: number;
-  slices_landed: number;
+  slices_planned: number | null;
+  slices_landed: number | null;
   unlanded_slices: number;
   slice_progress: StatusSliceProgress[];
+  plan_error?: string;
   open_slices: number | null;
   max_open_slices: number;
   open_source: 'local_branches' | 'open_prs_file' | 'gh' | 'unknown';

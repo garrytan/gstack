@@ -21,6 +21,9 @@ const LOCKFILE_BASE_RE = /^(?:Cargo\.lock|bun\.lockb?|package-lock\.json|pnpm-lo
 const DOC_EXT_RE = /\.(?:md|mdx|rst)$/i;
 const TEST_ROOT_RE = /^(?:tests?|__tests__|spec)$/i;
 const DATA_EXT_RE = /\.(?:json|txt|md|ya?ml|toml|lock|snap|bin)$/i;
+const PRIMARY_CODE_DIR_RE =
+  /^(?:src|rust|lib|packages|crates|apps|app|pkg|cmd|internal|core|engine|bin|services|modules)\/\*\*$/i;
+const SCRIPT_DIR_RE = /^scripts\/\*\*$/i;
 
 function stripRemotePrefix(ref: string): string {
   return ref
@@ -126,8 +129,13 @@ function detectPathsFromDiff(
     );
   }
 
-  const ranked = [...dirTotals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const selected = ranked.filter(([, lines], idx) => idx === 0 || lines >= 100 || lines / totalAdded >= 0.03);
+  const rawRanked = [...dirTotals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const hasPrimaryCodeDir = rawRanked.some(([glob]) => PRIMARY_CODE_DIR_RE.test(glob));
+  const ranked = hasPrimaryCodeDir ? rawRanked.filter(([glob]) => !SCRIPT_DIR_RE.test(glob)) : rawRanked;
+  const effectiveTotal = ranked.reduce((sum, [, lines]) => sum + lines, 0);
+  const selected = ranked.filter(
+    ([, lines], idx) => idx === 0 || lines >= 100 || (effectiveTotal > 0 && lines / effectiveTotal >= 0.03),
+  );
   const portPaths = selected.map(([glob]) => glob);
   evidence.push({
     field: 'paths.port_paths',
