@@ -1,0 +1,1 @@
+- Upgrading from an old gstack no longer gets stuck on the v1.27.0.0 migration when your brain repo has a name you chose. The migration used to retry an impossible rename on every `./setup`, so no later migration ever ran. Contributed by @Barack-zero-to-one
