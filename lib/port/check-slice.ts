@@ -458,7 +458,8 @@ function summarizeSliceDiff(
   headSha: string,
   lineMode: LineCountMode,
 ) {
-  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, headSha);
+  // A planned sub-file part is one valid edit script; the true minimal diff never counts more lines than it.
+  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, headSha, { minimal: true });
   let sourceLines = 0;
   let excludedLines = 0;
   const strictPaths: string[] = [];

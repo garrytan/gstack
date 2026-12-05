@@ -421,8 +421,9 @@ export function diffNumstatAndRaw(
   repoRoot: string,
   baseOid: string,
   headOid: string,
-  opts: { forceLegacyBinaryFallback?: boolean } = {},
+  opts: { forceLegacyBinaryFallback?: boolean; minimal?: boolean } = {},
 ): GitDiffEntry[] {
+  const numstatArgs = ['diff', '--numstat', '-z', '-M', ...(opts.minimal ? ['--minimal'] : [])];
   const rawRes = runGit(repoRoot, ['diff', '--raw', '-z', '-M', '--no-abbrev', baseOid, headOid], { timeout: 60_000 });
   if (!rawRes.ok) {
     throw new PortError('PORT_BASE_REF_MISSING', `git diff --raw failed: ${rawRes.stderr.trim()}`);
@@ -441,7 +442,7 @@ export function diffNumstatAndRaw(
     if (emptyTreeRes.ok && emptyTreeRes.stdout.trim()) {
       const nsRes = runGit(
         repoRoot,
-        [`--attr-source=${emptyTreeRes.stdout.trim()}`, 'diff', '--numstat', '-z', '-M', baseOid, headOid],
+        [`--attr-source=${emptyTreeRes.stdout.trim()}`, ...numstatArgs, baseOid, headOid],
         { timeout: 60_000 },
       );
       if (nsRes.ok) {
@@ -458,7 +459,7 @@ export function diffNumstatAndRaw(
   }
 
   if (!usedAttrSource) {
-    const nsRes = runGit(repoRoot, ['diff', '--numstat', '-z', '-M', baseOid, headOid], { timeout: 60_000 });
+    const nsRes = runGit(repoRoot, [...numstatArgs, baseOid, headOid], { timeout: 60_000 });
     if (!nsRes.ok) {
       throw new PortError('PORT_BASE_REF_MISSING', `git diff --numstat failed: ${nsRes.stderr.trim()}`);
     }

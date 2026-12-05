@@ -1,5 +1,6 @@
 import { DEFAULT_MAX_BLOB_BYTES, findRustCrateRoots, forEachTextBlobBounded, resolveTsSpecifier, stripCodeComments } from './name-deps';
 import { extractTsNamedImports } from './name-deps-match';
+import { extractTsExportMap } from './name-deps-symbols';
 import { summarizeBaseImports, type BaseImportUse } from './name-deps-removed';
 import { extractResolvedImportsFromFile, type FloatingTestMeta } from './test-attach';
 import type { GitDiffEntry, SliceFilePart, SliceSpec, TreeEntry } from './types';
@@ -47,6 +48,80 @@ function moveTestFile(slices: SliceSpec[], from: number, to: number, meta: Float
   dst.excluded_lines += meta.lines;
 }
 
+interface FloatingTestImports {
+  trunkImports: Map<string, string[]>;
+  trunkPairs: Map<string, Set<string>>;
+  baseUses: Map<string, BaseImportUse[]>;
+  /** Helper -> the tests and helpers that imported, at base, an export this helper no longer has. */
+  droppedBy: Map<string, string[]>;
+}
+
+function readFloatingTestImports(opts: {
+  repoRoot: string;
+  floatingTests: ReadonlyMap<string, FloatingTestMeta>;
+  holder: ReadonlyMap<string, number>;
+  trunkTree: ReadonlyMap<string, TreeEntry>;
+  treePaths: ReadonlySet<string>;
+  basePaths: ReadonlySet<string>;
+  readBase: boolean;
+}): FloatingTestImports {
+  const { repoRoot, floatingTests, holder, trunkTree, treePaths, basePaths, readBase } = opts;
+  const trunkPathsByOid = new Map<string, string[]>();
+  const basePathByOid = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, oid: string, p: string) => map.set(oid, [...(map.get(oid) ?? []), p]);
+  for (const [p, meta] of floatingTests) {
+    if (!holder.has(p)) continue;
+    const entry = trunkTree.get(p);
+    if (meta.status !== 'D' && entry?.type === 'blob') push(trunkPathsByOid, entry.oid, p);
+    if (readBase && meta.oldOid && !/^0+$/.test(meta.oldOid) && TS_JS_EXT_RE.test(meta.oldPath ?? p)) push(basePathByOid, meta.oldOid, p);
+  }
+  const crateRoots = findRustCrateRoots(treePaths);
+  const trunkImports = new Map<string, string[]>();
+  const trunkPairs = new Map<string, Set<string>>();
+  const trunkExports = new Map<string, Set<string>>();
+  forEachTextBlobBounded(repoRoot, [...trunkPathsByOid.keys()], DEFAULT_MAX_BLOB_BYTES, (oid, raw) => {
+    for (const p of trunkPathsByOid.get(oid) ?? []) {
+      trunkImports.set(p, extractResolvedImportsFromFile(p, raw, treePaths, crateRoots));
+      if (!readBase || !TS_JS_EXT_RE.test(p)) continue;
+      const clean = stripCodeComments(raw, 'ts');
+      const pairs = new Set<string>();
+      for (const imp of extractTsNamedImports(clean)) {
+        const t = resolveTsSpecifier(p, imp.specifier, treePaths);
+        for (const b of imp.bindings) pairs.add(t + '\0' + b.imported);
+        if (imp.isDefault) pairs.add(t + '\0default');
+      }
+      trunkPairs.set(p, pairs);
+      if (floatingTests.get(p)!.status !== 'A') trunkExports.set(p, new Set(extractTsExportMap(clean).keys()));
+    }
+  });
+  const baseUses = new Map<string, BaseImportUse[]>();
+  const baseExports = new Map<string, Set<string>>();
+  forEachTextBlobBounded(repoRoot, [...basePathByOid.keys()], DEFAULT_MAX_BLOB_BYTES, (oid, raw) => {
+    const clean = stripCodeComments(raw, 'ts');
+    const uses = summarizeBaseImports(clean);
+    const exported = new Set(extractTsExportMap(clean).keys());
+    for (const p of basePathByOid.get(oid) ?? []) {
+      baseUses.set(p, uses);
+      baseExports.set(p, exported);
+    }
+  });
+
+  const droppedBy = new Map<string, string[]>();
+  for (const [importer, uses] of baseUses) {
+    const meta = floatingTests.get(importer)!;
+    const importerBase = meta.status.startsWith('R') && meta.oldPath ? meta.oldPath : importer;
+    for (const use of uses) {
+      const helper = resolveTsSpecifier(importerBase, use.specifier, basePaths);
+      if (!helper || helper === importer || !holder.has(helper) || !baseExports.has(helper)) continue;
+      const kept = trunkExports.get(helper);
+      const stillImported = trunkPairs.get(importer);
+      const dropped = [...use.names].some((n) => baseExports.get(helper)!.has(n) && !kept?.has(n) && !stillImported?.has(helper + '\0' + n));
+      if (dropped) droppedBy.set(helper, [...(droppedBy.get(helper) ?? []), importer]);
+    }
+  }
+  return { trunkImports, trunkPairs, baseUses, droppedBy };
+}
+
 /**
  * Keeps changed tests and test helpers compilable at every slice boundary: a test or helper lands no earlier than
  * the newly added source files it imports (directly or through another helper), and no later than the slice where
@@ -77,61 +152,36 @@ export function enforceTestImportOrder(opts: {
       if (idx.removed.has(gone)) goneSources.add(gone);
     }
   }
-  const wantFloors = newSources.size > 0;
   const wantCeilings = goneSources.size > 0 || (removedNamesByFile?.size ?? 0) > 0;
-  if (!wantFloors && !wantCeilings) return;
 
   const holder = new Map<string, number>();
   for (const [p, meta] of floatingTests) {
     const at = meta.status === 'D' ? idx.removed.get(p) : idx.landed.get(p);
     if (at !== undefined) holder.set(p, at);
   }
-  const trunkPathsByOid = new Map<string, string[]>();
-  const basePathByOid = new Map<string, string[]>();
-  const push = (map: Map<string, string[]>, oid: string, p: string) => map.set(oid, [...(map.get(oid) ?? []), p]);
-  for (const [p, meta] of floatingTests) {
-    if (!holder.has(p)) continue;
-    const entry = trunkTree.get(p);
-    if (meta.status !== 'D' && entry?.type === 'blob') push(trunkPathsByOid, entry.oid, p);
-    if (wantCeilings && meta.oldOid && !/^0+$/.test(meta.oldOid) && TS_JS_EXT_RE.test(meta.oldPath ?? p)) push(basePathByOid, meta.oldOid, p);
-  }
-  const crateRoots = findRustCrateRoots(treePaths);
-  const trunkImports = new Map<string, string[]>();
-  const trunkPairs = new Map<string, Set<string>>();
-  forEachTextBlobBounded(repoRoot, [...trunkPathsByOid.keys()], DEFAULT_MAX_BLOB_BYTES, (oid, raw) => {
-    for (const p of trunkPathsByOid.get(oid) ?? []) {
-      trunkImports.set(p, extractResolvedImportsFromFile(p, raw, treePaths, crateRoots));
-      if (!wantCeilings || !TS_JS_EXT_RE.test(p)) continue;
-      const pairs = new Set<string>();
-      for (const imp of extractTsNamedImports(stripCodeComments(raw, 'ts'))) {
-        const t = resolveTsSpecifier(p, imp.specifier, treePaths);
-        for (const b of imp.bindings) pairs.add(t + '\0' + b.imported);
-        if (imp.isDefault) pairs.add(t + '\0default');
-      }
-      trunkPairs.set(p, pairs);
-    }
-  });
-  const baseUses = new Map<string, BaseImportUse[]>();
-  forEachTextBlobBounded(repoRoot, [...basePathByOid.keys()], DEFAULT_MAX_BLOB_BYTES, (oid, raw) => {
-    const uses = summarizeBaseImports(stripCodeComments(raw, 'ts'));
-    for (const p of basePathByOid.get(oid) ?? []) baseUses.set(p, uses);
-  });
+  const readBase = wantCeilings || [...floatingTests].some(([p, m]) => m.status !== 'A' && TS_JS_EXT_RE.test(p));
+  const { trunkImports, trunkPairs, baseUses, droppedBy } = readFloatingTestImports({ repoRoot, floatingTests, holder, trunkTree, treePaths, basePaths, readBase });
 
-  const floorMemo = new Map<string, number>();
-  const floorOf = (p: string, trail: Set<string>): number => {
-    const memo = floorMemo.get(p);
-    if (memo !== undefined) return memo;
-    if (trail.has(p)) return -1;
-    trail.add(p);
-    let floor = -1;
-    for (const dep of trunkImports.get(p) ?? []) {
-      if (newSources.has(dep)) floor = Math.max(floor, idx.landed.get(dep)!);
-      else if (holder.has(dep) && floatingTests.get(dep)?.status !== 'D') floor = Math.max(floor, holder.get(dep)!, floorOf(dep, trail));
+  // Floors can be mutual (a test imports a helper that in turn waits for that test), so solve them to a fixed point.
+  const floors = new Map<string, number>();
+  const floorVia = (other: string) => Math.max(holder.get(other)!, floors.get(other) ?? -1);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const p of holder.keys()) {
+      let floor = floors.get(p) ?? -1;
+      if (floatingTests.get(p)!.status !== 'D') {
+        for (const dep of trunkImports.get(p) ?? []) {
+          if (newSources.has(dep)) floor = Math.max(floor, idx.landed.get(dep)!);
+          else if (dep !== p && holder.has(dep) && floatingTests.get(dep)?.status !== 'D') floor = Math.max(floor, floorVia(dep));
+        }
+      }
+      for (const importer of droppedBy.get(p) ?? []) floor = Math.max(floor, floorVia(importer));
+      if (floor > (floors.get(p) ?? -1)) {
+        floors.set(p, floor);
+        changed = true;
+      }
     }
-    trail.delete(p);
-    floorMemo.set(p, floor);
-    return floor;
-  };
+  }
 
   const ceilingOf = (p: string, meta: FloatingTestMeta): number => {
     const basePath = meta.status.startsWith('R') && meta.oldPath ? meta.oldPath : p;
@@ -155,7 +205,7 @@ export function enforceTestImportOrder(opts: {
   const dirty = new Set<number>();
   for (const [p, at] of [...holder].sort((a, b) => a[0].localeCompare(b[0]))) {
     const meta = floatingTests.get(p)!;
-    const floor = wantFloors && meta.status !== 'D' ? floorOf(p, new Set()) : -1;
+    const floor = floors.get(p) ?? -1;
     const ceiling = wantCeilings ? ceilingOf(p, meta) : Number.POSITIVE_INFINITY;
     const to = floor > at ? floor : ceiling < at ? Math.max(ceiling, floor) : at;
     if (to === at) continue;

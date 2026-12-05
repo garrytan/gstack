@@ -5031,12 +5031,15 @@ describe('bin/gstack-port plan keeps every intermediate slice type-clean', () =>
         'src/a.ts': 'export function keep(): number {\n  return 1;\n}\nexport function gone(): number {\n  return 2;\n}\n',
         'src/z.ts': "import { gone, keep } from './a';\nexport const total = gone() + keep();\n",
         'test/helpers/zh.ts': "import { gone } from '../../src/a';\nexport const helperValue = gone();\n",
+        'test/helpers/arm.ts': 'export function armGone(): number {\n  return 4;\n}\nexport function armKeep(): number {\n  return 5;\n}\n',
+        'test/helpers/zn.ts': "import { armGone } from './arm';\nexport const freshValue = armGone();\n",
       },
       {
         'src/a.ts': 'export function keep(): number {\n  return 1;\n}\n' + pad('A', 5),
         'src/z.ts': "import { keep } from './a';\nexport const total = keep();\n" + pad('Z', 4),
         'src/zc.ts': 'export function fresh(): number {\n  return 3;\n}\n' + pad('C', 3),
         'test/helpers/zh.ts': "import { keep } from '../../src/a';\nexport const helperValue = keep();\n",
+        'test/helpers/arm.ts': 'export function armKeep(): number {\n  return 5;\n}\n',
         'test/helpers/zn.ts': "import { fresh } from '../../src/zc';\nexport const freshValue = fresh();\n",
       },
       ['test/**'],
@@ -5048,6 +5051,7 @@ describe('bin/gstack-port plan keeps every intermediate slice type-clean', () =>
     expect(at('test/helpers/zh.ts')).toBeGreaterThanOrEqual(0);
     expect(at('test/helpers/zh.ts')).toBeLessThanOrEqual(at('src/a.ts'));
     expect(at('test/helpers/zn.ts')).toBeGreaterThanOrEqual(at('src/zc.ts'));
+    expect(at('test/helpers/arm.ts')).toBeGreaterThanOrEqual(at('test/helpers/zn.ts'));
 
     const clean = runPort(['plan', '--trust', 'worktree', '--cap', '8'], { cwd: made.repo, stateRoot: made.stateRoot });
     expect(clean.stdout).toContain('Base ancestor of trunk: yes');
