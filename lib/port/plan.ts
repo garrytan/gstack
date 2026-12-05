@@ -96,7 +96,7 @@ export function classifyDiffEntry(
   const inSourceScope = isPort || isShared || isPortNamed;
   const countedSource = inSourceScope && !excluded;
   const uncountableBinarySource =
-    (isPort || isShared) && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
+    inSourceScope && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
   let lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
   if (
     countedSource &&
@@ -371,9 +371,14 @@ function collectSliceUnits(
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
     if (cls.countedSource) totalSourceLines += cls.lines;
     else if (cls.excluded) totalExcludedLines += cls.lines;
-    if (!cls.countedSource && !cls.strict && !changedParityFiles.has(entry.path)) continue;
-
     const member = matchMemberForFile(entry.path, loaded.memberMap);
+    const carryExcluded =
+      cls.excluded &&
+      (Boolean(member) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_paths) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs));
+    if (!cls.countedSource && !cls.strict && !changedParityFiles.has(entry.path) && !carryExcluded) continue;
+
     const baseUnitId = member ? member.id : directoryGroupId(entry.path);
     const splitStrict = cls.strict && !member?.strict;
     const unitId = splitStrict ? `${baseUnitId}:strict` : baseUnitId;
@@ -392,8 +397,14 @@ function collectSliceUnits(
       };
       units.set(unitId, unit);
     }
-    if (entry.status === 'D') unit.deleted_files.push(entry.path);
-    else unit.files.push(entry.path);
+    if (entry.status === 'D') {
+      unit.deleted_files.push(entry.path);
+    } else {
+      unit.files.push(entry.path);
+      if (entry.status.startsWith('R') && entry.oldPath && entry.oldPath !== entry.path) {
+        unit.deleted_files.push(entry.oldPath);
+      }
+    }
     if (cls.countedSource) unit.source_lines += cls.lines;
     else if (cls.excluded) unit.excluded_lines += cls.lines;
     if (cls.strict) {
@@ -535,7 +546,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
 
   const sccs = topoOrderSccs(tarjanScc([...unitIds], depRes.edges), depRes.edges);
   const { slices, oversizedUnits, oversizedSccs } = packSccsIntoSlices(
-    sccs, units, depRes.edges, cap, cutMode, mergeBase, loaded.trunkRef,
+    sccs, units, depRes.edges, cap, cutMode, mergeBase, trunkSha,
   );
 
   const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;

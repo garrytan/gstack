@@ -145,7 +145,8 @@ async function runBaselinePreflight(opts: {
         GSTACK_PORT_ARM: arm,
         ...(armEnvVar ? { [armEnvVar]: arm } : {}),
       },
-      timeoutMs: loaded.config.audit?.timeout_ms ?? loaded.config.commands!.timeout_ms,
+      timeoutOverrideMs: loaded.config.audit?.timeout_ms,
+      timeoutMs: loaded.config.commands!.timeout_ms,
       maxOutputBytes,
     });
     if (pRes.outputCapExceeded) {
@@ -317,7 +318,8 @@ async function evaluateSingleMutant(opts: {
   const envPass = loaded.config.commands?.env_passthrough;
   const armEnvVar = loaded.config.audit?.arm_env_var;
   const arm = mutant.arm ?? defaultArm;
-  const timeoutMs = mutant.timeout_ms ?? loaded.config.audit?.timeout_ms ?? loaded.config.commands?.timeout_ms;
+  const timeoutOverrideMs = mutant.timeout_ms ?? loaded.config.audit?.timeout_ms;
+  const timeoutMs = loaded.config.commands?.timeout_ms;
 
   try {
     const applied = applyMutantToFile(mutant, worktreeDir, targetPath, origBytes, origStat.mtimeMs);
@@ -336,6 +338,7 @@ async function evaluateSingleMutant(opts: {
         vars: { worktree: worktreeDir, mutant_id: mutant.id },
         envPassthrough: envPass,
         extraEnv: cacheEnv,
+        timeoutOverrideMs,
         timeoutMs,
         maxOutputBytes,
       });
@@ -371,6 +374,7 @@ async function evaluateSingleMutant(opts: {
         GSTACK_PORT_MUTANT_ID: mutant.id,
         ...(armEnvVar ? { [armEnvVar]: arm } : {}),
       },
+      timeoutOverrideMs,
       timeoutMs,
       maxOutputBytes,
     });
@@ -524,6 +528,16 @@ export interface RunAuditOpts {
   maxOutputBytesOverride?: number;
 }
 
+function selectMutantsById(mutants: MutantSpec[], ids?: string[]): MutantSpec[] {
+  if (!ids || ids.length === 0) return mutants;
+  const byId = new Map(mutants.map((m) => [m.id, m]));
+  return ids.map((id) => {
+    const found = byId.get(id);
+    if (!found) throw new PortError('PORT_USAGE', `unknown --mutant id "${id}" not found in catalog`);
+    return found;
+  });
+}
+
 export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const { repoRoot, loaded } = opts;
   const stateDir = getPortStateDir(repoRoot);
@@ -541,54 +555,55 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const order: 'forward' | 'reverse' = opts.order ?? 'forward';
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
 
-  const catalog = await loadMutantsCatalog({
-    repoRoot,
-    loaded,
-    mutantsFileOverride: opts.mutantsFileOverride,
-    allowRepoCommands: Boolean(opts.allowRepoCommands),
-    maxOutputBytes,
-  });
+  const usesMutantsCmd = !opts.mutantsFileOverride && !loaded.config.audit?.mutants_file && Boolean(loaded.config.commands?.mutants_cmd);
+  const wtAttemptId = `attempt-${crypto.randomBytes(6).toString('hex')}`;
+  const preWt = usesMutantsCmd && Boolean(opts.allowRepoCommands)
+    ? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId)
+    : null;
+  const unhookPre = preWt ? registerCleanupHook(preWt.cleanup) : null;
+  const dropPreWt = () => { if (unhookPre) unhookPre(); preWt?.cleanup(); };
 
-  let selected = catalog.mutants;
-  if (opts.mutantIds && opts.mutantIds.length > 0) {
-    const byId = new Map(selected.map((m) => [m.id, m]));
-    selected = opts.mutantIds.map((id) => {
-      const found = byId.get(id);
-      if (!found) throw new PortError('PORT_USAGE', `unknown --mutant id "${id}" not found in catalog`);
-      return found;
+  let selected: MutantSpec[];
+  let selectedCatalogSha: string;
+  let journalInit: ReturnType<typeof initOrResumeAuditJournal>;
+  try {
+    const catalog = await loadMutantsCatalog({
+      repoRoot, worktreeDir: preWt?.worktreeDir, loaded,
+      mutantsFileOverride: opts.mutantsFileOverride, allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes,
     });
-  }
-
-  if (opts.listOnly) {
-    return buildNonRunAuditResult('list', headSha, treeOid, catalog.catalogSha, order, {
-      total: selected.length,
-      reachable: selected.filter((m) => !m.equivalent).length,
-      declared_equivalent: selected.filter((m) => m.equivalent).length,
-      listed: selected.map((m) => ({ id: m.id, file: m.file, equivalent: Boolean(m.equivalent), description: m.description })),
+    selected = selectMutantsById(catalog.mutants, opts.mutantIds);
+    if (opts.listOnly) {
+      dropPreWt();
+      return buildNonRunAuditResult('list', headSha, treeOid, catalog.catalogSha, order, {
+        total: selected.length,
+        reachable: selected.filter((m) => !m.equivalent).length,
+        declared_equivalent: selected.filter((m) => m.equivalent).length,
+        listed: selected.map((m) => ({ id: m.id, file: m.file, equivalent: Boolean(m.equivalent), description: m.description })),
+      });
+    }
+    assertSafeCandidateCiEvent();
+    const parityCmd = loaded.config.commands?.parity_test_cmd;
+    if (!parityCmd) throw new PortError('PORT_CONFIG_INVALID', 'audit requires commands.parity_test_cmd');
+    assertRepoCommandsAllowed(
+      'commands.parity_test_cmd',
+      loaded.config.commands?.setup_cmd ?? loaded.config.commands?.build_cmd ?? parityCmd,
+      Boolean(opts.allowRepoCommands),
+      loaded.trust === 'base' ? 'base' : 'candidate',
+    );
+    selectedCatalogSha = sha256Hex(JSON.stringify(selected));
+    journalInit = initOrResumeAuditJournal({
+      stateDir, resume: opts.resume, treeOid, headSha, configSha: loaded.configSha,
+      catalogSha: selectedCatalogSha, expectedIds: selected.map((m) => m.id),
     });
+  } catch (err) {
+    dropPreWt();
+    throw err;
   }
-
-  assertSafeCandidateCiEvent();
-  const parityCmd = loaded.config.commands?.parity_test_cmd;
-  if (!parityCmd) throw new PortError('PORT_CONFIG_INVALID', 'audit requires commands.parity_test_cmd');
-  const provenance = loaded.trust === 'base' ? 'base' : 'candidate';
-  assertRepoCommandsAllowed(
-    'commands.parity_test_cmd',
-    loaded.config.commands?.setup_cmd ?? loaded.config.commands?.build_cmd ?? parityCmd,
-    Boolean(opts.allowRepoCommands),
-    provenance,
-  );
-
-  const expectedIds = selected.map((m) => m.id);
-  const selectedCatalogSha = sha256Hex(JSON.stringify(selected));
-  const { runId, journalPath, resumedFrom, completed } = initOrResumeAuditJournal({
-    stateDir, resume: opts.resume, treeOid, headSha, configSha: loaded.configSha, catalogSha: selectedCatalogSha, expectedIds,
-  });
+  const { runId, journalPath, resumedFrom, completed } = journalInit;
   const parityFiles = collectAuditParityFiles(repoRoot, headSha, loaded);
   const arms = loaded.config.arms ? [...loaded.config.arms.port_arms] : ['default'];
-
-  const wt = createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', runId);
-  const unhook = registerCleanupHook(wt.cleanup);
+  const wt = preWt ?? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId);
+  const unhook = unhookPre ?? registerCleanupHook(wt.cleanup);
   const cacheEnv = buildCacheEnvVars(wt.runDir, loaded);
 
   try {

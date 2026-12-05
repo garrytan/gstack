@@ -84,6 +84,7 @@ export function validateMutantSpecs(raw: unknown, source: string): MutantSpec[] 
 
 export async function loadMutantsCatalog(opts: {
   repoRoot: string;
+  worktreeDir?: string;
   loaded: LoadedPortConfig;
   mutantsFileOverride?: string;
   allowRepoCommands: boolean;
@@ -142,7 +143,7 @@ export async function loadMutantsCatalog(opts: {
   const run = await runAdapterCommand({
     name: 'commands.mutants_cmd',
     spec: mutantsCmd,
-    cwd: repoRoot,
+    cwd: opts.worktreeDir ?? repoRoot,
     allowRepoCommands: opts.allowRepoCommands,
     configProvenance: loaded.trust === 'base' ? 'base' : 'candidate',
     vars: { base: loaded.baseSha, trunk: loaded.trunkSha ?? loaded.trunkRef },

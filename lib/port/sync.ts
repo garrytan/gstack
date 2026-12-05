@@ -26,6 +26,7 @@ import {
   requireGitVersion,
   revParse,
   revParseOptional,
+  revParseTree,
   runGit,
   symbolicRefShort,
 } from './git';
@@ -84,7 +85,7 @@ function acquireTrunkLock(repoRoot: string, trunkName: string): () => void {
       const held = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number; created_at?: string };
       const st = fs.statSync(lockPath);
       const staleByAge = Date.now() - st.mtimeMs > LOCK_STALE_MS;
-      if (typeof held.pid === 'number' && !pidAlive(held.pid) && (staleByAge || !pidAlive(held.pid))) {
+      if ((typeof held.pid === 'number' && !pidAlive(held.pid)) || staleByAge) {
         alive = false;
       }
     } catch {
@@ -243,17 +244,26 @@ function publishVerifiedCandidate(opts: {
   const { repoRoot, trunkName, localTrunkRef, remoteTrackingRef, remote, trunkOld, localTrunkOld, candidateSha, push, verifiedRes } = opts;
   const checkedOutWts = findBranchWorktrees(repoRoot, trunkName);
   if (push) {
-    const pushRes = runGit(repoRoot, ['push', remote, `${candidateSha}:refs/heads/${trunkName}`], { timeout: 60_000 });
+    const pushRes = runGit(
+      repoRoot,
+      ['push', `--force-with-lease=refs/heads/${trunkName}:${trunkOld}`, remote, `${candidateSha}:refs/heads/${trunkName}`],
+      { timeout: 60_000 },
+    );
     if (!pushRes.ok) {
       verifiedRes.remote_ref_state = 'rejected';
       verifiedRes.push = 'rejected';
-      throw new PortError('PORT_SYNC_PUSH_REJECTED', `fast-forward push of ${candidateSha.slice(0, 12)} to ${remote}/${trunkName} rejected: ${pushRes.stderr.trim()}`, { gateResult: verifiedRes });
+      throw new PortError('PORT_SYNC_PUSH_REJECTED', `exact-OID push of ${candidateSha.slice(0, 12)} to ${remote}/${trunkName} rejected: ${pushRes.stderr.trim()}`, { gateResult: verifiedRes });
     }
     verifiedRes.remote_ref_state = 'pushed';
     verifiedRes.push = 'pushed';
     runGit(repoRoot, ['update-ref', remoteTrackingRef, candidateSha, trunkOld], { timeout: 10_000 });
     if (!localTrunkOld) {
       verifiedRes.local_ref_state = 'skipped';
+      return verifiedRes;
+    }
+    if (!isAncestor(repoRoot, localTrunkOld, candidateSha)) {
+      verifiedRes.local_ref_state = 'skipped';
+      verifiedRes.ff_command = `git fetch ${remote} ${trunkName} && git rebase ${remote}/${trunkName}`;
       return verifiedRes;
     }
     if (checkedOutWts.length > 0) {
@@ -307,10 +317,18 @@ async function runSyncVerification(opts: {
   const candidateTree = listTreeEntries(repoRoot, candidateSha);
   const ciGlobs = loaded.config.ci_parity?.globs ?? [];
   const parityFilesSet = new Set<string>();
+  const missingDeclared: string[] = [];
   for (const m of loaded.memberMap) {
     for (const pf of m.parity_files ?? []) {
       if (candidateTree.has(pf)) parityFilesSet.add(pf);
+      else missingDeclared.push(pf);
     }
+  }
+  if (missingDeclared.length > 0) {
+    throw new PortError(
+      'PORT_SLICE_MISSING_PARITY',
+      `declared member_map parity file(s) missing from sync candidate tree: ${[...new Set(missingDeclared)].sort().join(', ')}`,
+    );
   }
   for (const p of candidateTree.keys()) {
     if (matchesAnyGlob(p, ciGlobs)) parityFilesSet.add(p);
@@ -319,6 +337,7 @@ async function runSyncVerification(opts: {
   if (parityFiles.length === 0) {
     throw new PortError('PORT_SLICE_MISSING_PARITY', 'sync requires non-empty parity test files in candidate tree before publishing');
   }
+  const candidateTreeOid = revParseTree(repoRoot, candidateSha);
 
   const wtParent = path.join(getPortStateDir(repoRoot), 'worktrees');
   const wt = createPrivateWorktree(repoRoot, wtParent, candidateSha, 'sync');
@@ -389,7 +408,9 @@ async function runSyncVerification(opts: {
         throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`);
       }
       const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
-      const ok = pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0;
+      const missingFiles = parityFiles.filter((req) => !summary.filesExecuted.includes(req));
+      const ok = pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0 && missingFiles.length === 0;
+      const missingNote = missingFiles.length > 0 ? `missing parity files: ${missingFiles.join(', ')}` : '';
       armResults.push({
         arm,
         files_requested: parityFiles,
@@ -399,8 +420,17 @@ async function runSyncVerification(opts: {
         skipped_cases: summary.skippedCases,
         failed_cases: summary.failedCases,
         ok,
-        detail: ok ? undefined : clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200),
+        detail: ok ? undefined : (missingNote || clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200)),
       });
+    }
+
+    const wtTreeOid = revParseTree(wt.worktreeDir, 'HEAD');
+    const trackedDirty = !runGit(wt.worktreeDir, ['diff', '--quiet', 'HEAD'], { timeout: 10_000 }).ok;
+    if (wtTreeOid !== candidateTreeOid || trackedDirty) {
+      throw new PortError(
+        'PORT_UNTRUSTED_RECEIPT',
+        `sync candidate worktree modified tracked files during verification (expected tree ${candidateTreeOid.slice(0, 12)})`,
+      );
     }
 
     const gapRes = await runSyncGapDiff({
@@ -426,6 +456,9 @@ export interface RunSyncOpts {
 
 export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
   const { repoRoot, loaded } = opts;
+  if (opts.dryRun && opts.materializeConflicts) {
+    throw new PortError('PORT_USAGE', '--dry-run and --materialize-conflicts cannot be used together');
+  }
   assertFullHistory(repoRoot, 'sync');
   requireGitVersion(repoRoot, 2, 38, 'sync (git merge-tree --write-tree)');
 
@@ -485,7 +518,11 @@ export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
       if (curBranch !== trunkName) {
         throw new PortError('PORT_USAGE', `--materialize-conflicts requires HEAD == ${trunkName} (currently ${curBranch ?? 'detached'})`);
       }
-      runGit(repoRoot, ['merge', '--no-commit', '--no-ff', loaded.baseSha], { timeout: 60_000 });
+      const mergeRes = runGit(repoRoot, ['merge', '--no-commit', '--no-ff', loaded.baseSha], { timeout: 60_000 });
+      const unmerged = runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U'], { timeout: 10_000 });
+      if (mergeRes.status !== 1 || !unmerged.ok || !unmerged.stdout.trim()) {
+        throw new PortError('PORT_ADAPTER_FAILED', `git merge --no-commit failed to materialize conflicts: ${mergeRes.stderr.trim()}`);
+      }
       materialized = true;
     }
     throw new PortError(

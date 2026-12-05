@@ -4,7 +4,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice';
-import { redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD } from '../lib/port/exec';
+import { redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
+import { globMatch } from '../lib/port/git';
 import { PORT_RESULT_CODES } from '../lib/result-codes-port';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -694,6 +695,8 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     const bareHead = git(bare, ['rev-parse', 'refs/heads/port/main']);
     expect(bareHead).toBe(pushJson.result.candidate_sha);
     expect(bareHead).not.toBe(localRacedCommit);
+    expect(git(work.repo, ['rev-parse', 'port/main'])).toBe(localRacedCommit);
+    expect(pushJson.result.local_ref_state).toBe('skipped');
   }, 30_000);
 
   test('audit checks forward vs reverse order equality, stale exit 4, setup_cmd, --resume mismatch, --cleanup safety, and SIGINT grandchild isolation', async () => {
@@ -1410,5 +1413,307 @@ test('parses valid json', () => {
     });
     expect(badPatchRes.status).toBe(4);
     expect(JSON.parse(badPatchRes.stdout).result.stale).toBe(1);
+  }, 30_000);
+
+  test('sync --push preserves unpushed local commits, checks parity coverage and clean tree, and rejects --dry-run --materialize-conflicts', () => {
+    const bareDir = makeTempDir('gstack-port-sync-bare-');
+    git(bareDir, ['init', '--bare', '-q']);
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, 'tests/a.test.ts', 'export const a = 1;\n');
+    writeFileRel(repo, 'tests/b.test.ts', 'export const b = 1;\n');
+    writeFileRel(repo, 'crates/lib.rs', 'pub fn v() -> i32 { 1 }\n');
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: {
+        parity_test_cmd: {
+          argv: ['bun', '-e', 'for (const f of process.argv.slice(1)) console.log(f + ":"); console.log("2 pass"); console.log("0 fail");', '{files}'],
+        },
+      },
+    }));
+    commitAll(repo, 'base sync setup');
+    git(repo, ['remote', 'add', 'origin', bareDir]);
+    git(repo, ['push', '-q', 'origin', 'main']);
+    git(repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(repo, 'crates/port.rs', 'pub fn p() -> i32 { 2 }\n');
+    commitAll(repo, 'remote trunk commit');
+    git(repo, ['push', '-q', 'origin', 'port/main']);
+
+    // Add an unpushed local commit on refs/heads/port/main
+    writeFileRel(repo, 'crates/local_unpushed.rs', 'pub fn keep_me() -> i32 { 99 }\n');
+    commitAll(repo, 'unpushed local trunk work');
+    const localUnpushedSha = git(repo, ['rev-parse', 'refs/heads/port/main']);
+
+    // Advance main on origin while staying on main (port/main not checked out)
+    git(repo, ['checkout', '-q', 'main']);
+    writeFileRel(repo, 'src/base_new.ts', 'export const fresh = true;\n');
+    commitAll(repo, 'base advance');
+    git(repo, ['push', '-q', 'origin', 'main']);
+    git(repo, ['fetch', '-q', 'origin']);
+
+    // 1. sync --push pushes merged remote trunk, NEVER drops unpushed local port/main commit
+    const pushRes = runPort(['sync', '--push', '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(pushRes.status).toBe(0);
+    const pushJ = JSON.parse(pushRes.stdout).result;
+    expect(pushJ.remote_ref_state).toBe('pushed');
+    expect(pushJ.local_ref_state).toBe('skipped');
+    expect(pushJ.ff_command).toContain('rebase');
+    expect(git(repo, ['rev-parse', 'refs/heads/port/main'])).toBe(localUnpushedSha);
+
+    // 2. --dry-run --materialize-conflicts rejected with PORT_USAGE
+    const badCombo = runPort(['sync', '--dry-run', '--materialize-conflicts', '--json'], { cwd: repo, stateRoot });
+    expect(badCombo.status).toBe(2);
+    expect(JSON.parse(badCombo.stdout).error.code).toBe('PORT_USAGE');
+
+    // 3. Missing declared member_map parity_file fails closed in sync
+    const badDecl = initBaseRepo();
+    writeFileRel(badDecl.repo, 'tests/a.test.ts', 'export const a = 1;\n');
+    writeFileRel(badDecl.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      member_map: [{ id: 'core', paths: ['crates/**'], parity_files: ['tests/missing.test.ts'] }],
+      commands: { parity_test_cmd: { argv: ['bun', '-e', 'console.log("1 pass"); console.log("0 fail");'] } },
+    }));
+    commitAll(badDecl.repo, 'base');
+    git(badDecl.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(badDecl.repo, 'crates/x.rs', 'pub fn x() {}\n');
+    commitAll(badDecl.repo, 'trunk');
+    git(badDecl.repo, ['checkout', '-q', 'main']);
+    writeFileRel(badDecl.repo, 'src/y.ts', 'export const y = 1;\n');
+    commitAll(badDecl.repo, 'base 2');
+    const declRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: badDecl.repo, stateRoot: badDecl.stateRoot });
+    expect(declRes.status).toBe(1);
+    expect(JSON.parse(declRes.stdout).error.code).toBe('PORT_SLICE_MISSING_PARITY');
+
+    // 4. Sync rejects parity runner omitting one requested parity file
+    writeFileRel(badDecl.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: { parity_test_cmd: { argv: ['bun', '-e', 'console.log("tests/a.test.ts:"); console.log("1 pass"); console.log("0 fail");'] } },
+    }));
+    writeFileRel(badDecl.repo, 'tests/b.test.ts', 'export const b = 2;\n');
+    commitAll(badDecl.repo, 'two parity files, runner omits b');
+    const omitRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: badDecl.repo, stateRoot: badDecl.stateRoot });
+    expect(omitRes.status).toBe(1);
+    const omitJ = JSON.parse(omitRes.stdout);
+    expect(omitJ.error.code).toBe('PORT_PARITY_FAILED');
+    expect(omitJ.result.arm_results[0].detail).toContain('missing parity files: tests/b.test.ts');
+
+    // 5. Sync rejects parity runner mutating tracked files in candidate worktree
+    writeFileRel(badDecl.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: {
+        parity_test_cmd: {
+          argv: [
+            'bun',
+            '-e',
+            'require("fs").writeFileSync("crates/x.rs","mutated"); for (const f of process.argv.slice(1)) console.log(f + ":"); console.log("2 pass"); console.log("0 fail");',
+            '{files}',
+          ],
+        },
+      },
+    }));
+    commitAll(badDecl.repo, 'mutating parity runner');
+    const mutRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: badDecl.repo, stateRoot: badDecl.stateRoot });
+    expect(mutRes.status).toBe(2);
+    expect(JSON.parse(mutRes.stdout).error.code).toBe('PORT_UNTRUSTED_RECEIPT');
+  }, 30_000);
+
+  test('glob braces/negation, colocated init-config detect, plan rename/binary/member-test carry, landed status gap, and private-repo CI template auth', () => {
+    // 1. Glob brace wildcard expansion + [!a] negation
+    expect(globMatch('src/foo.test.ts', 'src/{*.test.ts,*.spec.ts}')).toBe(true);
+    expect(globMatch('src/bar.spec.ts', 'src/{*.test.ts,*.spec.ts}')).toBe(true);
+    expect(globMatch('src/app.ts', 'src/{*.test.ts,*.spec.ts}')).toBe(false);
+    expect(globMatch('b.ts', '[!a].ts')).toBe(true);
+    expect(globMatch('a.ts', '[!a].ts')).toBe(false);
+
+    // 2. Invalid glob rejected at config load with PORT_CONFIG_INVALID
+    const badGlobRepo = initBaseRepo();
+    writeFileRel(badGlobRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/[z-a]'] },
+    }));
+    commitAll(badGlobRepo.repo, 'bad glob config');
+    const badGlobRes = runPort(['plan', '--json'], { cwd: badGlobRepo.repo, stateRoot: badGlobRepo.stateRoot });
+    expect(badGlobRes.status).toBe(2);
+    expect(JSON.parse(badGlobRes.stdout).error.code).toBe('PORT_CONFIG_INVALID');
+
+    // 3. init-config --detect scopes colocated tests to **/*.test.*, never src/**
+    const detRepo = initBaseRepo();
+    writeFileRel(detRepo.repo, '.github/workflows/ci.yml', 'name: ci\n');
+    commitAll(detRepo.repo, 'wf');
+    git(detRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(detRepo.repo, 'src/core.ts', 'export const a = 1;\nexport const b = 2;\n');
+    writeFileRel(detRepo.repo, 'src/core.test.ts', 'export const t = 1;\n');
+    commitAll(detRepo.repo, 'colocated src + test');
+    const detRes = runPort(['init-config', '--detect', '--base', 'main', '--trunk', 'port/main', '--json'], {
+      cwd: detRepo.repo,
+      stateRoot: detRepo.stateRoot,
+    });
+    expect(detRes.status).toBe(0);
+    const detCfg = JSON.parse(detRes.stdout).result.config;
+    expect(detCfg.paths.port_paths).toEqual(['src/**']);
+    expect(detCfg.ci_parity.globs).toEqual(['src/**/*.test.*']);
+    expect(detCfg.ci_parity.globs).not.toContain('src/**');
+
+    // 4. plan: rename puts oldPath in deleted_files, pins 40-char trunkSha in cut_commands, carries member tests without charging cap_source_lines
+    const planRepo = initBaseRepo();
+    writeFileRel(planRepo.repo, 'crates/old.rs', 'pub fn old() -> i32 { 1 }\n');
+    writeFileRel(planRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: {
+        port_paths: ['crates/**'],
+        port_named_globs: ['extra/**'],
+        test_globs: ['**/*_test.rs'],
+      },
+      limits: { cap_source_lines: 10 },
+      member_map: [{ id: 'core', paths: ['crates/**'] }],
+    }));
+    commitAll(planRepo.repo, 'base plan repo');
+    git(planRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    git(planRepo.repo, ['mv', 'crates/old.rs', 'crates/new.rs']);
+    writeFileRel(planRepo.repo, 'crates/core_test.rs', Array.from({ length: 30 }, (_, i) => '// test line ' + i).join('\n') + '\n');
+    commitAll(planRepo.repo, 'rename + large member test');
+    const trunkSha = git(planRepo.repo, ['rev-parse', 'HEAD']);
+    const planRes = runPort(['plan', '--json'], { cwd: planRepo.repo, stateRoot: planRepo.stateRoot });
+    expect(planRes.status).toBe(0);
+    const planSlice = JSON.parse(planRes.stdout).result.slices[0];
+    expect(planSlice.files).toContain('crates/new.rs');
+    expect(planSlice.files).toContain('crates/core_test.rs');
+    expect(planSlice.deleted_files).toContain('crates/old.rs');
+    expect(planSlice.source_lines).toBeLessThanOrEqual(10);
+    expect(planSlice.excluded_lines).toBe(30);
+    expect(planSlice.cut_commands.join('\n')).toContain(trunkSha);
+
+    // 5. status drops landed slice lines from remaining gap once base tree matches trunk tree
+    git(planRepo.repo, ['checkout', '-q', 'main']);
+    git(planRepo.repo, ['mv', 'crates/old.rs', 'crates/new.rs']);
+    writeFileRel(planRepo.repo, 'crates/core_test.rs', Array.from({ length: 30 }, (_, i) => '// test line ' + i).join('\n') + '\n');
+    commitAll(planRepo.repo, 'land core slice onto main without syncing trunk');
+    const stLanded = runPort(['status', '--json'], { cwd: planRepo.repo, stateRoot: planRepo.stateRoot });
+    expect(stLanded.status).toBe(0);
+    const stJ = JSON.parse(stLanded.stdout).result;
+    expect(stJ.slices_landed).toBe(1);
+    expect(stJ.gap.port_paths.files).toBe(0);
+    expect(stJ.gap.port_paths.source_lines).toBe(0);
+
+    // 6. port_named_globs binary source is rejected with PORT_SLICE_UNCOUNTABLE_SOURCE
+    git(planRepo.repo, ['checkout', '-q', 'port/main']);
+    fs.mkdirSync(path.join(planRepo.repo, 'extra'), { recursive: true });
+    fs.writeFileSync(path.join(planRepo.repo, 'extra/blob.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]));
+    commitAll(planRepo.repo, 'binary in port_named_globs');
+    const binNamedRes = runPort(['plan', '--json'], { cwd: planRepo.repo, stateRoot: planRepo.stateRoot });
+    expect(binNamedRes.status).toBe(4);
+    expect(JSON.parse(binNamedRes.stdout).error.code).toBe('PORT_SLICE_UNCOUNTABLE_SOURCE');
+
+    // 7. CI templates keep persist-credentials: false and supply transient extraheader auth for private-repo fetches
+    for (const rel of ['port/templates/port-slice-pr.yml', 'port/templates/port-status-schedule.yml']) {
+      const yml = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(yml).toContain('persist-credentials: false');
+      expect(yml).toContain('GH_FETCH_TOKEN: ${{ github.token }}');
+      expect(yml).toContain('http.https://github.com/.extraheader=');
+      expect(yml).not.toMatch(/^\s*git fetch\b/m);
+    }
+  }, 30_000);
+
+  test('audit isolates mutants_cmd cwd and --resume worktree; exec enforces spec.timeout_ms precedence and cancels detached-grandchild streams', async () => {
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, 'crates/lib.ts', 'export function val(): number { return 1; }\n');
+    writeFileRel(repo, 'tests/lib.test.ts', 'import { expect, test } from "bun:test"; import { val } from "../crates/lib"; test("v", () => expect(val()).toBe(1));\n');
+    const markerFile = path.join(makeTempDir('gstack-port-mcwd-'), 'cwd.txt');
+    const mutantsCmdScript = [
+      'const fs = require("fs");',
+      'fs.writeFileSync(' + JSON.stringify(markerFile) + ', process.cwd());',
+      'console.log(JSON.stringify({ mutants: [{ id: "m1", file: "crates/lib.ts", find: "return 1;", replace: "return 2;" }] }));',
+    ].join(' ');
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: {
+        mutants_cmd: { argv: ['bun', '-e', mutantsCmdScript] },
+        parity_test_cmd: { argv: ['bun', 'test', '{files}'] },
+      },
+    }));
+    commitAll(repo, 'audit mutants_cmd setup');
+
+    // 1. mutants_cmd runs in isolated detached worktree, NOT caller repoRoot
+    const listRes = runPort(['audit', '--list', '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(listRes.status).toBe(0);
+    const observedCwd = fs.readFileSync(markerFile, 'utf8').trim();
+    expect(path.resolve(observedCwd)).not.toBe(fs.realpathSync(repo));
+    expect(observedCwd).toContain('audit-wt');
+    expect(fs.existsSync(observedCwd)).toBe(false);
+
+    // 2. --resume uses fresh worktree attempt id even when audit-wt/<runId> already exists
+    const aud1 = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(aud1.status).toBe(0);
+    const aud1J = JSON.parse(aud1.stdout).result;
+    const projectsRoot = path.join(stateRoot, 'projects');
+    const slugDirs = fs.readdirSync(projectsRoot);
+    expect(slugDirs.length).toBeGreaterThan(0);
+    const collisionDir = path.join(projectsRoot, slugDirs[0]!, 'port', 'audit-wt', aud1J.run_id);
+    fs.mkdirSync(collisionDir, { recursive: true });
+    const resumeRes = runPort(['audit', '--resume', aud1J.run_id, '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(resumeRes.status).toBe(0);
+    expect(JSON.parse(resumeRes.stdout).result.resumed_from).toBe(aud1J.run_id);
+
+    // 3. spec.timeout_ms takes precedence over global commands.timeout_ms
+    const t0 = Date.now();
+    const specTimeoutRes = await runAdapterCommand({
+      name: 'commands.test_timeout',
+      spec: { argv: ['bun', '-e', 'setTimeout(() => {}, 15000);'], timeout_ms: 200 },
+      cwd: repo,
+      allowRepoCommands: true,
+      configProvenance: 'base',
+      timeoutMs: 30_000,
+      skipCiEventCheck: true,
+    });
+    expect(specTimeoutRes.timedOut).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(5000);
+
+    // 4. Child spawning a detached grandchild that inherits stdio pipes does not hang runAdapterCommand
+    const t1 = Date.now();
+    const grandchildRes = await runAdapterCommand({
+      name: 'commands.detached_grandchild',
+      spec: {
+        argv: [
+          'bun',
+          '-e',
+          'const cfg = process.platform === "win32" ? "NUL" : "/dev/null"; const p = Bun.spawn([process.execPath, "--no-env-file", "--config=" + cfg, "-e", "setTimeout(() => {}, 15000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true }); p.unref(); console.log("parent-done");',
+        ],
+      },
+      cwd: repo,
+      allowRepoCommands: true,
+      configProvenance: 'base',
+      timeoutMs: 15_000,
+      skipCiEventCheck: true,
+    });
+    expect(grandchildRes.exitCode).toBe(0);
+    expect(grandchildRes.timedOut).toBe(false);
+    expect(Date.now() - t1).toBeLessThan(4000);
   }, 30_000);
 });

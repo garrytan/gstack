@@ -18,6 +18,7 @@ import {
   revParseOptional,
   runGit,
   symbolicRefShort,
+  validateGlobPattern,
 } from './git';
 import {
   DEFAULT_LIMITS,
@@ -183,7 +184,7 @@ export function validateMemberMap(raw: unknown, pointer: string, source: string)
     seen.add(id);
     const entry: MemberMapEntry = {
       id,
-      paths: asStringArray(obj.paths, `${p}/paths`, source, true),
+      paths: asGlobArray(obj.paths, `${p}/paths`, source, true),
     };
     if (obj.depends_on !== undefined) entry.depends_on = asStringArray(obj.depends_on, `${p}/depends_on`, source);
     if (obj.parity_files !== undefined) entry.parity_files = asStringArray(obj.parity_files, `${p}/parity_files`, source);
@@ -197,20 +198,29 @@ export function validateMemberMap(raw: unknown, pointer: string, source: string)
   return out;
 }
 
+function asGlobArray(v: unknown, fieldPath: string, source: string, nonEmpty = false): string[] {
+  const arr = asStringArray(v, fieldPath, source, nonEmpty);
+  for (let i = 0; i < arr.length; i++) {
+    const err = validateGlobPattern(arr[i]!);
+    if (err) cfgInvalid(`${fieldPath}/${i}`, `invalid glob "${arr[i]}": ${err}`, source);
+  }
+  return arr;
+}
+
 function validatePaths(raw: unknown, source: string): PortPathsConfig {
   const obj = asObject(raw, '/paths', source);
   assertAllowedKeys(obj, PATHS_KEYS, '/paths', source);
   const out: PortPathsConfig = {
-    port_paths: asStringArray(obj.port_paths, '/paths/port_paths', source, true),
+    port_paths: asGlobArray(obj.port_paths, '/paths/port_paths', source, true),
   };
-  if (obj.port_named_globs !== undefined) out.port_named_globs = asStringArray(obj.port_named_globs, '/paths/port_named_globs', source);
-  if (obj.shared_paths !== undefined) out.shared_paths = asStringArray(obj.shared_paths, '/paths/shared_paths', source);
-  if (obj.test_globs !== undefined) out.test_globs = asStringArray(obj.test_globs, '/paths/test_globs', source);
-  if (obj.fixture_globs !== undefined) out.fixture_globs = asStringArray(obj.fixture_globs, '/paths/fixture_globs', source);
-  if (obj.lockfile_globs !== undefined) out.lockfile_globs = asStringArray(obj.lockfile_globs, '/paths/lockfile_globs', source);
-  if (obj.strict_globs !== undefined) out.strict_globs = asStringArray(obj.strict_globs, '/paths/strict_globs', source);
+  if (obj.port_named_globs !== undefined) out.port_named_globs = asGlobArray(obj.port_named_globs, '/paths/port_named_globs', source);
+  if (obj.shared_paths !== undefined) out.shared_paths = asGlobArray(obj.shared_paths, '/paths/shared_paths', source);
+  if (obj.test_globs !== undefined) out.test_globs = asGlobArray(obj.test_globs, '/paths/test_globs', source);
+  if (obj.fixture_globs !== undefined) out.fixture_globs = asGlobArray(obj.fixture_globs, '/paths/fixture_globs', source);
+  if (obj.lockfile_globs !== undefined) out.lockfile_globs = asGlobArray(obj.lockfile_globs, '/paths/lockfile_globs', source);
+  if (obj.strict_globs !== undefined) out.strict_globs = asGlobArray(obj.strict_globs, '/paths/strict_globs', source);
   if (obj.binary_source_allow_globs !== undefined) {
-    out.binary_source_allow_globs = asStringArray(obj.binary_source_allow_globs, '/paths/binary_source_allow_globs', source);
+    out.binary_source_allow_globs = asGlobArray(obj.binary_source_allow_globs, '/paths/binary_source_allow_globs', source);
   }
   return out;
 }
@@ -272,12 +282,12 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
   if (obj.ci_parity !== undefined) {
     const cp = asObject(obj.ci_parity, '/ci_parity', source);
     assertAllowedKeys(cp, CI_PARITY_KEYS, '/ci_parity', source);
-    const parsed: CiParityConfig = { globs: asStringArray(cp.globs, '/ci_parity/globs', source, true) };
+    const parsed: CiParityConfig = { globs: asGlobArray(cp.globs, '/ci_parity/globs', source, true) };
     if (cp.require_per_slice !== undefined) {
       if (typeof cp.require_per_slice !== 'boolean') cfgInvalid('/ci_parity/require_per_slice', 'must be a boolean', source);
       parsed.require_per_slice = cp.require_per_slice;
     }
-    if (cp.workflow_globs !== undefined) parsed.workflow_globs = asStringArray(cp.workflow_globs, '/ci_parity/workflow_globs', source);
+    if (cp.workflow_globs !== undefined) parsed.workflow_globs = asGlobArray(cp.workflow_globs, '/ci_parity/workflow_globs', source);
     out.ci_parity = parsed;
   }
   if (obj.audit !== undefined) {
@@ -712,8 +722,13 @@ export function initPortConfig(
       if (d.binary || d.added <= 0) continue;
       const segs = d.path.split('/');
       if (segs.length < 2) continue;
-      if (/^(?:tests?|__tests__|spec)$/i.test(segs[0]!) || /\.test\.|_test\./i.test(d.path)) {
+      if (/^(?:tests?|__tests__|spec)$/i.test(segs[0]!)) {
         testHits.add(`${segs[0]}/**`);
+        continue;
+      }
+      if (/\.test\.|_test\.|\.spec\./i.test(d.path)) {
+        const pat = /\.test\./i.test(d.path) ? '**/*.test.*' : /\.spec\./i.test(d.path) ? '**/*.spec.*' : '**/*_test.*';
+        testHits.add(`${segs[0]}/${pat}`);
         continue;
       }
       const key = `${segs[0]}/**`;

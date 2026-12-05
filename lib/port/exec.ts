@@ -88,11 +88,7 @@ export function killProcessGroup(pid: number, detached: boolean, force = false):
   try {
     process.kill(detached ? -pid : pid, sig);
   } catch {
-    try {
-      process.kill(pid, sig);
-    } catch {
-      // Process already exited.
-    }
+    // Process group (or non-detached process) already exited; never fall back to bare pid when detached.
   }
 }
 
@@ -288,16 +284,28 @@ async function readStreamBounded(
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   onExceed: () => void,
+  registerCancel?: (cancelFn: () => void) => void,
 ): Promise<{ buf: Buffer; truncated: boolean; totalBytes: number }> {
   if (!stream) return { buf: Buffer.alloc(0), truncated: false, totalBytes: 0 };
   const reader = stream.getReader();
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   let truncated = false;
+  let doneStream = false;
+  if (registerCancel) {
+    registerCancel(() => {
+      if (doneStream) return;
+      truncated = true;
+      void reader.cancel().catch(() => {});
+    });
+  }
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        doneStream = true;
+        break;
+      }
       if (!value || value.byteLength === 0) continue;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
@@ -313,8 +321,9 @@ async function readStreamBounded(
       chunks.push(Buffer.from(value));
     }
   } catch {
-    // Stream may close abruptly when process group is killed.
+    // Stream may close abruptly when process group is killed or cancelled.
   } finally {
+    doneStream = true;
     try {
       reader.releaseLock();
     } catch {
@@ -337,6 +346,7 @@ export interface RunAdapterOpts {
   vars?: Record<string, string | string[] | undefined>;
   envPassthrough?: readonly string[];
   extraEnv?: Record<string, string>;
+  timeoutOverrideMs?: number;
   timeoutMs?: number;
   maxOutputBytes?: number;
   skipCiEventCheck?: boolean;
@@ -392,7 +402,7 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   }
 
   ensureSignalHandlers();
-  const timeoutMs = opts.timeoutMs ?? opts.spec.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutOverrideMs ?? opts.spec.timeout_ms ?? opts.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const runCwd = opts.spec.cwd ? path.resolve(opts.cwd, opts.spec.cwd) : opts.cwd;
   const env = buildAllowlistedEnv(opts.spec, {
@@ -422,12 +432,18 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   let timedOut = false;
   let outputCapExceeded = false;
   let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+  let streamDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  const streamCancels: Array<() => void> = [];
+  const cancelOpenStreams = () => {
+    for (const fn of streamCancels) fn();
+  };
 
   const terminateGroup = () => {
     killProcessGroup(proc.pid, detached, false);
     if (!killEscalationTimer) {
       killEscalationTimer = setTimeout(() => {
         killProcessGroup(proc.pid, detached, true);
+        cancelOpenStreams();
       }, 2000);
     }
   };
@@ -442,12 +458,24 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
     terminateGroup();
   };
 
+  const stdoutPromise = readStreamBounded(
+    proc.stdout as ReadableStream<Uint8Array> | null,
+    maxOutputBytes,
+    onExceed,
+    (fn) => streamCancels.push(fn),
+  );
+  const stderrPromise = readStreamBounded(
+    proc.stderr as ReadableStream<Uint8Array> | null,
+    maxOutputBytes,
+    onExceed,
+    (fn) => streamCancels.push(fn),
+  );
+
   try {
-    const [stdoutRes, stderrRes, exitCode] = await Promise.all([
-      readStreamBounded(proc.stdout as ReadableStream<Uint8Array> | null, maxOutputBytes, onExceed),
-      readStreamBounded(proc.stderr as ReadableStream<Uint8Array> | null, maxOutputBytes, onExceed),
-      proc.exited,
-    ]);
+    const exitCode = await proc.exited;
+    if (detached) killProcessGroup(proc.pid, true, true);
+    streamDrainTimer = setTimeout(cancelOpenStreams, 250);
+    const [stdoutRes, stderrRes] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Date.now() - startedAt;
     const stdoutRedacted = redactCompleteOutput(stdoutRes.buf, stdoutRes.truncated || outputCapExceeded);
     const stderrRedacted = redactCompleteOutput(stderrRes.buf, stderrRes.truncated || outputCapExceeded);
@@ -468,6 +496,7 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   } finally {
     clearTimeout(timer);
     if (killEscalationTimer) clearTimeout(killEscalationTimer);
+    if (streamDrainTimer) clearTimeout(streamDrainTimer);
     activeProcesses.delete(activeEntry);
   }
 }

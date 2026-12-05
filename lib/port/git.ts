@@ -352,21 +352,30 @@ function readBlobsBatch(repoRoot: string, oids: string[]): Map<string, Buffer> {
     timeout: 60_000,
     maxBuffer: GIT_MAX_BUFFER,
   });
-  if (!r.ok || !r.stdoutBuf) return out;
+  if (!r.ok || !r.stdoutBuf) {
+    throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch failed during binary fallback: ${r.stderr.trim() || 'truncated output'}`);
+  }
   const buf = r.stdoutBuf;
   let offset = 0;
   while (offset < buf.length) {
     const nl = buf.indexOf(10, offset);
-    if (nl < 0) break;
+    if (nl < 0) throw new PortError('PORT_ADAPTER_FAILED', 'git cat-file --batch returned truncated header');
     const hdr = buf.subarray(offset, nl).toString('utf8');
     offset = nl + 1;
     const parts = hdr.split(' ');
-    if (parts.length < 3 || parts[1] === 'missing') continue;
+    if (parts.length < 3 || parts[1] === 'missing') {
+      throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch missing blob: ${hdr}`);
+    }
     const oid = parts[0]!;
     const size = Number.parseInt(parts[2]!, 10);
-    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) break;
+    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
+      throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch truncated blob ${oid}`);
+    }
     out.set(oid, buf.subarray(offset, offset + size));
     offset += size + 1; // trailing LF
+  }
+  if (out.size !== unique.length) {
+    throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch returned ${out.size}/${unique.length} blobs`);
   }
   return out;
 }
@@ -678,21 +687,14 @@ export function cleanupOwnedWorktrees(
   return { cleaned, skipped_live, skipped_unrelated };
 }
 
-function globToRegExp(pattern: string): RegExp {
-  const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  let re = '^';
-  let i = 0;
-  while (i < norm.length) {
+function globBodyToRegex(norm: string): string {
+  let re = '';
+  for (let i = 0; i < norm.length; ) {
     const ch = norm[i]!;
     if (ch === '*') {
       if (norm[i + 1] === '*') {
-        if (norm[i + 2] === '/') {
-          re += '(?:.*/)?';
-          i += 3;
-        } else {
-          re += '.*';
-          i += 2;
-        }
+        re += norm[i + 2] === '/' ? '(?:.*/)?' : '.*';
+        i += norm[i + 2] === '/' ? 3 : 2;
       } else {
         re += '[^/]*';
         i += 1;
@@ -701,11 +703,24 @@ function globToRegExp(pattern: string): RegExp {
       re += '[^/]';
       i += 1;
     } else if (ch === '{') {
-      const close = norm.indexOf('}', i + 1);
-      if (close > i) {
-        const alts = norm.slice(i + 1, close).split(',').map((a) => a.replace(/[.+^$|()\\[\]]/g, '\\$&'));
-        re += `(?:${alts.join('|')})`;
-        i = close + 1;
+      let depth = 1;
+      let j = i + 1;
+      const parts: string[] = [];
+      let segStart = j;
+      while (j < norm.length && depth > 0) {
+        if (norm[j] === '{') depth++;
+        else if (norm[j] === '}') {
+          depth--;
+          if (depth === 0) parts.push(norm.slice(segStart, j));
+        } else if (norm[j] === ',' && depth === 1) {
+          parts.push(norm.slice(segStart, j));
+          segStart = j + 1;
+        }
+        j++;
+      }
+      if (depth === 0) {
+        re += `(?:${parts.map(globBodyToRegex).join('|')})`;
+        i = j;
       } else {
         re += '\\{';
         i += 1;
@@ -713,7 +728,8 @@ function globToRegExp(pattern: string): RegExp {
     } else if (ch === '[') {
       const close = norm.indexOf(']', i + 1);
       if (close > i) {
-        re += norm.slice(i, close + 1);
+        const inner = norm.slice(i + 1, close);
+        re += inner.startsWith('!') ? `[^${inner.slice(1)}]` : `[${inner}]`;
         i = close + 1;
       } else {
         re += '\\[';
@@ -724,8 +740,21 @@ function globToRegExp(pattern: string): RegExp {
       i += 1;
     }
   }
-  re += '$';
-  return new RegExp(re);
+  return re;
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
+  return new RegExp(`^${globBodyToRegex(norm)}$`);
+}
+
+export function validateGlobPattern(pattern: string): string | null {
+  try {
+    globToRegExp(pattern);
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  }
 }
 
 const globCache = new Map<string, RegExp>();

@@ -190,35 +190,34 @@ export interface RunStatusOpts {
   strictWarnings?: boolean;
 }
 
-export function runStatus(opts: RunStatusOpts): StatusResult {
-  const { repoRoot, loaded } = opts;
-  const trunkSha = loaded.trunkSha ?? revParse(repoRoot, loaded.trunkRef);
-  const nowMs = opts.nowIso ? Date.parse(opts.nowIso) : Date.now();
-  if (!Number.isFinite(nowMs)) {
-    throw new PortError('PORT_USAGE', `invalid --now timestamp: "${opts.nowIso}"`);
-  }
-  const nowIso = new Date(nowMs).toISOString();
-
-  const mergeBase = listMergeBases(repoRoot, loaded.baseSha, trunkSha)[0] ?? loaded.baseSha;
+function computeRemainingGap(
+  repoRoot: string,
+  loaded: LoadedPortConfig,
+  mergeBase: string,
+  trunkSha: string,
+  baseTree: ReadonlyMap<string, TreeEntry>,
+  trunkTree: ReadonlyMap<string, TreeEntry>,
+): StatusResult['gap'] {
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
-  const trunkTree = listTreeEntries(repoRoot, trunkSha);
-
-  const gap = {
+  const gap: StatusResult['gap'] = {
     port_paths: { files: 0, source_lines: 0, total_lines: 0 },
     port_named_globs: { files: 0, source_lines: 0, total_lines: 0 },
     shared_paths: { files: 0, source_lines: 0, total_lines: 0 },
   };
-
   const lineMode = loaded.limits.line_count_mode;
   const countLines = (oid: string) => countBlobLines(repoRoot, oid);
   for (const entry of diffEntries) {
+    if (
+      treeEntriesEqual(baseTree.get(entry.path), trunkTree.get(entry.path)) &&
+      (!entry.oldPath || treeEntriesEqual(baseTree.get(entry.oldPath), trunkTree.get(entry.oldPath)))
+    ) {
+      continue;
+    }
     const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
     const totalL = entry.binary ? 0 : lineMode === 'added' ? entry.added : entry.added + entry.deleted;
     const isPort = matchesAnyGlob(entry.path, loaded.config.paths.port_paths);
     const isPortNamed = !isPort && matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs);
     const isShared = matchesAnyGlob(entry.path, loaded.config.paths.shared_paths);
-
     if (isPort) {
       gap.port_paths.files++;
       gap.port_paths.total_lines += totalL;
@@ -234,6 +233,22 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
       if (cls.countedSource) gap.shared_paths.source_lines += cls.lines;
     }
   }
+  return gap;
+}
+
+export function runStatus(opts: RunStatusOpts): StatusResult {
+  const { repoRoot, loaded } = opts;
+  const trunkSha = loaded.trunkSha ?? revParse(repoRoot, loaded.trunkRef);
+  const nowMs = opts.nowIso ? Date.parse(opts.nowIso) : Date.now();
+  if (!Number.isFinite(nowMs)) {
+    throw new PortError('PORT_USAGE', `invalid --now timestamp: "${opts.nowIso}"`);
+  }
+  const nowIso = new Date(nowMs).toISOString();
+
+  const mergeBase = listMergeBases(repoRoot, loaded.baseSha, trunkSha)[0] ?? loaded.baseSha;
+  const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
+  const trunkTree = listTreeEntries(repoRoot, trunkSha);
+  const gap = computeRemainingGap(repoRoot, loaded, mergeBase, trunkSha, baseTree, trunkTree);
 
   const sliceProgress = computeSliceLandingProgress(loaded, baseTree, trunkTree);
   const slicesPlanned = sliceProgress.length;
@@ -250,22 +265,27 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     ['rev-list', '--first-parent', '--reverse', `${trunkSha}..${loaded.baseSha}`],
     { timeout: 15_000 },
   );
-  const baseCommits = baseRevList.ok
-    ? baseRevList.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    : [];
+  if (!baseRevList.ok) {
+    throw new PortError('PORT_BASE_REF_MISSING', `git rev-list failed for ${trunkSha}..${loaded.baseSha}: ${baseRevList.stderr.trim()}`);
+  }
+  const baseCommits = baseRevList.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const baseAhead = baseCommits.length;
 
   const trunkCountRes = runGit(repoRoot, ['rev-list', '--count', `${loaded.baseSha}..${trunkSha}`], { timeout: 15_000 });
-  const trunkAhead = trunkCountRes.ok ? Number.parseInt(trunkCountRes.stdout.trim(), 10) || 0 : 0;
+  if (!trunkCountRes.ok) {
+    throw new PortError('PORT_BASE_REF_MISSING', `git rev-list --count failed for ${loaded.baseSha}..${trunkSha}: ${trunkCountRes.stderr.trim()}`);
+  }
+  const trunkAhead = Number.parseInt(trunkCountRes.stdout.trim(), 10) || 0;
 
   let syncLagHours = 0;
   if (baseAhead > 0) {
     const oldest = baseCommits[0]!;
     const ctRes = runGit(repoRoot, ['show', '-s', '--format=%ct', oldest], { timeout: 10_000 });
     const ctSec = ctRes.ok ? Number.parseInt(ctRes.stdout.trim(), 10) : NaN;
-    if (Number.isFinite(ctSec)) {
-      syncLagHours = Number(Math.max(0, (nowMs - ctSec * 1000) / 3_600_000).toFixed(2));
+    if (!ctRes.ok || !Number.isFinite(ctSec)) {
+      throw new PortError('PORT_BASE_REF_MISSING', `failed to read commit timestamp for ${oldest}: ${ctRes.stderr.trim()}`);
     }
+    syncLagHours = Number(Math.max(0, (nowMs - ctSec * 1000) / 3_600_000).toFixed(2));
   }
   const syncOverdue = baseAhead > 0 && syncLagHours > loaded.limits.sync_hours;
 
