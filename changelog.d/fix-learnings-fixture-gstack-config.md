@@ -1,1 +1,0 @@
-- Include `gstack-config` (and `lib/` where missing) in standalone learnings E2E test fixtures so `gstack-learnings-log` can log operational learnings when no `config.yaml` exists yet.
