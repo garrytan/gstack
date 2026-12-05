@@ -112,7 +112,7 @@ case "$MODE" in
             if [ "$_FORCE" -eq 0 ] && [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] \
               && [ -f "$_MARKER" ] && [ ! -L "$_MARKER" ] \
               && grep -qxF "$_CONTENT_HASH" "$_MARKER" 2>/dev/null; then
-              echo "<!-- preamble already loaded in this session (${_SHORT_HASH}) -->"
+              echo "<!-- preamble already loaded in this session (${_SHORT_HASH}); if not in your context, Read ${_FILE} -->"
               exit 0
             fi
             if cat "$_FILE" 2>/dev/null; then

@@ -187,11 +187,11 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       const first = load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' });
       expect(first).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
 
-      // (b) Second call in the SAME session with identical hash (even at a different skill path) emits the 1-line compact note
+      // (b) Second call in the SAME session with identical hash (even at a different skill path) emits the 1-line compact note naming the file for recovery after compaction or inside subagents
       const second = load(bin, ['preamble', p2], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' });
       expect(second).toEqual({
         status: 0,
-        stdout: `<!-- preamble already loaded in this session (${shortV1}) -->\n`,
+        stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p2} -->\n`,
         stderr: '',
       });
 
@@ -207,11 +207,11 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       expect(load(bin, ['preamble', p1], { ...baseEnv, CODEX_SESSION_ID: 'sess-alpha' }))
         .toEqual({ status: 0, stdout: bodyV1, stderr: '' });
       expect(load(bin, ['preamble', p1], { ...baseEnv, CODEX_SESSION_ID: 'sess-alpha' }))
-        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}) -->\n`, stderr: '' });
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p1} -->\n`, stderr: '' });
       expect(load(bin, ['preamble', p1], { ...baseEnv, GSTACK_SESSION_ID: 'g-sess-1' }))
         .toEqual({ status: 0, stdout: bodyV1, stderr: '' });
       expect(load(bin, ['preamble', p1], { ...baseEnv, GSTACK_SESSION_ID: 'g-sess-1' }))
-        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}) -->\n`, stderr: '' });
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p1} -->\n`, stderr: '' });
 
       // (c2) Missing or whitespace-only session ID NEVER suppresses across repeated calls
       expect(load(bin, ['preamble', p1], baseEnv)).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
@@ -223,7 +223,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
         .toEqual({ status: 0, stdout: bodyV2, stderr: '' });
       expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
-        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV2}) -->\n`, stderr: '' });
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV2}); if not in your context, Read ${p1} -->\n`, stderr: '' });
 
       // (d) Escape hatches (--force before/after file, and GSTACK_PREAMBLE_NO_DEDUP=1) emit full preamble
       expect(load(bin, ['preamble', '--force', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))

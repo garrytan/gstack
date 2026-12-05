@@ -144,11 +144,44 @@ _compute_save_path() {
   fi
 }
 
+_head_status_for() {
+  local target_head="$1" repo_dir="$2" current_head="$3"
+  if [ "$target_head" = "$current_head" ]; then
+    echo "HEAD_UNCHANGED"
+  elif ! printf '%s\n' "$target_head" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' \
+    || ! git -C "$repo_dir" cat-file -e "${target_head}^{commit}" 2>/dev/null; then
+    echo "HEAD_UNKNOWN $target_head"
+  elif git -C "$repo_dir" merge-base --is-ancestor "$target_head" "$current_head" 2>/dev/null; then
+    echo "HEAD_MOVED $(git -C "$repo_dir" rev-list --count "$target_head..$current_head")"
+    git -C "$repo_dir" log --oneline -10 "$target_head..$current_head"
+  else
+    echo "HEAD_DIVERGED $target_head"
+  fi
+}
+
+_checkpoint_carried_promises_head() {
+  tr -d '\r' < "$1" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^carried_promises_head:/{s/^carried_promises_head:[[:space:]]*//p;q;}'
+}
+
+_checkpoint_promises_head() {
+  local ch
+  ch=$(_checkpoint_carried_promises_head "$1")
+  if [ -n "$ch" ]; then
+    printf '%s' "$ch"
+  else
+    _checkpoint_head "$1"
+  fi
+}
+
 _head_check() {
   local file="$1"
   local id_tag="${2:-}"
-  local saved_head repo_dir current_head
+  local backfill_prom_head="${3:-}"
+  local saved_head carried_head prom_head repo_dir current_head
   saved_head=$(tr -d '\r' < "$file" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^head:/{s/^head:[[:space:]]*//p;q;}')
+  carried_head=$(_checkpoint_carried_promises_head "$file")
+  prom_head="$backfill_prom_head"
+  [ -n "$prom_head" ] || prom_head="$carried_head"
   repo_dir=""
   if [ "$id_tag" = "BELOW" ] || ! git rev-parse --git-dir >/dev/null 2>&1; then
     repo_dir=$(tr -d '\r' < "$file" 2>/dev/null | sed -n '1{/^---$/!q;d;}; /^---$/q; /^worktree:/{s/^worktree:[[:space:]]*//p;q;}')
@@ -156,21 +189,35 @@ _head_check() {
   fi
   [ -n "$repo_dir" ] || repo_dir="."
   current_head=$(git -C "$repo_dir" rev-parse --verify -q HEAD 2>/dev/null || true)
-  if [ -z "$saved_head" ]; then
-    echo "HEAD_UNTRACKED"
-  elif [ -z "$current_head" ]; then
-    echo "HEAD_NOT_CHECKED"
-  elif [ "$saved_head" = "$current_head" ]; then
-    echo "HEAD_UNCHANGED"
-  elif ! printf '%s\n' "$saved_head" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' \
-    || ! git -C "$repo_dir" cat-file -e "${saved_head}^{commit}" 2>/dev/null; then
-    echo "HEAD_UNKNOWN $saved_head"
-  elif git -C "$repo_dir" merge-base --is-ancestor "$saved_head" "$current_head" 2>/dev/null; then
-    echo "HEAD_MOVED $(git -C "$repo_dir" rev-list --count "$saved_head..$current_head")"
-    git -C "$repo_dir" log --oneline -10 "$saved_head..$current_head"
-  else
-    echo "HEAD_DIVERGED $saved_head"
+  if [ -z "$current_head" ]; then
+    if [ -z "$saved_head" ] && [ -z "$prom_head" ]; then
+      echo "HEAD_UNTRACKED"
+    else
+      echo "HEAD_NOT_CHECKED"
+    fi
+    return 0
   fi
+  if [ -z "$saved_head" ]; then
+    if [ -n "$prom_head" ] && [ "$prom_head" != "$current_head" ]; then
+      _head_status_for "$prom_head" "$repo_dir" "$current_head"
+    else
+      echo "HEAD_UNTRACKED"
+    fi
+    return 0
+  fi
+  if [ -n "$prom_head" ] && [ "$prom_head" != "$saved_head" ]; then
+    if [ "$saved_head" = "$current_head" ]; then
+      _head_status_for "$prom_head" "$repo_dir" "$current_head"
+      return 0
+    fi
+    if printf '%s\n' "$saved_head" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' \
+      && git -C "$repo_dir" cat-file -e "${saved_head}^{commit}" 2>/dev/null \
+      && git -C "$repo_dir" merge-base --is-ancestor "$saved_head" "$current_head" 2>/dev/null; then
+      _head_status_for "$prom_head" "$repo_dir" "$current_head"
+      return 0
+    fi
+  fi
+  _head_status_for "$saved_head" "$repo_dir" "$current_head"
 }
 
 _checkpoint_branch() {
@@ -427,10 +474,9 @@ _dedup_merge_items() {
   local new_items="$1" prev_items="$2" numbered="${3:-0}"
   GSTACK_CF_NEW="$new_items" GSTACK_CF_PREV="$prev_items" awk -v numbered="$numbered" '
     function norm_key(s, k) {
-      k = tolower(s)
+      k = s
       gsub(/^[ \t]+|[ \t]+$/, "", k)
       sub(/^(-|\*|•|[0-9]+[.)])[ \t]+/, "", k)
-      gsub(/[ \t]+/, " ", k)
       sub(/[.]+$/, "", k)
       return k
     }
@@ -473,13 +519,48 @@ _dedup_merge_items() {
   '
 }
 
+_has_new_reversal_items() {
+  local new_items="$1" prev_items="$2"
+  [ -n "$new_items" ] || return 1
+  [ -n "$prev_items" ] || return 0
+  local has_new
+  has_new=$(GSTACK_CF_NEW="$new_items" GSTACK_CF_PREV="$prev_items" awk '
+    function norm_key(s, k) {
+      k = s
+      gsub(/^[ \t]+|[ \t]+$/, "", k)
+      sub(/^(-|\*|•|[0-9]+[.)])[ \t]+/, "", k)
+      sub(/[.]+$/, "", k)
+      return k
+    }
+    BEGIN {
+      np = split(ENVIRON["GSTACK_CF_PREV"], ap, "\n")
+      for (i = 1; i <= np; i++) {
+        if (ap[i] == "" || ap[i] ~ /^[ \t]+/) continue
+        k = norm_key(ap[i])
+        if (k != "") prev[k] = 1
+      }
+      nn = split(ENVIRON["GSTACK_CF_NEW"], an, "\n")
+      found = 0
+      for (i = 1; i <= nn; i++) {
+        if (an[i] == "" || an[i] ~ /^[ \t]+/) continue
+        k = norm_key(an[i])
+        if (k != "" && !(k in prev)) { found = 1; break }
+      }
+      print found
+    }
+  ')
+  [ "${has_new:-0}" -eq 1 ]
+}
+
 # Merge still-open Active Decisions, Reversals / Do-Not-Repeat, and Open Promises / Next Step
-# from prev_file into body_in -> body_out. Returns 0 if anything was carried forward, 1 otherwise.
+# from prev_file into body_in -> body_out. Sets CARRIED_PROMISES=1 when promises were carried.
+# Returns 0 if anything was carried forward, 1 otherwise.
 _apply_carry_forward() {
   local body_in="$1" prev_file="$2" is_non_code="$3" explicit_carry="$4" body_out="$5"
   local prev_dec prev_rev prev_prom new_dec new_rev new_prom
   local final_dec="" final_rev="" final_prom=""
-  local carry_dec=0 carry_rev=0 carry_prom=0 merged=""
+  local carry_dec=0 carry_rev=0 carry_prom=0 merged="" has_new_rev=0
+  CARRIED_PROMISES=0
 
   prev_dec=$(_extract_checkpoint_section "$prev_file" decisions)
   prev_rev=$(_extract_checkpoint_section "$prev_file" reversals)
@@ -491,12 +572,15 @@ _apply_carry_forward() {
   new_dec=$(_extract_checkpoint_section "$body_in" decisions)
   new_rev=$(_extract_checkpoint_section "$body_in" reversals)
   new_prom=$(_extract_checkpoint_section "$body_in" promises)
+  if _has_new_reversal_items "$new_rev" "$prev_rev"; then
+    has_new_rev=1
+  fi
 
   if [ -n "$prev_dec" ]; then
     if [ -z "$new_dec" ]; then
       final_dec="$prev_dec"
       carry_dec=1
-    elif [ "$explicit_carry" -eq 1 ] || { [ "$is_non_code" -eq 1 ] && [ -z "$new_rev" ]; }; then
+    elif [ "$explicit_carry" -eq 1 ] || { [ "$is_non_code" -eq 1 ] && [ "$has_new_rev" -eq 0 ]; }; then
       merged=$(_dedup_merge_items "$new_dec" "$prev_dec" 0)
       if [ "$merged" != "$new_dec" ]; then
         final_dec="$merged"
@@ -522,7 +606,7 @@ _apply_carry_forward() {
     if [ -z "$new_prom" ]; then
       final_prom="$prev_prom"
       carry_prom=1
-    elif [ "$explicit_carry" -eq 1 ] || { [ "$is_non_code" -eq 1 ] && [ -z "$new_rev" ]; }; then
+    elif [ "$explicit_carry" -eq 1 ] || { [ "$is_non_code" -eq 1 ] && [ "$has_new_rev" -eq 0 ]; }; then
       merged=$(_dedup_merge_items "$new_prom" "$prev_prom" 1)
       if [ "$merged" != "$new_prom" ]; then
         final_prom="$merged"
@@ -534,6 +618,7 @@ _apply_carry_forward() {
   if [ "$carry_dec" -eq 0 ] && [ "$carry_rev" -eq 0 ] && [ "$carry_prom" -eq 0 ]; then
     return 1
   fi
+  CARRIED_PROMISES="$carry_prom"
 
   GSTACK_CF_DEC="$final_dec" GSTACK_CF_REV="$final_rev" GSTACK_CF_PROM="$final_prom" \
     awk -v cdec="$carry_dec" -v crev="$carry_rev" -v cprom="$carry_prom" '
@@ -658,7 +743,7 @@ _emit_prior_open_context() {
         }
       }
       close(sel)
-      if (cleared || cur == "" || cur == "unknown") exit
+      if (cleared || cur == "" || cur == "unknown" || cur == "HEAD") exit
     }
     $0 == "" || $0 == sel { next }
     {
@@ -687,8 +772,10 @@ _emit_prior_open_context() {
   [ "${has_prior_sec:-0}" -eq 1 ] || return 0
 
   local sel_branch sel_ts sel_head sel_dec sel_rev sel_prom
+  PRIOR_CTX_OUT=""
+  PRIOR_PROM_HEAD=""
   sel_branch=$(_checkpoint_branch "$file")
-  [ -n "$sel_branch" ] && [ "$sel_branch" != "unknown" ] || return 0
+  [ -n "$sel_branch" ] && [ "$sel_branch" != "unknown" ] && [ "$sel_branch" != "HEAD" ] || return 0
   sel_ts=$(_basename_ts "$file")
   sel_head=$(_checkpoint_head "$file")
   sel_dec=$(_extract_checkpoint_section "$file" decisions)
@@ -707,7 +794,7 @@ _emit_prior_open_context() {
     sparse_stub=1
   fi
 
-  local rec_dec="" rec_rev="" rec_prom="" src_file="" cand cand_br cand_ts cand_head c_dec c_rev c_prom merged_p
+  local rec_dec="" rec_rev="" rec_prom="" rec_prom_head="" src_file="" cand cand_br cand_ts cand_head c_dec c_rev c_prom merged_p
   local sel_phys cand_phys
   sel_phys=$(_phys_path "$file" || printf '%s' "$file")
   while IFS= read -r cand; do
@@ -740,6 +827,8 @@ _emit_prior_open_context() {
         c_prom=$(_extract_checkpoint_section "$cand" promises)
         if [ -n "$c_prom" ]; then
           rec_prom="$c_prom"
+          rec_prom_head=$(_checkpoint_promises_head "$cand")
+          [ -n "$rec_prom_head" ] || rec_prom_head="unknown"
           [ -n "$src_file" ] || src_file="$cand"
         fi
       elif [ "$sparse_stub" -eq 1 ] && [ -n "$sel_head" ] && [ "$cand_head" = "$sel_head" ]; then
@@ -748,6 +837,8 @@ _emit_prior_open_context() {
           merged_p=$(_dedup_merge_items "$sel_prom" "$c_prom" 1)
           if [ "$merged_p" != "$sel_prom" ]; then
             rec_prom="$c_prom"
+            rec_prom_head=$(_checkpoint_promises_head "$cand")
+            [ -n "$rec_prom_head" ] || rec_prom_head="unknown"
             [ -n "$src_file" ] || src_file="$cand"
           fi
         fi
@@ -765,24 +856,27 @@ _emit_prior_open_context() {
 $VERIFIED_ALL
 EOF
 
+  PRIOR_PROM_HEAD="$rec_prom_head"
   if [ -n "$rec_dec" ] || [ -n "$rec_rev" ] || [ -n "$rec_prom" ]; then
-    echo "CARRIED_FROM: $src_file"
-    echo "--- PRIOR OPEN CONTEXT ---"
-    if [ -n "$rec_dec" ]; then
-      echo "### Active Decisions"
-      printf '%s\n' "$rec_dec" | _sanitize
-    fi
-    if [ -n "$rec_rev" ]; then
-      [ -z "$rec_dec" ] || echo ""
-      echo "### Reversals / Do-Not-Repeat"
-      printf '%s\n' "$rec_rev" | _sanitize
-    fi
-    if [ -n "$rec_prom" ]; then
-      { [ -z "$rec_dec" ] && [ -z "$rec_rev" ]; } || echo ""
-      echo "### Open Promises / Next Step"
-      printf '%s\n' "$rec_prom" | _sanitize
-    fi
-    echo "--- END PRIOR OPEN CONTEXT ---"
+    PRIOR_CTX_OUT=$({
+      echo "CARRIED_FROM: $src_file"
+      echo "--- PRIOR OPEN CONTEXT ---"
+      if [ -n "$rec_dec" ]; then
+        echo "### Active Decisions"
+        printf '%s\n' "$rec_dec" | _sanitize
+      fi
+      if [ -n "$rec_rev" ]; then
+        [ -z "$rec_dec" ] || echo ""
+        echo "### Reversals / Do-Not-Repeat"
+        printf '%s\n' "$rec_rev" | _sanitize
+      fi
+      if [ -n "$rec_prom" ]; then
+        { [ -z "$rec_dec" ] && [ -z "$rec_rev" ]; } || echo ""
+        echo "### Open Promises / Next Step"
+        printf '%s\n' "$rec_prom" | _sanitize
+      fi
+      echo "--- END PRIOR OPEN CONTEXT ---"
+    })
   fi
 }
 
@@ -790,9 +884,12 @@ _emit_selected() {
   local file="$1"
   local id_tag="${2:-OK}"
   local head_out first_head
+  PRIOR_CTX_OUT=""
+  PRIOR_PROM_HEAD=""
+  _emit_prior_open_context "$file" "$id_tag"
   echo "SELECTED_FILE: $file"
   [ "$id_tag" = "OK" ] || echo "SELECTED_IDENTITY: $id_tag"
-  head_out=$(_head_check "$file" "$id_tag")
+  head_out=$(_head_check "$file" "$id_tag" "$PRIOR_PROM_HEAD")
   first_head=$(printf '%s\n' "$head_out" | head -1)
   echo "HEAD_STATUS: $first_head"
   if [ "$(printf '%s\n' "$head_out" | wc -l | tr -d ' ')" -gt 1 ]; then
@@ -801,7 +898,9 @@ _emit_selected() {
   echo "--- CHECKPOINT ---"
   _sanitize < "$file" | awk '1'
   echo "--- END CHECKPOINT ---"
-  _emit_prior_open_context "$file" "$id_tag"
+  if [ -n "$PRIOR_CTX_OUT" ]; then
+    printf '%s\n' "$PRIOR_CTX_OUT"
+  fi
 }
 
 
@@ -938,7 +1037,11 @@ case "$MODE" in
     # from the prior verified same-branch checkpoint unless --replace/--clear was passed.
     # Fast single-grep pre-check avoids classifying the bucket when no prior file has structured sections.
     CARRIED_FROM=""
-    if [ "$CLEAR_CARRY" -eq 0 ] && [ -n "$BRANCH" ] && [ "$BRANCH" != "unknown" ] \
+    CARRIED_PROMISES=0
+    CARRIED_PROMISES_HEAD=""
+    BODY_BRANCH=$(_checkpoint_branch "$BODY_TMP")
+    if [ "$CLEAR_CARRY" -eq 0 ] && [ -n "$BRANCH" ] && [ "$BRANCH" != "unknown" ] && [ "$BRANCH" != "HEAD" ] \
+      && { [ -z "$BODY_BRANCH" ] || [ "$BODY_BRANCH" = "$BRANCH" ]; } \
       && grep -qiE '^###?[[:space:]]+(active decisions|decisions made|reversals|open promises|next step|remaining work)' "$CHECKPOINT_DIR"/*.md 2>/dev/null; then
       CURRENT_BRANCH="$BRANCH"
       _discover_checkpoints 0
@@ -974,6 +1077,14 @@ EOF
             mv -f "$CARRY_TMP" "$BODY_TMP"
             CARRY_TMP=""
             CARRIED_FROM="$PREV_CAND"
+            if [ "$CARRIED_PROMISES" -eq 1 ]; then
+              PROM_SRC_HEAD=$(_checkpoint_promises_head "$PREV_CAND")
+              if [ -z "$PROM_SRC_HEAD" ]; then
+                CARRIED_PROMISES_HEAD="unknown"
+              elif [ "$PROM_SRC_HEAD" != "$CURR_HEAD" ]; then
+                CARRIED_PROMISES_HEAD="$PROM_SRC_HEAD"
+              fi
+            fi
           else
             rm -f "$CARRY_TMP"
             CARRY_TMP=""
@@ -991,7 +1102,7 @@ EOF
       HAS_MOD=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^files_modified:/{f=1} END{print f+0}' "$BODY_TMP")
       GSTACK_MOD_FILES="$MOD_FILES" awk -v st="$STATUS" -v br="$BRANCH" -v ts="$ISO_TS" -v dur="$SESSION_DURATION_S" \
           -v hst="$HAS_STATUS" -v hbr="$HAS_BRANCH" -v hts="$HAS_TS" -v hdur="$HAS_DUR" \
-          -v hmod="$HAS_MOD" -v cclr="$CLEAR_CARRY" '
+          -v hmod="$HAS_MOD" -v cclr="$CLEAR_CARRY" -v cph="$CARRIED_PROMISES_HEAD" '
         NR == 1 { infm = 1; print; next }
         infm && /^---[[:space:]]*$/ {
           if (!hst) print "status: " st
@@ -999,6 +1110,7 @@ EOF
           if (!hts) print "timestamp: " ts
           if (!hdur && dur != "unknown") print "session_duration_s: " dur
           if (cclr) print "carry_forward: cleared"
+          if (cph != "") print "carried_promises_head: " cph
           modfiles = ENVIRON["GSTACK_MOD_FILES"]
           if (!hmod && modfiles != "") {
             print "files_modified:"
@@ -1009,7 +1121,7 @@ EOF
           infm = 0
           next
         }
-        infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/ || (cclr && /^carry_forward:/)) { next }
+        infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/ || /^carried_promises_head:/ || (cclr && /^carry_forward:/)) { next }
         { print }
       ' "$BODY_TMP" > "$OUT_TMP" || { echo "gstack-context-checkpoint: failed to assemble checkpoint" >&2; exit 1; }
     else
@@ -1020,6 +1132,7 @@ EOF
         echo "timestamp: $ISO_TS"
         [ "$SESSION_DURATION_S" = "unknown" ] || echo "session_duration_s: $SESSION_DURATION_S"
         [ "$CLEAR_CARRY" -eq 0 ] || echo "carry_forward: cleared"
+        [ -z "$CARRIED_PROMISES_HEAD" ] || echo "carried_promises_head: $CARRIED_PROMISES_HEAD"
         if [ -n "$MOD_FILES" ]; then
           echo "files_modified:"
           printf '%s\n' "$MOD_FILES" | sed 's/^/  - /'
