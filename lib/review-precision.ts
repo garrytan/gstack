@@ -7,6 +7,11 @@ export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
 
+export const GATE_JSONL_SCHEMA_EXAMPLE =
+  '{"path":"src/file.ts","line":42,"severity":"CRITICAL","summary":"...","quote":"<verbatim line>","trigger":"<reachable input>","executionTrace":"<step-by-step path>","caller_guard_checked":true,"confidence":9}';
+export const GATE_JSONL_SCHEMA_HINT =
+  'Schema (1 JSON object per line): ' + GATE_JSONL_SCHEMA_EXAMPLE;
+
 export const ALWAYS_BLOCKING_VERIFIED_CLASSES = [
   'data_loss',
   'trust_boundary_bypass',
@@ -24,15 +29,25 @@ export type HelperTarget = string | { path: string; symbol: string };
 
 export interface CandidateFinding {
   id?: string; path: string; line?: number; severity: ReviewSeverity; summary: string;
+  file?: string; file_path?: string; filePath?: string;
+  claim?: string; title?: string; description?: string; issue?: string; message?: string;
   secondaryPaths?: SecondaryPathAnchor[]; secondary_paths?: SecondaryPathAnchor[];
   blocking?: boolean; confidence?: number; category?: string; specialist?: string;
-  quote?: string; trigger?: string; executionTrace?: string; execution_trace?: string;
-  trace?: string; evidence?: string; callerGuardChecked?: boolean; caller_guard_checked?: boolean;
+  quote?: string; verbatim_quote?: string; verbatimQuote?: string; snippet?: string; excerpt?: string; code?: string;
+  trigger?: string; executionTrace?: string; execution_trace?: string;
+  trace?: string; evidence?: string;
+  callerGuardChecked?: boolean; caller_guard_checked?: boolean;
+  callers_checked?: boolean; callersChecked?: boolean; checked_callers?: boolean; verified_callers?: boolean;
   callerGuardEvidence?: string; caller_guard_evidence?: string; codeTracedProof?: boolean;
   testsExecuted?: boolean; sandboxReadOnly?: boolean; sandbox_read_only?: boolean;
   rootCauseKey?: string; root_cause_key?: string; advisory?: boolean; test_stub?: string;
   evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
 }
+
+export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary'> & {
+  path?: string;
+  summary?: string;
+};
 
 export type BlockerRejectionReason =
   | 'malformed_candidate' | 'advisory_finding' | 'missing_primary_line_anchor'
@@ -58,7 +73,7 @@ export interface CanonicalFinding {
   rootCauseKey: string; explicitRootCauseKey?: string;
 }
 
-export interface DroppedFinding { finding: CandidateFinding; reasons: BlockerRejectionReason[] }
+export interface DroppedFinding { finding: CandidateFindingInput; reasons: BlockerRejectionReason[] }
 export interface MergedDuplicate { absorbed: CandidateFinding; intoRootCauseKey: string; intoAnchor: string }
 
 export interface PrecisionFilterOptions {
@@ -197,19 +212,72 @@ function firstStr(...vals: Array<string | undefined>): string | undefined {
   return undefined;
 }
 
-function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
-  if (!raw || typeof raw !== 'object') return null;
-  if (typeof raw.path !== 'string' || typeof raw.summary !== 'string' || !raw.summary.trim()) return null;
+const MALFORMED = Symbol('malformed');
+
+function resolveStrWithAliases(
+  canonicalRaw: unknown,
+  aliasRaws: unknown[],
+): string | undefined | typeof MALFORMED {
+  const canonical = optStr(canonicalRaw);
+  if (canonical === null) return MALFORMED;
+  if (canonical !== undefined) return canonical;
+  const parsed: Array<string | undefined> = [];
+  for (const raw of aliasRaws) {
+    const val = optStr(raw);
+    if (val === null) return MALFORMED;
+    parsed.push(val);
+  }
+  return firstStr(...parsed);
+}
+
+function resolveBoolWithAliases(
+  canonicalRaw: unknown,
+  aliasRaws: unknown[],
+): boolean | undefined | typeof MALFORMED {
+  const canonical = optBool(canonicalRaw);
+  if (canonical === null) return MALFORMED;
+  if (canonical !== undefined) return canonical;
+  let resolved: boolean | undefined;
+  for (const raw of aliasRaws) {
+    const val = optBool(raw);
+    if (val === null) return MALFORMED;
+    if (resolved === undefined && val !== undefined) resolved = val;
+  }
+  return resolved;
+}
+
+function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (raw.severity !== 'CRITICAL' && raw.severity !== 'INFORMATIONAL') return null;
   const r = raw as unknown as Record<string, unknown>;
+  const resolvedPath = resolveStrWithAliases(r.path, [r.file, r.file_path, r.filePath]);
+  const resolvedSummary = resolveStrWithAliases(r.summary, [r.claim, r.title, r.description, r.issue, r.message]);
+  const resolvedQuote = resolveStrWithAliases(r.quote, [r.verbatim_quote, r.verbatimQuote, r.snippet, r.excerpt, r.code]);
+  const trigger = optStr(r.trigger);
+  const resolvedExecutionTrace = resolveStrWithAliases(r.executionTrace, [r.execution_trace, r.trace, r.evidence, r.trigger]);
+  const resolvedCallerGuardChecked = resolveBoolWithAliases(r.caller_guard_checked, [
+    r.callerGuardChecked, r.callers_checked, r.callersChecked, r.checked_callers, r.verified_callers,
+  ]);
+  if (
+    resolvedPath === MALFORMED ||
+    typeof resolvedPath !== 'string' ||
+    resolvedSummary === MALFORMED ||
+    typeof resolvedSummary !== 'string' ||
+    !resolvedSummary.trim() ||
+    resolvedQuote === MALFORMED ||
+    trigger === null ||
+    resolvedExecutionTrace === MALFORMED ||
+    resolvedCallerGuardChecked === MALFORMED
+  ) {
+    return null;
+  }
   const strFields = [
-    optStr(r.quote), optStr(r.trigger), optStr(r.executionTrace), optStr(r.execution_trace),
-    optStr(r.trace), optStr(r.evidence), optStr(r.callerGuardEvidence), optStr(r.caller_guard_evidence),
+    optStr(r.callerGuardEvidence), optStr(r.caller_guard_evidence),
     optStr(r.category), optStr(r.specialist), optStr(r.fix), optStr(r.rootCauseKey), optStr(r.root_cause_key),
     optStr(r.test_stub), optStr(r.fingerprint),
   ];
   const boolFields = [
-    optBool(r.blocking), optBool(r.callerGuardChecked), optBool(r.caller_guard_checked),
+    optBool(r.blocking),
     optBool(r.codeTracedProof), optBool(r.testsExecuted), optBool(r.sandboxReadOnly),
     optBool(r.sandbox_read_only), optBool(r.advisory),
   ];
@@ -219,17 +287,21 @@ function normalizeCandidate(raw: CandidateFinding): CandidateFinding | null {
   if (r.confidence !== undefined && (typeof r.confidence !== 'number' || !Number.isFinite(r.confidence))) return null;
   const secRaw = r.secondaryPaths !== undefined ? r.secondaryPaths : r.secondary_paths;
   if (secRaw !== undefined && !Array.isArray(secRaw)) return null;
-  const [quote, trigger, et, etS, tr, ev, cge, cgeS, category, specialist, fix, rck, rckS, testStub, fingerprint] = strFields as Array<string | undefined>;
-  const [blocking, cgc, cgcS, ctp, te, sro, sroS, adv] = boolFields as Array<boolean | undefined>;
+  const [cge, cgeS, category, specialist, fix, rck, rckS, testStub, fingerprint] = strFields as Array<string | undefined>;
+  const [blocking, ctp, te, sro, sroS, adv] = boolFields as Array<boolean | undefined>;
   // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on INFORMATIONAL.
   const advisory = raw.severity === 'CRITICAL' ? undefined : adv;
   return {
     ...raw,
-    quote, trigger, category, specialist, fix, advisory,
+    path: resolvedPath,
+    summary: resolvedSummary,
+    quote: resolvedQuote,
+    trigger, category, specialist, fix, advisory,
     test_stub: testStub, evidence_paths: evidencePaths, helper_target: helperTarget, fingerprint,
     blocking, codeTracedProof: ctp, testsExecuted: te,
-    executionTrace: firstStr(et, etS, tr, ev),
-    callerGuardChecked: cgc ?? cgcS,
+    executionTrace: resolvedExecutionTrace,
+    callerGuardChecked: resolvedCallerGuardChecked,
+    caller_guard_checked: resolvedCallerGuardChecked,
     callerGuardEvidence: firstStr(cge, cgeS),
     secondaryPaths: secRaw as SecondaryPathAnchor[] | undefined,
     sandboxReadOnly: sro ?? sroS,
@@ -377,7 +449,7 @@ export function detectBannedBlockerClass(finding: CandidateFinding): BlockerReje
 }
 
 export function evaluateBlockerGate(
-  rawFinding: CandidateFinding,
+  rawFinding: CandidateFindingInput,
   opts: Pick<PrecisionFilterOptions, 'readFile' | 'preImageReadFile' | 'repoRoot' | 'sandboxReadOnly' | 'lineWindow'> = {},
 ): BlockerGateDecision {
   const finding = normalizeCandidate(rawFinding);
@@ -608,7 +680,7 @@ function mergeAnchors(base: PathLineAnchor[], incoming: PathLineAnchor[]): PathL
 }
 
 export function verifyAndDeduplicateFindings(
-  findings: CandidateFinding[],
+  findings: CandidateFindingInput[],
   opts: PrecisionFilterOptions = {},
 ): PrecisionFilterResult {
   const proximity = opts.dedupLineProximity ?? 5;

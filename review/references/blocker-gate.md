@@ -60,8 +60,12 @@ Before emitting the final report:
 
 **Required whenever emitting any `CRITICAL` finding (`CRITICAL >= 1`):** pipe candidate finding JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` to enforce anchor verification (including out-of-range lines and absent unquoted files), quote matching, banned-class filtering (speculative/hedging summaries or hypothetical triggers, style/naming/comment/refactor/test-only nits), read-only calibration, and root-cause deduplication mechanically (skip when `CRITICAL == 0` / `NO FINDINGS` or in stripped bundles). The `/review` completion contract enforces this gate call whenever `CRITICAL >= 1`.
 
+Example JSONL line (1 JSON object per line):
+`{"path":"src/file.ts","line":42,"severity":"CRITICAL","summary":"...","quote":"<verbatim line>","trigger":"<reachable input>","executionTrace":"<step-by-step path>","caller_guard_checked":true,"confidence":9}`
+
 Each JSONL candidate accepts:
-- Required: `path` (relative path), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary`
-- Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `evidence`), `callerGuardChecked: true` (alias: `caller_guard_checked`), `confidence >= 7`
+- Required: `path` (relative path; aliases: `file`, `file_path`, `filePath`), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary` (aliases: `claim`, `title`, `description`, `issue`, `message`)
+- Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`; aliases: `verbatim_quote`, `verbatimQuote`, `snippet`, `excerpt`, `code`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `trigger`, `evidence`), `caller_guard_checked: true` (aliases: `callerGuardChecked`, `callers_checked`, `callersChecked`, `checked_callers`, `verified_callers`), `confidence >= 7`
+- Canonical keys always take precedence when both a canonical key and an alias are present.
 - Optional: `secondaryPaths` (alias `secondary_paths`: `[{ "path": "...", "line": N }]`), `category`, `specialist`, `fix`.
 - Output buckets: verified blockers print as `[CRITICAL]`; high-confidence checklist-schema CRITICALs missing only parent verification fields print separately under `[NEEDS_EVIDENCE]` so specialist secret/bug catches are never buried as informational; banned-class downgrades print `downgraded: <reason>`; dropped candidates print `Dropped: N (...)`; unparseable JSON exits non-zero.
