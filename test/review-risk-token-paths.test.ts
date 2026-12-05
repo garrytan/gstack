@@ -205,7 +205,14 @@ describe('#5018: static markup, vector and structured-doc files under tokens/ ar
 
     const svg = depth('design/tokens/palette.svg', ['<svg><script>alert(1)</script></svg>']);
     expect(svg.risk).toContain('security');
+    expect(svg.risk).toContain('secret');
     expect(svg.depth).toBe('full');
+
+    // Active browser-executed HTML under tokens/ keeps secretPath and targeted secret review.
+    const activeHtml = "<script>console.log(sessionStorage.getItem('access_token'))</script>";
+    expect(secretPath('tokens/callback.html', [activeHtml])).toBe(true);
+    expect(targetedClasses({ paths: ['tokens/callback.html'], added: { 'tokens/callback.html': [activeHtml] }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    expect(secretPath('public/tokens/callback.html', ['<body onload="navigator.credentials.get()">'])).toBe(true);
 
     const htmlEnv = depth('brand/tokens/swatches.html', ['<script>const t = process.env.API_TOKEN;</script>']);
     expect(htmlEnv.risk).toContain('secret');
@@ -274,6 +281,50 @@ describe('#5018: static markup, vector and structured-doc files under tokens/ ar
         expect(depthOfCommitInput({ ...cCommitTypeChange, scope: {}, gateTagged: 0 }).class).toBe('gate');
         expect(targetedClasses({ ...cCommitTypeChange, scope: {}, gateTagged: 0 }).classes).toContain('secret');
       }
+
+      // Rotating only the value line of a multiline HTML OAuth form (git diff -U0 omits unchanged name="access_token") retains secret review.
+      sh(`git checkout -q ${base} -b multiline-form-test`);
+      fs.mkdirSync(path.join(root, 'support/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'support/tokens/response.html'), '<form>\n  <input type="hidden"\n    name="refresh_token"\n    value="opaque_old_token_123456" />\n</form>\n');
+      sh('git add -A && git commit -qm base-multiline-form');
+      const formBase = sh('git rev-parse HEAD');
+      sh('git branch -f main HEAD');
+      fs.writeFileSync(path.join(root, 'support/tokens/response.html'), '<form>\n  <input type="hidden"\n    name="refresh_token"\n    value="opaque_new_token_654321" />\n</form>\n');
+      const cFormLive = collectLive(root, 'main');
+      expect(cFormLive.executables).toContain('support/tokens/response.html');
+      expect(targetedClasses({ ...cFormLive, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      sh('git commit -qam rotate-multiline-form-value');
+      const formHead = sh('git rev-parse HEAD');
+      const cFormCommit = collectCommit(root, formBase, formHead);
+      expect(cFormCommit.executables).toContain('support/tokens/response.html');
+      expect(targetedClasses({ ...cFormCommit, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      expect(depthOfCommitInput({ ...cFormCommit, scope: {}, gateTagged: 0 }).class).toBe('gate');
+
+      // Editing a benign line in an HTML file under tokens/ that already contains a <script> block retains secret review.
+      sh(`git checkout -q ${base} -b active-html-test`);
+      fs.mkdirSync(path.join(root, 'public/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'public/tokens/callback.html'), '<div>old</div>\n<script>navigator.credentials.get();</script>\n');
+      sh('git add -A && git commit -qm base-active-html');
+      const activeBase = sh('git rev-parse HEAD');
+      fs.writeFileSync(path.join(root, 'public/tokens/callback.html'), '<div>new</div>\n<script>navigator.credentials.get();</script>\n');
+      sh('git commit -qam edit-benign-line-in-active-html');
+      const cActive = collectCommit(root, activeBase, sh('git rev-parse HEAD'));
+      expect(cActive.executables).toContain('public/tokens/callback.html');
+      expect(targetedClasses({ ...cActive, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+
+      // A mode-100644 shebang script under an excluded token-doc path stays kept as gate-path even when .gitattributes marks *.md binary.
+      sh(`git checkout -q ${base} -b gitattr-binary-shebang-test`);
+      fs.writeFileSync(path.join(root, '.gitattributes'), '*.md binary\n');
+      sh('git add .gitattributes && git commit -qm attr-binary');
+      const attrBase = sh('git rev-parse HEAD');
+      fs.writeFileSync(path.join(root, 'receipts/tokens/run.md'), '#!/bin/sh\necho hi\n');
+      sh('git add -A && git commit -qm add-binary-attr-shebang');
+      const attrHead = sh('git rev-parse HEAD');
+      const cAttr = collectCommit(root, attrBase, attrHead);
+      expect(cAttr.executables).toContain('receipts/tokens/run.md');
+      const exclAttr = reviewExclude({ root, baseSha: attrBase, ref: 'main', mergeBase: cAttr.mergeBase!, head: attrHead, perPath: cAttr.perPath, added: cAttr.added, removed: cAttr.removed, executables: cAttr.executables, classRoot: cAttr.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(exclAttr.state).toBe('active');
+      if (exclAttr.state === 'active') expect(exclAttr.kept).toContainEqual({ path: 'receipts/tokens/run.md', reason: 'gate-path' });
 
       // A mode-100644 shebang script under an excluded token-doc path stays kept as gate-path and requests targeted secret review.
       sh(`git checkout -q ${base} -b shebang-exclude-test`);

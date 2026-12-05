@@ -339,7 +339,7 @@ const BINARY_CONTENT_EXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|tiff?|heic|heif
 
 function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>, native: ReadonlySet<string>): KeptReason | null {
   if (/^\.(gstack|github)\//.test(p)) return 'policy-dir';
-  const execMode = m.oldMode === '100755' || m.newMode === '100755', linkMode = [m.oldMode, m.newMode].some(x => x === '120000' || x === '160000'), shebang = i.executables ? i.executables.includes(p) : (!binary.has(p) && TOKEN_PATH.test(p) && TOKEN_SOURCE.test(p) && tokenShebangAt(i.root, p, [i.head, i.mergeBase]));
+  const execMode = m.oldMode === '100755' || m.newMode === '100755', linkMode = [m.oldMode, m.newMode].some(x => x === '120000' || x === '160000'), shebang = i.executables ? i.executables.includes(p) : (TOKEN_PATH.test(p) && TOKEN_SOURCE.test(p) && tokenShebangAt(i.root, p, [i.head, i.mergeBase]));
   if (isGatePath(p) || secretPath(p, execMode || linkMode || shebang || (m.oldMode !== '000000' && !i.removed) || (m.newMode === '000000' && !(i.removed?.[p]?.length)) ? [] : [...(i.added[p] ?? []), ...(i.removed?.[p] ?? [])])) return 'gate-path';
   if (execMode || (!linkMode && shebang)) return 'executable';
   if (linkMode) return 'link';
