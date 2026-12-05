@@ -579,6 +579,19 @@ The example above is the full run. The first `next` also takes `--kind`:
   method, which only an interactive `/autoplan` session reads. Off Capy, and in an
   interactive session, the default stays full; `--ceo-only` stays its own run.
 
+**Picking `--kind feature`, `--full`, or an interactive discussion first.** Routine
+features use `--kind feature` (pass it explicitly off Capy, where `next` defaults to
+`--full`; all-docs plans auto-detect `--docs-only`). Escalate to `--full` for high-risk
+areas (money, auth, secrets, security boundaries, user data/storage/migrations, or
+merge/release gates), multi-area architectural rewrites, or one-way doors (default flips
+or trust-posture changes) — the controller sets `--full` in the brief and a lane that
+discovers a trigger escalates on its own (starting a fresh `--out` directory if a lean
+run already initialized `run.json`, since `next` reads `--full` only on a fresh `--out`,
+and verifying the replacement run is full before accepting its gate). When the problem statement or product direction
+is still open, run an interactive owner discussion (`/office-hours` or
+`/plan-ceo-review`) before writing a brief
+([crew/docs/captain.md](../crew/docs/captain.md#plan-before-build)).
+
 1. **Dispatch each `ATTEMPT:`.** The native voice is a subagent on the parent's
    own model given the prompt file; the outside voice is a subagent on another
    model family, or `bin/gstack-outside-voice run --runner codex-cli|api
