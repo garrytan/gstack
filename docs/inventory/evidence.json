@@ -121,6 +121,13 @@
       "plan": "GEVA-2 registry row R56-11 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
       "seed": "GEVA-2, 2026-11-02: devex-review: untested (never measured)"
     },
+    "port": {
+      "status": "untested",
+      "plan": "docs/evals/port-prereg.md",
+      "reason": "new opt-in skill for deterministic migration slice planning, trunk drift sync, and isolated mutation audits via bin/gstack-port; verified with offline git fixture suites and pre-merge dogfooding",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "ci-audit": {
       "status": "untested",
       "plan": "docs/evals/ci-audit-prereg.md",

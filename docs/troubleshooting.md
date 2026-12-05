@@ -3867,6 +3867,281 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 ### `CI_AUDIT_INTERNAL`
 **Meaning.** An unexpected internal error occurred; a redacted stack trace was saved under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log` (exit 70). **Fix.** Inspect the redacted trace log path on stderr and report the issue if reproducible.
 
+## Porting & Migration CLI (`gstack-port`)
+
+<a id="port-slice-missing-parity"></a>
+### `PORT_SLICE_MISSING_PARITY` (exit 1)
+
+**Meaning.** A port slice lacks required CI-run parity test coverage or skipped required parity files/arms. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Add or run the listed required parity test files across every configured arm, then rerun gstack-port.
+
+<a id="port-slice-oversized"></a>
+### `PORT_SLICE_OVERSIZED` (exit 1)
+
+**Meaning.** A port slice exceeds cap_source_lines after excluding test, fixture, and lockfile globs. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Split the oversized unit into smaller reviewable slices at or below cap_source_lines and rerun.
+
+<a id="port-slice-strict-mixed"></a>
+### `PORT_SLICE_STRICT_MIXED` (exit 1)
+
+**Meaning.** A port slice mixes strict paths (shared code, lockfiles, CI workflows, migrations, or strict members) with non-strict port source files. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Move the strict path changes into their own dedicated slice PR and rerun check-slice.
+
+<a id="port-slice-scc-oversized"></a>
+### `PORT_SLICE_SCC_OVERSIZED` (exit 1)
+
+**Meaning.** A strongly connected dependency cycle exceeds cap_source_lines and cannot be packed into one slice. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Break the dependency cycle at the suggested cycle_break edge with a thin interface slice first, then rerun plan.
+
+<a id="port-status-warn"></a>
+### `PORT_STATUS_WARN` (exit 1)
+
+**Meaning.** Port status reported warnings (gap threshold, open-slice cap, stale refs, or unknown open count) under --strict-warnings. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Land open slices, refresh remote refs, or resolve the listed warnings before starting new trunk work.
+
+<a id="port-sync-overdue"></a>
+### `PORT_SYNC_OVERDUE` (exit 1)
+
+**Meaning.** Base-to-trunk sync lag exceeds limits.sync_hours while base has unmerged commits. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 1.)
+
+**Fix.** Run gstack-port sync --dry-run to preview conflicts, then sync trunk with base before continuing port work.
+
+<a id="port-sync-conflicts"></a>
+### `PORT_SYNC_CONFLICTS` (exit 1)
+
+**Meaning.** Off-checkout base-to-trunk merge produced conflicts sorted by risk tier. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Resolve the listed conflicts starting from Tier 1 (shared paths), or rerun with --materialize-conflicts on a clean trunk checkout.
+
+<a id="port-sync-raced"></a>
+### `PORT_SYNC_RACED` (exit 1)
+
+**Meaning.** The target trunk ref moved concurrently before the compare-and-swap ref update completed. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 2.)
+
+**Fix.** Fetch the updated trunk ref and rerun gstack-port sync against the latest commit.
+
+<a id="port-multi-merge-base"></a>
+### `PORT_MULTI_MERGE_BASE` (exit 1)
+
+**Meaning.** Criss-cross merge history produced multiple merge bases between trunk and base. (Side effects: `none`, recovery: `ask_human`, max retries: 0.)
+
+**Fix.** Audit the listed merge-base commits manually and reconcile history before running automated sync.
+
+<a id="port-parity-failed"></a>
+### `PORT_PARITY_FAILED` (exit 1)
+
+**Meaning.** Parity verification failed on one or more configured arms or test files. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Inspect the redacted parity diff or test failure output, fix the divergence, and rerun verification.
+
+<a id="port-audit-survivors"></a>
+### `PORT_AUDIT_SURVIVORS` (exit 1)
+
+**Meaning.** One or more reachable injected mutants survived the parity suite. (Side effects: `state_root_only`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Add parity assertions that catch each surviving mutant ID and rerun gstack-port audit.
+
+<a id="port-gap-regression"></a>
+### `PORT_GAP_REGRESSION` (exit 1)
+
+**Meaning.** A base-branch change introduced new refused calls not covered by the checked-in baseline. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Port the newly added call or update the baseline through the configured acceptance policy.
+
+<a id="port-gap-baseline-weakened"></a>
+### `PORT_GAP_BASELINE_WEAKENED` (exit 1)
+
+**Meaning.** A change weakened the checked-in refused-call baseline by raising counts or adding unaccepted known-gap rows. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Restore the baseline counts or port the call so the capability gap only ratchets down.
+
+<a id="port-gap-baseline-stale"></a>
+### `PORT_GAP_BASELINE_STALE` (exit 1)
+
+**Meaning.** The checked-in refused-call baseline lists rows whose counts exceed the current codebase. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Ratchet down the stale baseline rows to match the reduced refused-call counts.
+
+<a id="port-usage"></a>
+### `PORT_USAGE` (exit 2)
+
+**Meaning.** Invalid CLI arguments, incompatible flags, or conflicting --base vs config.base_branch. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Run gstack-port --help to check flags, or pass --override-base when intentionally targeting a different base ref.
+
+<a id="port-command-unavailable"></a>
+### `PORT_COMMAND_UNAVAILABLE` (exit 2)
+
+**Meaning.** This gstack-port subcommand is not shipped in this release yet. (Side effects: `none`, recovery: `rerun_upgrade`, max retries: 0.)
+
+**Fix.** Use the available PR 1 commands (init-config, schema, plan, check-slice, status, sync, audit) or run /gstack-upgrade once available.
+
+<a id="port-config-invalid"></a>
+### `PORT_CONFIG_INVALID` (exit 2)
+
+**Meaning.** .gstack/port.json or a referenced catalog failed strict schema validation. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Fix the reported JSON pointer field or run gstack-port init-config --detect to generate a valid schema_version 1 config.
+
+<a id="port-base-ref-missing"></a>
+### `PORT_BASE_REF_MISSING` (exit 2)
+
+**Meaning.** The required base or trunk git ref could not be resolved locally. (Side effects: `none`, recovery: `fix_input`, max retries: 1.)
+
+**Fix.** Fetch the base and trunk branches (git fetch --no-tags origin <base> <trunk>) or pass --base <ref> explicitly.
+
+<a id="port-shallow-clone"></a>
+### `PORT_SHALLOW_CLONE` (exit 2)
+
+**Meaning.** Repository is a shallow clone or partial clone with promisor remote and cannot prove merge-base or full history. (Side effects: `none`, recovery: `fix_input`, max retries: 1.)
+
+**Fix.** Fetch complete history (git fetch --unshallow or actions/checkout with fetch-depth: 0) before rerunning.
+
+<a id="port-git-too-old"></a>
+### `PORT_GIT_TOO_OLD` (exit 2)
+
+**Meaning.** Installed git version is older than required for off-checkout merge-tree operations. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Upgrade git to 2.38 or newer on this machine and rerun gstack-port.
+
+<a id="port-git-identity-missing"></a>
+### `PORT_GIT_IDENTITY_MISSING` (exit 2)
+
+**Meaning.** Git committer identity (GIT_COMMITTER_IDENT) is not configured for creating sync commits. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Configure git user.name and user.email (or GIT_COMMITTER_NAME/GIT_COMMITTER_EMAIL) before rerunning sync.
+
+<a id="port-dirty-worktree"></a>
+### `PORT_DIRTY_WORKTREE` (exit 2)
+
+**Meaning.** The checkout has uncommitted or untracked changes where a clean worktree is required. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Commit, stash, or discard local changes before rerunning with --materialize-conflicts.
+
+<a id="port-trunk-checked-out"></a>
+### `PORT_TRUNK_CHECKED_OUT` (exit 2)
+
+**Meaning.** Refused to update the trunk branch ref because it is currently checked out in a worktree. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Fast-forward that checkout explicitly with git merge --ff-only <candidate_sha> or switch it off the trunk branch first.
+
+<a id="port-unsafe-path"></a>
+### `PORT_UNSAFE_PATH` (exit 2)
+
+**Meaning.** A configured or requested path escapes the repository/state root or traverses a symlink. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Use a repo-relative path without parent traversal or symlinks and rerun gstack-port.
+
+<a id="port-unsafe-ci-event"></a>
+### `PORT_UNSAFE_CI_EVENT` (exit 2)
+
+**Meaning.** Refused to execute candidate-code adapter commands under an elevated CI event (pull_request_target or workflow_run). (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Move candidate-code runners (check-slice --run-parity, sync, audit) to an unprivileged pull_request job with read-only permissions.
+
+<a id="port-untrusted-receipt"></a>
+### `PORT_UNTRUSTED_RECEIPT` (exit 2)
+
+**Meaning.** Refused a slice parity receipt that is tracked inside the candidate commit or fails tree OID binding. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Generate receipts under $GSTACK_STATE_ROOT via check-slice --run-parity instead of committing receipts into the PR tree.
+
+<a id="port-audit-resume-mismatch"></a>
+### `PORT_AUDIT_RESUME_MISMATCH` (exit 2)
+
+**Meaning.** The audit journal to resume does not match the current tree OID, config hash, catalog hash, or mutant ID set. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Start a fresh gstack-port audit run without --resume, or pass --resume <run_id> matching the exact inputs.
+
+<a id="port-tolerance-wildcard"></a>
+### `PORT_TOLERANCE_WILDCARD` (exit 2)
+
+**Meaning.** Parity tolerances may not use global wildcards or overlapping field rules. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Scope each parity tolerance to an explicit case file and non-overlapping JSON field path.
+
+<a id="port-commands-disabled"></a>
+### `PORT_COMMANDS_DISABLED` (exit 3)
+
+**Meaning.** Repository adapter commands are disabled by default and require explicit opt-in. (Side effects: `none`, recovery: `ask_human`, max retries: 0.)
+
+**Fix.** Ask the user before rerunning with --allow-repo-commands after reviewing the exact argv tuple to execute.
+
+<a id="port-sync-locked"></a>
+### `PORT_SYNC_LOCKED` (exit 3)
+
+**Meaning.** Another gstack-port sync process currently holds the per-trunk lock. (Side effects: `none`, recovery: `retry_after_lock`, max retries: 2.)
+
+**Fix.** Wait for the active sync process to finish before rerunning gstack-port sync.
+
+<a id="port-sync-push-rejected"></a>
+### `PORT_SYNC_PUSH_REJECTED` (exit 3)
+
+**Meaning.** Fast-forward push of the verified candidate commit to the remote trunk branch was rejected. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 2.)
+
+**Fix.** Fetch the remote trunk branch and rerun gstack-port sync so the candidate includes the latest remote commits.
+
+<a id="port-adapter-failed"></a>
+### `PORT_ADAPTER_FAILED` (exit 3)
+
+**Meaning.** A configured adapter command (setup_cmd, build_cmd, deps_cmd, gap_cmd, or mutants_cmd) exited non-zero. (Side effects: `local_worktree_only`, recovery: `fix_code`, max retries: 1.)
+
+**Fix.** Inspect the redacted adapter output, fix the command or environment prerequisite, and rerun.
+
+<a id="port-adapter-timeout"></a>
+### `PORT_ADAPTER_TIMEOUT` (exit 3)
+
+**Meaning.** An adapter command exceeded its timeout and its process group was terminated. (Side effects: `local_worktree_only`, recovery: `fix_input`, max retries: 1.)
+
+**Fix.** Optimize the adapter command or raise commands.timeout_ms in .gstack/port.json before rerunning.
+
+<a id="port-audit-baseline-failed"></a>
+### `PORT_AUDIT_BASELINE_FAILED` (exit 3)
+
+**Meaning.** The unmodified baseline failed setup, build, or parity tests before any mutant was injected. (Side effects: `state_root_only`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Make the baseline parity suite pass on the reported arm and file before running gstack-port audit.
+
+<a id="port-parity-harness-failed"></a>
+### `PORT_PARITY_HARNESS_FAILED` (exit 3)
+
+**Meaning.** The parity runner harness crashed or failed to emit a valid envelope before comparing product bytes. (Side effects: `none`, recovery: `fix_code`, max retries: 1.)
+
+**Fix.** Repair the parity runner invocation or artifact directory setup and rerun.
+
+<a id="port-audit-incomplete"></a>
+### `PORT_AUDIT_INCOMPLETE` (exit 4)
+
+**Meaning.** Mutation audit coverage is incomplete due to stale, unbuildable, timed-out, or zero reachable mutants. (Side effects: `state_root_only`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Update stale or unbuildable mutant definitions so every expected mutant ID cleanly executes and reconciles.
+
+<a id="port-adapter-output-cap"></a>
+### `PORT_ADAPTER_OUTPUT_CAP` (exit 4)
+
+**Meaning.** Adapter stdout or stderr exceeded commands.max_output_bytes so output was terminated and withheld. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Reduce adapter log verbosity or raise commands.max_output_bytes (or pass --max-output-bytes up to 128 MiB) and rerun.
+
+<a id="port-slice-uncountable-source"></a>
+### `PORT_SLICE_UNCOUNTABLE_SOURCE` (exit 4)
+
+**Meaning.** A byte-binary file under port_paths or shared_paths cannot be line-counted for slice cap enforcement. (Side effects: `none`, recovery: `fix_input`, max retries: 0.)
+
+**Fix.** Convert UTF-16/binary source to UTF-8 text or explicitly classify intentional binary assets under paths.fixture_globs or paths.binary_source_allow_globs.
+
+<a id="port-internal"></a>
+### `PORT_INTERNAL` (exit 70)
+
+**Meaning.** Gstack-port encountered an unexpected internal error and wrote a redacted trace log under the state root. (Side effects: `state_root_only`, recovery: `inspect_trace`, max retries: 0.)
+
+**Fix.** Inspect the redacted error trace locator printed to stderr and file a bug report if reproducible.
+
 ## Uninstall
 
 ### `gstack-uninstall: refusing to delete <folder>: <checkout> has uncommitted changes` (or `has commits no remote-tracking branch contains`, `registers the locked worktree <path>`)

@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -66,7 +66,7 @@ gstack_doctor_skill_requires() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
+    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
   esac
@@ -78,7 +78,7 @@ gstack_doctor_skill_optional() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
+    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
   esac
@@ -517,6 +517,45 @@ gstack_result_anchor() {
     CI_AUDIT_TRUNCATED) printf '%s' 'ci-audit-truncated' ;;
     CI_AUDIT_INCOMPLETE) printf '%s' 'ci-audit-incomplete' ;;
     CI_AUDIT_INTERNAL) printf '%s' 'ci-audit-internal' ;;
+    PORT_SLICE_MISSING_PARITY) printf '%s' 'port-slice-missing-parity' ;;
+    PORT_SLICE_OVERSIZED) printf '%s' 'port-slice-oversized' ;;
+    PORT_SLICE_STRICT_MIXED) printf '%s' 'port-slice-strict-mixed' ;;
+    PORT_SLICE_SCC_OVERSIZED) printf '%s' 'port-slice-scc-oversized' ;;
+    PORT_STATUS_WARN) printf '%s' 'port-status-warn' ;;
+    PORT_SYNC_OVERDUE) printf '%s' 'port-sync-overdue' ;;
+    PORT_SYNC_CONFLICTS) printf '%s' 'port-sync-conflicts' ;;
+    PORT_SYNC_RACED) printf '%s' 'port-sync-raced' ;;
+    PORT_MULTI_MERGE_BASE) printf '%s' 'port-multi-merge-base' ;;
+    PORT_PARITY_FAILED) printf '%s' 'port-parity-failed' ;;
+    PORT_AUDIT_SURVIVORS) printf '%s' 'port-audit-survivors' ;;
+    PORT_GAP_REGRESSION) printf '%s' 'port-gap-regression' ;;
+    PORT_GAP_BASELINE_WEAKENED) printf '%s' 'port-gap-baseline-weakened' ;;
+    PORT_GAP_BASELINE_STALE) printf '%s' 'port-gap-baseline-stale' ;;
+    PORT_USAGE) printf '%s' 'port-usage' ;;
+    PORT_COMMAND_UNAVAILABLE) printf '%s' 'port-command-unavailable' ;;
+    PORT_CONFIG_INVALID) printf '%s' 'port-config-invalid' ;;
+    PORT_BASE_REF_MISSING) printf '%s' 'port-base-ref-missing' ;;
+    PORT_SHALLOW_CLONE) printf '%s' 'port-shallow-clone' ;;
+    PORT_GIT_TOO_OLD) printf '%s' 'port-git-too-old' ;;
+    PORT_GIT_IDENTITY_MISSING) printf '%s' 'port-git-identity-missing' ;;
+    PORT_DIRTY_WORKTREE) printf '%s' 'port-dirty-worktree' ;;
+    PORT_TRUNK_CHECKED_OUT) printf '%s' 'port-trunk-checked-out' ;;
+    PORT_UNSAFE_PATH) printf '%s' 'port-unsafe-path' ;;
+    PORT_UNSAFE_CI_EVENT) printf '%s' 'port-unsafe-ci-event' ;;
+    PORT_UNTRUSTED_RECEIPT) printf '%s' 'port-untrusted-receipt' ;;
+    PORT_AUDIT_RESUME_MISMATCH) printf '%s' 'port-audit-resume-mismatch' ;;
+    PORT_TOLERANCE_WILDCARD) printf '%s' 'port-tolerance-wildcard' ;;
+    PORT_COMMANDS_DISABLED) printf '%s' 'port-commands-disabled' ;;
+    PORT_SYNC_LOCKED) printf '%s' 'port-sync-locked' ;;
+    PORT_SYNC_PUSH_REJECTED) printf '%s' 'port-sync-push-rejected' ;;
+    PORT_ADAPTER_FAILED) printf '%s' 'port-adapter-failed' ;;
+    PORT_ADAPTER_TIMEOUT) printf '%s' 'port-adapter-timeout' ;;
+    PORT_AUDIT_BASELINE_FAILED) printf '%s' 'port-audit-baseline-failed' ;;
+    PORT_PARITY_HARNESS_FAILED) printf '%s' 'port-parity-harness-failed' ;;
+    PORT_AUDIT_INCOMPLETE) printf '%s' 'port-audit-incomplete' ;;
+    PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'port-adapter-output-cap' ;;
+    PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'port-slice-uncountable-source' ;;
+    PORT_INTERNAL) printf '%s' 'port-internal' ;;
     *) return 1 ;;
   esac
 }
@@ -932,6 +971,45 @@ gstack_result_doc() {
     CI_AUDIT_TRUNCATED) printf '%s' 'docs/troubleshooting.md' ;;
     CI_AUDIT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
     CI_AUDIT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_MISSING_PARITY) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_STRICT_MIXED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_SCC_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_STATUS_WARN) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SYNC_OVERDUE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SYNC_CONFLICTS) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SYNC_RACED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_MULTI_MERGE_BASE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_PARITY_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_AUDIT_SURVIVORS) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_GAP_REGRESSION) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_GAP_BASELINE_WEAKENED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_GAP_BASELINE_STALE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_COMMAND_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_CONFIG_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_BASE_REF_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SHALLOW_CLONE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_GIT_TOO_OLD) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_GIT_IDENTITY_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_DIRTY_WORKTREE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_TRUNK_CHECKED_OUT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_UNSAFE_PATH) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_UNSAFE_CI_EVENT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_UNTRUSTED_RECEIPT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_AUDIT_RESUME_MISMATCH) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_TOLERANCE_WILDCARD) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_COMMANDS_DISABLED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SYNC_LOCKED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SYNC_PUSH_REJECTED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_ADAPTER_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_ADAPTER_TIMEOUT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_AUDIT_BASELINE_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_PARITY_HARNESS_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_AUDIT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     *) return 1 ;;
   esac
 }

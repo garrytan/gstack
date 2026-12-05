@@ -585,6 +585,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'invokes bin/gstack-ci-audit through Bun argv against the committed baseline ratchet and os.tmpdir fixtures only',
   },
   {
+    file: 'test/port.test.ts',
+    reason: 'invokes bin/gstack-port through Bun argv (never as a shebang) with os.tmpdir fixtures only; POSIX mode, symlink, and SIGINT process-group checks are platform-gated',
+  },
+  {
     file: 'test/ci-audit-history.test.ts',
     reason: 'exercises lib/github-actions-history adaptive bisection, transport retries, disk cache prune, and scripts/lib/ci-history truncation in-process with os.tmpdir fixtures; POSIX mode checks are platform-gated',
   },

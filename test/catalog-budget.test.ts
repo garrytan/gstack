@@ -134,9 +134,13 @@ import { skillCensus } from './helpers/skill-census';
  *           (name 8 + trimmed description 153; +0 B on Core-10 default installs);
  *           measured 8,857 bytes = 2,215 token-equivalents across 63 authored
  *           skills + root router.
- * New ceiling: 2,215 token-equivalents (8,860 bytes), leaving 3 bytes.
+ * port (2026-12-05): new opt-in /port skill in dev-tools pack adds 136 bytes
+ *           (name 4 + collapsed description 132; +0 B on Core-10 default installs);
+ *           measured 8,993 bytes = 2,249 token-equivalents across 64 authored
+ *           skills + root router.
+ * New ceiling: 2,249 token-equivalents (8,996 bytes), leaving 3 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_215;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_249;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.

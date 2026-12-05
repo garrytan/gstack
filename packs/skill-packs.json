@@ -95,6 +95,7 @@
         "make-pdf",
         "plan-devex-review",
         "plan-tune",
+        "port",
         "qa-only",
         "spec",
         "test-audit",
