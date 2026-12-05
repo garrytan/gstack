@@ -587,6 +587,19 @@ function resolveOwnOriginOwnership(baseShort: string): {
   const localBranch = headRef.ok ? headRef.stdout.trim() : "";
   if (!localBranch) return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
 
+  // If origin fetches from one repository and pushes to another (e.g. a fork
+  // via remote.origin.pushurl or multiple push URLs), pushing does not target
+  // origin's fetch branches — preserve every claim.
+  const fetchUrlsR = runCommand("git", ["remote", "get-url", "--all", "origin"]);
+  const pushUrlsR = runCommand("git", ["remote", "get-url", "--all", "--push", "origin"]);
+  if (fetchUrlsR.ok && pushUrlsR.ok) {
+    const fetchUrls = fetchUrlsR.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    const pushUrls = pushUrlsR.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (fetchUrls.length !== 1 || pushUrls.length !== 1 || fetchUrls[0] !== pushUrls[0]) {
+      return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+    }
+  }
+
   const pushRemoteR = runCommand("git", ["config", "--get", `branch.${localBranch}.pushRemote`]);
   const pushDefaultR = runCommand("git", ["config", "--get", "remote.pushDefault"]);
   const trackRemoteR = runCommand("git", ["config", "--get", `branch.${localBranch}.remote`]);
@@ -606,23 +619,27 @@ function resolveOwnOriginOwnership(baseShort: string): {
     return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
   }
 
-  // Explicitly tracking origin/<localBranch> proves ownership even after local
-  // amends or rebases. Require tracked === localBranch so branching from a
-  // rival (git checkout -b my-fix origin/rival) never hides the rival claim.
-  if (trackRemote === "origin" && trackMergeR.ok) {
+  // Explicitly tracking a non-base branch:
+  // - origin/<localBranch> proves ownership even after local amends or rebases.
+  // - any other non-base branch (e.g. local topic tracking origin/stacked) must
+  //   not fall through to the ancestry shortcut for origin/<localBranch>.
+  if ((trackRemote === "origin" || trackRemote === ".") && trackMergeR.ok) {
     const mergeRef = trackMergeR.stdout.trim();
     const tracked = mergeRef.startsWith("refs/heads/")
       ? mergeRef.slice("refs/heads/".length)
       : mergeRef.startsWith("refs/")
         ? ""
         : mergeRef;
-    if (tracked && tracked !== baseShort && tracked === localBranch) {
-      return { trackedOriginBranch: tracked, allowAncestorMatchFor: localBranch };
+    if (mergeRef && tracked !== baseShort) {
+      if (trackRemote === "origin" && tracked === localBranch) {
+        return { trackedOriginBranch: tracked, allowAncestorMatchFor: localBranch };
+      }
+      return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
     }
   }
 
-  // Untracked or base-tracking branches only own origin/<localBranch> when
-  // its tip commit is an ancestor of HEAD (e.g. pushed with git push origin).
+  // Only untracked or base-tracking branches use the ancestry shortcut:
+  // own origin/<localBranch> only when its tip commit is an ancestor of HEAD.
   return { trackedOriginBranch: "", allowAncestorMatchFor: localBranch };
 }
 

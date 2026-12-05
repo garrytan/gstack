@@ -872,6 +872,35 @@ describe("fetchGitClaimed — skips the currently checked-out branch", () => {
     }
   });
 
+  test("branch tracking a different non-base origin branch does not hide same-named origin ancestor claim", () => {
+    const { root, clone } = fixtureWithOwnAndRival("topic", "0.1.67.0", "stacked", "0.1.68.0");
+    try {
+      // Local 'topic' is built on origin/topic's commit, but explicitly tracks origin/stacked.
+      git(clone, "config", "branch.topic.remote", "origin");
+      git(clone, "config", "branch.topic.merge", "refs/heads/stacked");
+      const { branches, versions } = readBranchClaims(clone);
+      expect(branches).toContain("origin/topic");
+      expect(versions).toContain("0.1.67.0");
+      expect(branches).toContain("origin/stacked");
+      expect(versions).toContain("0.1.68.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("origin with a differing pushurl (fetch shared, push fork) keeps same-named origin claims", () => {
+    const { root, clone } = fixtureWithOwnAndRival("patch-1", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      git(clone, "remote", "set-url", "--push", "origin", join(root, "fork.git"));
+      const { branches, versions } = readBranchClaims(clone);
+      expect(branches).toContain("origin/patch-1");
+      expect(versions).toContain("0.1.67.0");
+      expect(versions).toContain("0.1.68.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("detached HEAD does not exclude any origin branch", () => {
     const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
     try {
