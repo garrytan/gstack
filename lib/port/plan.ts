@@ -59,7 +59,7 @@ export interface ClassifiedFile {
   strictReasons: string[];
 }
 
-function isCountedSourcePath(p: string, pathsCfg: PortPathsConfig): boolean {
+export function isCountedSourcePath(p: string, pathsCfg: PortPathsConfig): boolean {
   const isTest = matchesAnyGlob(p, pathsCfg.test_globs);
   const isFixture = matchesAnyGlob(p, pathsCfg.fixture_globs);
   const lockGlobs = pathsCfg.lockfile_globs ?? DEFAULT_LOCKFILE_GLOBS;
@@ -106,7 +106,7 @@ export function classifyDiffEntry(
   const excluded = isTest || isFixture || isLockfile;
   const inSourceScope = isPort || isShared || isPortNamed;
   const oldCountedSource = oldP ? isCountedSourcePath(oldP, pathsCfg) : false;
-  const countedSource = (inSourceScope && !excluded) || (oldCountedSource && !excluded);
+  const countedSource = (inSourceScope && !excluded) || oldCountedSource;
   let uncountableBinarySource =
     inSourceScope && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
   let lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
@@ -296,22 +296,29 @@ async function resolveAdapterDeps(
       }
     }
   };
-  if (parsed && typeof parsed === 'object') {
-    const rec = parsed as Record<string, unknown>;
-    if (Array.isArray(rec.edges)) {
-      for (const e of rec.edges) {
-        if (e && typeof e === 'object') {
-          addMappedEdge(String((e as Record<string, unknown>).from ?? ''), String((e as Record<string, unknown>).to ?? ''));
-        }
-      }
+  const failSchema = (msg: string): never => { throw new PortError('PORT_ADAPTER_FAILED', 'commands.deps_cmd ' + msg); };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return failSchema('must return a JSON object with "edges" or "nodes"');
+  const rec = parsed as Record<string, unknown>;
+  const hasEdges = Object.prototype.hasOwnProperty.call(rec, 'edges');
+  const hasNodes = Object.prototype.hasOwnProperty.call(rec, 'nodes');
+  if (!hasEdges && !hasNodes) return failSchema('JSON must declare an "edges" array or "nodes" map');
+  if (hasEdges) {
+    if (!Array.isArray(rec.edges)) return failSchema('"edges" must be an array');
+    for (const e of rec.edges as unknown[]) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)) return failSchema('"edges" entries must be { from, to } objects');
+      const { from: fromVal, to: toVal } = e as Record<string, unknown>;
+      if (typeof fromVal !== 'string' || !fromVal.trim() || typeof toVal !== 'string' || !toVal.trim()) return failSchema('edges require non-empty string "from" and "to"');
+      addMappedEdge(fromVal, toVal);
     }
-    if (rec.nodes && typeof rec.nodes === 'object' && !Array.isArray(rec.nodes)) {
-      for (const [id, info] of Object.entries(rec.nodes as Record<string, unknown>)) {
-        if (!info || typeof info !== 'object') continue;
-        const depsArr = (info as Record<string, unknown>).depends_on;
-        if (Array.isArray(depsArr)) {
-          for (const d of depsArr) addMappedEdge(id, String(d));
-        }
+  }
+  if (hasNodes) {
+    if (!rec.nodes || typeof rec.nodes !== 'object' || Array.isArray(rec.nodes)) return failSchema('"nodes" must be an object map');
+    for (const [id, info] of Object.entries(rec.nodes as Record<string, unknown>)) {
+      if (!info || typeof info !== 'object' || Array.isArray(info)) return failSchema(`nodes["${id}"] must be an object`);
+      const depsArr = (info as Record<string, unknown>).depends_on;
+      if (depsArr !== undefined) {
+        if (!Array.isArray(depsArr) || depsArr.some((d) => typeof d !== 'string')) return failSchema(`nodes["${id}"].depends_on must be a string array`);
+        for (const d of depsArr as string[]) addMappedEdge(id, d);
       }
     }
   }
@@ -516,21 +523,47 @@ function packSccsIntoSlices(
   cutMode: SliceSpec['cut_mode'],
   mergeBase: string,
   trunkRef: string,
-): { slices: SliceSpec[]; oversizedUnits: PlanResult['oversized_units']; oversizedSccs: OversizedScc[] } {
+): {
+  slices: SliceSpec[];
+  oversizedUnits: PlanResult['oversized_units'];
+  oversizedSccs: OversizedScc[];
+  mixedStrictSccs: OversizedScc[];
+} {
   const oversizedUnits: PlanResult['oversized_units'] = [];
   const oversizedSccs: OversizedScc[] = [];
+  const mixedStrictSccs: OversizedScc[] = [];
   for (const comp of sccs) {
     const compLines = comp.reduce((s, id) => s + (units.get(id)?.source_lines ?? 0), 0);
-    if (comp.length > 1 && compLines > cap) {
-      const sortedByLines = [...comp].sort((a, b) => (units.get(a)?.source_lines ?? 0) - (units.get(b)?.source_lines ?? 0));
-      const from = sortedByLines[0]!;
-      const to = [...(edges.get(from) ?? [])].find((d) => comp.includes(d)) ?? sortedByLines[1]!;
-      oversizedSccs.push({
-        members: comp,
-        source_lines: compLines,
-        cap_source_lines: cap,
-        cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the cycle before slicing' },
-      });
+    if (comp.length > 1) {
+      const compSet = new Set(comp);
+      const hasStrict = comp.some((id) => Boolean(units.get(id)?.strict));
+      const hasNonStrict = comp.some((id) => !units.get(id)?.strict);
+      if (hasStrict && hasNonStrict) {
+        let from = comp[0]!;
+        let to = comp[1]!;
+        for (const u of comp) {
+          const uStrict = Boolean(units.get(u)?.strict);
+          const cross = [...(edges.get(u) ?? [])].find((d) => compSet.has(d) && Boolean(units.get(d)?.strict) !== uStrict);
+          if (cross) { from = u; to = cross; break; }
+        }
+        mixedStrictSccs.push({
+          members: comp,
+          source_lines: compLines,
+          cap_source_lines: cap,
+          cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the strict/non-strict dependency cycle before slicing' },
+        });
+      }
+      if (compLines > cap) {
+        const sortedByLines = [...comp].sort((a, b) => (units.get(a)?.source_lines ?? 0) - (units.get(b)?.source_lines ?? 0));
+        const from = sortedByLines[0]!;
+        const to = [...(edges.get(from) ?? [])].find((d) => compSet.has(d)) ?? sortedByLines[1]!;
+        oversizedSccs.push({
+          members: comp,
+          source_lines: compLines,
+          cap_source_lines: cap,
+          cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the cycle before slicing' },
+        });
+      }
     } else if (comp.length === 1 && compLines > cap) {
       oversizedUnits.push({ id: comp[0]!, source_lines: compLines, cap_source_lines: cap });
     }
@@ -586,7 +619,7 @@ function packSccsIntoSlices(
     if (curStrict || curLines >= cap) flushSlice();
   }
   flushSlice();
-  return { slices, oversizedUnits, oversizedSccs };
+  return { slices, oversizedUnits, oversizedSccs, mixedStrictSccs };
 }
 
 export function computeStaticPlannedSlices(opts: {
@@ -672,7 +705,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   if (depRes.warning) loaded.warnings.push(depRes.warning);
 
   const sccs = topoOrderSccs(tarjanScc([...units.keys()], depRes.edges), depRes.edges);
-  const { slices, oversizedUnits, oversizedSccs } = packSccsIntoSlices(
+  const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
     sccs, units, depRes.edges, cap, cutMode, mergeBase, trunkSha,
   );
   attachTestsToPlannedSlices({
@@ -702,6 +735,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     slices,
     oversized_units: oversizedUnits,
     oversized_sccs: oversizedSccs,
+    ...(mixedStrictSccs.length > 0 ? { mixed_strict_sccs: mixedStrictSccs } : {}),
     missing_parity_slices: missingParitySlices,
     uncountable_sources: uncountableSources.sort(),
   };
@@ -724,6 +758,10 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       'uncountable binary source file(s): ' + uncountableSources.join(', '),
       { gateResult: result },
     );
+  }
+  if (mixedStrictSccs.length > 0) {
+    const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
+    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
   }
   if (oversizedSccs.length > 0) {
     throw new PortError(

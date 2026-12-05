@@ -14,7 +14,7 @@ import {
 } from './audit-catalog';
 
 export { extractCaughtBy };
-import { getPortStateDir, parseParityTestSummary } from './check-slice';
+import { getPortStateDir, parityCmdSelectsFiles, parseParityTestSummary } from './check-slice';
 import {
   assertRepoCommandsAllowed,
   assertSafeCandidateCiEvent,
@@ -140,7 +140,9 @@ async function runBaselinePreflight(opts: {
       if (pRes.outputCapExceeded) {
         throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
       }
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw);
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw, {
+        commandSelectsFiles: parityCmdSelectsFiles(parityCmd),
+      });
       if (
         pRes.timedOut ||
         pRes.exitCode !== 0 ||
@@ -294,26 +296,33 @@ function classifyMutantParityResult(
   }
   if (pRes.exitCode !== 0) {
     const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
-    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
+    const parityCmd = loaded.config.commands?.parity_test_cmd;
+    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw, {
+      commandSelectsFiles: parityCmd ? parityCmdSelectsFiles(parityCmd) : true,
+    });
     const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
     const zeroTestsCollected =
       /\b(?:collected\s+0\s+items|no\s+tests?\s+ran|ran\s+0\s+tests?|0\s+tests?\s+ran|running\s+0\s+tests?)\b|\[no\s+test\s+files\]/i.test(
         combined,
       ) ||
       (pRes.exitCode === 5 && summary.failedCases === 0 && !ranAnyTest);
-    const runnerInfraError = /\b(?:ENOENT|EACCES|command not found|unknown option|unrecognized option|invalid option|Cannot find module|ModuleNotFoundError|No such file or directory)\b/i.test(combined);
-    if (
-      !summary.structured &&
-      ((!ranAnyTest && (isCompileFailureOutput(combined) || runnerInfraError)) ||
-        (summary.failedCases === 0 && zeroTestsCollected))
-    ) {
+    const runnerInfraError = /\b(?:ENOENT|EACCES|ENOSPC|command not found|unknown option|unrecognized option|invalid option|Cannot find module|ModuleNotFoundError|No such file or directory|No space left on device|Permission denied)\b/i.test(combined);
+    const explicitFailureLine =
+      /^(?:FAIL|FAILED)\s+\S+|^\(fail\)\s|^---\s+FAIL:\s+\S+|^test\s+\S+\s+\.\.\.\s+FAILED\b|\bAssertionError\b|\bpanicked at\b/m.test(
+        combined,
+      );
+    const hasFailureEvidence = summary.structured
+      ? summary.failedCases > 0
+      : summary.failedCases > 0 ||
+        (!zeroTestsCollected && !isCompileFailureOutput(combined) && !runnerInfraError && explicitFailureLine);
+    if (!hasFailureEvidence) {
       return {
         id: mutant.id,
         file: safeFile,
         status: 'unbuildable',
         duration_ms: Date.now() - startedAt,
         exit_code: pRes.exitCode,
-        detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
+        detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400) || `parity exited ${pRes.exitCode} without test failure evidence`,
       };
     }
     const caughtBy = extractCaughtBy(combined);

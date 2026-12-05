@@ -7,8 +7,16 @@ export interface ParityTestSummary {
   structured: boolean;
 }
 
+export interface ParseParityTestSummaryOpts {
+  commandSelectsFiles?: boolean;
+}
+
+export function parityCmdSelectsFiles(spec: { argv: readonly string[] }): boolean {
+  return spec.argv.some((a) => a.includes('{file}') || a.includes('{files}'));
+}
+
 const RUNNER_SIGNAL_RE =
-  /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|error)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
+  /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|error)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
 
 const ZERO_TEST_RE =
   /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
@@ -24,6 +32,8 @@ function parseStrictNonNegInt(raw: unknown, fallback: number): number | null {
 }
 
 function extractStructuredReport(stdoutText: string, stderrText: string): Record<string, unknown> | null {
+  // Never let pure JSON stdout mask contradictory test-runner or zero-test output on stderr.
+  if (stderrText && (RUNNER_SIGNAL_RE.test(stderrText) || ZERO_TEST_RE.test(stderrText))) return null;
   if (stdoutText.startsWith('{') && stdoutText.endsWith('}')) {
     try {
       const parsed = JSON.parse(stdoutText);
@@ -59,6 +69,7 @@ function extractStructuredReport(stdoutText: string, stderrText: string): Record
 function parseStructuredSummary(
   jsonObj: Record<string, unknown>,
   requestedFiles: readonly string[],
+  allowSingleFileFallback: boolean,
 ): ParityTestSummary {
   const passed = parseStrictNonNegInt(jsonObj.passed_cases ?? jsonObj.passed, 0);
   const skipped = parseStrictNonNegInt(jsonObj.skipped_cases ?? jsonObj.skipped, 0);
@@ -73,7 +84,7 @@ function parseStructuredSummary(
   }
   const filesExecuted = Array.isArray(jsonObj.files_executed)
     ? jsonObj.files_executed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-    : requestedFiles.length <= 1
+    : allowSingleFileFallback && requestedFiles.length <= 1
       ? [...requestedFiles]
       : [];
   return {
@@ -86,41 +97,95 @@ function parseStructuredSummary(
   };
 }
 
-function parseCargoOutput(text: string, requestedFiles: readonly string[]): ParityTestSummary | null {
-  const cargoLineRe = /^test result:\s+\S+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored/i;
-  const runningRe = /^\s*Running\s+(?:unittests\s+)?([^\s()]+\.rs)\b/;
-  let foundAny = false;
-  let sawRunningHeader = false;
-  let currentFile: string | null = null;
-  const executedFiles = new Set<string>();
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
+interface CargoStreamScan {
+  headers: Array<string | null>;
+  results: Array<{ p: number; f: number; s: number }>;
+  interleavedFiles: string[];
+}
 
-  for (const rawLine of text.split(/\r?\n/)) {
+function scanCargoStream(stream: string): CargoStreamScan {
+  const cargoLineRe = /^test result:\s+\S+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored/i;
+  const runningRe = /^\s*Running\s+(?:(?:unittests|benches)\s+)?([^\s()]+\.rs)\b/;
+  const docTestsRe = /^\s*Doc-tests\s+\S+/;
+  const headers: Array<string | null> = [];
+  const results: Array<{ p: number; f: number; s: number }> = [];
+  const interleavedFiles = new Set<string>();
+  let currentFile: string | null = null;
+  for (const rawLine of stream.split(/\r?\n/)) {
     const rm = runningRe.exec(rawLine);
     if (rm) {
-      sawRunningHeader = true;
       currentFile = normHeader(rm[1]!);
+      headers.push(currentFile);
+      continue;
+    }
+    if (docTestsRe.test(rawLine)) {
+      currentFile = null;
+      headers.push(null);
       continue;
     }
     const cm = cargoLineRe.exec(rawLine.trim());
     if (cm) {
-      foundAny = true;
       const p = Number.parseInt(cm[1]!, 10);
       const f = Number.parseInt(cm[2]!, 10);
       const s = Number.parseInt(cm[3]!, 10);
-      passed += p;
-      failed += f;
-      skipped += s;
-      if (currentFile && p + f + s > 0) executedFiles.add(currentFile);
+      results.push({ p, f, s });
+      if (currentFile && p + f + s > 0) interleavedFiles.add(currentFile);
       currentFile = null;
     }
   }
-  if (!foundAny) return null;
-  const filesExecuted = sawRunningHeader
+  return { headers, results, interleavedFiles: [...interleavedFiles] };
+}
+
+function parseCargoOutput(
+  stdoutText: string,
+  stderrText: string,
+  requestedFiles: readonly string[],
+  allowSingleFileFallback: boolean,
+): ParityTestSummary | null {
+  const outScan = scanCargoStream(stdoutText);
+  const errScan = stderrText ? scanCargoStream(stderrText) : { headers: [], results: [], interleavedFiles: [] };
+  const allResults = [...outScan.results, ...errScan.results];
+  if (allResults.length === 0) return null;
+
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+  for (const r of allResults) {
+    passed += r.p;
+    failed += r.f;
+    skipped += r.s;
+  }
+
+  const sawHeader = outScan.headers.length > 0 || errScan.headers.length > 0;
+  const executedFiles = new Set<string>();
+  if (outScan.headers.length > 0 && outScan.results.length > 0) {
+    for (const f of outScan.interleavedFiles) executedFiles.add(f);
+  }
+  if (errScan.headers.length > 0 && errScan.results.length > 0) {
+    for (const f of errScan.interleavedFiles) executedFiles.add(f);
+  }
+  // Real Cargo writes Running/Doc-tests headers to stderr and test result lines to stdout in 1:1 order.
+  if (errScan.headers.length > 0 && errScan.results.length === 0 && outScan.headers.length === 0 && outScan.results.length > 0) {
+    if (errScan.headers.length === outScan.results.length) {
+      for (let i = 0; i < outScan.results.length; i++) {
+        const hdr = errScan.headers[i];
+        const r = outScan.results[i]!;
+        if (hdr && r.p + r.f + r.s > 0) executedFiles.add(hdr);
+      }
+    }
+  } else if (outScan.headers.length > 0 && outScan.results.length === 0 && errScan.headers.length === 0 && errScan.results.length > 0) {
+    if (outScan.headers.length === errScan.results.length) {
+      for (let i = 0; i < errScan.results.length; i++) {
+        const hdr = outScan.headers[i];
+        const r = errScan.results[i]!;
+        if (hdr && r.p + r.f + r.s > 0) executedFiles.add(hdr);
+      }
+    }
+  }
+
+  const filesExecuted = sawHeader
     ? [...executedFiles]
-    : requestedFiles.length <= 1
+    : allowSingleFileFallback && requestedFiles.length <= 1
       ? [...requestedFiles]
       : [];
   return {
@@ -196,26 +261,89 @@ function parseRunnerSummaryLines(text: string, resolvedFiles: string[]): ParityT
   };
 }
 
+function parseUnittestOutput(
+  text: string,
+  exitCode: number | null,
+  resolvedFiles: string[],
+): ParityTestSummary | null {
+  const ranMatch = /^Ran\s+([1-9]\d*)\s+tests?\b/im.exec(text);
+  if (!ranMatch) return null;
+  const count = Number.parseInt(ranMatch[1]!, 10);
+  const afterRan = text.slice(ranMatch.index + ranMatch[0].length);
+  const statusMatch = /^(OK|FAILED)(?:\s*\(([^)]*)\))?\s*$/m.exec(afterRan);
+  if (!statusMatch) {
+    if (exitCode === 0) {
+      return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: 0, failedCases: 0, structured: false };
+    }
+    return { filesExecuted: resolvedFiles, executedCases: count, passedCases: 0, skippedCases: 0, failedCases: count, structured: false };
+  }
+  const status = statusMatch[1]!;
+  const details = statusMatch[2]?.trim() ?? '';
+  let skipped = 0;
+  let failed = 0;
+  let unknownDetail = false;
+  if (details) {
+    for (const part of details.split(',')) {
+      const m = /^\s*([a-z][a-z\s_-]*?)\s*=\s*(\d+)\s*$/i.exec(part);
+      if (!m) {
+        unknownDetail = true;
+        continue;
+      }
+      const key = m[1]!.trim().toLowerCase();
+      const val = Number.parseInt(m[2]!, 10);
+      if (key === 'skipped' || key === 'expected failures') skipped += val;
+      else if (key === 'failures' || key === 'errors' || key === 'unexpected successes') failed += val;
+      else unknownDetail = true;
+    }
+  }
+  if (unknownDetail) {
+    return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: skipped, failedCases: Math.max(failed, 1), structured: false };
+  }
+  if (status === 'FAILED' || exitCode !== 0) {
+    const effectiveFailed = failed > 0 ? failed : Math.max(1, count - skipped);
+    const passed = Math.max(0, count - skipped - effectiveFailed);
+    return {
+      filesExecuted: resolvedFiles,
+      executedCases: Math.max(count, passed + skipped + effectiveFailed),
+      passedCases: passed,
+      skippedCases: skipped,
+      failedCases: effectiveFailed,
+      structured: false,
+    };
+  }
+  const passed = Math.max(0, count - skipped - failed);
+  return {
+    filesExecuted: resolvedFiles,
+    executedCases: Math.max(count, passed + skipped + failed),
+    passedCases: passed,
+    skippedCases: skipped,
+    failedCases: failed,
+    structured: false,
+  };
+}
+
 export function parseParityTestSummary(
   stdoutRaw: Buffer,
   exitCode: number | null,
   requestedFiles: readonly string[],
   stderrRaw?: Buffer,
+  opts?: ParseParityTestSummaryOpts,
 ): ParityTestSummary {
+  const allowSingleFileFallback = opts?.commandSelectsFiles !== false;
   const stdoutText = stdoutRaw.toString('utf8').trim();
   const stderrText = stderrRaw ? stderrRaw.toString('utf8').trim() : '';
   const jsonObj = extractStructuredReport(stdoutText, stderrText);
-  if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles);
+  if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles, allowSingleFileFallback);
 
   const text = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
 
-  // 1. Cargo multi-binary format (pairs Running <file>.rs with each test result line).
-  const cargo = parseCargoOutput(text, requestedFiles);
+  // 1. Cargo multi-binary format (pairs Running <file>.rs with each test result line across streams).
+  const cargo = parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback);
   if (cargo) return cargo;
 
   const fileHeaders = collectExecutedFileHeaders(text);
   const resolvedFiles =
-    fileHeaders.length > 0 ? fileHeaders : requestedFiles.length <= 1 ? [...requestedFiles] : [];
+    fileHeaders.length > 0 ? fileHeaders : allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [];
 
   // 2. Go verbose case-level events (checked before generic text to avoid log-line interference).
   const goVerbosePass = [...text.matchAll(/^---\s+PASS:\s+\S+/gm)].length;
@@ -254,19 +382,9 @@ export function parseParityTestSummary(
     };
   }
 
-  // 6. Python unittest / generic "Ran N tests" (N > 0).
-  const ranMatch = /\bran\s+([1-9]\d*)\s+tests?\b/i.exec(text);
-  if (ranMatch) {
-    const count = Number.parseInt(ranMatch[1]!, 10);
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: count,
-      passedCases: exitCode === 0 ? count : 0,
-      skippedCases: 0,
-      failedCases: exitCode === 0 ? 0 : count,
-      structured: false,
-    };
-  }
+  // 6. Python unittest ("Ran N tests" + OK/FAILED outcome counts).
+  const unittest = parseUnittestOutput(text, exitCode, resolvedFiles);
+  if (unittest) return unittest;
 
   // 7. Jest single-line PASS fallback.
   const jestPass = exitCode === 0 ? [...text.matchAll(/^\s*PASS\s+\S+/gm)].length : 0;

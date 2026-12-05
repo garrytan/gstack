@@ -241,6 +241,7 @@ export interface PlanResult {
   slices: SliceSpec[];
   oversized_units: Array<{ id: string; source_lines: number; cap_source_lines: number }>;
   oversized_sccs: OversizedScc[];
+  mixed_strict_sccs?: OversizedScc[];
   missing_parity_slices: string[];
   uncountable_sources: string[];
   written_path?: string;

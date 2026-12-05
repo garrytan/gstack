@@ -167,7 +167,7 @@ function stripBranchPrefix(ref: string): string {
     .replace(/^origin\//, '');
 }
 
-function resolveOpenSlices(
+export function resolveOpenSlices(
   repoRoot: string,
   loaded: LoadedPortConfig,
   opts: { openPrsFile?: string; openSourceMode?: 'auto' | 'local_branches' | 'none' },
@@ -210,12 +210,13 @@ function resolveOpenSlices(
       stripBranchPrefix(loaded.config.trunk_branch),
       stripBranchPrefix(loaded.config.base_branch),
     ]);
-    const branches = r.ok
-      ? r.stdout
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter((b) => Boolean(b) && !excludedBranches.has(b))
-      : [];
+    if (!r.ok || /ignoring broken ref/i.test(r.stderr)) {
+      return { count: null, source: 'unknown' };
+    }
+    const branches = r.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((b) => Boolean(b) && !excludedBranches.has(b));
     return { count: branches.length, source: 'local_branches' };
   }
 
@@ -274,12 +275,14 @@ function computeRemainingGap(
   diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
-): StatusResult['gap'] {
+): { gap: StatusResult['gap']; distinctSourceLines: number } {
   const gap: StatusResult['gap'] = {
     port_paths: { files: 0, source_lines: 0, total_lines: 0 },
     port_named_globs: { files: 0, source_lines: 0, total_lines: 0 },
     shared_paths: { files: 0, source_lines: 0, total_lines: 0 },
   };
+  let distinctSourceLines = 0;
+  const seenSourcePaths = new Set<string>();
   const lineMode = loaded.limits.line_count_mode;
   const countLines = (oid: string) => countBlobLines(repoRoot, oid);
   for (const entry of diffEntries) {
@@ -308,8 +311,12 @@ function computeRemainingGap(
       gap.shared_paths.total_lines += totalL;
       if (cls.countedSource) gap.shared_paths.source_lines += cls.lines;
     }
+    if ((isPort || isPortNamed || isShared) && cls.countedSource && !seenSourcePaths.has(entry.path)) {
+      seenSourcePaths.add(entry.path);
+      distinctSourceLines += cls.lines;
+    }
   }
-  return gap;
+  return { gap, distinctSourceLines };
 }
 
 export function runStatus(opts: RunStatusOpts): StatusResult {
@@ -325,12 +332,12 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const gap = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree);
+  const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree);
 
   const sliceProgress = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
   const slicesPlanned = sliceProgress.length;
   const slicesLanded = sliceProgress.filter((s) => s.landed).length;
-  const totalGapSourceLines = gap.port_paths.source_lines + gap.port_named_globs.source_lines + gap.shared_paths.source_lines;
+  const totalGapSourceLines = distinctSourceLines;
   const estimatedByLines = totalGapSourceLines > 0
     ? Math.ceil(totalGapSourceLines / loaded.limits.cap_source_lines)
     : 0;

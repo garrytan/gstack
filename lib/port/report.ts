@@ -69,7 +69,18 @@ export function sanitizeValue<T>(value: T, opts: { publicSafe?: boolean; repoRoo
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = sanitizeValue(v, opts);
+      let safeKey = sanitizeText(k, opts);
+      if (Object.prototype.hasOwnProperty.call(out, safeKey)) {
+        let idx = 2;
+        while (Object.prototype.hasOwnProperty.call(out, `${safeKey}#${idx}`)) idx++;
+        safeKey = `${safeKey}#${idx}`;
+      }
+      Object.defineProperty(out, safeKey, {
+        value: sanitizeValue(v, opts),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out as T;
   }
@@ -181,6 +192,12 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     lines.push('', 'Oversized Dependency Cycles (SCC):');
     for (const scc of res.oversized_sccs) {
       lines.push(`- [${scc.members.join(', ')}] (${scc.source_lines} > ${scc.cap_source_lines}): cycle_break ${scc.cycle_break.from} -> ${scc.cycle_break.to} (${scc.cycle_break.suggestion})`);
+    }
+  }
+  if (res.mixed_strict_sccs && res.mixed_strict_sccs.length > 0) {
+    lines.push('', 'Mixed Strict/Non-Strict Dependency Cycles (SCC):');
+    for (const scc of res.mixed_strict_sccs) {
+      lines.push(`- [${scc.members.join(', ')}]: cycle_break ${scc.cycle_break.from} -> ${scc.cycle_break.to} (${scc.cycle_break.suggestion})`);
     }
   }
   if (res.oversized_units.length > 0) {

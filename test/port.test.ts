@@ -8,7 +8,8 @@ import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice
 import { assertSafeCandidateCiEvent, enforceBunIsolation, redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
 import { diffGapRows } from '../lib/port/gap-rows';
 import { globMatch, listWorktrees } from '../lib/port/git';
-import { formatFooter, renderCheckSliceText } from '../lib/port/report';
+import { formatFooter, renderCheckSliceText, sanitizeValue } from '../lib/port/report';
+import { resolveOpenSlices } from '../lib/port/status';
 import { PORT_RESULT_CODES } from '../lib/result-codes-port';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -709,8 +710,8 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     writeFileRel(repo, 'crates/math.ts', 'export function add(a: number, b: number) { return a + b; }\nexport function mul(a: number, b: number) { return a * b; }\n');
     writeFileRel(repo, 'tests/math.test.ts', `
 import { add, mul } from '../crates/math';
-if (add(2, 3) !== 5) { console.error('tests/math.test.ts failed add'); process.exit(1); }
-if (mul(2, 3) !== 6) { console.error('tests/math.test.ts failed mul'); process.exit(1); }
+if (add(2, 3) !== 5) { console.error('FAIL tests/math.test.ts failed add'); process.exit(1); }
+if (mul(2, 3) !== 6) { console.error('FAIL tests/math.test.ts failed mul'); process.exit(1); }
 console.log(JSON.stringify({ files_executed: ['tests/math.test.ts'], executed_cases: 2, passed_cases: 2, skipped_cases: 0, failed_cases: 0 }));
 `);
     writeFileRel(repo, '.gstack/mutants.json', JSON.stringify({
@@ -2072,7 +2073,7 @@ test('parses valid json', () => {
           argv: [
             'bun',
             '-e',
-            'const f = process.argv[1]; const src = require("fs").readFileSync("crates/x.ts","utf8"); if (f.endsWith("t2.test.ts") && src.includes("x = 2")) { console.error("t2 failed"); process.exit(1); } console.log(f + ":"); console.log("1 pass"); console.log("0 fail");',
+            'const f = process.argv[1]; const src = require("fs").readFileSync("crates/x.ts","utf8"); if (f.endsWith("t2.test.ts") && src.includes("x = 2")) { console.error("FAIL " + f); console.error("0 pass"); console.error("1 fail"); process.exit(1); } console.log(f + ":"); console.log("1 pass"); console.log("0 fail");',
             '{file}',
           ],
         },
@@ -2658,7 +2659,7 @@ test('parses valid json', () => {
     expect(isoC[2]?.startsWith('--config=')).toBe(true);
 
     // B.4: --public-safe sanitizes text-mode renderers and footers
-    const fakeRoot = '/tmp/secret-workspace';
+    const fakeRoot = path.resolve(os.tmpdir(), 'secret-workspace');
     const rendered = renderCheckSliceText(
       {
         head_ref: 'feat/@victim-<script>x</script>',
@@ -3021,6 +3022,282 @@ test('parses valid json', () => {
     expect(byId.get('m-symlink')).toBe('stale');
     expect(byId.get('m-pytest5')).toBe('unbuildable');
     expect(audJ.caught).toBe(0);
+  }, 45_000);
+
+  test('review regressions C: Cargo split streams, unittest skips, JSON+stderr, audit evidence, headerless selector, CI parity cmd, key redaction, merge-base, rename, deleted parity, status ref/overlap, deps schema, mixed-strict SCC', () => {
+    // #1: Real Cargo writes Running headers on stderr and test result lines on stdout
+    const cargoSingle = parseParityTestSummary(
+      Buffer.from('\nrunning 1 test\ntest t_add ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'),
+      0,
+      ['tests/parity.rs'],
+      Buffer.from('    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s\n     Running tests/parity.rs (target/debug/deps/parity-abc)\n'),
+    );
+    expect(cargoSingle.filesExecuted).toEqual(['tests/parity.rs']);
+    expect(cargoSingle.passedCases).toBe(1);
+
+    const cargoMulti = parseParityTestSummary(
+      Buffer.from([
+        'running 0 tests',
+        'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        'running 2 tests',
+        'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        'running 0 tests',
+        'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        'running 1 test',
+        'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+      ].join('\n')),
+      0,
+      ['tests/a.rs', 'tests/b.rs'],
+      Buffer.from([
+        '     Running unittests src/lib.rs (target/debug/deps/demo-1)',
+        '     Running tests/a.rs (target/debug/deps/a-2)',
+        '     Running tests/b.rs (target/debug/deps/b-3)',
+        '   Doc-tests demo',
+      ].join('\n')),
+    );
+    expect(cargoMulti.filesExecuted).toEqual(['tests/a.rs']);
+    expect(cargoMulti.passedCases).toBe(3);
+
+    // #3: Python unittest OK (skipped=1) must earn 0 passes and record skippedCases=1
+    const uniSkip = parseParityTestSummary(
+      Buffer.from(''),
+      0,
+      ['tests/test_parity.py'],
+      Buffer.from('s\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK (skipped=1)\n'),
+    );
+    expect(uniSkip.executedCases).toBe(1);
+    expect(uniSkip.passedCases).toBe(0);
+    expect(uniSkip.skippedCases).toBe(1);
+    const uniPass = parseParityTestSummary(
+      Buffer.from(''),
+      0,
+      ['tests/test_parity.py'],
+      Buffer.from('..\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n'),
+    );
+    expect(uniPass.executedCases).toBe(2);
+    expect(uniPass.passedCases).toBe(2);
+    expect(uniPass.skippedCases).toBe(0);
+
+    // #4: Pure JSON stdout cannot override contradictory runner output on stderr
+    const jsonMasked = parseParityTestSummary(
+      Buffer.from(JSON.stringify({ files_executed: ['tests/a.test.ts'], executed_cases: 1, passed_cases: 1, skipped_cases: 0, failed_cases: 0 })),
+      0,
+      ['tests/a.test.ts'],
+      Buffer.from('tests/a.test.ts:\n(skip) skipped case\n 0 pass\n 1 skip\n 0 fail\n'),
+    );
+    expect(jsonMasked.structured).toBe(false);
+    expect(jsonMasked.passedCases).toBe(0);
+    expect(jsonMasked.skippedCases).toBe(1);
+
+    // #6: Headerless single-file fallback does NOT credit unselected file when command has no {file}/{files}
+    const unselected = parseParityTestSummary(
+      Buffer.from('1 passed in 0.01s\n'),
+      0,
+      ['tests/parity_target.py'],
+      undefined,
+      { commandSelectsFiles: false },
+    );
+    expect(unselected.passedCases).toBe(1);
+    expect(unselected.filesExecuted).toEqual([]);
+
+    // #8: sanitizeValue redacts object keys as well as values (e.g. gap_cmd extra_columns)
+    const fakeSecretKey = 'ghp_' + 'AbCdEf0123456789AbCdEf0123456789AbCd';
+    const scrubbedObj = sanitizeValue(
+      { extra_columns: { [fakeSecretKey]: 'ok', '@victim': 'val', '<script>x</script>': 'y' } },
+      { publicSafe: true },
+    );
+    const serializedScrub = JSON.stringify(scrubbedObj);
+    expect(serializedScrub).not.toContain(fakeSecretKey);
+    expect(serializedScrub).not.toContain('<script>');
+    expect(serializedScrub).toContain('`@victim`');
+
+    // #2 + #7 + #9 + #10: check-slice regressions in one scratch repo
+    const cs = initBaseRepo();
+    writeFileRel(cs.repo, 'crates/math.rs', 'pub fn add(a: i32, b: i32) -> i32 { a + b }\n');
+    writeFileRel(cs.repo, 'tests/math.test.ts', 'export const m = 1;\n');
+    writeFileRel(cs.repo, 'tests/obsolete.test.ts', 'export const o = 1;\n');
+    writeFileRel(cs.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], test_globs: ['tests/**/*.test.ts'], fixture_globs: ['fixtures/**'] },
+      ci_parity: { globs: ['tests/**/*.test.ts'], require_per_slice: true },
+      commands: {
+        parity_test_cmd: { argv: ['bun', '-e', 'console.log(process.argv[1] + ":"); console.log("(pass) ok"); console.log("1 pass"); console.log("0 fail");', '{file}'] },
+      },
+    }));
+    commitAll(cs.repo, 'base cs');
+
+    // #2: Deleting an obsolete CI parity test file passes BOTH static check-slice and --run-parity
+    git(cs.repo, ['checkout', '-q', '-b', 'slice/delete-obsolete-test']);
+    git(cs.repo, ['rm', '-q', 'tests/obsolete.test.ts']);
+    commitAll(cs.repo, 'remove obsolete parity test');
+    const delTestStatic = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: cs.repo, stateRoot: cs.stateRoot });
+    expect(delTestStatic.status).toBe(0);
+    const delTestParity = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'], {
+      cwd: cs.repo,
+      stateRoot: cs.stateRoot,
+    });
+    expect(delTestParity.status).toBe(0);
+
+    // #10: Renaming counted source crates/math.rs -> fixtures/math.rs still requires parity for removed source
+    git(cs.repo, ['checkout', '-q', 'main']);
+    git(cs.repo, ['rm', '-q', 'tests/math.test.ts']);
+    commitAll(cs.repo, 'drop math test');
+    git(cs.repo, ['checkout', '-q', '-b', 'slice/rename-to-fixture']);
+    fs.mkdirSync(path.join(cs.repo, 'fixtures'), { recursive: true });
+    git(cs.repo, ['mv', 'crates/math.rs', 'fixtures/math.rs']);
+    commitAll(cs.repo, 'rename source to excluded fixture');
+    const renFix = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: cs.repo, stateRoot: cs.stateRoot });
+    expect(renFix.status).toBe(1);
+    expect(JSON.parse(renFix.stdout).error.code).toBe('PORT_SLICE_MISSING_PARITY');
+
+    // #7: --ci --run-parity with required parity files and NO base parity_test_cmd fails closed (PORT_CONFIG_INVALID)
+    git(cs.repo, ['checkout', '-q', 'main']);
+    writeFileRel(cs.repo, 'tests/math.test.ts', 'export const m = 1;\n');
+    writeFileRel(cs.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], test_globs: ['tests/**/*.test.ts'] },
+      ci_parity: { globs: ['tests/**/*.test.ts'], require_per_slice: true },
+    }));
+    commitAll(cs.repo, 'base without parity_test_cmd but requiring parity');
+    git(cs.repo, ['checkout', '-q', '-b', 'slice/needs-runner']);
+    writeFileRel(cs.repo, 'crates/math.rs', 'pub fn add(a: i32, b: i32) -> i32 { a + b + 0 }\n');
+    commitAll(cs.repo, 'edit math');
+    const noRunnerCi = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'], {
+      cwd: cs.repo,
+      stateRoot: cs.stateRoot,
+    });
+    expect(noRunnerCi.status).toBe(2);
+    expect(JSON.parse(noRunnerCi.stdout).error.code).toBe('PORT_CONFIG_INVALID');
+
+    // #9: Unrelated orphan branch (no merge-base) fails closed with PORT_SHALLOW_CLONE
+    git(cs.repo, ['checkout', '-q', '--orphan', 'slice/orphan']);
+    git(cs.repo, ['rm', '-rf', '-q', '.']);
+    writeFileRel(cs.repo, 'README.md', 'orphan\n');
+    commitAll(cs.repo, 'orphan commit');
+    const orphanRes = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: cs.repo, stateRoot: cs.stateRoot });
+    expect(orphanRes.status).toBe(2);
+    expect(JSON.parse(orphanRes.stdout).error.code).toBe('PORT_SHALLOW_CLONE');
+
+    // #5: Audit classifies unexplained nonzero exits (silent exit 2, ENOSPC) as unbuildable, NOT caught
+    const au = initBaseRepo();
+    writeFileRel(au.repo, 'crates/a.rs', 'pub fn a() -> i32 { 1 }\n');
+    writeFileRel(au.repo, 'tests/a.test.ts', 'export const t = 1;\n');
+    writeFileRel(au.repo, '.gstack/mutants.json', JSON.stringify({
+      mutants: [
+        { id: 'm-silent', file: 'crates/a.rs', find: '1', replace: '2' },
+        { id: 'm-enospc', file: 'crates/a.rs', find: '1', replace: '3' },
+      ],
+    }));
+    writeFileRel(au.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], test_globs: ['tests/**/*.test.ts'] },
+      ci_parity: { globs: ['tests/**/*.test.ts'] },
+      audit: { mutants_file: '.gstack/mutants.json' },
+      commands: {
+        parity_test_cmd: {
+          argv: [
+            'bun',
+            '-e',
+            'const id = process.env.GSTACK_PORT_MUTANT_ID; if (id === "m-silent") process.exit(2); if (id === "m-enospc") { console.error("No space left on device"); process.exit(1); } console.log("tests/a.test.ts:"); console.log("(pass) ok"); console.log("1 pass"); console.log("0 fail");',
+          ],
+        },
+      },
+    }));
+    commitAll(au.repo, 'audit unexplained exit base');
+    const auUnexp = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: au.repo, stateRoot: au.stateRoot });
+    expect(auUnexp.status).toBe(4);
+    const auUnexpJ = JSON.parse(auUnexp.stdout).result;
+    expect(auUnexpJ.caught).toBe(0);
+    expect(auUnexpJ.unbuildable).toBe(2);
+
+    // #12 + #13: plan rejects null/invalid deps_cmd schema AND mixed-strict dependency cycles
+    const pl = initBaseRepo();
+    writeFileRel(pl.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map: [
+        { id: 'ordinary', paths: ['src/ordinary.ts'] },
+        { id: 'strict-mod', paths: ['src/strict.ts'], strict: true },
+      ],
+      commands: { deps_cmd: { argv: ['bun', '-e', 'console.log("null")'] } },
+    }));
+    commitAll(pl.repo, 'plan null deps base');
+    git(pl.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(pl.repo, 'src/ordinary.ts', 'export const a = 1;\n');
+    writeFileRel(pl.repo, 'src/strict.ts', 'export const b = 2;\n');
+    commitAll(pl.repo, 'trunk two files');
+    const nullDeps = runPort(['plan', '--allow-repo-commands', '--json'], { cwd: pl.repo, stateRoot: pl.stateRoot });
+    expect(nullDeps.status).toBe(3);
+    expect(JSON.parse(nullDeps.stdout).error.code).toBe('PORT_ADAPTER_FAILED');
+
+    // Now configure a mixed-strict cycle (ordinary <-> strict-mod) under cap -> PORT_SLICE_STRICT_MIXED with cycle_break
+    git(pl.repo, ['checkout', '-q', 'main']);
+    writeFileRel(pl.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map: [
+        { id: 'ordinary', paths: ['src/ordinary.ts'], depends_on: ['strict-mod'] },
+        { id: 'strict-mod', paths: ['src/strict.ts'], strict: true, depends_on: ['ordinary'] },
+      ],
+      limits: { cap_source_lines: 100 },
+    }));
+    commitAll(pl.repo, 'mixed strict cycle config');
+    const mixedScc = runPort(['plan', '--json'], { cwd: pl.repo, stateRoot: pl.stateRoot });
+    expect(mixedScc.status).toBe(1);
+    const mixedSccJ = JSON.parse(mixedScc.stdout);
+    expect(mixedSccJ.error.code).toBe('PORT_SLICE_STRICT_MIXED');
+    expect(mixedSccJ.result.mixed_strict_sccs?.length).toBe(1);
+
+    // #14: status does NOT double-count files matching both port_paths and shared_paths
+    const st = initBaseRepo();
+    writeFileRel(st.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'], shared_paths: ['src/shared/**'] },
+      limits: { cap_source_lines: 5, gap_warn_slices: 2 },
+    }));
+    commitAll(st.repo, 'overlap status base');
+    git(st.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(st.repo, 'src/shared/core.ts', 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    commitAll(st.repo, '5-line overlapping file');
+    const stOverlap = runPort(['status', '--open-source', 'none', '--json'], { cwd: st.repo, stateRoot: st.stateRoot });
+    expect(stOverlap.status).toBe(0);
+    const stOverlapJ = JSON.parse(stOverlap.stdout).result;
+    expect(stOverlapJ.gap.port_paths.source_lines).toBe(5);
+    expect(stOverlapJ.gap.shared_paths.source_lines).toBe(5);
+    expect(stOverlapJ.unlanded_slices).toBe(1);
+
+    // #11: Failed git for-each-ref (non-git dir OR broken slice ref) returns open_slices=null, source=unknown, open_cap_cleared=false
+    const nonGit = makeTempDir('gstack-port-nongit-');
+    const failedEnum = resolveOpenSlices(
+      nonGit,
+      {
+        trunkRef: 'port/main',
+        baseRef: 'main',
+        config: { trunk_branch: 'port/main', base_branch: 'main' },
+      } as Parameters<typeof resolveOpenSlices>[1],
+      { openSourceMode: 'local_branches' },
+    );
+    expect(failedEnum).toEqual({ count: null, source: 'unknown' });
+    fs.mkdirSync(path.join(st.repo, '.git', 'refs', 'heads', 'slice'), { recursive: true });
+    fs.writeFileSync(path.join(st.repo, '.git', 'refs', 'heads', 'slice', 'broken'), 'not-a-valid-oid\n');
+    const stBrokenRef = runPort(['status', '--open-source', 'local_branches', '--json'], { cwd: st.repo, stateRoot: st.stateRoot });
+    expect(stBrokenRef.status).toBe(0);
+    const stBrokenJ = JSON.parse(stBrokenRef.stdout).result;
+    expect(stBrokenJ.open_slices).toBeNull();
+    expect(stBrokenJ.open_source).toBe('unknown');
+    expect(stBrokenJ.open_cap_cleared).toBe(false);
   }, 45_000);
 });
 

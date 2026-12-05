@@ -334,7 +334,7 @@ export function associateTestsToTargets(opts: {
       }
     }
     for (const f of t.alreadyIncludedFiles ?? []) {
-      if (ciParityGlobs.length > 0 && matchesAnyGlob(f, ciParityGlobs)) {
+      if (treeEntries.has(f) && ciParityGlobs.length > 0 && matchesAnyGlob(f, ciParityGlobs)) {
         pSet.add(f);
         markStemCovered(t, f);
       }
