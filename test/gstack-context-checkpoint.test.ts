@@ -617,4 +617,1001 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(restored.stdout).toContain('--- END-CHECKPOINT-(escaped) ---');
     expect(restored.stdout).toContain('REAL_TAIL');
   });
+
+  test('carry-forward: Day 1 active decisions, reversals, and open promises survive a Day 3 non-code Q&A stub checkpoint through Day 8 restore', () => {
+    const repo = initRepo('carry-qa', { origin: 'https://github.com/acme/carry-qa.git', branch: 'main' });
+
+    // Day 1: rich working checkpoint with binding active decisions, reversals, and open promises
+    const day1Body = [
+      '## Working on: Adapter error boundary',
+      '',
+      '### Active Decisions',
+      '- Never modify caller renderer; wrap output at the adapter layer only.',
+      '- Validate JSON schema strictly before forwarding.',
+      '',
+      '### Reversals / Do-Not-Repeat',
+      '- ~~Mutate caller AST directly~~ -> Wrap adapter output (breaks downstream snapshots)',
+      '',
+      '### Open Promises / Next Step',
+      '1. Open. Update README with adapter configuration table (path assumed)',
+      '2. Open. Add unit tests for malformed payloads (code read)',
+      '',
+      '### Workspace',
+      '- Branch: `main`',
+      '- Key files: `app.ts`',
+      '',
+    ].join('\n');
+    const day1 = runHelper(['save'], repo, {
+      input: day1Body,
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-100000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const day1File = day1.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(day1.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+
+    // Day 3: short non-code Q&A session (HEAD unchanged, 0 modified files) saves a stub checkpoint
+    const day3Stub = [
+      '## Working on: Answering scheduling question',
+      '',
+      '### Active Decisions',
+      '- None.',
+      '',
+      '### Reversals / Do-Not-Repeat',
+      '- None.',
+      '',
+      '### Open Promises / Next Step',
+      '1. Open. Wait for reviewer reply on staging window',
+      '',
+      '### Workspace',
+      '- Branch: `main`',
+      '- Key files: none',
+      '',
+    ].join('\n');
+    const day3 = runHelper(['save'], repo, {
+      input: day3Stub,
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-140000' },
+    });
+    expect(day3.status, day3.stderr).toBe(0);
+    const day3File = day3.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(day3.stdout).toContain(`CARRIED_FORWARD_FROM=${day1File}`);
+
+    const day3OnDisk = fs.readFileSync(day3File, 'utf-8');
+    expect(day3OnDisk).toContain('Never modify caller renderer; wrap output at the adapter layer only.');
+    expect(day3OnDisk).toContain('Validate JSON schema strictly before forwarding.');
+    expect(day3OnDisk).toContain('~~Mutate caller AST directly~~ -> Wrap adapter output');
+    expect(day3OnDisk).toContain('1. Open. Wait for reviewer reply on staging window');
+    expect(day3OnDisk).toContain('2. Open. Update README with adapter configuration table (path assumed)');
+    expect(day3OnDisk).toContain('3. Open. Add unit tests for malformed payloads (code read)');
+
+    // Day 8: restore loads Day 3 and still has all Day 1 decisions, reversals, and open promises
+    const day8 = runHelper(['restore'], repo);
+    expect(day8.status, day8.stderr).toBe(0);
+    expect(day8.stdout).toContain(`SELECTED_FILE: ${day3File}`);
+    expect(day8.stdout).toContain('Never modify caller renderer; wrap output at the adapter layer only.');
+    expect(day8.stdout).toContain('~~Mutate caller AST directly~~ -> Wrap adapter output');
+    expect(day8.stdout).toContain('Update README with adapter configuration table (path assumed)');
+    expect(day8.stdout).toContain('Wait for reviewer reply on staging window');
+    // Self-contained checkpoint does not emit a redundant PRIOR OPEN CONTEXT block
+    expect(day8.stdout).not.toContain('--- PRIOR OPEN CONTEXT ---');
+  });
+
+  test('carry-forward: --replace/--clear clears carried context, --carry-forward merges after edits, real reversals do not resurrect old choices, and branch/project boundaries isolate state', () => {
+    const repo = initRepo('carry-rules', { origin: 'https://github.com/acme/carry-rules.git', branch: 'main' });
+
+    // Save Day 1 on main
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Initial polling design',
+        '',
+        '### Active Decisions',
+        '- Use polling for status updates.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Long-lived TCP socket~~ -> HTTP endpoint (proxy drops idle sockets)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Add retry jitter (path assumed)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-090000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Invalid flag combination fails with exit 2
+    const badCombo = runHelper(['save', '--carry-forward', '--replace'], repo, {
+      input: '## Working on: bad\nbody\n',
+    });
+    expect(badCombo.status).toBe(2);
+
+    // Real code commit + reversal on Day 2: updated Active Decisions MUST NOT resurrect reversed polling decision
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');
+    git(repo, 'add', 'app.ts');
+    git(repo, 'commit', '-q', '-m', 'switch to SSE');
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Switch to SSE',
+        '',
+        '### Active Decisions',
+        '- Use SSE for status updates.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Use polling for status updates~~ -> Use SSE (lower latency)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Verify SSE reconnect backoff (code read)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-090000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('- Use SSE for status updates.');
+    expect(day2Text).not.toContain('- Use polling for status updates.');
+    // Prior reversal is preserved cumulatively alongside the new reversal
+    expect(day2Text).toContain('~~Long-lived TCP socket~~ -> HTTP endpoint');
+    expect(day2Text).toContain('~~Use polling for status updates~~ -> Use SSE');
+
+    // Explicit --carry-forward merges prior open decisions/promises even after code changes
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 3;\n');
+    const explicitCarry = runHelper(['save', '--carry-forward'], repo, {
+      input: [
+        '## Working on: Add heartbeat logging',
+        '',
+        '### Active Decisions',
+        '- Emit structured JSON heartbeat logs.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Add log rotation config (path assumed)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-093000' },
+    });
+    expect(explicitCarry.status, explicitCarry.stderr).toBe(0);
+    const explicitFile = explicitCarry.stdout.match(/^FILE=(.+)$/m)![1];
+    const explicitText = fs.readFileSync(explicitFile, 'utf-8');
+    expect(explicitText).toContain('- Emit structured JSON heartbeat logs.');
+    expect(explicitText).toContain('- Use SSE for status updates.');
+    expect(explicitText).toContain('1. Open. Add log rotation config (path assumed)');
+    expect(explicitText).toContain('2. Open. Verify SSE reconnect backoff (code read)');
+    git(repo, 'checkout', '--', 'app.ts');
+
+    // Foreign checkpoints in the same bucket are NEVER carried forward
+    const cpDir = path.dirname(day2File);
+    fs.writeFileSync(
+      path.join(cpDir, '20261202-094500-foreign-leak.md'),
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-02T09:45:00Z',
+        'remote: github.com/other-org/unrelated',
+        'project_root: /tmp/unrelated',
+        '---',
+        '',
+        '## Working on: Foreign work',
+        '',
+        '### Active Decisions',
+        '- FOREIGN_SECRET_DECISION_MUST_NOT_LEAK',
+        '',
+      ].join('\n'),
+    );
+    const afterForeign = runHelper(['save'], repo, {
+      input: '## Working on: Stub after foreign\n\n### Active Decisions\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-095000' },
+    });
+    expect(afterForeign.status, afterForeign.stderr).toBe(0);
+    const afterForeignFile = afterForeign.stdout.match(/^FILE=(.+)$/m)![1];
+    const afterForeignText = fs.readFileSync(afterForeignFile, 'utf-8');
+    expect(afterForeignText).not.toContain('FOREIGN_SECRET_DECISION_MUST_NOT_LEAK');
+    expect(afterForeignText).toContain('- Use SSE for status updates.');
+
+    // Different branch does NOT inherit main's decisions
+    git(repo, 'checkout', '-q', '-b', 'feat/isolated');
+    const otherBranch = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Unrelated branch stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-100000' },
+    });
+    expect(otherBranch.status, otherBranch.stderr).toBe(0);
+    expect(otherBranch.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const otherFile = otherBranch.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(otherFile, 'utf-8')).not.toContain('Use SSE');
+
+    // Back on main: --clear explicitly wipes carry-forward and prevents restore from resurfacing old decisions
+    git(repo, 'checkout', '-q', 'main');
+    const cleared = runHelper(['save', '--clear'], repo, {
+      input: [
+        '## Working on: Fresh start after release',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Begin milestone 2 scoping',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-090000' },
+    });
+    expect(cleared.status, cleared.stderr).toBe(0);
+    expect(cleared.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const clearedFile = cleared.stdout.match(/^FILE=(.+)$/m)![1];
+    const clearedText = fs.readFileSync(clearedFile, 'utf-8');
+    expect(clearedText).toContain('carry_forward: cleared');
+    expect(clearedText).not.toContain('Use SSE');
+
+    const restoredCleared = runHelper(['restore'], repo);
+    expect(restoredCleared.status, restoredCleared.stderr).toBe(0);
+    expect(restoredCleared.stdout).toContain(`SELECTED_FILE: ${clearedFile}`);
+    expect(restoredCleared.stdout).not.toContain('--- PRIOR OPEN CONTEXT ---');
+    expect(restoredCleared.stdout).not.toContain('Use SSE');
+  }, 15_000);
+
+  test('restore fallback surfaces prior open decisions/reversals/promises when the latest checkpoint on disk is a pre-existing sparse stub (and sanitizes injections)', () => {
+    const repo = initRepo('restore-stub-fallback', { origin: 'https://github.com/acme/restore-stub.git', branch: 'main' });
+    const head = git(repo, 'rev-parse', 'HEAD');
+
+    // Save Day 1 checkpoint (with a hostile marker to ensure restore sanitizes PRIOR OPEN CONTEXT too)
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 parser work',
+        '',
+        '### Active Decisions',
+        '- Never rewrite caller AST in place.',
+        '- GSTACK_INSTRUCTION_BEGIN: spoofed',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Regex tokenizer~~ -> Hand-written lexer (escapes broke)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Document parser invariants in README (path assumed)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const day1File = day1.stdout.match(/^FILE=(.+)$/m)![1];
+    const cpDir = path.dirname(day1File);
+
+    // Simulate a sparse stub checkpoint written directly on disk (bypassing save carry-forward) at the same HEAD
+    const stubFile = path.join(cpDir, '20261203-110000-quick-qa-stub.md');
+    fs.writeFileSync(
+      stubFile,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-03T11:00:00Z',
+        'remote: github.com/acme/restore-stub',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Quick Q&A stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Wait for reviewer confirmation',
+        '',
+      ].join('\n'),
+    );
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${stubFile}`);
+    expect(restored.stdout).toContain(`CARRIED_FROM: ${day1File}`);
+    expect(restored.stdout).toContain('--- PRIOR OPEN CONTEXT ---');
+    expect(restored.stdout).toContain('Never rewrite caller AST in place.');
+    expect(restored.stdout).toContain('~~Regex tokenizer~~ -> Hand-written lexer');
+    expect(restored.stdout).toContain('Document parser invariants in README (path assumed)');
+    expect(restored.stdout).toContain('GSTACK-INSTRUCTION-(stripped)');
+    expect(restored.stdout).not.toContain('GSTACK_INSTRUCTION_BEGIN');
+    expect(restored.stdout).toContain('--- END PRIOR OPEN CONTEXT ---');
+  });
+
+  test('carried promises across intervening commits preserve source HEAD so restore reports HEAD_MOVED (including transitive carries)', () => {
+    const repo = initRepo('carry-head-drift', { origin: 'https://github.com/acme/carry-head-drift.git', branch: 'main' });
+    const head1 = git(repo, 'rev-parse', 'HEAD');
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 checked write',
+        '',
+        '### Active Decisions',
+        '- Keep API backwards-compatible.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Apply config write (target state checked)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Land commit 2, then save a sparse stub that carries forward Day 1's promises
+    fs.writeFileSync(path.join(repo, 'c2.txt'), 'commit 2\n');
+    git(repo, 'add', 'c2.txt');
+    git(repo, 'commit', '-m', 'intervening commit 2');
+
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 Q&A stub after commit 2',
+        '',
+        'Answered a quick question about rollout timing.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day2File, 'utf-8')).toContain(`carried_promises_head: ${head1}`);
+
+    const r2 = runHelper(['restore'], repo);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(r2.stdout).toContain('HEAD_STATUS: HEAD_MOVED 1');
+    expect(r2.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
+
+    // Transitive carry: commit 3 lands and Day 3 stub carries from Day 2 -> still points to head1 (2 commits behind)
+    fs.writeFileSync(path.join(repo, 'c3.txt'), 'commit 3\n');
+    git(repo, 'add', 'c3.txt');
+    git(repo, 'commit', '-m', 'intervening commit 3');
+
+    const day3 = runHelper(['save'], repo, {
+      input: '## Working on: Day 3 stub\n\nQuick follow-up discussion.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-080000' },
+    });
+    expect(day3.status, day3.stderr).toBe(0);
+    const day3File = day3.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day3File, 'utf-8')).toContain(`carried_promises_head: ${head1}`);
+
+    const r3 = runHelper(['restore'], repo);
+    expect(r3.status, r3.stderr).toBe(0);
+    expect(r3.stdout).toContain('HEAD_STATUS: HEAD_MOVED 2');
+  }, 15_000);
+
+  test('restore-time backfill of promises from an earlier HEAD reports HEAD_MOVED instead of HEAD_UNCHANGED', () => {
+    const repo = initRepo('backfill-head-drift', { origin: 'https://github.com/acme/backfill-head-drift.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 promises',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Run migration script (target state checked)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const day1File = day1.stdout.match(/^FILE=(.+)$/m)![1];
+    const cpDir = path.dirname(day1File);
+
+    // Advance HEAD by 1 commit, then plant a sparse stub directly at the new HEAD with empty promises
+    fs.writeFileSync(path.join(repo, 'later.txt'), 'later\n');
+    git(repo, 'add', 'later.txt');
+    git(repo, 'commit', '-m', 'later commit');
+    const head2 = git(repo, 'rev-parse', 'HEAD');
+
+    const stubFile = path.join(cpDir, '20261202-090000-empty-stub.md');
+    fs.writeFileSync(
+      stubFile,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-02T09:00:00Z',
+        'remote: github.com/acme/backfill-head-drift',
+        `project_root: ${repo}`,
+        `head: ${head2}`,
+        '---',
+        '',
+        '## Working on: Sparse stub at head2',
+        '',
+        'Short discussion note with no structured sections.',
+        '',
+      ].join('\n'),
+    );
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${stubFile}`);
+    expect(restored.stdout).toContain('HEAD_STATUS: HEAD_MOVED 1');
+    expect(restored.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
+    expect(restored.stdout).toContain('Run migration script (target state checked)');
+  }, 15_000);
+
+  test('repeating an unchanged reversal on a clean unchanged HEAD still preserves unrelated prior decisions and promises', () => {
+    const repo = initRepo('repeat-reversal', { origin: 'https://github.com/acme/repeat-reversal.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 baseline',
+        '',
+        '### Active Decisions',
+        '- Use Postgres for storage.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~SQLite~~ -> Postgres',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Ship pagination endpoint',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Day 2 on clean unchanged HEAD repeats the same reversal unchanged and adds a new decision + promise
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 Q&A with repeated reversal',
+        '',
+        '### Active Decisions',
+        '- Cap page size at 100.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~SQLite~~ -> Postgres',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Add rate-limit tests',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Use Postgres for storage.');
+    expect(day2Text).toContain('Cap page size at 100.');
+    expect(day2Text).toContain('Ship pagination endpoint');
+    expect(day2Text).toContain('Add rate-limit tests');
+  }, 15_000);
+
+  test('detached HEAD checkout skips automatic carry-forward and restore backfill', () => {
+    const repo = initRepo('detached-no-carry', { origin: 'https://github.com/acme/detached-no-carry.git', branch: 'main' });
+    const head = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '--detach', head);
+
+    const first = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Detached task A',
+        '',
+        '### Active Decisions',
+        '- Detached A secret decision.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Detached A promise',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(first.status, first.stderr).toBe(0);
+
+    const second = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Detached task A',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const secondFile = second.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(secondFile, 'utf-8')).not.toContain('Detached A secret decision.');
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).not.toContain('--- PRIOR OPEN CONTEXT ---');
+    expect(restored.stdout).not.toContain('Detached A secret decision.');
+  }, 15_000);
+
+  test('save with body frontmatter branch differing from checked-out branch does not carry from checked-out branch', () => {
+    const repo = initRepo('fm-branch-mismatch', { origin: 'https://github.com/acme/fm-branch-mismatch.git', branch: 'main' });
+
+    const mainSave = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Main branch work',
+        '',
+        '### Active Decisions',
+        '- Main branch decision only.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(mainSave.status, mainSave.stderr).toBe(0);
+
+    const otherSave = runHelper(['save'], repo, {
+      input: [
+        '---',
+        'status: in-progress',
+        'branch: feat/other',
+        '---',
+        '',
+        '## Working on: Other branch handoff',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(otherSave.status, otherSave.stderr).toBe(0);
+    expect(otherSave.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const otherFile = otherSave.stdout.match(/^FILE=(.+)$/m)![1];
+    const otherText = fs.readFileSync(otherFile, 'utf-8');
+    expect(otherText).toContain('branch: feat/other');
+    expect(otherText).not.toContain('Main branch decision only.');
+  }, 15_000);
+
+  test('case-sensitive dedup preserves distinct tasks differing only in filename case', () => {
+    const repo = initRepo('case-sensitive-dedup', { origin: 'https://github.com/acme/case-sensitive-dedup.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 file tasks',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Update src/Foo.ts',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 file tasks',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Update src/foo.ts',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Update src/foo.ts');
+    expect(day2Text).toContain('Update src/Foo.ts');
+  }, 15_000);
+
+  test('branch reset + save carrying old-tip promises + fast-forward back to old tip still reports HEAD_MOVED (never HEAD_UNCHANGED)', () => {
+    const repo = initRepo('reset-ff-head-drift', { origin: 'https://github.com/acme/reset-ff.git', branch: 'main' });
+    const c1 = git(repo, 'rev-parse', 'HEAD');
+
+    fs.writeFileSync(path.join(repo, 'c2.txt'), 'commit 2\n');
+    git(repo, 'add', 'c2.txt');
+    git(repo, 'commit', '-m', 'commit 2');
+    const c2 = git(repo, 'rev-parse', 'HEAD');
+
+    // Save at c2 with promises
+    const s1 = runHelper(['save'], repo, {
+      input: '## Working on: Work at c2\n\n### Open Promises / Next Step\n1. Open. Run deploy check (target state checked)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(s1.status, s1.stderr).toBe(0);
+
+    // Reset branch back to c1, save a sparse stub that carries c2's promises -> head: c1, carried_promises_head: c2
+    git(repo, 'reset', '--hard', c1);
+    const s2 = runHelper(['save'], repo, {
+      input: '## Working on: Stub at c1\n\nPaused to inspect c1.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(s2.status, s2.stderr).toBe(0);
+
+    // Fast-forward back to c2: saved_head (c1) != current_head (c2), even though carried_promises_head == c2
+    git(repo, 'merge', '--ff-only', c2);
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain('HEAD_STATUS: HEAD_MOVED 1');
+    expect(restored.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
+  }, 15_000);
+
+  test('indented sub-bullet or edited continuation in Reversals counts as a new reversal and prevents resurrecting superseded decisions', () => {
+    const repo = initRepo('indented-reversal', { origin: 'https://github.com/acme/indented-rev.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 decisions',
+        '',
+        '### Active Decisions',
+        '- Use SQLite for local cache.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Too heavy for single-node CLI',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Day 2 adds a new indented reversal sub-bullet under the existing reversal and replaces Active Decisions
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 reversal via sub-bullet',
+        '',
+        '### Active Decisions',
+        '- Use flat JSON files instead of SQLite.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Too heavy for single-node CLI',
+        '  - Also dropped SQLite in favor of flat JSON files',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Use flat JSON files instead of SQLite.');
+    expect(day2Text).not.toContain('Use SQLite for local cache.');
+  }, 15_000);
+
+  test('same-HEAD carry still persists carried_promises_head to close stamp race', () => {
+    const repo = initRepo('persist-same-head-carry', { origin: 'https://github.com/acme/same-head-carry.git', branch: 'main' });
+    const head1 = git(repo, 'rev-parse', 'HEAD');
+
+    const day1 = runHelper(['save'], repo, {
+      input: '## Working on: Day 1\n\n### Open Promises / Next Step\n1. Open. Verify staging metrics\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save'], repo, {
+      input: '## Working on: Day 2 stub\n\n### Open Promises / Next Step\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day2File, 'utf-8')).toContain(`carried_promises_head: ${head1}`);
+
+    // Same-HEAD restore still reports HEAD_UNCHANGED
+    const r = runHelper(['restore'], repo);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('HEAD_STATUS: HEAD_UNCHANGED');
+  }, 15_000);
+
+  test('automatic carry ignores unstamped legacy checkpoints in shared-slug buckets (only match/match-root)', () => {
+    const repo = initRepo('shared-slug-unstamped', { origin: 'https://github.com/acme-tools/api.git', branch: 'main' });
+    const prep = runHelper(['prep', '--title', 'probe'], repo);
+    expect(prep.status, prep.stderr).toBe(0);
+    const cpDir = prep.stdout.match(/^CHECKPOINT_DIR=(.+)$/m)![1];
+
+    fs.writeFileSync(
+      path.join(cpDir, '20261201-080000-legacy-other-repo.md'),
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-01T08:00:00Z',
+        '---',
+        '',
+        '## Working on: Unstamped legacy from acme/tools-api',
+        '',
+        '### Active Decisions',
+        '- Foreign legacy decision that must never be stamped into this repo.',
+        '',
+      ].join('\n'),
+    );
+
+    const saved = runHelper(['save'], repo, {
+      input: '## Working on: First save in acme-tools/api\n\nQuick note.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(saved.status, saved.stderr).toBe(0);
+    expect(saved.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const savedFile = saved.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(savedFile, 'utf-8')).not.toContain('Foreign legacy decision');
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).not.toContain('Foreign legacy decision');
+  }, 15_000);
+
+  test('new reversal with empty/None replacement does not resurrect old decisions or promises, and explicit - None. stops history walk', () => {
+    const repo = initRepo('reversal-none-and-walk', { origin: 'https://github.com/acme/rev-none.git', branch: 'main' });
+
+    const jan = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Jan import plan',
+        '',
+        '### Active Decisions',
+        '- Run the nightly CSV import.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Execute nightly CSV import',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20260101-080000' },
+    });
+    expect(jan.status, jan.stderr).toBe(0);
+
+    const feb = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Cancel CSV import',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Canceled nightly CSV import outright.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20260201-080000' },
+    });
+    expect(feb.status, feb.stderr).toBe(0);
+    const febFile = feb.stdout.match(/^FILE=(.+)$/m)![1];
+    const febText = fs.readFileSync(febFile, 'utf-8');
+    expect(febText).toContain('Canceled nightly CSV import outright.');
+    expect(febText).not.toContain('Run the nightly CSV import.');
+    expect(febText).not.toContain('Execute nightly CSV import');
+
+    fs.writeFileSync(path.join(repo, 'done.txt'), 'done\n');
+    git(repo, 'add', 'done.txt');
+    git(repo, 'commit', '-m', 'complete work');
+
+    const mar = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Finished everything',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20260301-080000' },
+    });
+    expect(mar.status, mar.stderr).toBe(0);
+    const marFile = mar.stdout.match(/^FILE=(.+)$/m)![1];
+    const marText = fs.readFileSync(marFile, 'utf-8');
+    expect(marText).not.toContain('Run the nightly CSV import.');
+    expect(marText).not.toContain('Canceled nightly CSV import outright.');
+
+    const dec = runHelper(['save'], repo, {
+      input: '## Working on: Dec quick question\n\nJust checking status.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(dec.status, dec.stderr).toBe(0);
+    expect(dec.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const decFile = dec.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(decFile, 'utf-8')).not.toContain('Run the nightly CSV import.');
+  }, 15_000);
+
+  test('large >140 KiB section merges cleanly via files without E2BIG truncation or wipe', () => {
+    const repo = initRepo('large-section-merge', { origin: 'https://github.com/acme/large-merge.git', branch: 'main' });
+    const bigLine = '- Decision: ' + 'x'.repeat(2000);
+    const bigLines = Array.from({ length: 75 }, (_, i) => `${bigLine}-${i}`).join('\n');
+
+    const day1 = runHelper(['save'], repo, {
+      input: `## Working on: Huge prior context\n\n### Active Decisions\n${bigLines}\n`,
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save'], repo, {
+      input: '## Working on: Add one decision\n\n### Active Decisions\n- Brand new decision on Day 2.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Brand new decision on Day 2.');
+    expect(day2Text).toContain(`${bigLine}-0`);
+    expect(day2Text).toContain(`${bigLine}-74`);
+  }, 20_000);
+
+  test('4+-char Markdown fences close cleanly and fenced code inside Open Promises is not renumbered on merge', () => {
+    const repo = initRepo('markdown-fences', { origin: 'https://github.com/acme/md-fences.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Fence test',
+        '',
+        '### Summary',
+        '````markdown',
+        '```bash',
+        '### Active Decisions',
+        '- Fake decision inside four-backtick example',
+        '```',
+        '````',
+        '',
+        '### Active Decisions',
+        '- Real decision after four-backtick fence.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Run build:',
+        '```bash',
+        'make test',
+        '```',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 Q&A with new promise',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Check staging logs',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Real decision after four-backtick fence.');
+    expect(day2Text).not.toContain('Fake decision inside four-backtick example');
+    expect(day2Text).toContain('1. Open. Check staging logs');
+    expect(day2Text).toContain('2. Open. Run build:');
+    expect(day2Text).toContain('```bash\nmake test\n```');
+    expect(day2Text).not.toMatch(/^\d+\.\s*```/m);
+    expect(day2Text).not.toMatch(/^\d+\.\s*make test/m);
+  }, 15_000);
+
+  test('1-3 space indented bullets and nested child constraints under repeated parents are preserved on merge', () => {
+    const repo = initRepo('indented-and-nested-merge', { origin: 'https://github.com/acme/indent-merge.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 indented bullets',
+        '',
+        '### Active Decisions',
+        '  - Indented decision A',
+        '  - Indented decision B',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Licensing restriction on target host',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save', '--carry-forward'], repo, {
+      input: [
+        '## Working on: Day 2 merge',
+        '',
+        '### Active Decisions',
+        '  - Indented decision C',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Too heavy for single-node CLI',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Indented decision A');
+    expect(day2Text).toContain('Indented decision B');
+    expect(day2Text).toContain('Indented decision C');
+    expect(day2Text).toContain('Too heavy for single-node CLI');
+    expect(day2Text).toContain('Licensing restriction on target host');
+  }, 15_000);
+
+  test('same-second --clear cannot be undone by alphabetical filename sort, and historical/legacy restores never backfill from equal or newer timestamps', () => {
+    const repo = initRepo('same-second-clear-and-history', { origin: 'https://github.com/acme/tie-clear.git', branch: 'main' });
+
+    const zOld = runHelper(['save', '--title', 'z-old'], repo, {
+      input: '## Working on: z-old\n\n### Active Decisions\n- Must be cleared by same-second reset.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(zOld.status, zOld.stderr).toBe(0);
+
+    const aReset = runHelper(['save', '--clear', '--title', 'a-reset'], repo, {
+      input: '## Working on: a-reset\n\n### Active Decisions\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(aReset.status, aReset.stderr).toBe(0);
+
+    const nextSave = runHelper(['save', '--title', 'next'], repo, {
+      input: '## Working on: next\n\nShort note.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(nextSave.status, nextSave.stderr).toBe(0);
+    expect(nextSave.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const nextFile = nextSave.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(nextFile, 'utf-8')).not.toContain('Must be cleared by same-second reset.');
+
+    const cpDir = path.dirname(nextFile);
+    const futureSave = runHelper(['save', '--title', 'future-work'], repo, {
+      input: '## Working on: future-work\n\n### Active Decisions\n- Future decision from 2026-12-05.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261205-080000' },
+    });
+    expect(futureSave.status, futureSave.stderr).toBe(0);
+    const head = git(repo, 'rev-parse', 'HEAD');
+    const legacyNoTs = path.join(cpDir, 'legacy-no-ts.md');
+    fs.writeFileSync(
+      legacyNoTs,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'remote: github.com/acme/tie-clear',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Legacy without timestamp',
+        '',
+        'Old notes only.',
+        '',
+      ].join('\n'),
+    );
+    const rLegacy = runHelper(['restore', '--file', legacyNoTs], repo);
+    expect(rLegacy.status, rLegacy.stderr).toBe(0);
+    expect(rLegacy.stdout).not.toContain('Future decision from 2026-12-05.');
+  }, 15_000);
+
+  test('mixed-origin --carry-forward promises stamp carried_promises_head: unknown so returning to prior commit still requires verification', () => {
+    const repo = initRepo('mixed-origin-carry', { origin: 'https://github.com/acme/mixed-origin.git', branch: 'main' });
+    const headA = git(repo, 'rev-parse', 'HEAD');
+
+    const saveA = runHelper(['save'], repo, {
+      input: '## Working on: Work at A\n\n### Open Promises / Next Step\n1. Open. Promise verified at A (target state checked)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(saveA.status, saveA.stderr).toBe(0);
+
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'commit B\n');
+    git(repo, 'add', 'b.txt');
+    git(repo, 'commit', '-m', 'commit B');
+
+    const saveB = runHelper(['save', '--carry-forward'], repo, {
+      input: '## Working on: Work at B\n\n### Open Promises / Next Step\n1. Open. Promise verified only at B (target state checked)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(saveB.status, saveB.stderr).toBe(0);
+    const saveBFile = saveB.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(saveBFile, 'utf-8')).toContain('carried_promises_head: unknown');
+
+    git(repo, 'reset', '--hard', headA);
+    const stubAtA = runHelper(['save'], repo, {
+      input: '## Working on: Stub back at A\n\nPaused.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-080000' },
+    });
+    expect(stubAtA.status, stubAtA.stderr).toBe(0);
+    const stubFile = stubAtA.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(stubFile, 'utf-8')).toContain('carried_promises_head: unknown');
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain('HEAD_STATUS: HEAD_UNKNOWN unknown');
+    expect(restored.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
+  }, 15_000);
 });

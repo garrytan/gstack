@@ -1,6 +1,6 @@
 ---
 name: context-restore
-preamble-tier: 2
+preamble-tier: 0
 version: 1.0.0
 description: |
   Restore working context from /context-save. Loads the latest checkpoint
@@ -20,8 +20,6 @@ triggers:
   - pick up where i left off
   - context restore
 ---
-
-{{PREAMBLE}}
 
 # /context-restore — Restore Saved Working Context
 
@@ -70,6 +68,7 @@ Handle sentinel lines before any summary:
 
 - **Backward compatible:** Reads both the lean format (`Active Decisions`, `Reversals / Do-Not-Repeat`, `Open Promises / Next Step`, `Workspace`) and older checkpoints (`Summary`, `Decisions Made`, `Remaining Work`, `Notes`, pre-stamp/pre-head/pre-provenance).
 - **Reversal hygiene:** Honor `Active Decisions` (or legacy `Decisions Made`) as binding and treat `Reversals / Do-Not-Repeat` as hard constraints — never revert to or re-propose a superseded approach.
+- **Prior open context:** If Step 1 printed `--- PRIOR OPEN CONTEXT ---` (when the newest checkpoint is a sparse stub), include those prior open decisions, reversals, and open promises in the restored summary.
 - **No verification loops:** Skip `git log`, `git diff`, and re-reading checkpointed files. Run `git status -sb` only if workspace drift matters for the next step (e.g., `HEAD_MOVED`, branch mismatch, dirty files).
 - **Commit drift (`HEAD_STATUS:`):**
   - `HEAD_UNCHANGED` / `HEAD_NOT_CHECKED`: nothing to add.

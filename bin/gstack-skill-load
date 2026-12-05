@@ -7,19 +7,77 @@
 # non-zero aborts the whole skill load, so this helper always exits 0 and turns
 # a failure into one line that tells the model to run the step itself.
 #
-#   gstack-skill-load preamble FILE   print the shared preamble file
+#   gstack-skill-load preamble [--force] FILE
+#                                     print the shared preamble file (deduped
+#                                     per live session by SHA-256 content hash
+#                                     unless --force or GSTACK_PREAMBLE_NO_DEDUP=1)
 #   gstack-skill-load start ARGS...   run gstack-skill-start ARGS under a hard
 #                                     timeout (GSTACK_SKILL_LOAD_TIMEOUT
 #                                     seconds, default 15)
 #
-# Read-only except for what gstack-skill-start already writes; no network
-# beyond its update check. stdin is closed and the start's output goes to a
-# temp file, so nothing it leaves running can hold Claude Code's pipe open.
+# Read-only except for per-session preamble dedup markers and what
+# gstack-skill-start writes; no network beyond its update check. stdin is closed
+# and the start's output goes to a temp file, so nothing it leaves running can
+# hold Claude Code's pipe open.
 
 exec 2>/dev/null
 _BIN=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 MODE=${1:-}
 [ $# -gt 0 ] && shift
+
+_sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
+  fi
+}
+
+_sha256_str() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$1" | shasum -a 256 2>/dev/null | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    printf '%s' "$1" | openssl dgst -sha256 2>/dev/null | awk '{print $NF}'
+  fi
+}
+
+_is_sha256() {
+  printf '%s\n' "$1" | grep -Eqx '[0-9a-f]{64}'
+}
+
+_resolve_preamble_session_key() {
+  local raw="" prefix=""
+  if [ -n "${GSTACK_SESSION_ID:-}" ]; then
+    prefix="gstack"; raw="$GSTACK_SESSION_ID"
+  elif [ -n "${CLAUDE_SESSION_ID:-}" ]; then
+    prefix="claude"; raw="$CLAUDE_SESSION_ID"
+  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    prefix="claude"; raw="$CLAUDE_CODE_SESSION_ID"
+  elif [ -n "${CODEX_SESSION_ID:-}" ]; then
+    prefix="codex"; raw="$CODEX_SESSION_ID"
+  elif [ -n "${CODEX_THREAD_ID:-}" ]; then
+    prefix="codex-thread"; raw="$CODEX_THREAD_ID"
+  else
+    return 1
+  fi
+  [ -n "$(printf '%s' "$raw" | tr -d '[:space:]')" ] || return 1
+  printf '%s:%s' "$prefix" "$raw"
+}
+
+_preamble_cache_dir() {
+  if [ -r "$_BIN/gstack-state-root.sh" ] && . "$_BIN/gstack-state-root.sh" 2>/dev/null; then
+    gstack_state_root_select
+    if [ -n "${_gstack_sr_root:-}" ]; then
+      printf '%s/preamble-seen' "$_gstack_sr_root"
+      return 0
+    fi
+  fi
+  printf '%s/gstack-preamble-seen-%s' "${TMPDIR:-/tmp}" "${UID:-$(id -u 2>/dev/null || echo 0)}"
+}
 
 case "$MODE" in
   preamble)
@@ -27,11 +85,56 @@ case "$MODE" in
     # helper, so it prints a file only when its first line after the generated
     # comments is `# gstack shared preamble <12-hex id>`. Renders served from
     # another root (--link-root) keep their preambles outside the install root.
-    if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ] \
-      && awk '!/^<!--/ { print; exit }' "$1" 2>/dev/null | grep -Eqx '# gstack shared preamble [0-9a-f]{12}'; then
-      cat "$1" 2>/dev/null && exit 0
+    _FORCE=0
+    _NO_DEDUP=0
+    _FILE=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --force) _FORCE=1; shift ;;
+        *) [ -z "$_FILE" ] && _FILE="$1"; shift ;;
+      esac
+    done
+    case "${GSTACK_PREAMBLE_NO_DEDUP:-}" in
+      1|true|yes) _NO_DEDUP=1 ;;
+    esac
+    if [ -n "$_FILE" ] && [ -f "$_FILE" ] && [ -r "$_FILE" ] \
+      && awk '!/^<!--/ { print; exit }' "$_FILE" 2>/dev/null | grep -Eqx '# gstack shared preamble [0-9a-f]{12}'; then
+      if [ "$_NO_DEDUP" -eq 0 ]; then
+        _SESSION_KEY=$(_resolve_preamble_session_key) || _SESSION_KEY=""
+        if [ -n "$_SESSION_KEY" ]; then
+          _CONTENT_HASH=$(_sha256_file "$_FILE")
+          _SID_HASH=$(_sha256_str "$_SESSION_KEY")
+          if _is_sha256 "$_CONTENT_HASH" && _is_sha256 "$_SID_HASH"; then
+            _SHORT_HASH="${_CONTENT_HASH:0:12}"
+            _SID_SHORT="${_SID_HASH:0:24}"
+            _CACHE_DIR=$(_preamble_cache_dir)
+            _MARKER="$_CACHE_DIR/${_SID_SHORT}.sha256"
+            if [ "$_FORCE" -eq 0 ] && [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] \
+              && [ -f "$_MARKER" ] && [ ! -L "$_MARKER" ] \
+              && grep -qxF "$_CONTENT_HASH" "$_MARKER" 2>/dev/null; then
+              echo "<!-- preamble already loaded in this session (${_SHORT_HASH}); if not in your context, Read ${_FILE} -->"
+              exit 0
+            fi
+            if cat "$_FILE" 2>/dev/null; then
+              mkdir -p -m 700 "$_CACHE_DIR" 2>/dev/null || true
+              if [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] && [ ! -L "$_MARKER" ]; then
+                find "$_CACHE_DIR" -maxdepth 1 -name '*.sha256' -mmin +1440 -type f -exec rm -f {} + 2>/dev/null || true
+                _TMP_MARK=$(mktemp "$_CACHE_DIR/.seen.XXXXXX" 2>/dev/null || true)
+                if [ -n "$_TMP_MARK" ] && [ -f "$_TMP_MARK" ] && [ ! -L "$_TMP_MARK" ]; then
+                  chmod 600 "$_TMP_MARK" 2>/dev/null || true
+                  printf '%s\n' "$_CONTENT_HASH" > "$_TMP_MARK" 2>/dev/null \
+                    && mv -f "$_TMP_MARK" "$_MARKER" 2>/dev/null \
+                    || rm -f "$_TMP_MARK" 2>/dev/null
+                fi
+              fi
+              exit 0
+            fi
+          fi
+        fi
+      fi
+      cat "$_FILE" 2>/dev/null && exit 0
     fi
-    echo "SHARED_PREAMBLE: not loaded (${1:-no file given} is missing, unreadable or not a gstack shared preamble); Read the file named above if it exists, else tell the user to run ./setup or /gstack-upgrade."
+    echo "SHARED_PREAMBLE: not loaded (${_FILE:-no file given} is missing, unreadable or not a gstack shared preamble); Read the file named above if it exists, else tell the user to run ./setup or /gstack-upgrade."
     exit 0 ;;
   start) ;;
   *)

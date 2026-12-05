@@ -399,7 +399,8 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
     'extractSkillBody(%s) preserves the complete real H1 introduction', (skill) => {
       const file = path.join(ROOT, skill, 'SKILL.md');
       const full = fs.readFileSync(file, 'utf8');
-      const title = full.indexOf(`\n# /${skill}`, full.indexOf('## Plan Status Footer'));
+      const footerIdx = full.indexOf('## Plan Status Footer');
+      const title = full.indexOf(`\n# /${skill}`, footerIdx > 0 ? footerIdx : 0);
       const nextSection = full.indexOf('\n## ', title);
       expect(title).toBeGreaterThan(0);
       expect(nextSection).toBeGreaterThan(title);
@@ -422,8 +423,14 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
       expect(out).not.toContain('## Telemetry (run last)');
       expect(out).not.toContain(SHARED_POINTER_HEADING);
       const full = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
-      // Lean hot-path preamble is ~1.5-3.5 KB (down from ~23 KB); verify body extraction strips it.
-      expect(out.length).toBeLessThan(full.length - 1_000);
+      if (/^preamble-tier:\s*0$/m.test(full)) {
+        // Minimal housekeeping tier ships no preamble at all; body extraction preserves the skill intact.
+        expect(full).not.toContain('## Preamble (run first)');
+        expect(full).not.toContain(SHARED_POINTER_HEADING);
+      } else {
+        // Lean hot-path preamble is ~1.5-3.5 KB (down from ~23 KB); verify body extraction strips it.
+        expect(out.length).toBeLessThan(full.length - 1_000);
+      }
       expect(out.length).toBeGreaterThan(500);
     });
   }
