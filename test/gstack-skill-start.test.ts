@@ -1366,6 +1366,79 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       const noRefspecDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
       expect(noRefspecDiag.category).toBe('missing_remote_branch');
 
+      // 6b. Non-matching wildcard refspec (refs/heads/release/*) with empty origin/* & empty FETCH_HEAD
+      //     on a populated repo must NOT falsely stamp success as an empty remote.
+      git(['config', 'remote.origin.fetch', '+refs/heads/release/*:refs/remotes/origin/release/*'], gh);
+      git(['config', '--unset', 'branch.main.merge'], gh);
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const wildMissPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(wildMissPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8')).category).toBe('missing_remote_branch');
+
+      // 6c. fetch.pruneTags=true must NOT delete local tags during --pull.
+      git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], gh);
+      git(['config', 'fetch.pruneTags', 'true'], gh);
+      git(['tag', 'local-recovery-tag'], gh);
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 }).exitCode).toBe(0);
+      expect(git(['tag', '-l', 'local-recovery-tag'], gh)).toBe('local-recovery-tag');
+      git(['tag', '-d', 'local-recovery-tag'], gh);
+      git(['config', '--unset', 'fetch.pruneTags'], gh);
+
+      // 6d. Mixed tracked/ignored directory replaced by an incoming file during --once 3-way merge
+      //     must preserve the ignored local draft instead of clobbering it.
+      fs.mkdirSync(path.join(other, 'mixed-dir'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'mixed-dir', 'tracked.md'), 'tracked\n');
+      git(['add', 'mixed-dir/tracked.md'], other);
+      git(['commit', '-q', '-m', 'add mixed-dir'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 }).exitCode).toBe(0);
+      const beforeReplaceSha = git(['rev-parse', 'HEAD'], gh);
+      git(['rm', '-q', 'mixed-dir/tracked.md'], other);
+      fs.writeFileSync(path.join(other, 'mixed-dir'), 'remote file replacing dir\n');
+      git(['add', 'mixed-dir'], other);
+      git(['commit', '-q', '-m', 'replace dir with file'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      fs.writeFileSync(path.join(gh, '.gitignore'), '*\n');
+      fs.writeFileSync(path.join(gh, '.brain-allowlist'), 'projects/*/*.md\n');
+      fs.writeFileSync(path.join(gh, 'mixed-dir', 'draft.md'), 'local ignored draft\n');
+      fs.mkdirSync(path.join(gh, 'projects', 'p'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'projects', 'p', 'dir-test.md'), 'queued\n');
+      fs.mkdirSync(path.join(gh, '.brain-queue.d'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gh, '.brain-queue.d', `${Math.floor(Date.now() / 1000)}-1-dircol.json`),
+        '{"file":"projects/p/dir-test.md"}\n',
+      );
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(fs.readFileSync(path.join(gh, 'mixed-dir', 'draft.md'), 'utf-8')).toBe('local ignored draft\n');
+      fs.unlinkSync(path.join(gh, 'mixed-dir', 'draft.md'));
+      fs.unlinkSync(path.join(gh, 'projects', 'p', 'dir-test.md'));
+      fs.unlinkSync(path.join(gh, '.gitignore'));
+      fs.unlinkSync(path.join(gh, '.brain-allowlist'));
+      git(['reset', '-q', '--hard', beforeReplaceSha], gh);
+
+      // 6e. Stalled fetch hits GSTACK_PULL_TIMEOUT_S, classifies as network timeout, releases lock, and withholds stamp.
+      const hangBin = path.join(root, 'hang-git-bin');
+      fs.mkdirSync(hangBin, { recursive: true });
+      fs.writeFileSync(
+        path.join(hangBin, 'git'),
+        ['#!/bin/sh', 'for a in "$@"; do [ "$a" = "fetch" ] && exec sleep 30; done', `exec "${realGitBin}" "$@"`, ''].join('\n'),
+        { mode: 0o755 },
+      );
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const hangRes = Bun.spawnSync([SYNC, '--pull'], {
+        cwd: home,
+        env: { ...env, PATH: `${hangBin}${path.delimiter}${env.PATH}`, GSTACK_PULL_TIMEOUT_S: '1' },
+        timeout: 15_000,
+      });
+      expect(hangRes.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      expect(fs.existsSync(path.join(gh, '.brain-sync.lock.d'))).toBe(false);
+      const hangDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(hangDiag.phase).toBe('fetch');
+      expect(hangDiag.category).toBe('network');
+
       // 7. remote_host isolates authority before stripping @ so query/path @ never leaks into egress receipts.
       git(['remote', 'set-url', 'origin', 'https://example.invalid/org/repo.git?sig=token@leaked-host'], gh);
       const queryPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });

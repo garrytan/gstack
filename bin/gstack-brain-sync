@@ -230,6 +230,10 @@ classify_pull_error() {
       echo "receipt_refused|egress receipt refused before fetching"
       return 0
     fi
+    if [ "$rc" -eq 124 ]; then
+      echo "network|network or connection timed out reaching remote"
+      return 0
+    fi
     if printf '%s' "$stripped" | grep -qiE 'authentication failed|permission denied|could not read username|publickey|access denied|forbidden|unauthorized|(^|[^0-9])(401|403)([^0-9]|$)'; then
       echo "auth|remote authentication or permission failed"
       return 0
@@ -712,14 +716,20 @@ rebuild_conflicted_snapshots() {
 
 merge_origin_keeping_local_edits() {
   local branch="$1" out rc=0 p stash_before="" stash_sha=""
-  local diff_base="" incoming_p="" ancestor="" next_ancestor=""
+  local diff_base="" incoming_p="" dir_untracked="" ancestor="" next_ancestor=""
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=()
   # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
-  # untracked files; preflight incoming paths so unsynced ignored files survive.
+  # untracked files; preflight incoming paths (including directory-to-file
+  # replacements with untracked/ignored descendants) so unsynced files survive.
   if "${lit[@]}" rev-parse -q --verify "origin/$branch" >/dev/null 2>&1; then
     diff_base=$("${lit[@]}" merge-base HEAD "origin/$branch" 2>/dev/null || echo "HEAD")
     while IFS= read -r -d '' incoming_p; do
-      if ! "${lit[@]}" ls-files --error-unmatch -- "$incoming_p" >/dev/null 2>&1 \
+      if [ -d "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ]; then
+        if ! dir_untracked=$("${lit[@]}" ls-files --others -- "$incoming_p" 2>/dev/null) || [ -n "$dir_untracked" ]; then
+          incoming_collisions+=("$incoming_p")
+          continue
+        fi
+      elif ! "${lit[@]}" cat-file -e ":0:$incoming_p" 2>/dev/null \
         && { [ -e "$GSTACK_HOME/$incoming_p" ] || [ -L "$GSTACK_HOME/$incoming_p" ]; }; then
         incoming_collisions+=("$incoming_p")
         continue
@@ -727,7 +737,7 @@ merge_origin_keeping_local_edits() {
       ancestor="${incoming_p%/*}"
       while [ "$ancestor" != "$incoming_p" ] && [ -n "$ancestor" ]; do
         if { [ -f "$GSTACK_HOME/$ancestor" ] || [ -L "$GSTACK_HOME/$ancestor" ]; } \
-          && ! "${lit[@]}" ls-files --error-unmatch -- "$ancestor" >/dev/null 2>&1; then
+          && ! "${lit[@]}" cat-file -e ":0:$ancestor" 2>/dev/null; then
           incoming_collisions+=("$ancestor")
           break
         fi
@@ -1711,6 +1721,45 @@ subcmd_once() {
 # a failed fetch (network, auth, egress refusal) or fast-forward refusal leaves
 # .brain-last-pull untouched and records a sanitized diagnostic in
 # .brain-pull-status.json so --attention, --status, and doctor surface it.
+# Run a command with an overall wall-clock deadline (exits 124 on timeout) so a
+# stalled SSH/HTTPS transfer never hangs skill start or holds the sync lock.
+_pull_run_with_timeout() {
+  local secs="$1"; shift
+  case "$secs" in ''|*[!0-9]*|0) "$@" ; return $? ;; esac
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 2 "$secs" "$@"
+    return $?
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout -k 2 "$secs" "$@"
+    return $?
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$secs" "$@" <<'PYEOF'
+import os, signal, subprocess, sys
+secs = int(sys.argv[1])
+cmd = sys.argv[2:]
+p = subprocess.Popen(cmd, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except Exception:
+        p.terminate()
+    try:
+        p.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            p.kill()
+        p.wait()
+    sys.exit(124)
+PYEOF
+    return $?
+  fi
+  "$@"
+}
+
 subcmd_pull() {
   local quiet=0
   [ "${1:-}" = "--quiet" ] && quiet=1
@@ -1727,18 +1776,29 @@ subcmd_pull() {
   fi
 
   local err_file=""
-  err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
-  # Never advance the brain worktree unless this pull moved HEAD to a verified
-  # fetched remote commit (zero unpublished local commits; unpublished commits
-  # stay gated by the drain). Signal traps exit nonzero so the EXIT
-  # trap cleans up and releases the lock exactly once.
+  # Install traps immediately after acquiring the lock so a signal before mktemp
+  # never leaks .brain-sync.lock.d. Never advance the brain worktree unless this
+  # pull moved HEAD to a verified fetched remote commit.
   BRAIN_ADVANCE_ARMED=0
   trap 'rm -f "${err_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
+  err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
 
-  local pull_host ssh_cmd_default="" rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
+  local pull_host ssh_cmd_default="" fetch_refspecs="" pull_timeout="" rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
+  local -a fetch_cmd=()
   pull_host=$(remote_host)
+  pull_timeout="${GSTACK_PULL_TIMEOUT_S:-15}"
+  case "$pull_timeout" in ''|*[!0-9]*) pull_timeout=15 ;; esac
+  fetch_refspecs=$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")
+  # Never prune or mutate local tags (even with global fetch.pruneTags=true or
+  # an explicit tag fetch refspec), and always write FETCH_HEAD.
+  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.pruneTags=false fetch --no-tags --no-prune-tags --write-fetch-head)
+  case "$fetch_refspecs" in
+    *refs/tags/*) ;;
+    *) fetch_cmd+=(--prune) ;;
+  esac
+  fetch_cmd+=(origin)
   if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git -C "$GSTACK_HOME" config --get core.sshCommand 2>/dev/null || echo "")" ]; then
     ssh_cmd_default="ssh -o ConnectTimeout=5 -o BatchMode=yes"
   fi
@@ -1746,11 +1806,11 @@ subcmd_pull() {
     GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
       GIT_SSH_COMMAND="$ssh_cmd_default" \
       _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
-      git -C "$GSTACK_HOME" fetch --prune origin >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+      _pull_run_with_timeout "$pull_timeout" "${fetch_cmd[@]}" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
   else
     GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
       _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
-      git -C "$GSTACK_HOME" fetch --prune origin >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+      _pull_run_with_timeout "$pull_timeout" "${fetch_cmd[@]}" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     phase="fetch"
@@ -1767,7 +1827,7 @@ subcmd_pull() {
       # and verify FETCH_HEAD actually fetched origin's branch at that SHA so a
       # missing or narrowed remote.origin.fetch refspec cannot silently reuse a
       # stale refs/remotes/origin/<branch>.
-      if [ -n "$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")" ] \
+      if [ -n "$fetch_refspecs" ] \
         && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
         remote_head=$(git -C "$GSTACK_HOME" rev-parse "refs/remotes/origin/$branch" 2>/dev/null || echo "")
         if [ -n "$remote_head" ] && [ -n "$fetch_head_path" ] && [ -s "$fetch_head_path" ] \
@@ -1792,11 +1852,25 @@ subcmd_pull() {
           phase="merge"
         fi
       else
-        if [ -n "$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")" ] \
+        local fetch_covers_branch=0 spec=""
+        if [ -n "$fetch_refspecs" ] && ! printf '%s\n' "$fetch_refspecs" | grep -q '^\^'; then
+          while IFS= read -r spec; do
+            case "$spec" in
+              "+refs/heads/*:refs/remotes/origin/*"|"refs/heads/*:refs/remotes/origin/*"|"+refs/heads/${branch}:refs/remotes/origin/${branch}"|"refs/heads/${branch}:refs/remotes/origin/${branch}")
+                fetch_covers_branch=1
+                break
+                ;;
+            esac
+          done <<EOF
+$fetch_refspecs
+EOF
+        fi
+        if [ "$fetch_covers_branch" = 1 ] \
           && [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ] \
           && { [ -z "$fetch_head_path" ] || [ ! -s "$fetch_head_path" ]; }; then
-          # Truly empty bare remote (fetch refspec configured, no remote-tracking refs,
-          # and FETCH_HEAD empty): fetch succeeded and there is nothing to merge.
+          # Truly empty bare remote (refspec covers origin/<branch> with no negative
+          # exclusions, no remote-tracking refs, and FETCH_HEAD empty): fetch succeeded
+          # and there is nothing to merge.
           ok=1
         else
           phase="merge"
