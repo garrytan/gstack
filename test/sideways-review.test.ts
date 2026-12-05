@@ -24,7 +24,7 @@ const between = (text: string, from: string, to: string) => {
 
 describe('sideways resolver', () => {
   test('the forced-CRITICAL classes are the three the plan names and the review variant carries them', () => {
-    expect([...FORCED_CRITICAL]).toEqual(['data loss', 'trust-boundary bypass', 'uncapped spend']);
+    expect([...FORCED_CRITICAL]).toEqual(['data loss', 'trust-boundary violation', 'uncapped spend']);
     const review = generateSidewaysSweep(ctx);
     expect(review).toContain('worst sibling');
     expect(review).toContain('forced CRITICAL');

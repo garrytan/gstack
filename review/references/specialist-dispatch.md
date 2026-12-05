@@ -1,6 +1,6 @@
 # Focused Diff-Triggered Specialist Dispatch
 
-`sections/review-army.md` and this matrix enforce the same risk-matched selection and `DIFF_LINES > 200` Red Team contract. Small/focused diffs (`<= 300` lines) dispatch only specialists whose concrete risk triggers match the changed files; large diffs (`> 300` lines) dispatch every matched specialist with no fan-out cap.
+`sections/review-army.md` and this matrix enforce the same risk-matched selection and `DIFF_LINES > 200` cross-cutting audit (`red-team`) contract. Small/focused diffs (`<= 300` lines) dispatch only specialists whose concrete risk triggers match the changed files; large diffs (`> 300` lines) dispatch every matched specialist with no fan-out cap.
 
 Executable helper: `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines <DIFF_LINES> --paths "<csv>" [--scope KEY=VAL ...] [--force <name>] [--all-specialists]` (skip if absent in stripped bundles).
 

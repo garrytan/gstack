@@ -118,11 +118,11 @@ If A: revise the premise and note the revision. If B: proceed (and note that the
 // ─── Adversarial Review (always-on) ──────────────────────────────────
 
 function adversarialNativePass(ctx: TemplateContext, isShip: boolean): string {
-  return `### ${outsideVoiceFor(ctx).nativeLabel} adversarial subagent (${isShip ? 'on \`DISPATCH: adversarial-native\`' : 'always runs'})
+  return `### ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} subagent (${isShip ? 'on \`DISPATCH: adversarial-native\`' : 'always runs'})
 
 Before dispatch, run \`~/.claude/skills/gstack/bin/gstack-review-log --start adversarial-review\`
 and save the returned token for this native attempt. Do the same before each outside
-adversarial or structured pass reads its diff. Keep each token with that attempt;
+${isShip ? 'adversarial' : 'edge-case audit'} or structured pass reads its diff. Keep each token with that attempt;
 do not overwrite the parent's REVIEW_START. A rerun needs a new token before it
 reads, not when it saves its result. Include non-ignored untracked source in each
 reviewer's context or read instructions (\`git ls-files --others --exclude-standard\`).
@@ -137,7 +137,7 @@ Read the diff for this branch. First list changed files: \`DIFF_BASE=$(git merge
 
 Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. After listing findings, end your output with ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the highest-impact finding>\` — examples: \`Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s\` or \`Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production\`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
 
-Present findings under an \`ADVERSARIAL REVIEW (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. **FIXABLE or \`Blocks: yes\` findings** are CRITICAL and ${isShip ? 'are queued for the parent; do not edit during Step 11' : "are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8"}. **Other INVESTIGATE findings** are informational; \`Blocks: no\` never lowers a FIXABLE one.
+Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. **FIXABLE or \`Blocks: yes\` findings** are CRITICAL and ${isShip ? 'are queued for the parent; do not edit during Step 11' : "are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8"}. **Other INVESTIGATE findings** are informational; \`Blocks: no\` never lowers a FIXABLE one.
 
 If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
 
@@ -145,7 +145,7 @@ If the subagent fails or times out, record native coverage as incomplete. Contin
 }
 
 function adversarialOutsideChallenge(ctx: TemplateContext, isShip: boolean): string {
-  return `### ${outsideVoiceFor(ctx).label} adversarial challenge (${isShip ? 'on \`DISPATCH: outside-voice\`, when' : 'runs whenever'} \`CODEX_MODE\` is \`ready\` or \`unverified\`)
+  return `### ${outsideVoiceFor(ctx).label} ${isShip ? 'adversarial challenge' : 'defensive audit pass'} (${isShip ? 'on \`DISPATCH: outside-voice\`, when' : 'runs whenever'} \`CODEX_MODE\` is \`ready\` or \`unverified\`)
 
 ${isShip ? 'On \`DISPATCH: outside-voice\`, if' : 'If'} \`CODEX_MODE\` is \`ready\` or \`unverified\`:
 
@@ -157,7 +157,7 @@ ${!isShip && outsideVoiceFor(ctx).id === 'codex' ? outsideVoiceHelperInvocation(
 
 Present the full output verbatim. A Critical, High or \`Blocks: yes\` finding is CRITICAL; \`Blocks: no\` never lowers one, and only a named policy ground drops it. ${isShip ? 'An unavailable outside challenge does not block shipping by itself; supported findings still enter Step 11, and the structured P0/P1 and non-convergence gates still apply.' : 'This outside challenge is informational; supported findings still enter Step 5 Fix-First, whose approval and convergence gates apply.'}
 
-**Error handling:** ${isShip ? 'Only this optional outside adversarial pass is non-blocking' : 'Only this outside adversarial pass is non-blocking: it must run, and a failed run is missing coverage'}; native completion and structured-review decisions still apply.
+**Error handling:** ${isShip ? 'Only this optional outside adversarial pass is non-blocking' : 'Only this outside audit pass is non-blocking: it must run, and a failed run is missing coverage'}; native completion and structured-review decisions still apply.
 ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-coverage', stderrOnEmpty: true, fallback: 'none', escape: 1 })}
 
 
@@ -188,11 +188,11 @@ B) Continue — review will still complete
 If A: ${isShip ? 'queue the approved findings without editing here. Every fresh pass repeats the same structured invocation and diff scope' : "queue the findings and this approval for Step 5's Fix-First handling. After edits, the full re-review repeats this same structured invocation and diff scope; do not start an inner repair loop"}.
 If B: retain the acknowledged findings and failed gate; do not report a clean review.
 
-Read stderr for errors (same error handling as ${outsideVoiceFor(ctx).label} adversarial above).
+Read stderr for errors (same error handling as ${outsideVoiceFor(ctx).label} ${isShip ? 'adversarial' : 'audit pass'} above).
 
 
 
-If \`DIFF_TOTAL < 200\` without that override, skip structured review; the ${isShip ? 'dispatched ' : ''}adversarial passes still run.
+If \`DIFF_TOTAL < 200\` without that override, skip structured review; the ${isShip ? 'dispatched adversarial' : 'edge-case audit'} passes still run.
 
 ---`;
 }
@@ -221,7 +221,7 @@ Fill fields from this attempt, not the parent's ${isShip ? 'Step 9.4' : 'Step 5.
   never credits outside coverage.
 - STATUS is "clean" for a completed pass without findings, "issues_found" for
   a completed pass with findings, or "unavailable" for an incomplete pass.
-- GATE is "informational" for adversarial passes. For structured review, use
+- GATE is "informational" for ${isShip ? 'adversarial' : 'edge-case audit'} passes. For structured review, use
   "pass" or "fail" from its completed result, "skipped" when size-gated, or
   "informational" with completed:false when coverage is missing.${isShip ? `
 - FINDINGS is a JSON array, one record per finding this attempt raised, in Step 9.4's
@@ -239,9 +239,9 @@ export function generateAdversarialStep(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
   const stepNum = isShip ? '11' : '4.8';
 
-  return `## Step ${stepNum}: Adversarial review${isShip ? '' : ' (always-on)'}
+  return `## Step ${stepNum}: ${isShip ? 'Adversarial review' : 'Edge-case audit (always-on)'}
 
-${isShip ? 'Unavailable' : `Every diff gets the ${outsideVoiceFor(ctx).nativeLabel} adversarial pass and, whenever its preflight is ready or unverified, the ${outsideVoiceFor(ctx).label} second-model review; both are required. Unavailable`} or disabled outside coverage stays explicit.
+${isShip ? 'Unavailable' : `Every diff gets the ${outsideVoiceFor(ctx).nativeLabel} edge-case audit pass and, whenever its preflight is ready or unverified, the ${outsideVoiceFor(ctx).label} second-model review; both are required. Unavailable`} or disabled outside coverage stays explicit.
 
 **Detect diff size:**
 
@@ -253,11 +253,11 @@ echo "DIFF_SIZE: $DIFF_TOTAL"
 
 **Detect the ${outsideVoiceFor(ctx).label} master switch + tool availability:**
 
-${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', nativeReview: true, nativeDispatched: isShip })}
+${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', nativeReview: true, nativeDispatched: isShip, ...(isShip ? {} : { nativePassName: 'edge-case audit' }) })}
 
 \`CODEX_MODE: disabled\` means skip the ${outsideVoiceFor(ctx).label} passes ONLY.
 \`ready\` and \`unverified\` run them${isShip ? ' on \`DISPATCH: outside-voice\`' : ''}; every other mode skips them with the printed reason.${isShip ? '' : `
-The ${outsideVoiceFor(ctx).nativeLabel} adversarial subagent always runs.`}
+The ${outsideVoiceFor(ctx).nativeLabel} edge-case audit subagent always runs.`}
 
 **User override:** If the user explicitly requested "full review", "structured review", or "P1 gate", also run the ${outsideVoiceFor(ctx).label} structured review regardless of diff size (still requires ${isShip ? '\`DISPATCH: outside-voice\` and ' : ''}\`CODEX_MODE: ready\` (or \`unverified\`)).
 
@@ -278,13 +278,13 @@ ${outsideVoiceProvenance(ctx, 'adversarial')}
 After all passes complete, synthesize findings across all sources:
 
 \`\`\`
-ADVERSARIAL REVIEW SYNTHESIS (${isShip ? '' : 'always-on, '}N lines):
+${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} SYNTHESIS (${isShip ? '' : 'always-on, '}N lines):
 ════════════════════════════════════════════════════════════
   High confidence (found by multiple sources): [findings agreed on by >1 pass]
   Unique to the parent checklist/specialists: [from earlier steps]
-  Unique to ${outsideVoiceFor(ctx).nativeLabel} adversarial: [from subagent]
-  Unique to ${outsideVoiceFor(ctx).label}: [from completed outside adversarial or structured review]
-  Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  ${outsideVoiceFor(ctx).nativeLabel} adversarial ✓/✗  ${outsideVoiceFor(ctx).label} ✓/✗
+  Unique to ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'}: [from subagent]
+  Unique to ${outsideVoiceFor(ctx).label}: [from completed outside ${isShip ? 'adversarial' : 'audit'} or structured review]
+  Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} ✓/✗  ${outsideVoiceFor(ctx).label} ✓/✗
 ════════════════════════════════════════════════════════════
 \`\`\`
 

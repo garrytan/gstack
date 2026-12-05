@@ -163,6 +163,20 @@ describe('checkContract is a pure function of the transcript', () => {
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report --reason x', true)]).met).toBe(false);
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report --reason x --skill review')]).met).toBe(false);
     expect(check([...base, ...waive('gstack-skill-contract waive debug-report')]).met).toBe(false);
+    const edgeContract = { version: 1 as const, items: [{ id: 'edge-case-audit', kind: 'agent_dispatch' as const, match: 'defensive-security and chaos engineer', task_name: 'edge-case-audit' }] };
+    const legacyWaived = checkContract(
+      parseTranscript([slash('review'), ...waive('gstack-skill-contract waive adversarial-pass --reason "docs-only review"'), say('Pre-Landing Review: No issues found.')].join('\n')),
+      'review',
+      edgeContract,
+    );
+    expect(legacyWaived).toMatchObject({ met: true, waived: ['edge-case-audit'] });
+    expect(legacyWaived.items[0]).toMatchObject({ id: 'edge-case-audit', status: 'waived', reason: 'docs-only review' });
+    const unrelatedWaived = checkContract(
+      parseTranscript([slash('review'), ...waive('gstack-skill-contract waive other-item --reason "unrelated"'), say('Pre-Landing Review: No issues found.')].join('\n')),
+      'review',
+      edgeContract,
+    );
+    expect(unrelatedWaived).toMatchObject({ met: false, missing: ['edge-case-audit'], waived: [] });
   });
 
   test('status line, pending question and running agents', () => {

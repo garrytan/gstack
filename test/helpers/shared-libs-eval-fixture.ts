@@ -874,7 +874,7 @@ export function reviewLifecycleInstructions(f: SharedLibsFixture): string {
     fullWorkflow.slice(fullWorkflow.indexOf('## Step 5.8: Persist Eng Review result')),
   ].join('\n');
   const army = fs.readFileSync(path.join(root, 'review/sections/review-army.md'), 'utf8');
-  const merge = sliceBetween(army, '### Step 4.6: Collect and merge findings', '### Red Team dispatch');
+  const merge = sliceBetween(army, '### Step 4.6: Collect and merge findings', '### Cross-Cutting Defensive Review dispatch');
   if (!core.includes('snapshot_covered_paths') || !core.includes('COMPLETED')
     || !core.includes('--finish REVIEW_START')) throw new Error('Missing actual review completion rules');
   // Insert the actual merge text before Fix-First, retaining core ownership for tiny diffs.
