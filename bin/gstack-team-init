@@ -73,8 +73,8 @@ git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gsta
 cd ~/.claude/skills/gstack && ./setup --team
 ```
 
-Skills like /qa, /ship, /review and /browse become available after install.
-Use /browse for all web browsing (Aside first, the bundled gstack browser as fallback). Use ~/.claude/skills/gstack/... for gstack file paths.'
+Default install includes the Core-10 skills (such as /review, /qa, and /gstack-ship); your AI coding tool lists installed skills automatically.
+If the optional browser pack is installed (`./setup --pack browser`), use /browse for web browsing (Aside first, the bundled gstack browser as fallback). Use ~/.claude/skills/gstack/... for gstack file paths.'
 else
   SNIPPET='## gstack (REQUIRED — global install)
 
@@ -100,8 +100,11 @@ If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
 
 Do not skip skills, ignore gstack errors, or work around missing gstack.
 
-Using gstack skills: After install, skills like /qa, /ship, /review
-and /browse are available. Use /browse for all web browsing (Aside first, the bundled gstack browser as fallback).
+Using gstack skills: Default install includes the Core-10 skills (such as
+/review, /qa, and /gstack-ship); your AI coding tool lists installed skills
+automatically. If the optional browser pack is installed
+(`./setup --pack browser`), use /browse for web browsing (Aside first, the
+bundled gstack browser as fallback).
 Use the resolved install path above for gstack file paths
 (default: ~/.claude/skills/gstack).
 
@@ -112,15 +115,139 @@ with "Cannot find module ... check-gstack.cjs", the hook file is missing from
 this checkout. Do not work around either block.'
 fi
 
-# Check if CLAUDE.md already has a gstack section
-if [ -f "$CLAUDE_MD" ] && grep -q "## gstack" "$CLAUDE_MD" 2>/dev/null; then
-  echo "CLAUDE.md already has a gstack section. Skipping CLAUDE.md update."
-  echo "  To replace it, remove the existing ## gstack section and re-run."
-else
-  if [ -f "$CLAUDE_MD" ]; then
-    echo "" >> "$CLAUDE_MD"
+# Wrap the managed section in begin/end markers carrying the body's git blob
+# hash so later runs can refresh unmodified generated sections in place while
+# leaving hand-edited or unmarked sections untouched (matching harness-register).
+MARKER_BEGIN_PREFIX='<!-- gstack:begin team-init hash:'
+MARKER_BEGIN_SUFFIX=' -->'
+MARKER_END='<!-- gstack:end team-init -->'
+SNIPPET_HASH=$(printf '%s
+' "$SNIPPET" | git -C "$REPO_ROOT" hash-object --stdin)
+BLOCK_BEGIN="${MARKER_BEGIN_PREFIX}${SNIPPET_HASH}${MARKER_BEGIN_SUFFIX}"
+
+LINES=()
+BEGIN_COUNT=0
+END_COUNT=0
+BEGIN_IDX=-1
+END_IDX=-1
+IN_HARNESS_BLOCK=0
+HAS_UNMARKED_GSTACK=0
+ENDED_WITH_NL=1
+CR=$'\r'
+TAB=$'\t'
+
+if [ -f "$CLAUDE_MD" ]; then
+  IDX=0
+  while true; do
+    if IFS= read -r RAW_LINE; then
+      :
+    elif [ -n "$RAW_LINE" ]; then
+      ENDED_WITH_NL=0
+    else
+      break
+    fi
+    LINES+=("$RAW_LINE")
+    CLEAN_LINE="${RAW_LINE%"$CR"}"
+    case "$CLEAN_LINE" in
+      '<!-- gstack:begin harness-routing -->')
+        IN_HARNESS_BLOCK=1
+        ;;
+      '<!-- gstack:end harness-routing -->')
+        IN_HARNESS_BLOCK=0
+        ;;
+      '<!-- gstack:begin team-init'*'-->')
+        BEGIN_COUNT=$(( BEGIN_COUNT + 1 ))
+        BEGIN_IDX=$IDX
+        ;;
+      '<!-- gstack:end team-init -->')
+        END_COUNT=$(( END_COUNT + 1 ))
+        END_IDX=$IDX
+        ;;
+      '## gstack'|'## gstack '*|"## gstack${TAB}"*|'## gstack('*)
+        if [ "$IN_HARNESS_BLOCK" -eq 0 ]; then
+          HAS_UNMARKED_GSTACK=1
+        fi
+        ;;
+    esac
+    IDX=$(( IDX + 1 ))
+  done < "$CLAUDE_MD"
+fi
+
+if [ "$BEGIN_COUNT" -gt 0 ] || [ "$END_COUNT" -gt 0 ]; then
+  STORED_HASH=""
+  if [ "$BEGIN_COUNT" -eq 1 ] && [ "$END_COUNT" -eq 1 ] && [ "$END_IDX" -gt $(( BEGIN_IDX + 1 )) ]; then
+    BEGIN_CLEAN="${LINES[$BEGIN_IDX]%"$CR"}"
+    case "$BEGIN_CLEAN" in
+      "${MARKER_BEGIN_PREFIX}"*"${MARKER_BEGIN_SUFFIX}")
+        STORED_HASH="${BEGIN_CLEAN#"$MARKER_BEGIN_PREFIX"}"
+        STORED_HASH="${STORED_HASH%"$MARKER_BEGIN_SUFFIX"}"
+        case "$STORED_HASH" in
+          ''|*[!0-9a-f]*) STORED_HASH="" ;;
+        esac
+        if [ "${#STORED_HASH}" -ne 40 ] && [ "${#STORED_HASH}" -ne 64 ]; then
+          STORED_HASH=""
+        fi
+        ;;
+    esac
   fi
-  echo "$SNIPPET" >> "$CLAUDE_MD"
+
+  if [ -z "$STORED_HASH" ]; then
+    echo "CLAUDE.md has incomplete or duplicate gstack team-init markers. Skipping CLAUDE.md update."
+    echo "  Fix or remove the <!-- gstack:begin team-init ... --> / <!-- gstack:end team-init --> lines and re-run."
+  else
+    EXISTING_HASH=$(
+      _i=$(( BEGIN_IDX + 1 ))
+      while [ "$_i" -lt "$END_IDX" ]; do
+        printf '%s\n' "${LINES[$_i]%"$CR"}"
+        _i=$(( _i + 1 ))
+      done | git -C "$REPO_ROOT" hash-object --stdin
+    )
+    if [ "$EXISTING_HASH" != "$STORED_HASH" ]; then
+      echo "CLAUDE.md gstack section was modified after gstack-team-init wrote it. Skipping CLAUDE.md update."
+      echo "  To replace it, remove the lines from <!-- gstack:begin team-init ... --> through <!-- gstack:end team-init --> and re-run."
+    elif [ "$EXISTING_HASH" = "$SNIPPET_HASH" ]; then
+      echo "CLAUDE.md gstack section is already up to date."
+    else
+      CLAUDE_TARGET="$CLAUDE_MD"
+      CLAUDE_TMP=""
+      if command -v mv >/dev/null 2>&1; then
+        CLAUDE_TMP="${CLAUDE_MD}.tmp.$$"
+        CLAUDE_TARGET="$CLAUDE_TMP"
+      fi
+      {
+        _i=0
+        while [ "$_i" -lt "$BEGIN_IDX" ]; do
+          printf '%s\n' "${LINES[$_i]}"
+          _i=$(( _i + 1 ))
+        done
+        printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
+        _i=$(( END_IDX + 1 ))
+        while [ "$_i" -lt "${#LINES[@]}" ]; do
+          printf '%s\n' "${LINES[$_i]}"
+          _i=$(( _i + 1 ))
+        done
+      } > "$CLAUDE_TARGET"
+      if [ -n "$CLAUDE_TMP" ]; then
+        mv "$CLAUDE_TMP" "$CLAUDE_MD"
+      fi
+      GENERATED+=("CLAUDE.md")
+      echo "  ~ CLAUDE.md — updated gstack $MODE section"
+    fi
+  fi
+elif [ "$HAS_UNMARKED_GSTACK" -eq 1 ]; then
+  echo "CLAUDE.md already has an unmarked gstack section. Skipping CLAUDE.md update."
+  echo "  To replace it with a managed section, remove the existing ## gstack section and re-run."
+else
+  {
+    if [ -f "$CLAUDE_MD" ] && [ -s "$CLAUDE_MD" ]; then
+      if [ "$ENDED_WITH_NL" -eq 0 ]; then
+        printf '\n\n'
+      else
+        printf '\n'
+      fi
+    fi
+    printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
+  } >> "$CLAUDE_MD"
   GENERATED+=("CLAUDE.md")
   echo "  + CLAUDE.md — added gstack $MODE section"
 fi
