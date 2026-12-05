@@ -122,7 +122,7 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
       'sections/plan-completion.md',
       'sections/full-workflow.md',
       'sections/review-army.md',
-      'sections/adversarial.md',
+      'sections/edge-case-audit.md',
       'sections/shared-code-reuse.md',
     ],
   },

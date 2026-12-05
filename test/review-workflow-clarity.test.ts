@@ -16,7 +16,7 @@ const skeleton = readFileSync(join(root, 'review/SKILL.md.tmpl'), 'utf8');
 const fullWorkflow = readFileSync(join(root, 'review/sections/full-workflow.md.tmpl'), 'utf8');
 const planCompletionTmpl = readFileSync(join(root, 'review/sections/plan-completion.md.tmpl'), 'utf8');
 const skill = fullWorkflow;
-const adversarial = readFileSync(join(root, 'review/sections/adversarial.md.tmpl'), 'utf8');
+const adversarial = readFileSync(join(root, 'review/sections/edge-case-audit.md.tmpl'), 'utf8');
 
 test('review audits deliverables before deferring behavioral plan checks to the QA preflight', () => {
   const ctx: TemplateContext = { skillName: 'review', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude };
@@ -58,7 +58,7 @@ test('Review audit and prior-Skip clarifications do not route Ship through Revie
 test('review collects every source before its single parent fix phase', () => {
   const skeletonMarkers = [
     '## Step 4: Critical pass', '{{SECTION:review-army}}',
-    '{{SECTION:adversarial}}', '## Step 5: Fix-First Review',
+    '{{SECTION:edge-case-audit}}', '## Step 5: Fix-First Review',
     '## Step 5.8: Persist Eng Review result',
   ];
   const skelPos = skeletonMarkers.map(marker => skeleton.indexOf(marker));
@@ -79,9 +79,9 @@ test('review collects every source before its single parent fix phase', () => {
 });
 
 test('review settles adversarial attempts before fixing and has one full-pass back edge', () => {
-  const generated = readFileSync(join(root, 'review/sections/adversarial.md'), 'utf8');
+  const generated = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
   const decision = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
-  expect(generated).toContain('## Step 4.8: Adversarial review');
+  expect(generated).toContain('## Step 4.8: Edge-case audit');
   expectMentions(generated, [['do not', 'during', 'edit']], 'generated');
   expect(decision).toMatch(/a pass covers Steps 3–5/i);
   expect(decision).toContain('Below 3, repeat Steps 3–5 with a new REVIEW_START');
@@ -190,12 +190,12 @@ test('review prepares context and deduplicates before classifying findings', () 
 
 test('review owns the complete persistence contract after the adversarial read', () => {
   const step = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result'));
-  expect(skeleton.indexOf('{{SECTION:adversarial}}')).toBeLessThan(skeleton.indexOf('## Step 5.8: Persist Eng Review result'));
+  expect(skeleton.indexOf('{{SECTION:edge-case-audit}}')).toBeLessThan(skeleton.indexOf('## Step 5.8: Persist Eng Review result'));
   expect(adversarial).not.toContain('### Before persisting Eng Review (Step 5.8)');
   for (const token of [
     'repeat Steps 3–5', 'at most 3 fix cycles', 'original `evidence_paths`/`helper_target`',
     'snapshot_covered_paths', 'REVIEW_START', 'COMPLETED', 'CONVERGED', 'CYCLES', 'Step 4.7',
-    'native Step 4.8 adversarial pass', 'named-risk', 'zero counts', '`completed:false`',
+    'native Step 4.8 edge-case audit pass', 'named-risk', 'zero counts', '`completed:false`',
     '`specialists`', '`findings`', 'explicit Skip', 'sharedLibsFingerprint', '`review_binding`',
   ]) expect(step.toLowerCase().replace(/\s+/g, ' ')).toContain(token.toLowerCase());
   expect(step.indexOf('### 1. Re-review after edits'))
@@ -209,8 +209,8 @@ test('review owns the complete persistence contract after the adversarial read',
 });
 
 test('review distinguishes required native coverage from optional outside coverage', () => {
-  const section = readFileSync(join(root, 'review/sections/adversarial.md'), 'utf8');
-  expectMentions(section, [['only', 'non-blocking', 'adversarial']], 'section');
+  const section = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
+  expectMentions(section, [['only', 'non-blocking', 'audit']], 'section');
   expect(section).not.toContain('All errors are non-blocking');
 });
 
@@ -244,7 +244,7 @@ test('caller QA defines execution, evidence ownership and report adaptation befo
 test('review section index follows the actual pre-fix execution order', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'review/sections/manifest.json'), 'utf8'));
   expect(manifest.sections.map((section: { id: string }) => section.id)).toEqual([
-    'plan-completion', 'full-workflow', 'review-army', 'adversarial', 'shared-code-reuse',
+    'plan-completion', 'full-workflow', 'review-army', 'edge-case-audit', 'shared-code-reuse',
   ]);
 });
 
@@ -268,7 +268,7 @@ test('review finalization ownership: initialize invocation state and capture the
 });
 
 test('review finalization ownership: late findings use Fix-First before the bounded parent transition', () => {
-  expect(skeleton.indexOf('{{SECTION:adversarial}}')).toBeLessThan(skeleton.indexOf('## Step 5: Fix-First Review'));
+  expect(skeleton.indexOf('{{SECTION:edge-case-audit}}')).toBeLessThan(skeleton.indexOf('## Step 5: Fix-First Review'));
   const flat = skill.replace(/\s+/g, ' ');
   const markers = [
     '## Step 5: Fix-First Review',
@@ -508,7 +508,7 @@ for (const skillName of ['review', 'ship']) {
     expectMentions(flat, [['does not', 'termination', 'timeout']], 'flat');
     expect(flat).toMatch(/stop path without edits/i);
     expectMentions(flat, [['never', 'dispatched', 'incomplete']], 'flat');
-    const redTeam = flat.slice(flat.indexOf('### Red Team dispatch'));
+    const redTeam = flat.slice(flat.indexOf(skillName === 'ship' ? '### Red Team dispatch' : '### Cross-Cutting Defensive Review dispatch'));
     expectMentions(redTeam, [['confirm', 'incomplete', 'stopped']], 'redTeam');
     expect(redTeam).toContain('stages 1–8');
   });

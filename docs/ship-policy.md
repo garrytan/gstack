@@ -2035,8 +2035,8 @@ skips the reader and `gstack-ship-receipt write` accepts that record, printing
 **Security findings stay private (GST-3076).** A PR body keeps every earlier
 version in its edit history, and a ruled, dispositioned, deferred or noted
 security finding is often a live exposure outside the PR's change. So every line
-gstack renders for a finding whose category is `security`, `auth`, `secret` or
-`red-team` (by its category, its reviewer or its `path:line:category`
+gstack renders for a finding whose category is `security`, `auth`, `secret`,
+`red-team` or `cross-cutting` (by its category, its reviewer or its `path:line:category`
 fingerprint) names no location and no reason: a ruling prints
 `Ruled note: redacted at <head12> ruled by <who> at <time>: security finding,
 details recorded privately (approval <id>)`, a gate disposition drops its owner
@@ -2051,9 +2051,9 @@ visibility lookup that can fail or change, and a private repository can go
 public with its PR history. As a backstop, `gstack-ship-receipt write` refuses a
 `--body` and `gstack-post` refuses any text that names a raw security
 fingerprint such as `src/x.ts:12:security`. Other findings print as before.
-The red-team reviewer tags every finding `red-team`, a statistics or scoring
+The cross-cutting (red-team) reviewer tags findings `red-team` or `cross-cutting`, a statistics or scoring
 fix included, so the owner can rule one not security class with `gstack-approvals
-rule --not-security` (only on a `path:line:red-team` fingerprint; a `security`,
+rule --not-security` (only on a `path:line:red-team` or `path:line:cross-cutting` fingerprint; a `security`,
 `auth` or `secret` finding stays security class, and the flag is refused while a
 /gstack-ship run is open on the checkout, so a run never lifts its own finding's redaction).
 That ruling's lines show its reason and its location as `<path>:<line> (red-team, ruled not security class)`.

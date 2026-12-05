@@ -25,7 +25,7 @@ contract:
   version: 1
   items:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
-    - { id: adversarial-pass, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: adversarial }
+    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit }
     - { id: outside-voice, kind: outside_voice, pass: adversarial }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -37,7 +37,7 @@ contract:
 Finish only when each of these exists (contract v1):
 
 - `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `red-team` when Bash prints `DIFF_LINES: N` over 200.
-- `adversarial-pass`: an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".
+- `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer".
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass adversarial` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
 
@@ -96,7 +96,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | interactive Step 3–5.8 | `sections/full-workflow.md` |
 | Select surfaces and read QA methods | Inline in [Step 4](#step-4-critical-pass-core-review); setup and probes run in Step 4.7 |
 | Step 4.5 Review Army | `sections/review-army.md` |
-| Step 4.8 adversarial | `sections/adversarial.md` |
+| Step 4.8 edge-case audit | `sections/edge-case-audit.md` |
 | Step 5.0 skip reuse | `sections/shared-code-reuse.md` |
 
 ## Step 1: Check branch
@@ -121,8 +121,8 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard bypass, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
-- **Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard skip, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
 - **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, nice-to-have tests when code works, speculative hardening. `NO FINDINGS` is fine.
 - **One root cause = one finding:** merge duplicates at highest severity (`primary:line (also: secondary:line)`).
@@ -130,12 +130,12 @@ Classify symmetrically (Pass 1 & Pass 2):
 **Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line` primary/secondary. 2. Verbatim quote on disk. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
 **Never `CRITICAL`:** "consider adding", hypothetical "what if" with no reachable path, style nits, unreached nulls, unanchored claims, duplicates.
 **Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
-**Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: `red-team`; `maintainability`/`simplification` advisory).
+**Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
 
-## Step 4.5: Review Army & Adversarial
+## Step 4.5: Review Army & Edge-Case Audit
 > **STOP.** Before Step 4.5 Review Army, Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before Step 4.8 adversarial, Read `~/.claude/skills/gstack/review/sections/adversarial.md` and execute it
+> **STOP.** Before Step 4.8 edge-case audit, Read `~/.claude/skills/gstack/review/sections/edge-case-audit.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration

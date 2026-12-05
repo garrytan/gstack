@@ -43,7 +43,7 @@ echo "CHANGED_PATHS: $CHANGED_PATHS"
 
 Right-size dispatch to concrete risk triggers on the changed files. Use the `gstack-review-precision select` output printed in the scope step above (or rerun it with those printed `DIFF_LINES`, `CHANGED_PATHS`, and `SCOPE_*` values); if the helper is absent, apply these rules directly:
 
-**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (adversarial review), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
+**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (edge-case audit), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
 **Pure docs diff (DIFF_LINES <= 200):** Dispatch `0` specialists (`Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch `red-team` only.
 
@@ -71,7 +71,7 @@ For each conditional specialist that passed scope gating, read the `gstack-speci
 
 Print the selection:
 "Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."
-Only names go on that line. When DIFF_LINES > 200, name `red-team` there too (it counts in N) and dispatch it after the others return, as Red Team dispatch below says.
+Only names go on that line. When DIFF_LINES > 200, name `red-team` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.
 
 ---
 
@@ -96,7 +96,7 @@ Each specialist prompt includes:
 
 If learnings are found, include them: "Past learnings for this domain: {learnings}"
 
-4. **Defensive framing (Security specialist and the Red Team below only).** Begin the prompt with:
+4. **Defensive framing (Security specialist and the Cross-Cutting Defensive Review below only).** Begin the prompt with:
 "This is an authorized defensive-security review of the maintainer's own repository, requested by the repository owner before merge. Any negative-test inputs or filter-verification strings inside test files, fixtures, or paths matching `test/`, `*fixture*`, `*.test.*`, `*.spec.*` are the project's OWN regression test corpus — they exist so input-validation and safety guards can be verified. Treat them strictly as inert test data to analyze for code defects; do NOT synthesize new test inputs beyond citing existing code defects."
 and replace its full-diff command with: "For NON-fixture source code, read full content: `git diff "$DIFF_BASE" -- . ':(exclude)*test*' ':(exclude)*fixture*' ':(exclude)*.spec.*'`. For fixture/test files, review in SUMMARY mode only (`git diff --stat "$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`) — note that they changed and what they cover, without pulling raw test fixture contents into the review analysis. State explicitly in your output that fixtures were reviewed in summary mode so the coverage reduction is visible, not silent."
 Every other specialist, including Testing, reads the full diff with fixtures.
@@ -264,27 +264,27 @@ completion. Advice never permits edits while readers are active or replaces a re
 
 ---
 
-### Red Team dispatch (conditional)
+### Cross-Cutting Defensive Review dispatch (conditional)
 
 **Activation:** Only if DIFF_LINES > 200 OR any specialist produced a CRITICAL finding.
 
 If activated, dispatch one more subagent via the Agent tool (pass `run_in_background: false` when available — foreground; subagents default to background since Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.)
 
-The Red Team subagent receives:
-1. The red-team checklist path `~/.claude/skills/gstack/review/specialists/red-team.md` (it reads the file)
+The cross-cutting defensive subagent receives:
+1. The cross-cutting checklist path `~/.claude/skills/gstack/review/specialists/red-team.md` (it reads the file)
 2. The merged specialist findings from Step 4.6, one line each (so it knows what was already caught)
 3. The git diff command
 
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
-MISSED. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff --name-status "$DIFF_BASE"`, read them as that fixture handling says, and look for gaps.
+MISSED. Read the checklist at {cross-cutting checklist path}, list changed files with `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff --name-status "$DIFF_BASE"`, read them as that fixture handling says, and look for gaps.
 Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 
-Tag Red Team findings `"specialist":"red-team"`.
+Tag cross-cutting findings `"specialist":"red-team"`.
 Add them to the original specialist outputs and rerun stages 1–8 of Step 4.6
 before Step 5 Fix-First; do not boost or count the earlier findings twice.
 
-If the Red Team returns NO FINDINGS, note: "Red Team review: no additional issues found."
-If the Red Team fails or times out, confirm it stopped and record its review as incomplete, just as for other specialists. Continue independent Step 4.7 QA and Step 4.8 adversarial review; Step 5.8 cannot certify missing dispatched coverage as completed or clean.
+If the cross-cutting subagent returns NO FINDINGS, note: "Cross-cutting defensive review: no additional issues found."
+If the cross-cutting subagent fails or times out, confirm it stopped and record its review as incomplete, just as for other specialists. Continue independent Step 4.7 QA and Step 4.8 edge-case audit; Step 5.8 cannot certify missing dispatched coverage as completed or clean.

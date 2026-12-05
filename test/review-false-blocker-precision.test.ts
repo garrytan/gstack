@@ -1274,14 +1274,14 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(armyDoc).toContain('no fan-out cap');
     expect(armyDoc).not.toContain('at most 4');
     expect(blockerDoc).toContain('Symmetric Severity Calibration');
-    expect(blockerDoc).toContain('Silent safety or upgrade-gate bypasses');
+    expect(blockerDoc).toContain('Silent safety or upgrade-gate skips');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
     expect(dispatchDoc).toContain('--force <name>');
     expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
       expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
       expect(doc).toContain('Never downgrade a verified bug to `INFORMATIONAL`');
-      expect(doc).toContain('Silent safety/upgrade-gate bypass or validation/policy skip = `CRITICAL`');
+      expect(doc).toContain('Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
       expect(doc).toContain('REQUIRED if `CRITICAL >= 1`');
