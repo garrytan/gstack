@@ -222,3 +222,37 @@ describe('GST-1350 no-loss check', () => {
     expect(harn92).toEqual({ '0:credentials-json': 6, '0:dotenv': 6, '0:id-rsa': 6, '0:pem': 6, '0:secrets-dir': 6, '0:token-json': 6, '0:token-secret': 6, '0:token-ts': 6, '0:tokens-db': 6, '1:credentials-json': 6, '1:secrets-dir': 6, '1:token-gd': 6, '1:token-json': 6, '1:token-secret': 6, '1:token-ts': 6, '1:tokens-css': 6, '1:tokens-db': 6 });
   });
 });
+
+describe('#5018: markup, vector and prose files under a token-named folder are judged by their changed lines', () => {
+  const SWATCH: Record<string, string[]> = {
+    'brand/tokens/swatches.html': ['<td>#ff6a00</td>'],
+    'brand/tokens/swatches.htm': ['<td>#ff6a00</td>'],
+    'design/tokens/palette.svg': ['<rect width="10" height="10" fill="#ff6a00"/>'],
+    'docs/tokens/README.md': ['| primary | #ff6a00 |'],
+    'docs/tokens/usage.mdx': ['Use `--color-primary` (#ff6a00) for calls to action.'],
+  };
+
+  // Value: protects=a colour swatch page, palette or README under tokens/ reviews as the .css beside it does;
+  //   fails_when=the folder name alone raises the secret or gate class for a markup, vector or prose file; seam=secretPath + matchRisk + classifyDiff
+  test.each(Object.entries(SWATCH))('%s with colour values is not secret, not gate', (p, added) => {
+    expect(secretPath(p, added)).toBe(false);
+    expect(secretPath(p.replace(/\.[^.]+$/, '.css'), added)).toBe(false);
+    expect(risk(p, added).has('secret')).toBe(false);
+    expect(depth(p, added).class).not.toBe('gate');
+  });
+
+  // Value: protects=a markup, vector or prose token file that carries a credential, or has no lines to read, stays secret;
+  //   fails_when=the widened rule drops the content check or the fail-closed empty case; seam=secretPath + matchRisk
+  test.each(Object.keys(SWATCH))('%s holding a secret-shaped value, or no lines, stays secret', p => {
+    const line = `<code>${fakePat()}</code>`;
+    expect(risk(p, [line]).get('secret')).toBe('secret path: ' + p);
+    expect(matchRisk({ codePaths: [p], added: {}, removed: { [p]: [line] }, scopeAuth: false }).has('secret')).toBe(true);
+    expect(secretPath(p, [])).toBe(true);
+  });
+
+  // Value: protects=code, data and plain-text files under tokens/ keep the by-name rule; fails_when=the widened extension list
+  //   reaches txt, json, yaml or code; seam=secretPath
+  test.each(['brand/tokens/list.txt', 'brand/tokens/palette.json', 'brand/tokens/palette.yaml', 'brand/tokens/index.ts', 'brand/tokens/template.html.tmpl'])('%s stays secret by name', p => {
+    expect(secretPath(p, ['primary: ff6a00'])).toBe(true);
+  });
+});
