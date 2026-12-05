@@ -29,6 +29,11 @@ export const FULL = 'full';
 export const DEFAULT_LOADOUT = 'lean';
 /** The router and the way back can never be left out (same rule as --disabled-skills). */
 export const IMPLICIT_PINS = ['skill:gstack', 'skill:gstack-upgrade', 'preamble:bash'];
+/** Legacy module IDs renamed in manifests, normalized to their current IDs. */
+export const LEGACY_MODULE_ALIASES: Readonly<Record<string, string>> = {
+  'section:review/adversarial': 'section:review/edge-case-audit',
+};
+const resolveModuleId = (id: string) => LEGACY_MODULE_ALIASES[id] ?? id;
 const NAME_RE = /^[a-z0-9-]+$/;
 
 export type ModuleKind = 'skill' | 'section' | 'overlay' | 'preamble';
@@ -149,10 +154,12 @@ export function validateLoadouts(manifest: LoadoutsManifest, catalog: ModuleEntr
   for (const [name, def] of Object.entries(loadouts)) {
     if (!NAME_RE.test(name)) problems.push(`loadout name ${clamp(name)} must match ^[a-z0-9-]+$`);
     if (def.base !== undefined && !has(def.base)) problems.push(`loadouts.${name}.base names no loadout (${clamp(def.base)})`);
-    for (const id of [...(def.exclude ?? []), ...(Array.isArray(def.include) ? def.include : [])]) {
-      if (!ids.has(id)) problems.push(`loadouts.${name} names ${clamp(id)}, which is not a module`);
+    for (const rawId of [...(def.exclude ?? []), ...(Array.isArray(def.include) ? def.include : [])]) {
+      const id = resolveModuleId(rawId);
+      if (!ids.has(id)) problems.push(`loadouts.${name} names ${clamp(rawId)}, which is not a module`);
     }
-    for (const id of def.exclude ?? []) {
+    for (const rawId of def.exclude ?? []) {
+      const id = resolveModuleId(rawId);
       if (pinned.has(id)) problems.push(`loadouts.${name} excludes pinned ${id}`);
       const child = id.startsWith('skill:') ? [...pinned].find(p => p.startsWith(`section:${id.slice('skill:'.length)}/`)) : undefined;
       if (child) problems.push(`loadouts.${name} excludes ${id}, which holds pinned ${child}`);
@@ -191,8 +198,8 @@ function assertValid(manifest: LoadoutsManifest, catalog: ModuleEntry[]): void {
 function excludedBy(manifest: LoadoutsManifest, name: string): { excluded: Set<string>; tierMax?: number; preambleMode: 'lean' | 'full' } {
   const def = manifest.loadouts[name];
   const inherited = def.base ? excludedBy(manifest, def.base) : { excluded: new Set<string>(), preambleMode: 'full' as const };
-  const excluded = new Set([...inherited.excluded, ...(def.exclude ?? [])]);
-  if (Array.isArray(def.include)) for (const id of def.include) excluded.delete(id);
+  const excluded = new Set([...inherited.excluded, ...(def.exclude ?? []).map(resolveModuleId)]);
+  if (Array.isArray(def.include)) for (const id of def.include) excluded.delete(resolveModuleId(id));
   const preambleMode = def.preamble_mode ?? inherited.preambleMode;
   return { excluded, tierMax: def.preamble_tier_max ?? inherited.tierMax, preambleMode };
 }
@@ -226,14 +233,16 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
   }
   const { excluded, tierMax, preambleMode } = excludedBy(manifest, base);
   const ids = new Map(catalog.map(e => [e.id, e]));
+  const normalizedEdits: string[] = [];
   for (const edit of edits) {
     const op = edit[0];
-    const id = edit.slice(1);
-    if ((op !== '-' && op !== '+') || !id) {
+    const rawId = edit.slice(1);
+    if ((op !== '-' && op !== '+') || !rawId) {
       throw new ModuleError('MODULE_SPEC_INVALID', `${clamp(edit)} is not -<module id> or +<module id>`, 'write the spec as <loadout>,-<id>,+<id>; list ids with gstack-modules list');
     }
+    const id = resolveModuleId(rawId);
     const entry = ids.get(id);
-    if (!entry) throw new ModuleError('MODULE_UNKNOWN', `${clamp(id)} is not a module`, 'gstack-modules list');
+    if (!entry) throw new ModuleError('MODULE_UNKNOWN', `${clamp(rawId)} is not a module`, 'gstack-modules list');
     if (op === '-' && entry.pinned) {
       throw new ModuleError('MODULE_PINNED', `${id} is pinned and can never be excluded`, `drop -${id} from the spec (pinned ids: gstack-modules list --pinned)`);
     }
@@ -242,9 +251,10 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
       throw new ModuleError('MODULE_PINNED', `${id} holds pinned ${pinnedChild.id} and can never be excluded`, `drop -${id} from the spec (pinned ids: gstack-modules list --pinned)`);
     }
     if (op === '-') excluded.add(id); else excluded.delete(id);
+    normalizedEdits.push(`${op}${id}`);
   }
   if (excluded.size === 0 && tierMax === undefined && preambleMode === 'lean') return null;
-  const spec = edits.length ? [base, ...edits].join(',') : base;
+  const spec = normalizedEdits.length ? [base, ...normalizedEdits].join(',') : base;
   return {
     name: edits.length ? 'adhoc' : base,
     excluded,

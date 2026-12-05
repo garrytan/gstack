@@ -9,8 +9,8 @@
  */
 import { createHash } from 'node:crypto';
 
-/** The finding categories that are security class: the security, red-team and targeted auth and secret reviewers. */
-export const SECURITY_CATEGORIES: readonly string[] = ['security', 'auth', 'secret', 'red-team'];
+/** The finding categories that are security class: the security, red-team/cross-cutting and targeted auth and secret reviewers. */
+export const SECURITY_CATEGORIES: readonly string[] = ['security', 'auth', 'secret', 'red-team', 'cross-cutting'];
 export const REDACTED_FINDING = 'redacted';
 export const REDACTED_REASON = 'security finding, details recorded privately';
 export const REDACTED_WORDS = 'recorded privately';

@@ -131,6 +131,17 @@ describe('selectModules', () => {
     expect(excludedSkillDirs(s)).toEqual(['design-shotgun']);
   });
 
+  test('legacy section:review/adversarial module id resolves to section:review/edge-case-audit', () => {
+    const legacy = selectModules({ modules: 'full,-section:review/adversarial' })!;
+    const current = selectModules({ modules: 'full,-section:review/edge-case-audit' })!;
+    expect(legacy.spec).toBe('full,-section:review/edge-case-audit');
+    expect(legacy.specSha256).toBe(current.specSha256);
+    expect([...legacy.excluded]).toEqual(['section:review/edge-case-audit']);
+    const custom = structuredClone(manifest);
+    custom.loadouts.custom = { base: 'full', exclude: ['section:review/adversarial'] };
+    expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
+  });
+
   test('bad input is refused with a code, never a fallback to full', () => {
     expect(codeOf(() => selectModules({ loadout: 'nope' }))).toBe('LOADOUT_UNKNOWN');
     expect(codeOf(() => selectModules({ modules: 'full,skill:qa' }))).toBe('MODULE_SPEC_INVALID');

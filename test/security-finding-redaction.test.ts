@@ -33,7 +33,7 @@ const leaks = (text: string, where: string, reason: string) => [text.includes(wh
 //   auth, secret or red-team finding, or changes a non-security line; seam=the one renderer every Ruled note line goes through
 describe('ruled notes', () => {
   test('a security-class ruling prints an opaque id and the private-record phrase; other rulings print as before', () => {
-    for (const cat of ['security', 'auth', 'secret', 'red-team']) {
+    for (const cat of ['security', 'auth', 'secret', 'red-team', 'cross-cutting']) {
       const line = ruledNoteText(note(`src/net/retry.ts:42:${cat}`, SECRET_REASON));
       expect(leaks(line, 'src/net/retry.ts', SECRET_REASON)).toEqual([false, false]);
       expect(line).toBe('redacted at c0ffee000000 ruled by Fixture Owner at 2026-11-18T00:00:00Z: security finding, details recorded privately (approval a-0123456789ab)');
@@ -132,6 +132,7 @@ describe('gstack-post', () => {
     const other = post('Left open: `src/a.ts:3:naming`.\n');
     expect([other.code, other.posted]).toEqual([POST_EXIT.posted, true]);
     expect(post('Left open: `src/x.ts:4:Auth`.\n').posted).toBe(false);
+    expect(post('Left open: `src/x.ts:4:cross-cutting`.\n').posted).toBe(false);
     expect(post('Moves the check into `crate::auth`.\n').posted).toBe(true);
   });
 });
