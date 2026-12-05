@@ -910,8 +910,8 @@ describe('generated actual parent paths', () => {
         expect(excerpt).toContain('### Step 4.7: Exploratory QA (before Fix-First)');
         expect(excerpt).toContain('**Test stub override:**');
         expect(excerpt.indexOf('### Step 4.7: Exploratory QA')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
       } else {
         expect(excerpt).toContain('/ship/sections/plan-completion.md');
         expect(excerpt).toContain('/ship/sections/review-army.md');

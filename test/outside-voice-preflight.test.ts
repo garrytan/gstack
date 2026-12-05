@@ -24,11 +24,11 @@ test('adversarial outside failures retain the required native pass without dupli
       expect(preflight).toMatch(/(?:do not dispatch a duplicate|without duplicating it)/);
       expect(preflight).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
       const output = generateAdversarialStep(ctx);
-      expect(output).toContain(skillName === 'ship' ? 'adversarial subagent (on `DISPATCH: adversarial-native`)' : 'adversarial subagent (always runs)');
+      expect(output).toContain(skillName === 'ship' ? 'adversarial subagent (on `DISPATCH: adversarial-native`)' : 'edge-case audit subagent (always runs)');
       expectMentions(output, [skillName === 'ship' ? ['native', 'follows', 'DISPATCH'] : ['do not', 'dispatch', 'retain']], 'output');
       expect(output.match(skillName === 'ship' ? /A dispatched native pass runs once either way; outside output cannot complete it\./g : /Retain the required native pass without duplicating it; it cannot complete outside coverage\./g)).toHaveLength(2);
       expect(output).not.toContain("Use the caller's fallback");
-      expectMentions(output, [['only', 'non-blocking', 'adversarial']], 'output');
+      expectMentions(output, [skillName === 'ship' ? ['only', 'non-blocking', 'adversarial'] : ['only', 'non-blocking', 'audit']], 'output');
       expect(output).toContain('GATE: MISSING COVERAGE');
       // C2: the gate names what missing coverage does instead of an unnamed "existing user decision flow".
       if (output.includes('Only a completed response with severity tags')) {

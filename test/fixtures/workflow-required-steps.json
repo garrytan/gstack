@@ -100,8 +100,8 @@
         "### 1. Re-review after edits",
         "### 2. Fill the record"
       ],
-      "sections/adversarial.md": [
-        "## Step 4.8: Adversarial review (always-on)"
+      "sections/edge-case-audit.md": [
+        "## Step 4.8: Edge-case audit (always-on)"
       ],
       "sections/review-army.md": [
         "## Step 4.5: Review Army — Specialist Dispatch",

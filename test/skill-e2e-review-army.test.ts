@@ -453,7 +453,7 @@ end
     // Use the actual merge stage without copying its classification or score
     // logic into the prompt. The supplied malformed metadata is the regression.
     fs.writeFileSync(path.join(dir, 'review-merge.md'), sliceBetween(
-      readReviewSection('review-army.md'), '### Step 4.6: Collect and merge findings', '### Red Team dispatch',
+      readReviewSection('review-army.md'), '### Step 4.6: Collect and merge findings', '### Cross-Cutting Defensive Review dispatch',
     ));
     fs.writeFileSync(path.join(dir, 'specialist-findings.jsonl'), [
       { severity: 'CRITICAL', advisory: true, confidence: 9, path: 'user_controller.rb', line: 3,

@@ -132,10 +132,10 @@ describe('content-binding template drift', () => {
     expect(codex).toContain('"completed":COMPLETED,"converged":CONVERGED');
     expectMentions(codex, [['until', 'genuine', 'fixes']], 'codex');
     for (const skill of ['ship', 'review']) {
-      const adversarial = rendered(`${skill}/sections/adversarial.md`);
+      const adversarial = rendered(`${skill}/sections/${skill === 'review' ? 'edge-case-audit.md' : 'adversarial.md'}`);
       expect(adversarial).toContain('--start adversarial-review');
       expect(adversarial).toContain('--finish PASS_START');
-      expectMentions(adversarial.replace(/\s+/g, ' '), [['before', 'adversarial', 'structured']], 'adversarial.replace(/\s+/g,  )');
+      expectMentions(adversarial.replace(/\s+/g, ' '), [skill === 'review' ? ['before', 'edge-case audit', 'structured'] : ['before', 'adversarial', 'structured']], 'adversarial.replace(/\s+/g,  )');
       expect(adversarial).toContain('Each token is consumed once');
     }
   });

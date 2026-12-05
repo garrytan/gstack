@@ -43,7 +43,7 @@ describe('the GSTA-886 Opus-shaped transcript (GEVA-590)', () => {
     expect(r.status).toBe(1);
     const out = JSON.parse(r.stdout);
     expect(out.missing).toEqual(['outside-voice']);
-    expect(out.items.filter((i: { status: string }) => i.status === 'met').map((i: { id: string }) => i.id)).toEqual(['specialists-dispatched', 'adversarial-pass', 'review-report']);
+    expect(out.items.filter((i: { status: string }) => i.status === 'met').map((i: { id: string }) => i.id)).toEqual(['specialists-dispatched', 'edge-case-audit', 'review-report']);
   });
 
   test('the same transcript on a 300-line diff also misses the Red Team', () => {

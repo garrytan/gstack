@@ -12,5 +12,5 @@ Lazy index for optional `/review` workflows. Read a file ONLY when its trigger a
 | Plan / PR scope drift & plan-completion audit | `review/sections/plan-completion.md` |
 | Shared-code extraction rubric & verified skip reuse | `review/sections/shared-code-reuse.md` |
 | Multi-specialist Review Army dispatch & merge | `review/sections/review-army.md` |
-| Native + outside-voice adversarial review | `review/sections/adversarial.md` |
+| Native + outside-voice edge-case audit | `review/sections/edge-case-audit.md` |
 | Full CLI base detect, diff scans, context, Step 4.7 Exploratory QA, Step 5 Fix-First edits, bot replies, re-review cycles & Step 5.8 persistence | `review/sections/full-workflow.md` |

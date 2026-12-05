@@ -17,10 +17,10 @@
  */
 import type { TemplateContext } from './types';
 
-export const FORCED_CRITICAL = ['data loss', 'trust-boundary bypass', 'uncapped spend'] as const;
+export const FORCED_CRITICAL = ['data loss', 'trust-boundary violation', 'uncapped spend'] as const;
 
 export function forcedCriticalPhrase(): string {
-  return 'data loss, a trust-boundary bypass or uncapped spend';
+  return 'data loss, a trust-boundary violation or uncapped spend';
 }
 
 export function generateSidewaysSweep(_ctx: TemplateContext, _args?: string[]): string {

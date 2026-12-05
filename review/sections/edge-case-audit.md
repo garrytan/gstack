@@ -1,8 +1,8 @@
-<!-- AUTO-GENERATED from adversarial.md.tmpl — do not edit directly -->
+<!-- AUTO-GENERATED from edge-case-audit.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-## Step 4.8: Adversarial review (always-on)
+## Step 4.8: Edge-case audit (always-on)
 
-Every diff gets the Claude adversarial pass and, whenever its preflight is ready or unverified, the Codex second-model review; both are required. Unavailable or disabled outside coverage stays explicit.
+Every diff gets the Claude edge-case audit pass and, whenever its preflight is ready or unverified, the Codex second-model review; both are required. Unavailable or disabled outside coverage stays explicit.
 
 **Detect diff size:**
 
@@ -60,30 +60,30 @@ echo "CODEX_MODE: $_CODEX_MODE"
 ```
 
 Branch on the echoed `CODEX_MODE`:
-- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude adversarial subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude adversarial only."
-- **`helper_unavailable`** — the probe is missing or not executable; relay the line above (cause and fix). Keep the required Claude adversarial pass; do not dispatch a duplicate.
-- **`not_installed`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: `npm install -g @openai/codex`." Keep the required Claude adversarial pass; do not dispatch a duplicate.
+- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
+- **`helper_unavailable`** — the probe is missing or not executable; relay the line above (cause and fix). Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
+- **`not_installed`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: `npm install -g @openai/codex`." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`under_codex`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
-- **`not_authed`** — installed but no credentials. Print: "Codex not authenticated; outside coverage unavailable. Run `codex login` or set `$CODEX_API_KEY`." Keep the required Claude adversarial pass; do not dispatch a duplicate.
-- **`broken_install`** — the CLI is on PATH but cannot execute (spawn ENOENT, non-executable binary, missing vendor payload). Print: "Codex is installed but its binary cannot run — Codex passes skipped. Reinstall: `npm install -g @openai/codex`." Relay the probe's HINT lines. Keep the required Claude adversarial pass; do not dispatch a duplicate.
-- **`model_unusable`** — the selected model (see `CODEX_MODEL:`) is invalid or unavailable to the account (HTTP 400 on every call). Relay the probe's HINT lines and the fix (`GSTACK_CODEX_MODEL=<supported-model>` or config.toml `model`); never substitute a model. Keep the required Claude adversarial pass; do not dispatch a duplicate. The ~10s round trip is cached for 1h.
-- **`quota_exhausted`** — Codex usage limit: relay the probe's lines verbatim (reset time, retry); no more Codex calls this run. Keep the required Claude adversarial pass; do not dispatch a duplicate.
-- **`sandbox_unavailable`** — Codex's sandbox cannot start here (containers without user namespaces); the probe printed the reason and fix. No paid call ran; outside coverage is unavailable. Keep the required Claude adversarial pass; do not dispatch a duplicate.
+- **`not_authed`** — installed but no credentials. Print: "Codex not authenticated; outside coverage unavailable. Run `codex login` or set `$CODEX_API_KEY`." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
+- **`broken_install`** — the CLI is on PATH but cannot execute (spawn ENOENT, non-executable binary, missing vendor payload). Print: "Codex is installed but its binary cannot run — Codex passes skipped. Reinstall: `npm install -g @openai/codex`." Relay the probe's HINT lines. Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
+- **`model_unusable`** — the selected model (see `CODEX_MODEL:`) is invalid or unavailable to the account (HTTP 400 on every call). Relay the probe's HINT lines and the fix (`GSTACK_CODEX_MODEL=<supported-model>` or config.toml `model`); never substitute a model. Keep the required Claude edge-case audit pass; do not dispatch a duplicate. The ~10s round trip is cached for 1h.
+- **`quota_exhausted`** — Codex usage limit: relay the probe's lines verbatim (reset time, retry); no more Codex calls this run. Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
+- **`sandbox_unavailable`** — Codex's sandbox cannot start here (containers without user namespaces); the probe printed the reason and fix. No paid call ran; outside coverage is unavailable. Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`ready`** or **`unverified`** — run the Codex pass below. `unverified` means the model check timed out or, with `(rate_limited)`, hit a 429; say so, and let the pass's own verdict decide.
 
 `CODEX_MODE: disabled` means skip the Codex passes ONLY.
 `ready` and `unverified` run them; every other mode skips them with the printed reason.
-The Claude adversarial subagent always runs.
+The Claude edge-case audit subagent always runs.
 
 **User override:** If the user explicitly requested "full review", "structured review", or "P1 gate", also run the Codex structured review regardless of diff size (still requires `CODEX_MODE: ready` (or `unverified`)).
 
 ---
 
-### Claude adversarial subagent (always runs)
+### Claude edge-case audit subagent (always runs)
 
 Before dispatch, run `~/.claude/skills/gstack/bin/gstack-review-log --start adversarial-review`
 and save the returned token for this native attempt. Do the same before each outside
-adversarial or structured pass reads its diff. Keep each token with that attempt;
+edge-case audit or structured pass reads its diff. Keep each token with that attempt;
 do not overwrite the parent's REVIEW_START. A rerun needs a new token before it
 reads, not when it saves its result. Include non-ignored untracked source in each
 reviewer's context or read instructions (`git ls-files --others --exclude-standard`).
@@ -98,13 +98,13 @@ Read the diff for this branch. First list changed files: `DIFF_BASE=$(git merge-
 
 Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it would fail a test, break production, or lose data or secrets; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. After listing findings, end your output with ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the highest-impact finding>` — examples: `Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s` or `Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
 
-Present findings under an `ADVERSARIAL REVIEW (Claude subagent):` header. **FIXABLE or `Blocks: yes` findings** are CRITICAL and are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8. **Other INVESTIGATE findings** are informational; `Blocks: no` never lowers a FIXABLE one.
+Present findings under an `EDGE-CASE AUDIT (Claude subagent):` header. **FIXABLE or `Blocks: yes` findings** are CRITICAL and are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8. **Other INVESTIGATE findings** are informational; `Blocks: no` never lowers a FIXABLE one.
 
 If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
 
 ---
 
-### Codex adversarial challenge (runs whenever `CODEX_MODE` is `ready` or `unverified`)
+### Codex defensive audit pass (runs whenever `CODEX_MODE` is `ready` or `unverified`)
 
 If `CODEX_MODE` is `ready` or `unverified`:
 
@@ -136,7 +136,7 @@ Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show th
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it. This outside challenge is informational; supported findings still enter Step 5 Fix-First, whose approval and convergence gates apply.
 
-**Error handling:** Only this outside adversarial pass is non-blocking: it must run, and a failed run is missing coverage; native completion and structured-review decisions still apply.
+**Error handling:** Only this outside audit pass is non-blocking: it must run, and a failed run is missing coverage; native completion and structured-review decisions still apply.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \`codex login\` to authenticate."
 - **Timeout:** "Codex timed out after 9 minutes and was terminated; this pass produced NO findings." A timed-out pass is MISSING COVERAGE, not a clean bill — say so explicitly rather than continuing as if Codex had reviewed.
 - **Empty response:** "Codex returned no response. Stderr: <paste relevant error>."
@@ -187,11 +187,11 @@ B) Continue — review will still complete
 If A: queue the findings and this approval for Step 5's Fix-First handling. After edits, the full re-review repeats this same structured invocation and diff scope; do not start an inner repair loop.
 If B: retain the acknowledged findings and failed gate; do not report a clean review.
 
-Read stderr for errors (same error handling as Codex adversarial above).
+Read stderr for errors (same error handling as Codex audit pass above).
 
 
 
-If `DIFF_TOTAL < 200` without that override, skip structured review; the adversarial passes still run.
+If `DIFF_TOTAL < 200` without that override, skip structured review; the edge-case audit passes still run.
 
 ---
 
@@ -218,7 +218,7 @@ Fill fields from this attempt, not the parent's Step 5.8 result:
   never credits outside coverage.
 - STATUS is "clean" for a completed pass without findings, "issues_found" for
   a completed pass with findings, or "unavailable" for an incomplete pass.
-- GATE is "informational" for adversarial passes. For structured review, use
+- GATE is "informational" for edge-case audit passes. For structured review, use
   "pass" or "fail" from its completed result, "skipped" when size-gated, or
   "informational" with completed:false when coverage is missing.
 
@@ -231,13 +231,13 @@ Retain the historical review-log skill ID; add `"host":"claude","outside_provide
 After all passes complete, synthesize findings across all sources:
 
 ```
-ADVERSARIAL REVIEW SYNTHESIS (always-on, N lines):
+EDGE-CASE AUDIT SYNTHESIS (always-on, N lines):
 ════════════════════════════════════════════════════════════
   High confidence (found by multiple sources): [findings agreed on by >1 pass]
   Unique to the parent checklist/specialists: [from earlier steps]
-  Unique to Claude adversarial: [from subagent]
-  Unique to Codex: [from completed outside adversarial or structured review]
-  Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  Claude adversarial ✓/✗  Codex ✓/✗
+  Unique to Claude edge-case audit: [from subagent]
+  Unique to Codex: [from completed outside audit or structured review]
+  Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  Claude edge-case audit ✓/✗  Codex ✓/✗
 ════════════════════════════════════════════════════════════
 ```
 

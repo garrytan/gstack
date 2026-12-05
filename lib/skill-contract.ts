@@ -930,7 +930,8 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       };
       if (codex) {
         if (agents.some(matches)) return { met: true, detail: `a spawn_agent call matches /${item.match}/`, fix: '' };
-        if (item.task_name && agents.some(a => a.input.sealed === true && a.input.task_name === item.task_name)) {
+        const legacyTaskName = item.task_name === 'edge-case-audit' ? 'adversarial' : null;
+        if (item.task_name && agents.some(a => a.input.sealed === true && (a.input.task_name === item.task_name || (legacyTaskName !== null && a.input.task_name === legacyTaskName)))) {
           return { met: true, detail: `spawn_agent started ${item.task_name} with an encrypted message`, fix: '' };
         }
         const fix = item.task_name

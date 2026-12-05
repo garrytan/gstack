@@ -199,7 +199,7 @@ describe('dispatch: a spawn_agent call that started an agent', () => {
     const all = lines('exec-read-failed-spawn.jsonl');
     const callId = all.map(l => JSON.parse(l).payload).find(p => p?.type === 'function_call_output' && String(p.output).includes('agent_id')).call_id;
     const t = parseTranscript(all.filter(l => !l.includes(callId)).join('\n'));
-    expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
   });
 
   test('a spawn_agent with no output is not a dispatch', () => {
@@ -207,7 +207,7 @@ describe('dispatch: a spawn_agent call that started an agent', () => {
     const callId = all.map(l => JSON.parse(l).payload).find(p => p?.type === 'function_call_output' && String(p.output).includes('agent_id')).call_id;
     const t = parseTranscript(all.filter(l => !(l.includes(callId) && l.includes('function_call_output'))).join('\n'));
     expect(t.events.some(e => e.kind === 'tool_use' && e.name === 'Agent')).toBe(false);
-    expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
   });
 
   test("Sol's spawn_agent in Codex's collaboration namespace answers with task_name, not agent_id: that started agent is a dispatch", () => {
@@ -218,7 +218,7 @@ describe('dispatch: a spawn_agent call that started an agent', () => {
     const atFirstStop = parseTranscript(sol.slice(0, sol.findIndex(l => l.includes('<hook_prompt'))).join('\n'));
     const dispatch = atFirstStop.events.find(e => e.kind === 'tool_use' && e.name === 'Agent') as { input: Record<string, unknown> } | undefined;
     expect(String(dispatch?.input.prompt)).toContain('Think like an attacker and a chaos engineer');
-    expect(status(atFirstStop, realReview(atFirstStop))).toEqual({ 'adversarial-pass': 'met', 'review-report': 'met' });
+    expect(status(atFirstStop, realReview(atFirstStop))).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
   });
 
   test('negative control: a collaboration spawn_agent whose output names no task_name is not a dispatch', () => {
@@ -232,7 +232,7 @@ describe('dispatch: a spawn_agent call that started an agent', () => {
       });
       const t = parseTranscript(edited.join('\n'));
       expect(t.events.some(e => e.kind === 'tool_use' && e.name === 'Agent')).toBe(false);
-      expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+      expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
     }
   });
 
@@ -247,11 +247,11 @@ describe('dispatch: a spawn_agent call that started an agent', () => {
     for (const namespace of ['mcp__agents__', 'my_extension']) {
       const t = retag(namespace);
       expect(t.events.some(e => e.kind === 'tool_use' && e.name === 'Agent')).toBe(false);
-      expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+      expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
     }
-    expect(status(retag('multi_agent_v1'), realReview(retag('multi_agent_v1')))['adversarial-pass']).toBe('missing');
+    expect(status(retag('multi_agent_v1'), realReview(retag('multi_agent_v1')))['edge-case-audit']).toBe('missing');
     const v1 = retag('multi_agent_v1', '{"agent_id":"019a-v1","nickname":null}');
-    expect(status(v1, realReview(v1))['adversarial-pass']).toBe('met');
+    expect(status(v1, realReview(v1))['edge-case-audit']).toBe('met');
   });
 
   test('call arguments that are not a JSON object throw UnknownShape, so the hook fails open', () => {
@@ -286,7 +286,7 @@ describe('checkContract on Codex with the real /review contract', () => {
 
   test('specialists-dispatched is skipped on Codex and only there', () => {
     const t = rollout('exec-read-met.jsonl');
-    expect(status(t, realReview(t))).toEqual({ 'adversarial-pass': 'met', 'review-report': 'met' });
+    expect(status(t, realReview(t))).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
     const asClaude: Transcript = { events: t.events, sessionId: t.sessionId };
     expect(status(asClaude, realReview(t))['specialists-dispatched']).toBe('missing');
   });
@@ -294,22 +294,22 @@ describe('checkContract on Codex with the real /review contract', () => {
   test('each real run gets the verdict the run earned', () => {
     const at = (text: string) => parseTranscript(text);
     const blocked = at(AT_FIRST_STOP.join('\n'));
-    expect(status(blocked, realReview(blocked))).toEqual({ 'adversarial-pass': 'missing', 'review-report': 'missing' });
+    expect(status(blocked, realReview(blocked))).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'missing' });
     const fixed = rollout('exec-read-blocked.jsonl');
     expect(checkContract(fixed, 'gstack-review', realReview(fixed)).met).toBe(true);
     const failedSpawn = rollout('exec-read-failed-spawn.jsonl');
-    expect(status(failedSpawn, realReview(failedSpawn))).toEqual({ 'adversarial-pass': 'met', 'review-report': 'missing' });
+    expect(status(failedSpawn, realReview(failedSpawn))).toEqual({ 'edge-case-audit': 'met', 'review-report': 'missing' });
     const early = rollout('app-server-injected-early-exit.jsonl');
     expect(checkContract(early, 'gstack-review', realReview(early)).met).toBe(true);
   });
 
   test('the Codex wording stays in its branch: the same events as a Claude transcript get the Claude text', () => {
     const t = parseTranscript(AT_FIRST_STOP.join('\n'));
-    const item = (tr: Transcript) => checkContract(tr, 'gstack-review', realReview(t)).items.find(i => i.id === 'adversarial-pass');
+    const item = (tr: Transcript) => checkContract(tr, 'gstack-review', realReview(t)).items.find(i => i.id === 'edge-case-audit');
     const want = 'defensive-security and chaos engineer';
     expect(item(t)).toMatchObject({
       detail: `no spawn_agent call matches /${want}/`,
-      fix: `start the subagent pass with spawn_agent (task_name "adversarial", its message matching /${want}/), then wait_agent for its result`,
+      fix: `start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /${want}/), then wait_agent for its result`,
     });
     expect(item({ events: t.events, sessionId: t.sessionId })).toMatchObject({
       detail: `no Agent dispatch matches /${want}/`,
@@ -350,33 +350,42 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
 
   test('a started spawn named adversarial with an encrypted message meets the adversarial pass', () => {
     const t = rollout('exec-sol-encrypted-spawn.jsonl');
-    expect(status(t, realReview(t))).toEqual({ 'adversarial-pass': 'met', 'review-report': 'met' });
+    expect(status(t, realReview(t))).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
     expect(checkContract(t, 'gstack-review', realReview(t)).met).toBe(true);
   });
 
   test('negative control: no adversarial spawn is still missing', () => {
     const t = edit(p => (p.call_id === 'call_spawn_1' ? null : p));
-    expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
+  });
+
+  test('a started spawn named edge-case-audit with an encrypted message meets the edge-case-audit pass', () => {
+    const t = edit(p => {
+      const q = withArgs({ task_name: 'edge-case-audit' })(p);
+      return q.type === 'function_call_output' && q.call_id === 'call_spawn_1' ? { ...q, output: JSON.stringify({ task_name: '/root/edge-case-audit' }) } : q;
+    });
+    expect(status(t, realReview(t))).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
+    expect(checkContract(t, 'gstack-review', realReview(t)).met).toBe(true);
   });
 
   test('negative control: an encrypted spawn of a differently named agent is still missing', () => {
-    for (const name of ['red-team', 'adversarial-2', 'worker']) {
+    for (const name of ['red-team', 'adversarial-2', 'edge-case-audit-2', 'worker']) {
       const t = edit(p => {
         const q = withArgs({ task_name: name })(p);
         return q.type === 'function_call_output' && q.call_id === 'call_spawn_1' ? { ...q, output: JSON.stringify({ task_name: `/root/${name}` }) } : q;
       });
-      expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+      expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
     }
   });
 
   test('negative control: a spawn that never started is still missing, whatever it was named', () => {
     const t = edit(p => (p.type === 'function_call_output' && p.call_id === 'call_spawn_1' ? { ...p, output: 'spawn_agent failed: agent limit reached' } : p));
-    expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
   });
 
   test('negative control: a plaintext message is still held to the marker, even when the agent is named adversarial', () => {
     const t = edit(withArgs({ message: 'Look over the diff and say if it looks fine.' }));
-    expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(t, realReview(t))['edge-case-audit']).toBe('missing');
   });
 
   test('negative control: unrelated agents mentioning chaos engineering or chaos drills do not satisfy adversarial-pass', () => {
@@ -386,18 +395,18 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
       'Think like an engineer and a chaos engineer.',
     ]) {
       const codexUnrelated = edit(withArgs({ task_name: 'testing', message: msg }));
-      expect(status(codexUnrelated, realReview(codexUnrelated))['adversarial-pass'], msg).toBe('missing');
+      expect(status(codexUnrelated, realReview(codexUnrelated))['edge-case-audit'], msg).toBe('missing');
       const claudeUnrelated: Transcript = { events: codexUnrelated.events, sessionId: codexUnrelated.sessionId };
-      expect(status(claudeUnrelated, realReview(codexUnrelated))['adversarial-pass'], msg).toBe('missing');
+      expect(status(claudeUnrelated, realReview(codexUnrelated))['edge-case-audit'], msg).toBe('missing');
     }
     const defensiveMatch = edit(withArgs({ message: 'Review as a defensive-security and chaos engineer. Inspect the diff.' }));
-    expect(status(defensiveMatch, realReview(defensiveMatch))['adversarial-pass']).toBe('met');
+    expect(status(defensiveMatch, realReview(defensiveMatch))['edge-case-audit']).toBe('met');
   });
 
   test('Claude Code is unchanged: the same events read as a Claude transcript still need the marker', () => {
     const t = rollout('exec-sol-encrypted-spawn.jsonl');
     const asClaude: Transcript = { events: t.events, sessionId: t.sessionId };
-    expect(status(asClaude, realReview(t))['adversarial-pass']).toBe('missing');
+    expect(status(asClaude, realReview(t))['edge-case-audit']).toBe('missing');
   });
 
   test('the review report has no such blind spot: it is the parent\'s own text, which Codex does not encrypt', () => {
@@ -409,8 +418,8 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
 
   test('on Codex the block text names the task name the check looks for', () => {
     const t = edit(p => (p.call_id === 'call_spawn_1' ? null : p));
-    const item = checkContract(t, 'gstack-review', realReview(t)).items.find(i => i.id === 'adversarial-pass');
-    expect(item?.fix).toBe('start the subagent pass with spawn_agent (task_name "adversarial", its message matching /defensive-security and chaos engineer/), then wait_agent for its result');
+    const item = checkContract(t, 'gstack-review', realReview(t)).items.find(i => i.id === 'edge-case-audit');
+    expect(item?.fix).toBe('start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /defensive-security and chaos engineer/), then wait_agent for its result');
   });
 
   test('gstack-skill-contract check passes the encrypted run', () => {

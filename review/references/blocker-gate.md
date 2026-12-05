@@ -6,7 +6,7 @@ Lazy reference for `/review`. Load only when calibrating borderline blocking cal
 
 Classify every finding symmetrically across Pass 1 and Pass 2 of the checklist:
 
-- **Verified concrete behavioral defects MUST be `CRITICAL` (`blocking: yes`):** whenever a finding names a specific on-disk `path:line`, a concrete reachable trigger, and a concrete failure mechanism — wrong output or return value, crash or unhandled error, race condition or TOCTOU, data or state corruption or loss, auth/guard/validation/safety bypass, resource or process leak, broken API/CLI contract, or silent regression under reachable inputs — classify it `CRITICAL`. **Do NOT downgrade a verified concrete behavioral bug to `INFORMATIONAL` out of caution or because its category appears under Pass 2.**
+- **Verified concrete behavioral defects MUST be `CRITICAL` (`blocking: yes`):** whenever a finding names a specific on-disk `path:line`, a concrete reachable trigger, and a concrete failure mechanism — wrong output or return value, crash or unhandled error, race condition or TOCTOU, data or state corruption or loss, skipped auth/guard/validation/safety check, resource or process leak, broken API/CLI contract, or silent regression under reachable inputs — classify it `CRITICAL`. **Do NOT downgrade a verified concrete behavioral bug to `INFORMATIONAL` out of caution or because its category appears under Pass 2.**
 - **`INFORMATIONAL` (`blocking: no`) is strictly for non-defect observations:** style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states.
 - **Ban speculative and unanchored `CRITICAL`s:** never label "consider adding", style/naming/doc nits, or hypothetical "what if" scenarios without a concrete reachable code path as `CRITICAL`.
 
@@ -29,8 +29,8 @@ A finding may be marked `blocking: yes` (`CRITICAL`) ONLY when ALL four requirem
 
 When verified by all four evidence gates above, these defect classes are `CRITICAL` (`blocking: yes`) and must never be downgraded as minor edge cases or non-blocking UX notes:
 
-- **Data loss, trust-boundary bypass, or uncapped spend.**
-- **Silent safety or upgrade-gate bypasses:** code that silently skips, swallows, weakens, or fails open past a safety check, confirmation/preflight guard, version/upgrade gate, or integrity verification instead of blocking or surfacing the error.
+- **Data loss, trust-boundary violation, or uncapped spend.**
+- **Silent safety or upgrade-gate skips:** code that silently skips, swallows, weakens, or fails open past a safety check, confirmation/preflight guard, version/upgrade gate, or integrity verification instead of blocking or surfacing the error.
 - **Broken CLI flag, argument, or exit-code contracts:** silently ignoring or misparsing a documented/accepted flag or argument, changing argument precedence/semantics without contract, or returning exit `0` on failure / wrong exit code that breaks callers or scripts.
 
 ## Read-Only Sandbox Calibration
@@ -53,7 +53,7 @@ When verified by all four evidence gates above, these defect classes are `CRITIC
 
 Before emitting the final report:
 1. Re-read every cited primary and secondary `path:line` on disk. Drop any candidate whose premise fails inspection.
-2. Collapse findings across core review, specialists, and adversarial passes that share the same root cause (same bug mechanism, overlapping lines in the same file, or cause-and-symptom anchor pair) into ONE canonical finding.
+2. Collapse findings across core review, specialists, and edge-case audit passes that share the same root cause (same bug mechanism, overlapping lines in the same file, or cause-and-symptom anchor pair) into ONE canonical finding.
 3. Keep the primary `path:line`, attach every distinct secondary `path:line` inline (`(also: caller.ts:18)`), and merge source attribution (`confirmed by: core+security`).
 
 ## Executable helper

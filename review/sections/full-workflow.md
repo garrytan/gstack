@@ -223,10 +223,10 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
-Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, auth/guard/validation/safety bypass, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
+Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
 `INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
 
-**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary bypass or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
+**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
 **Gate Integrity reads Step 3.5's listing.** Carry the `GATE_SUMMARY:` line and every
 read-level hunk (`[<id>] <tag> <path> @<hunk>`) into the checklist's Gate Integrity
@@ -355,7 +355,7 @@ findings and decides completion.
 
 ---
 
-Before Step 5: run Step 4.5 (Review Army, `review/sections/review-army.md`) and Step 4.8 (Adversarial Review, `review/sections/adversarial.md`) as directed in `SKILL.md`.
+Before Step 5: run Step 4.5 (Review Army, `review/sections/review-army.md`) and Step 4.8 (Edge-Case Audit, `review/sections/edge-case-audit.md`) as directed in `SKILL.md`.
 
 ## Step 5: Fix-First Review
 
@@ -365,7 +365,7 @@ STOP without edits.
 Terminal failure does not block fixes from independent evidence. Missing required
 output still makes the pass incomplete, even after the reader is stopped.
 
-Combine core, specialist, Step 4.7 QA, Step 4.8 adversarial and VALID & ACTIONABLE review bot findings.
+Combine core, specialist, Step 4.7 QA, Step 4.8 edge-case audit and VALID & ACTIONABLE review bot findings.
 For QA findings, assign confidence (1–10) from replay/code evidence using Confidence
 Calibration; retain Step 4.7's severity, not a severity inferred from confidence.
 Run Step 5.0 severity/prior-skip dedup on all
@@ -401,7 +401,7 @@ If skipped fingerprints exist, get the list of files changed since that review:
 git diff --name-only <prior-review-commit> HEAD
 ```
 
-For every combined finding, including core, specialist, exploratory QA, adversarial and valid actionable Greptile findings, check:
+For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
 - Does its fingerprint match a previously skipped finding?
 - Is the finding's file path NOT in the changed-files set?
 - Is it the same advisory/defect kind? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
@@ -565,7 +565,7 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 ### 2. Fill the record
 
 - `COMPLETED`: true only when the checklist, dispatched specialists and native
-  Step 4.8 adversarial pass finish, and every required Step 4.7 probe passes.
+  Step 4.8 edge-case audit pass finish, and every required Step 4.7 probe passes.
   Any failed, blocked, inconclusive or not-run required probe means false, as does
   a failed native review. `/gstack-ship` named-risk acceptance cannot complete `/review`.
 - `CONVERGED`: true only for a completed zero-edit pass; `CYCLES` counts editing
@@ -575,14 +575,14 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
   zero counts and `completed:false`; explain the gap. Advice never blocks clean
   status or relaxes completion, convergence, start-token or missing-reviewer rules.
 
-Outside records cannot substitute for the native adversarial result, or vice versa,
+Outside records cannot substitute for the native edge-case audit result, or vice versa,
 and outside `unverified` or `unavailable` is missing coverage, never a pass. Step
 4.8's structured-review gate still applies.
 
 - Use Step 4.6's `specialists` object unchanged, including its small-diff map.
   If this host omits Review Army, use `specialists: {}` without claiming specialist coverage.
 - Build `findings` from Step 5's combined findings (core, specialist,
-  adversarial, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
+  edge-case audit, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
   (`CRITICAL|INFORMATIONAL`), `action`, and any `advisory`, `evidence_paths`,
   `helper_target`. Recheck source after fixes. The logger uses `sharedLibsFingerprint`,
   never supplied/model hashes.

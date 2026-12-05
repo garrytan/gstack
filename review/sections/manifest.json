@@ -23,10 +23,10 @@
       "trigger": "Step 4.5 Review Army"
     },
     {
-      "id": "adversarial",
-      "file": "adversarial.md",
-      "title": "Adversarial review",
-      "trigger": "Step 4.8 adversarial"
+      "id": "edge-case-audit",
+      "file": "edge-case-audit.md",
+      "title": "Edge-case audit",
+      "trigger": "Step 4.8 edge-case audit"
     },
     {
       "id": "shared-code-reuse",
