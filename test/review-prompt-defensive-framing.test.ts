@@ -496,4 +496,17 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const structuredCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'structured')), 'review', found.contract);
     expect(structuredCheck.missing).toContain('outside-voice');
   });
+
+  test('review readiness dashboard and land-and-deploy readiness gate accept edge-case-audit rows', () => {
+    for (const rel of [
+      'scripts/resolvers/review-dashboard.ts',
+      'ship/sections/preflight.md',
+      'plan-eng-review/sections/review-sections.md',
+      'land-and-deploy/sections/readiness-gate.md',
+    ]) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(text, rel).toContain('edge-case-audit');
+      expect(text, rel).toContain('adversarial-review');
+    }
+  });
 });
