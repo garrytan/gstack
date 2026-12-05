@@ -154,7 +154,7 @@ export const NO_IMAGE_KEY_MESSAGE = [
   "",
   "Run: $D setup",
   "  or set OPENAI_API_KEY (https://platform.openai.com/api-keys)",
-  "  or set GEMINI_API_KEY (free key: https://aistudio.google.com/apikey)",
+  "  or set GEMINI_API_KEY (https://aistudio.google.com/apikey; Gemini image models have no free tier, so turn on billing for the key's project)",
   "Fix: export GEMINI_API_KEY=<your key>, or run $D setup --provider gemini. See docs/troubleshooting.md#design-no-image-key",
 ].join("\n");
 
