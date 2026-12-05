@@ -265,11 +265,11 @@ export function receiptSummaryLine(r: ShipReceipt): string {
 }
 
 const PLAIN_RECEIPT_LINE_RE = /^( {0,3}(?:[-*][ \t]+)?)(`?)SHIP_RECEIPT:[ \t]+(.*?)\2([ \t]*)$/;
-const PLAIN_FENCE_OPEN_RE = /^[ \t]*(?:[-*][ \t]+)?(`{3,}|~{3,})/;
+const PLAIN_FENCE_OPEN_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})/;
 
 function closesFenceLine(fence: string, line: string): boolean {
   const ch = fence[0] === '`' ? '`' : '~';
-  return new RegExp(`^[ \t]*${ch}{${fence.length},}\\s*$`).test(line);
+  return new RegExp(`^[ \t]*(?:>[ \t]*)*${ch}{${fence.length},}\\s*$`).test(line);
 }
 
 /**

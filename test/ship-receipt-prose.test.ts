@@ -269,6 +269,9 @@ describe('Markdown table cells starting with FAIL: are not receipt counters', ()
     // Lone carriage returns in body never crash checkReceiptProse
     const loneCr = checkReceiptProse(lanes, 'progress 1\rprogress 2\n| Case | Result |\n| --- | --- |\n| c1 | FAIL: 1 error |\n');
     expect(loneCr.mismatches).toEqual([]);
+
+    // Standalone pipe-framed prose with no GFM table separator row stays checked as a counter claim
+    expect(checkReceiptProse(lanes, '| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
   });
 });
 

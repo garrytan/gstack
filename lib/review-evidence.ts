@@ -338,9 +338,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
 }
 
 function normalizeFindingPath(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim().replace(/^\.\//, '');
-  return relativeSourcePath(trimmed) ? trimmed : undefined;
+  if (typeof value !== 'string' || value !== value.trim()) return undefined;
+  const normalized = value.replace(/^\.\//, '');
+  return relativeSourcePath(normalized) ? normalized : undefined;
 }
 
 function findingOutsidePaths(f: Record<string, any>): string[] | null {
@@ -377,16 +377,16 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  */
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
   if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.gate || f.gate_id) return false;
-  if (f.scope !== undefined && f.scope !== 'defer') return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }
 
 /**
  * Build a path verifier for diff-verified locus=outside deferred findings against `base`:
- * returns true only for a tracked base file that has an empty PR diff (not modified, added,
- * deleted, renamed, staged, unstaged, or untracked). Returns undefined on any git error so callers fail closed.
+ * returns true only under review_scope=frozen for a tracked base regular file that has an empty PR diff
+ * (not modified, added, deleted, renamed, staged, unstaged, or untracked). Returns undefined on any git
+ * or policy error so callers fail closed.
  */
 export function prOutsideDiffChecker(cwd: string, base: string, commit?: string): ((path: string) => boolean) | undefined {
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 30_000 });
@@ -397,11 +397,28 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string)
   });
   const rev = (spec: string) => { const r = run(['rev-parse', '--verify', '--quiet', spec]); return r.status === 0 ? r.stdout.trim() : undefined; };
   const head = rev('HEAD^{commit}');
-  const branch = base.trim().replace(/^origin\//, '');
-  if (!head || !branch || branch === 'HEAD') return undefined;
-  const baseRef = rev(`refs/remotes/origin/${branch}^{commit}`) ? `refs/remotes/origin/${branch}` : rev(`${branch}^{commit}`) ? branch : undefined;
+  const rawBase = base.trim();
+  const hadOrigin = rawBase.startsWith('origin/');
+  const branch = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
+  if (!head || !branch || branch === 'HEAD' || branch.startsWith('-') || branch.startsWith('refs/') ||
+      run(['check-ref-format', `refs/heads/${branch}`]).status !== 0) return undefined;
+  const baseRef = rev(`refs/remotes/origin/${branch}^{commit}`)
+    ? `refs/remotes/origin/${branch}`
+    : !hadOrigin && rev(`refs/heads/${branch}^{commit}`)
+      ? `refs/heads/${branch}`
+      : undefined;
   const baseSha = baseRef ? rev(`${baseRef}^{commit}`) : undefined;
   if (!baseRef || !baseSha || baseSha === head) return undefined;
+  if (run(['cat-file', '-e', `${baseSha}:.gstack/ship-policy.json`]).status === 0) {
+    const policyShow = run(['show', `${baseSha}:.gstack/ship-policy.json`]);
+    if (policyShow.status !== 0) return undefined;
+    try {
+      const parsed = JSON.parse(policyShow.stdout);
+      if (!record(parsed) || (parsed.review_scope ?? 'frozen') !== 'frozen') return undefined;
+    } catch {
+      return undefined;
+    }
+  }
   const mbRes = run(['merge-base', baseRef, head]);
   const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim() : '';
   if (!mergeBase || mergeBase === head) return undefined;
@@ -431,7 +448,7 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string)
     return !!entry && /^100(?:644|755) blob [0-9a-f]+\t/.test(entry) && entry.slice(entry.indexOf('\t') + 1) === p;
   };
   const isBaseRegularFile = (p: string) => {
-    if (!baseFiles.has(p)) baseFiles.set(p, isRegularFileAt(mergeBase, p) || (recMb !== undefined && isRegularFileAt(recMb, p)));
+    if (!baseFiles.has(p)) baseFiles.set(p, isRegularFileAt(mergeBase, p) && (recMb === undefined || isRegularFileAt(recMb, p)));
     return baseFiles.get(p)!;
   };
   return (p: string) => !touched.has(p) && isBaseRegularFile(p);
@@ -548,7 +565,8 @@ export function rulingGap(
     return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
   }
   const isRuled = isRuledBy(ruled, gated);
-  const left = rec.findings.filter(f => !isRuled(f) && holdsOpen(f, hasEmptyPrDiff))
+  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
+  const left = rec.findings.filter(f => !isRuled(f) && holdsOpen(f, rowOutsideDiff))
     .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
@@ -570,7 +588,8 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
     return { status: 'STALE', reason: `content changed during review: the tree moved from ${short(binding.start_wtree)} to ${short(binding.end_wtree)} while ${rec.skill} ran (an edit, commit or merge landed before its row was logged), so the record cannot bind. Repair: freeze the checkout until every reviewer returns, then rerun the steps 11.5 names on the frozen tree; when the edit was your own fix, log it as a fix so gstack-review-plan picks the repeat depth (docs/troubleshooting.md#review-content-changed)` };
   }
   if (rec.scope === 'fix-range') return { status: 'UNVERIFIED', reason: 'fix-range pass; only a later full pass can clear review' };
-  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, hasEmptyPrDiff);
+  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
+  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff);
   const ruledStop = clearedByRuling && binding?.state === 'incomplete' && rec.converged === false;
   const wtree = ruledStop ? binding.end_wtree : rec.wtree;
   if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
@@ -590,7 +609,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, hasEmptyPrDiff)))) {
+      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };

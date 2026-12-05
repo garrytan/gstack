@@ -36,8 +36,11 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-if [ -z "$REVIEW_BASE" ] && [ -n "${BRANCH:-}" ]; then
-  REVIEW_BASE=$(git config --get "branch.${BRANCH}.gh-merge-base" 2>/dev/null || true)
+if [ -z "$REVIEW_BASE" ]; then
+  RAW_BRANCH=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ -n "$RAW_BRANCH" ]; then
+    REVIEW_BASE=$(git config --get "branch.${RAW_BRANCH}.gh-merge-base" 2>/dev/null || true)
+  fi
 fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then

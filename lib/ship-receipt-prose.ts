@@ -153,15 +153,16 @@ const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*
  * `pass: 12`), sibling cells, lowercase `fail:`, `fail=`, and non-table prose checked.
  */
 function withoutFailTableCells(body: string): string {
-  const lines = body.split(/(?<=\r\n|\n|\r)/);
-  let inTable = false;
-  return lines.map(raw => {
+  const parts = body.split(/(?<=\r\n|\n|\r)/).map(raw => {
     const m = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
-    const line = m[1]!;
-    const eol = m[2] ?? '';
+    return { raw, line: m[1]!, eol: m[2] ?? '' };
+  });
+  let inTable = false;
+  return parts.map(({ raw, line, eol }, idx) => {
     if (TABLE_SEP_RE.test(line)) { inTable = true; return raw; }
+    const isHeader = idx + 1 < parts.length && line.includes('|') && TABLE_SEP_RE.test(parts[idx + 1]!.line);
+    if (!isHeader && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
     const framed = /^\s*\|.*\|\s*$/.test(line);
-    if (!framed && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
     const cells = line.split(/(?<!\\)\|/g);
     const start = framed ? 1 : 0;
     const end = framed ? cells.length - 1 : cells.length;

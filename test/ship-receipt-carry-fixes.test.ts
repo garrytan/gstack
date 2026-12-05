@@ -113,6 +113,23 @@ describe('syncPlainShipReceiptLine', () => {
     expect(lines[4]).toBe(`  SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
     expect(lines[6]).toBe(receiptSummaryLine(makeReceipt()));
   });
+
+  test('skips fenced examples opened on ordered-list (1., 2)) and + list markers without inverting later fences', () => {
+    const body = [
+      '1. ```text',
+      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+      '```',
+      '+ ~~~',
+      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+      '~~~',
+      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+    ].join('\n') + '\n';
+    const out = syncPlainShipReceiptLine(body, makeReceipt(), [OLD_HEAD]);
+    const lines = out.trim().split('\n');
+    expect(lines[1]).toBe(`SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
+    expect(lines[4]).toBe(`SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
+    expect(lines[6]).toBe(receiptSummaryLine(makeReceipt()));
+  });
 });
 
 describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH fallback', () => {
@@ -240,13 +257,26 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
       expect(fail.err).toContain('REST PATCH fallback failed: gh: HTTP 403 Forbidden');
       expect(fs.existsSync(runFail)).toBe(false);
 
-      // Without --repo, REST PATCH targets the PR url returned by gh pr view (never a hardcoded origin fork)
+      // Without --repo, REST PATCH targets the PR url returned by gh pr view and preserves explicit github.com hostname even under enterprise GH_HOST
       fs.writeFileSync(apiRcFile, '0\n');
       fs.rmSync(apiArgsLog, { force: true });
       const runFromUrl = path.join(repo.root, 'run-url');
-      const okUrl = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--out', runFromUrl], env);
+      const okUrl = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--out', runFromUrl], { ...env, GH_HOST: 'ghe.corp.example' });
       expect(okUrl.status, okUrl.err).toBe(EXIT.ok);
-      expect(fs.readFileSync(apiArgsLog, 'utf8').split('\n')).toContain('repos/upstream-org/widgets/pulls/8');
+      const urlArgs = fs.readFileSync(apiArgsLog, 'utf8').split('\n');
+      expect(urlArgs).toContain('repos/upstream-org/widgets/pulls/8');
+      expect(urlArgs).toContain('--hostname');
+      expect(urlArgs).toContain('github.com');
+
+      // Explicit --repo github.com/acme/widgets under enterprise GH_HOST also passes --hostname github.com
+      fs.rmSync(apiArgsLog, { force: true });
+      const runExplicitHost = path.join(repo.root, 'run-explicit-host');
+      const okHost = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--repo', 'github.com/acme/widgets', '--out', runExplicitHost], { ...env, GH_HOST: 'ghe.corp.example' });
+      expect(okHost.status, okHost.err).toBe(EXIT.ok);
+      const hostArgs = fs.readFileSync(apiArgsLog, 'utf8').split('\n');
+      expect(hostArgs).toContain('repos/acme/widgets/pulls/8');
+      expect(hostArgs).toContain('--hostname');
+      expect(hostArgs).toContain('github.com');
 
       // Non-scope errors do NOT invoke REST PATCH fallback
       fs.rmSync(apiArgsLog, { force: true });

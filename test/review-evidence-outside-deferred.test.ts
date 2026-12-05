@@ -51,6 +51,7 @@ const outsideFinding = (overrides: Record<string, unknown> = {}) => ({
   blocking: true,
   kind: 'defect',
   locus: 'outside',
+  scope: 'defer',
   action: 'deferred',
   ...overrides,
 });
@@ -116,6 +117,9 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       ['unplaced question-mark fp', { fingerprint: '?:12:bug', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
       ['unplaced shared-libs fp', { fingerprint: 'shared-libs:deadbeef', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
       ['scope=fix', outsideFinding({ scope: 'fix' })],
+      ['missing scope', outsideFinding({ scope: undefined })],
+      ['trailing whitespace path', outsideFinding({ path: 'src/untouched.ts ', fingerprint: 'src/untouched.ts :42:bug' })],
+      ['leading whitespace path', outsideFinding({ path: ' src/untouched.ts', fingerprint: ' src/untouched.ts:42:bug' })],
       ['action=noted', outsideFinding({ action: 'noted' })],
       ['action=open', outsideFinding({ action: 'open' })],
       ['gate=true CRITICAL', outsideFinding({ gate: true })],
@@ -331,6 +335,103 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       expect(rows[0].review_freshness?.status).toBe('CURRENT');
       expect(rows[1].review_freshness?.status).toBe('UNVERIFIED');
       expect(rows[2].review_freshness?.status).toBe('UNVERIFIED');
+    },
+    60_000,
+  );
+
+  test('non-frozen review_scope (row or base ship-policy.json), revision base syntax, and base-merge symlink replacement fail closed', () => {
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-outside-policy-symlink-',
+      baseFiles: {
+        'src/untouched.ts': 'export const keep = 1;\n',
+        'src/target.ts': 'export const target = 1;\n',
+        'src/becomes-link.ts': 'export const orig = 1;\n',
+      },
+    });
+    repos.push(repo);
+    const rev1 = commit(repo, { 'src/target.ts': 'export const target = 2;\n' }, 'feature edit');
+
+    // Row with non-frozen review_scope never clears deferred outside CRITICAL
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const f = outsideFinding();
+    expect(reviewFreshness(row([f], { review_scope: 'diff-plus-blocking' }), W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([f], { review_scope: 'all' }), W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+
+    // Revision syntax, raw commit SHAs, and refs/ paths are rejected as base
+    const mainSha = repo.git('rev-parse', 'origin/main').trim();
+    for (const badBase of ['HEAD', 'HEAD~1', 'HEAD^', '@{-1}', '-', 'refs/heads/main', mainSha]) {
+      expect(prOutsideDiffChecker(repo.work, badBase)).toBeUndefined();
+    }
+
+    // Clean base merge that replaces a regular file with a symlink to a PR-modified file fails the historical snapshot check
+    if (process.platform !== 'win32') {
+      repo.git('checkout', '-q', 'main');
+      fs.rmSync(path.join(repo.work, 'src/becomes-link.ts'));
+      fs.symlinkSync('target.ts', path.join(repo.work, 'src/becomes-link.ts'));
+      repo.git('add', 'src/becomes-link.ts');
+      repo.git('commit', '-qm', 'main: replace regular file with symlink');
+      repo.git('push', '-q', 'origin', 'main');
+      repo.git('checkout', '-q', 'feature');
+      repo.git('merge', '-q', '--no-edit', 'origin/main');
+      const checker = prOutsideDiffChecker(repo.work, 'main', rev1);
+      expect(checker).toBeDefined();
+      expect(checker!('src/untouched.ts')).toBe(true);
+      expect(checker!('src/becomes-link.ts')).toBe(false);
+    }
+
+    // Non-frozen base .gstack/ship-policy.json disables outside-deferred clearance
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, '.gstack/ship-policy.json', JSON.stringify({ review_scope: 'diff-plus-blocking' }) + '\n');
+    repo.git('add', '.gstack/ship-policy.json');
+    repo.git('commit', '-qm', 'main: require fixing outside blockers');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    expect(prOutsideDiffChecker(repo.work, 'main')).toBeUndefined();
+  }, 60_000);
+
+  test.skipIf(process.platform === 'win32')(
+    'bin/gstack-review-read resolves branch.<raw-name>.gh-merge-base for slash branch names',
+    () => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-review-read-slash-branch-',
+        baseFiles: { 'src/shared.ts': 'export const v = 0;\n' },
+      });
+      repos.push(repo);
+      // Fork release/v1 before main updates src/shared.ts; fix/backport inherits main's edit and targets release/v1
+      repo.git('checkout', '-q', 'main');
+      repo.git('checkout', '-q', '-b', 'release/v1');
+      repo.git('push', '-q', 'origin', 'release/v1');
+
+      repo.git('checkout', '-q', 'main');
+      write(repo.work, 'src/shared.ts', 'export const v = 1;\n');
+      repo.git('commit', '-qam', 'main advances shared.ts');
+      repo.git('push', '-q', 'origin', 'main');
+
+      repo.git('checkout', '-q', '-b', 'fix/backport');
+      commit(repo, { 'src/extra.ts': 'export const extra = 1;\n' }, 'backport change');
+      repo.git('config', 'branch.fix/backport.gh-merge-base', 'release/v1');
+
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rr-slash-home-'));
+      dirs.push(home);
+      const env = { ...process.env, ...repo.env, GSTACK_HOME: home, GSTACK_STATE_ROOT: home, GSTACK_SESSION_KIND: 'unattended' };
+      const logBin = path.join(ROOT, 'bin', 'gstack-review-log');
+      const readBin = path.join(ROOT, 'bin', 'gstack-review-read');
+
+      const start = spawnSync(logBin, ['--start', 'review'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(start.status, start.stderr).toBe(0);
+      const payload = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
+        status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        completed: true, converged: true, review_scope: 'frozen',
+        findings: [outsideFinding({ path: 'src/shared.ts', fingerprint: 'src/shared.ts:1:diff-vs-release' })],
+      });
+      expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
+
+      // src/shared.ts matches origin/main, but differs against release/v1 (branch.fix/backport.gh-merge-base) -> UNVERIFIED
+      const read = spawnSync(readBin, [], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(read.status, read.stderr).toBe(0);
+      const [rowOut] = read.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(rowOut.review_freshness?.status).toBe('UNVERIFIED');
     },
     60_000,
   );
