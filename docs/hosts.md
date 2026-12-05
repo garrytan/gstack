@@ -306,9 +306,12 @@ with Codex's built-in `$imagegen` skill instead, so it needs no
 
 With no OpenAI key, `$D` uses Google's Gemini instead, so people without an
 OpenAI key (or with an OpenAI organization that hasn't passed ID verification)
-get real mockups instead of wireframes. A Gemini key from
-[Google AI Studio](https://aistudio.google.com/apikey) is free to create:
-`export GEMINI_API_KEY=...` or `$D setup --provider gemini`.
+get real mockups instead of wireframes. A key from
+[Google AI Studio](https://aistudio.google.com/apikey) costs nothing to create,
+but Gemini image models have no free tier
+([pricing](https://ai.google.dev/gemini-api/docs/pricing)), so turn on billing
+for the key's project first: `export GEMINI_API_KEY=...` or
+`$D setup --provider gemini`.
 
 | | OpenAI | Gemini |
 |---|---|---|
