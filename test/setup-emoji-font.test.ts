@@ -55,16 +55,27 @@ describe('setup: ensure_emoji_font static invariants', () => {
     // Every package-manager INSTALL (not just apt update) must be timeout-bound
     // so a stuck lock/mirror fails fast instead of hanging setup.
     expect(helper).toMatch(/timeout \d+ .*apt-get install/);
+    expect(helper).toMatch(/timeout \d+ .*zypper --non-interactive install/);
     expect(helper).toMatch(/timeout \d+ .*dnf install/);
     expect(helper).toMatch(/timeout \d+ .*pacman -Sy/);
     expect(helper).toMatch(/timeout \d+ .*apk add/);
   });
 
-  test('covers all four package managers with the correct package names', () => {
+  test('covers all five package managers with the correct package names', () => {
     expect(helper).toContain('apt-get install -y -qq fonts-noto-color-emoji');
+    expect(helper).toContain('zypper --non-interactive install google-noto-coloremoji-fonts');
     expect(helper).toContain('dnf install -y google-noto-color-emoji-fonts');
     expect(helper).toContain('pacman -Sy --noconfirm noto-fonts-emoji');
     expect(helper).toContain('apk add --no-cache font-noto-emoji');
+  });
+
+  test('checks zypper before dnf because openSUSE also ships dnf5', () => {
+    expect(helper.indexOf('command -v zypper')).toBeGreaterThanOrEqual(0);
+    expect(helper.indexOf('command -v zypper')).toBeLessThan(helper.indexOf('command -v dnf'));
+  });
+
+  test('manual fallback hint includes SLES/openSUSE zypper command', () => {
+    expect(SETUP_SRC).toContain('SLES/openSUSE: sudo zypper install google-noto-coloremoji-fonts');
   });
 
   test('refreshes the fontconfig cache under sudo after install', () => {
@@ -164,5 +175,90 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
     expect(r.aptCalled).toBe(true);
     expect(r.fcCacheCalled).toBe(true);
     expect(r.installInstalled).toBe('1');
+  });
+
+  function runOpenSuseHelper(opts: { fcMatchOutput?: string; zypperExit?: number; withDnf?: boolean } = {}): {
+    exit: number;
+    installInstalled: string;
+    zypperArgs: string[] | null;
+    dnfCalled: boolean;
+    fcCacheCalled: boolean;
+    stderr: string;
+  } {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-emoji-zypper-'));
+    try {
+      const bin = path.join(tmp, 'bin');
+      fs.mkdirSync(bin);
+      const sentinelZypper = path.join(tmp, 'zypper-args');
+      const sentinelDnf = path.join(tmp, 'dnf-called');
+      const sentinelCache = path.join(tmp, 'fc-cache-called');
+
+      const bashBin = Bun.which('bash') ?? '/bin/bash';
+      const grepBin = Bun.which('grep') ?? '/usr/bin/grep';
+      fs.symlinkSync(bashBin, path.join(bin, 'bash'));
+      fs.symlinkSync(grepBin, path.join(bin, 'grep'));
+
+      const stub = (name: string, body: string) => {
+        const p = path.join(bin, name);
+        fs.writeFileSync(p, `#!${bashBin}\n${body}\n`);
+        fs.chmodSync(p, 0o755);
+      };
+      stub('uname', 'echo Linux');
+      stub('fc-match', `printf '%s\\n' ${JSON.stringify(opts.fcMatchOutput ?? 'LastResort\tFalse')}`);
+      stub('zypper', `printf '%s\\n' "$@" > ${JSON.stringify(sentinelZypper)}; exit ${opts.zypperExit ?? 0}`);
+      if (opts.withDnf !== false) {
+        stub('dnf', `printf 'called\\n' > ${JSON.stringify(sentinelDnf)}; exit 0`);
+      }
+      stub('fc-cache', `printf 'called\\n' > ${JSON.stringify(sentinelCache)}; exit 0`);
+      stub('sudo', '[ "$1" = "-n" ] || exit 99; shift; "$@"');
+      stub('timeout', '[ "$1" = "120" ] || exit 98; shift; "$@"');
+      stub('id', 'echo 1000');
+
+      const helper = extractHelper();
+      const script = [
+        'set -e',
+        'EMOJI_FONT_INSTALLED=0',
+        helper,
+        'set +e',
+        'ensure_emoji_font',
+        'rc=$?',
+        'echo "EXIT=$rc"',
+        'echo "INSTALLED=$EMOJI_FONT_INSTALLED"',
+      ].join('\n');
+
+      // Isolated PATH ensures host apt-get/dnf never shadow the openSUSE stubs.
+      const result = runBashScript(script, { timeout: 10000, env: { ...process.env, PATH: bin } });
+      const out = result.stdout ?? '';
+      return {
+        exit: Number((out.match(/EXIT=(\d+)/) ?? [])[1] ?? -1),
+        installInstalled: (out.match(/INSTALLED=(\d+)/) ?? [])[1] ?? '?',
+        zypperArgs: fs.existsSync(sentinelZypper)
+          ? fs.readFileSync(sentinelZypper, 'utf-8').trim().split('\n').filter(Boolean)
+          : null,
+        dnfCalled: fs.existsSync(sentinelDnf),
+        fcCacheCalled: fs.existsSync(sentinelCache),
+        stderr: result.stderr ?? '',
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  test('uses zypper before dnf on openSUSE when both are on PATH', () => {
+    const r = runOpenSuseHelper({ withDnf: true });
+    expect(r.exit).toBe(0);
+    expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
+    expect(r.dnfCalled).toBe(false);
+    expect(r.fcCacheCalled).toBe(true);
+    expect(r.installInstalled).toBe('1');
+  });
+
+  test('returns 1 cleanly when zypper fails without falling through to dnf or fc-cache', () => {
+    const r = runOpenSuseHelper({ zypperExit: 104, withDnf: true });
+    expect(r.exit).toBe(1);
+    expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
+    expect(r.dnfCalled).toBe(false);
+    expect(r.fcCacheCalled).toBe(false);
+    expect(r.installInstalled).toBe('0');
   });
 });

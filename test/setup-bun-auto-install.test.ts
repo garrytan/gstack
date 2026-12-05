@@ -625,6 +625,7 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('SETUP_BUN_MISSING_TOOL:');
     expect(r.stderr).toContain("'unzip'");
+    expect(r.stderr).toContain('sudo zypper install -y unzip');
     expect(r.stderr).toContain('Fix:');
     expect(r.stderr).toContain('Recovery:');
     expect(r.stderr).toContain('docs/troubleshooting.md#setup-bun-missing-tool');
