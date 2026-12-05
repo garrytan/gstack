@@ -86,12 +86,12 @@ describe('the read-only retry brief (R95)', () => {
   test('only the retry render is reworded, and it keeps the reply markers', () => {
     const plain = renderBrief('outside-voice', slots, t);
     const retry = renderBrief('outside-voice', { ...slots, read_only: '1' }, t);
-    expect(plain).toContain('Think like an attacker and a chaos engineer.');
+    expect(plain).toContain('Review as a defensive-security and chaos engineer.');
     expect(plain).not.toContain(READ_ONLY_RETRY);
     expect(retry).toContain(READ_ONLY_RETRY);
-    for (const gone of ['Think like an attacker', 'Be adversarial.', 'most exploitable']) expect(retry).not.toContain(gone);
+    for (const gone of ['Think like an attacker', 'Be adversarial.', 'most exploitable', 'Review as a defensive-security and chaos engineer.', 'Be rigorous and skeptical.']) expect(retry).not.toContain(gone);
     for (const kept of ['Severity: Critical|High|Medium|Low', 'Recommendation: <action> because', 'VERDICT: CLEAN', 'git diff "$DIFF_BASE"']) expect(retry).toContain(kept);
     expect(READ_ONLY_RETRY).toContain('For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix');
-    expect(() => renderBrief('outside-voice', { ...slots, read_only: '1' }, { ...t, outside: t.outside.replace('Be adversarial. ', '') })).toThrow(/placeholder Be adversarial/);
+    expect(() => renderBrief('outside-voice', { ...slots, read_only: '1' }, { ...t, outside: t.outside.replace('Be rigorous and skeptical. ', '') })).toThrow(/placeholder Be rigorous and skeptical/);
   });
 });

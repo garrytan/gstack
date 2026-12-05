@@ -45,5 +45,5 @@ If no findings: output `NO FINDINGS` and nothing else.
 ### Backwards Compatibility
 - Clients on older versions: will they break?
 - Mobile apps that can't force-update: does the API still work for them?
-- Webhook payloads changed without notifying subscribers
+- Webhook event schemas changed without notifying subscribers
 - SDK or client library changes needed to use new features
