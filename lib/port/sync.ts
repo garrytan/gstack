@@ -388,7 +388,7 @@ async function runSyncVerification(opts: {
       if (pRes.timedOut) {
         throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`);
       }
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles);
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
       const ok = pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0;
       armResults.push({
         arm,

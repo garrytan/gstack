@@ -110,7 +110,7 @@ Manage large language or engine ports against a reference implementation using `
 ## 3. References & CI Templates
 
 - Read `port/references/porting-playbook.md` when planning a multi-week rewrite or sharding large parity test suites in CI.
-- Copy `port/templates/port-status-schedule.yml` and `port/templates/port-slice-pr.yml` into `.github/workflows/` for scheduled drift alarms and two-job PR gating.
+- Copy `port/templates/port-status-schedule.yml` and `port/templates/port-slice-pr.yml` into `.github/workflows/` (set `branches:` in `port-slice-pr.yml` to your `base_branch`).
 
 ## 4. Exit Codes & Reporting
 

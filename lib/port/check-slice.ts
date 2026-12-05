@@ -73,10 +73,36 @@ function assertReceiptNotTrackedInHead(repoRoot: string, headSha: string, receip
   }
 }
 
+function extractStructuredReport(text: string): Record<string, unknown> | null {
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      // Not pure JSON.
+    }
+  }
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    const idx = line.indexOf('PORT_PARITY_REPORT:');
+    if (idx >= 0) {
+      try {
+        const parsed = JSON.parse(line.slice(idx + 'PORT_PARITY_REPORT:'.length).trim());
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      } catch {
+        // Ignore malformed marker.
+      }
+    }
+  }
+  return null;
+}
+
 export function parseParityTestSummary(
   stdoutRaw: Buffer,
   exitCode: number | null,
   requestedFiles: readonly string[],
+  stderrRaw?: Buffer,
 ): {
   filesExecuted: string[];
   executedCases: number;
@@ -85,36 +111,9 @@ export function parseParityTestSummary(
   failedCases: number;
   structured: boolean;
 } {
-  const text = stdoutRaw.toString('utf8').trim();
-  let jsonObj: Record<string, unknown> | null = null;
-  if (text.startsWith('{') && text.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        jsonObj = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Not pure JSON.
-    }
-  }
-  if (!jsonObj) {
-    const lines = text.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i]!.trim();
-      const idx = line.indexOf('PORT_PARITY_REPORT:');
-      if (idx >= 0) {
-        try {
-          const parsed = JSON.parse(line.slice(idx + 'PORT_PARITY_REPORT:'.length).trim());
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            jsonObj = parsed as Record<string, unknown>;
-            break;
-          }
-        } catch {
-          // Ignore malformed marker.
-        }
-      }
-    }
-  }
+  const stdoutText = stdoutRaw.toString('utf8').trim();
+  const stderrText = stderrRaw ? stderrRaw.toString('utf8').trim() : '';
+  const jsonObj = extractStructuredReport(stdoutText) ?? (stderrText ? extractStructuredReport(stderrText) : null);
   if (jsonObj) {
     const filesExecuted = Array.isArray(jsonObj.files_executed)
       ? jsonObj.files_executed.map((x) => String(x))
@@ -133,6 +132,10 @@ export function parseParityTestSummary(
     };
   }
 
+  const text = stderrText ? `${stdoutText}\n${stderrText}`.trim() : stdoutText;
+  const fileHeaders = [...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/gim)].map((m) => m[1]!);
+  const resolvedFiles = fileHeaders.length > 0 ? [...new Set(fileHeaders)] : [...requestedFiles];
+
   const passMatch = /\b(\d+)\s+pass(?:ed|ing)?\b/i.exec(text);
   const skipMatch = /\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending)\b/i.exec(text);
   const failMatch = /\b(\d+)\s+fail(?:ed|ing)?\b/i.exec(text);
@@ -140,9 +143,8 @@ export function parseParityTestSummary(
     const passed = passMatch ? Number.parseInt(passMatch[1]!, 10) : 0;
     const skipped = skipMatch ? Number.parseInt(skipMatch[1]!, 10) : 0;
     const failed = failMatch ? Number.parseInt(failMatch[1]!, 10) : 0;
-    const fileHeaders = [...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/gim)].map((m) => m[1]!);
     return {
-      filesExecuted: fileHeaders.length > 0 ? [...new Set(fileHeaders)] : [...requestedFiles],
+      filesExecuted: resolvedFiles,
       executedCases: passed + skipped + failed,
       passedCases: passed,
       skippedCases: skipped,
@@ -151,7 +153,21 @@ export function parseParityTestSummary(
     };
   }
 
-  if (/\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected)\b/i.test(text)) {
+  const goVerbosePass = [...text.matchAll(/^---\s+PASS:\s+\S+/gm)].length;
+  const goVerboseSkip = [...text.matchAll(/^---\s+SKIP:\s+\S+/gm)].length;
+  const goVerboseFail = [...text.matchAll(/^---\s+FAIL:\s+\S+/gm)].length;
+  if (goVerbosePass + goVerboseSkip + goVerboseFail > 0) {
+    return {
+      filesExecuted: resolvedFiles,
+      executedCases: goVerbosePass + goVerboseSkip + goVerboseFail,
+      passedCases: goVerbosePass,
+      skippedCases: goVerboseSkip,
+      failedCases: goVerboseFail,
+      structured: false,
+    };
+  }
+
+  if (/\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i.test(text)) {
     return {
       filesExecuted: [...requestedFiles],
       executedCases: 0,
@@ -162,11 +178,38 @@ export function parseParityTestSummary(
     };
   }
 
-  if (exitCode === 0) {
+  const goPkgOk = [...text.matchAll(/^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/gm)].length;
+  const goPkgFail = [...text.matchAll(/^FAIL\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])?/gm)].length;
+  if (goPkgOk > 0 || (exitCode !== 0 && goPkgFail > 0 && !/\[build failed\]/.test(text))) {
     return {
-      filesExecuted: [...requestedFiles],
-      executedCases: 0,
-      passedCases: 0,
+      filesExecuted: resolvedFiles,
+      executedCases: goPkgOk + goPkgFail,
+      passedCases: goPkgOk,
+      skippedCases: 0,
+      failedCases: goPkgFail,
+      structured: false,
+    };
+  }
+
+  const ranMatch = /\bran\s+(\d+)\s+tests?\b/i.exec(text);
+  if (ranMatch) {
+    const count = Number.parseInt(ranMatch[1]!, 10);
+    return {
+      filesExecuted: resolvedFiles,
+      executedCases: count,
+      passedCases: exitCode === 0 ? count : 0,
+      skippedCases: 0,
+      failedCases: exitCode === 0 ? 0 : count,
+      structured: false,
+    };
+  }
+
+  const jestPass = exitCode === 0 ? [...text.matchAll(/^\s*PASS\s+\S+/gm)].length : 0;
+  if (jestPass > 0) {
+    return {
+      filesExecuted: resolvedFiles,
+      executedCases: jestPass,
+      passedCases: jestPass,
       skippedCases: 0,
       failedCases: 0,
       structured: false,
@@ -355,7 +398,7 @@ async function executeSliceParity(ctx: {
       if (pRes.outputCapExceeded) throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`, { gateResult: result });
       if (pRes.timedOut) throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`, { gateResult: result });
       if (pRes.exitCode !== 0) anyNonZeroExit = true;
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, filesToRun);
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, filesToRun, pRes.stderrRaw);
       for (const f of summary.filesExecuted) executedFilesAll.add(f);
       totalExecutedCases += summary.executedCases;
       const armMissingFiles = requiredParityFiles.filter((req) => !summary.filesExecuted.includes(req));

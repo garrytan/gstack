@@ -1084,6 +1084,25 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     expect(cargo.executedCases).toBe(6);
     expect(cargo.passedCases).toBe(5);
     expect(cargo.skippedCases).toBe(1);
+    // bun test writes counts to stderr while stdout only has the banner
+    const bunStderr = parseParityTestSummary(
+      Buffer.from('bun test v1.4.4 (38afee6c8)\n'),
+      0,
+      ['tests/a.test.ts'],
+      Buffer.from(' 2 pass\n 0 fail\nRan 2 tests across 1 file. [4ms]\n'),
+    );
+    expect(bunStderr.executedCases).toBe(2);
+    expect(bunStderr.passedCases).toBe(2);
+    // go test passing package vs [no test files]
+    const goOk = parseParityTestSummary(Buffer.from('ok  \texample.com/pkg\t0.004s\n'), 0, ['pkg/a_test.go']);
+    expect(goOk.executedCases).toBe(1);
+    expect(goOk.passedCases).toBe(1);
+    const goNone = parseParityTestSummary(Buffer.from('?   \texample.com/pkg\t[no test files]\n'), 0, ['pkg/a_test.go']);
+    expect(goNone.executedCases).toBe(0);
+    // jest single-line PASS fallback
+    const jestPass = parseParityTestSummary(Buffer.from(''), 0, ['src/a.test.ts'], Buffer.from('PASS src/a.test.ts\n'));
+    expect(jestPass.executedCases).toBe(1);
+    expect(jestPass.passedCases).toBe(1);
   });
 
   test('status scheduled-workflow smoke test resolves origin/<trunk> without a local trunk branch', () => {
@@ -1168,6 +1187,54 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     const dedJ = JSON.parse(dedicated.stdout);
     expect(dedJ.result.strict).toBe(true);
     expect(dedJ.result.strict_paths).toEqual(['Cargo.lock', 'crates/auth/token.rs']);
+
+    // Mixing Cargo.lock with non-strict port source fails PORT_SLICE_STRICT_MIXED
+    git(repo, ['checkout', '-q', 'main']);
+    git(repo, ['checkout', '-q', '-b', 'slice/lock-mixed']);
+    writeFileRel(repo, 'crates/math/add.rs', 'pub fn add() {}\n');
+    writeFileRel(repo, 'Cargo.lock', '# lock\n');
+    commitAll(repo, 'mixed lockfile + port source');
+    const lockMixed = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(lockMixed.status).toBe(1);
+    expect(JSON.parse(lockMixed.stdout).error.code).toBe('PORT_SLICE_STRICT_MIXED');
+
+    // Plan splits a member containing both a migration and normal source into two slices that EACH pass check-slice
+    const dbRepo = initBaseRepo();
+    writeFileRel(dbRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      member_map: [{ id: 'db', paths: ['crates/db/**'] }],
+    }));
+    commitAll(dbRepo.repo, 'base cfg');
+    git(dbRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(dbRepo.repo, 'crates/db/migrations/m001.rs', 'pub const MIG: &str = "CREATE TABLE t(id INT)";\n');
+    writeFileRel(dbRepo.repo, 'crates/db/src/lib.rs', 'pub fn query() -> i32 { 1 }\n');
+    commitAll(dbRepo.repo, 'db migration + source');
+
+    const dbPlan = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: dbRepo.repo, stateRoot: dbRepo.stateRoot });
+    expect(dbPlan.status).toBe(0);
+    const dbSlices = JSON.parse(dbPlan.stdout).result.slices as Array<{ id: string; files: string[]; strict: boolean }>;
+    expect(dbSlices.length).toBe(2);
+    expect(dbSlices.filter((s) => s.strict).length).toBe(1);
+    for (const sl of dbSlices) {
+      git(dbRepo.repo, ['checkout', '-q', 'main']);
+      git(dbRepo.repo, ['checkout', '-q', '-b', `cut/${sl.id}`]);
+      git(dbRepo.repo, ['restore', '--source=port/main', '--staged', '--worktree', '--', ...sl.files]);
+      commitAll(dbRepo.repo, `cut ${sl.id}`);
+      const chk = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: dbRepo.repo, stateRoot: dbRepo.stateRoot });
+      expect(chk.status).toBe(0);
+    }
+
+    // Mixing migration + source on one branch fails PORT_SLICE_STRICT_MIXED
+    git(dbRepo.repo, ['checkout', '-q', 'main']);
+    git(dbRepo.repo, ['checkout', '-q', '-b', 'cut/mixed-mig']);
+    git(dbRepo.repo, ['restore', '--source=port/main', '--staged', '--worktree', '--', 'crates/db/migrations/m001.rs', 'crates/db/src/lib.rs']);
+    commitAll(dbRepo.repo, 'mixed migration + source');
+    const migMixed = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: dbRepo.repo, stateRoot: dbRepo.stateRoot });
+    expect(migMixed.status).toBe(1);
+    expect(JSON.parse(migMixed.stdout).error.code).toBe('PORT_SLICE_STRICT_MIXED');
   });
 
   test('audit classifies compile failures (without build_cmd) and signal kills as unbuildable, not caught', () => {
@@ -1207,5 +1274,58 @@ console.log(JSON.stringify({ files_executed: ['tests/m.test.ts'], executed_cases
     expect(j.error.code).toBe('PORT_AUDIT_INCOMPLETE');
     expect(j.result.caught).toBe(0);
     expect(j.result.unbuildable).toBe(mutants.length);
+
+    // Real bun test parity_test_cmd: check-slice --run-parity passes, and audit counts BOTH runtime SyntaxError and SIGSEGV as caught!
+    const realRepo = initBaseRepo();
+    writeFileRel(realRepo.repo, 'crates/parser.ts', 'export function parseVal(): number { return JSON.parse(\'{"v":42}\').v; }\n');
+    writeFileRel(realRepo.repo, 'tests/parser.test.ts', `
+import { expect, test } from 'bun:test';
+import { parseVal } from '../crates/parser';
+test('parses valid json', () => {
+  expect(parseVal()).toBe(42);
+});
+`);
+    const realMutants = [
+      { id: 'runtime-syntax', file: 'crates/parser.ts', find: '{"v":42}', replace: '{bad json' },
+      ...(process.platform !== 'win32'
+        ? [{ id: 'native-segv', file: 'crates/parser.ts', find: 'return JSON.parse(\'{"v":42}\').v;', replace: 'process.kill(process.pid, "SIGSEGV"); return 0;' }]
+        : []),
+    ];
+    writeFileRel(realRepo.repo, '.gstack/mutants.json', JSON.stringify({ mutants: realMutants }));
+    writeFileRel(realRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], test_globs: ['tests/**'] },
+      ci_parity: { globs: ['tests/**/*.test.ts'], require_per_slice: true },
+      member_map: [{ id: 'parser', paths: ['crates/**'], parity_files: ['tests/parser.test.ts'] }],
+      audit: { mutants_file: '.gstack/mutants.json' },
+      commands: { parity_test_cmd: { argv: ['bun', 'test', '{files}'] } },
+    }));
+    commitAll(realRepo.repo, 'base real bun test repo');
+
+    // 1. check-slice --run-parity passes with real bun test (counts on stderr)
+    git(realRepo.repo, ['checkout', '-q', '-b', 'slice/parser']);
+    writeFileRel(realRepo.repo, 'crates/parser.ts', 'export function parseVal(): number { const n = JSON.parse(\'{"v":42}\').v; return n; }\n');
+    commitAll(realRepo.repo, 'slice change');
+    const realChk = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'], {
+      cwd: realRepo.repo,
+      stateRoot: realRepo.stateRoot,
+    });
+    expect(realChk.status).toBe(0);
+    const realChkJ = JSON.parse(realChk.stdout).result;
+    expect(realChkJ.parity_executed).toBe(true);
+    expect(realChkJ.arm_results[0].executed_cases).toBeGreaterThan(0);
+
+    // 2. audit with real bun test counts runtime SyntaxError and SIGSEGV as caught (0 unbuildable, exit 0)
+    git(realRepo.repo, ['checkout', '-q', 'main']);
+    const realAud = runPort(['audit', '--allow-repo-commands', '--json'], {
+      cwd: realRepo.repo,
+      stateRoot: realRepo.stateRoot,
+    });
+    expect(realAud.status).toBe(0);
+    const realAudJ = JSON.parse(realAud.stdout).result;
+    expect(realAudJ.caught).toBe(realMutants.length);
+    expect(realAudJ.unbuildable).toBe(0);
   });
 });

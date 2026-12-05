@@ -151,7 +151,7 @@ async function runBaselinePreflight(opts: {
     if (pRes.outputCapExceeded) {
       throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
     }
-    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles);
+    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
     if (pRes.timedOut || pRes.exitCode !== 0 || summary.executedCases === 0 || summary.failedCases > 0 || summary.skippedCases > 0) {
       const failFile = extractCaughtBy(pRes.stderrRedacted || pRes.stdoutRedacted) ?? parityFiles[0] ?? 'unknown';
       throw new PortError(
@@ -160,6 +160,20 @@ async function runBaselinePreflight(opts: {
       );
     }
   }
+}
+
+const FAULT_SIGNALS = new Set(['SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGTRAP', 'SIGSYS']);
+const FAULT_EXIT_CODES = new Set([132, 133, 134, 135, 136, 139, 159]);
+const INFRA_SIGNALS = new Set(['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGHUP']);
+const INFRA_EXIT_CODES = new Set([129, 130, 137, 143]);
+
+function classifySignalExit(exitCode: number | null, signalCode: string | null): 'fault' | 'infra' | null {
+  if (signalCode && FAULT_SIGNALS.has(signalCode)) return 'fault';
+  if (exitCode !== null && FAULT_EXIT_CODES.has(exitCode)) return 'fault';
+  if (signalCode && INFRA_SIGNALS.has(signalCode)) return 'infra';
+  if (exitCode !== null && INFRA_EXIT_CODES.has(exitCode)) return 'infra';
+  if (exitCode === null || signalCode !== null) return 'infra';
+  return null;
 }
 
 function isCompileFailureOutput(output: string): boolean {
@@ -291,7 +305,8 @@ async function evaluateSingleMutant(opts: {
     if (pRes.timedOut) {
       return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
     }
-    if (pRes.exitCode === null || pRes.signalCode !== null || (pRes.exitCode > 128 && pRes.exitCode < 165)) {
+    const sigKind = classifySignalExit(pRes.exitCode, pRes.signalCode);
+    if (sigKind === 'infra') {
       return {
         id: mutant.id,
         file: mutant.file,
@@ -301,10 +316,23 @@ async function evaluateSingleMutant(opts: {
         detail: `parity command terminated by signal ${pRes.signalCode ?? `exit ${pRes.exitCode}`}`,
       };
     }
+    if (sigKind === 'fault') {
+      const sigLabel = pRes.signalCode ?? `exit-${pRes.exitCode}`;
+      return {
+        id: mutant.id,
+        file: mutant.file,
+        status: 'caught',
+        duration_ms: Date.now() - startedAt,
+        exit_code: pRes.exitCode,
+        caught_by: `signal:${sigLabel}`,
+        detail: `parity process crashed with signal ${sigLabel}`,
+      };
+    }
     if (pRes.exitCode !== 0) {
       const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles);
-      if (!loaded.config.commands?.build_cmd && !summary.structured && summary.failedCases === 0 && summary.passedCases === 0 && isCompileFailureOutput(combined)) {
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
+      const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
+      if (!loaded.config.commands?.build_cmd && !summary.structured && !ranAnyTest && isCompileFailureOutput(combined)) {
         return {
           id: mutant.id,
           file: mutant.file,

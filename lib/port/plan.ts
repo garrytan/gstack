@@ -304,7 +304,8 @@ function findParityFilesForUnit(
   changedParityFiles: ReadonlySet<string>,
 ): string[] {
   const matched = new Set<string>();
-  const member = memberMap.find((m) => m.id === unit.id);
+  const baseUnitId = unit.id.endsWith(':strict') ? unit.id.slice(0, -':strict'.length) : unit.id;
+  const member = memberMap.find((m) => m.id === baseUnitId);
   if (member?.parity_files) {
     for (const pf of member.parity_files) {
       if (allCiParityFiles.length === 0 || allCiParityFiles.includes(pf) || changedParityFiles.has(pf)) {
@@ -345,7 +346,9 @@ function collectSliceUnits(
     if (!cls.countedSource && !cls.strict && !changedParityFiles.has(entry.path)) continue;
 
     const member = matchMemberForFile(entry.path, loaded.memberMap);
-    const unitId = member ? member.id : directoryGroupId(entry.path);
+    const baseUnitId = member ? member.id : directoryGroupId(entry.path);
+    const splitStrict = cls.strict && !member?.strict;
+    const unitId = splitStrict ? `${baseUnitId}:strict` : baseUnitId;
     let unit = units.get(unitId);
     if (!unit) {
       unit = {
@@ -354,7 +357,7 @@ function collectSliceUnits(
         deleted_files: [],
         source_lines: 0,
         excluded_lines: 0,
-        strict: Boolean(member?.strict),
+        strict: Boolean(member?.strict) || splitStrict,
         strict_reasons: member?.strict ? ['member_strict'] : [],
         depends_on: [...(member?.depends_on ?? [])],
         parity_files: [],

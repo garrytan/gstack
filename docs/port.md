@@ -80,7 +80,7 @@ Runs declarative (`mutants_file`) or discovered (`mutants_cmd`) mutation audits 
 - **Config trust:** Under `--ci` (or `CI=true` / `GITHUB_ACTIONS=true`), `.gstack/port.json` loads exclusively from `--base` (`--trust worktree` and `--config` are refused). Initial adoption PRs where `--base` lacks `.gstack/port.json` enter `status=bootstrap`, validate the worktree schema strictly, run zero adapter commands, and exit `0`.
 - **Two-job CI isolation:** Candidate-code runners (`check-slice --run-parity`, `sync`, `audit`) refuse `pull_request_target` and `workflow_run` (`PORT_UNSAFE_CI_EVENT`) and require `--allow-repo-commands`. Static base-config checks run safely on `pull_request_target` with `permissions: contents: read`, `persist-credentials: false`, zero secrets, and CODEOWNERS/ruleset protection on `.github/workflows/port-*` and `.gstack/**`.
 - **Unconditional full-buffer redaction:** Every adapter stdout/stderr buffer is captured up to `commands.max_output_bytes` and scrubbed via gstack's secret redactor **before** any tail clipping, JSON rendering, or journal write — even when `--public-safe` is off. Truncated or unredactable buffers are withheld completely.
-- **Templates:** Copy `port/templates/port-status-schedule.yml` and `port/templates/port-slice-pr.yml` into `.github/workflows/`.
+- **Templates:** Copy `port/templates/port-status-schedule.yml` and `port/templates/port-slice-pr.yml` into `.github/workflows/`, and update `branches: [main]` in `port-slice-pr.yml` to match your `.gstack/port.json` `base_branch`.
 
 ## Exit Codes
 
