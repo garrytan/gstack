@@ -752,7 +752,8 @@ describe("fetchGitClaimed — the current branch is never its own rival", () => 
     const cwd = process.cwd();
     try {
       process.chdir(dir);
-      const claims = fetchGitClaimed("main", "VERSION", []).filter((c) => !c.branch.startsWith("(shipped on"));
+      type Claim = { branch: string; version: string };
+      const claims = (fetchGitClaimed("main", "VERSION", []) as Claim[]).filter((c) => !c.branch.startsWith("(shipped on"));
       return { branches: claims.map((c) => c.branch), versions: claims.map((c) => c.version) };
     } finally {
       process.chdir(cwd);
