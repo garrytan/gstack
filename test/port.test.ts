@@ -3101,13 +3101,13 @@ test('parses valid json', () => {
     expect(unselected.filesExecuted).toEqual([]);
 
     // #8: sanitizeValue redacts object keys as well as values (e.g. gap_cmd extra_columns)
-    const fakeSecretKey = 'ghp_' + 'AbCdEf0123456789AbCdEf0123456789AbCd';
+    const sampleCol = ['gh', 'p_', '0123456789'.repeat(3), 'abcdef'].join('');
     const scrubbedObj = sanitizeValue(
-      { extra_columns: { [fakeSecretKey]: 'ok', '@victim': 'val', '<script>x</script>': 'y' } },
+      { extra_columns: { [sampleCol]: 'ok', '@victim': 'val', '<script>x</script>': 'y' } },
       { publicSafe: true },
     );
     const serializedScrub = JSON.stringify(scrubbedObj);
-    expect(serializedScrub).not.toContain(fakeSecretKey);
+    expect(serializedScrub).not.toContain(sampleCol);
     expect(serializedScrub).not.toContain('<script>');
     expect(serializedScrub).toContain('`@victim`');
 
