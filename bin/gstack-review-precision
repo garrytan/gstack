@@ -3,26 +3,62 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   formatCanonicalFinding,
+  GATE_JSONL_SCHEMA_HINT,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
   REVIEW_SKILL_TOKEN_BUDGET,
   selectDiffTriggeredSpecialists,
   verifyAndDeduplicateFindings,
-  type CandidateFinding,
+  type CandidateFindingInput,
 } from '../lib/review-precision';
 
-function usage(): never {
-  process.stderr.write(
+function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
+  stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
       '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists]\n' +
-      '  gstack-review-precision budget [--root <dir>]\n',
+      '  gstack-review-precision budget [--root <dir>]\n' +
+      'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
   );
-  process.exit(2);
+  process.exit(code);
 }
 
-function parseJsonStream(raw: string): CandidateFinding[] {
-  const out: CandidateFinding[] = [];
+function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
+  stream.write(
+    'Usage:\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n\n' +
+      'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
+      GATE_JSONL_SCHEMA_HINT + '\n' +
+      'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
+      'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
+      'executionTrace (execution_trace, trace, evidence); ' +
+      'caller_guard_checked (callerGuardChecked, callers_checked, callersChecked, checked_callers, verified_callers).\n',
+  );
+  process.exit(code);
+}
+
+function hasOwnDefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+}
+
+function firstNonEmptyStr(...vals: unknown[]): string | null {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+function formatDisplayLine(val: unknown): string | null {
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 1 ? String(val) : null;
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? String(parsed) : null;
+  }
+  return null;
+}
+
+function parseJsonStream(raw: string): CandidateFindingInput[] {
+  const out: CandidateFindingInput[] = [];
   let i = 0;
   const n = raw.length;
   while (i < n) {
@@ -74,21 +110,21 @@ function parseJsonStream(raw: string): CandidateFinding[] {
       const lineNo = raw.slice(0, start).split(/\r?\n/).length;
       throw new Error(`Invalid JSON candidate at line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (Array.isArray(parsed)) out.push(...(parsed as CandidateFinding[]));
-    else out.push(parsed as CandidateFinding);
+    if (Array.isArray(parsed)) out.push(...(parsed as CandidateFindingInput[]));
+    else out.push(parsed as CandidateFindingInput);
   }
   return out;
 }
 
-function parseCandidateInput(raw: string): CandidateFinding[] {
+function parseCandidateInput(raw: string): CandidateFindingInput[] {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error('empty input (incomplete review; pass NO FINDINGS or [] for a clean review)');
   }
   try {
     const whole = JSON.parse(trimmed);
-    if (Array.isArray(whole)) return whole as CandidateFinding[];
-    return [whole as CandidateFinding];
+    if (Array.isArray(whole)) return whole as CandidateFindingInput[];
+    return [whole as CandidateFindingInput];
   } catch {
     return parseJsonStream(trimmed);
   }
@@ -100,7 +136,9 @@ async function runGate(args: string[]): Promise<void> {
   let format: 'json' | 'text' = 'json';
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--repo' && args[i + 1]) {
+    if (arg === '--help' || arg === '-h') {
+      gateHelp();
+    } else if (arg === '--repo' && args[i + 1]) {
       repoRoot = args[++i]!;
     } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
       repoRoot = arg.slice('--repo='.length);
@@ -111,18 +149,25 @@ async function runGate(args: string[]): Promise<void> {
     } else if (arg === '--format=json' || arg === '--format=text') {
       format = arg.slice('--format='.length) as 'json' | 'text';
     } else {
-      usage();
+      gateHelp(process.stderr, 2);
     }
   }
   const stdin = await Bun.stdin.text();
-  let candidates: CandidateFinding[];
+  let candidates: CandidateFindingInput[];
   try {
     candidates = parseCandidateInput(stdin);
   } catch (err) {
-    process.stderr.write(`gstack-review-precision: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(
+      `gstack-review-precision: ${err instanceof Error ? err.message : String(err)}\n` +
+        `Hint: ${GATE_JSONL_SCHEMA_HINT}\n`,
+    );
     process.exit(2);
   }
   const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly });
+  const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
+  const hasMissingCallerGuard = result.needsEvidence.some((f) =>
+    f.downgradeReasons?.includes('missing_caller_guard_check'),
+  );
   if (format === 'text') {
     const defectsNonBlocking = result.nonBlocking.filter((f) => !f.advisory);
     const advisories = result.nonBlocking.filter((f) => f.advisory);
@@ -141,6 +186,13 @@ async function runGate(args: string[]): Promise<void> {
           `Needs parent evidence verification (${result.needsEvidence.length} CRITICAL candidates — verify on disk before reporting or dropping):\n`,
         );
         for (const f of result.needsEvidence) process.stdout.write(formatCanonicalFinding(f) + '\n');
+        if (hasMissingCallerGuard) {
+          process.stdout.write(
+            `  Hint: verify callers/guards and set "caller_guard_checked":true. ${GATE_JSONL_SCHEMA_HINT}\n`,
+          );
+        } else {
+          process.stdout.write(`  Hint: ${GATE_JSONL_SCHEMA_HINT}\n`);
+        }
       }
       for (const f of defectsNonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
       for (const f of advisories) process.stdout.write(formatCanonicalFinding(f) + '\n');
@@ -160,16 +212,42 @@ async function runGate(args: string[]): Promise<void> {
         const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
         process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
         for (const d of result.dropped) {
-          const f = d.finding && typeof d.finding === 'object' ? d.finding : null;
-          const loc = f && typeof f.path === 'string' && f.path ? (f.line ? `${f.path}:${f.line}` : f.path) : '<missing-path>';
-          const text = f && typeof f.summary === 'string' && f.summary.trim() ? f.summary.trim() : '<missing-summary>';
+          const f = d.finding && typeof d.finding === 'object' && !Array.isArray(d.finding) ? (d.finding as Record<string, unknown>) : null;
+          const displayPath = f
+            ? hasOwnDefined(f, 'path')
+              ? typeof f.path === 'string' && f.path.trim()
+                ? f.path.trim()
+                : null
+              : firstNonEmptyStr(f.file, f.file_path, f.filePath)
+            : null;
+          const displayLine = f ? formatDisplayLine(f.line) : null;
+          const loc = displayPath ? (displayLine ? `${displayPath}:${displayLine}` : displayPath) : '<missing-path>';
+          const text =
+            (f
+              ? hasOwnDefined(f, 'summary')
+                ? typeof f.summary === 'string' && f.summary.trim()
+                  ? f.summary.trim()
+                  : null
+                : firstNonEmptyStr(f.claim, f.title, f.description, f.issue, f.message)
+              : null) ?? '<missing-summary>';
           process.stdout.write(`  - [DROPPED] ${loc} (${d.reasons.join(',')}) — ${text}\n`);
+        }
+        if (hasMalformedDrop) {
+          process.stdout.write(
+            `  Hint: required fields are path, line, severity ("CRITICAL"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
+          );
         }
       }
     }
     return;
   }
   process.stdout.write(JSON.stringify(result) + '\n');
+  const hintParts: string[] = [];
+  if (hasMalformedDrop) hintParts.push('malformed_candidate: require path, line, severity, summary');
+  if (hasMissingCallerGuard) hintParts.push('missing_caller_guard_check: verify callers/guards and set "caller_guard_checked":true');
+  if (hintParts.length > 0) {
+    process.stderr.write(`gstack-review-precision hint (${hintParts.join('; ')}): ${GATE_JSONL_SCHEMA_HINT}\n`);
+  }
 }
 
 function runSelect(args: string[]): void {
@@ -269,4 +347,5 @@ const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === 'gate') await runGate(rest);
 else if (cmd === 'select') runSelect(rest);
 else if (cmd === 'budget') runBudget(rest);
+else if (cmd === '--help' || cmd === '-h') usage(process.stdout, 0);
 else usage();
