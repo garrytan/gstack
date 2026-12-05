@@ -276,7 +276,8 @@ succeed. If a pull fails (unreachable remote, auth error, receipt refusal, or
 non-fast-forward divergence), `gstack-brain-sync` records a sanitized
 diagnostic in `~/.gstack/.brain-pull-status.json`, leaves `.brain-last-pull`
 unstamped so skill start retries automatically after a 5-minute cooldown
-without waiting 24 hours, emits
+(`GSTACK_PULL_RETRY_COOLDOWN_S`, default 300s; fetch deadline
+`GSTACK_PULL_TIMEOUT_S`, default 60s) without waiting 24 hours, emits
 `ARTIFACTS_SYNC: attention: pull_failed`, and reports the warning in
 `gstack-brain-sync --status` and `gstack-doctor`. You can also retry
 manually with `gstack-brain-sync --pull`.

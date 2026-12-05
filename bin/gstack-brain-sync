@@ -230,7 +230,7 @@ classify_pull_error() {
       echo "receipt_refused|egress receipt refused before fetching"
       return 0
     fi
-    if [ "$rc" -eq 124 ]; then
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
       echo "network|network or connection timed out reaching remote"
       return 0
     fi
@@ -1723,6 +1723,8 @@ subcmd_once() {
 # .brain-pull-status.json so --attention, --status, and doctor surface it.
 # Run a command with an overall wall-clock deadline (exits 124 on timeout) so a
 # stalled SSH/HTTPS transfer never hangs skill start or holds the sync lock.
+# Uses coreutils timeout/gtimeout when present and a pure-bash watcher otherwise
+# (no Python child exec, preserving Windows path/exec invariants).
 _pull_run_with_timeout() {
   local secs="$1"; shift
   case "$secs" in ''|*[!0-9]*|0) "$@" ; return $? ;; esac
@@ -1732,32 +1734,36 @@ _pull_run_with_timeout() {
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout -k 2 "$secs" "$@"
     return $?
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$secs" "$@" <<'PYEOF'
-import os, signal, subprocess, sys
-secs = int(sys.argv[1])
-cmd = sys.argv[2:]
-p = subprocess.Popen(cmd, start_new_session=True)
-try:
-    sys.exit(p.wait(timeout=secs))
-except subprocess.TimeoutExpired:
-    try:
-        os.killpg(p.pid, signal.SIGTERM)
-    except Exception:
-        p.terminate()
-    try:
-        p.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except Exception:
-            p.kill()
-        p.wait()
-    sys.exit(124)
-PYEOF
-    return $?
   fi
-  "$@"
+  local timed_out_file="" cmd_pid="" watch_pid="" rc=0
+  timed_out_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-timeout.XXXXXX" 2>/dev/null || echo "")
+  rm -f "$timed_out_file" 2>/dev/null || true
+  "$@" &
+  cmd_pid=$!
+  (
+    sleep "$secs" &
+    sp=$!
+    trap 'kill "$sp" 2>/dev/null || true; exit 0' TERM INT
+    wait "$sp" 2>/dev/null || exit 0
+    if kill -0 "$cmd_pid" 2>/dev/null; then
+      [ -n "$timed_out_file" ] && : > "$timed_out_file" 2>/dev/null || true
+      kill -TERM "$cmd_pid" 2>/dev/null || true
+      sleep 2 &
+      sp=$!
+      wait "$sp" 2>/dev/null || true
+      kill -KILL "$cmd_pid" 2>/dev/null || true
+    fi
+  ) >/dev/null 2>&1 &
+  watch_pid=$!
+  wait "$cmd_pid" 2>/dev/null || rc=$?
+  kill -TERM "$watch_pid" 2>/dev/null || true
+  wait "$watch_pid" 2>/dev/null || true
+  if [ -n "$timed_out_file" ] && [ -f "$timed_out_file" ]; then
+    rm -f "$timed_out_file" 2>/dev/null || true
+    return 124
+  fi
+  rm -f "$timed_out_file" 2>/dev/null || true
+  return "$rc"
 }
 
 subcmd_pull() {
@@ -1788,12 +1794,15 @@ subcmd_pull() {
   local pull_host ssh_cmd_default="" fetch_refspecs="" pull_timeout="" rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
   local -a fetch_cmd=()
   pull_host=$(remote_host)
-  pull_timeout="${GSTACK_PULL_TIMEOUT_S:-15}"
-  case "$pull_timeout" in ''|*[!0-9]*) pull_timeout=15 ;; esac
+  pull_timeout="${GSTACK_PULL_TIMEOUT_S:-60}"
+  case "$pull_timeout" in ''|*[!0-9]*) pull_timeout=60 ;; esac
   fetch_refspecs=$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")
   # Never prune or mutate local tags (even with global fetch.pruneTags=true or
-  # an explicit tag fetch refspec), and always write FETCH_HEAD.
-  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.pruneTags=false fetch --no-tags --no-prune-tags --write-fetch-head)
+  # an explicit tag fetch refspec), and write FETCH_HEAD when git supports the flag.
+  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.pruneTags=false fetch --no-tags --no-prune-tags)
+  if git --version 2>/dev/null | awk '{ if (match($0, /[0-9]+\.[0-9]+/)) { split(substr($0, RSTART, RLENGTH), v, "."); exit (v[1] > 2 || (v[1] == 2 && v[2] >= 29) ? 0 : 1) } exit 1 }'; then
+    fetch_cmd+=(--write-fetch-head)
+  fi
   case "$fetch_refspecs" in
     *refs/tags/*) ;;
     *) fetch_cmd+=(--prune) ;;
