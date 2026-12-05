@@ -144,21 +144,21 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * `<n> <name>` claim about the next key (#3513).
  */
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-const FAIL_STATUS_CELL_RE = /^\s*(?:\*\*|__|\*|_|`)?FAIL(?:\*\*|__|\*|_|`)?\s*:/;
+const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*:(?:\s*\d+\s+fail(?:ed|ing|ures?)?\b)?/;
 
 /**
- * Replace Markdown table cells whose text begins with an uppercase `FAIL:` status label
- * (such as fail-first test tables) with a neutral marker so they are not misread as gate
- * failure counts, while preserving sibling cells on the same row and keeping lowercase
- * `fail:`, `fail=`, and other counter claims in tables checked.
+ * Neutralize only the leading uppercase `FAIL:` status label inside Markdown table cells
+ * (such as fail-first test tables) so `FAIL: <id/code>` is not misread as a `fail: <n>`
+ * receipt counter, while keeping other counter claims in the same cell (e.g. `passes=9`,
+ * `pass: 12`), sibling cells, lowercase `fail:`, `fail=`, and non-table prose checked.
  */
 function withoutFailTableCells(body: string): string {
-  const lines = body.split(/(?<=\n)/);
+  const lines = body.split(/(?<=\r\n|\n|\r)/);
   let inTable = false;
   return lines.map(raw => {
-    const m = /^([^\r\n]*)(\r?\n?)$/.exec(raw)!;
+    const m = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
     const line = m[1]!;
-    const eol = m[2]!;
+    const eol = m[2] ?? '';
     if (TABLE_SEP_RE.test(line)) { inTable = true; return raw; }
     const framed = /^\s*\|.*\|\s*$/.test(line);
     if (!framed && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
@@ -167,7 +167,10 @@ function withoutFailTableCells(body: string): string {
     const end = framed ? cells.length - 1 : cells.length;
     let touched = false;
     for (let i = start; i < end; i++) {
-      if (FAIL_STATUS_CELL_RE.test(cells[i]!)) { cells[i] = ' (fail cell) '; touched = true; }
+      if (FAIL_STATUS_CELL_RE.test(cells[i]!)) {
+        cells[i] = cells[i]!.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)');
+        touched = true;
+      }
     }
     return touched ? cells.join('|') + eol : raw;
   }).join('');

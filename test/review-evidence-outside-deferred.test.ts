@@ -204,6 +204,69 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
     expect(subChecker!('src/untouched.ts')).toBe(true);
   }, 60_000);
 
+  test('derived row with verified outside deferral + unrelated open noncritical deferred finding stays UNVERIFIED', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const derivedRow = row(
+      [
+        outsideFinding(),
+        { fingerprint: 'src/touched.ts:5:note', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'deferred' },
+      ],
+      { status: 'issues_open', status_source: 'derived', issues_found: 2, critical: 1, unresolved: 2, critical_gaps: 1, findings_open: 2 },
+    );
+    expect(reviewFreshness(derivedRow, W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'prOutsideDiffChecker rejects symlinks in the base tree pointing to modified targets, and gstack-review-read honors --base',
+    () => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-outside-symlink-',
+        baseFiles: {
+          'src/impl.ts': 'export const x = 1;\n',
+          'src/backport-only.ts': 'export const b = 1;\n',
+        },
+      });
+      repos.push(repo);
+      // release/1.0 is branched at base (b=1); then main updates backport-only.ts (b=2) and adds symlink alias
+      repo.git('checkout', '-q', 'main');
+      repo.git('branch', 'release/1.0', 'main');
+      repo.git('push', '-q', 'origin', 'release/1.0');
+      fs.symlinkSync('impl.ts', path.join(repo.work, 'src/alias.ts'));
+      write(repo.work, 'src/backport-only.ts', 'export const b = 2;\n');
+      repo.git('add', 'src/alias.ts', 'src/backport-only.ts');
+      repo.git('commit', '-q', '-m', 'main: add symlink alias and update backport-only');
+      repo.git('push', '-q', 'origin', 'main');
+
+      repo.git('checkout', '-q', '-b', 'backport', 'main');
+      commit(repo, { 'src/impl.ts': 'export const x = 2;\n' }, 'modify symlink target');
+
+      const checker = prOutsideDiffChecker(repo.work, 'main');
+      expect(checker!('src/alias.ts')).toBe(false);
+      expect(prOutsideDiffChecker(repo.work, 'main')!('src/backport-only.ts')).toBe(true);
+      expect(prOutsideDiffChecker(repo.work, 'release/1.0')!('src/backport-only.ts')).toBe(false);
+
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rr-base-'));
+      dirs.push(home);
+      const env = { ...process.env, ...repo.env, GSTACK_HOME: home, GSTACK_STATE_ROOT: home, GSTACK_SESSION_KIND: 'unattended' };
+      const logBin = path.join(ROOT, 'bin', 'gstack-review-log');
+      const readBin = path.join(ROOT, 'bin', 'gstack-review-read');
+      const start = spawnSync(logBin, ['--start', 'review'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(start.status, start.stderr).toBe(0);
+      const payload = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
+        status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        completed: true, converged: true, review_scope: 'frozen',
+        findings: [outsideFinding({ path: 'src/backport-only.ts', fingerprint: 'src/backport-only.ts:1:bug' })],
+      });
+      expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
+      const readRel = spawnSync(readBin, ['--base', 'release/1.0'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(readRel.status, readRel.stderr).toBe(0);
+      const rowRel = JSON.parse(readRel.stdout.split('\n---CONFIG---')[0]!.trim());
+      expect(rowRel.review_freshness?.status).toBe('UNVERIFIED');
+    },
+    60_000,
+  );
+
   test.skipIf(process.platform === 'win32')(
     'bin/gstack-review-read marks verified outside deferred CURRENT and spoofed outside on modified file UNVERIFIED',
     () => {

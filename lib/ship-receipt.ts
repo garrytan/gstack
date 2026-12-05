@@ -264,30 +264,30 @@ export function receiptSummaryLine(r: ShipReceipt): string {
   return `SHIP_RECEIPT: ${oneLine(parts.join(' '))}`;
 }
 
-const PLAIN_RECEIPT_LINE_RE = /^([ \t]*(?:[-*][ \t]+)?)(`?)SHIP_RECEIPT:[ \t]+(.*?)\2([ \t]*)$/;
-const PLAIN_FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+const PLAIN_RECEIPT_LINE_RE = /^( {0,3}(?:[-*][ \t]+)?)(`?)SHIP_RECEIPT:[ \t]+(.*?)\2([ \t]*)$/;
+const PLAIN_FENCE_OPEN_RE = /^[ \t]*(?:[-*][ \t]+)?(`{3,}|~{3,})/;
 
 function closesFenceLine(fence: string, line: string): boolean {
   const ch = fence[0] === '`' ? '`' : '~';
-  return new RegExp(`^ {0,3}${ch}{${fence.length},}\\s*$`).test(line);
+  return new RegExp(`^[ \t]*${ch}{${fence.length},}\\s*$`).test(line);
 }
 
 /**
- * Sync any plain-text `SHIP_RECEIPT: ... head=<old> ...` line outside fenced code blocks
+ * Sync any plain-text `SHIP_RECEIPT: ... head=<old> ...` line outside fenced or 4-space indented code blocks
  * with a carried receipt's new head (and version, base, depth, carried_from when present),
  * leaving all other fields and unrelated receipt lines untouched.
  */
 export function syncPlainShipReceiptLine(body: string, receipt: ShipReceipt, priorHeads: readonly string[]): string {
   const heads = priorHeads.map(h => h.toLowerCase()).filter(h => /^[0-9a-f]{7,64}$/.test(h));
   if (!heads.length) return body;
-  const rawLines = body.split(/(?<=\n)/);
+  const rawLines = body.split(/(?<=\r\n|\n|\r)/);
   let fence: string | null = null;
   let changed = false;
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i]!;
-    const lm = /^([^\r\n]*)(\r?\n?)$/.exec(raw)!;
+    const lm = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
     const line = lm[1]!;
-    const eol = lm[2]!;
+    const eol = lm[2] ?? '';
     if (fence !== null) {
       if (closesFenceLine(fence, line)) fence = null;
       continue;

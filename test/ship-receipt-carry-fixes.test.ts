@@ -86,6 +86,24 @@ describe('syncPlainShipReceiptLine', () => {
     expect(lines[7]).toBe('SHIP_RECEIPT: pr=7 head=deadbeef1234 version=1.0.0 base=main');
     expect(lines[8]).toBe(`SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0 base=main`);
   });
+
+  test('handles lone carriage returns and skips 4-space indented code blocks and list-nested fences', () => {
+    const body = [
+      'job 1\rjob 2',
+      `    SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+      '- example:',
+      '  ```text',
+      `  SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+      '  ```',
+      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
+    ].join('\n') + '\n';
+    const out = syncPlainShipReceiptLine(body, makeReceipt(), [OLD_HEAD]);
+    const lines = out.trim().split('\n');
+    expect(lines[0]).toBe('job 1\rjob 2');
+    expect(lines[1]).toBe(`    SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
+    expect(lines[4]).toBe(`  SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
+    expect(lines[6]).toBe(`SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0 base=main`);
+  });
 });
 
 describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH fallback', () => {
@@ -156,7 +174,7 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
         `## Summary\n\nSHIP_RECEIPT: pr=8 head=${reviewed.slice(0, 12)} version=1.0.0 base=main\n`,
         { schema_version: 1, pr: 8, head: reviewed, base: 'main', version: '1.0.0' } as ShipReceipt,
       );
-      fs.writeFileSync(prJson, JSON.stringify({ body: prBody, headRefOid: head }));
+      fs.writeFileSync(prJson, JSON.stringify({ body: prBody, headRefOid: head, url: 'https://github.com/upstream-org/widgets/pull/8' }));
       fs.writeFileSync(
         editErrFile,
         "GraphQL: Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:org']\n",
@@ -212,6 +230,14 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
       expect(fail.err).toContain('read:org');
       expect(fail.err).toContain('REST PATCH fallback failed: gh: HTTP 403 Forbidden');
       expect(fs.existsSync(runFail)).toBe(false);
+
+      // Without --repo, REST PATCH targets the PR url returned by gh pr view (never a hardcoded origin fork)
+      fs.writeFileSync(apiRcFile, '0\n');
+      fs.rmSync(apiArgsLog, { force: true });
+      const runFromUrl = path.join(repo.root, 'run-url');
+      const okUrl = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--out', runFromUrl], env);
+      expect(okUrl.status, okUrl.err).toBe(EXIT.ok);
+      expect(fs.readFileSync(apiArgsLog, 'utf8').split('\n')).toContain('repos/upstream-org/widgets/pulls/8');
 
       // Non-scope errors do NOT invoke REST PATCH fallback
       fs.rmSync(apiArgsLog, { force: true });

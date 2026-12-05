@@ -28,9 +28,20 @@ SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
+REVIEW_BASE="${GSTACK_REVIEW_BASE:-}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --base) [ "$#" -ge 2 ] && { REVIEW_BASE="$2"; shift 2; continue; } ;;
+    --base=*) REVIEW_BASE="${1#--base=}"; shift; continue ;;
+  esac
+  shift
+done
+if [ -z "$REVIEW_BASE" ] && [ -n "${BRANCH:-}" ]; then
+  REVIEW_BASE=$(git config --get "branch.${BRANCH}.gh-merge-base" 2>/dev/null || true)
+fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
-  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
@@ -64,10 +75,14 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
       try {
         const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
         const checkers = new Map();
-        let base;
+        const explicitBase = (process.env.GSTACK_REVIEW_BASE || "").trim();
+        let defaultBase;
         outsideChecker = rec => {
-          const key = typeof rec.commit_full === "string" ? rec.commit_full : "";
-          if (!checkers.has(key)) checkers.set(key, prOutsideDiffChecker(process.cwd(), base ??= resolveBaseBranch(process.cwd()), key || undefined));
+          const rowBase = typeof rec.base === "string" && rec.base.trim() ? rec.base.trim() : typeof rec.review_base === "string" && rec.review_base.trim() ? rec.review_base.trim() : "";
+          const targetBase = rowBase || explicitBase || (defaultBase ??= resolveBaseBranch(process.cwd()));
+          const commit = typeof rec.commit_full === "string" ? rec.commit_full : "";
+          const key = targetBase + "\0" + commit;
+          if (!checkers.has(key)) checkers.set(key, prOutsideDiffChecker(process.cwd(), targetBase, commit || undefined));
           return checkers.get(key);
         };
       } catch (e) { console.error("gstack-review-read: outside-diff check unavailable, deferred outside findings stay UNVERIFIED: " + e.message); }

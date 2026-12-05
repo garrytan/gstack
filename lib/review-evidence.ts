@@ -420,17 +420,18 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string)
     recMb = rmb.status === 0 ? rmb.stdout.trim() : '';
     if (!recMb || !collect(['diff', '--name-only', '-z', '--no-renames', recMb, commit])) return undefined;
   }
-  const baseBlobs = new Map<string, boolean>();
-  const isBlobAtBase = (p: string) => {
-    if (!baseBlobs.has(p)) {
-      const atHeadBase = run(['cat-file', '-t', `${mergeBase}:${p}`]);
-      const ok = (atHeadBase.status === 0 && atHeadBase.stdout.trim() === 'blob') ||
-        (recMb !== undefined && (() => { const r = run(['cat-file', '-t', `${recMb}:${p}`]); return r.status === 0 && r.stdout.trim() === 'blob'; })());
-      baseBlobs.set(p, ok);
-    }
-    return baseBlobs.get(p)!;
+  const baseFiles = new Map<string, boolean>();
+  const isRegularFileAt = (ref: string, p: string) => {
+    const r = run(['ls-tree', '-z', ref, '--', p]);
+    if (r.status !== 0) return false;
+    const entry = r.stdout.split('\0').find(Boolean);
+    return !!entry && /^100(?:644|755) blob [0-9a-f]+\t/.test(entry) && entry.slice(entry.indexOf('\t') + 1) === p;
   };
-  return (p: string) => !touched.has(p) && isBlobAtBase(p);
+  const isBaseRegularFile = (p: string) => {
+    if (!baseFiles.has(p)) baseFiles.set(p, isRegularFileAt(mergeBase, p) || (recMb !== undefined && isRegularFileAt(recMb, p)));
+    return baseFiles.get(p)!;
+  };
+  return (p: string) => !touched.has(p) && isBaseRegularFile(p);
 }
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
@@ -465,10 +466,12 @@ function withoutRuledNotes(
   const isRuled = isRuledBy(ruled, gated);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
+  const stillOpen = (f: unknown) => holdsOpen(f, hasEmptyPrDiff) ||
+    (rec.status_source === 'derived' && record(f) && isOpenByAction(f));
   if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings) ||
       !rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
-      rec.findings.some(f => !clearedFinding(f) && holdsOpen(f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
+      rec.findings.some(f => !clearedFinding(f) && stillOpen(f))) return { rec, clearedByRuling: false };
   const clearedByRuling = rec.findings.some(isRuled);
   return {
     rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),

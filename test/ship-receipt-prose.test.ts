@@ -211,6 +211,8 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
     expect(checkReceiptProse(lanes, `Gate: 1181 passed.\n\n${evidence}\nUnit: 1181 pass.\n`)).toEqual({ checked: 2, mismatches: [] });
     expect(checkReceiptProse(lanes, `${evidence}\nUnit: 113 pass.\n`).mismatches).toEqual([{ field: 'gate.unit.pass', prose: 113, receipt: 1181 }]);
     expect(checkReceiptProse(lanes, evidence.replace(/```/g, '~~~~').replace(/~~~~\n$/, '~~~~~\n'))).toEqual({ checked: 0, mismatches: [] });
+
+
   });
 
   test('a fence closes only on its own run, an unclosed fence stays prose, and the fence still separates the text around it', () => {
@@ -257,6 +259,16 @@ describe('Markdown table cells starting with FAIL: are not receipt counters', ()
     expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
     expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | FAIL=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
     expect(checkReceiptProse(lanes, 'Gate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    // Other receipt counters inside the same FAIL: cell still get checked
+    const sameCellCounters = checkReceiptProse(
+      lanes,
+      '| Case | Result |\n| --- | --- |\n| c1 | FAIL: timeout; passes=9 |\n| c2 | FAIL: 0, pass: 12 |\n',
+    );
+    expect(sameCellCounters.mismatches.map(m => m.field)).toEqual(['review_loop.passes', 'gate.unit.pass']);
+
+    // Lone carriage returns in body never crash checkReceiptProse
+    const loneCr = checkReceiptProse(lanes, 'progress 1\rprogress 2\n| Case | Result |\n| --- | --- |\n| c1 | FAIL: 1 error |\n');
+    expect(loneCr.mismatches).toEqual([]);
   });
 });
 
