@@ -192,6 +192,8 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
       expect(flat).toContain('exit `3`');
       expect(flat).toContain('HOST_PUBLISH:');
       expect(flat).toContain('GSTACK_CAPY=1');
+      expect(flat).toContain('without calling `gh` to write');
+      expect(flat).toContain('gh repo view');
     }
   });
 });

@@ -305,9 +305,10 @@ unauthenticated, missing repository access, or unresolved repository), report th
 and emit the rendered title and body for pasting into
 `https://github.com/<owner>/<repo>/issues/new`. On Capy (`GSTACK_CAPY=1`), `gstack-post`
 writes the checked title and body files locally and prints `HOST_PUBLISH:` with
-`repo=<owner>/<repo>` (exit `0`, without calling `gh`); because Capy has no GitHub
-issue tool, hand those checked files and target repository to the user or whoever owns
-the work.
+`repo=<owner>/<repo>` (exit `0`, without calling `gh` to write; it still resolves the
+target with `gh repo view` and exits `3` if that read fails); because Capy has no
+GitHub issue tool, hand those checked files and target repository to the user or whoever
+owns the work.
 
 **Capture `$ISSUE_NUMBER`** — it goes in the archive frontmatter (next step) and
 is consumed by `/gstack-ship` for auto-close.
