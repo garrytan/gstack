@@ -1376,13 +1376,25 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
       expect(JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8')).category).toBe('missing_remote_branch');
 
-      // 6c. fetch.pruneTags=true must NOT delete local tags during --pull.
+      // 6c. fetch.prune=true, fetch.pruneTags=true, and explicit +refs/tags/*:refs/tags/*
+      //     must NEITHER delete local-only tags NOR overwrite colliding local tags during --pull.
       git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], gh);
+      git(['config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*'], gh);
+      git(['config', 'fetch.prune', 'true'], gh);
       git(['config', 'fetch.pruneTags', 'true'], gh);
-      git(['tag', 'local-recovery-tag'], gh);
+      const localTagTarget = git(['rev-parse', 'HEAD'], gh);
+      git(['tag', 'local-recovery-tag', localTagTarget], gh);
+      git(['tag', 'v1-recovery', localTagTarget], gh);
+      // Push colliding tag v1-recovery pointing at newer remote commit
+      git(['tag', '-f', 'v1-recovery', 'HEAD'], other);
+      git(['push', '-q', 'origin', 'refs/tags/v1-recovery'], other);
       expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 }).exitCode).toBe(0);
       expect(git(['tag', '-l', 'local-recovery-tag'], gh)).toBe('local-recovery-tag');
+      expect(git(['rev-parse', 'v1-recovery'], gh)).toBe(localTagTarget);
       git(['tag', '-d', 'local-recovery-tag'], gh);
+      git(['tag', '-d', 'v1-recovery'], gh);
+      git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], gh);
+      git(['config', '--unset', 'fetch.prune'], gh);
       git(['config', '--unset', 'fetch.pruneTags'], gh);
 
       // 6d. Mixed tracked/ignored directory replaced by an incoming file during --once 3-way merge
@@ -1418,26 +1430,68 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       fs.unlinkSync(path.join(gh, '.brain-allowlist'));
       git(['reset', '-q', '--hard', beforeReplaceSha], gh);
 
-      // 6e. Stalled fetch hits GSTACK_PULL_TIMEOUT_S, classifies as network timeout, releases lock, and withholds stamp.
+      // 6e. Stalled fetch hits GSTACK_PULL_TIMEOUT_S (both GNU timeout and pure-bash fallback),
+      //     terminates nested grandchild transport processes, classifies as network timeout,
+      //     releases lock, and withholds stamp.
       const hangBin = path.join(root, 'hang-git-bin');
+      const grandchildPidFile = path.join(root, 'grandchild.pid');
       fs.mkdirSync(hangBin, { recursive: true });
       fs.writeFileSync(
         path.join(hangBin, 'git'),
-        ['#!/bin/sh', 'for a in "$@"; do [ "$a" = "fetch" ] && exec sleep 30; done', `exec "${realGitBin}" "$@"`, ''].join('\n'),
+        [
+          '#!/bin/sh',
+          'for a in "$@"; do',
+          '  if [ "$a" = "fetch" ]; then',
+          `    sleep 30 & echo $! > "${grandchildPidFile}"; wait`,
+          '    exit 0',
+          '  fi',
+          'done',
+          `exec "${realGitBin}" "$@"`,
+          '',
+        ].join('\n'),
         { mode: 0o755 },
       );
+      // Also shadow timeout/gtimeout with non-GNU stubs to exercise the pure-bash process-group fallback.
+      const nonGnuBin = path.join(root, 'non-gnu-timeout-bin');
+      fs.mkdirSync(nonGnuBin, { recursive: true });
+      fs.writeFileSync(path.join(nonGnuBin, 'timeout'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(nonGnuBin, 'gtimeout'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      for (const extraPath of [hangBin, `${hangBin}${path.delimiter}${nonGnuBin}`]) {
+        if (fs.existsSync(grandchildPidFile)) fs.unlinkSync(grandchildPidFile);
+        if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+        const hangRes = Bun.spawnSync([SYNC, '--pull'], {
+          cwd: home,
+          env: { ...env, PATH: `${extraPath}${path.delimiter}${env.PATH}`, GSTACK_PULL_TIMEOUT_S: '1' },
+          timeout: 15_000,
+        });
+        expect(hangRes.exitCode).not.toBe(0);
+        expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+        expect(fs.existsSync(path.join(gh, '.brain-sync.lock.d'))).toBe(false);
+        const hangDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+        expect(hangDiag.phase).toBe('fetch');
+        expect(hangDiag.category).toBe('network');
+        // Grandchild transport process must be dead after timeout reaping.
+        expect(fs.existsSync(grandchildPidFile)).toBe(true);
+        const gpid = Number(fs.readFileSync(grandchildPidFile, 'utf-8').trim());
+        expect(gpid).toBeGreaterThan(0);
+        let alive = true;
+        try { process.kill(gpid, 0); } catch { alive = false; }
+        expect(alive).toBe(false);
+      }
+
+      // 6f. Remote whose last branch was deleted leaving only a tag must NOT be mistaken
+      //     for an empty remote (must fail missing_remote_branch and withhold .brain-last-pull).
+      const tagOnlyRemote = path.join(root, 'tag-only-remote.git');
+      git(['init', '-q', '--bare', '-b', 'main', tagOnlyRemote], root);
+      git(['push', '-q', tagOnlyRemote, 'refs/tags/v1-recovery'], other);
+      const savedRemoteUrl = git(['remote', 'get-url', 'origin'], gh);
+      git(['remote', 'set-url', 'origin', tagOnlyRemote], gh);
       if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
-      const hangRes = Bun.spawnSync([SYNC, '--pull'], {
-        cwd: home,
-        env: { ...env, PATH: `${hangBin}${path.delimiter}${env.PATH}`, GSTACK_PULL_TIMEOUT_S: '1' },
-        timeout: 15_000,
-      });
-      expect(hangRes.exitCode).not.toBe(0);
+      const tagOnlyPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(tagOnlyPull.exitCode).not.toBe(0);
       expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
-      expect(fs.existsSync(path.join(gh, '.brain-sync.lock.d'))).toBe(false);
-      const hangDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
-      expect(hangDiag.phase).toBe('fetch');
-      expect(hangDiag.category).toBe('network');
+      expect(JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8')).category).toBe('missing_remote_branch');
+      git(['remote', 'set-url', 'origin', savedRemoteUrl], gh);
 
       // 7. remote_host isolates authority before stripping @ so query/path @ never leaks into egress receipts.
       git(['remote', 'set-url', 'origin', 'https://example.invalid/org/repo.git?sig=token@leaked-host'], gh);

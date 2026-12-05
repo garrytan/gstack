@@ -1721,48 +1721,111 @@ subcmd_once() {
 # a failed fetch (network, auth, egress refusal) or fast-forward refusal leaves
 # .brain-last-pull untouched and records a sanitized diagnostic in
 # .brain-pull-status.json so --attention, --status, and doctor surface it.
-# Run a command with an overall wall-clock deadline (exits 124 on timeout) so a
-# stalled SSH/HTTPS transfer never hangs skill start or holds the sync lock.
-# Uses coreutils timeout/gtimeout when present and a pure-bash watcher otherwise
-# (no Python child exec, preserving Windows path/exec invariants).
+# Owned child process-group tracking so both timeout and INT/TERM kill and
+# reap the entire fetch process tree before releasing .brain-sync.lock.d.
+_PULL_CHILD_PID=""
+_PULL_WATCH_PID=""
+_PULL_TIMEOUT_FILE=""
+
+_pull_cleanup_children() {
+  if [ -n "${_PULL_WATCH_PID:-}" ]; then
+    kill -TERM "$_PULL_WATCH_PID" 2>/dev/null || true
+    wait "$_PULL_WATCH_PID" 2>/dev/null || true
+    _PULL_WATCH_PID=""
+  fi
+  if [ -n "${_PULL_CHILD_PID:-}" ]; then
+    kill -TERM -- -"$_PULL_CHILD_PID" 2>/dev/null || kill -TERM "$_PULL_CHILD_PID" 2>/dev/null || true
+    local i=0
+    while [ "$i" -lt 20 ] && kill -0 "$_PULL_CHILD_PID" 2>/dev/null; do
+      sleep 0.1
+      i=$(( i + 1 ))
+    done
+    if kill -0 "$_PULL_CHILD_PID" 2>/dev/null; then
+      kill -KILL -- -"$_PULL_CHILD_PID" 2>/dev/null || kill -KILL "$_PULL_CHILD_PID" 2>/dev/null || true
+    fi
+    wait "$_PULL_CHILD_PID" 2>/dev/null || true
+    _PULL_CHILD_PID=""
+  fi
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
+  fi
+}
+
+# Run a command in its own process group with an overall wall-clock deadline
+# (exits 124 on timeout) so a stalled transfer never hangs skill start or holds
+# the sync lock. Probes GNU timeout/gtimeout first and falls back to a pure-bash
+# process-group watcher (no Python child exec, preserving Windows invariants).
 _pull_run_with_timeout() {
   local secs="$1"; shift
-  case "$secs" in ''|*[!0-9]*|0) "$@" ; return $? ;; esac
-  if command -v timeout >/dev/null 2>&1; then
-    timeout -k 2 "$secs" "$@"
-    return $?
-  elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout -k 2 "$secs" "$@"
-    return $?
+  local had_m=0 rc=0 timeout_bin=""
+  case "$-" in *m*) had_m=1 ;; esac
+  case "$secs" in
+    ''|*[!0-9]*|0)
+      set -m
+      "$@" &
+      _PULL_CHILD_PID=$!
+      [ "$had_m" = 1 ] || set +m
+      wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+      _PULL_CHILD_PID=""
+      return "$rc"
+      ;;
+  esac
+  if command -v timeout >/dev/null 2>&1 && timeout -k 1 1 true >/dev/null 2>&1; then
+    timeout_bin="timeout"
+  elif command -v gtimeout >/dev/null 2>&1 && gtimeout -k 1 1 true >/dev/null 2>&1; then
+    timeout_bin="gtimeout"
   fi
-  local timed_out_file="" cmd_pid="" watch_pid="" rc=0
-  timed_out_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-timeout.XXXXXX" 2>/dev/null || echo "")
-  rm -f "$timed_out_file" 2>/dev/null || true
+  if [ -n "$timeout_bin" ]; then
+    set -m
+    "$timeout_bin" -k 2 "$secs" "$@" &
+    _PULL_CHILD_PID=$!
+    [ "$had_m" = 1 ] || set +m
+    wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+    _PULL_CHILD_PID=""
+    return "$rc"
+  fi
+  # Keep the private mktemp file in place (never unlink-and-reopen) and mark
+  # timeout by writing to it so a shared TMPDIR cannot suffer symlink races.
+  _PULL_TIMEOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/brain-sync-timeout.XXXXXX" 2>/dev/null || echo "")
+  set -m
   "$@" &
-  cmd_pid=$!
+  _PULL_CHILD_PID=$!
+  [ "$had_m" = 1 ] || set +m
+  local child_pgid="$_PULL_CHILD_PID" tf="$_PULL_TIMEOUT_FILE"
   (
     sleep "$secs" &
     sp=$!
     trap 'kill "$sp" 2>/dev/null || true; exit 0' TERM INT
-    wait "$sp" 2>/dev/null || exit 0
-    if kill -0 "$cmd_pid" 2>/dev/null; then
-      [ -n "$timed_out_file" ] && : > "$timed_out_file" 2>/dev/null || true
-      kill -TERM "$cmd_pid" 2>/dev/null || true
+    if ! wait "$sp" 2>/dev/null; then
+      exit 0
+    fi
+    if kill -0 "$child_pgid" 2>/dev/null; then
+      [ -n "$tf" ] && printf 'timeout\n' > "$tf" 2>/dev/null || true
+      kill -TERM -- -"$child_pgid" 2>/dev/null || kill -TERM "$child_pgid" 2>/dev/null || true
       sleep 2 &
       sp=$!
       wait "$sp" 2>/dev/null || true
-      kill -KILL "$cmd_pid" 2>/dev/null || true
+      kill -KILL -- -"$child_pgid" 2>/dev/null || kill -KILL "$child_pgid" 2>/dev/null || true
     fi
   ) >/dev/null 2>&1 &
-  watch_pid=$!
-  wait "$cmd_pid" 2>/dev/null || rc=$?
-  kill -TERM "$watch_pid" 2>/dev/null || true
-  wait "$watch_pid" 2>/dev/null || true
-  if [ -n "$timed_out_file" ] && [ -f "$timed_out_file" ]; then
-    rm -f "$timed_out_file" 2>/dev/null || true
+  _PULL_WATCH_PID=$!
+  wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+  _PULL_CHILD_PID=""
+  if [ -n "${_PULL_WATCH_PID:-}" ]; then
+    kill -TERM "$_PULL_WATCH_PID" 2>/dev/null || true
+    wait "$_PULL_WATCH_PID" 2>/dev/null || true
+    _PULL_WATCH_PID=""
+  fi
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ] && [ -s "$_PULL_TIMEOUT_FILE" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
     return 124
   fi
-  rm -f "$timed_out_file" 2>/dev/null || true
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
+  fi
   return "$rc"
 }
 
@@ -1781,33 +1844,53 @@ subcmd_pull() {
     exit 1
   fi
 
-  local err_file=""
+  local err_file="" ls_file=""
   # Install traps immediately after acquiring the lock so a signal before mktemp
-  # never leaks .brain-sync.lock.d. Never advance the brain worktree unless this
+  # never leaks .brain-sync.lock.d, and always terminate/reap any owned fetch
+  # process group before unlocking. Never advance the brain worktree unless this
   # pull moved HEAD to a verified fetched remote commit.
   BRAIN_ADVANCE_ARMED=0
-  trap 'rm -f "${err_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
   err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
 
   local pull_host ssh_cmd_default="" fetch_refspecs="" pull_timeout="" rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
-  local -a fetch_cmd=()
+  local spec="" dest="" has_positive_refspec=0
+  local -a fetch_cmd=() branch_refspecs=()
   pull_host=$(remote_host)
   pull_timeout="${GSTACK_PULL_TIMEOUT_S:-60}"
   case "$pull_timeout" in ''|*[!0-9]*) pull_timeout=60 ;; esac
   fetch_refspecs=$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")
-  # Never prune or mutate local tags (even with global fetch.pruneTags=true or
-  # an explicit tag fetch refspec), and write FETCH_HEAD when git supports the flag.
-  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.pruneTags=false fetch --no-tags --no-prune-tags)
+  # Restrict fetch destinations strictly to refs/remotes/origin/* so explicit
+  # tag refspecs (+refs/tags/*:refs/tags/*) or fetch.prune/fetch.pruneTags
+  # settings can never delete or overwrite local tags during a daily pull.
+  while IFS= read -r spec; do
+    [ -n "$spec" ] || continue
+    case "$spec" in
+      \^refs/heads/*) branch_refspecs+=("$spec") ;;
+      *:*)
+        dest="${spec#*:}"
+        case "$dest" in
+          refs/remotes/origin/*)
+            branch_refspecs+=("$spec")
+            has_positive_refspec=1
+            ;;
+        esac
+        ;;
+    esac
+  done <<EOF
+$fetch_refspecs
+EOF
+  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.prune=false -c fetch.pruneTags=false fetch --no-tags --no-prune-tags)
   if git --version 2>/dev/null | awk '{ if (match($0, /[0-9]+\.[0-9]+/)) { split(substr($0, RSTART, RLENGTH), v, "."); exit (v[1] > 2 || (v[1] == 2 && v[2] >= 29) ? 0 : 1) } exit 1 }'; then
     fetch_cmd+=(--write-fetch-head)
   fi
-  case "$fetch_refspecs" in
-    *refs/tags/*) ;;
-    *) fetch_cmd+=(--prune) ;;
-  esac
-  fetch_cmd+=(origin)
+  if [ "$has_positive_refspec" = 1 ]; then
+    fetch_cmd+=(--prune origin "${branch_refspecs[@]}")
+  else
+    fetch_cmd+=(origin HEAD)
+  fi
   if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git -C "$GSTACK_HOME" config --get core.sshCommand 2>/dev/null || echo "")" ]; then
     ssh_cmd_default="ssh -o ConnectTimeout=5 -o BatchMode=yes"
   fi
@@ -1836,7 +1919,7 @@ subcmd_pull() {
       # and verify FETCH_HEAD actually fetched origin's branch at that SHA so a
       # missing or narrowed remote.origin.fetch refspec cannot silently reuse a
       # stale refs/remotes/origin/<branch>.
-      if [ -n "$fetch_refspecs" ] \
+      if [ "$has_positive_refspec" = 1 ] \
         && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
         remote_head=$(git -C "$GSTACK_HOME" rev-parse "refs/remotes/origin/$branch" 2>/dev/null || echo "")
         if [ -n "$remote_head" ] && [ -n "$fetch_head_path" ] && [ -s "$fetch_head_path" ] \
@@ -1861,7 +1944,7 @@ subcmd_pull() {
           phase="merge"
         fi
       else
-        local fetch_covers_branch=0 spec=""
+        local fetch_covers_branch=0 ls_rc=0
         if [ -n "$fetch_refspecs" ] && ! printf '%s\n' "$fetch_refspecs" | grep -q '^\^'; then
           while IFS= read -r spec; do
             case "$spec" in
@@ -1877,11 +1960,27 @@ EOF
         if [ "$fetch_covers_branch" = 1 ] \
           && [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ] \
           && { [ -z "$fetch_head_path" ] || [ ! -s "$fetch_head_path" ]; }; then
-          # Truly empty bare remote (refspec covers origin/<branch> with no negative
-          # exclusions, no remote-tracking refs, and FETCH_HEAD empty): fetch succeeded
-          # and there is nothing to merge.
-          ok=1
-        else
+          # Verify via ls-remote that the remote advertises zero refs of any
+          # kind (a remote whose last branch was deleted leaving only tags is
+          # NOT an empty remote).
+          ls_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-ls-remote.XXXXXX" 2>/dev/null || echo "")
+          if [ -n "$ls_file" ]; then
+            if [ -n "$ssh_cmd_default" ]; then
+              GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+                GIT_SSH_COMMAND="$ssh_cmd_default" \
+                _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+                _pull_run_with_timeout "$pull_timeout" git -C "$GSTACK_HOME" ls-remote origin >"$ls_file" 2>/dev/null || ls_rc=$?
+            else
+              GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+                _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+                _pull_run_with_timeout "$pull_timeout" git -C "$GSTACK_HOME" ls-remote origin >"$ls_file" 2>/dev/null || ls_rc=$?
+            fi
+            if [ "$ls_rc" -eq 0 ] && [ ! -s "$ls_file" ]; then
+              ok=1
+            fi
+          fi
+        fi
+        if [ "$ok" != 1 ]; then
           phase="merge"
           rc=1
           category="missing_remote_branch"
