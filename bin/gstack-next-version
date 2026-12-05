@@ -579,6 +579,70 @@ function autoDetectExcludePR(): number | null {
 // store, and the base's own history records every version already shipped.
 // None of it needs a token or a working `gh`. So "offline" degrades the QUEUE
 // VIEW (no PR numbers, no draft status) without degrading the ALLOCATION.
+function resolveOwnOriginOwnership(baseShort: string): {
+  trackedOriginBranch: string;
+  allowAncestorMatchFor: string;
+} {
+  const headRef = runCommand("git", ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const localBranch = headRef.ok ? headRef.stdout.trim() : "";
+  if (!localBranch) return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+
+  // If origin fetches from one repository and pushes to another (e.g. a fork
+  // via remote.origin.pushurl or multiple push URLs), pushing does not target
+  // origin's fetch branches — preserve every claim.
+  const fetchUrlsR = runCommand("git", ["remote", "get-url", "--all", "origin"]);
+  const pushUrlsR = runCommand("git", ["remote", "get-url", "--all", "--push", "origin"]);
+  if (fetchUrlsR.ok && pushUrlsR.ok) {
+    const fetchUrls = fetchUrlsR.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    const pushUrls = pushUrlsR.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (fetchUrls.length !== 1 || pushUrls.length !== 1 || fetchUrls[0] !== pushUrls[0]) {
+      return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+    }
+  }
+
+  const pushRemoteR = runCommand("git", ["config", "--get", `branch.${localBranch}.pushRemote`]);
+  const pushDefaultR = runCommand("git", ["config", "--get", "remote.pushDefault"]);
+  const trackRemoteR = runCommand("git", ["config", "--get", `branch.${localBranch}.remote`]);
+  const trackMergeR = runCommand("git", ["config", "--get", `branch.${localBranch}.merge`]);
+
+  const pushRemote =
+    (pushRemoteR.ok ? pushRemoteR.stdout.trim() : "") ||
+    (pushDefaultR.ok ? pushDefaultR.stdout.trim() : "");
+  const trackRemote = trackRemoteR.ok ? trackRemoteR.stdout.trim() : "";
+
+  // A branch publishing to or tracking a non-origin remote (e.g. a fork)
+  // never owns same-named branches on origin.
+  if (pushRemote && pushRemote !== "origin") {
+    return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+  }
+  if (!pushRemote && trackRemote && trackRemote !== "origin" && trackRemote !== ".") {
+    return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+  }
+
+  // Explicitly tracking a non-base branch:
+  // - origin/<localBranch> proves ownership even after local amends or rebases.
+  // - any other non-base branch (e.g. local topic tracking origin/stacked) must
+  //   not fall through to the ancestry shortcut for origin/<localBranch>.
+  if ((trackRemote === "origin" || trackRemote === ".") && trackMergeR.ok) {
+    const mergeRef = trackMergeR.stdout.trim();
+    const tracked = mergeRef.startsWith("refs/heads/")
+      ? mergeRef.slice("refs/heads/".length)
+      : mergeRef.startsWith("refs/")
+        ? ""
+        : mergeRef;
+    if (mergeRef && tracked !== baseShort) {
+      if (trackRemote === "origin" && tracked === localBranch) {
+        return { trackedOriginBranch: tracked, allowAncestorMatchFor: localBranch };
+      }
+      return { trackedOriginBranch: "", allowAncestorMatchFor: "" };
+    }
+  }
+
+  // Only untracked or base-tracking branches use the ancestry shortcut:
+  // own origin/<localBranch> only when its tip commit is an ancestor of HEAD.
+  return { trackedOriginBranch: "", allowAncestorMatchFor: localBranch };
+}
+
 function fetchGitClaimed(
   base: string,
   versionPath: string,
@@ -586,6 +650,21 @@ function fetchGitClaimed(
 ): ClaimedPR[] {
   const claims: ClaimedPR[] = [];
   const baseShort = base.replace(/^origin\//, "");
+  const ownOrigin = resolveOwnOriginOwnership(baseShort);
+  const isOwnOriginBranch = (branch: string, sha?: string): boolean => {
+    if (ownOrigin.trackedOriginBranch && branch === ownOrigin.trackedOriginBranch) return true;
+    if (ownOrigin.allowAncestorMatchFor && branch === ownOrigin.allowAncestorMatchFor) {
+      const tip =
+        sha !== undefined
+          ? sha
+          : (() => {
+              const r = runCommand("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
+              return r.ok ? r.stdout.trim() : "";
+            })();
+      if (tip && runCommand("git", ["merge-base", "--is-ancestor", tip, "HEAD"]).ok) return true;
+    }
+    return false;
+  };
 
   // 1. The version-claim branches. FIRST try `git ls-remote --heads origin`:
   //    fresh remote data, zero local mutation. This scopes claims to branches
@@ -637,7 +716,7 @@ function fetchGitClaimed(
   const candidates: { branch: string; sha?: string }[] = [];
   if (lsTrusted) {
     for (const m of parsedHeads) {
-      if (m[2] === baseShort) continue;
+      if (m[2] === baseShort || isOwnOriginBranch(m[2], m[1])) continue;
       candidates.push({ branch: m[2], sha: m[1] });
     }
   } else {
@@ -660,7 +739,7 @@ function fetchGitClaimed(
       for (const ref of refs.stdout.split("\n").map((r) => r.trim()).filter(Boolean)) {
         if (ref.endsWith("/HEAD")) continue;
         const branch = ref.replace(/^origin\//, "");
-        if (branch === baseShort) continue;
+        if (branch === baseShort || isOwnOriginBranch(branch)) continue;
         candidates.push({ branch });
       }
     } else {

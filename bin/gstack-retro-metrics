@@ -436,7 +436,9 @@ fi
 # ── Streaks: consecutive commit days, full history (Step 11) ─────────────────
 # Anchored at the NEWEST commit date on the ref — the prose compares the anchor
 # against the session-reminder "today" (never the system clock) to decide
-# whether the streak is live or broken.
+# whether the streak is live or broken. git log walks in committer-date order
+# while streaks count author dates, so sort unique YYYY-MM-DD dates newest-first
+# before walking consecutive days (rebased/cherry-picked commits keep older %ad).
 _streak_awk='
   function jdn(y, m, d) {
     a = int((14 - m) / 12); yy = y + 4800 - a; mm = m + 12 * a - 3
@@ -450,10 +452,10 @@ _streak_awk='
   }
   END { if (NR > 0) printf "%d days (anchor %s)\n", streak, anchor; else print "0 days (no commits)" }
 '
-_TEAM_STREAK=$(git log "$REF" --date=format-local:'%Y-%m-%d' --format='%ad' 2>/dev/null | awk '!seen[$0]++' | awk "$_streak_awk" || true)
+_TEAM_STREAK=$(git log "$REF" --date=format-local:'%Y-%m-%d' --format='%ad' 2>/dev/null | LC_ALL=C sort -ru | awk "$_streak_awk" || true)
 echo "TEAM_STREAK: ${_TEAM_STREAK:-0 days (no commits)}"
 if [ -n "$_USER_NAME" ]; then
-  _USER_STREAK=$(git log "$REF" --author="$_USER_NAME" --date=format-local:'%Y-%m-%d' --format='%ad' 2>/dev/null | awk '!seen[$0]++' | awk "$_streak_awk" || true)
+  _USER_STREAK=$(git log "$REF" --author="$_USER_NAME" --date=format-local:'%Y-%m-%d' --format='%ad' 2>/dev/null | LC_ALL=C sort -ru | awk "$_streak_awk" || true)
   echo "USER_STREAK: ${_USER_STREAK:-0 days (no commits)}"
 fi
 
