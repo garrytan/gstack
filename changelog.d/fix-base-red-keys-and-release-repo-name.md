@@ -1,0 +1,3 @@
+- Validate failure keys in `--fixes-base-red` upfront and use the target repository name in release tags and GitHub releases (thanks @Lanqiao-Luca, reported by @exGeni):
+  - `gstack-ship-queue ready --fixes-base-red` now rejects bare test names, unknown workflows, recorded test keys without a configured test record, and out-of-range command indices before writing a readiness record instead of failing later during combined checks.
+  - Stable release cuts now derive the repository name from `--repo` (or the `origin` git remote URL) for annotated tag messages, GitHub release titles, release notes headings, and dry-run commands, keeping `gstack` as the fallback for `garrytan/gstack` or unresolvable remotes.

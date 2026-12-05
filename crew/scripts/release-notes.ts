@@ -31,7 +31,47 @@ export interface FragmentSource { pr: number | null; files: string[]; changes: C
 /** The commit that added a version's heading: its pull request (null for a release commit), its files, and the fragments it folded in path order. */
 export interface VersionSource { pr: number | null; files: string[]; fragments: FragmentSource[] }
 export interface NotesSources { versions: Record<string, VersionSource> }
-export interface NotesInput { repo: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; sources?: NotesSources }
+export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; sources?: NotesSources }
+
+const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const REPO_SEGMENT_RE = /^[A-Za-z0-9._:-]+$/;
+
+function repoNameFromSlug(slug: string): string | null {
+  const trimmed = slug.trim();
+  if (!trimmed || trimmed.startsWith('/')) return null;
+  const parts = trimmed.replace(/\/+$/, '').split('/');
+  if (parts.length < 2 || parts.some(p => !p || p === '.' || p === '..' || !REPO_SEGMENT_RE.test(p))) return null;
+  const name = parts.at(-1)!.replace(/\.git$/i, '');
+  if (!name || name === '.' || name === '..' || !REPO_NAME_RE.test(name)) return null;
+  return name;
+}
+
+function repoNameFromRemote(url: string): string | null {
+  const trimmed = url.trim().replace(/\/+$/, '');
+  const proto = /^(?:https?|ssh|git):\/\/[^/\s]+\/(.+)$/i.exec(trimmed);
+  const scp = /^[^/@:\s]+@[^/:@\s]+:\/?(.+)$/.exec(trimmed);
+  const slug = proto?.[1] ?? scp?.[1];
+  return slug ? repoNameFromSlug(slug) : null;
+}
+
+/** Resolve the repository's own name from a repo slug or git origin URL, or null when unresolvable. */
+export function resolveRepoName(repo?: string, git?: Git): string | null {
+  if (repo) {
+    const fromRepo = repoNameFromRemote(repo) ?? repoNameFromSlug(repo);
+    if (fromRepo) return fromRepo;
+  }
+  if (git) {
+    const remote = git(['remote', 'get-url', 'origin']);
+    const fromRemote = remote.ok ? repoNameFromRemote(remote.out) : null;
+    if (fromRemote) return fromRemote;
+  }
+  return null;
+}
+
+/** Display name for release tags, titles, commands and notes: the target repo's own name, defaulting to gstack. */
+export function releaseName(repo?: string, git?: Git): string {
+  return resolveRepoName(repo, git) ?? 'gstack';
+}
 export type Notes = { ok: true; body: string; versions: number } | { ok: false; why: string };
 type Group = 'new' | 'fix' | 'maintainers';
 
@@ -203,8 +243,9 @@ export function releaseNotes(n: NotesInput): Notes {
   const kind = releaseKind(n.hotfix, n.exception);
   const changelogUrl = 'https://github.com/' + n.repo + '/blob/v' + n.version + '/CHANGELOG.md';
   const plural = span.length === 1 ? '' : 's';
+  const name = n.name || releaseName(n.repo);
   const render = (omitted: number) => [
-    '## gstack v' + n.version + (kind === 'regular' ? '' : ' (' + kind + ' release)'),
+    '## ' + name + ' v' + n.version + (kind === 'regular' ? '' : ' (' + kind + ' release)'),
     '',
     ...(n.exception ? ['**' + KIND_LABEL[n.exception.kind] + ' release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
     ...(n.first || !n.prevVersion ? ['First tagged release: the ' + span.length + ' version' + plural + (n.prevVersion ? ' since v' + n.prevVersion : '') + '; the [full changelog](' + changelogUrl + ') has every earlier one.', ''] : []),
