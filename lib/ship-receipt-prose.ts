@@ -143,9 +143,43 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * of a `key=` or `key:` pair is that key's claim alone, never the start of a
  * `<n> <name>` claim about the next key (#3513).
  */
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*:(?:\s*\d+\s+fail(?:ed|ing|ures?)?\b)?/;
+
+/**
+ * Neutralize only the leading uppercase `FAIL:` status label inside Markdown table cells
+ * (such as fail-first test tables) so `FAIL: <id/code>` is not misread as a `fail: <n>`
+ * receipt counter, while keeping other counter claims in the same cell (e.g. `passes=9`,
+ * `pass: 12`), sibling cells, lowercase `fail:`, `fail=`, and non-table prose checked.
+ */
+function withoutFailTableCells(body: string): string {
+  const parts = body.split(/(?<=\r\n|\n|\r)/).map(raw => {
+    const m = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
+    return { raw, line: m[1]!, eol: m[2] ?? '' };
+  });
+  let inTable = false;
+  return parts.map(({ raw, line, eol }, idx) => {
+    if (TABLE_SEP_RE.test(line)) { inTable = true; return raw; }
+    const isHeader = idx + 1 < parts.length && line.includes('|') && TABLE_SEP_RE.test(parts[idx + 1]!.line);
+    if (!isHeader && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
+    const framed = /^\s*\|.*\|\s*$/.test(line);
+    const cells = line.split(/(?<!\\)\|/g);
+    const start = framed ? 1 : 0;
+    const end = framed ? cells.length - 1 : cells.length;
+    let touched = false;
+    for (let i = start; i < end; i++) {
+      if (FAIL_STATUS_CELL_RE.test(cells[i]!)) {
+        cells[i] = cells[i]!.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)');
+        touched = true;
+      }
+    }
+    return touched ? cells.join('|') + eol : raw;
+  }).join('');
+}
+
 export function checkReceiptProse(receipt: Record<string, unknown>, body: string): ProseCheck {
   const raw = body.replace(BLOCK_RE, '');
-  const prose = withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt);
+  const prose = withoutFailTableCells(withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt));
   const byLeaf = new Map<string, Array<{ field: string; value: number }>>();
   for (const [field, value] of receiptCounters(receipt)) {
     const leaf = field.split('.').at(-1)!;

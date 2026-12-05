@@ -508,7 +508,7 @@ export const RELEASE_RESULT_CODES = {
   RECEIPT_CARRY_PREGATE_STALE: {
     anchor: 'receipt-carry-pregate-stale', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-ship-receipt carry would rebind a receipt that records a pregate without a pregate result current for HEAD, so the carried receipt would claim the old tree\'s checks',
-    fix: 'run gstack-pregate at HEAD (the remote tests stage when the policy requires it), then rerun carry with --pregate <pregate.json>',
+    fix: 'run gstack-pregate run --allow-repo-commands at HEAD (the remote tests stage when the policy requires it), then rerun carry with --pregate <pregate.json> (or pass --allow-repo-commands to carry)',
   },
   RECEIPT_GIT_TOO_OLD: {
     anchor: 'receipt-git-too-old', doc: 'crew/docs/troubleshooting.md',
