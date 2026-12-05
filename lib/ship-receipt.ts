@@ -264,6 +264,60 @@ export function receiptSummaryLine(r: ShipReceipt): string {
   return `SHIP_RECEIPT: ${oneLine(parts.join(' '))}`;
 }
 
+const PLAIN_RECEIPT_LINE_RE = /^([ \t]*(?:[-*][ \t]+)?)(`?)SHIP_RECEIPT:[ \t]+(.*?)\2([ \t]*)$/;
+const PLAIN_FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+
+function closesFenceLine(fence: string, line: string): boolean {
+  const ch = fence[0] === '`' ? '`' : '~';
+  return new RegExp(`^ {0,3}${ch}{${fence.length},}\\s*$`).test(line);
+}
+
+/**
+ * Sync any plain-text `SHIP_RECEIPT: ... head=<old> ...` line outside fenced code blocks
+ * with a carried receipt's new head (and version, base, depth, carried_from when present),
+ * leaving all other fields and unrelated receipt lines untouched.
+ */
+export function syncPlainShipReceiptLine(body: string, receipt: ShipReceipt, priorHeads: readonly string[]): string {
+  const heads = priorHeads.map(h => h.toLowerCase()).filter(h => /^[0-9a-f]{7,64}$/.test(h));
+  if (!heads.length) return body;
+  const rawLines = body.split(/(?<=\n)/);
+  let fence: string | null = null;
+  let changed = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i]!;
+    const lm = /^([^\r\n]*)(\r?\n?)$/.exec(raw)!;
+    const line = lm[1]!;
+    const eol = lm[2]!;
+    if (fence !== null) {
+      if (closesFenceLine(fence, line)) fence = null;
+      continue;
+    }
+    const open = PLAIN_FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1]![0] === '`' && line.slice(open[0].length).includes('`'))) { fence = open[1]!; continue; }
+    const m = PLAIN_RECEIPT_LINE_RE.exec(line);
+    if (!m) continue;
+    const [, prefix, tick, rest, suffix] = m;
+    const prMatch = /(?:^|[ \t])pr=([^\s]+)/.exec(rest!);
+    if (prMatch && receipt.pr !== undefined && prMatch[1] !== '-' && prMatch[1] !== String(receipt.pr)) continue;
+    const headMatch = /(?:^|[ \t])head=([0-9a-f]{7,64})(?=[ \t]|$)/i.exec(rest!);
+    if (!headMatch) continue;
+    const oldHead = headMatch[1]!.toLowerCase();
+    if (!heads.some(h => h === oldHead || h.startsWith(oldHead) || oldHead.startsWith(h))) continue;
+    const newHead = receipt.head.slice(0, Math.min(receipt.head.length, headMatch[1]!.length));
+    let updated = rest!.replace(/(^|[ \t])head=[0-9a-f]{7,64}(?=[ \t]|$)/i, `$1head=${newHead}`);
+    if (receipt.version !== undefined) updated = updated.replace(/(^|[ \t])version=[^\s]+(?=[ \t]|$)/, `$1version=${oneLine(receipt.version)}`);
+    if (receipt.base) updated = updated.replace(/(^|[ \t])base=[^\s]+(?=[ \t]|$)/, `$1base=${oneLine(receipt.base)}`);
+    if (receipt.review_depth?.depth) updated = updated.replace(/(^|[ \t])depth=[^\s]+(?=[ \t]|$)/, `$1depth=${oneLine(receipt.review_depth.depth)}`);
+    if (receipt.carry?.from) {
+      updated = updated.replace(/(^|[ \t])carried_from=([0-9a-f]{7,64})(?=[ \t]|$)/i, (_all, sp: string, prev: string) =>
+        `${sp}carried_from=${receipt.carry!.from.slice(0, Math.min(receipt.carry!.from.length, prev.length))}`);
+    }
+    const nextLine = `${prefix}${tick}SHIP_RECEIPT: ${updated}${tick}${suffix}${eol}`;
+    if (nextLine !== raw) { rawLines[i] = nextLine; changed = true; }
+  }
+  return changed ? rawLines.join('') : body;
+}
+
 /** A risk-class PR (R51): the receipt's review depth has class gate or a risk class. */
 export const riskClassReceipt = (r: ShipReceipt | undefined) => r?.review_depth?.class === 'gate' || !!r?.review_depth?.risk?.length;
 

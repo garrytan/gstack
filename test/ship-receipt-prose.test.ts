@@ -229,6 +229,37 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
   });
 });
 
+describe('Markdown table cells starting with FAIL: are not receipt counters', () => {
+  const lanes = { ...receipt, gate: { status: 'green', passed: 41, failed: 0, unit: { pass: 41, fail: 0, skip: 0 } } };
+
+  test('fail-first table cells starting with uppercase FAIL: produce zero false positives while sibling cells and real mismatches stay caught', () => {
+    const table = [
+      '| Case | Before fix | After fix |',
+      '| --- | --- | --- |',
+      '| retry backoff | FAIL: 3 attempts exhausted | PASS |',
+      '| auth token | FAIL: 401 Unauthorized | PASS |',
+      '| sync assertions | FAIL: 2 failed assertions | PASS |',
+      '| bold status | **FAIL: 500 Internal Server Error** | PASS |',
+      '| code status | `FAIL: 1` | PASS |',
+    ].join('\n') + '\n';
+    expect(checkReceiptProse(lanes, table)).toEqual({ checked: 0, mismatches: [] });
+
+    // Unframed GFM table also ignores uppercase FAIL: cells
+    const unframed = 'Case | Before | After\n--- | --- | ---\nretry | FAIL: 3 retries | PASS\n';
+    expect(checkReceiptProse(lanes, unframed)).toEqual({ checked: 0, mismatches: [] });
+
+    // A real counter mismatch in a sibling cell on the same row is still caught
+    const siblingMismatch = '| Case | Before | Review |\n| --- | --- | --- |\n| retry | FAIL: 3 attempts | passes=9 |\n';
+    expect(checkReceiptProse(lanes, siblingMismatch).mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+
+    // Lowercase fail:, fail=, FAIL=, and prose FAIL: outside a table are still checked as counter claims
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail: 2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | FAIL=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, 'Gate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+  });
+});
+
 describe('gstack-ship-receipt read --check-prose', () => {
   const run = (body: string) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-prose-'));

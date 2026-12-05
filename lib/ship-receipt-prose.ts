@@ -143,9 +143,39 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * of a `key=` or `key:` pair is that key's claim alone, never the start of a
  * `<n> <name>` claim about the next key (#3513).
  */
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const FAIL_STATUS_CELL_RE = /^\s*(?:\*\*|__|\*|_|`)?FAIL(?:\*\*|__|\*|_|`)?\s*:/;
+
+/**
+ * Replace Markdown table cells whose text begins with an uppercase `FAIL:` status label
+ * (such as fail-first test tables) with a neutral marker so they are not misread as gate
+ * failure counts, while preserving sibling cells on the same row and keeping lowercase
+ * `fail:`, `fail=`, and other counter claims in tables checked.
+ */
+function withoutFailTableCells(body: string): string {
+  const lines = body.split(/(?<=\n)/);
+  let inTable = false;
+  return lines.map(raw => {
+    const m = /^([^\r\n]*)(\r?\n?)$/.exec(raw)!;
+    const line = m[1]!;
+    const eol = m[2]!;
+    if (TABLE_SEP_RE.test(line)) { inTable = true; return raw; }
+    const framed = /^\s*\|.*\|\s*$/.test(line);
+    if (!framed && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
+    const cells = line.split(/(?<!\\)\|/g);
+    const start = framed ? 1 : 0;
+    const end = framed ? cells.length - 1 : cells.length;
+    let touched = false;
+    for (let i = start; i < end; i++) {
+      if (FAIL_STATUS_CELL_RE.test(cells[i]!)) { cells[i] = ' (fail cell) '; touched = true; }
+    }
+    return touched ? cells.join('|') + eol : raw;
+  }).join('');
+}
+
 export function checkReceiptProse(receipt: Record<string, unknown>, body: string): ProseCheck {
   const raw = body.replace(BLOCK_RE, '');
-  const prose = withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt);
+  const prose = withoutFailTableCells(withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt));
   const byLeaf = new Map<string, Array<{ field: string; value: number }>>();
   for (const [field, value] of receiptCounters(receipt)) {
     const leaf = field.split('.').at(-1)!;

@@ -36,6 +36,8 @@ describe('carry with a recorded pregate', () => {
     expect(bare.status).toBe(EXIT.refused);
     expect(bare.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
     expect(bare.err).toContain(`run gstack-pregate at HEAD ${head.slice(0, 12)}`);
+    expect(bare.err).toContain('gstack-pregate run --allow-repo-commands');
+    expect(fs.readFileSync(outFile(repo), 'utf8')).toBe(oldPregate);
     expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.head).toBe(reviewed);
 
     const dry = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--dry-run']);
@@ -72,6 +74,28 @@ describe('carry with a recorded pregate', () => {
     expect(borrowed.status).toBe(EXIT.refused);
     expect(borrowed.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
     expect(borrowed.err).toContain(`not the carried head ${target.slice(0, 12)}`);
+    expect(borrowed.err).toContain('gstack-pregate run --allow-repo-commands');
     expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.head).toBe(reviewed);
+  }, 60_000);
+
+  test('passing --allow-repo-commands to carry refreshes pregate at HEAD and carries in one step', () => {
+    const repo = makeFixtureRepo(); repos.push(repo);
+    const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
+    expect(pregate(repo).status).toBe(EXIT.ok);
+    const body = path.join(repo.root, 'body.md');
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, 'docs/README.md', '# docs moved on main\n');
+    repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const head = repo.git('rev-parse', 'HEAD');
+
+    const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(carried.status, carried.err).toBe(EXIT.ok);
+    expect(carried.out).toContain(`CARRY: carried from ${reviewed.slice(0, 12)} to ${head.slice(0, 12)}`);
+    const after = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!;
+    expect(after.head).toBe(head);
+    expect(after.pregate).toContain(`current for ${head.slice(0, 12)}`);
   }, 60_000);
 });

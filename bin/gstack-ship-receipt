@@ -53,12 +53,12 @@ import { approvalForReceipt } from '../lib/approval-citations';
 import {
   CARRY_NAMED_PATHS,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
-  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, unruledOpenBlockers, validateReceipt, type CensusPr,
+  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledChangeSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
@@ -90,7 +90,7 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       GSTACK_RESULT: skill=ship status=complete head=<full sha> run=<dir> (refused: status=refused run=-)
   census --repo <r> --since <tag|date> [--cohort <file>]
                                       the P7 adoption number over merged PRs (deduplicated by run and thread)
-  carry --pr <n> [--repo <r>] | --body <file> [--base <ref>] [--head <sha>] [--pregate <pregate.json>] [--dry-run] [--out <dir>]
+  carry --pr <n> [--repo <r>] | --body <file> [--base <ref>] [--head <sha>] [--pregate <pregate.json>] [--allow-repo-commands] [--dry-run] [--out <dir>]
                                       carry the receipt to HEAD when only a base merge, tests, release metadata or registered
                                       outputs the --pregate regen check proved (recreated them) changed since its head (product patch-id
                                       unchanged), or after a rebase onto a tree the receipt covers with the recorded product
@@ -379,7 +379,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const movedSince = (read: string) => { if (!moved.has(read)) moved.set(read, baseMovedSince(repoRoot, read, headSha ?? head, base, scoped?.ok ? scoped.review.paths : [])); return moved.get(read)!; };
   const carriedSince = (read: string) => movedSince(read)?.carried ?? [];
   if (flag(rest, '--review-targeted') !== undefined) {
-    try { const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined; targeted = parseReviewTargeted(jsonArg(flag(rest, '--review-targeted')), product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), read => plainDocsSince(repoRoot, read, headSha ?? head, base, carriedSince(read)), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledChangeSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl)); } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
+    try { const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined; targeted = parseReviewTargeted(jsonArg(flag(rest, '--review-targeted')), product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl)); } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
   }
   if (targeted && !targeted.ok) {
     const read = [...moved.keys()][0];
@@ -967,17 +967,9 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!plan.ok) return refused(plan.code, plan.message);
   // Eligibility is not publication: a receipt that recorded a pregate is rebound only with a pregate current for HEAD,
   // so a carried receipt never claims the old tree's checks (docs/ship-policy.md#receipt-carry).
-  const pregateFile = flag(rest, '--pregate');
-  let pregateField: PregateField | undefined;
-  if (pregateFile) {
-    const local = git(['rev-parse', 'HEAD'], repoRoot)?.trim();
-    if (local !== head) return refused('RECEIPT_CARRY_PREGATE_STALE', `--pregate verifies this checkout's tree, but the checkout is at ${local?.slice(0, 12) ?? 'no commit'}, not the carried head ${head.slice(0, 12)}; check out ${head.slice(0, 12)} and run gstack-pregate there`);
-    const read = pregateFieldFor(repoRoot, pregateFile, head, flag(rest, '--base'));
-    if (!read.ok) return refused('RECEIPT_CARRY_PREGATE_STALE', `--pregate ${pregateFile}: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim());
-    pregateField = read.field;
-  } else if (receipt.pregate && !rest.includes('--dry-run')) {
-    return refused('RECEIPT_CARRY_PREGATE_STALE', `the receipt records a pregate for ${receipt.head.slice(0, 12)}; run gstack-pregate at HEAD ${head.slice(0, 12)} and pass --pregate <pregate.json>`);
-  }
+  const pregateResolved = resolveCarryPregate(repoRoot, rest, receipt, head, base);
+  if (!pregateResolved.ok) return refused('RECEIPT_CARRY_PREGATE_STALE', pregateResolved.message);
+  const pregateField = pregateResolved.field;
   let depthField: Partial<ShipReceipt> = {};
   const problems = exceptionProblems(body, receipt);
   if (problems.length) return refused('RECEIPT_CARRY_REFUSED', `the receipt's owner exception does not stand: ${problems.join('; ')}; run /gstack-ship on ${head.slice(0, 12)}`);
@@ -1001,7 +993,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   const carried = carryReceipt(rebound, head, plan.carry, { tree: headTree, fromTree, productPatchId: headPatch });
   const errors = validateReceipt(carried);
   if (errors.length) return refused('RECEIPT_CARRY_REFUSED', `the carried receipt does not validate: ${errors[0]!.message} at ${errors[0]!.path}`);
-  const placedBody = placeReceipt(body, carried);
+  const placedBody = syncPlainShipReceiptLine(placeReceipt(body, carried), carried, [from, ...(receipt.carry?.from ? [receipt.carry.from] : [])]);
   const footerSync = syncReceiptFooter(placedBody, carried, { expectedHead: head, enabled: isReceiptFooterEnabled(), preserveExisting: true });
   const newBody = footerSync.body;
   const leaks = [...publicReceiptLeaks(carried), ...runsBlockLeaks(newBody)];
@@ -1128,7 +1120,58 @@ function prOffBranch(rest: string[], pr: string): string | null {
   return v.state === 'OPEN' ? null : `PR #${pr} is ${typeof v.state === 'string' ? v.state.toLowerCase() : 'in a state gh pr view did not name'}, not open`;
 }
 
-/** Write the body back: to --body, to a HOST_PUBLISH hand-off on Capy (GST-3183), else through gh pr edit. */
+/** Resolve pregate for carry: verify --pregate when given, or run gstack-pregate only when --allow-repo-commands is explicitly passed. */
+function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipReceipt, head: string, base: string): { ok: true; field?: PregateField } | { ok: false; message: string } {
+  const pregateFile = flag(rest, '--pregate');
+  if (pregateFile) {
+    const local = git(['rev-parse', 'HEAD'], repoRoot)?.trim();
+    if (local !== head) return { ok: false, message: `--pregate verifies this checkout's tree, but the checkout is at ${local?.slice(0, 12) ?? 'no commit'}, not the carried head ${head.slice(0, 12)}; check out ${head.slice(0, 12)} and run gstack-pregate run --allow-repo-commands there` };
+    const read = pregateFieldFor(repoRoot, pregateFile, head, flag(rest, '--base'));
+    if (!read.ok) return { ok: false, message: `--pregate ${pregateFile}: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}; refresh with gstack-pregate run --allow-repo-commands`.trim() };
+    return { ok: true, field: read.field };
+  }
+  if (!receipt.pregate || rest.includes('--dry-run')) return { ok: true };
+  if (!rest.includes('--allow-repo-commands')) {
+    return { ok: false, message: `the receipt records a pregate for ${receipt.head.slice(0, 12)}; run gstack-pregate at HEAD ${head.slice(0, 12)} (gstack-pregate run --allow-repo-commands) and pass --pregate <pregate.json>, or rerun carry with --allow-repo-commands` };
+  }
+  const local = git(['rev-parse', 'HEAD'], repoRoot)?.trim();
+  if (local !== head) return { ok: false, message: `--allow-repo-commands runs gstack-pregate on this checkout's tree, but the checkout is at ${local?.slice(0, 12) ?? 'no commit'}, not the carried head ${head.slice(0, 12)}; check out ${head.slice(0, 12)} and run gstack-pregate run --allow-repo-commands there` };
+  const baseBranch = base.replace(/^origin\//, '');
+  const out = path.join(repoRoot, '.gstack/tmp/pregate.json');
+  const ran = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-pregate'), ['run', '--base', baseBranch, '--allow-repo-commands', '--out', out], { cwd: repoRoot, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+  if (ran.status !== 0) {
+    const detail = (ran.stderr ?? ran.stdout ?? '').trim().split('\n').filter(Boolean).slice(-2).join('; ') || `exit ${ran.status}`;
+    return { ok: false, message: `gstack-pregate run --allow-repo-commands failed at HEAD ${head.slice(0, 12)} (${detail}); fix the failing check and rerun` };
+  }
+  const read = pregateFieldFor(repoRoot, out, head, baseBranch);
+  return read.ok ? { ok: true, field: read.field } : { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
+}
+
+const NEEDS_REST_PATCH_RE = /\bread:org\b|required scopes|GraphQL:.*(?:scope|not accessible)|projectCards/i;
+
+function resolveRestPatchTarget(repo: string | undefined): { apiRepo: string; hostname?: string } {
+  const raw = (repo ?? process.env.GH_REPO ?? '').trim();
+  if (raw) {
+    const urlMatch = /^https?:\/\/([^/]+)\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(raw);
+    if (urlMatch) return { apiRepo: urlMatch[2]!, ...(urlMatch[1]!.toLowerCase() !== 'github.com' ? { hostname: urlMatch[1]! } : {}) };
+    const trimmed = raw.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+    const parts = trimmed.split('/');
+    if (parts.length === 2 && parts.every(p => p && !/\s/.test(p))) return { apiRepo: trimmed };
+    if (parts.length === 3 && parts.every(p => p && !/\s/.test(p))) {
+      return { apiRepo: `${parts[1]}/${parts[2]}`, ...(parts[0]!.toLowerCase() !== 'github.com' ? { hostname: parts[0]! } : {}) };
+    }
+  }
+  const remote = git(['remote', 'get-url', 'origin']);
+  if (remote) {
+    const ssh = /^(?:ssh:\/\/)?git@([^:/\s]+)[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i.exec(remote.trim());
+    if (ssh) return { apiRepo: ssh[2]!, ...(ssh[1]!.toLowerCase() !== 'github.com' ? { hostname: ssh[1]! } : {}) };
+    const https = /^https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+?)(?:\.git)?$/i.exec(remote.trim());
+    if (https) return { apiRepo: https[2]!, ...(https[1]!.toLowerCase() !== 'github.com' ? { hostname: https[1]! } : {}) };
+  }
+  return { apiRepo: '{owner}/{repo}' };
+}
+
+/** Write the body back: to --body, to a HOST_PUBLISH hand-off on Capy, else through gh pr edit with REST PATCH fallback on GraphQL/scope errors. */
 function postBody(rest: string[], pr: string | undefined, body: string, opts: { stderrHandoff?: boolean } = {}): string | null {
   const bodyFile = flag(rest, '--body');
   if (bodyFile) { fs.writeFileSync(bodyFile, body); return null; }
@@ -1143,11 +1186,21 @@ function postBody(rest: string[], pr: string | undefined, body: string, opts: { 
     catch (e) { return `cannot write the hand-off for the host's PR tool (${(e as Error).message}), nothing was handed off`; }
     return null;
   }
-  const tmp = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'gstack-runs-')), 'body.md');
-  fs.writeFileSync(tmp, body, { mode: 0o600 });
-  const edit = gh(['pr', 'edit', pr!, ...(repo ? ['--repo', repo] : []), '--body-file', tmp]);
-  fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
-  return edit.ok ? null : `gh pr edit failed: ${edit.err}`;
+  const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'gstack-runs-'));
+  try {
+    const tmp = path.join(tmpDir, 'body.md');
+    fs.writeFileSync(tmp, body, { mode: 0o600 });
+    const edit = gh(['pr', 'edit', pr!, ...(repo ? ['--repo', repo] : []), '--body-file', tmp]);
+    if (edit.ok) return null;
+    if (!NEEDS_REST_PATCH_RE.test(edit.err)) return `gh pr edit failed: ${edit.err}`;
+    const payload = path.join(tmpDir, 'patch.json');
+    fs.writeFileSync(payload, JSON.stringify({ body }), { mode: 0o600 });
+    const { apiRepo, hostname } = resolveRestPatchTarget(repo);
+    const patch = gh(['api', `repos/${apiRepo}/pulls/${pr!}`, '-X', 'PATCH', ...(hostname ? ['--hostname', hostname] : []), '--input', payload, '--silent']);
+    return patch.ok ? null : `gh pr edit failed (${edit.err}); REST PATCH fallback failed: ${patch.err}`;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /** R51 per pull request: the rounds the PR body records, and what the next head gets (GST-2673). */
