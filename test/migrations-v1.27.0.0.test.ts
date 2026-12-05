@@ -386,7 +386,6 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
     'https://github.com/testuser/my-notes.git',
     'https://github.com/testuser/my-notes.git/',
     'git@github.com:testuser/my-notes.git',
-    'git@github.com-work:testuser/my-notes.git',
     'ssh://git@github.com:22/testuser/my-notes.git',
     'https://github.com/testuser/gstack-brain-testuser-v2',
   ]) {
@@ -471,4 +470,40 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
       expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(expected);
     });
   }
+
+  for (const url of [
+    'https://github.com.enterprise.example/testuser/gstack-brain-testuser',
+    'https://evil.example/github.com/testuser/gstack-brain-testuser',
+    'git@github.com-work:testuser/gstack-brain-testuser.git',
+    'git@github.com-work:testuser/my-notes.git',
+  ]) {
+    test(`non-github.com host or unverified alias (${url}) never invokes gh and keeps remote URL`, () => {
+      makeFakeGh({});
+      fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), `${url}\n`);
+      const r = run();
+      expect(r.code).toBe(0);
+      expect(r.stderr).toContain('unknown host');
+      expect(ghCalls()).toBe('');
+      expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(url);
+      expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+    });
+  }
+
+  test('interrupted run between step 1 and step 2 still rewrites mixed-case default remote URL', () => {
+    fs.mkdirSync(migrations(), { recursive: true });
+    fs.writeFileSync(
+      path.join(migrations(), 'v1.27.0.0.journal'),
+      'gh_repo_renamed\ngh_repo_rename_verified\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpHome, '.gstack-brain-remote.txt'),
+      'https://github.com/testuser/GStack-Brain-TestUser.git\n'
+    );
+    const r = run({ GSTACK_MIGRATE_ASSUME_YES: '0' });
+    expect(r.code).toBe(0);
+    expect(ghCalls()).toBe('');
+    expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(
+      'https://github.com/testuser/gstack-artifacts-testuser.git'
+    );
+  });
 });

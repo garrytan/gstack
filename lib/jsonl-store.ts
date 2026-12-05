@@ -19,7 +19,7 @@
  * write-atomicity fix lands in all at once.
  */
 
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeSync } from "fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync, writeSync, type Stats } from "fs";
 
 /**
  * Prompt-injection patterns. If any matches a free-text field (insight, rationale,
@@ -53,9 +53,17 @@ export function firstInjectionMatch(text: string): RegExp | null {
   return INJECTION_PATTERNS.find((p) => p.test(text)) ?? null;
 }
 
-function needsLeadingNewline(fd: number): boolean {
-  const stat = fstatSync(fd);
+function isKnownNonRegular(path: string): boolean {
+  try {
+    return !statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function needsLeadingNewline(fd: number, stat: Stats, canReadTail: boolean): boolean {
   if (!stat.isFile() || stat.size <= 0) return false;
+  if (!canReadTail) return true;
   const last = Buffer.allocUnsafe(1);
   if (readSync(fd, last, 0, 1, stat.size - 1) === 1) {
     return last[0] !== 0x0a;
@@ -104,17 +112,42 @@ export function appendJsonl(path: string, obj: unknown, opts: { mode?: number } 
   // semantics) — pass 0o600 for stores holding sensitive content so the
   // file never exists world-readable.
   let fd: number;
-  let canReadTail = true;
-  try {
-    fd = opts.mode !== undefined ? openSync(path, "a+", opts.mode) : openSync(path, "a+");
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EACCES" && code !== "EPERM") throw err;
+  let canReadTail: boolean;
+  let stat: Stats | null = null;
+  if (isKnownNonRegular(path)) {
+    // Preserve write-only open semantics for FIFOs and devices: on Linux,
+    // opening a FIFO with `a+` (O_RDWR) makes the writer its own reader so
+    // an append could return success and discard bytes on close without a reader.
     fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
     canReadTail = false;
+  } else {
+    try {
+      fd = opts.mode !== undefined ? openSync(path, "a+", opts.mode) : openSync(path, "a+");
+      canReadTail = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EACCES" && code !== "EPERM") throw err;
+      fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
+      canReadTail = false;
+    }
+    if (canReadTail) {
+      try {
+        stat = fstatSync(fd);
+      } catch (err) {
+        closeSync(fd);
+        throw err;
+      }
+      if (stat.isFIFO()) {
+        closeSync(fd);
+        fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
+        canReadTail = false;
+        stat = null;
+      }
+    }
   }
   try {
-    const lead = canReadTail && needsLeadingNewline(fd) ? "\n" : "";
+    const fdStat = stat ?? fstatSync(fd);
+    const lead = needsLeadingNewline(fd, fdStat, canReadTail) ? "\n" : "";
     writeAllSync(fd, Buffer.from(lead + line + "\n", "utf-8"));
   } finally {
     closeSync(fd);

@@ -107,17 +107,61 @@ recorded_remote_url() {
   printf '%s' "$url"
 }
 
-# Normalized "<owner>/<repo>" from the recorded GitHub remote URL, or empty if
-# the URL does not carry both segments (e.g. bare host or owner-only URL).
+# Lowercased host from a git remote URL (https://, ssh://, or SCP-style user@host:path).
+remote_url_host() {
+  local u="$1" rest host=""
+  case "$u" in
+    *://*)
+      rest="${u#*://}"
+      rest="${rest%%/*}"
+      rest="${rest##*@}"
+      host="${rest%%:*}"
+      ;;
+    *:*)
+      rest="${u%%:*}"
+      host="${rest##*@}"
+      ;;
+  esac
+  printf '%s' "$host" | tr '[:upper:]' '[:lower:]'
+}
+
+# Normalized "<owner>/<repo>" from an exact github.com remote URL, or empty if
+# the URL targets another host/alias or does not carry both segments.
 recorded_github_owner_repo() {
-  local url
+  local url path_part
   url=$(recorded_remote_url)
   [ -n "$url" ] || return 0
+  [ "$(remote_url_host "$url")" = "github.com" ] || return 0
   url="${url%%[?#]*}"
   while [ "${url%/}" != "$url" ]; do
     url="${url%/}"
   done
-  printf '%s\n' "$url" | sed -n 's#^.*github\.com[^/:]*\(:[0-9][0-9]*\)\{0,1\}[:/]/*\([^/][^/]*/[^/][^/]*\)$#\2#p'
+  case "$url" in
+    *://*)
+      path_part="${url#*://}"
+      case "$path_part" in
+        */*) path_part="${path_part#*/}" ;;
+        *) return 0 ;;
+      esac
+      ;;
+    *:*)
+      path_part="${url#*:}"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+  while [ "${path_part#/}" != "$path_part" ]; do
+    path_part="${path_part#/}"
+  done
+  case "$path_part" in
+    */*/*) return 0 ;;
+    */*)
+      [ -n "${path_part%%/*}" ] && [ -n "${path_part#*/}" ] || return 0
+      printf '%s' "$path_part"
+      ;;
+    *) return 0 ;;
+  esac
 }
 
 # The GitHub owner of the brain repo, from the recorded remote URL
@@ -150,12 +194,13 @@ recorded_repo_name() {
 # at a repository that did not exist (#1437).
 rewrite_remote_to_new() {
   [ -f "$NEW_REMOTE_TXT" ] || return 0
-  local url new match_name
+  local url new rec_name match_name
   url=$(head -1 "$NEW_REMOTE_TXT" 2>/dev/null)
+  rec_name=$(recorded_repo_name)
   match_name="$OLD_REPO_NAME"
-  if [ -n "${RECORDED_NAME:-}" ] \
-      && [ "$(printf '%s' "$RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
-    match_name="$RECORDED_NAME"
+  if [ -n "$rec_name" ] \
+      && [ "$(printf '%s' "$rec_name" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+    match_name="$rec_name"
   fi
   case "$url" in
     *"/${match_name}"*)
@@ -198,6 +243,13 @@ fi
 
 # Ask once (idempotent: if journal exists from a prior partial run, skip ask).
 if [ ! -f "$JOURNAL" ]; then
+  PROMPT_RECORDED_NAME=$(recorded_repo_name)
+  if [ -n "$PROMPT_RECORDED_NAME" ] \
+      && [ "$(printf '%s' "$PROMPT_RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+    STEP1_PROMPT="Keep your custom remote repo \"$PROMPT_RECORDED_NAME\" (no rename needed)"
+  else
+    STEP1_PROMPT="Rename your private GitHub/GitLab repo \"$OLD_REPO_NAME\" → \"$NEW_REPO_NAME\""
+  fi
   cat >&2 <<EOF
 
   [v1.27.0.0] gstack-brain has been renamed to gstack-artifacts.
@@ -205,7 +257,7 @@ if [ ! -f "$JOURNAL" ]; then
   /investigate reports, retros (i.e. artifacts, not behavioral memory).
 
   This migration will:
-    1. Rename your private GitHub/GitLab repo "$OLD_REPO_NAME" → "$NEW_REPO_NAME"
+    1. $STEP1_PROMPT
     2. mv ~/.gstack-brain-remote.txt → ~/.gstack-artifacts-remote.txt
     3. Rename gbrain_sync_mode → artifacts_sync_mode in ~/.gstack/config.yaml
     4. Update any "## GBrain Configuration" block in CLAUDE.md
@@ -254,15 +306,20 @@ fi
 # Detect host (gh / glab / manual) for steps 1 + 5
 # ---------------------------------------------------------------------------
 detect_host() {
-  local url
+  local url host
   url=$(recorded_remote_url)
-  if printf '%s\n' "$url" | grep -q 'github\.com'; then
-    echo "github"
-  elif printf '%s\n' "$url" | grep -q 'gitlab'; then
-    echo "gitlab"
-  else
-    echo "manual"
-  fi
+  host=$(remote_url_host "$url")
+  case "$host" in
+    github.com)
+      echo "github"
+      ;;
+    *gitlab*)
+      echo "gitlab"
+      ;;
+    *)
+      echo "manual"
+      ;;
+  esac
 }
 
 HOST=$(detect_host)

@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { spawnSync } from "child_process";
 import { chmodSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
@@ -170,17 +171,80 @@ describe("appendJsonl tail-newline boundary and concurrency", () => {
     }
   });
 
-  it("falls back to append-only open on an existing write-only file (0200)", () => {
+  it("falls back to append-only open on a write-only file (0200) and preserves records even without trailing LF", () => {
     if (process.platform === "win32" || process.getuid?.() === 0) return;
-    const p = tmp();
+    const pTerm = tmp();
+    const pUnterm = tmp();
+    const pEmpty = tmp();
     try {
-      writeFileSync(p, JSON.stringify({ id: 1 }) + "\n");
-      chmodSync(p, 0o200);
-      appendJsonl(p, { id: 2 });
-      chmodSync(p, 0o600);
-      expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 2]);
+      writeFileSync(pTerm, JSON.stringify({ id: 1 }) + "\n");
+      chmodSync(pTerm, 0o200);
+      appendJsonl(pTerm, { id: 2 });
+      chmodSync(pTerm, 0o600);
+      expect(readJsonl<{ id: number }>(pTerm).map((r) => r.id)).toEqual([1, 2]);
+
+      writeFileSync(pUnterm, JSON.stringify({ id: 1 }));
+      chmodSync(pUnterm, 0o200);
+      appendJsonl(pUnterm, { id: 2 });
+      chmodSync(pUnterm, 0o600);
+      expect(readJsonl<{ id: number }>(pUnterm).map((r) => r.id)).toEqual([1, 2]);
+
+      writeFileSync(pEmpty, "");
+      chmodSync(pEmpty, 0o200);
+      appendJsonl(pEmpty, { id: 1 });
+      chmodSync(pEmpty, 0o600);
+      expect(readFileSync(pEmpty, "utf-8")).toBe(JSON.stringify({ id: 1 }) + "\n");
     } finally {
-      rmSync(dirname(p), { recursive: true, force: true });
+      rmSync(dirname(pTerm), { recursive: true, force: true });
+      rmSync(dirname(pUnterm), { recursive: true, force: true });
+      rmSync(dirname(pEmpty), { recursive: true, force: true });
+    }
+  });
+
+  it("preserves write-only FIFO semantics on POSIX (waits for a reader rather than silently discarding)", async () => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "jsonl-fifo-"));
+    const fifo = join(dir, "pipe.jsonl");
+    const modulePath = resolve(import.meta.dir, "../lib/jsonl-store.ts");
+    try {
+      const mk = spawnSync("mkfifo", [fifo], { timeout: 5_000 });
+      expect(mk.status).toBe(0);
+
+      // Without any reader attached, appendJsonl must NOT return success and discard bytes.
+      const blocked = spawnSync(
+        process.execPath,
+        [
+          ...bunIsolationArgs(),
+          "-e",
+          `import { appendJsonl } from ${JSON.stringify(modulePath)}; appendJsonl(process.argv[1], { id: 1 });`,
+          fifo,
+        ],
+        { timeout: 300, encoding: "utf-8" },
+      );
+      expect(blocked.status).not.toBe(0);
+
+      // With a reader attached, the record is delivered cleanly.
+      const reader = Bun.spawn(["cat", fifo], { stdout: "pipe", stderr: "pipe" });
+      const writer = Bun.spawn(
+        [
+          process.execPath,
+          ...bunIsolationArgs(),
+          "-e",
+          `import { appendJsonl } from ${JSON.stringify(modulePath)}; appendJsonl(process.argv[1], { id: 42 });`,
+          fifo,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const [wCode, rCode, delivered] = await Promise.all([
+        writer.exited,
+        reader.exited,
+        new Response(reader.stdout).text(),
+      ]);
+      expect(wCode).toBe(0);
+      expect(rCode).toBe(0);
+      expect(delivered).toBe(JSON.stringify({ id: 42 }) + "\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
