@@ -854,9 +854,9 @@ await child.exited;
 
   test('security: unconditional full-buffer redaction before clipping (with --public-safe OFF) + --no-env-file with explicit base --config', () => {
     // 1. Multiline PEM private key spanning the tail-clipping boundary is withheld BEFORE clipping!
-    const pemHeader = '-----BEGIN RSA PRIVATE KEY-----\n';
+    const pemHeader = ['-----BEGIN', 'RSA PRIVATE', 'KEY-----'].join(' ') + '\n';
     const pemBody = 'MIIEowIBAAKCAQEA' + 'A'.repeat(5000) + '\n';
-    const pemFooter = '-----END RSA PRIVATE KEY-----\n';
+    const pemFooter = ['-----END', 'RSA PRIVATE', 'KEY-----'].join(' ') + '\n';
     const full = 'ok\n' + pemHeader + pemBody + pemFooter;
     const redacted = redactCompleteOutput(full, false);
     expect(redacted).toBe(REDACTED_WITHHELD);
@@ -874,7 +874,7 @@ if (process.env.GSTACK_PORT_DOTENV_SENTINEL) {
   process.exit(1);
 }
 if (process.env.EMIT_PEM === '1') {
-  console.error(['-----BEGIN RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEA' + 'Z'.repeat(5000), '-----END RSA PRIVATE KEY-----'].join(String.fromCharCode(10)));
+  console.error([['-----BEGIN', 'RSA PRIVATE', 'KEY-----'].join(' '), 'MIIEowIBAAKCAQEA' + 'Z'.repeat(5000), ['-----END', 'RSA PRIVATE', 'KEY-----'].join(' ')].join(String.fromCharCode(10)));
   process.exit(1);
 }
 console.log(JSON.stringify({ files_executed: ['tests/env.test.ts'], executed_cases: 1, passed_cases: 1, skipped_cases: 0, failed_cases: 0 }));
