@@ -5,6 +5,7 @@ export const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const HARD_MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 600_000;
 export const MAX_CONFIG_BYTES = 256 * 1024;
+export const MAX_MEMBER_MAP_BYTES = 4 * 1024 * 1024;
 
 export type PortCommandName =
   | 'init-config'

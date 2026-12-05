@@ -31,6 +31,7 @@ import {
   runGit,
 } from './git';
 import { classifyDiffEntry } from './plan';
+import { associateTestsToTargets } from './test-attach';
 import {
   PortError,
   type CheckSliceResult,
@@ -38,6 +39,7 @@ import {
   type LoadedPortConfig,
   type SliceParityArmResult,
   type SliceReceipt,
+  type TreeEntry,
 } from './types';
 
 const MAX_RECEIPT_BYTES = 128 * 1024;
@@ -265,37 +267,52 @@ export function parseParityTestSummary(
 }
 
 function deriveRequiredParityFiles(
+  repoRoot: string,
   loaded: LoadedPortConfig,
   changedSourceFiles: readonly string[],
+  strictPaths: readonly string[],
   changedFiles: readonly string[],
-  headTree: ReadonlyMap<string, unknown>,
+  headTree: ReadonlyMap<string, TreeEntry>,
 ): { required: string[]; missingInHead: string[] } {
-  const requiredSet = new Set<string>();
   const ciGlobs = loaded.config.ci_parity?.globs ?? [];
+  const explicitSet = new Set<string>();
+  const touchedSources = [...new Set([...changedSourceFiles, ...strictPaths])].filter(
+    (f) => !matchesAnyGlob(f, loaded.config.paths.test_globs),
+  );
 
   for (const m of loaded.memberMap) {
-    const touchesMember = changedSourceFiles.some((f) => matchesAnyGlob(f, m.paths));
+    const touchesMember = touchedSources.some((f) => matchesAnyGlob(f, m.paths));
     if (touchesMember && m.parity_files) {
-      for (const pf of m.parity_files) requiredSet.add(pf);
-    }
-  }
-  for (const f of changedFiles) {
-    if (matchesAnyGlob(f, ciGlobs)) requiredSet.add(f);
-  }
-  if (requiredSet.size === 0 && changedSourceFiles.length > 0 && ciGlobs.length > 0) {
-    const stems = new Set(
-      changedSourceFiles
-        .map((f) => path.basename(f, path.extname(f)).toLowerCase())
-        .filter((s) => s.length >= 3),
-    );
-    for (const p of headTree.keys()) {
-      if (!matchesAnyGlob(p, ciGlobs)) continue;
-      const lower = p.toLowerCase();
-      if ([...stems].some((s) => lower.includes(s))) requiredSet.add(p);
+      for (const pf of m.parity_files) explicitSet.add(pf);
     }
   }
 
-  const required = [...requiredSet].sort();
+  const candidateTests: string[] = [];
+  if (ciGlobs.length > 0) {
+    for (const p of headTree.keys()) {
+      if (matchesAnyGlob(p, ciGlobs)) candidateTests.push(p);
+    }
+    for (const f of changedFiles) {
+      if (matchesAnyGlob(f, ciGlobs) && !headTree.has(f)) candidateTests.push(f);
+    }
+  }
+
+  const assoc = associateTestsToTargets({
+    repoRoot,
+    treeEntries: headTree,
+    targets: [
+      {
+        id: 'slice',
+        sourceFiles: touchedSources,
+        explicitParityFiles: [...explicitSet].sort(),
+        alreadyIncludedFiles: changedFiles,
+      },
+    ],
+    ciParityGlobs: ciGlobs,
+    candidateTestFiles: candidateTests,
+  });
+
+  const required = assoc.targetParityFiles.get('slice') ?? [];
   const missingInHead = required.filter((f) => !headTree.has(f));
   return { required, missingInHead };
 }
@@ -619,8 +636,10 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   }
 
   const { required: requiredParityFiles, missingInHead } = deriveRequiredParityFiles(
+    repoRoot,
     loaded,
     changedSourceFiles,
+    strictPaths,
     changedFiles,
     headTree,
   );

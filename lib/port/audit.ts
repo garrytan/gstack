@@ -65,9 +65,101 @@ function countNonOverlapping(haystack: string, needle: string): number {
   return count;
 }
 
-function extractCaughtBy(redactedText: string): string | undefined {
-  const m = /(?:^|\s)([a-zA-Z0-9_./-]+\.(?:test|spec)\.[a-z0-9]+)/m.exec(redactedText);
-  return m?.[1];
+const TEST_FILE_TOKEN_RE =
+  /([a-zA-Z0-9_./-]+\.(?:test|spec)\.[a-z0-9]+|[a-zA-Z0-9_./-]+_test\.[a-z0-9]+|(?:[a-zA-Z0-9_./-]+\/)?test_[a-zA-Z0-9_.-]+\.[a-z0-9]+)/;
+
+function normCaughtPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+export function extractCaughtBy(redactedText: string): string | undefined {
+  const lines = redactedText.split(/\r?\n/);
+
+  // Pass 1: explicit failing file named directly on a failure line (Jest/Vitest/pytest/Bun/Go).
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const failLine =
+      /^(?:FAIL|FAILED)\s+(?:[✗×✕✘❯]\s+)?([^\s()[\]:]+\.(?:test|spec)\.[a-z0-9]+|[^\s()[\]:]+_test\.[a-z0-9]+|(?:[^\s()[\]:]+\/)?test_[^\s()[\]:]+\.[a-z0-9]+|[^\s()[\]:]+\.(?:py|rs|go|ts|tsx|js|jsx))(?:::|\s|$)/.exec(
+        line,
+      );
+    if (failLine) return normCaughtPath(failLine[1]!);
+    const symFail =
+      /^[✗×✕✘❯]\s+([^\s()[\]:]+\.(?:test|spec)\.[a-z0-9]+|[^\s()[\]:]+_test\.[a-z0-9]+)(?:::|\s|$)/.exec(line);
+    if (symFail) return normCaughtPath(symFail[1]!);
+    const pyShort = /^([^\s:]+\.py)\s+[.sxf]*[FE][.sxfEF]*(?:\s+\[\s*\d+%\])?$/.exec(line);
+    if (pyShort) return normCaughtPath(pyShort[1]!);
+    const pyTrace = /^([^\s:]+\.py):\d+:\s*(?:AssertionError|E\s|[A-Za-z]+Error\b)/.exec(line);
+    if (pyTrace) return normCaughtPath(pyTrace[1]!);
+    if (/^\(fail\)\b/.test(line)) {
+      const inline = TEST_FILE_TOKEN_RE.exec(line);
+      if (inline) return normCaughtPath(inline[1]!);
+    }
+  }
+
+  // Pass 2: stateful header tracking (Bun file headers + (fail), cargo Running + test result: FAILED).
+  const cargoHeaders: string[] = [];
+  let cargoResultIdx = 0;
+  let currentHeader: string | undefined;
+  let cargoFallbackHeader: string | undefined;
+  let errorUnderHeader: string | undefined;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const bunHdr = /^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/.exec(line);
+    if (bunHdr) {
+      currentHeader = normCaughtPath(bunHdr[1]!);
+      continue;
+    }
+    const cargoHdr = /^Running\s+(?:unittests\s+)?([^\s()]+\.rs)\b/.exec(line);
+    if (cargoHdr) {
+      const h = normCaughtPath(cargoHdr[1]!);
+      currentHeader = h;
+      cargoHeaders.push(h);
+      continue;
+    }
+    if (/^PASS\s+/.test(line)) {
+      currentHeader = undefined;
+      continue;
+    }
+    const cargoRes = /^test result:\s+(ok|FAILED)\b/i.exec(line);
+    if (cargoRes) {
+      if (cargoRes[1]!.toUpperCase() === 'FAILED') {
+        return cargoHeaders[cargoResultIdx] ?? currentHeader;
+      }
+      cargoResultIdx++;
+      continue;
+    }
+    if (currentHeader) {
+      if (/^(?:\(fail\)\b|[✗×✕✘]\s+)/.test(line)) return currentHeader;
+      if (/^test\s+\S+\s+\.\.\.\s+FAILED\b/.test(line) && !cargoFallbackHeader) {
+        cargoFallbackHeader = currentHeader;
+      }
+      if (!errorUnderHeader && /^(?:error:|AssertionError\b|SyntaxError\b|TypeError\b|ReferenceError\b)/.test(line)) {
+        errorUnderHeader = currentHeader;
+      }
+    }
+  }
+  if (cargoFallbackHeader) return cargoFallbackHeader;
+  if (errorUnderHeader) return errorUnderHeader;
+
+  // Pass 3: error/stack lines naming a test file (excluding PASS/(pass) lines).
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || /^(?:PASS\s+|\(pass\)\b)/.test(line)) continue;
+    if (/(?:at\s+.*?\(|error:|AssertionError|FAILED|\(fail\)|panicked at)/i.test(line)) {
+      const m = TEST_FILE_TOKEN_RE.exec(line);
+      if (m) return normCaughtPath(m[1]!);
+    }
+  }
+
+  // Pass 4: fallback only when output has no pass lines from a structured test runner.
+  const hasPassLines = lines.some((l) => /^(?:PASS\s+|\(pass\)\b)/.test(l.trim()));
+  if (!hasPassLines) {
+    const m = TEST_FILE_TOKEN_RE.exec(redactedText);
+    if (m) return normCaughtPath(m[1]!);
+  }
+  return undefined;
 }
 
 function bumpMtimeForward(filePath: string, minMs: number): void {
@@ -157,7 +249,7 @@ async function runBaselinePreflight(opts: {
       }
       const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw);
       if (pRes.timedOut || pRes.exitCode !== 0 || summary.executedCases === 0 || summary.failedCases > 0 || summary.skippedCases > 0) {
-        const failFile = extractCaughtBy(pRes.stderrRedacted || pRes.stdoutRedacted) ?? batch[0] ?? 'unknown';
+        const failFile = extractCaughtBy(pRes.stderrRedacted + '\n' + pRes.stdoutRedacted) ?? batch[0] ?? 'unknown';
         throw new PortError(
           'PORT_AUDIT_BASELINE_FAILED',
           `baseline parity failed on arm=${arm} file=${failFile}: ${clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 800)}`,

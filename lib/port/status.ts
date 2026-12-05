@@ -9,11 +9,13 @@ import {
   listTreeEntries,
   matchesAnyGlob,
   revParse,
+  revParseOptional,
   runGit,
 } from './git';
-import { classifyDiffEntry } from './plan';
+import { classifyDiffEntry, computeStaticPlannedSlices } from './plan';
 import {
   PortError,
+  type GitDiffEntry,
   type LoadedPortConfig,
   type StatusResult,
   type StatusSliceProgress,
@@ -28,31 +30,131 @@ function treeEntriesEqual(a: TreeEntry | undefined, b: TreeEntry | undefined): b
   return a.type === b.type && a.mode === b.mode && a.oid === b.oid;
 }
 
+function resolveRemoteTrackingRef(
+  repoRoot: string,
+  baseRef: string,
+): { remoteFullRef: string; shortBranch: string; explicitRemote: boolean } {
+  if (baseRef.startsWith('refs/remotes/')) {
+    const rest = baseRef.slice('refs/remotes/'.length);
+    const slash = rest.indexOf('/');
+    return {
+      remoteFullRef: baseRef,
+      shortBranch: slash >= 0 ? rest.slice(slash + 1) : rest,
+      explicitRemote: true,
+    };
+  }
+  if (baseRef.startsWith('refs/heads/')) {
+    const shortBranch = baseRef.slice('refs/heads/'.length);
+    return { remoteFullRef: `refs/remotes/origin/${shortBranch}`, shortBranch, explicitRemote: false };
+  }
+  if (baseRef.includes('/')) {
+    const asRemote = `refs/remotes/${baseRef}`;
+    if (baseRef.startsWith('origin/') || revParseOptional(repoRoot, asRemote)) {
+      return {
+        remoteFullRef: asRemote,
+        shortBranch: baseRef.slice(baseRef.indexOf('/') + 1),
+        explicitRemote: true,
+      };
+    }
+  }
+  return { remoteFullRef: `refs/remotes/origin/${baseRef}`, shortBranch: baseRef, explicitRemote: false };
+}
+
+function fetchHeadMatchesRef(
+  fetchHeadText: string,
+  baseSha: string,
+  shortBranch: string,
+  remoteFullRef: string,
+): boolean {
+  for (const rawLine of fetchHeadText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (baseSha && line.startsWith(`${baseSha}\t`)) return true;
+    if (line.includes(`branch '${shortBranch}'`)) return true;
+    if (line.includes(`refs/heads/${shortBranch}`) || line.includes(remoteFullRef)) return true;
+  }
+  return false;
+}
+
+function packedRefsHasRemoteRef(
+  packedText: string,
+  remoteFullRef: string,
+  shortBranch: string,
+  explicitRemote: boolean,
+): boolean {
+  const suffix = `/${shortBranch}`;
+  for (const rawLine of packedText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+    const sp = line.indexOf(' ');
+    if (sp < 0) continue;
+    const refName = line.slice(sp + 1).trim();
+    if (refName === remoteFullRef) return true;
+    if (!explicitRemote && refName.startsWith('refs/remotes/') && refName.endsWith(suffix)) {
+      const rest = refName.slice('refs/remotes/'.length);
+      if (rest.indexOf('/') >= 0 && rest.slice(rest.indexOf('/') + 1) === shortBranch) return true;
+    }
+  }
+  return false;
+}
+
 function measureRefFreshness(
   repoRoot: string,
   baseRef: string,
+  baseSha: string,
   nowMs: number,
   staleHours: number,
 ): 'ok' | 'stale' | 'unknown' {
   const commonDir = getGitCommonDir(repoRoot);
-  const candidates: string[] = [path.join(commonDir, 'FETCH_HEAD')];
-  const bare = baseRef.replace(/^refs\/remotes\//, '');
-  if (bare.includes('/')) {
-    candidates.push(path.join(commonDir, 'refs', 'remotes', bare));
-  } else {
-    candidates.push(path.join(commonDir, 'refs', 'remotes', 'origin', bare));
-  }
+  const { remoteFullRef, shortBranch, explicitRemote } = resolveRemoteTrackingRef(repoRoot, baseRef);
   let newestMs: number | null = null;
-  for (const p of candidates) {
+  const recordMs = (ms: number) => {
+    if (newestMs === null || ms > newestMs) newestMs = ms;
+  };
+
+  // 1. Match the measured ref against FETCH_HEAD when present.
+  const fetchHeadPath = path.join(commonDir, 'FETCH_HEAD');
+  try {
+    const st = fs.statSync(fetchHeadPath);
+    if (st.size > 0 && st.size <= 2 * 1024 * 1024) {
+      const content = fs.readFileSync(fetchHeadPath, 'utf8');
+      if (fetchHeadMatchesRef(content, baseSha, shortBranch, remoteFullRef)) {
+        recordMs(st.mtimeMs);
+      }
+    }
+  } catch {
+    // FETCH_HEAD missing.
+  }
+
+  // 2. Check loose remote-tracking ref file (.git/refs/remotes/...).
+  let foundLoose = false;
+  const loosePath = path.join(commonDir, ...remoteFullRef.split('/'));
+  try {
+    const st = fs.statSync(loosePath);
+    if (st.size > 0) {
+      foundLoose = true;
+      recordMs(st.mtimeMs);
+    }
+  } catch {
+    // Loose ref missing.
+  }
+
+  // 3. Fall back to .git/packed-refs mtime when FETCH_HEAD/loose ref are absent (fresh full clone).
+  if (!foundLoose) {
+    const packedPath = path.join(commonDir, 'packed-refs');
     try {
-      const st = fs.statSync(p);
-      if (st.size > 0 && (newestMs === null || st.mtimeMs > newestMs)) {
-        newestMs = st.mtimeMs;
+      const st = fs.statSync(packedPath);
+      if (st.size > 0 && st.size <= 16 * 1024 * 1024) {
+        const packedText = fs.readFileSync(packedPath, 'utf8');
+        if (packedRefsHasRemoteRef(packedText, remoteFullRef, shortBranch, explicitRemote)) {
+          recordMs(st.mtimeMs);
+        }
       }
     } catch {
-      // Candidate does not exist.
+      // packed-refs missing.
     }
   }
+
   if (newestMs === null) return 'unknown';
   const ageHours = Math.max(0, (nowMs - newestMs) / 3_600_000);
   return ageHours <= staleHours ? 'ok' : 'stale';
@@ -121,50 +223,26 @@ function resolveOpenSlices(
 }
 
 function computeSliceLandingProgress(
+  repoRoot: string,
   loaded: LoadedPortConfig,
+  mergeBase: string,
+  trunkSha: string,
+  diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
 ): StatusSliceProgress[] {
-  const allPaths = new Set<string>([...baseTree.keys(), ...trunkTree.keys()]);
-  const groups = new Map<string, Set<string>>();
-
-  if (loaded.memberMap.length > 0) {
-    for (const m of loaded.memberMap) {
-      const set = new Set<string>();
-      for (const p of allPaths) {
-        if (matchesAnyGlob(p, m.paths)) set.add(p);
-      }
-      groups.set(m.id, set);
-    }
-  } else {
-    for (const p of allPaths) {
-      if (
-        !matchesAnyGlob(p, loaded.config.paths.port_paths) &&
-        !matchesAnyGlob(p, loaded.config.paths.shared_paths) &&
-        !matchesAnyGlob(p, loaded.config.paths.port_named_globs)
-      ) {
-        continue;
-      }
-      if (
-        matchesAnyGlob(p, loaded.config.paths.test_globs) ||
-        matchesAnyGlob(p, loaded.config.paths.fixture_globs)
-      ) {
-        continue;
-      }
-      const segs = p.split('/');
-      const gid = segs.length <= 1 ? 'dir:root' : segs.length === 2 ? `dir:${segs[0]}` : `dir:${segs[0]}/${segs[1]}`;
-      let set = groups.get(gid);
-      if (!set) {
-        set = new Set();
-        groups.set(gid, set);
-      }
-      set.add(p);
-    }
-  }
+  const plannedSlices = computeStaticPlannedSlices({
+    repoRoot,
+    loaded,
+    mergeBase,
+    trunkSha,
+    diffEntries,
+    trunkTree,
+  });
 
   const out: StatusSliceProgress[] = [];
-  for (const id of [...groups.keys()].sort()) {
-    const paths = [...groups.get(id)!].sort();
+  for (const slice of plannedSlices) {
+    const paths = [...new Set([...slice.files, ...slice.deleted_files])].sort();
     const unlanded: string[] = [];
     for (const p of paths) {
       if (!treeEntriesEqual(baseTree.get(p), trunkTree.get(p))) {
@@ -172,7 +250,7 @@ function computeSliceLandingProgress(
       }
     }
     out.push({
-      id,
+      id: slice.id,
       paths_checked: paths.length,
       landed: unlanded.length === 0,
       unlanded_paths: unlanded,
@@ -193,12 +271,10 @@ export interface RunStatusOpts {
 function computeRemainingGap(
   repoRoot: string,
   loaded: LoadedPortConfig,
-  mergeBase: string,
-  trunkSha: string,
+  diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
 ): StatusResult['gap'] {
-  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
   const gap: StatusResult['gap'] = {
     port_paths: { files: 0, source_lines: 0, total_lines: 0 },
     port_named_globs: { files: 0, source_lines: 0, total_lines: 0 },
@@ -248,9 +324,10 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const mergeBase = listMergeBases(repoRoot, loaded.baseSha, trunkSha)[0] ?? loaded.baseSha;
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
-  const gap = computeRemainingGap(repoRoot, loaded, mergeBase, trunkSha, baseTree, trunkTree);
+  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
+  const gap = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree);
 
-  const sliceProgress = computeSliceLandingProgress(loaded, baseTree, trunkTree);
+  const sliceProgress = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
   const slicesPlanned = sliceProgress.length;
   const slicesLanded = sliceProgress.filter((s) => s.landed).length;
   const totalGapSourceLines = gap.port_paths.source_lines + gap.port_named_globs.source_lines + gap.shared_paths.source_lines;
@@ -289,7 +366,7 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   }
   const syncOverdue = baseAhead > 0 && syncLagHours > loaded.limits.sync_hours;
 
-  const refFreshness = measureRefFreshness(repoRoot, loaded.baseRef, nowMs, loaded.limits.ref_stale_hours);
+  const refFreshness = measureRefFreshness(repoRoot, loaded.baseRef, loaded.baseSha, nowMs, loaded.limits.ref_stale_hours);
   const openInfo = resolveOpenSlices(repoRoot, loaded, {
     openPrsFile: opts.openPrsFile,
     openSourceMode: opts.openSourceMode,

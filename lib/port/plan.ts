@@ -12,6 +12,8 @@ import {
   matchesAnyGlob,
   revParse,
 } from './git';
+import { extractNameLevelDiffEdges, tarjanScc, topoOrderSccs } from './name-deps';
+import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
 import {
   PortError,
   type GitDiffEntry,
@@ -23,6 +25,7 @@ import {
   type PortPathsConfig,
   type SliceSpec,
   type SliceUnit,
+  type TreeEntry,
 } from './types';
 
 const DEFAULT_LOCKFILE_GLOBS = [
@@ -142,90 +145,6 @@ function matchMemberForFile(filePath: string, memberMap: readonly MemberMapEntry
   return null;
 }
 
-function tarjanScc(nodes: string[], deps: Map<string, Set<string>>): string[][] {
-  let index = 0;
-  const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
-  const stack: string[] = [];
-  const onStack = new Set<string>();
-  const sccs: string[][] = [];
-
-  const strongConnect = (v: string) => {
-    indices.set(v, index);
-    lowlink.set(v, index);
-    index++;
-    stack.push(v);
-    onStack.add(v);
-
-    const neighbors = [...(deps.get(v) ?? [])].sort();
-    for (const w of neighbors) {
-      if (!indices.has(w)) {
-        strongConnect(w);
-        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
-      } else if (onStack.has(w)) {
-        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
-      }
-    }
-
-    if (lowlink.get(v) === indices.get(v)) {
-      const comp: string[] = [];
-      while (true) {
-        const w = stack.pop()!;
-        onStack.delete(w);
-        comp.push(w);
-        if (w === v) break;
-      }
-      comp.sort();
-      sccs.push(comp);
-    }
-  };
-
-  for (const n of [...nodes].sort()) {
-    if (!indices.has(n)) strongConnect(n);
-  }
-  return sccs;
-}
-
-function topoOrderSccs(sccs: string[][], deps: Map<string, Set<string>>): string[][] {
-  const nodeToScc = new Map<string, number>();
-  sccs.forEach((comp, idx) => comp.forEach((n) => nodeToScc.set(n, idx)));
-  const sccDeps = sccs.map(() => new Set<number>());
-  const reverse = sccs.map(() => new Set<number>());
-  const inDegree = sccs.map(() => 0);
-
-  for (let i = 0; i < sccs.length; i++) {
-    for (const u of sccs[i]!) {
-      for (const dep of deps.get(u) ?? []) {
-        const j = nodeToScc.get(dep);
-        if (j !== undefined && j !== i && !sccDeps[i]!.has(j)) {
-          sccDeps[i]!.add(j);
-          reverse[j]!.add(i);
-          inDegree[i]!++;
-        }
-      }
-    }
-  }
-
-  const ready = sccs
-    .map((_, idx) => idx)
-    .filter((idx) => inDegree[idx] === 0)
-    .sort((a, b) => sccs[a]![0]!.localeCompare(sccs[b]![0]!));
-
-  const ordered: string[][] = [];
-  while (ready.length > 0) {
-    const cur = ready.shift()!;
-    ordered.push(sccs[cur]!);
-    for (const dependent of reverse[cur]!) {
-      inDegree[dependent]!--;
-      if (inDegree[dependent] === 0) {
-        ready.push(dependent);
-        ready.sort((a, b) => sccs[a]![0]!.localeCompare(sccs[b]![0]!));
-      }
-    }
-  }
-  return ordered;
-}
-
 function shellQuote(arg: string): string {
   if (/^[a-zA-Z0-9._/@:-]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, "'\\''")}'`;
@@ -255,29 +174,78 @@ function buildCutRecipe(
   ];
 }
 
-async function resolveAdapterDeps(
-  loaded: LoadedPortConfig,
-  repoRoot: string,
+function expandUnitIds(baseId: string, unitIds: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  if (unitIds.has(baseId)) out.push(baseId);
+  const strictId = baseId + ':strict';
+  if (unitIds.has(strictId)) out.push(strictId);
+  return out;
+}
+
+function collectStaticMemberEdges(
+  memberMap: readonly MemberMapEntry[],
   unitIds: ReadonlySet<string>,
-  opts: { allowRepoCommands: boolean; maxOutputBytes: number },
-): Promise<{ edges: Map<string, Set<string>>; mode: PlanResult['dep_order']; warning?: string }> {
+): { edges: Map<string, Set<string>>; count: number } {
   const edges = new Map<string, Set<string>>();
   for (const id of unitIds) edges.set(id, new Set());
-  let staticCount = 0;
-  for (const m of loaded.memberMap) {
-    if (!unitIds.has(m.id)) continue;
+  let count = 0;
+  for (const m of memberMap) {
+    const fromIds = expandUnitIds(m.id, unitIds);
+    if (fromIds.length === 0) continue;
     for (const dep of m.depends_on ?? []) {
-      if (unitIds.has(dep) && dep !== m.id) {
-        edges.get(m.id)!.add(dep);
-        staticCount++;
+      if (dep === m.id) continue;
+      for (const t of expandUnitIds(dep, unitIds)) {
+        for (const f of fromIds) {
+          if (f !== t && !edges.get(f)!.has(t)) {
+            edges.get(f)!.add(t);
+            count++;
+          }
+        }
       }
     }
   }
+  return { edges, count };
+}
 
+function mergeStaticAndNameDeps(
+  loaded: LoadedPortConfig,
+  repoRoot: string,
+  diffEntries: readonly GitDiffEntry[],
+  trunkTree: ReadonlyMap<string, TreeEntry>,
+  units: ReadonlyMap<string, SliceUnit>,
+): { edges: Map<string, Set<string>>; edgeCount: number } {
+  const unitIds = new Set(units.keys());
+  const { edges, count: memberCount } = collectStaticMemberEdges(loaded.memberMap, unitIds);
+  let edgeCount = memberCount;
+  const nameEdges = extractNameLevelDiffEdges({ repoRoot, diffEntries, trunkTree, units });
+  for (const [from, tos] of nameEdges) {
+    const bucket = edges.get(from);
+    if (!bucket) continue;
+    for (const to of tos) {
+      if (from !== to && unitIds.has(to) && !bucket.has(to)) {
+        bucket.add(to);
+        edgeCount++;
+      }
+    }
+  }
+  return { edges, edgeCount };
+}
+
+async function resolveAdapterDeps(
+  loaded: LoadedPortConfig,
+  repoRoot: string,
+  diffEntries: readonly GitDiffEntry[],
+  trunkTree: ReadonlyMap<string, TreeEntry>,
+  units: ReadonlyMap<string, SliceUnit>,
+  opts: { allowRepoCommands: boolean; maxOutputBytes: number },
+): Promise<{ edges: Map<string, Set<string>>; mode: PlanResult['dep_order']; warning?: string }> {
+  const unitIds = new Set(units.keys());
   const depsCmd = loaded.config.commands?.deps_cmd;
   if (!depsCmd) {
-    return { edges, mode: staticCount > 0 ? 'static' : 'none' };
+    const { edges, edgeCount } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
+    return { edges, mode: edgeCount > 0 ? 'static' : 'none' };
   }
+  const { edges } = collectStaticMemberEdges(loaded.memberMap, unitIds);
   if (!opts.allowRepoCommands) {
     return {
       edges,
@@ -301,28 +269,31 @@ async function resolveAdapterDeps(
   try {
     parsed = JSON.parse(run.stdoutRaw.toString('utf8'));
   } catch (err) {
-    throw new PortError('PORT_ADAPTER_FAILED', `commands.deps_cmd returned invalid JSON: ${(err as Error).message}`);
+    throw new PortError('PORT_ADAPTER_FAILED', 'commands.deps_cmd returned invalid JSON: ' + (err as Error).message);
   }
+  const addMappedEdge = (fromRaw: string, toRaw: string) => {
+    if (!fromRaw || !toRaw || fromRaw === toRaw) return;
+    for (const f of expandUnitIds(fromRaw, unitIds)) {
+      for (const t of expandUnitIds(toRaw, unitIds)) {
+        if (f !== t) edges.get(f)!.add(t);
+      }
+    }
+  };
   if (parsed && typeof parsed === 'object') {
     const rec = parsed as Record<string, unknown>;
     if (Array.isArray(rec.edges)) {
       for (const e of rec.edges) {
         if (e && typeof e === 'object') {
-          const from = String((e as Record<string, unknown>).from ?? '');
-          const to = String((e as Record<string, unknown>).to ?? '');
-          if (unitIds.has(from) && unitIds.has(to) && from !== to) edges.get(from)!.add(to);
+          addMappedEdge(String((e as Record<string, unknown>).from ?? ''), String((e as Record<string, unknown>).to ?? ''));
         }
       }
     }
     if (rec.nodes && typeof rec.nodes === 'object' && !Array.isArray(rec.nodes)) {
       for (const [id, info] of Object.entries(rec.nodes as Record<string, unknown>)) {
-        if (!unitIds.has(id) || !info || typeof info !== 'object') continue;
+        if (!info || typeof info !== 'object') continue;
         const depsArr = (info as Record<string, unknown>).depends_on;
         if (Array.isArray(depsArr)) {
-          for (const d of depsArr) {
-            const dep = String(d);
-            if (unitIds.has(dep) && dep !== id) edges.get(id)!.add(dep);
-          }
+          for (const d of depsArr) addMappedEdge(id, String(d));
         }
       }
     }
@@ -330,33 +301,78 @@ async function resolveAdapterDeps(
   return { edges, mode: 'full' };
 }
 
-function findParityFilesForUnit(
-  unit: SliceUnit,
-  memberMap: readonly MemberMapEntry[],
-  allCiParityFiles: readonly string[],
-  changedParityFiles: ReadonlySet<string>,
-): string[] {
-  const matched = new Set<string>();
-  const baseUnitId = unit.id.endsWith(':strict') ? unit.id.slice(0, -':strict'.length) : unit.id;
-  const member = memberMap.find((m) => m.id === baseUnitId);
-  if (member?.parity_files) {
-    for (const pf of member.parity_files) {
-      if (allCiParityFiles.length === 0 || allCiParityFiles.includes(pf) || changedParityFiles.has(pf)) {
-        matched.add(pf);
+function buildUnitFromClassified(unitId: string, items: readonly ClassifiedFile[], strict: boolean): SliceUnit {
+  const unit: SliceUnit = {
+    id: unitId,
+    files: [],
+    deleted_files: [],
+    source_lines: 0,
+    excluded_lines: 0,
+    strict,
+    strict_reasons: [],
+    depends_on: [],
+    parity_files: [],
+  };
+  for (const cls of items) {
+    const entry = cls.entry;
+    if (entry.status === 'D') {
+      unit.deleted_files.push(entry.path);
+    } else {
+      unit.files.push(entry.path);
+      if (entry.status.startsWith('R') && entry.oldPath && entry.oldPath !== entry.path) {
+        unit.deleted_files.push(entry.oldPath);
+      }
+    }
+    if (cls.countedSource) unit.source_lines += cls.lines;
+    else if (cls.excluded) unit.excluded_lines += cls.lines;
+    if (cls.strict) {
+      unit.strict = true;
+      for (const r of cls.strictReasons) {
+        if (!unit.strict_reasons.includes(r)) unit.strict_reasons.push(r);
       }
     }
   }
-  for (const f of unit.files) {
-    if (changedParityFiles.has(f)) matched.add(f);
+  unit.files.sort();
+  unit.deleted_files.sort();
+  return unit;
+}
+
+function subdivideAutoBucket(
+  items: readonly ClassifiedFile[],
+  depth: number,
+  cap: number,
+  strictSuffix: string,
+  out: Map<string, SliceUnit>,
+): void {
+  const buckets = new Map<string, ClassifiedFile[]>();
+  for (const cls of items) {
+    const segs = cls.entry.path.split('/');
+    const key =
+      segs.length <= depth || depth > 16
+        ? 'file:' + cls.entry.path + strictSuffix
+        : 'dir:' + segs.slice(0, depth).join('/') + strictSuffix;
+    let arr = buckets.get(key);
+    if (!arr) {
+      arr = [];
+      buckets.set(key, arr);
+    }
+    arr.push(cls);
   }
-  if (matched.size === 0 && member === undefined) {
-    const prefix = unit.id.startsWith('dir:') ? unit.id.slice(4) : unit.id;
-    const stem = prefix.split('/').pop() ?? '';
-    for (const pf of allCiParityFiles) {
-      if (stem && pf.toLowerCase().includes(stem.toLowerCase())) matched.add(pf);
+  for (const [key, bucket] of buckets) {
+    const lines = bucket.reduce((s, c) => s + (c.countedSource ? c.lines : 0), 0);
+    if (lines > cap && bucket.length > 1) {
+      if (buckets.size === 1 && depth > 16) {
+        for (const c of bucket) {
+          const fk = 'file:' + c.entry.path + strictSuffix;
+          out.set(fk, buildUnitFromClassified(fk, [c], strictSuffix.length > 0));
+        }
+      } else {
+        subdivideAutoBucket(bucket, depth + 1, cap, strictSuffix, out);
+      }
+    } else {
+      out.set(key, buildUnitFromClassified(key, bucket, strictSuffix.length > 0));
     }
   }
-  return [...matched].sort();
 }
 
 function collectSliceUnits(
@@ -364,33 +380,58 @@ function collectSliceUnits(
   diffEntries: readonly GitDiffEntry[],
   loaded: LoadedPortConfig,
   lineMode: LineCountMode,
-  allCiParityFiles: readonly string[],
   changedParityFiles: ReadonlySet<string>,
-): { units: Map<string, SliceUnit>; uncountableSources: string[]; totalSourceLines: number; totalExcludedLines: number } {
+  cap: number,
+): {
+  units: Map<string, SliceUnit>;
+  floatingTests: Map<string, ClassifiedFile>;
+  uncountableSources: string[];
+  totalSourceLines: number;
+  totalExcludedLines: number;
+} {
   const units = new Map<string, SliceUnit>();
+  const autoEntries = new Map<string, ClassifiedFile[]>();
+  const floatingTests = new Map<string, ClassifiedFile>();
   const uncountableSources: string[] = [];
   let totalSourceLines = 0;
   let totalExcludedLines = 0;
   const countLines = (oid: string) => countBlobLines(repoRoot, oid);
+  const explicitMemberParity = new Set(loaded.memberMap.flatMap((m) => m.parity_files ?? []));
 
   for (const entry of diffEntries) {
     const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
     if (cls.countedSource) totalSourceLines += cls.lines;
     else if (cls.excluded) totalExcludedLines += cls.lines;
+
     const member =
       matchMemberForFile(entry.path, loaded.memberMap) ??
       (entry.oldPath && entry.status.startsWith('R') ? matchMemberForFile(entry.oldPath, loaded.memberMap) : null);
+    const isTest = matchesAnyGlob(entry.path, loaded.config.paths.test_globs);
+    const isParityOrDeclared = changedParityFiles.has(entry.path) || explicitMemberParity.has(entry.path);
+    if (!member && !cls.strict && !cls.countedSource && (isTest || isParityOrDeclared)) {
+      floatingTests.set(entry.path, cls);
+      continue;
+    }
+
     const carryExcluded =
       cls.excluded &&
       (Boolean(member) ||
         matchesAnyGlob(entry.path, loaded.config.paths.port_paths) ||
         matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs));
-    if (!cls.countedSource && !cls.strict && !changedParityFiles.has(entry.path) && !carryExcluded) continue;
+    if (!cls.countedSource && !cls.strict && !isParityOrDeclared && !carryExcluded) continue;
 
     const baseUnitId = member ? member.id : directoryGroupId(entry.path);
     const splitStrict = cls.strict && !member?.strict;
-    const unitId = splitStrict ? `${baseUnitId}:strict` : baseUnitId;
+    const unitId = splitStrict ? baseUnitId + ':strict' : baseUnitId;
+    if (!member) {
+      let arr = autoEntries.get(unitId);
+      if (!arr) {
+        arr = [];
+        autoEntries.set(unitId, arr);
+      }
+      arr.push(cls);
+    }
     let unit = units.get(unitId);
     if (!unit) {
       unit = {
@@ -423,12 +464,31 @@ function collectSliceUnits(
       }
     }
   }
+
+  // Recursively subdivide oversized auto-grouped directory units into subdirs and individual files.
+  for (const [unitId, items] of autoEntries) {
+    const unit = units.get(unitId);
+    if (!unit || unit.source_lines <= cap || items.length <= 1) continue;
+    units.delete(unitId);
+    const strictSuffix = unitId.endsWith(':strict') ? ':strict' : '';
+    const subUnits = new Map<string, SliceUnit>();
+    subdivideAutoBucket(items, 3, cap, strictSuffix, subUnits);
+    for (const [subId, subUnit] of subUnits) units.set(subId, subUnit);
+  }
+
   for (const u of units.values()) {
     u.files.sort();
     u.deleted_files.sort();
-    u.parity_files = findParityFilesForUnit(u, loaded.memberMap, allCiParityFiles, changedParityFiles);
   }
-  return { units, uncountableSources, totalSourceLines, totalExcludedLines };
+  return { units, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines };
+}
+
+function toFloatingMeta(floatingTests: ReadonlyMap<string, ClassifiedFile>): Map<string, FloatingTestMeta> {
+  const out = new Map<string, FloatingTestMeta>();
+  for (const [p, cls] of floatingTests) {
+    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, status: cls.entry.status, lines: cls.lines });
+  }
+  return out;
 }
 
 function packSccsIntoSlices(
@@ -452,7 +512,7 @@ function packSccsIntoSlices(
         members: comp,
         source_lines: compLines,
         cap_source_lines: cap,
-        cycle_break: { from, to, suggestion: `extract a thin shared interface between "${from}" and "${to}" to break the cycle before slicing` },
+        cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the cycle before slicing' },
       });
     } else if (comp.length === 1 && compLines > cap) {
       oversizedUnits.push({ id: comp[0]!, source_lines: compLines, cap_source_lines: cap });
@@ -473,7 +533,7 @@ function packSccsIntoSlices(
   const flushSlice = () => {
     if (curMembers.length === 0) return;
     const idx = slices.length + 1;
-    const id = `slice-${String(idx).padStart(2, '0')}`;
+    const id = 'slice-' + String(idx).padStart(2, '0');
     const depSliceSet = new Set<string>();
     for (const m of curMembers) {
       for (const dep of edges.get(m) ?? []) {
@@ -512,6 +572,42 @@ function packSccsIntoSlices(
   return { slices, oversizedUnits, oversizedSccs };
 }
 
+export function computeStaticPlannedSlices(opts: {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  mergeBase: string;
+  trunkSha: string;
+  diffEntries: readonly GitDiffEntry[];
+  trunkTree: ReadonlyMap<string, TreeEntry>;
+}): SliceSpec[] {
+  const { repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree } = opts;
+  const cap = loaded.limits.cap_source_lines;
+  const lineMode = loaded.limits.line_count_mode;
+  const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
+  const allCiParityFiles = ciParityGlobs.length > 0
+    ? [...trunkTree.keys()].filter((p) => matchesAnyGlob(p, ciParityGlobs)).sort()
+    : [];
+  const changedParityFiles = new Set(
+    diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)),
+  );
+  const { units, floatingTests } = collectSliceUnits(
+    repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
+  );
+  const { edges } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
+  const sccs = topoOrderSccs(tarjanScc([...units.keys()], edges), edges);
+  const cutMode: SliceSpec['cut_mode'] = isAncestor(repoRoot, loaded.baseSha, trunkSha)
+    ? 'base_ancestor_of_trunk'
+    : 'diverged_3way';
+  const { slices } = packSccsIntoSlices(sccs, units, edges, cap, cutMode, mergeBase, trunkSha);
+  attachTestsToPlannedSlices({
+    repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
+    ciGlobs: ciParityGlobs, floatingTests: toFloatingMeta(floatingTests), trunkTree, allCiParityFiles,
+    changedParityFiles, cap, cutMode,
+    buildCut: (present, deleted) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted),
+  });
+  return slices;
+}
+
 export interface RunPlanOpts {
   repoRoot: string;
   loaded: LoadedPortConfig;
@@ -529,7 +625,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   if (mergeBases.length === 0) {
     throw new PortError(
       'PORT_SHALLOW_CLONE',
-      `no common merge-base found between ${loaded.baseRef} (${loaded.baseSha.slice(0, 12)}) and ${loaded.trunkRef} (${trunkSha.slice(0, 12)}); fetch full history before running plan`,
+      'no common merge-base found between ' + loaded.baseRef + ' (' + loaded.baseSha.slice(0, 12) + ') and ' + loaded.trunkRef + ' (' + trunkSha.slice(0, 12) + '); fetch full history before running plan',
     );
   }
   const mergeBase = mergeBases[0]!;
@@ -549,20 +645,25 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)),
   );
 
-  const { units, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
-    repoRoot, diffEntries, loaded, lineMode, allCiParityFiles, changedParityFiles,
+  const { units, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
+    repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const unitIds = new Set(units.keys());
-  const depRes = await resolveAdapterDeps(loaded, repoRoot, unitIds, {
+  const depRes = await resolveAdapterDeps(loaded, repoRoot, diffEntries, trunkTree, units, {
     allowRepoCommands: Boolean(opts.allowRepoCommands),
     maxOutputBytes,
   });
   if (depRes.warning) loaded.warnings.push(depRes.warning);
 
-  const sccs = topoOrderSccs(tarjanScc([...unitIds], depRes.edges), depRes.edges);
+  const sccs = topoOrderSccs(tarjanScc([...units.keys()], depRes.edges), depRes.edges);
   const { slices, oversizedUnits, oversizedSccs } = packSccsIntoSlices(
     sccs, units, depRes.edges, cap, cutMode, mergeBase, trunkSha,
   );
+  attachTestsToPlannedSlices({
+    repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
+    ciGlobs: ciParityGlobs, floatingTests: toFloatingMeta(floatingTests), trunkTree, allCiParityFiles,
+    changedParityFiles, cap, cutMode,
+    buildCut: (present, deleted) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted),
+  });
 
   const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
   const missingParitySlices = requireParity
@@ -599,28 +700,28 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   if (uncountableSources.length > 0) {
     throw new PortError(
       'PORT_SLICE_UNCOUNTABLE_SOURCE',
-      `uncountable binary source file(s): ${uncountableSources.join(', ')}`,
+      'uncountable binary source file(s): ' + uncountableSources.join(', '),
       { gateResult: result },
     );
   }
   if (oversizedSccs.length > 0) {
     throw new PortError(
       'PORT_SLICE_SCC_OVERSIZED',
-      `${oversizedSccs.length} dependency cycle(s) exceed ${cap} source lines`,
+      oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines',
       { gateResult: result },
     );
   }
   if (oversizedUnits.length > 0) {
     throw new PortError(
       'PORT_SLICE_OVERSIZED',
-      `${oversizedUnits.map((u) => `${u.id}=${u.source_lines}`).join(', ')} exceed cap ${cap}`,
+      oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap,
       { gateResult: result },
     );
   }
   if (missingParitySlices.length > 0) {
     throw new PortError(
       'PORT_SLICE_MISSING_PARITY',
-      `slice(s) missing CI-run parity files: ${missingParitySlices.join(', ')}`,
+      'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '),
       { gateResult: result },
     );
   }

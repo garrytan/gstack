@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { extractCaughtBy } from '../lib/port/audit';
 import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice';
 import { assertSafeCandidateCiEvent, redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
 import { globMatch } from '../lib/port/git';
@@ -2071,4 +2072,465 @@ test('parses valid json', () => {
     expect(schedYml).toContain('.base_branch');
     expect(schedYml).toContain('steps.refs.outputs.base');
   }, 30_000);
+  test('plan preserves inbound and outbound depends_on across split :strict members (2-file migration repro)', () => {
+    // Exact 2-file repro: empty main base; port/main adds src/zlib.ts (10 exports) and src/migrations/up.ts importing zz_1
+    const { repo, stateRoot } = initBaseRepo();
+    git(repo, ['checkout', '-q', '-b', 'port/main']);
+    const zlibExports = Array.from({ length: 10 }, (_, i) => 'export function zz_' + (i + 1) + '(): number { return ' + (i + 1) + '; }').join('\n') + '\n';
+    writeFileRel(repo, 'src/zlib.ts', zlibExports);
+    writeFileRel(repo, 'src/migrations/up.ts', "import { zz_1 } from '../zlib.ts';\nexport const migrated = zz_1();\n");
+    writeFileRel(repo, '.gstack/members.json', JSON.stringify([
+      { id: 'zlib', paths: ['src/zlib.ts'] },
+      { id: 'up', paths: ['src/migrations/up.ts'], depends_on: ['zlib'] },
+    ], null, 2));
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map_file: '.gstack/members.json',
+    }, null, 2));
+    commitAll(repo, 'add zlib and migration');
+
+    const res = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--trust', 'worktree', '--json'], { cwd: repo, stateRoot });
+    expect(res.status).toBe(0);
+    const plan = JSON.parse(res.stdout).result as {
+      dep_order: string;
+      slices: Array<{ id: string; members: string[]; strict: boolean; depends_on_slices: string[] }>;
+    };
+    expect(plan.dep_order).toBe('static');
+    const zlibIdx = plan.slices.findIndex((s) => s.members.includes('zlib'));
+    const upIdx = plan.slices.findIndex((s) => s.members.includes('up:strict'));
+    expect(zlibIdx).toBeGreaterThanOrEqual(0);
+    expect(upIdx).toBeGreaterThan(zlibIdx);
+    expect(plan.slices[upIdx]!.strict).toBe(true);
+    expect(plan.slices[upIdx]!.depends_on_slices).toContain(plan.slices[zlibIdx]!.id);
+
+    // Inbound edge into a split :strict member with zero code imports (alphabetically earlier 'aaa' depends_on 'mig')
+    const inRepo = initBaseRepo();
+    git(inRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(inRepo.repo, 'src/aaa.ts', 'export const a = 1;\n');
+    writeFileRel(inRepo.repo, 'src/migrations/001.sql', 'CREATE TABLE items(id INT);\n');
+    writeFileRel(inRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map: [
+        { id: 'aaa', paths: ['src/aaa.ts'], depends_on: ['mig'] },
+        { id: 'mig', paths: ['src/migrations/**'] },
+      ],
+    }));
+    commitAll(inRepo.repo, 'inbound dep on split strict migration');
+
+    const inRes = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--trust', 'worktree', '--json'], {
+      cwd: inRepo.repo,
+      stateRoot: inRepo.stateRoot,
+    });
+    expect(inRes.status).toBe(0);
+    const inPlan = JSON.parse(inRes.stdout).result as {
+      dep_order: string;
+      slices: Array<{ id: string; members: string[]; depends_on_slices: string[] }>;
+    };
+    expect(inPlan.dep_order).toBe('static');
+    const migIdx = inPlan.slices.findIndex((s) => s.members.includes('mig:strict'));
+    const aaaIdx = inPlan.slices.findIndex((s) => s.members.includes('aaa'));
+    expect(migIdx).toBeGreaterThanOrEqual(0);
+    expect(aaaIdx).toBeGreaterThan(migIdx);
+    expect(inPlan.slices[aaaIdx]!.depends_on_slices).toContain(inPlan.slices[migIdx]!.id);
+  });
+
+  test('plan and check-slice share import-based test attachment, preserve strict parity tests, and chunk unattached tests', () => {
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: {
+        port_paths: ['src/**', 'rust/**'],
+        test_globs: ['tests/**/*.test.ts', 'rust/tests/*.rs'],
+      },
+      limits: { cap_source_lines: 25 },
+      ci_parity: { globs: ['tests/**/*.test.ts', 'rust/tests/*.rs'], require_per_slice: true },
+      member_map: [
+        { id: 'link-reads', paths: ['src/link-reads.ts'] },
+        { id: 'other', paths: ['src/other.ts'] },
+        { id: 'mig', paths: ['src/migrations/up.ts'], strict: true, parity_files: ['tests/mig-parity.test.ts'] },
+        { id: 'rust-codec', paths: ['rust/src/**'] },
+      ],
+    }));
+    commitAll(repo, 'base config');
+
+    git(repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(repo, 'src/link-reads.ts', 'export function readLink(id: string): string { return id; }\n' + linesOf('lr', 20));
+    writeFileRel(repo, 'src/other.ts', 'export function otherFn(): number { return 42; }\n' + linesOf('oth', 20));
+    writeFileRel(repo, 'src/migrations/up.ts', 'export const MIG_VERSION = 1;\n');
+    writeFileRel(repo, 'rust/src/lib.rs', 'pub mod codec;\n');
+    writeFileRel(repo, 'rust/src/codec.rs', 'pub fn encode(v: i32) -> i32 { v + 1 }\n' + linesOf('rc', 18));
+    // Test filename stem differs from link-reads.ts, attached purely via static import!
+    writeFileRel(repo, 'tests/link-read-options.test.ts', "import { readLink } from '../src/link-reads.ts';\nexport const ok = readLink('x');\n");
+    writeFileRel(repo, 'tests/other.test.ts', "import { otherFn } from '../src/other.ts';\nexport const ok = otherFn();\n");
+    // Strict member parity test outside member.paths
+    writeFileRel(repo, 'tests/mig-parity.test.ts', 'export const migCheck = true;\n');
+    // Rust integration test importing crate::codec
+    writeFileRel(repo, 'rust/tests/codec_int.rs', 'use crate::codec::encode;\nfn check() { let _ = encode(1); }\n');
+    // Truly unattached test files exceeding cap (20 + 20 > 25) -> chunked into 2 test-only slices
+    writeFileRel(repo, 'tests/unattached-a.test.ts', linesOf('ua', 20));
+    writeFileRel(repo, 'tests/unattached-b.test.ts', linesOf('ub', 20));
+    commitAll(repo, 'trunk sources and tests');
+
+    const planRes = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: repo, stateRoot });
+    expect(planRes.status).toBe(0);
+    const plan = JSON.parse(planRes.stdout).result as {
+      missing_parity_slices: string[];
+      slices: Array<{ id: string; members: string[]; files: string[]; parity_files: string[]; strict: boolean; source_lines: number; excluded_lines: number }>;
+    };
+    expect(plan.missing_parity_slices).toEqual([]);
+
+    const lrSlice = plan.slices.find((s) => s.files.includes('src/link-reads.ts'));
+    expect(lrSlice).toBeDefined();
+    expect(lrSlice!.files).toContain('tests/link-read-options.test.ts');
+    expect(lrSlice!.parity_files).toContain('tests/link-read-options.test.ts');
+
+    const migSlice = plan.slices.find((s) => s.members.includes('mig'));
+    expect(migSlice).toBeDefined();
+    expect(migSlice!.strict).toBe(true);
+    expect(migSlice!.files).toContain('tests/mig-parity.test.ts');
+    expect(migSlice!.parity_files).toContain('tests/mig-parity.test.ts');
+
+    const rustSlice = plan.slices.find((s) => s.files.includes('rust/src/codec.rs'));
+    expect(rustSlice).toBeDefined();
+    expect(rustSlice!.files).toContain('rust/tests/codec_int.rs');
+    expect(rustSlice!.parity_files).toContain('rust/tests/codec_int.rs');
+
+    const unattachedSlices = plan.slices.filter((s) => s.source_lines === 0);
+    expect(unattachedSlices.length).toBe(2);
+    expect(unattachedSlices.every((s) => s.excluded_lines <= 25)).toBe(true);
+
+    // Cut the link-reads slice and verify check-slice agrees on tests/link-read-options.test.ts
+    git(repo, ['checkout', '-q', '-b', 'slice/link-reads', 'main']);
+    git(repo, ['restore', '--source=port/main', '--staged', '--worktree', '--', ...lrSlice!.files]);
+    commitAll(repo, 'cut link-reads slice');
+    const chkCut = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(chkCut.status).toBe(0);
+    expect(JSON.parse(chkCut.stdout).result.required_parity_files).toContain('tests/link-read-options.test.ts');
+
+    // Cut the strict mig slice (with its external parity test) -> passes check-slice without PORT_SLICE_STRICT_MIXED
+    git(repo, ['checkout', '-q', '-b', 'slice/mig', 'main']);
+    git(repo, ['restore', '--source=port/main', '--staged', '--worktree', '--', ...migSlice!.files]);
+    commitAll(repo, 'cut strict mig slice');
+    const chkMig = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(chkMig.status).toBe(0);
+    const migChkJ = JSON.parse(chkMig.stdout).result;
+    expect(migChkJ.strict).toBe(true);
+    expect(migChkJ.required_parity_files).toContain('tests/mig-parity.test.ts');
+
+    // Also verify check-slice finds unchanged tests/link-read-options.test.ts via import analysis when PR touches only src/link-reads.ts
+    git(repo, ['checkout', '-q', 'main']);
+    writeFileRel(repo, 'tests/link-read-options.test.ts', "import { readLink } from '../src/link-reads.ts';\nexport const ok = readLink('x');\n");
+    commitAll(repo, 'pre-existing parity test on main');
+    git(repo, ['checkout', '-q', '-b', 'slice/link-reads-only']);
+    writeFileRel(repo, 'src/link-reads.ts', 'export function readLink(id: string): string { return id.trim(); }\n');
+    commitAll(repo, 'change only src/link-reads.ts');
+    const chkUnchangedTest = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(chkUnchangedTest.status).toBe(0);
+    expect(JSON.parse(chkUnchangedTest.stdout).result.required_parity_files).toContain('tests/link-read-options.test.ts');
+  });
+
+  test('init-config --detect resolves origin/<trunk>, excludes docs, keeps all code roots, populates test_globs, and member_map_file supports >256KiB up to 4MiB', () => {
+    const upstream = initBaseRepo();
+    writeFileRel(upstream.repo, '.github/workflows/ci.yml', 'name: ci\n');
+    commitAll(upstream.repo, 'base ci');
+    git(upstream.repo, ['checkout', '-q', '-b', 'port/main']);
+    // Docs have more lines than rust/**, yet docs must be excluded and both src/** + rust/** selected!
+    writeFileRel(upstream.repo, 'docs/architecture.md', linesOf('doc', 500));
+    writeFileRel(upstream.repo, 'src/docs/guide.md', linesOf('nesteddoc', 300));
+    writeFileRel(upstream.repo, 'README.md', linesOf('readme', 200));
+    writeFileRel(upstream.repo, 'src/app.ts', linesOf('src', 1200));
+    writeFileRel(upstream.repo, 'rust/src/lib.rs', linesOf('rs', 150));
+    writeFileRel(upstream.repo, 'tests/app.test.ts', 'export const t = 1;\n');
+    writeFileRel(upstream.repo, 'tests/helpers/setup.ts', 'export const helper = 1;\n');
+    writeFileRel(upstream.repo, 'src/__tests__/util.test.ts', 'export const u = 1;\n');
+    commitAll(upstream.repo, 'multi-language port additions');
+    git(upstream.repo, ['checkout', '-q', 'main']);
+
+    // Clone only main (no local port/main branch — only origin/port/main exists!)
+    const cloneParent = makeTempDir('gstack-port-detect-');
+    const cloneDir = path.join(cloneParent, 'clone');
+    const stateRoot = makeTempDir('gstack-port-detect-state-');
+    git(cloneParent, ['clone', '-q', upstream.repo, cloneDir]);
+    expect(git(cloneDir, ['branch', '--list', 'port/main'])).toBe('');
+
+    const det = runPort(['init-config', '--detect', '--base', 'main', '--trunk', 'port/main', '--json'], {
+      cwd: cloneDir,
+      stateRoot,
+    });
+    expect(det.status).toBe(0);
+    const detCfg = JSON.parse(det.stdout).result.config as {
+      paths: { port_paths: string[]; test_globs?: string[] };
+      ci_parity?: { globs: string[] };
+    };
+    expect(detCfg.paths.port_paths).toContain('src/**');
+    expect(detCfg.paths.port_paths).toContain('rust/**');
+    expect(detCfg.paths.port_paths).not.toContain('docs/**');
+    expect(detCfg.paths.test_globs).toBeDefined();
+    expect(detCfg.paths.test_globs).toContain('tests/**');
+    expect(detCfg.paths.test_globs).toContain('**/*.test.*');
+    expect(detCfg.paths.test_globs).toContain('**/__tests__/**');
+    expect(detCfg.ci_parity?.globs).toContain('tests/**/*.test.*');
+    expect(detCfg.ci_parity?.globs).not.toContain('tests/**/*.ts');
+
+    // External member_map_file > 256 KiB (e.g. ~380 KiB) loads cleanly in both worktree and base trust modes,
+    // while .gstack/port.json > 256 KiB stays rejected.
+    const bigRepo = initBaseRepo();
+    const bigMembers = Array.from({ length: 3000 }, (_, i) => ({
+      id: 'mod-' + String(i).padStart(4, '0'),
+      paths: ['src/generated/module_' + String(i).padStart(4, '0') + '.ts'],
+      description: 'Generated migration unit entry for module number ' + i + ' padding-for-size-check',
+    }));
+    const bigMapJson = JSON.stringify(bigMembers);
+    expect(Buffer.byteLength(bigMapJson, 'utf8')).toBeGreaterThan(256 * 1024);
+    expect(Buffer.byteLength(bigMapJson, 'utf8')).toBeLessThan(4 * 1024 * 1024);
+    writeFileRel(bigRepo.repo, '.gstack/members.json', bigMapJson);
+    writeFileRel(bigRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map_file: '.gstack/members.json',
+    }));
+    commitAll(bigRepo.repo, 'base with >256KiB member_map_file');
+    git(bigRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(bigRepo.repo, 'src/generated/module_0001.ts', 'export const v = 1;\n');
+    commitAll(bigRepo.repo, 'add one generated module');
+
+    const basePlan = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--trust', 'base', '--json'], {
+      cwd: bigRepo.repo,
+      stateRoot: bigRepo.stateRoot,
+    });
+    expect(basePlan.status).toBe(0);
+    const wtPlan = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--trust', 'worktree', '--json'], {
+      cwd: bigRepo.repo,
+      stateRoot: bigRepo.stateRoot,
+    });
+    expect(wtPlan.status).toBe(0);
+
+    // .gstack/port.json itself stays capped at 256 KiB
+    writeFileRel(bigRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      member_map: bigMembers,
+    }));
+    const oversizedCfg = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--trust', 'worktree', '--json'], {
+      cwd: bigRepo.repo,
+      stateRoot: bigRepo.stateRoot,
+    });
+    expect(oversizedCfg.status).toBe(2);
+    expect(JSON.parse(oversizedCfg.stdout).error.code).toBe('PORT_CONFIG_INVALID');
+  });
+
+  test('plan auto-subdivides oversized directories and orders TS/JS + Rust units via built-in name-level diff edges without false whole-file cycles', () => {
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**', 'crates/**'] },
+      limits: { cap_source_lines: 35 },
+    }));
+    // Pre-existing mutual whole-file cycle between src/mod-a.ts and src/mod-b.ts on main!
+    writeFileRel(repo, 'src/mod-a.ts', "import { stableB } from './mod-b.ts';\nexport function stableA(): number { return stableB(); }\n");
+    writeFileRel(repo, 'src/mod-b.ts', "import { stableA } from './mod-a.ts';\nexport function stableB(): number { return typeof stableA === 'function' ? 1 : 0; }\n");
+    writeFileRel(repo, 'crates/eng/src/lib.rs', 'pub mod alpha;\npub mod zebra;\n');
+    commitAll(repo, 'base with pre-existing mutual imports');
+
+    git(repo, ['checkout', '-q', '-b', 'port/main']);
+    // Trunk adds freshB to mod-b.ts (stableB unchanged) and calls freshB from mod-a.ts (stableA unchanged).
+    // Combined dir:src is > 35 lines -> auto-subdivides into file:src/mod-a.ts and file:src/mod-b.ts.
+    // Name-level diff edges produce ONLY mod-a -> mod-b (acyclic DAG, NOT an oversized cycle!).
+    writeFileRel(
+      repo,
+      'src/mod-b.ts',
+      "import { stableA } from './mod-a.ts';\nexport function stableB(): number { return typeof stableA === 'function' ? 1 : 0; }\n" +
+        'export function freshB(): number {\n' +
+        linesOf('fb', 20) +
+        '  return 7;\n}\n',
+    );
+    writeFileRel(
+      repo,
+      'src/mod-a.ts',
+      "import { stableB, freshB } from './mod-b.ts';\nexport function stableA(): number { return stableB(); }\n" +
+        'export function useFresh(): number {\n' +
+        linesOf('ua', 20) +
+        '  return freshB();\n}\n',
+    );
+    // Rust name-level diff edge: alpha.rs uses crate::zebra::new_fn (even though alpha < zebra alphabetically!)
+    writeFileRel(repo, 'crates/eng/src/zebra.rs', 'pub fn new_fn() -> i32 {\n' + linesOf('zb', 20) + '  1\n}\n');
+    writeFileRel(repo, 'crates/eng/src/alpha.rs', 'use crate::zebra::new_fn;\npub fn call_new() -> i32 {\n' + linesOf('al', 20) + '  new_fn()\n}\n');
+    commitAll(repo, 'add name-level diff deps across TS and Rust');
+
+    const res = runPort(['plan', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: repo, stateRoot });
+    expect(res.status).toBe(0);
+    const plan = JSON.parse(res.stdout).result as {
+      dep_order: string;
+      oversized_units: unknown[];
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(plan.dep_order).toBe('static');
+    expect(plan.oversized_units).toEqual([]);
+    expect(plan.oversized_sccs).toEqual([]);
+
+    const modBIdx = plan.slices.findIndex((s) => s.files.includes('src/mod-b.ts'));
+    const modAIdx = plan.slices.findIndex((s) => s.files.includes('src/mod-a.ts'));
+    expect(modBIdx).toBeGreaterThanOrEqual(0);
+    expect(modAIdx).toBeGreaterThan(modBIdx);
+    expect(plan.slices[modAIdx]!.depends_on_slices).toContain(plan.slices[modBIdx]!.id);
+
+    const zebraIdx = plan.slices.findIndex((s) => s.files.includes('crates/eng/src/zebra.rs'));
+    const alphaIdx = plan.slices.findIndex((s) => s.files.includes('crates/eng/src/alpha.rs'));
+    expect(zebraIdx).toBeGreaterThanOrEqual(0);
+    expect(alphaIdx).toBeGreaterThan(zebraIdx);
+    expect(plan.slices[alphaIdx]!.depends_on_slices).toContain(plan.slices[zebraIdx]!.id);
+  });
+
+  test('audit caught_by reports failing test file (not passing first file), and status reports planned slice count and packed-refs freshness', () => {
+    // 1. Unit tests of extractCaughtBy across Bun, Jest/Vitest, pytest, and cargo test
+    expect(extractCaughtBy('tests/jobs-health.test.ts:\n(pass) health ok [1.00ms]\n\ntests/links.test.ts:\n(fail) resolves links [2.00ms]\nerror: expect(1).toBe(2)\n')).toBe('tests/links.test.ts');
+    expect(extractCaughtBy('PASS tests/jobs-health.test.ts\nFAIL tests/links.test.ts\n  × resolves links\n')).toBe('tests/links.test.ts');
+    expect(extractCaughtBy('tests/test_jobs_health.py .\ntests/test_links.py F\nFAILED tests/test_links.py::test_read - AssertionError\n')).toBe('tests/test_links.py');
+    expect(extractCaughtBy('Running tests/jobs_health.rs (target/debug/deps/jh)\nRunning tests/links.rs (target/debug/deps/ln)\nrunning 1 test\ntest ok_case ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\nrunning 1 test\ntest fail_case ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n')).toBe('tests/links.rs');
+
+    // 2. End-to-end audit where jobs-health.test.ts passes first and links.test.ts fails second -> caught_by === tests/links.test.ts
+    const audRepo = initBaseRepo();
+    writeFileRel(audRepo.repo, 'src/links.ts', 'export function resolveLink(x: number): number { return x + 1; }\n');
+    writeFileRel(audRepo.repo, 'tests/jobs-health.test.ts', 'import { expect, test } from "bun:test";\ntest("health ok", () => { expect(true).toBe(true); });\n');
+    writeFileRel(audRepo.repo, 'tests/links.test.ts', 'import { expect, test } from "bun:test";\nimport { resolveLink } from "../src/links.ts";\ntest("links ok", () => { expect(resolveLink(1)).toBe(2); });\n');
+    writeFileRel(audRepo.repo, '.gstack/mutants.json', JSON.stringify({
+      mutants: [{ id: 'm-links-offbyone', file: 'src/links.ts', find: 'return x + 1;', replace: 'return x + 2;' }],
+    }));
+    writeFileRel(audRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'], test_globs: ['tests/**'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      audit: { mutants_file: '.gstack/mutants.json' },
+      commands: {
+        parity_test_cmd: { argv: ['bun', 'test', '{files}'] },
+      },
+    }));
+    commitAll(audRepo.repo, 'audit caught_by repro');
+    const audRes = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: audRepo.repo, stateRoot: audRepo.stateRoot });
+    expect(audRes.status).toBe(0);
+    const audJ = JSON.parse(audRes.stdout).result as { verdicts: Array<{ id: string; status: string; caught_by?: string }> };
+    expect(audJ.verdicts[0]!.status).toBe('caught');
+    expect(audJ.verdicts[0]!.caught_by).toBe('tests/links.test.ts');
+
+    // 3. Status reports planned slice count (2 slices) instead of raw member_map count (10 entries),
+    //    and drops unlanded_slices to 1 when slice 1 lands.
+    const stRepo = initBaseRepo();
+    const tenMembers = Array.from({ length: 10 }, (_, i) => ({
+      id: 'm' + String(i).padStart(2, '0'),
+      paths: ['src/m' + String(i).padStart(2, '0') + '.ts'],
+    }));
+    writeFileRel(stRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      limits: { cap_source_lines: 50 },
+      member_map: tenMembers,
+    }));
+    commitAll(stRepo.repo, 'base 10-member map');
+    git(stRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    for (let i = 0; i < 10; i++) {
+      writeFileRel(stRepo.repo, 'src/m' + String(i).padStart(2, '0') + '.ts', linesOf('m' + i, 10));
+    }
+    commitAll(stRepo.repo, '10 files totaling 100 lines -> 2 planned slices');
+    const stBefore = runPort(['status', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: stRepo.repo, stateRoot: stRepo.stateRoot });
+    expect(stBefore.status).toBe(0);
+    const sbJ = JSON.parse(stBefore.stdout).result;
+    expect(sbJ.slices_planned).toBe(2);
+    expect(sbJ.slices_landed).toBe(0);
+    expect(sbJ.unlanded_slices).toBe(2);
+
+    // Land slice 1 (first 5 files) onto main without syncing trunk
+    git(stRepo.repo, ['checkout', '-q', 'main']);
+    for (let i = 0; i < 5; i++) {
+      writeFileRel(stRepo.repo, 'src/m' + String(i).padStart(2, '0') + '.ts', linesOf('m' + i, 10));
+    }
+    commitAll(stRepo.repo, 'land slice 1');
+    const stAfter = runPort(['status', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: stRepo.repo, stateRoot: stRepo.stateRoot });
+    expect(stAfter.status).toBe(0);
+    const saJ = JSON.parse(stAfter.stdout).result;
+    expect(saJ.slices_planned).toBe(2);
+    expect(saJ.slices_landed).toBe(1);
+    expect(saJ.unlanded_slices).toBe(1);
+
+    // 4. Status measureRefFreshness on fresh full clone with packed-refs only (no FETCH_HEAD, no loose refs)
+    const up = initBaseRepo();
+    writeFileRel(up.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+      limits: { ref_stale_hours: 12 },
+    }));
+    commitAll(up.repo, 'base cfg');
+    git(up.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(up.repo, 'src/x.ts', 'export const x = 1;\n');
+    commitAll(up.repo, 'trunk x');
+    git(up.repo, ['checkout', '-q', 'main']);
+
+    const cloneParent = makeTempDir('gstack-port-fresh-');
+    const cloneDir = path.join(cloneParent, 'clone');
+    const cloneState = makeTempDir('gstack-port-fresh-state-');
+    git(cloneParent, ['clone', '-q', up.repo, cloneDir]);
+    git(cloneDir, ['pack-refs', '--all']);
+    const fetchHeadFile = path.join(cloneDir, '.git', 'FETCH_HEAD');
+    if (fs.existsSync(fetchHeadFile)) fs.rmSync(fetchHeadFile);
+    const looseOriginMain = path.join(cloneDir, '.git', 'refs', 'remotes', 'origin', 'main');
+    if (fs.existsSync(looseOriginMain)) fs.rmSync(looseOriginMain);
+
+    const freshRes = runPort(['status', '--base', 'origin/main', '--trunk', 'origin/port/main', '--json'], {
+      cwd: cloneDir,
+      stateRoot: cloneState,
+    });
+    expect(freshRes.status).toBe(0);
+    expect(JSON.parse(freshRes.stdout).result.ref_freshness).toBe('ok');
+
+    // Backdate packed-refs by 24h -> ref_freshness becomes 'stale'
+    const packedPath = path.join(cloneDir, '.git', 'packed-refs');
+    const oldSec = Math.floor((Date.now() - 24 * 3_600_000) / 1000);
+    fs.utimesSync(packedPath, oldSec, oldSec);
+    const staleRes = runPort(['status', '--base', 'origin/main', '--trunk', 'origin/port/main', '--json'], {
+      cwd: cloneDir,
+      stateRoot: cloneState,
+    });
+    expect(staleRes.status).toBe(0);
+    expect(JSON.parse(staleRes.stdout).result.ref_freshness).toBe('stale');
+
+    // Unrelated FETCH_HEAD does NOT clear staleness of origin/main
+    fs.writeFileSync(fetchHeadFile, '0000000000000000000000000000000000000001\t\tbranch \'unrelated-branch\' of ' + up.repo + '\n');
+    const unrelatedFetchRes = runPort(['status', '--base', 'origin/main', '--trunk', 'origin/port/main', '--json'], {
+      cwd: cloneDir,
+      stateRoot: cloneState,
+    });
+    expect(unrelatedFetchRes.status).toBe(0);
+    expect(JSON.parse(unrelatedFetchRes.stdout).result.ref_freshness).toBe('stale');
+
+    // Matching FETCH_HEAD for main restores ref_freshness === 'ok'
+    const mainSha = git(cloneDir, ['rev-parse', 'origin/main']);
+    fs.writeFileSync(fetchHeadFile, mainSha + "\t\tbranch 'main' of " + up.repo + '\n');
+    const matchedFetchRes = runPort(['status', '--base', 'origin/main', '--trunk', 'origin/port/main', '--json'], {
+      cwd: cloneDir,
+      stateRoot: cloneState,
+    });
+    expect(matchedFetchRes.status).toBe(0);
+    expect(JSON.parse(matchedFetchRes.stdout).result.ref_freshness).toBe('ok');
+  }, 30_000);
 });
+

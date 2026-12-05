@@ -4,9 +4,9 @@ Practical engineering discipline for migrating a live codebase to a new language
 
 ## 1. Slice Sizing & Reviewability
 
-- **Cap reviewable source changes at 5,000 lines per PR.** Count changed lines (`added + deleted`) in ported and shared source directories. Exclude test files, test fixtures, and generated lockfiles from the line cap so engineers never skimp on test coverage to stay under budget.
+- **Cap reviewable source changes at 5,000 lines per PR.** By default (`limits.line_count_mode: "changed"`), count `added + deleted` lines in ported and shared source directories; set `"added"` when heavy deletions or cleanup rewrites should not shrink the budget for newly ported code. Exclude test files, test fixtures, and generated lockfiles from the line cap so engineers never skimp on test coverage to stay under budget.
 - **Keep strict slices separate.** Shared interfaces, lockfiles, database migrations, and CI workflow changes carry higher blast radius than isolated ported modules. Put them in dedicated strict slices with explicit review.
-- **Break dependency cycles early.** When strongly connected components exceed the slice cap, extract a thin shared interface slice first so downstream slices land independently in topological order.
+- **Order slices with name-level diff edges, not whole-file import graphs.** On large codebases, whole-file import graphs often collapse into giant strongly connected components. Linking file A to file B only when A imports a named symbol added or modified in B's trunk diff produces a clean DAG (built in for TS/JS and Rust; for custom languages, point `commands.deps_cmd` at a script emitting `{"edges":[{"from":"<unit>","to":"<dep>"}]}`). When a real cycle still exceeds the slice cap, extract a thin shared interface slice first.
 - **Cap open slice PRs (default: 4) and unlanded trunk gap (default: ~2 slices).** When unlanded port code piles up past two slices, stop adding new trunk features and land existing slices onto the base branch.
 - **Count only code landed on the base branch as progress.** Verify landing with exact git tree-entry equality (presence, type, file mode, and blob OID), not commit messages or branch line counts.
 
@@ -22,7 +22,7 @@ Practical engineering discipline for migrating a live codebase to a new language
 
 - **Require CI-run parity tests on every slice.** Every slice PR must name and execute the parity test files covering its changed modules across both the reference arm and every port arm.
 - **Run mutation audits to validate test strength.** Because test lines are excluded from the 5,000-line source cap, reviewers cannot read every test line by line. Periodically inject known bugs (reversed sort order, dropped rows, off-by-one bounds, null-handling flips, timestamp unit bugs) in an isolated detached worktree and require `caught === reachable` with zero silent denominator shrinkage (stale/unbuildable/timed-out mutants fail with exit 4).
-- **Keep mutation runs order-independent and resumable.** Restore exact file bytes and bump mtimes after every mutant, isolate build caches outside the live checkout, and persist per-mutant JSONL journals under `$GSTACK_STATE_ROOT` so crashes or interrupts resume cleanly without touching the live working tree.
+- **Keep mutation runs order-independent, fast, and resumable.** Restore exact file bytes and bump mtimes after every mutant, set `audit.build_cache_env` (for example `{"CARGO_TARGET_DIR": "cargo-target"}` for Rust or `{"GOCACHE": "go-build"}` for Go) so incremental compilation stays warm across mutants inside an isolated run-owned cache directory, and persist per-mutant JSONL journals under `$GSTACK_STATE_ROOT` so crashes or interrupts resume cleanly without touching the live working tree.
 
 ## 4. Parallelizing Heavy Parity Suites in CI
 

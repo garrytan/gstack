@@ -1,23 +1,20 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { atomicWriteSync } from '../fs-atomic';
 import {
   SafeReportRootError,
   assertOwnedPath,
   assertSafeReportRoot,
   readRegularFileBounded,
 } from '../safe-report-root';
+import { resolveRefWithOriginFallback } from './detect';
 import {
-  diffNumstatAndRaw,
   isAncestor,
   isShallowRepo,
-  listMergeBases,
   readBaseBlob,
   revParse,
   revParseOptional,
   runGit,
-  symbolicRefShort,
   validateGlobPattern,
 } from './git';
 import {
@@ -25,6 +22,7 @@ import {
   HARD_MAX_OUTPUT_BYTES,
   KNOWN_FUTURE_KEYS,
   MAX_CONFIG_BYTES,
+  MAX_MEMBER_MAP_BYTES,
   PORT_SCHEMA_VERSION,
   PortError,
   type CiParityConfig,
@@ -42,6 +40,7 @@ import {
   type ResolvedLimits,
 } from './types';
 
+export { initPortConfig, type InitConfigResult } from './detect';
 export { getPortJsonSchema } from './schema';
 export const DEFAULT_CONFIG_REL_PATH = '.gstack/port.json';
 
@@ -467,7 +466,7 @@ function loadMemberMapExternal(
   let rawText: string;
   const src = `${sourcePrefix}:${relPath}`;
   if (trust === 'base') {
-    const blob = readBaseBlob(repoRoot, baseRef, relPath, MAX_CONFIG_BYTES);
+    const blob = readBaseBlob(repoRoot, baseRef, relPath, MAX_MEMBER_MAP_BYTES);
     if (!blob.found) {
       throw new PortError('PORT_CONFIG_INVALID', `member_map_file "${relPath}" not found at ${baseRef}`);
     }
@@ -483,9 +482,9 @@ function loadMemberMapExternal(
     if (!fs.existsSync(target)) {
       throw new PortError('PORT_CONFIG_INVALID', `member_map_file "${relPath}" not found in worktree`);
     }
-    const bounded = readRegularFileBounded(target, MAX_CONFIG_BYTES);
+    const bounded = readRegularFileBounded(target, MAX_MEMBER_MAP_BYTES);
     if (bounded.oversize) {
-      throw new PortError('PORT_CONFIG_INVALID', `member_map_file "${relPath}" exceeds ${MAX_CONFIG_BYTES} bytes`);
+      throw new PortError('PORT_CONFIG_INVALID', `member_map_file "${relPath}" exceeds ${MAX_MEMBER_MAP_BYTES} bytes`);
     }
     rawText = bounded.data.toString('utf8');
   }
@@ -505,13 +504,8 @@ function resolveTrunkRef(
   configTrunk: string,
 ): { trunkRef: string; trunkSha: string | null } {
   const raw = explicitTrunk ?? configTrunk;
-  const direct = revParseOptional(repoRoot, raw);
-  if (direct) return { trunkRef: raw, trunkSha: direct };
-  if (!explicitTrunk && !raw.startsWith('refs/') && !raw.startsWith('origin/')) {
-    const remoteRef = `origin/${raw}`;
-    const remoteSha = revParseOptional(repoRoot, remoteRef);
-    if (remoteSha) return { trunkRef: remoteRef, trunkSha: remoteSha };
-  }
+  const resolved = resolveRefWithOriginFallback(repoRoot, raw);
+  if (resolved) return { trunkRef: resolved.resolvedRef, trunkSha: resolved.oid };
   return { trunkRef: raw, trunkSha: null };
 }
 
@@ -550,13 +544,15 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     }
   }
 
-  const baseRef = resolveBaseRefPrecedence(opts.repoRoot, {
+  const rawBaseRef = resolveBaseRefPrecedence(opts.repoRoot, {
     explicitBase: opts.base,
     worktreeBaseBranch: wtPeekBase,
     allowWorktreeBase: !effectiveCi && opts.trust !== 'base',
     env,
   });
-  const baseSha = revParse(opts.repoRoot, baseRef);
+  const baseResolved = resolveRefWithOriginFallback(opts.repoRoot, rawBaseRef);
+  const baseRef = baseResolved?.resolvedRef ?? rawBaseRef;
+  const baseSha = baseResolved?.oid ?? revParse(opts.repoRoot, rawBaseRef);
   const shallow = isShallowRepo(opts.repoRoot);
   const baseBlob = readBaseBlob(opts.repoRoot, baseSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
 
@@ -636,144 +632,3 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   };
 }
 
-export interface InitConfigResult {
-  config_path: string;
-  config: PortConfig;
-  evidence: Array<{ field: string; value: unknown; evidence: string }>;
-}
-
-export function initPortConfig(
-  repoRoot: string,
-  opts: {
-    detect?: boolean;
-    base?: string;
-    trunk?: string;
-    portPaths?: string[];
-    force?: boolean;
-  } = {},
-): InitConfigResult {
-  const safeRoot = (() => {
-    try {
-      return assertSafeReportRoot(repoRoot);
-    } catch (err) {
-      throw new PortError('PORT_UNSAFE_PATH', (err as Error).message);
-    }
-  })();
-  const dir = path.join(safeRoot, '.gstack');
-  const dest = path.join(dir, 'port.json');
-  try {
-    if (fs.existsSync(dir)) assertOwnedPath(safeRoot, dir);
-    else fs.mkdirSync(dir, { recursive: true });
-    assertOwnedPath(safeRoot, dest);
-  } catch (err) {
-    throw new PortError('PORT_UNSAFE_PATH', (err as Error).message);
-  }
-  if (fs.existsSync(dest) && !opts.force) {
-    throw new PortError('PORT_CONFIG_INVALID', '.gstack/port.json already exists (pass --force to overwrite)');
-  }
-
-  const evidence: Array<{ field: string; value: unknown; evidence: string }> = [];
-  let baseBranch = opts.base;
-  if (baseBranch) {
-    evidence.push({ field: 'base_branch', value: baseBranch, evidence: 'explicit --base flag' });
-  } else {
-    const originHead = runGit(safeRoot, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { timeout: 10_000 });
-    if (originHead.ok && originHead.stdout.trim()) {
-      baseBranch = stripRemotePrefix(originHead.stdout.trim());
-      evidence.push({ field: 'base_branch', value: baseBranch, evidence: `origin/HEAD -> ${originHead.stdout.trim()}` });
-    } else if (revParseOptional(safeRoot, 'main')) {
-      baseBranch = 'main';
-      evidence.push({ field: 'base_branch', value: 'main', evidence: 'local branch refs/heads/main exists' });
-    } else if (revParseOptional(safeRoot, 'master')) {
-      baseBranch = 'master';
-      evidence.push({ field: 'base_branch', value: 'master', evidence: 'local branch refs/heads/master exists' });
-    } else {
-      throw new PortError('PORT_BASE_REF_MISSING', 'pass --base <branch> to initialize .gstack/port.json');
-    }
-  }
-
-  const trunkBranch = opts.trunk ?? symbolicRefShort(safeRoot, 'HEAD') ?? 'port/main';
-  evidence.push({
-    field: 'trunk_branch',
-    value: trunkBranch,
-    evidence: opts.trunk ? 'explicit --trunk flag' : 'current checked-out branch HEAD',
-  });
-
-  let portPaths = opts.portPaths && opts.portPaths.length > 0 ? [...opts.portPaths] : [];
-  let ciParityGlobs: string[] | undefined;
-
-  if (portPaths.length > 0) {
-    evidence.push({ field: 'paths.port_paths', value: portPaths, evidence: 'explicit --port-path flag(s)' });
-  } else if (opts.detect) {
-    const baseOid = revParseOptional(safeRoot, baseBranch) ?? revParseOptional(safeRoot, `origin/${baseBranch}`);
-    const trunkOid = revParseOptional(safeRoot, trunkBranch);
-    if (!baseOid || !trunkOid) {
-      throw new PortError('PORT_USAGE', '--detect requires resolvable base/trunk refs or explicit --port-path');
-    }
-    const mb = listMergeBases(safeRoot, baseOid, trunkOid)[0] ?? baseOid;
-    const diff = diffNumstatAndRaw(safeRoot, mb, trunkOid);
-    const dirTotals = new Map<string, number>();
-    let totalAdded = 0;
-    const testHits = new Set<string>();
-    for (const d of diff) {
-      if (d.binary || d.added <= 0) continue;
-      const segs = d.path.split('/');
-      if (segs.length < 2) continue;
-      const inTestRoot = /^(?:tests?|__tests__|spec)$/i.test(segs[0]!);
-      if (inTestRoot || /\.test\.|_test\.|\.spec\./i.test(d.path)) {
-        const isData = /(?:^|\/)fixtures?\//i.test(d.path) || /\.(?:json|txt|md|ya?ml|toml|lock|snap|bin)$/i.test(d.path);
-        if (!isData) {
-          const pat = /\.test\./i.test(d.path) ? '**/*.test.*' : /\.spec\./i.test(d.path) ? '**/*.spec.*' : /_test\./i.test(d.path) ? '**/*_test.*' : /(?:^|\/)test_[^/]+\./i.test(d.path) ? '**/test_*.*' : `**/${path.extname(d.path) ? `*${path.extname(d.path)}` : '*'}`;
-          testHits.add(`${segs[0]}/${pat}`);
-        }
-        continue;
-      }
-      const key = `${segs[0]}/**`;
-      dirTotals.set(key, (dirTotals.get(key) ?? 0) + d.added);
-      totalAdded += d.added;
-    }
-    if (totalAdded === 0 || dirTotals.size === 0) {
-      throw new PortError(
-        'PORT_USAGE',
-        `--detect found no dominant added directory in ${baseBranch}...${trunkBranch}; pass --port-path <glob>`,
-      );
-    }
-    const ranked = [...dirTotals.entries()].sort((a, b) => b[1] - a[1]);
-    const top = ranked.filter(([, lines], idx) => idx === 0 || lines / totalAdded >= 0.2).slice(0, 3);
-    portPaths = top.map(([glob]) => glob);
-    evidence.push({
-      field: 'paths.port_paths',
-      value: portPaths,
-      evidence: `git diff ${mb.slice(0, 8)}..${trunkOid.slice(0, 8)} additions: ${top.map(([g, n]) => `${g} (+${n})`).join(', ')}`,
-    });
-    const wfDir = path.join(safeRoot, '.github', 'workflows');
-    if (testHits.size > 0 && fs.existsSync(wfDir)) {
-      ciParityGlobs = [...testHits].sort();
-      evidence.push({
-        field: 'ci_parity.globs',
-        value: ciParityGlobs,
-        evidence: `.github/workflows present and added test paths matched ${ciParityGlobs.join(', ')}`,
-      });
-    }
-  } else {
-    throw new PortError('PORT_USAGE', 'pass --detect or at least one --port-path <glob> to generate .gstack/port.json');
-  }
-
-  const starter: PortConfig = {
-    schema_version: PORT_SCHEMA_VERSION,
-    base_branch: baseBranch,
-    trunk_branch: trunkBranch,
-    paths: { port_paths: portPaths },
-    ...(ciParityGlobs ? { ci_parity: { globs: ciParityGlobs, require_per_slice: true } } : {}),
-  };
-
-  try {
-    atomicWriteSync(dest, JSON.stringify(starter, null, 2) + '\n', { noReplace: !opts.force });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
-      throw new PortError('PORT_CONFIG_INVALID', '.gstack/port.json already exists (pass --force to overwrite)');
-    }
-    throw err;
-  }
-  return { config_path: dest, config: starter, evidence };
-}
