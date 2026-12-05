@@ -93,8 +93,8 @@ export function versionAtRef(repoRoot: string, ref: string): { rel: string; vers
   if (!tree.ok || !tree.out) return { error: `unknown ref (${ref})` };
   const pin = git(repoRoot, ['show', `${tree.out}:.gstack/version-path`]);
   const raw = pin.ok ? (pin.out.split('\n')[0]?.trim() ?? '') : '';
-  const rel = raw ? path.posix.normalize(raw).replace(/\/+$/, '') : 'VERSION';
-  if (raw && (!rel || rel === '.' || raw.includes('..') || raw.includes('\0') || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || path.posix.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
+  const rel = raw ? path.posix.normalize(raw) : 'VERSION';
+  if (raw && (!rel || rel === '.' || rel === './' || raw.includes('..') || raw.includes('\0') || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
   const show = git(repoRoot, ['show', `${tree.out}:${rel}`]);
   if (!show.ok) return { error: `${rel} does not exist at ${ref}` };
   const v = extractVersion(show.out + '\n', rel);

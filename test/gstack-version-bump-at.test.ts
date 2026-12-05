@@ -115,6 +115,9 @@ describe('gstack-version-bump at <ref>', () => {
     const invalid = commit({ '.gstack/version-path': 'package.json\n', 'package.json': pkg('0.5.0-beta.1') });
     expect(at([invalid])).toMatchObject({ status: 2, out: '' });
 
+    const trailingSlash = commit({ '.gstack/version-path': 'VERSION/\n', VERSION: '1.2.3.4\n' });
+    expect(at([trailingSlash])).toMatchObject({ status: 2, out: '' });
+
     const missingRef = at(['no-such-ref']);
     expect(missingRef).toMatchObject({ status: 2, out: '' });
     expect(missingRef.err).toContain('unknown ref');
@@ -129,6 +132,7 @@ describe('gstack-version-bump at <ref>', () => {
       '//etc/passwd',
       'C:\\Windows\\win.ini',
       'C:/Windows/win.ini',
+      './C:/pkg/VERSION',
       '\\\\server\\share\\package.json',
       '.',
       './',
