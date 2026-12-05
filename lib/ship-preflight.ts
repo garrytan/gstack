@@ -205,13 +205,24 @@ function merge(cwd: string, base: string, r: Report): boolean {
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
   r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
-  const plan = bin(cwd, 'gstack-review-plan', ['--base', base, '--json'], reviewPlanTimeoutMs());
+  const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preflight-plan-'));
   let runtime = 'unknown';
   try {
-    const j = JSON.parse(plan.stdout);
-    const c = classifyDiff({ paths: j.paths, perPath: j.per_path, stampOnly: j.stamp_only, registry: j.registry, consumed: j.consumed, drawings: j.drawings, executables: j.executables, root: cwd, gateTagged: 0 });
-    runtime = String(c.runtimeLines ?? 'unknown');
-  } catch { /* unknown */ }
+    const jsonFile = path.join(planDir, 'plan.json');
+    const plan = bin(cwd, 'gstack-review-plan', ['--base', base, '--json', '--json-out', jsonFile], reviewPlanTimeoutMs());
+    if (plan.status === 0) {
+      const raw = fs.existsSync(jsonFile) ? fs.readFileSync(jsonFile, 'utf8') : plan.stdout;
+      const j = JSON.parse(raw);
+      if (typeof j.runtime_lines === 'number' && Number.isFinite(j.runtime_lines)) {
+        runtime = String(j.runtime_lines);
+      } else {
+        const c = classifyDiff({ paths: j.paths, perPath: j.per_path, stampOnly: j.stamp_only, registry: j.registry, consumed: j.consumed, drawings: j.drawings, executables: j.executables, root: cwd, gateTagged: 0 });
+        runtime = String(c.runtimeLines ?? 'unknown');
+      }
+    }
+  } catch { /* unknown */ } finally {
+    fs.rmSync(planDir, { recursive: true, force: true });
+  }
   r.add(`RUNTIME_LINES: ${runtime} (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)`);
   return true;
 }
