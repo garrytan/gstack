@@ -126,6 +126,8 @@ const SPECULATIVE_TRIGGER_RE =
 const SPECULATIVE_SUMMARY_LEAD_RE =
   /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
 
+const SCHEMA_PLACEHOLDER_RE = /^<(?:verbatim line|reachable input|step-by-step path)>$/i;
+
 const PLACEHOLDER_TEXT_RE =
   /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,}|<(?:verbatim line|reachable input|step-by-step path)>)$/i;
 
@@ -272,7 +274,8 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   const r = raw as unknown as Record<string, unknown>;
   const resolvedPath = resolveStrWithAliases(r, 'path', [], ['file', 'file_path', 'filePath']);
   const resolvedSummary = resolveStrWithAliases(r, 'summary', [], ['claim', 'title', 'description', 'issue', 'message']);
-  const resolvedQuote = resolveStrWithAliases(r, 'quote', [], ['verbatim_quote', 'verbatimQuote', 'snippet', 'excerpt', 'code']);
+  const rawQuote = resolveStrWithAliases(r, 'quote', [], ['verbatim_quote', 'verbatimQuote', 'snippet', 'excerpt', 'code']);
+  const resolvedQuote = typeof rawQuote === 'string' && SCHEMA_PLACEHOLDER_RE.test(rawQuote.trim()) ? undefined : rawQuote;
   const trigger = optStr(r.trigger);
   const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace'], ['evidence']);
   const resolvedCallerGuardChecked = resolveBoolWithAliases(

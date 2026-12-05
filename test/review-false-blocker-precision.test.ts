@@ -2271,6 +2271,60 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(malformedText.stdout).toContain('src/auth.ts:2');
     expect(malformedText.stdout).toContain(GATE_JSONL_SCHEMA_HINT);
 
+    // Unfilled schema quote placeholder yields needs_evidence/missing_source_quote (not drop/source_quote_mismatch)
+    const templateQuote = evaluateBlockerGate(
+      {
+        file: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        claim: 'Missing token bypasses auth.',
+        quote: '<verbatim line>',
+        trigger: 'checkToken(undefined)',
+        trace: 'Empty string hits !t and returns true.',
+        callers_checked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(templateQuote.action).toBe('needs_evidence');
+    expect(templateQuote.reasons).toContain('missing_source_quote');
+    expect(templateQuote.reasons).not.toContain('source_quote_mismatch');
+
+    const aliasTemplateQuote = evaluateBlockerGate(
+      {
+        file: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        claim: 'Missing token bypasses auth.',
+        snippet: '  <VERBATIM LINE>  ',
+        trigger: 'checkToken(undefined)',
+        trace: 'Empty string hits !t and returns true.',
+        callers_checked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(aliasTemplateQuote.action).toBe('needs_evidence');
+    expect(aliasTemplateQuote.reasons).toContain('missing_source_quote');
+
+    // Real source line containing literal "null" still verifies normally (not rejected as placeholder)
+    fs.writeFileSync(path.join(repo, 'src/null-line.ts'), ['export function fallback() {', '  return', '  null', '}'].join('\n') + '\n', 'utf8');
+    const literalNullQuote = evaluateBlockerGate(
+      {
+        path: 'src/null-line.ts',
+        line: 3,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Returns null instead of throwing on invalid auth token.',
+        quote: 'null',
+        trigger: 'fallback()',
+        executionTrace: 'Executes return followed by null.',
+        caller_guard_checked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(literalNullQuote.action).toBe('keep_blocking');
+
     // Wrongly typed canonical path must display <missing-path>, not fall back to file alias
     const badCanonicalPathText = spawnSync(
       'bun',
@@ -2285,6 +2339,24 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(badCanonicalPathText.status).toBe(0);
     expect(badCanonicalPathText.stdout).toContain('[DROPPED] <missing-path> (malformed_candidate)');
     expect(badCanonicalPathText.stdout).not.toContain('src/auth.ts:2');
+
+    // Non-primitive line (including non-callable toString) in dropped candidate must not throw in text mode
+    const badLineObjectText = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: [
+          JSON.stringify({ file: 'src/auth.ts', line: { toString: null }, severity: 'CRITICAL' }),
+          JSON.stringify({ file: 'src/auth.ts', line: '2', severity: 'CRITICAL' }),
+        ].join('\n'),
+      },
+    );
+    expect(badLineObjectText.status).toBe(0);
+    expect(badLineObjectText.stdout).toContain('[DROPPED] src/auth.ts (malformed_candidate)');
+    expect(badLineObjectText.stdout).toContain('[DROPPED] src/auth.ts:2 (malformed_candidate)');
 
     const missingCallerText = spawnSync(
       'bun',

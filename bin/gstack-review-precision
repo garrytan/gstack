@@ -48,6 +48,15 @@ function firstNonEmptyStr(...vals: unknown[]): string | null {
   return null;
 }
 
+function formatDisplayLine(val: unknown): string | null {
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 1 ? String(val) : null;
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? String(parsed) : null;
+  }
+  return null;
+}
+
 function parseJsonStream(raw: string): CandidateFindingInput[] {
   const out: CandidateFindingInput[] = [];
   let i = 0;
@@ -203,7 +212,7 @@ async function runGate(args: string[]): Promise<void> {
         const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
         process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
         for (const d of result.dropped) {
-          const f = d.finding && typeof d.finding === 'object' ? (d.finding as Record<string, unknown>) : null;
+          const f = d.finding && typeof d.finding === 'object' && !Array.isArray(d.finding) ? (d.finding as Record<string, unknown>) : null;
           const displayPath = f
             ? hasOwnDefined(f, 'path')
               ? typeof f.path === 'string' && f.path.trim()
@@ -211,7 +220,8 @@ async function runGate(args: string[]): Promise<void> {
                 : null
               : firstNonEmptyStr(f.file, f.file_path, f.filePath)
             : null;
-          const loc = displayPath ? (f?.line ? `${displayPath}:${f.line}` : displayPath) : '<missing-path>';
+          const displayLine = f ? formatDisplayLine(f.line) : null;
+          const loc = displayPath ? (displayLine ? `${displayPath}:${displayLine}` : displayPath) : '<missing-path>';
           const text =
             (f
               ? hasOwnDefined(f, 'summary')
