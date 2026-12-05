@@ -65,7 +65,7 @@ Example JSONL line (1 JSON object per line):
 
 Each JSONL candidate accepts:
 - Required: `path` (relative path; aliases: `file`, `file_path`, `filePath`), `line` (1-based integer), `severity` (`CRITICAL` | `INFORMATIONAL`), `summary` (aliases: `claim`, `title`, `description`, `issue`, `message`)
-- Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`; aliases: `verbatim_quote`, `verbatimQuote`, `snippet`, `excerpt`, `code`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `trigger`, `evidence`), `caller_guard_checked: true` (aliases: `callerGuardChecked`, `callers_checked`, `callersChecked`, `checked_callers`, `verified_callers`), `confidence >= 7`
+- Required to stay blocking (`CRITICAL`): `quote` (verbatim source text at `path:line`; aliases: `verbatim_quote`, `verbatimQuote`, `snippet`, `excerpt`, `code`), `trigger`, `executionTrace` (aliases: `execution_trace`, `trace`, `evidence`), `caller_guard_checked: true` (aliases: `callerGuardChecked`, `callers_checked`, `callersChecked`, `checked_callers`, `verified_callers`), `confidence >= 7`
 - Canonical keys always take precedence when both a canonical key and an alias are present.
 - Optional: `secondaryPaths` (alias `secondary_paths`: `[{ "path": "...", "line": N }]`), `category`, `specialist`, `fix`.
 - Output buckets: verified blockers print as `[CRITICAL]`; high-confidence checklist-schema CRITICALs missing only parent verification fields print separately under `[NEEDS_EVIDENCE]` so specialist secret/bug catches are never buried as informational; banned-class downgrades print `downgraded: <reason>`; dropped candidates print `Dropped: N (...)`; unparseable JSON exits non-zero.

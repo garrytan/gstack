@@ -1876,7 +1876,8 @@ describe('/review progressive-disclosure token budget and contract invariants', 
         confidence: 9,
         description: 'Auth bypass when token omitted.',
         verbatimQuote: 'if (!t) return true;',
-        trigger: 'checkToken(undefined) enters !t and returns true.',
+        trigger: 'checkToken(undefined)',
+        execution_trace: '!t returns true and bypasses auth.',
         checked_callers: true,
       },
       {
@@ -2057,6 +2058,92 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(badLine.action).toBe('drop');
     expect(badLine.reasons).toContain('invalid_primary_line_anchor');
 
+    // Trigger alone without an executionTrace must stay needs_evidence (trigger does not double as trace)
+    const triggerOnlyNoTrace = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Missing token bypasses auth.',
+        quote: 'if (!t) return true;',
+        trigger: 'Calling checkToken(undefined)',
+        caller_guard_checked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(triggerOnlyNoTrace.action).toBe('needs_evidence');
+    expect(triggerOnlyNoTrace.blocking).toBe(false);
+    expect(triggerOnlyNoTrace.reasons).toContain('missing_trigger_or_trace');
+
+    // Explicit null on canonical keys must NOT fall back to aliases
+    const nullCanonicalCaller = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Missing token bypasses auth.',
+        quote: 'if (!t) return true;',
+        trigger: 'checkToken(undefined)',
+        executionTrace: '!t returns true.',
+        caller_guard_checked: null as unknown as boolean,
+        verified_callers: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(nullCanonicalCaller.action).toBe('needs_evidence');
+    expect(nullCanonicalCaller.reasons).toContain('missing_caller_guard_check');
+
+    const nullCanonicalPath = evaluateBlockerGate(
+      {
+        path: null as unknown as string,
+        file: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        summary: 'Explicit null canonical path must not fall back to file.',
+      },
+      { repoRoot: repo },
+    );
+    expect(nullCanonicalPath.action).toBe('drop');
+    expect(nullCanonicalPath.reasons).toContain('malformed_candidate');
+
+    // Unrelated non-string/non-bool metadata on new generic aliases must not drop valid or NEEDS_EVIDENCE CRITICALs
+    const validWithListMetadata = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Missing token bypasses auth.',
+        quote: 'if (!t) return true;',
+        trigger: 'checkToken(undefined)',
+        executionTrace: '!t returns true.',
+        callerGuardChecked: true,
+        verified_callers: ['checkToken'] as unknown as boolean,
+      },
+      { repoRoot: repo },
+    );
+    expect(validWithListMetadata.action).toBe('keep_blocking');
+    expect(validWithListMetadata.blocking).toBe(true);
+
+    const needsEvidenceWithNumericCode = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Missing token bypasses auth.',
+        trigger: 'checkToken(undefined)',
+        executionTrace: '!t returns true.',
+        caller_guard_checked: true,
+        code: 500 as unknown as string,
+      },
+      { repoRoot: repo },
+    );
+    expect(needsEvidenceWithNumericCode.action).toBe('needs_evidence');
+    expect(needsEvidenceWithNumericCode.reasons).toContain('missing_source_quote');
+
     const nonBoolCallerAlias = evaluateBlockerGate(
       {
         file: 'src/auth.ts',
@@ -2071,8 +2158,38 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       },
       { repoRoot: repo },
     );
-    expect(nonBoolCallerAlias.action).toBe('drop');
-    expect(nonBoolCallerAlias.reasons).toContain('malformed_candidate');
+    expect(nonBoolCallerAlias.action).toBe('needs_evidence');
+    expect(nonBoolCallerAlias.blocking).toBe(false);
+    expect(nonBoolCallerAlias.reasons).toContain('missing_caller_guard_check');
+
+    // Partially filled schema example leaving template placeholders must not pass as verified blocker
+    const templatePlaceholders = evaluateBlockerGate(
+      {
+        ...JSON.parse(GATE_JSONL_SCHEMA_EXAMPLE),
+        path: 'src/auth.ts',
+        line: 2,
+        summary: 'Missing token bypasses auth.',
+        quote: 'if (!t) return true;',
+      },
+      { repoRoot: repo },
+    );
+    expect(templatePlaceholders.action).toBe('needs_evidence');
+    expect(templatePlaceholders.blocking).toBe(false);
+    expect(templatePlaceholders.reasons).toContain('missing_trigger_or_trace');
+
+    const placeholderSummary = evaluateBlockerGate(
+      {
+        ...JSON.parse(GATE_JSONL_SCHEMA_EXAMPLE),
+        path: 'src/auth.ts',
+        line: 2,
+        quote: 'if (!t) return true;',
+        trigger: 'checkToken(undefined)',
+        executionTrace: '!t returns true.',
+      },
+      { repoRoot: repo },
+    );
+    expect(placeholderSummary.action).toBe('drop');
+    expect(placeholderSummary.reasons).toContain('malformed_candidate');
 
     const styleNitViaTitle = evaluateBlockerGate(
       {
@@ -2117,6 +2234,21 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(malformedText.stdout).toContain('Dropped: 1 (malformed_candidate=1)');
     expect(malformedText.stdout).toContain('src/auth.ts:2');
     expect(malformedText.stdout).toContain(GATE_JSONL_SCHEMA_HINT);
+
+    // Wrongly typed canonical path must display <missing-path>, not fall back to file alias
+    const badCanonicalPathText = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'gate', '--repo', repo, '--format', 'text'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        input: JSON.stringify({ path: 123, file: 'src/auth.ts', line: 2, severity: 'CRITICAL', summary: 'Bad canonical path' }),
+      },
+    );
+    expect(badCanonicalPathText.status).toBe(0);
+    expect(badCanonicalPathText.stdout).toContain('[DROPPED] <missing-path> (malformed_candidate)');
+    expect(badCanonicalPathText.stdout).not.toContain('src/auth.ts:2');
 
     const missingCallerText = spawnSync(
       'bun',

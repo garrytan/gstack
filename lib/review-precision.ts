@@ -127,7 +127,7 @@ const SPECULATIVE_SUMMARY_LEAD_RE =
   /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
 
 const PLACEHOLDER_TEXT_RE =
-  /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,})$/i;
+  /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,}|<[^<>]{1,80}>)$/i;
 
 const STYLE_NIT_RE =
   /(?:^\s*(?:\(nit\)|nit\s*:)|\b(?:naming\s+nit|style\s+nit|formatting\s+nit|code\s+style|style\s+preference|prefer\s+renaming|rename\s+(?:variable|function|method|param(?:eter)?|field|class|symbol|constant|this)|better\s+name|inconsistent\s+naming|naming\s+convention|add\s+a\s+comment|missing\s+comment|comment\s+typo|stale\s+comment|add\s+(?:a\s+)?(?:jsdoc|docstring)|docs?\s+polish|comment\s+polish|documentation\s+(?:nit|polish)|more\s+readable|readability\s+preference|for\s+readability|for\s+clarity|i\s+would\s+have\s+written|prefer\s+writing|cleaner\s+to\s+write|minor\s+refactor(?:ing)?|refactoring\s+(?:preference|suggestion|nit)|could\s+be\s+simplified|extract\s+(?:a\s+)?helper|cosmetic|nice[- ]to[- ]have\s+tests?|(?:consider|recommend)\s+adding\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?|could\s+add\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?)\b)/i;
@@ -212,58 +212,82 @@ function firstStr(...vals: Array<string | undefined>): string | undefined {
   return undefined;
 }
 
+function hasOwnDefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+}
+
 const MALFORMED = Symbol('malformed');
 
 function resolveStrWithAliases(
-  canonicalRaw: unknown,
-  aliasRaws: unknown[],
+  obj: Record<string, unknown>,
+  canonicalKey: string,
+  strictAliasKeys: readonly string[],
+  looseAliasKeys: readonly string[],
 ): string | undefined | typeof MALFORMED {
-  const canonical = optStr(canonicalRaw);
-  if (canonical === null) return MALFORMED;
-  if (canonical !== undefined) return canonical;
-  const parsed: Array<string | undefined> = [];
-  for (const raw of aliasRaws) {
-    const val = optStr(raw);
-    if (val === null) return MALFORMED;
-    parsed.push(val);
+  if (hasOwnDefined(obj, canonicalKey)) {
+    const canonical = optStr(obj[canonicalKey]);
+    return canonical === null ? MALFORMED : canonical;
   }
-  return firstStr(...parsed);
+  let strictVal: string | undefined;
+  for (const key of strictAliasKeys) {
+    const val = optStr(obj[key]);
+    if (val === null) return MALFORMED;
+    if (strictVal === undefined && val && val.trim()) strictVal = val;
+  }
+  if (strictVal !== undefined) return strictVal;
+  for (const key of looseAliasKeys) {
+    const raw = obj[key];
+    if (typeof raw === 'string' && raw.trim()) return raw;
+  }
+  return undefined;
 }
 
 function resolveBoolWithAliases(
-  canonicalRaw: unknown,
-  aliasRaws: unknown[],
+  obj: Record<string, unknown>,
+  canonicalKey: string,
+  strictAliasKeys: readonly string[],
+  looseAliasKeys: readonly string[],
 ): boolean | undefined | typeof MALFORMED {
-  const canonical = optBool(canonicalRaw);
-  if (canonical === null) return MALFORMED;
-  if (canonical !== undefined) return canonical;
-  let resolved: boolean | undefined;
-  for (const raw of aliasRaws) {
-    const val = optBool(raw);
-    if (val === null) return MALFORMED;
-    if (resolved === undefined && val !== undefined) resolved = val;
+  if (hasOwnDefined(obj, canonicalKey)) {
+    const canonical = optBool(obj[canonicalKey]);
+    return canonical === null ? MALFORMED : canonical;
   }
-  return resolved;
+  let strictVal: boolean | undefined;
+  for (const key of strictAliasKeys) {
+    const val = optBool(obj[key]);
+    if (val === null) return MALFORMED;
+    if (strictVal === undefined && val !== undefined) strictVal = val;
+  }
+  if (strictVal !== undefined) return strictVal;
+  for (const key of looseAliasKeys) {
+    const raw = obj[key];
+    if (typeof raw === 'boolean') return raw;
+  }
+  return undefined;
 }
 
 function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (raw.severity !== 'CRITICAL' && raw.severity !== 'INFORMATIONAL') return null;
   const r = raw as unknown as Record<string, unknown>;
-  const resolvedPath = resolveStrWithAliases(r.path, [r.file, r.file_path, r.filePath]);
-  const resolvedSummary = resolveStrWithAliases(r.summary, [r.claim, r.title, r.description, r.issue, r.message]);
-  const resolvedQuote = resolveStrWithAliases(r.quote, [r.verbatim_quote, r.verbatimQuote, r.snippet, r.excerpt, r.code]);
+  const resolvedPath = resolveStrWithAliases(r, 'path', [], ['file', 'file_path', 'filePath']);
+  const resolvedSummary = resolveStrWithAliases(r, 'summary', [], ['claim', 'title', 'description', 'issue', 'message']);
+  const resolvedQuote = resolveStrWithAliases(r, 'quote', [], ['verbatim_quote', 'verbatimQuote', 'snippet', 'excerpt', 'code']);
   const trigger = optStr(r.trigger);
-  const resolvedExecutionTrace = resolveStrWithAliases(r.executionTrace, [r.execution_trace, r.trace, r.evidence, r.trigger]);
-  const resolvedCallerGuardChecked = resolveBoolWithAliases(r.caller_guard_checked, [
-    r.callerGuardChecked, r.callers_checked, r.callersChecked, r.checked_callers, r.verified_callers,
-  ]);
+  const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace', 'evidence'], []);
+  const resolvedCallerGuardChecked = resolveBoolWithAliases(
+    r,
+    'caller_guard_checked',
+    ['callerGuardChecked'],
+    ['callers_checked', 'callersChecked', 'checked_callers', 'verified_callers'],
+  );
   if (
     resolvedPath === MALFORMED ||
     typeof resolvedPath !== 'string' ||
     resolvedSummary === MALFORMED ||
     typeof resolvedSummary !== 'string' ||
     !resolvedSummary.trim() ||
+    PLACEHOLDER_TEXT_RE.test(resolvedSummary.trim()) ||
     resolvedQuote === MALFORMED ||
     trigger === null ||
     resolvedExecutionTrace === MALFORMED ||

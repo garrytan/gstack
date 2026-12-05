@@ -31,10 +31,14 @@ function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never 
       GATE_JSONL_SCHEMA_HINT + '\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
-      'executionTrace (execution_trace, trace, trigger, evidence); ' +
+      'executionTrace (execution_trace, trace, evidence); ' +
       'caller_guard_checked (callerGuardChecked, callers_checked, callersChecked, checked_callers, verified_callers).\n',
   );
   process.exit(code);
+}
+
+function hasOwnDefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
 }
 
 function firstNonEmptyStr(...vals: unknown[]): string | null {
@@ -201,15 +205,19 @@ async function runGate(args: string[]): Promise<void> {
         for (const d of result.dropped) {
           const f = d.finding && typeof d.finding === 'object' ? (d.finding as Record<string, unknown>) : null;
           const displayPath = f
-            ? typeof f.path === 'string'
-              ? f.path.trim() || null
+            ? hasOwnDefined(f, 'path')
+              ? typeof f.path === 'string' && f.path.trim()
+                ? f.path.trim()
+                : null
               : firstNonEmptyStr(f.file, f.file_path, f.filePath)
             : null;
           const loc = displayPath ? (f?.line ? `${displayPath}:${f.line}` : displayPath) : '<missing-path>';
           const text =
             (f
-              ? typeof f.summary === 'string'
-                ? f.summary.trim() || null
+              ? hasOwnDefined(f, 'summary')
+                ? typeof f.summary === 'string' && f.summary.trim()
+                  ? f.summary.trim()
+                  : null
                 : firstNonEmptyStr(f.claim, f.title, f.description, f.issue, f.message)
               : null) ?? '<missing-summary>';
           process.stdout.write(`  - [DROPPED] ${loc} (${d.reasons.join(',')}) — ${text}\n`);
