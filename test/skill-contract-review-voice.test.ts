@@ -117,7 +117,7 @@ describe('(d) specialists-dispatched requires the Red Team over 200 diff lines',
   test('a 340-line diff without a Red Team dispatch misses; with one it is met', () => {
     const missing = checkContract(parseTranscript([slash('review'), ...size(340), ...BASE.slice(1), ...voice, REPORT].join('\n')), 'review', CONTRACT);
     expect(missing.missing).toEqual(['specialists-dispatched']);
-    expect(missing.items.find(i => i.id === 'specialists-dispatched')!.detail).toContain('DIFF_LINES: 340 is over 200, so red-team is required');
+    expect(missing.items.find(i => i.id === 'specialists-dispatched')!.detail).toContain('DIFF_LINES: 340 is over 200, so cross-cutting is required');
     expect(items([slash('review'), ...size(340), ...BASE.slice(1), ...redTeam, ...voice, REPORT])).toMatchObject({ 'specialists-dispatched': 'met', 'outside-voice': 'met' });
   });
 

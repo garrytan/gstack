@@ -1595,8 +1595,8 @@ describe('Codex skill', () => {
     // codex_reviews=disabled gates Codex passes only; Claude adversarial still runs
     expectMentions(content, [['only', 'disabled', 'passes']], 'content');
     // Review log
-    expect(content).toContain('adversarial-review');
-    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass adversarial --gate review --effort high ');
+    expect(content).toContain('edge-case-audit');
+    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
     expect(content).toContain('EDGE-CASE AUDIT SYNTHESIS');
     // Large diff structured review still gated
     expectMentions(content, [['only', 'structured', 'review']], 'content');
@@ -1632,7 +1632,7 @@ describe('Codex skill', () => {
       expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
       expect(content).toContain('gstack-claude-code');
       expect(content).toContain('codex_reviews');
-      expect(content).toContain('adversarial-review');
+      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
       expect(content).toContain('Investigate and fix');
     }
   });

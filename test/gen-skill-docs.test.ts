@@ -1092,7 +1092,7 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
       'data-migration.md',
       'api-contract.md',
       'simplification.md',
-      'red-team.md',
+      'cross-cutting.md',
     ];
     for (const f of expected) {
       expect(fs.existsSync(path.join(specDir, f))).toBe(true);
@@ -3051,7 +3051,7 @@ describe('Codex generation (--host codex)', () => {
       expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
       expect(content).toContain('gstack-claude-code');
       expect(content).toContain('codex_reviews');
-      expect(content).toContain('adversarial-review');
+      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
     }
   });
 

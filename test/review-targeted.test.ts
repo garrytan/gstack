@@ -85,7 +85,7 @@ describe('the targeted brief', () => {
   // Value: protects=the brief carries Garry's floor and the checklist's uncapped-spend rule word for word; fails_when=the floor is
   //   paraphrased or the money block cites a line the checklist no longer has; seam=review/specialists/targeted.md
   test('states the floor verbatim, cites the Forced-CRITICAL spend line the checklist still has, and keeps the specialist schema', () => {
-    expect(text).toContain('CRITICAL is the blocking floor: a finding that would fail a test, break production, lose data or secrets, or open a security hole (injection, auth bypass, secret exposure). Everything else is INFORMATIONAL.');
+    expect(text).toContain('CRITICAL is the blocking floor: a finding that would fail a test, break production, lose data or secrets, or open a security hole (injection, authorization gap, secret exposure). Everything else is INFORMATIONAL.');
     const checklist = fs.readFileSync(path.join(ROOT, 'review/checklist.md'), 'utf8');
     for (const quote of ['a paid call, retry or loop with no cap', 'CRITICAL on sight']) { expect(text).toContain(quote); expect(checklist).toContain(quote); }
     expect(text).toContain('Read-only');

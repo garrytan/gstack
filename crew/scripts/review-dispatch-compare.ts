@@ -40,7 +40,7 @@ interface Call { role: string; name?: string; effort: 'full' | 'medium' | 'light
 const fileBytes = (rel: string) => { try { return fs.statSync(path.join(ROOT, rel)).size; } catch { return 0; } };
 function promptBytes(role: string, name: string): number {
   if (role === 'specialist') return fileBytes(`review/specialists/${name}.md`) + fileBytes('review/checklist.md') / 4;
-  if (role === 'red-team') return fileBytes('review/specialists/red-team.md');
+  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md') || fileBytes('review/specialists/red-team.md');
   if (role === 'adversarial-native' || role === 'outside-voice') return fileBytes('ship/sections/adversarial.md') / 2;
   if (role === 'fix-check') return fileBytes('review/checklist.md') / 2;
   return 20_000;

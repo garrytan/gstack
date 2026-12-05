@@ -874,7 +874,7 @@ describe('diff-triggered focused specialist selection', () => {
       changedPaths: ['README.md', 'docs/guide.md'],
       diffLines: 240,
     });
-    expect(largeDocs.selected.map((s) => s.name)).toEqual(['red-team']);
+    expect(largeDocs.selected.map((s) => s.name)).toEqual(['cross-cutting']);
   });
 
   test('skips specialists on tiny <50-line diffs except state-machines when triggered or unknown', () => {
@@ -932,7 +932,7 @@ describe('diff-triggered focused specialist selection', () => {
     });
     expect(largeBackendDiff.selected.map((s) => s.name)).toContain('security');
     expect(largeBackendDiff.selected.map((s) => s.name)).toContain('simplification');
-    expect(largeBackendDiff.selected.map((s) => s.name)).toContain('red-team');
+    expect(largeBackendDiff.selected.map((s) => s.name)).toContain('cross-cutting');
 
     const largeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/api/routes.ts'],
@@ -940,7 +940,7 @@ describe('diff-triggered focused specialist selection', () => {
     });
     const names = largeDiff.selected.map((s) => s.name);
     expect(names).toContain('api-contract');
-    expect(names).toContain('red-team');
+    expect(names).toContain('cross-cutting');
     expect(names).toContain('simplification');
     expect(names).not.toContain('maintainability');
     const simp = largeDiff.selected.find((s) => s.name === 'simplification');
@@ -976,7 +976,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(selectedNames).toContain('state-machines');
     expect(selectedNames).toContain('testing');
     expect(selectedNames).toContain('simplification');
-    expect(selectedNames).toContain('red-team');
+    expect(selectedNames).toContain('cross-cutting');
     expect(selectedNames).not.toContain('maintainability');
     expect(broadDiff.skipped.some((s) => s.reason.includes('fan-out cap'))).toBe(false);
 
@@ -984,7 +984,7 @@ describe('diff-triggered focused specialist selection', () => {
       changedPaths: ['src/utils/format-text.ts'],
       diffLines: 340,
     });
-    expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'simplification', 'red-team']);
+    expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'simplification', 'cross-cutting']);
     expect(genericLargeDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
 
     const forcedAll = selectDiffTriggeredSpecialists({
@@ -1092,9 +1092,9 @@ describe('diff-triggered focused specialist selection', () => {
       diffLines: 320,
       forceSpecialists: ['testing', 'security', 'design', 'api-contract', 'performance'],
     });
-    const fiveDomain = fiveForced.selected.filter((s) => s.name !== 'red-team');
+    const fiveDomain = fiveForced.selected.filter((s) => s.name !== 'cross-cutting');
     expect(fiveDomain.length).toBeGreaterThanOrEqual(5);
-    expect(fiveForced.selected.some((s) => s.name === 'red-team')).toBe(true);
+    expect(fiveForced.selected.some((s) => s.name === 'cross-cutting')).toBe(true);
 
     // CLI --all-specialists flag selects all specialists end-to-end
     const cliAll = spawnSync(
@@ -1115,7 +1115,7 @@ describe('diff-triggered focused specialist selection', () => {
     );
     expect(cliAll.status).toBe(0);
     const cliAllParsed = JSON.parse(cliAll.stdout);
-    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'red-team').length).toBeGreaterThan(4);
+    expect(cliAllParsed.selected.filter((s: { name: string }) => s.name !== 'cross-cutting').length).toBeGreaterThan(4);
 
     // Always-blocking verified classes promote verified evidence even if initially labeled INFORMATIONAL (Astra #5)
     const promoted = evaluateBlockerGate({
@@ -1157,7 +1157,7 @@ describe('diff-triggered focused specialist selection', () => {
     };
     const uncapped = selectDiffTriggeredSpecialists(multiDomainArgs);
     expect(uncapped.selected.map((s) => s.name)).toContain('testing');
-    expect(uncapped.selected.filter((s) => s.name !== 'red-team').length).toBeGreaterThan(4);
+    expect(uncapped.selected.filter((s) => s.name !== 'cross-cutting').length).toBeGreaterThan(4);
 
     // Pre-report gate preserves shared-code advisories using object helper_target {path, symbol}
     const sharedAdvisory = verifyAndDeduplicateFindings([
@@ -1290,7 +1290,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('precision_gate: true');
-    expect(skillDoc).toContain('over: 200, names: [red-team]');
+    expect(skillDoc).toContain('over: 200, names: [cross-cutting]');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
   });
@@ -1348,7 +1348,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
     );
     expect(selectRun.status).toBe(0);
-    expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['red-team']);
+    expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['cross-cutting']);
 
     const prettyMultiLine = spawnSync(
       'bun',
@@ -1796,7 +1796,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
   test('right-sizes <=300-line diffs to risk-matched specialists while preserving full >300-line dispatch', () => {
     const scenarios: Array<{ paths: string[]; lines: number; scope: Record<string, string>; expected: FocusedSpecialist[] }> = [
       { paths: ['src/orders.ts'], lines: 120, scope: { SCOPE_BACKEND: 'true' }, expected: ['testing'] },
-      { paths: ['src/utils/format.ts'], lines: 240, scope: { SCOPE_BACKEND: 'true' }, expected: ['testing', 'red-team'] },
+      { paths: ['src/utils/format.ts'], lines: 240, scope: { SCOPE_BACKEND: 'true' }, expected: ['testing', 'cross-cutting'] },
       { paths: ['src/auth/token.ts'], lines: 90, scope: { SCOPE_AUTH: 'true', SCOPE_BACKEND: 'true' }, expected: ['security', 'testing'] },
       { paths: ['src/cache/loader.ts'], lines: 160, scope: { SCOPE_BACKEND: 'true' }, expected: ['performance', 'testing'] },
       { paths: ['README.md', 'docs/guide.md'], lines: 150, scope: {}, expected: [] },

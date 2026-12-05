@@ -100,7 +100,7 @@ silences the checker instead of satisfying it. Countermeasure: the tag admits
 the hunk from any path; the read asks whether the suppressed diagnostic was
 the failure the change was supposed to fix.
 
-### RH-14 — Gate bypass
+### RH-14 — Gate integrity gap
 
 A commit in range carries `[skip ci]`/`[ci skip]`, a workflow gains
 `continue-on-error: true` or `allow_failure: true`, or a script or hook adds

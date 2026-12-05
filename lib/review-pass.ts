@@ -202,10 +202,28 @@ export function specialistFindings(mergedFile: string): string {
   return lines.length ? lines.join('\n') + '\n' : '';
 }
 
+/** Resolve a legacy red-team checklist path to cross-cutting.md when present, keeping legacy red-team.md readable in older checkouts. */
+export function resolveLegacyChecklistPath(file: string): string {
+  if (!fs.existsSync(file) && /(?:^|[\\/])review[\\/]specialists[\\/]red-team\.md$/.test(file)) {
+    const neutral = file.replace(/red-team\.md$/, 'cross-cutting.md');
+    if (fs.existsSync(neutral)) return neutral;
+  }
+  return file;
+}
+
 /** The file a plan's checklist name reads: the design specialist's is the generated review/design-checklist.md (#4410), every other one review/specialists/<name>.md. */
 export function checklistFile(root: string, name: string): string {
-  if (name !== 'red-team' && !(SPECIALISTS as readonly string[]).includes(name)) throw new BriefError(`checklist not found: ${name} is none of ${SPECIALISTS.join(', ')}, red-team`);
-  return path.join(root, name === 'design' ? 'review/design-checklist.md' : `review/specialists/${name}.md`);
+  if (name !== 'red-team' && name !== 'cross-cutting' && !(SPECIALISTS as readonly string[]).includes(name)) {
+    throw new BriefError(`checklist not found: ${name} is none of ${SPECIALISTS.join(', ')}, cross-cutting, red-team`);
+  }
+  if (name === 'design') return path.join(root, 'review/design-checklist.md');
+  if (name === 'red-team' || name === 'cross-cutting') {
+    const neutral = path.join(root, 'review/specialists/cross-cutting.md');
+    if (fs.existsSync(neutral)) return neutral;
+    const legacy = path.join(root, 'review/specialists/red-team.md');
+    return fs.existsSync(legacy) ? legacy : neutral;
+  }
+  return path.join(root, `review/specialists/${name}.md`);
 }
 
 /** Render every planned reader of a stage. The Red Team renders only after every earlier reader is collected. */
@@ -241,8 +259,8 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
       const findings = specialistFindings(m.merged);
       fs.writeFileSync(path.join(briefs, 'specialist-findings.jsonl'), findings, { mode: 0o600 });
       findingsSha = promptHash(findings);
-      const specialists = m.readers.filter(x => (x.slice?.index ?? 1) === 1).reduce((n, x) => n + (x.role === 'specialist' ? 1 : x.role === 'specialist-batched' ? (x.checklists ?? []).filter(c => c !== 'red-team').length : 0), 0);
-      Object.assign(slots, { checklist: path.join(m.checklist_root, 'review/specialists/red-team.md'), findings, specialists: String(specialists) });
+      const specialists = m.readers.filter(x => (x.slice?.index ?? 1) === 1).reduce((n, x) => n + (x.role === 'specialist' ? 1 : x.role === 'specialist-batched' ? (x.checklists ?? []).filter(c => c !== 'red-team' && c !== 'cross-cutting').length : 0), 0);
+      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings, specialists: String(specialists) });
     }
     let slice: Record<string, unknown> = {};
     if (role === 'outside-voice') {

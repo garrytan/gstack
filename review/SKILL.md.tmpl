@@ -29,9 +29,9 @@ triggers:
 contract:
   version: 1
   items:
-    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
+    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }
     - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit }
-    - { id: outside-voice, kind: outside_voice, pass: adversarial }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
 
@@ -71,11 +71,11 @@ Classify symmetrically (Pass 1 & Pass 2):
 - **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard skip, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
-- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, nice-to-have tests when code works, speculative hardening. `NO FINDINGS` is fine.
+- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, extra tests when code works, speculative hardening. `NO FINDINGS` is fine.
 - **One root cause = one finding:** merge duplicates at highest severity (`primary:line (also: secondary:line)`).
 
 **Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line` primary/secondary. 2. Verbatim quote on disk. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
-**Never `CRITICAL`:** "consider adding", hypothetical "what if" with no reachable path, style nits, unreached nulls, unanchored claims, duplicates.
+**Never `CRITICAL`:** "consider adding", hypothetical "what if" without reachable path, style nits, unreached nulls, unanchored claims, duplicates.
 **Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
 **Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
 

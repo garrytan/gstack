@@ -2,7 +2,7 @@
 # gstack-review-log — atomically log a review result
 # Usage: gstack-review-log '{"skill":"...","timestamp":"...","status":"..."}'
 #
-# Before reading a diff: gstack-review-log --start review
+# Before reading a diff: gstack-review-log --start review  (or edge-case-audit; legacy adversarial-review accepted)
 # Under a /ship token cap (docs/ship-budget.md): --start SKILL --reservation ID
 #   with the RESERVATION id gstack-ship-budget check printed for this dispatch
 #   batch; refuses (exit 1, BUDGET_CHECK_SKIPPED) without an unspent one, and

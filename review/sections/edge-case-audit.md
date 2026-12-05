@@ -81,7 +81,7 @@ The Claude edge-case audit subagent always runs.
 
 ### Claude edge-case audit subagent (always runs)
 
-Before dispatch, run `~/.claude/skills/gstack/bin/gstack-review-log --start adversarial-review`
+Before dispatch, run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit`
 and save the returned token for this native attempt. Do the same before each outside
 edge-case audit or structured pass reads its diff. Keep each token with that attempt;
 do not overwrite the parent's REVIEW_START. A rerun needs a new token before it
@@ -114,7 +114,7 @@ Outside prompt (supply repository context from the parent):
 
 Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
 
-Run this block unchanged and never call `codex` yourself: `gstack-outside-voice` runs Codex, prints the review, `VERDICT:` and `FINDINGS:`, and on every outcome ends with its own `OUTSIDE_STATUS: <status> ... pass=adversarial` line, the record the Stop check reads.
+Run this block unchanged and never call `codex` yourself: `gstack-outside-voice` runs Codex, prints the review, `VERDICT:` and `FINDINGS:`, and on every outcome ends with its own `OUTSIDE_STATUS: <status> ... pass=edge-case` line, the record the Stop check reads.
 
 ```bash
 # GSTACK_ACTIVE_HOST names the harness, never the model.
@@ -129,7 +129,7 @@ if { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK
 fi
 _OUTSIDE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gstack-outside.XXXXXXXX") || exit 1
 trap 'rm -r "$_OUTSIDE_TMP"' EXIT
-"$HOME/.claude/skills/gstack/bin/gstack-outside-voice" run --runner codex-cli --pass adversarial --gate review --effort high --timeout-ms 540000 --show --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"
+"$HOME/.claude/skills/gstack/bin/gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high --timeout-ms 540000 --show --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"
 ```
 
 Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. Retain the required native pass without duplicating it; it cannot complete outside coverage. After either outcome, delete only your private prompt; scratch cleanup is automatic.
@@ -206,14 +206,14 @@ its original token. If it never started because it was unavailable, disabled or
 size-gated, omit `--finish PASS_START` and set completed/converged false.
 Do not create or borrow a token just to save a result.
 ```bash
-~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"adversarial-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START
+~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START
 ```
 PASS_START belongs to that attempt, not the parent's REVIEW_START. Each token is consumed once.
 Fill fields from this attempt, not the parent's Step 5.8 result:
 - COMPLETED is true only with a completed response. Timeout, failure, refusal or
   missing coverage means false. CONVERGED also requires that the attempt made no edits.
   A fixing pass cannot certify the fixed tree without a fresh full pass.
-- PHASE is "adversarial" or "structured". SOURCE is the actual outside provider or
+- PHASE is "edge-case" or "structured". SOURCE is the actual outside provider or
   native in-host source. Preserve its actual OUTSIDE_STATUS; native completion
   never credits outside coverage.
 - STATUS is "clean" for a completed pass without findings, "issues_found" for
@@ -224,7 +224,7 @@ Fill fields from this attempt, not the parent's Step 5.8 result:
 
 ---
 
-Retain the historical review-log skill ID; add `"host":"claude","outside_provider":"codex","outside_status":"completed|unavailable|disabled|skipped","phase":"adversarial"`. Record differing attempt outcomes separately. `source:"codex"` requires completed CLI output; native uses `source:"in-host"` (historical `source:"claude"`: native Claude). Availability/native fallback is not outside completion. Preserve all reported modelUsage; unknown model identity stays unknown. Under `GSTACK_CODEX_NO_SANDBOX=1` add `"codex_sandbox":"danger-full-access"`.
+Record `"skill":"edge-case-audit"`; add `"host":"claude","outside_provider":"codex","outside_status":"completed|unavailable|disabled|skipped","phase":"edge-case"`. Record differing attempt outcomes separately. `source:"codex"` requires completed CLI output; native uses `source:"in-host"` (historical `source:"claude"`: native Claude). Availability/native fallback is not outside completion. Preserve all reported modelUsage; unknown model identity stays unknown. Under `GSTACK_CODEX_NO_SANDBOX=1` add `"codex_sandbox":"danger-full-access"`.
 
 ### Cross-model synthesis
 

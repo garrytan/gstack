@@ -103,7 +103,7 @@ export const abandonMarker = (o: { head: string; run: string; by: string; reason
 export const receiptedRun = (body: string, run: string) => entries(body).filter(e => sameRun(e.run, run) && !e.mark && !e.status).at(-1);
 
 /** The rows a /ship stop can follow: a full pass or a Step 11 voice (#4591 stopped on its voices); a legacy fix-check row too. */
-const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review', 'codex-review']);
+const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
 
 /**
  * The stop record for the newest via:ship reading row of this run (at or after since): a full pass, a fix-check or a Step 11 voice,

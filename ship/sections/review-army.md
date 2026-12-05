@@ -582,7 +582,7 @@ completion. Advice never permits edits while readers are active or replaces a re
 If activated, dispatch one more subagent via the Agent tool (pass `run_in_background: false` when available — foreground; subagents default to background since Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.)
 
 The Red Team subagent receives:
-1. The red-team checklist path `~/.claude/skills/gstack/review/specialists/red-team.md` (it reads the file)
+1. The red-team checklist path `~/.claude/skills/gstack/review/specialists/cross-cutting.md` (it reads the file)
 2. The merged specialist findings from Step 9.2, one line each (so it knows what was already caught)
 3. The git diff command
 

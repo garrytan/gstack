@@ -690,7 +690,7 @@ describeIfSelected('Review Army: Red Team', ['review-army-red-team'], () => {
 Skip preamble, lake intro, telemetry.
 
 The diff is large enough to activate the Red Team specialist.
-Read review-specialists/red-team.md and apply it against the diff (git diff main...HEAD).
+Read review-specialists/cross-cutting.md and apply it against the diff (git diff main...HEAD).
 Focus on finding issues that other specialists might miss.
 
 Write your red team findings to ${dir}/review-output.md
