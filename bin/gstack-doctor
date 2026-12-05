@@ -303,7 +303,7 @@ check_codex_probe() {
 }
 
 check_sync() {
-  local mode file json json_held status held drainable drain push queue=0 now f detail case_names fix="$BIN/gstack-brain-sync --status"
+  local mode file json json_held status held drainable drain push queue=0 now f detail case_names pull_file pull_json pull_phase="" fix="$BIN/gstack-brain-sync --status"
   cfg artifacts_sync_mode off; mode=$_cfg
   if [ ! -d "$STATE_ROOT/.git" ]; then
     row "not configured" "artifacts sync" "off; cross-machine artifacts sync is unavailable" "$BIN/gstack-artifacts-init"
@@ -322,9 +322,16 @@ check_sync() {
   for f in "$STATE_ROOT/.brain-queue.jsonl" "$STATE_ROOT/.brain-queue.jsonl.migrating"; do
     [ -f "$f" ] && queue=$((queue + $(wc -l < "$f" | tr -d ' ')))
   done
+  pull_file="$STATE_ROOT/.brain-pull-status.json"
+  if [ -f "$pull_file" ]; then
+    pull_json=$(head -c 4096 "$pull_file" 2>/dev/null | tr '\n\r' '  ')
+    pull_phase=$(json_field phase "$pull_json")
+    case "$pull_phase" in fetch|merge) ;; *) pull_phase=unknown ;; esac
+  fi
   file="$STATE_ROOT/.brain-sync-status.json"
   if [ ! -f "$file" ]; then
-    if [ "$queue" -gt 0 ]; then row warn "artifacts sync" "no drain recorded while $queue record(s) are queued" "$fix"
+    if [ -n "$pull_phase" ]; then row warn "artifacts sync" "daily pull failed ($pull_phase); see --status for cause" "$fix"
+    elif [ "$queue" -gt 0 ]; then row warn "artifacts sync" "no drain recorded while $queue record(s) are queued" "$fix"
     else row ok "artifacts sync" "mode $mode; no drain yet, queue empty"; fi
     return
   fi
@@ -358,6 +365,8 @@ check_sync() {
     row warn "artifacts sync" "status $status; no push for 24h while $drainable record(s) wait" "$fix"
   elif [ "$queue" -gt 0 ] && [ -n "$drain" ] && [ $((now - drain)) -gt 86400 ]; then
     row warn "artifacts sync" "status $status; no drain for 24h while $queue record(s) are queued" "$fix"
+  elif [ -n "$pull_phase" ]; then
+    row warn "artifacts sync" "status $status; daily pull failed ($pull_phase); see --status for cause" "$fix"
   else
     detail="status $status (mode $mode; queue $queue)"
     row ok "artifacts sync" "$detail"
