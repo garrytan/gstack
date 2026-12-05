@@ -155,8 +155,9 @@ export function captainApprovalsDir(env: Env): string | undefined {
       .filter(d => d.startsWith('captain-'))
       .map(d => path.join(drive, d))
       .filter(p => {
-        try { return fs.statSync(p).isDirectory(); } catch {
-          try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+        try { return fs.statSync(p).isDirectory(); } catch (e: any) {
+          if (e?.code !== 'ENOENT' && e?.code !== 'ELOOP') return true;
+          try { const l = fs.lstatSync(p); return l.isDirectory() || l.isSymbolicLink(); } catch (le: any) { return le?.code !== 'ENOENT'; }
         }
       });
   } catch { return undefined; }

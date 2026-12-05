@@ -297,7 +297,7 @@ export function classifyDiff(i: ClassInput): ClassResult {
   if (CLASS_RANK[cls] >= CLASS_RANK.code) {
     if (s.SCOPE_AUTH === 'true') raise('gate', 'auth paths');
     if (s.SCOPE_MIGRATIONS === 'true') raise('gate', 'migrations');
-    for (const p of i.paths) if (GATE_PATH.some(r => r.test(p)) || secretPath(p, [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) { raise('gate', `gate path: ${p}`); break; }
+    for (const p of i.paths) if (GATE_PATH.some(r => r.test(p)) || secretPath(p, i.executables?.includes(p) ? [] : [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) { raise('gate', `gate path: ${p}`); break; }
     if (i.registry?.error) errors.push(i.registry.error);
   }
   const riskHits = CLASS_RANK[cls] >= CLASS_RANK.code || prereg.length ? matchRisk({ codePaths: i.paths.filter(p => pathClass(i, p) === 'code' || prereg.includes(p)), executables: i.executables, added: i.added, removed: i.removed, scopeAuth: s.SCOPE_AUTH === 'true', ...(i.riskPaths?.length ? { isRiskPath: (p: string) => matchesAny(i.riskPaths!, p) && !DATA_PATH.test(p) } : {}) }) : new Map<RiskClass, string>();

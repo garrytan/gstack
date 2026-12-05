@@ -4,7 +4,7 @@
  * the ship receipt never reads as a citation, idempotent autoplan import, and
  * the Capy Drive mirror with its "unavailable" state.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -610,6 +610,31 @@ describe('Capy mirror', () => {
       expect(captainApprovalsDir(env)).toBeUndefined();
       fs.unlinkSync(broken);
       expect(captainApprovalsDir(env)).toBe(alphaApprovals);
+    }
+
+    // An unreadable second mountpoint (ENOTCONN/ESTALE on statSync/lstatSync) also fails closed instead of dropping the entry.
+    const staleMount = path.join(drive, 'captain-disconnected');
+    fs.mkdirSync(staleMount, { recursive: true });
+    const origStat = fs.statSync;
+    const origLstat = fs.lstatSync;
+    const enotconn = Object.assign(new Error('transport endpoint is not connected'), { code: 'ENOTCONN' });
+    const sSpy = spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p) === staleMount) throw enotconn;
+      return (origStat as (...args: unknown[]) => fs.Stats)(p, ...rest);
+    }) as typeof fs.statSync);
+    const lSpy = spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p) === staleMount) throw enotconn;
+      return (origLstat as (...args: unknown[]) => fs.Stats)(p, ...rest);
+    }) as typeof fs.lstatSync);
+    try {
+      expect(captainApprovalsDir(env)).toBeUndefined();
+      const locStale = locate({ cwd, env, branch: 'lane/x' });
+      if ('code' in locStale) throw new Error(locStale.message);
+      expect(locStale.mirror_source).toBe('project-user drive');
+      expect(locStale.mirror).not.toContain('captain-alpha');
+    } finally {
+      sSpy.mockRestore();
+      lSpy.mockRestore();
     }
   });
 });

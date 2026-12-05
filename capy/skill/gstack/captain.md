@@ -66,9 +66,10 @@ gstack-approvals render                                    # the ## Approvals se
   because one thread ships one branch. `<slug>` is the repository's own slug (`gstack-slug --get
   REPO_SLUG`); a `.gstack-project` marker never moves it. On Capy the state root is thrown away with the machine, so every write
   is also mirrored to `GSTACK_APPROVALS_DIR`, else to the `approvals/` directory in the single mounted Captain
-  drive (`<captain drive>/approvals/<slug>/`, readable by the whole crew; skipped when more than one `captain-*`
-  drive is mounted, so rows never land in another crew's record — set `GSTACK_APPROVALS_DIR` to bind a crew on
-  multi-Captain hosts), else to the private project-user Drive folder. `gstack-approvals path` prints the chosen mirror and `READ_ALSO:` roots, which reads still
+  drive (`<captain drive>/approvals/<slug>/`, readable by the whole crew; skipped for both writes and reads when
+  more than one `captain-*` drive is mounted, so rows never cross crew records — set `GSTACK_APPROVALS_DIR` on
+  multi-Captain hosts to bind writes and read or sync earlier rows stored there), else to the private project-user
+  Drive folder. `gstack-approvals path` prints the chosen mirror and `READ_ALSO:` roots, which reads still
   merge. `GSTACK_APPROVALS_MIRROR=0` turns the mirror off, and `gstack-approvals sync` restores the local copy.
 - **The durable copies** are the `## Approvals` sections in the thread's report and in the PR body. Paste
   `render` output into them; never type rows by hand. On a public repository (or unknown visibility)

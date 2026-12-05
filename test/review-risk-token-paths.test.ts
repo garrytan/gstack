@@ -10,6 +10,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { collectCommit } from '../lib/review-collect';
+import { reviewExclude } from '../lib/review-exclude';
+import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
 import { createHash } from 'node:crypto';
 import { depthOfCommitInput, isGatePath, planReview, ROLE_EFFORT, scanNumbers } from '../lib/review-depth';
 import { matchRisk, secretPath } from '../lib/review-risk';
@@ -145,19 +147,86 @@ describe('#5018: static markup, vector and structured-doc files under tokens/ ar
     expect(d.depth).toBe('full');
   });
 
-  test('active SVG, env-secret reads in HTML, and credential-printing docs commands remain caught', () => {
+  test('OAuth payloads in HTML, $GH_TOKEN in token docs, active SVG, env-secret reads, and credential-printing commands remain caught', () => {
+    // OAuth JSON payload pasted into an HTML page keeps secretPath, targeted secret reader, and gate/full depth.
+    const oauthHtml = `<pre>${googleToken()}</pre>`;
+    expect(secretPath('support/tokens/debug.html', [oauthHtml])).toBe(true);
+    expect(targetedClasses({ paths: ['support/tokens/debug.html'], added: { 'support/tokens/debug.html': [oauthHtml] }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    const oauthDepth = depth('support/tokens/debug.html', [oauthHtml]);
+    expect({ class: oauthDepth.class, depth: oauthDepth.depth }).toEqual({ class: 'gate', depth: 'full' });
+
+    // Benign UI text mentioning "Show design tokens" is not false-flagged.
+    expect(secretPath('brand/tokens/swatches.html', ['<button>Show design tokens</button>'])).toBe(false);
+
+    // Mixed diff where docs/tokens/README.md echoes $GH_TOKEN raises gate/full via SECRET_LINE.
+    const mixedEcho = depthOfCommitInput({
+      paths: ['src/button.ts', 'docs/tokens/README.md'],
+      added: { 'src/button.ts': ['export const label = "Save";'], 'docs/tokens/README.md': ['Run `echo $GH_TOKEN` to check auth.'] },
+      removed: {},
+      gateTagged: 0,
+      scope: {},
+    });
+    expect({ class: mixedEcho.class, depth: mixedEcho.depth }).toEqual({ class: 'gate', depth: 'full' });
+
     const svg = depth('design/tokens/palette.svg', ['<svg><script>alert(1)</script></svg>']);
     expect(svg.risk).toContain('security');
     expect(svg.depth).toBe('full');
 
     const htmlEnv = depth('brand/tokens/swatches.html', ['<script>const t = process.env.API_TOKEN;</script>']);
     expect(htmlEnv.risk).toContain('secret');
+    expect(htmlEnv.class).toBe('gate');
     expect(htmlEnv.depth).toBe('full');
 
     const docCmd = depth('docs/tokens/README.md', ['Run `mcp get gbrain` to inspect your stored token.']);
     expect(docCmd.risk).toContain('security');
     expect(docCmd.depth).toBe('full');
   });
+
+  test('symlinks to token-named markup/doc files and removed PATs under review_exclude_paths stay protected', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'token-edge-')));
+    try {
+      const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+      fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
+      const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: root, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); return r.stdout.trim(); };
+      fs.mkdirSync(path.join(root, '.gstack'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'receipts/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.gstack/ship-policy.json'), JSON.stringify({ review_exclude_paths: ['receipts/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n');
+      fs.writeFileSync(path.join(root, 'receipts/tokens/note.md'), fakePat() + '\n');
+      sh('git init -q && git add -A && git commit -qm base');
+      const base = sh('git rev-parse HEAD');
+
+      // Replacing a PAT in an excluded token doc with benign text must keep the file as gate-path via removed lines.
+      fs.writeFileSync(path.join(root, 'receipts/tokens/note.md'), 'removed\n');
+      sh('git commit -qam scrub');
+      const scrubHead = sh('git rev-parse HEAD');
+      const cScrub = collectCommit(root, base, scrubHead);
+      const excl = reviewExclude({ root, baseSha: base, ref: 'main', mergeBase: cScrub.mergeBase!, head: scrubHead, perPath: cScrub.perPath, added: cScrub.added, removed: cScrub.removed, classRoot: cScrub.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(excl.state).toBe('active');
+      if (excl.state === 'active') expect(excl.kept).toContainEqual({ path: 'receipts/tokens/note.md', reason: 'gate-path' });
+      // Also fails closed if a caller omits removed lines on a modified token doc.
+      const exclNoRemoved = reviewExclude({ root, baseSha: base, ref: 'main', mergeBase: cScrub.mergeBase!, head: scrubHead, perPath: cScrub.perPath, added: cScrub.added, classRoot: cScrub.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(exclNoRemoved.state).toBe('active');
+      if (exclNoRemoved.state === 'active') expect(exclNoRemoved.kept).toContainEqual({ path: 'receipts/tokens/note.md', reason: 'gate-path' });
+
+      // Symlinks under tokens/ never receive the static-file exemption (mode 120000 is flagged in executables).
+      if (process.platform !== 'win32') {
+        sh(`git checkout -q ${base} -b symlink-test`);
+        fs.mkdirSync(path.join(root, 'public/tokens'), { recursive: true });
+        fs.symlinkSync('../../deploy/.env', path.join(root, 'public/tokens/guide.md'));
+        fs.symlinkSync('../../deploy/.env', path.join(root, 'public/tokens/swatches.html'));
+        sh('git add -A && git commit -qm symlink');
+        const symHead = sh('git rev-parse HEAD');
+        const cSym = collectCommit(root, base, symHead);
+        expect(cSym.executables).toContain('public/tokens/guide.md');
+        expect(cSym.executables).toContain('public/tokens/swatches.html');
+        const dSym = depthOfCommitInput({ ...cSym, scope: {}, gateTagged: 0 });
+        expect({ class: dSym.class, depth: dSym.depth }).toEqual({ class: 'gate', depth: 'full' });
+        expect(targetedClasses({ ...cSym, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test.each([
     ['brand/tokens/list.txt', ['#ff6a00']],
