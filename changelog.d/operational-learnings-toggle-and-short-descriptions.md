@@ -1,2 +1,0 @@
-- Add an `operational_learnings` config toggle (`gstack-config set operational_learnings off`, default `on`) to stop automatic `~/.gstack` learning writes immediately and omit the Operational Self-Improvement and Capture Learnings sections across `./setup` and `/gstack-upgrade` while keeping explicit user-stated non-operational `/learn` entries working (#5041).
-- Tighten all 15 shipped skill descriptions over 160 characters down to 160 characters or fewer so Claude Code stops truncating them in its skill listing, and enforce the 160-character cap in CI (#5041).
