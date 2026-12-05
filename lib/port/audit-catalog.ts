@@ -8,7 +8,7 @@ import {
   assertSafeReportRoot,
   readRegularFileBounded,
 } from '../safe-report-root';
-import { assertAdapterSucceeded, runAdapterCommand } from './exec';
+import { assertAdapterSucceeded, redactCompleteOutput, runAdapterCommand } from './exec';
 import { readBaseBlob } from './git';
 import { PortError, type LoadedPortConfig, type MutantSpec, type MutantVerdict } from './types';
 
@@ -49,7 +49,8 @@ export function validateMutantSpecs(raw: unknown, source: string): MutantSpec[] 
       throw new PortError('PORT_CONFIG_INVALID', `mutant[${i}] in ${source} must be an object`);
     }
     const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const id = rawId ? redactCompleteOutput(rawId, false) : '';
     const file = typeof rec.file === 'string' ? rec.file.trim() : '';
     if (!id) throw new PortError('PORT_CONFIG_INVALID', `mutant[${i}].id must be a non-empty string`);
     if (!file || path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
@@ -69,12 +70,12 @@ export function validateMutantSpecs(raw: unknown, source: string): MutantSpec[] 
     out.push({
       id,
       file,
-      description: typeof rec.description === 'string' ? rec.description : undefined,
+      description: typeof rec.description === 'string' ? redactCompleteOutput(rec.description, false) : undefined,
       find: typeof rec.find === 'string' ? rec.find : undefined,
       replace: typeof rec.replace === 'string' ? rec.replace : undefined,
       patch: typeof rec.patch === 'string' ? rec.patch : undefined,
       equivalent,
-      equivalent_reason: typeof rec.equivalent_reason === 'string' ? rec.equivalent_reason : undefined,
+      equivalent_reason: typeof rec.equivalent_reason === 'string' ? redactCompleteOutput(rec.equivalent_reason, false) : undefined,
       timeout_ms: typeof rec.timeout_ms === 'number' && Number.isInteger(rec.timeout_ms) && rec.timeout_ms > 0 ? rec.timeout_ms : undefined,
       arm: typeof rec.arm === 'string' && rec.arm.trim() ? rec.arm.trim() : undefined,
     });

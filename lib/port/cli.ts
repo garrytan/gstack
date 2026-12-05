@@ -568,6 +568,7 @@ export async function portMain(argv: readonly string[]): Promise<number> {
     loaded = loadPortConfig({
       repoRoot,
       base: args.base,
+      head: args.head,
       trunk: args.trunk,
       overrideBase: args.overrideBase,
       ci: args.ci,
@@ -585,7 +586,7 @@ export async function portMain(argv: readonly string[]): Promise<number> {
         refs: refsFromLoaded(loaded),
         warnings: loaded.warnings,
         result: { status: 'bootstrap', config_valid: true, commands_executed: 0 },
-        textBody: 'Bootstrap mode: validated worktree .gstack/port.json schema (not yet on base ref); executed 0 adapter commands.',
+        textBody: `Bootstrap mode: validated ${loaded.configSource} .gstack/port.json schema (not yet on base ref); executed 0 adapter commands.`,
         repoRoot,
       });
     }

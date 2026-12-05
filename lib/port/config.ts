@@ -518,6 +518,7 @@ function resolveTrunkRef(
 export interface LoadPortConfigOpts {
   repoRoot: string;
   base?: string;
+  head?: string;
   trunk?: string;
   overrideBase?: boolean;
   ci?: boolean;
@@ -564,30 +565,26 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const warnings: string[] = [];
 
   if (effectiveTrust === 'base' && !baseBlob.found) {
-    if (!worktreeCfg) {
-      throw new PortError(
-        'PORT_CONFIG_INVALID',
-        `no ${DEFAULT_CONFIG_REL_PATH} found at ${baseRef} or in worktree; run gstack-port init-config --detect`,
-      );
+    let bootText = worktreeCfg?.text ?? null;
+    let bootSource = 'worktree-bootstrap';
+    if (!bootText && opts.head) {
+      const headSha = revParseOptional(opts.repoRoot, opts.head);
+      const headBlob = headSha ? readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES) : { found: false as const };
+      if (headBlob.found) {
+        bootText = headBlob.content;
+        bootSource = `head-bootstrap@${headSha!.slice(0, 12)}`;
+      }
     }
-    const config = parseAndValidateConfig(worktreeCfg.text, 'worktree-bootstrap');
+    if (!bootText) {
+      throw new PortError('PORT_CONFIG_INVALID', `no ${DEFAULT_CONFIG_REL_PATH} found at ${baseRef} or in worktree; run gstack-port init-config --detect`);
+    }
+    const config = parseAndValidateConfig(bootText, bootSource);
     if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
     const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
     return {
-      mode: 'bootstrap',
-      config,
-      limits: resolveLimits(config.limits),
-      memberMap: config.member_map ?? [],
-      configSource: 'worktree-bootstrap',
-      configSha: sha256Hex(worktreeCfg.text),
-      trust: 'base',
-      effectiveCi,
-      baseRef,
-      baseSha,
-      trunkRef,
-      trunkSha,
-      shallow,
-      warnings,
+      mode: 'bootstrap', config, limits: resolveLimits(config.limits), memberMap: config.member_map ?? [],
+      configSource: bootSource, configSha: sha256Hex(bootText), trust: 'base', effectiveCi,
+      baseRef, baseSha, trunkRef, trunkSha, shallow, warnings,
     };
   }
 

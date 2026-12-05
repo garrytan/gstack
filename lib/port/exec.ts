@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { bunIsolationArgs, emptyBunConfig } from '../bun-isolation';
 import { redactFindingSpans } from '../redact-engine';
+import { SafeReportRootError, assertOwnedPath } from '../safe-report-root';
 import { spawnSync } from '../spawn-sync';
 import {
   DEFAULT_COMMAND_TIMEOUT_MS,
@@ -150,11 +151,14 @@ export function formatRedactedArgv(argv: readonly string[]): string {
 }
 
 export function assertSafeCandidateCiEvent(env: NodeJS.ProcessEnv = process.env): void {
-  const evt = (env.GSTACK_PORT_CI_EVENT || env.GITHUB_EVENT_NAME || '').trim().toLowerCase();
-  if (evt && UNSAFE_CI_EVENTS.has(evt)) {
+  const events = [env.GSTACK_PORT_CI_EVENT, env.GITHUB_EVENT_NAME]
+    .map((v) => (v ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  const unsafe = events.find((e) => UNSAFE_CI_EVENTS.has(e));
+  if (unsafe) {
     throw new PortError(
       'PORT_UNSAFE_CI_EVENT',
-      `GITHUB_EVENT_NAME=${evt} is not permitted for candidate-code commands`,
+      `GITHUB_EVENT_NAME=${unsafe} is not permitted for candidate-code commands`,
     );
   }
 }
@@ -404,7 +408,18 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   ensureSignalHandlers();
   const timeoutMs = opts.timeoutOverrideMs ?? opts.spec.timeout_ms ?? opts.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-  const runCwd = opts.spec.cwd ? path.resolve(opts.cwd, opts.spec.cwd) : opts.cwd;
+  let runCwd = opts.cwd;
+  if (opts.spec.cwd) {
+    if (path.isAbsolute(opts.spec.cwd)) {
+      throw new PortError('PORT_UNSAFE_PATH', `${opts.name}.cwd "${opts.spec.cwd}" must be a relative path inside the worktree`);
+    }
+    try {
+      runCwd = assertOwnedPath(opts.cwd, path.resolve(opts.cwd, opts.spec.cwd));
+    } catch (err) {
+      const msg = err instanceof SafeReportRootError ? err.message : (err as Error).message;
+      throw new PortError('PORT_UNSAFE_PATH', `${opts.name}.cwd escapes worktree: ${msg}`);
+    }
+  }
   const env = buildAllowlistedEnv(opts.spec, {
     envPassthrough: opts.envPassthrough,
     extraEnv: opts.extraEnv,

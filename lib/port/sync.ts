@@ -1,12 +1,13 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { getPortStateDir, parseParityTestSummary } from './check-slice';
+import { executeParityCommandForArm, getPortStateDir } from './check-slice';
 import {
+  REDACTED_WITHHELD,
   assertAdapterSucceeded,
   assertRepoCommandsAllowed,
   assertSafeCandidateCiEvent,
-  clipRedactedTail,
+  redactCompleteOutput,
   registerCleanupHook,
   resolveMaxOutputBytes,
   runAdapterCommand,
@@ -62,7 +63,8 @@ function acquireTrunkLock(repoRoot: string, trunkName: string): () => void {
   const commonDir = getGitCommonDir(repoRoot);
   const hash = crypto.createHash('sha256').update(trunkName).digest('hex').slice(0, 12);
   const lockPath = path.join(commonDir, `gstack-port-sync-${hash}.lock`);
-  const payload = JSON.stringify({ pid: process.pid, trunk: trunkName, created_at: new Date().toISOString() }) + '\n';
+  const token = crypto.randomBytes(8).toString('hex');
+  const payload = JSON.stringify({ pid: process.pid, token, trunk: trunkName, created_at: new Date().toISOString() }) + '\n';
 
   const tryCreate = (): boolean => {
     try {
@@ -85,11 +87,17 @@ function acquireTrunkLock(repoRoot: string, trunkName: string): () => void {
       const held = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number; created_at?: string };
       const st = fs.statSync(lockPath);
       const staleByAge = Date.now() - st.mtimeMs > LOCK_STALE_MS;
-      if ((typeof held.pid === 'number' && !pidAlive(held.pid)) || staleByAge) {
+      if (typeof held.pid === 'number') {
+        alive = pidAlive(held.pid);
+      } else if (staleByAge) {
         alive = false;
       }
     } catch {
-      alive = true;
+      try {
+        alive = Date.now() - fs.statSync(lockPath).mtimeMs <= LOCK_STALE_MS;
+      } catch {
+        alive = false;
+      }
     }
     if (!alive) {
       try { fs.unlinkSync(lockPath); } catch {}
@@ -105,7 +113,12 @@ function acquireTrunkLock(repoRoot: string, trunkName: string): () => void {
   return () => {
     if (released) return;
     released = true;
-    try { fs.unlinkSync(lockPath); } catch {}
+    try {
+      const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number; token?: string };
+      if (cur.pid === process.pid && cur.token === token) fs.unlinkSync(lockPath);
+    } catch {
+      // Lock already removed or owned by another process.
+    }
   };
 }
 
@@ -218,10 +231,35 @@ async function runSyncGapDiff(opts: {
       maxOutputBytes,
     });
     assertAdapterSucceeded('commands.gap_cmd[after]', afterRes, maxOutputBytes);
-    const gapDiff = diffGapRows(
-      parseGapRows(beforeRes.stdoutRedacted),
-      parseGapRows(afterRes.stdoutRedacted),
+    if (
+      beforeRes.stdoutTruncated ||
+      afterRes.stdoutTruncated ||
+      beforeRes.stdoutRedacted === REDACTED_WITHHELD ||
+      afterRes.stdoutRedacted === REDACTED_WITHHELD
+    ) {
+      throw new PortError('PORT_ADAPTER_OUTPUT_CAP', 'commands.gap_cmd output was truncated or withheld by redaction; cannot diff gap rows safely');
+    }
+    const rawDiff = diffGapRows(
+      parseGapRows(beforeRes.stdoutRaw.toString('utf8')),
+      parseGapRows(afterRes.stdoutRaw.toString('utf8')),
     );
+    const scrubRow = <T extends { path: string; symbol: string; member: string; callee: string; site_id?: string; cite?: string; location?: string; reason?: string }>(r: T): T => ({
+      ...r,
+      path: redactCompleteOutput(r.path, false),
+      symbol: redactCompleteOutput(r.symbol, false),
+      member: redactCompleteOutput(r.member, false),
+      callee: redactCompleteOutput(r.callee, false),
+      ...(r.site_id ? { site_id: redactCompleteOutput(r.site_id, false) } : {}),
+      ...(r.cite ? { cite: redactCompleteOutput(r.cite, false) } : {}),
+      ...(r.location ? { location: redactCompleteOutput(r.location, false) } : {}),
+      ...(r.reason ? { reason: redactCompleteOutput(r.reason, false) } : {}),
+    });
+    const gapDiff = {
+      added: rawDiff.added.map(scrubRow),
+      removed: rawDiff.removed.map(scrubRow),
+      increased: rawDiff.increased.map((x) => ({ ...x, row: scrubRow(x.row) })),
+      decreased: rawDiff.decreased.map((x) => ({ ...x, row: scrubRow(x.row) })),
+    };
     return { newGaps: gapDiff.added.length + gapDiff.increased.length, gapDiff };
   } finally {
     unhookBefore();
@@ -287,7 +325,8 @@ function publishVerifiedCandidate(opts: {
     verifiedRes.ff_command = `git merge --ff-only ${candidateSha}`;
     throw new PortError('PORT_TRUNK_CHECKED_OUT', `refused to update checked-out ${trunkName} at ${checkedOutWts[0]!.path}; verified candidate_sha=${candidateSha}; run: git merge --ff-only ${candidateSha}`, { gateResult: verifiedRes });
   }
-  const cas = runGit(repoRoot, ['update-ref', localTrunkRef, candidateSha, trunkOld], { timeout: 10_000 });
+  const expectedLocalOld = localTrunkOld ?? '0000000000000000000000000000000000000000';
+  const cas = runGit(repoRoot, ['update-ref', localTrunkRef, candidateSha, expectedLocalOld], { timeout: 10_000 });
   if (!cas.ok) {
     verifiedRes.local_ref_state = 'raced';
     throw new PortError('PORT_SYNC_RACED', `CAS update-ref failed because ${localTrunkRef} moved from ${trunkOld.slice(0, 12)}`, { gateResult: verifiedRes });
@@ -379,20 +418,15 @@ async function runSyncVerification(opts: {
     }
 
     for (const arm of allArms) {
-      const pRes = await runAdapterCommand({
-        name: `commands.parity_test_cmd[${arm}]`,
-        spec: parityCmd,
+      const armRun = await executeParityCommandForArm({
+        arm,
+        parityCmd,
         cwd: wt.worktreeDir,
         allowRepoCommands,
-        configProvenance: provenance,
-        vars: {
-          worktree: wt.worktreeDir,
-          arm,
-          files: parityFiles,
-          file: parityFiles[0] ?? '',
-          base: loaded.baseSha,
-          trunk: candidateSha,
-        },
+        provenance,
+        filesToRun: parityFiles,
+        requiredFiles: parityFiles,
+        extraVars: { worktree: wt.worktreeDir, base: loaded.baseSha, trunk: candidateSha },
         envPassthrough: envPass,
         extraEnv: {
           GSTACK_PORT_ARM: arm,
@@ -401,27 +435,7 @@ async function runSyncVerification(opts: {
         timeoutMs: loaded.config.commands?.timeout_ms,
         maxOutputBytes,
       });
-      if (pRes.outputCapExceeded) {
-        throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
-      }
-      if (pRes.timedOut) {
-        throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`);
-      }
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
-      const missingFiles = parityFiles.filter((req) => !summary.filesExecuted.includes(req));
-      const ok = pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0 && missingFiles.length === 0;
-      const missingNote = missingFiles.length > 0 ? `missing parity files: ${missingFiles.join(', ')}` : '';
-      armResults.push({
-        arm,
-        files_requested: parityFiles,
-        files_executed: summary.filesExecuted,
-        executed_cases: summary.executedCases,
-        passed_cases: summary.passedCases,
-        skipped_cases: summary.skippedCases,
-        failed_cases: summary.failedCases,
-        ok,
-        detail: ok ? undefined : (missingNote || clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200)),
-      });
+      armResults.push(armRun.armResult);
     }
 
     const wtTreeOid = revParseTree(wt.worktreeDir, 'HEAD');

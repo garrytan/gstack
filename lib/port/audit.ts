@@ -15,6 +15,7 @@ import {
   assertRepoCommandsAllowed,
   assertSafeCandidateCiEvent,
   clipRedactedTail,
+  redactCompleteOutput,
   registerCleanupHook,
   resolveMaxOutputBytes,
   runAdapterCommand,
@@ -263,7 +264,12 @@ function classifyMutantParityResult(
     const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
     const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
     const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
-    if (!loaded.config.commands?.build_cmd && !summary.structured && !ranAnyTest && isCompileFailureOutput(combined)) {
+    const runnerInfraError = /\b(?:ENOENT|EACCES|command not found|unknown option|unrecognized option|invalid option|Cannot find module|ModuleNotFoundError|No such file or directory)\b/i.test(combined);
+    if (
+      !summary.structured &&
+      !ranAnyTest &&
+      ((!loaded.config.commands?.build_cmd && isCompileFailureOutput(combined)) || runnerInfraError)
+    ) {
       return {
         id: mutant.id,
         file: mutant.file,
@@ -602,6 +608,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const { runId, journalPath, resumedFrom, completed } = journalInit;
   const parityFiles = collectAuditParityFiles(repoRoot, headSha, loaded);
   const arms = loaded.config.arms ? [...loaded.config.arms.port_arms] : ['default'];
+  const preflightArms = [...new Set([...arms, ...selected.map((m) => m.arm).filter((a): a is string => Boolean(a))])];
   const wt = preWt ?? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId);
   const unhook = unhookPre ?? registerCleanupHook(wt.cleanup);
   const cacheEnv = buildCacheEnvVars(wt.runDir, loaded);
@@ -611,7 +618,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
       worktreeDir: wt.worktreeDir,
       loaded,
       parityFiles,
-      arms,
+      arms: preflightArms,
       cacheEnv,
       allowRepoCommands: true,
       maxOutputBytes,
@@ -621,7 +628,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
     for (let i = 0; i < ordered.length; i++) {
       const mutant = ordered[i]!;
       if (completed.has(mutant.id)) continue;
-      process.stderr.write(`[audit ${i + 1}/${ordered.length}] ${mutant.id} (${mutant.file})...\n`);
+      process.stderr.write(`[audit ${i + 1}/${ordered.length}] ${redactCompleteOutput(mutant.id, false)} (${redactCompleteOutput(mutant.file, false)})...\n`);
       const verdict = await evaluateSingleMutant({
         mutant,
         worktreeDir: wt.worktreeDir,

@@ -85,16 +85,23 @@ export function classifyDiffEntry(
   const isStrictGlob = matchesAnyGlob(p, pathsCfg.strict_globs);
   const isBinaryAllowed = matchesAnyGlob(p, pathsCfg.binary_source_allow_globs);
 
+  const oldP = entry.oldPath && entry.status.startsWith('R') ? entry.oldPath : undefined;
+  const addStrictReasons = (target: string, out: string[]) => {
+    const push = (r: string) => { if (!out.includes(r)) out.push(r); };
+    if (matchesAnyGlob(target, pathsCfg.shared_paths)) push('shared_path');
+    if (matchesAnyGlob(target, lockGlobs)) push('lockfile');
+    if (matchesAnyGlob(target, WORKFLOW_GLOBS)) push('ci_workflow');
+    if (matchesAnyGlob(target, pathsCfg.strict_globs)) push('strict_glob');
+    if (/(?:^|\/)migrations?\//i.test(target)) push('migration');
+  };
   const strictReasons: string[] = [];
-  if (isShared) strictReasons.push('shared_path');
-  if (isLockfile) strictReasons.push('lockfile');
-  if (isWorkflow) strictReasons.push('ci_workflow');
-  if (isStrictGlob) strictReasons.push('strict_glob');
-  if (/(?:^|\/)migrations?\//i.test(p)) strictReasons.push('migration');
+  addStrictReasons(p, strictReasons);
+  if (oldP) addStrictReasons(oldP, strictReasons);
 
   const excluded = isTest || isFixture || isLockfile;
   const inSourceScope = isPort || isShared || isPortNamed;
-  const countedSource = inSourceScope && !excluded;
+  const oldCountedSource = oldP ? isCountedSourcePath(oldP, pathsCfg) : false;
+  const countedSource = (inSourceScope && !excluded) || (oldCountedSource && !excluded);
   const uncountableBinarySource =
     inSourceScope && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
   let lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
@@ -234,17 +241,17 @@ function buildCutRecipe(
   if (cutMode === 'base_ancestor_of_trunk') {
     const cmds: string[] = [];
     if (presentFiles.length > 0) {
-      cmds.push(`git restore --source=${shellQuote(trunkRef)} --staged --worktree -- ${presentFiles.map(shellQuote).join(' ')}`);
+      cmds.push(`git --literal-pathspecs restore --source=${shellQuote(trunkRef)} --staged --worktree -- ${presentFiles.map(shellQuote).join(' ')}`);
     }
     if (deletedFiles.length > 0) {
-      cmds.push(`git rm -- ${deletedFiles.map(shellQuote).join(' ')}`);
+      cmds.push(`git --literal-pathspecs rm -- ${deletedFiles.map(shellQuote).join(' ')}`);
     }
     return cmds;
   }
   const allPaths = [...new Set([...presentFiles, ...deletedFiles])].sort();
   if (allPaths.length === 0) return [];
   return [
-    `git diff --binary ${mergeBase.slice(0, 12)} ${shellQuote(trunkRef)} -- ${allPaths.map(shellQuote).join(' ')} | git apply --3way`,
+    `git --literal-pathspecs diff --binary ${mergeBase.slice(0, 12)} ${shellQuote(trunkRef)} -- ${allPaths.map(shellQuote).join(' ')} | git apply --3way`,
   ];
 }
 
@@ -371,7 +378,9 @@ function collectSliceUnits(
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
     if (cls.countedSource) totalSourceLines += cls.lines;
     else if (cls.excluded) totalExcludedLines += cls.lines;
-    const member = matchMemberForFile(entry.path, loaded.memberMap);
+    const member =
+      matchMemberForFile(entry.path, loaded.memberMap) ??
+      (entry.oldPath && entry.status.startsWith('R') ? matchMemberForFile(entry.oldPath, loaded.memberMap) : null);
     const carryExcluded =
       cls.excluded &&
       (Boolean(member) ||
@@ -517,7 +526,13 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const { repoRoot, loaded } = opts;
   const trunkSha = loaded.trunkSha ?? revParse(repoRoot, loaded.trunkRef);
   const mergeBases = listMergeBases(repoRoot, loaded.baseSha, trunkSha);
-  const mergeBase = mergeBases[0] ?? loaded.baseSha;
+  if (mergeBases.length === 0) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `no common merge-base found between ${loaded.baseRef} (${loaded.baseSha.slice(0, 12)}) and ${loaded.trunkRef} (${trunkSha.slice(0, 12)}); fetch full history before running plan`,
+    );
+  }
+  const mergeBase = mergeBases[0]!;
   const baseIsAnc = isAncestor(repoRoot, loaded.baseSha, trunkSha);
   const cutMode: SliceSpec['cut_mode'] = baseIsAnc ? 'base_ancestor_of_trunk' : 'diverged_3way';
   const cap = opts.capOverride ?? loaded.limits.cap_source_lines;

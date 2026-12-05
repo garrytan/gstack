@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice';
-import { redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
+import { assertSafeCandidateCiEvent, redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
 import { globMatch } from '../lib/port/git';
 import { PORT_RESULT_CODES } from '../lib/result-codes-port';
 import { spawnSync } from '../lib/spawn-sync';
@@ -1715,5 +1715,272 @@ test('parses valid json', () => {
     expect(grandchildRes.exitCode).toBe(0);
     expect(grandchildRes.timedOut).toBe(false);
     expect(Date.now() - t1).toBeLessThan(4000);
+  }, 30_000);
+
+  test('exec cwd containment, dual CI event guard, head-bootstrap blob read, live sync lock, non-push local trunk creation, and withheld gap diff', async () => {
+    const { repo, stateRoot } = initBaseRepo();
+    const outsideDir = makeTempDir('gstack-port-outside-');
+    // 1. exec rejects absolute, traversal, and symlink-escaping commands.*.cwd
+    const linkDir = path.join(repo, 'escape-link');
+    fs.symlinkSync(outsideDir, linkDir, 'dir');
+    for (const badCwd of [outsideDir, '../', 'escape-link']) {
+      let errCode = '';
+      try {
+        await runAdapterCommand({
+          name: 'commands.cwd_test',
+          spec: { argv: ['bun', '-e', 'console.log(1)'], cwd: badCwd },
+          cwd: repo,
+          allowRepoCommands: true,
+          configProvenance: 'base',
+          skipCiEventCheck: true,
+        });
+      } catch (err) {
+        errCode = (err as { code?: string }).code ?? '';
+      }
+      expect(errCode).toBe('PORT_UNSAFE_PATH');
+    }
+    fs.unlinkSync(linkDir);
+
+    // 2. GSTACK_PORT_CI_EVENT=pull_request cannot mask GITHUB_EVENT_NAME=pull_request_target
+    expect(() => assertSafeCandidateCiEvent({
+      GSTACK_PORT_CI_EVENT: 'pull_request',
+      GITHUB_EVENT_NAME: 'pull_request_target',
+    })).toThrow(/pull_request_target/);
+
+    // 3. First-adoption PR on base-only static CI reads .gstack/port.json as a data-only blob from --head
+    const adoptRepo = initBaseRepo();
+    git(adoptRepo.repo, ['checkout', '-q', '-b', 'pr/adopt']);
+    writeFileRel(adoptRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(adoptRepo.repo, 'add initial port config');
+    const prHeadSha = git(adoptRepo.repo, ['rev-parse', 'HEAD']);
+    // Check out base only (no .gstack/port.json in worktree or on main)
+    git(adoptRepo.repo, ['checkout', '-q', 'main']);
+    expect(fs.existsSync(path.join(adoptRepo.repo, '.gstack/port.json'))).toBe(false);
+    const bootRes = runPort(['check-slice', '--ci', '--base', 'main', '--head', prHeadSha, '--json'], {
+      cwd: adoptRepo.repo,
+      stateRoot: adoptRepo.stateRoot,
+      env: { GITHUB_ACTIONS: 'true' },
+    });
+    expect(bootRes.status).toBe(0);
+    const bootJ = JSON.parse(bootRes.stdout);
+    expect(bootJ.config_source).toContain('head-bootstrap@');
+    expect(bootJ.result.status).toBe('bootstrap');
+    expect(bootJ.result.commands_executed).toBe(0);
+
+    // 4. Live PID sync lock older than 1h is NOT stolen; non-push sync creates missing local trunk; withheld gap_cmd fails closed
+    const bare = makeTempDir('gstack-port-sync2-bare-');
+    git(bare, ['init', '--bare', '-q']);
+    const src = initBaseRepo();
+    writeFileRel(src.repo, 'tests/a.test.ts', 'export const a = 1;\n');
+    writeFileRel(src.repo, 'crates/a.rs', 'pub fn a() -> i32 { 1 }\n');
+    writeFileRel(src.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: { parity_test_cmd: { argv: ['bun', '-e', 'console.log("tests/a.test.ts:"); console.log("1 pass"); console.log("0 fail");'] } },
+    }));
+    commitAll(src.repo, 'base');
+    git(src.repo, ['remote', 'add', 'origin', bare]);
+    git(src.repo, ['push', '-q', 'origin', 'main']);
+    git(src.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(src.repo, 'crates/b.rs', 'pub fn b() -> i32 { 2 }\n');
+    commitAll(src.repo, 'trunk');
+    git(src.repo, ['push', '-q', 'origin', 'port/main']);
+    git(src.repo, ['checkout', '-q', 'main']);
+    writeFileRel(src.repo, 'src/c.ts', 'export const c = 3;\n');
+    commitAll(src.repo, 'base advance');
+    git(src.repo, ['push', '-q', 'origin', 'main']);
+    git(src.repo, ['fetch', '-q', 'origin']);
+    // Delete local port/main so only origin/port/main exists
+    git(src.repo, ['branch', '-D', 'port/main']);
+
+    // 4a. Backdated lock owned by live current PID is refused (not stolen!)
+    const commonDir = git(src.repo, ['rev-parse', '--git-common-dir']);
+    const absCommon = path.isAbsolute(commonDir) ? commonDir : path.resolve(src.repo, commonDir);
+    const crypto = require('node:crypto');
+    const lockHash = crypto.createHash('sha256').update('port/main').digest('hex').slice(0, 12);
+    const lockFile = path.join(absCommon, 'gstack-port-sync-' + lockHash + '.lock');
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'live-owner', trunk: 'port/main', created_at: new Date(Date.now() - 7_200_000).toISOString() }) + '\n');
+    const twoHoursAgo = new Date(Date.now() - 7_200_000);
+    fs.utimesSync(lockFile, twoHoursAgo, twoHoursAgo);
+    const lockedRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: src.repo, stateRoot: src.stateRoot });
+    expect(lockedRes.status).toBe(3);
+    expect(JSON.parse(lockedRes.stdout).error.code).toBe('PORT_SYNC_LOCKED');
+    expect(fs.existsSync(lockFile)).toBe(true);
+    fs.unlinkSync(lockFile);
+
+    // 4b. Non-push sync in clone with only origin/port/main creates refs/heads/port/main cleanly
+    const createLocalRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: src.repo, stateRoot: src.stateRoot });
+    expect(createLocalRes.status).toBe(0);
+    const createJ = JSON.parse(createLocalRes.stdout).result;
+    expect(createJ.local_ref_state).toBe('updated');
+    expect(git(src.repo, ['rev-parse', 'refs/heads/port/main'])).toBe(createJ.candidate_sha);
+
+    // 4c. gap_cmd outputting PEM marker (withheld by redactor) fails closed instead of returning new_gaps=0
+    writeFileRel(src.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: {
+        parity_test_cmd: { argv: ['bun', '-e', 'console.log("tests/a.test.ts:"); console.log("1 pass"); console.log("0 fail");'] },
+        gap_cmd: { argv: ['bun', '-e', 'console.log("-----BEGIN " + "RSA PRIVATE KEY-----"); console.log("body");'] },
+      },
+    }));
+    commitAll(src.repo, 'withheld gap_cmd');
+    const withheldRes = runPort(['sync', '--allow-repo-commands', '--json'], { cwd: src.repo, stateRoot: src.stateRoot });
+    expect(withheldRes.status).toBe(4);
+    expect(JSON.parse(withheldRes.stdout).error.code).toBe('PORT_ADAPTER_OUTPUT_CAP');
+  }, 30_000);
+
+  test('parity multi-file attribution, {file} per-file execution, plan shallow/literal-pathspec/rename strictness, and audit redaction/runner-error/arm preflight', () => {
+    // 1. Multi-file Cargo output without Running <file>.rs headers fails closed; with Running headers succeeds
+    const cargoNoHeaders = parseParityTestSummary(
+      Buffer.from('test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured\n'),
+      0,
+      ['tests/a.rs', 'tests/b.rs'],
+    );
+    expect(cargoNoHeaders.filesExecuted).toEqual([]);
+    const cargoWithHeaders = parseParityTestSummary(
+      Buffer.from('     Running tests/a.rs (target/debug/deps/a)\ntest result: ok. 2 passed; 0 failed; 0 ignored\n     Running tests/b.rs (target/debug/deps/b)\ntest result: ok. 2 passed; 0 failed; 0 ignored\n'),
+      0,
+      ['tests/a.rs', 'tests/b.rs'],
+    );
+    expect(cargoWithHeaders.filesExecuted).toEqual(['tests/a.rs', 'tests/b.rs']);
+
+    // 2. {file} placeholder executes each required parity file individually
+    const perFileRepo = initBaseRepo();
+    writeFileRel(perFileRepo.repo, 'tests/a.test.ts', 'export const a = 1;\n');
+    writeFileRel(perFileRepo.repo, 'tests/b.test.ts', 'export const b = 2;\n');
+    writeFileRel(perFileRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      member_map: [{ id: 'core', paths: ['crates/**'], parity_files: ['tests/a.test.ts', 'tests/b.test.ts'] }],
+      commands: {
+        parity_test_cmd: { argv: ['bun', '-e', 'console.log("1 pass"); console.log("0 fail");', '{file}'] },
+      },
+    }));
+    commitAll(perFileRepo.repo, 'base per-file');
+    git(perFileRepo.repo, ['checkout', '-q', '-b', 'slice/per-file']);
+    writeFileRel(perFileRepo.repo, 'crates/core.rs', 'pub fn f() -> i32 { 1 }\n');
+    commitAll(perFileRepo.repo, 'slice change');
+    const pfChk = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'], {
+      cwd: perFileRepo.repo,
+      stateRoot: perFileRepo.stateRoot,
+    });
+    expect(pfChk.status).toBe(0);
+    expect(JSON.parse(pfChk.stdout).result.arm_results[0].files_executed).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
+    expect(JSON.parse(pfChk.stdout).result.arm_results[0].executed_cases).toBe(2);
+
+    // 3. plan refuses unrelated/shallow branches with no merge-base (PORT_SHALLOW_CLONE)
+    const orphanRepo = initBaseRepo();
+    writeFileRel(orphanRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(orphanRepo.repo, 'base');
+    git(orphanRepo.repo, ['checkout', '--orphan', 'port/main']);
+    git(orphanRepo.repo, ['rm', '-rf', '-q', '.']);
+    writeFileRel(orphanRepo.repo, 'crates/orphan.rs', 'pub fn o() {}\n');
+    commitAll(orphanRepo.repo, 'orphan trunk');
+    git(orphanRepo.repo, ['checkout', '-q', 'main']);
+    const orphanPlan = runPort(['plan', '--json'], { cwd: orphanRepo.repo, stateRoot: orphanRepo.stateRoot });
+    expect(orphanPlan.status).toBe(2);
+    expect(JSON.parse(orphanPlan.stdout).error.code).toBe('PORT_SHALLOW_CLONE');
+
+    // 4. plan emits --literal-pathspecs for bracketed paths AND classifies rename oldPath out of migrations/ as strict
+    const renRepo = initBaseRepo();
+    writeFileRel(renRepo.repo, 'migrations/001.sql', 'CREATE TABLE t (id INT);\n');
+    writeFileRel(renRepo.repo, 'crates/old_src.rs', 'pub fn keep() -> i32 { 1 }\n');
+    writeFileRel(renRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(renRepo.repo, 'base rename strict');
+    git(renRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    fs.mkdirSync(path.join(renRepo.repo, 'docs'), { recursive: true });
+    git(renRepo.repo, ['mv', 'migrations/001.sql', 'docs/001.sql']);
+    git(renRepo.repo, ['mv', 'crates/old_src.rs', 'docs/old_src.rs']);
+    writeFileRel(renRepo.repo, 'crates/[ab].rs', 'pub fn route() {}\n');
+    commitAll(renRepo.repo, 'rename migration out + bracketed route');
+    const renPlan = runPort(['plan', '--json'], { cwd: renRepo.repo, stateRoot: renRepo.stateRoot });
+    expect(renPlan.status).toBe(0);
+    const renSlices = JSON.parse(renPlan.stdout).result.slices as Array<{ strict: boolean; strict_reasons: string[]; files: string[]; deleted_files: string[]; cut_commands: string[] }>;
+    const migSlice = renSlices.find((s) => s.deleted_files.includes('migrations/001.sql'));
+    expect(migSlice?.strict).toBe(true);
+    expect(migSlice?.strict_reasons).toContain('migration');
+    const oldSrcSlice = renSlices.find((s) => s.deleted_files.includes('crates/old_src.rs'));
+    expect(oldSrcSlice).toBeDefined();
+    expect(renSlices.every((s) => s.cut_commands.every((c) => c.startsWith('git --literal-pathspecs ')))).toBe(true);
+
+    // 5. audit redacts credential-bearing discovered mutant IDs on stderr & journal, classifies runner ENOENT as unbuildable, and preflights mutant.arm
+    const audRepo = initBaseRepo();
+    writeFileRel(audRepo.repo, 'crates/m.ts', 'export const v = 1;\n');
+    writeFileRel(audRepo.repo, 'tests/m.test.ts', 'export const t = 1;\n');
+    const fakeSecret = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    writeFileRel(audRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: {
+        mutants_cmd: {
+          argv: ['bun', '-e', 'console.log(JSON.stringify({ mutants: [{ id: "tok-" + ' + JSON.stringify(fakeSecret) + ', file: "crates/m.ts", find: "v = 1", replace: "v = 2" }] }))'],
+        },
+        parity_test_cmd: {
+          argv: ['bun', '-e', 'const s = require("fs").readFileSync("crates/m.ts","utf8"); if (s.includes("v = 2")) { console.error("ENOENT: missing test binary"); process.exit(1); } console.log("tests/m.test.ts:"); console.log("1 pass"); console.log("0 fail");'],
+        },
+      },
+    }));
+    commitAll(audRepo.repo, 'audit redact + runner error');
+    const audRes = runPort(['audit', '--allow-repo-commands', '--public-safe', '--json'], { cwd: audRepo.repo, stateRoot: audRepo.stateRoot });
+    expect(audRes.status).toBe(4);
+    expect(audRes.stderr).not.toContain(fakeSecret);
+    expect(audRes.stdout).not.toContain(fakeSecret);
+    const audJ = JSON.parse(audRes.stdout).result;
+    expect(audJ.unbuildable).toBe(1);
+    expect(audJ.caught).toBe(0);
+    expect(fs.readFileSync(audJ.journal_path, 'utf8')).not.toContain(fakeSecret);
+
+    // 5b. mutant.arm override is verified during baseline preflight
+    writeFileRel(audRepo.repo, '.gstack/arm-mutants.json', JSON.stringify({
+      mutants: [{ id: 'arm-m1', file: 'crates/m.ts', find: 'v = 1', replace: 'v = 2', arm: 'bad-arm' }],
+    }));
+    writeFileRel(audRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      audit: { mutants_file: '.gstack/arm-mutants.json' },
+      commands: {
+        parity_test_cmd: {
+          argv: ['bun', '-e', 'if (process.env.GSTACK_PORT_ARM === "bad-arm") process.exit(1); console.log("tests/m.test.ts:"); console.log("1 pass"); console.log("0 fail");'],
+        },
+      },
+    }));
+    commitAll(audRepo.repo, 'mutant arm preflight');
+    const badArmRes = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: audRepo.repo, stateRoot: audRepo.stateRoot });
+    expect(badArmRes.status).toBe(3);
+    expect(JSON.parse(badArmRes.stdout).error.code).toBe('PORT_AUDIT_BASELINE_FAILED');
   }, 30_000);
 });

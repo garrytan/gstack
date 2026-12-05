@@ -160,7 +160,9 @@ export function parseParityTestSummary(
   if (jsonObj) {
     const filesExecuted = Array.isArray(jsonObj.files_executed)
       ? jsonObj.files_executed.map((x) => String(x))
-      : [...requestedFiles];
+      : requestedFiles.length <= 1
+        ? [...requestedFiles]
+        : [];
     const passed = Number(jsonObj.passed_cases ?? jsonObj.passed ?? 0);
     const skipped = Number(jsonObj.skipped_cases ?? jsonObj.skipped ?? 0);
     const failed = Number(jsonObj.failed_cases ?? jsonObj.failed ?? 0);
@@ -176,10 +178,15 @@ export function parseParityTestSummary(
   }
 
   const text = stderrText ? `${stdoutText}\n${stderrText}`.trim() : stdoutText;
-  const fileHeaders = [...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):\r?$/gim)].map((m) =>
-    m[1]!.replace(/\\/g, '/').replace(/^\.\//, ''),
-  );
-  const resolvedFiles = fileHeaders.length > 0 ? [...new Set(fileHeaders)] : [...requestedFiles];
+  const normHeader = (s: string) => s.replace(/\\/g, '/').replace(/^\.\//, '');
+  const fileHeaders = [
+    ...[...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):\r?$/gim)].map((m) => normHeader(m[1]!)),
+    ...[...text.matchAll(/^(?:PASS|FAIL)\s+([^\s()]+\.[a-z0-9]+)(?:\s|$)/gm)].map((m) => normHeader(m[1]!)),
+    ...[...text.matchAll(/^\s*Running\s+(?:unittests\s+)?([^\s()]+\.rs)\b/gm)].map((m) => normHeader(m[1]!)),
+    ...[...text.matchAll(/^([^\s:]+\.py)::/gm)].map((m) => normHeader(m[1]!)),
+  ];
+  const resolvedFiles =
+    fileHeaders.length > 0 ? [...new Set(fileHeaders)] : requestedFiles.length <= 1 ? [...requestedFiles] : [];
 
   const counted = parsePlainTextCounts(text, resolvedFiles);
   if (counted) return counted;
@@ -330,6 +337,90 @@ function verifyExternalReceipt(
   result.receipt_verified = missingFiles.length === 0 && missingArms.length === 0 && receipt.executed_cases > 0;
 }
 
+export async function executeParityCommandForArm(opts: {
+  arm: string;
+  parityCmd: NonNullable<NonNullable<LoadedPortConfig['config']['commands']>['parity_test_cmd']>;
+  cwd: string;
+  allowRepoCommands: boolean;
+  provenance: 'base' | 'candidate';
+  filesToRun: readonly string[];
+  requiredFiles: readonly string[];
+  extraVars: Record<string, string>;
+  envPassthrough?: readonly string[];
+  extraEnv: Record<string, string>;
+  timeoutMs?: number;
+  maxOutputBytes: number;
+  gateResult?: unknown;
+}): Promise<{ armResult: SliceParityArmResult; missingFiles: string[]; anyNonZeroExit: boolean }> {
+  const usesPerFile =
+    opts.parityCmd.argv.some((a) => a.includes('{file}')) &&
+    !opts.parityCmd.argv.some((a) => a.includes('{files}'));
+  const batches: string[][] = usesPerFile && opts.filesToRun.length > 1
+    ? opts.filesToRun.map((f) => [f])
+    : [[...opts.filesToRun]];
+
+  const filesExecutedSet = new Set<string>();
+  let executedCases = 0;
+  let passedCases = 0;
+  let skippedCases = 0;
+  let failedCases = 0;
+  let anyNonZeroExit = false;
+  let failureDetail = '';
+
+  for (const batch of batches) {
+    const pRes = await runAdapterCommand({
+      name: `commands.parity_test_cmd[${opts.arm}]`,
+      spec: opts.parityCmd,
+      cwd: opts.cwd,
+      allowRepoCommands: opts.allowRepoCommands,
+      configProvenance: opts.provenance,
+      vars: { ...opts.extraVars, arm: opts.arm, files: batch, file: batch[0] ?? '' },
+      envPassthrough: opts.envPassthrough,
+      extraEnv: opts.extraEnv,
+      timeoutMs: opts.timeoutMs,
+      maxOutputBytes: opts.maxOutputBytes,
+    });
+    if (pRes.outputCapExceeded) {
+      throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${opts.arm}] exceeded commands.max_output_bytes (${opts.maxOutputBytes})`, opts.gateResult ? { gateResult: opts.gateResult } : undefined);
+    }
+    if (pRes.timedOut) {
+      throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${opts.arm}] timed out after ${pRes.durationMs}ms`, opts.gateResult ? { gateResult: opts.gateResult } : undefined);
+    }
+    if (pRes.exitCode !== 0) anyNonZeroExit = true;
+    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw);
+    executedCases += summary.executedCases;
+    passedCases += summary.passedCases;
+    skippedCases += summary.skippedCases;
+    failedCases += summary.failedCases;
+    if (pRes.exitCode !== 0 || summary.executedCases > 0 || summary.structured) {
+      for (const f of summary.filesExecuted) filesExecutedSet.add(f);
+    }
+    if (!(pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0) && !failureDetail) {
+      failureDetail = clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200);
+    }
+  }
+
+  const filesExecuted = [...filesExecutedSet].sort();
+  const missingFiles = opts.requiredFiles.filter((req) => !filesExecutedSet.has(req));
+  const ok = !anyNonZeroExit && executedCases > 0 && skippedCases === 0 && failedCases === 0 && missingFiles.length === 0;
+  const missingNote = missingFiles.length > 0 ? `missing parity files: ${missingFiles.join(', ')}` : '';
+  return {
+    armResult: {
+      arm: opts.arm,
+      files_requested: [...opts.filesToRun],
+      files_executed: filesExecuted,
+      executed_cases: executedCases,
+      passed_cases: passedCases,
+      skipped_cases: skippedCases,
+      failed_cases: failedCases,
+      ok,
+      detail: ok ? undefined : (failureDetail || missingNote),
+    },
+    missingFiles,
+    anyNonZeroExit,
+  };
+}
+
 async function runSliceSetupAndBuild(
   worktreeDir: string,
   loaded: LoadedPortConfig,
@@ -414,39 +505,27 @@ async function executeSliceParity(ctx: {
     let anyNonZeroExit = false;
 
     for (const arm of requiredArms) {
-      const pRes = await runAdapterCommand({
-        name: `commands.parity_test_cmd[${arm}]`,
-        spec: parityCmd,
+      const armRun = await executeParityCommandForArm({
+        arm,
+        parityCmd,
         cwd: wt.worktreeDir,
         allowRepoCommands: ctx.allowRepoCommands,
-        configProvenance: provenance,
-        vars: { worktree: wt.worktreeDir, arm, files: filesToRun, file: filesToRun[0] ?? '', head: headSha, base: loaded.baseSha },
+        provenance,
+        filesToRun,
+        requiredFiles: requiredParityFiles,
+        extraVars: { worktree: wt.worktreeDir, head: headSha, base: loaded.baseSha },
         envPassthrough: envPass,
         extraEnv: { GSTACK_PORT_ARM: arm, ...(armEnvVar ? { [armEnvVar]: arm } : {}) },
         timeoutMs: loaded.config.commands?.timeout_ms,
         maxOutputBytes,
+        gateResult: result,
       });
-      if (pRes.outputCapExceeded) throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`, { gateResult: result });
-      if (pRes.timedOut) throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`, { gateResult: result });
-      if (pRes.exitCode !== 0) anyNonZeroExit = true;
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, filesToRun, pRes.stderrRaw);
-      for (const f of summary.filesExecuted) executedFilesAll.add(f);
-      totalExecutedCases += summary.executedCases;
-      const armMissingFiles = requiredParityFiles.filter((req) => !summary.filesExecuted.includes(req));
-      for (const mf of armMissingFiles) missingFilesSet.add(mf);
-      const armOk = pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0 && armMissingFiles.length === 0;
-      if (!armOk && armMissingFiles.length > 0) missingArmsSet.add(arm);
-      result.arm_results.push({
-        arm,
-        files_requested: filesToRun,
-        files_executed: summary.filesExecuted,
-        executed_cases: summary.executedCases,
-        passed_cases: summary.passedCases,
-        skipped_cases: summary.skippedCases,
-        failed_cases: summary.failedCases,
-        ok: armOk,
-        detail: armOk ? undefined : clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200),
-      });
+      if (armRun.anyNonZeroExit) anyNonZeroExit = true;
+      for (const f of armRun.armResult.files_executed) executedFilesAll.add(f);
+      totalExecutedCases += armRun.armResult.executed_cases;
+      for (const mf of armRun.missingFiles) missingFilesSet.add(mf);
+      if (!armRun.armResult.ok && armRun.missingFiles.length > 0) missingArmsSet.add(arm);
+      result.arm_results.push(armRun.armResult);
     }
 
     const wtTreeOid = revParseTree(wt.worktreeDir, 'HEAD');
