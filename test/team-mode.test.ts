@@ -488,6 +488,75 @@ describe('gstack-team-init', () => {
     expect(fs.readFileSync(settingsPath, 'utf-8')).not.toContain('check-gstack');
   });
 
+  test('optional mode rejects custom wrappers, preserves 0600 settings mode, keeps legacy .sh, and preflights unmarked CLAUDE.md (#5071)', () => {
+    const req = run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    expect(req.exitCode).toBe(0);
+    const settingsPath = path.join(tmpDir, '.claude', 'settings.json');
+    const hookCjs = path.join(tmpDir, '.claude', 'hooks', 'check-gstack.cjs');
+    const claudePath = path.join(tmpDir, 'CLAUDE.md');
+
+    // 1. Custom Skill wrapper invoking check-gstack.cjs alongside custom policy must be refused untouched.
+    const wrapperSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    wrapperSettings.hooks.PreToolUse[0].hooks[0].command = 'my-policy && ' + wrapperSettings.hooks.PreToolUse[0].hooks[0].command;
+    fs.writeFileSync(settingsPath, JSON.stringify(wrapperSettings, null, 2) + '\n');
+    const claudeBeforeWrapper = fs.readFileSync(claudePath, 'utf-8');
+    const wrapRes = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(wrapRes.exitCode).not.toBe(0);
+    expect(wrapRes.stderr).toContain('custom check-gstack hook registration');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).toContain('my-policy');
+    expect(fs.readFileSync(claudePath, 'utf-8')).toBe(claudeBeforeWrapper);
+    expect(fs.existsSync(hookCjs)).toBe(true);
+
+    // 2. Unmarked legacy required CLAUDE.md + registered hook: refuse BEFORE stripping .claude/settings.json hook.
+    run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    // Restore exact generated settings + replace CLAUDE.md with legacy unmarked required section
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      hooks: {
+        PreToolUse: [{
+          matcher: 'Skill|skill',
+          hooks: [{ type: 'command', command: "node -e \"require(require('path').resolve(process.env.CLAUDE_PROJECT_DIR || '.', '.claude', 'hooks', 'check-gstack.cjs'))\"", onFailure: 'block' }],
+        }],
+      },
+    }, null, 2) + '\n');
+    const unmarkedReq = '# Team Repo\n\n## gstack (REQUIRED — global install)\n\nLegacy unmarked block.\n';
+    fs.writeFileSync(claudePath, unmarkedReq);
+    const unmarkedRes = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(unmarkedRes.exitCode).not.toBe(0);
+    expect(unmarkedRes.stderr).toContain('unmarked gstack section');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).toContain('check-gstack.cjs');
+    expect(fs.existsSync(hookCjs)).toBe(true);
+    expect(fs.readFileSync(claudePath, 'utf-8')).toBe(unmarkedReq);
+
+    // 3. Preserves 0600 permissions on .claude/settings.json and ignores pre-existing .claude/settings.json.tmp;
+    //    legacy .sh registration unregisters cleanly while leaving check-gstack.sh on disk.
+    fs.unlinkSync(claudePath);
+    run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    const legacyShPath = path.join(tmpDir, '.claude', 'hooks', 'check-gstack.sh');
+    fs.writeFileSync(legacyShPath, '#!/bin/bash\necho "BLOCKED: gstack is not installed globally."\n# custom org check\n', { mode: 0o755 });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      hooks: {
+        PreToolUse: [{
+          matcher: 'Skill',
+          hooks: [
+            { type: 'command', command: '"$CLAUDE_PROJECT_DIR/.claude/hooks/check-gstack.sh"' },
+            { type: 'command', command: 'keep-audit' },
+          ],
+        }],
+      },
+    }, null, 2) + '\n');
+    fs.chmodSync(settingsPath, 0o600);
+    const decoyTmp = settingsPath + '.tmp';
+    fs.writeFileSync(decoyTmp, 'do-not-truncate\n');
+    const downgradeRes = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(downgradeRes.exitCode).toBe(0);
+    expect(fs.statSync(settingsPath).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(decoyTmp, 'utf-8')).toBe('do-not-truncate\n');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).toContain('keep-audit');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).not.toContain('check-gstack');
+    expect(fs.readFileSync(legacyShPath, 'utf-8')).toContain('# custom org check');
+    expect(fs.readFileSync(claudePath, 'utf-8')).toContain('## gstack (recommended)');
+  });
+
   test('leaves symlinked CLAUDE.md intact without replacing the symlink (#5071)', () => {
     const agentsPath = path.join(tmpDir, 'AGENTS.md');
     const claudePath = path.join(tmpDir, 'CLAUDE.md');

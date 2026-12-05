@@ -501,11 +501,27 @@ elif [ -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE" != "off" ]; then
   _BRAIN_LAST_PULL_FILE="$_GH/.brain-last-pull"
   _BRAIN_NOW=$(date +%s)
   _BRAIN_DO_PULL=1
-  if [ -f "$_BRAIN_LAST_PULL_FILE" ]; then
+  _BRAIN_PULL_COOLDOWN="${GSTACK_PULL_RETRY_COOLDOWN_S:-300}"
+  case "$_BRAIN_PULL_COOLDOWN" in ''|*[!0-9]*) _BRAIN_PULL_COOLDOWN=300 ;; esac
+  if [ -f "$_GH/.brain-pull-status.json" ]; then
+    _BRAIN_FAIL_EPOCH=0
+    _BRAIN_STATUS_LINE=$(cat "$_GH/.brain-pull-status.json" 2>/dev/null || echo "")
+    case "$_BRAIN_STATUS_LINE" in
+      *'"attempt_epoch":'*)
+        _BRAIN_FAIL_EPOCH="${_BRAIN_STATUS_LINE#*\"attempt_epoch\":}"
+        _BRAIN_FAIL_EPOCH="${_BRAIN_FAIL_EPOCH#${_BRAIN_FAIL_EPOCH%%[! 	]*}}"
+        _BRAIN_FAIL_EPOCH="${_BRAIN_FAIL_EPOCH%%[!0-9]*}"
+        ;;
+    esac
+    case "$_BRAIN_FAIL_EPOCH" in ''|*[!0-9]*) _BRAIN_FAIL_EPOCH=0 ;; esac
+    if [ "$_BRAIN_PULL_COOLDOWN" -gt 0 ] && [ "$_BRAIN_FAIL_EPOCH" -gt 0 ] && [ $(( _BRAIN_NOW - _BRAIN_FAIL_EPOCH )) -lt "$_BRAIN_PULL_COOLDOWN" ]; then
+      _BRAIN_DO_PULL=0
+    fi
+  elif [ -f "$_BRAIN_LAST_PULL_FILE" ]; then
     _BRAIN_LAST=$(cat "$_BRAIN_LAST_PULL_FILE" 2>/dev/null || echo 0)
     case "$_BRAIN_LAST" in ''|*[!0-9]*) _BRAIN_LAST=0 ;; esac
     _BRAIN_AGE=$(( _BRAIN_NOW - _BRAIN_LAST ))
-    [ "$_BRAIN_AGE" -lt 86400 ] && [ ! -f "$_GH/.brain-pull-status.json" ] && _BRAIN_DO_PULL=0
+    [ "$_BRAIN_AGE" -lt 86400 ] && _BRAIN_DO_PULL=0
   fi
   if [ "$_BRAIN_DO_PULL" = "1" ]; then
     # Daily artifacts pull runs through gstack-brain-sync --pull (receipt-before-send,

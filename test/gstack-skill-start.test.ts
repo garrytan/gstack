@@ -985,9 +985,14 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(doctorOut).toMatch(/warn\s+artifacts sync\s+.*daily pull failed \(fetch\)/);
       expect(doctorOut).not.toContain(remote);
 
-      // Put remote back and run again the same day: must retry, fast-forward all 3 commits, stamp .brain-last-pull, and clear failure.
+      // Put remote back: immediate second start stays within default 5-min failure retry cooldown (no stall), keeping pull_failed visible.
       fs.renameSync(remoteMoved, remote);
-      const recoveredOut = runStart([], env);
+      const cooledOut = runStart([], env);
+      expect(attention(cooledOut)).toHaveLength(1);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(baseSha);
+
+      // Once cooldown elapses, skill-start retries the same day, fast-forwards all 3 commits, stamps .brain-last-pull, and clears failure.
+      const recoveredOut = runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
       expect(attention(recoveredOut)).toEqual([]);
       expect(git(['rev-parse', 'HEAD'], gh)).toBe(remoteHead);
       expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(true);
@@ -1177,9 +1182,9 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(true);
       expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(true);
 
-      // Restore remote: skill-start MUST retry despite fresh .brain-last-pull because .brain-pull-status.json exists.
+      // Restore remote: once cooldown elapses, skill-start MUST retry despite fresh .brain-last-pull because .brain-pull-status.json exists.
       fs.renameSync(remoteMoved, remote);
-      const out = runStart([], env);
+      const out = runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
       expect(attention(out)).toEqual([]);
       expect(git(['rev-parse', 'HEAD'], gh)).toBe(nextSha);
       expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
@@ -1220,6 +1225,75 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       const mismatchPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
       expect(mismatchPull.exitCode).not.toBe(0);
       expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+
+      // 4. Queued ignored local artifact collision (--no-overwrite-ignore):
+      //    fast-forward must NEVER overwrite an uncommitted ignored file created locally.
+      git(['checkout', '-q', '-B', 'main', nextSha], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+      git(['reset', '-q', '--hard', nextSha], gh);
+      fs.writeFileSync(path.join(gh, '.gitignore'), '*\n');
+      fs.mkdirSync(path.join(other, 'plans'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'plans', 'shared.md'), 'remote version\n');
+      git(['add', 'plans/shared.md'], other);
+      git(['commit', '-q', '-m', 'peer plan'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      fs.mkdirSync(path.join(gh, 'plans'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'plans', 'shared.md'), 'local unsynced bytes\n');
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const collisionPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(collisionPull.exitCode).not.toBe(0);
+      expect(fs.readFileSync(path.join(gh, 'plans', 'shared.md'), 'utf-8')).toBe('local unsynced bytes\n');
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const colDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(colDiag.category).toBe('local_changes');
+      fs.unlinkSync(path.join(gh, 'plans', 'shared.md'));
+      fs.unlinkSync(path.join(gh, '.gitignore'));
+
+      // 5. Diverged branch with an excluded sync-authored transcript commit:
+      //    skill-start (--pull + --once) must NOT soft-reset or drop peer artifacts.
+      const divPeerSha = git(['rev-parse', 'HEAD'], other);
+      fs.mkdirSync(path.join(gh, 'transcripts'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'transcripts', 'div-secret.md'), '# private\n');
+      git(['add', '-f', 'transcripts/div-secret.md'], gh);
+      execFileSync('git', ['commit', '-q', '-m', 'sync: local transcript'], {
+        cwd: gh,
+        timeout: 30_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'gstack-brain-sync', GIT_AUTHOR_EMAIL: 'gstack@localhost', GIT_COMMITTER_NAME: 'gstack-brain-sync', GIT_COMMITTER_EMAIL: 'gstack@localhost' },
+      });
+      const divLocalSha = git(['rev-parse', 'HEAD'], gh);
+      const wtBeforeDiv = git(['rev-parse', 'HEAD'], wt);
+      runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(divLocalSha);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(wtBeforeDiv);
+      expect(git(['rev-parse', 'origin/main'], gh)).toBe(divPeerSha);
+      git(['reset', '-q', '--hard', nextSha], gh);
+
+      // 6. Configured remote with NO remote.origin.fetch refspec pointing at a populated repo:
+      //    must fail with missing_remote_branch instead of mistaking empty refs/remotes/origin/ for an empty remote.
+      git(['config', '--unset-all', 'remote.origin.fetch'], gh);
+      for (const ref of git(['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'], gh).split('\n').filter(Boolean)) {
+        git(['update-ref', '-d', ref], gh);
+      }
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const noRefspecPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(noRefspecPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const noRefspecDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(noRefspecDiag.category).toBe('missing_remote_branch');
+
+      // 7. remote_host isolates authority before stripping @ so query/path @ never leaks into egress receipts.
+      git(['remote', 'set-url', 'origin', 'https://example.invalid/org/repo.git?sig=token@leaked-host'], gh);
+      const queryPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(queryPull.exitCode).not.toBe(0);
+      const receiptDir = path.join(gh, 'egress-receipts');
+      if (fs.existsSync(receiptDir)) {
+        const receiptText = fs.readdirSync(receiptDir)
+          .map(f => fs.readFileSync(path.join(receiptDir, f), 'utf-8'))
+          .join('\n');
+        expect(receiptText).toContain('example.invalid');
+        expect(receiptText).not.toContain('leaked-host');
+      }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

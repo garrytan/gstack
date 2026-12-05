@@ -130,9 +130,23 @@ ST_CASE_NAMES=""
 
 # origin host for receipt records (github.com etc).
 remote_host() {
-  local url host
+  local url authority host=""
   url=$(git -C "$GSTACK_HOME" remote get-url origin 2>/dev/null || echo "")
-  host="${url#*://}"; host="${host#*@}"; host="${host%%[/:]*}"
+  case "$url" in
+    *://*)
+      authority="${url#*://}"
+      authority="${authority%%[/?#]*}"
+      host="${authority##*@}"
+      case "$host" in
+        \[*\]*) host="${host%%\]*}]" ;;
+        *) host="${host%%:*}" ;;
+      esac
+      ;;
+    *:*)
+      authority="${url%%:*}"
+      host="${authority##*@}"
+      ;;
+  esac
   echo "${host:-unknown}"
 }
 
@@ -243,7 +257,7 @@ classify_pull_error() {
 }
 
 write_pull_status() {
-  local phase="$1" category="$2" rc="$3" msg="$4" ts tmp
+  local phase="$1" category="$2" rc="$3" msg="$4" ts epoch tmp
   case "$phase" in fetch|merge) ;; *) phase="unknown" ;; esac
   case "$category" in
     receipt_refused|auth|network|not_found|fetch_failed|detached_head|missing_remote_branch|non_fast_forward|local_changes|merge_failed) ;;
@@ -251,29 +265,32 @@ write_pull_status() {
   esac
   case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
-  tmp="$PULL_STATUS_FILE.tmp.$$"
+  epoch=$(date +%s 2>/dev/null || echo 0)
+  case "$epoch" in ''|*[!0-9]*) epoch=0 ;; esac
+  tmp=$(mktemp "$GSTACK_HOME/.brain-pull-status.XXXXXX" 2>/dev/null || echo "$PULL_STATUS_FILE.tmp.$$")
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$tmp" "$phase" "$category" "$rc" "$ts" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
+    python3 - "$tmp" "$phase" "$category" "$rc" "$ts" "$epoch" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
 import json, sys
-path, phase, category, rc, ts, msg = sys.argv[1:7]
+path, phase, category, rc, ts, epoch, msg = sys.argv[1:8]
 data = {
     "status": "pull_failed",
     "phase": phase,
     "category": category,
     "exit_code": int(rc) if rc.isdigit() else 1,
     "ts": ts,
+    "attempt_epoch": int(epoch) if epoch.isdigit() else 0,
     "message": msg[:240],
 }
 with open(path, "w") as f:
-    json.dump(data, f)
+    json.dump(data, f, separators=(",", ":"))
     f.write("\n")
 PYEOF
     rm -f "$tmp" 2>/dev/null || true
   fi
   local safe_msg
   safe_msg=$(printf '%s' "$msg" | tr -d '"\\' | head -c 240)
-  printf '{"status":"pull_failed","phase":"%s","category":"%s","exit_code":%s,"ts":"%s","message":"%s"}\n' \
-    "$phase" "$category" "$rc" "$ts" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  printf '{"status":"pull_failed","phase":"%s","category":"%s","exit_code":%s,"ts":"%s","attempt_epoch":%s,"message":"%s"}\n' \
+    "$phase" "$category" "$rc" "$ts" "$epoch" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 # Status for a drain that pushed nothing. While local commits are still not on
@@ -1331,10 +1348,18 @@ advance_brain_worktree() {
   BRAIN_ADVANCE_ARMED=0
   local wt="${GSTACK_BRAIN_WORKTREE:-$HOME/.gstack-brain-worktree}" stamp="$GSTACK_HOME/.brain-worktree-last-advance"
   [ -e "$wt" ] || return 0
-  local head now last rc=0
+  local head branch range="HEAD" now last rc=0
   head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null) || return 0
   [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$head" ] || return 0
-  guard_unpublished_range || return 0
+  # Read-only transcript guard: never mutate HEAD/index from an EXIT trap, and
+  # never expose unpushed commits touching transcripts to the brain worktree.
+  branch=$(git -C "$GSTACK_HOME" symbolic-ref --short HEAD 2>/dev/null || echo "")
+  if [ -n "$branch" ] && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+    range="refs/remotes/origin/$branch..HEAD"
+  fi
+  if [ -n "$(git -C "$GSTACK_HOME" log --format= --name-only "$range" -- transcripts 2>/dev/null | head -1)" ]; then
+    return 0
+  fi
   now=$(date +%s)
   last=$(cat "$stamp" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
@@ -1679,9 +1704,10 @@ subcmd_pull() {
   trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
 
-  local pull_host rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head=""
+  local pull_host rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
   pull_host=$(remote_host)
   GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+    GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=5 -o BatchMode=yes}" \
     _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
     git -C "$GSTACK_HOME" fetch --prune origin >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1703,7 +1729,7 @@ subcmd_pull() {
         before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
         remote_head=$(git -C "$GSTACK_HOME" rev-parse "$target_ref" 2>/dev/null || echo "")
         rc=0
-        git -C "$GSTACK_HOME" merge --ff-only "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+        git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
         if [ "$rc" -eq 0 ]; then
           ok=1
           after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
@@ -1713,15 +1739,20 @@ subcmd_pull() {
         else
           phase="merge"
         fi
-      elif [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ]; then
-        # Truly empty bare remote (no remote-tracking refs on origin yet):
-        # fetch succeeded and there is nothing to merge.
-        ok=1
       else
-        phase="merge"
-        rc=1
-        category="missing_remote_branch"
-        summary="no matching remote tracking branch on origin"
+        fetch_head_path=$(git -C "$GSTACK_HOME" rev-parse --path-format=absolute --git-path FETCH_HEAD 2>/dev/null || echo "")
+        if [ -n "$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")" ] \
+          && [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ] \
+          && { [ -z "$fetch_head_path" ] || [ ! -s "$fetch_head_path" ]; }; then
+          # Truly empty bare remote (fetch refspec configured, no remote-tracking refs,
+          # and FETCH_HEAD empty): fetch succeeded and there is nothing to merge.
+          ok=1
+        else
+          phase="merge"
+          rc=1
+          category="missing_remote_branch"
+          summary="no matching remote tracking branch on origin"
+        fi
       fi
     fi
   fi

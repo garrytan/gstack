@@ -39,6 +39,7 @@ fi
 REPO_ROOT=$(git rev-parse --show-toplevel)
 CLAUDE_MD="$REPO_ROOT/CLAUDE.md"
 GENERATED=()
+HOOK_COMMAND="node -e \"require(require('path').resolve(process.env.CLAUDE_PROJECT_DIR || '.', '.claude', 'hooks', 'check-gstack.cjs'))\""
 
 # ── Migrate vendored copy if present ──────────────────────────
 
@@ -60,99 +61,7 @@ if [ -d "$REPO_ROOT/.claude/skills/gstack" ] && [ ! -L "$REPO_ROOT/.claude/skill
   fi
 fi
 
-# ── Optional mode: clean up required-mode enforcement hook first ─
-# Run before mutating CLAUDE.md so a downgrade that cannot update
-# .claude/settings.json never leaves instructions claiming optional while the
-# blocking PreToolUse hook still rejects skills. Refuse custom matchers and
-# only remove unmodified generated hook files when a managed registration was
-# actually removed.
-if [ "$MODE" = "optional" ]; then
-  OPT_HOOKS_DIR="$REPO_ROOT/.claude/hooks"
-  OPT_SETTINGS="$REPO_ROOT/.claude/settings.json"
-  REMOVED_CHECK_GSTACK_REG=0
-  if [ -f "$OPT_SETTINGS" ] && grep -q 'check-gstack' "$OPT_SETTINGS" 2>/dev/null; then
-    if ! command -v bun >/dev/null 2>&1; then
-      echo "Error: cannot switch from required to optional mode without bun to remove the check-gstack hook from .claude/settings.json." >&2
-      echo "  Install bun or remove the check-gstack PreToolUse entry from .claude/settings.json, then re-run." >&2
-      exit 1
-    fi
-    OPT_SETTINGS_OUT=""
-    if OPT_SETTINGS_OUT=$(GSTACK_SETTINGS_PATH="$OPT_SETTINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-      const fs = require('fs');
-      const settingsPath = process.env.GSTACK_SETTINGS_PATH;
-      const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      const isOurs = h => h && typeof h.command === 'string' && (h.command.includes('check-gstack.cjs') || h.command.includes('check-gstack.sh'));
-      let removed = 0;
-      if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
-        settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(entry => {
-          if (entry.matcher !== 'Skill' && entry.matcher !== 'Skill|skill') return true;
-          if (!Array.isArray(entry.hooks) || !entry.hooks.some(isOurs)) return true;
-          const before = entry.hooks.length;
-          entry.hooks = entry.hooks.filter(h => !isOurs(h));
-          removed += before - entry.hooks.length;
-          return entry.hooks.length > 0;
-        });
-        if (settings.hooks.PreToolUse.length === 0) delete settings.hooks.PreToolUse;
-        if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
-      }
-      if (JSON.stringify(settings).includes('check-gstack')) {
-        process.stderr.write('Error: custom check-gstack hook registration remains in .claude/settings.json; remove it manually before switching to optional mode.\n');
-        process.exit(2);
-      }
-      if (removed > 0) {
-        const tmp = settingsPath + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
-        fs.renameSync(tmp, settingsPath);
-        process.stdout.write('REMOVED\n');
-      } else {
-        process.stdout.write('NONE\n');
-      }
-    "); then
-      if [ "$OPT_SETTINGS_OUT" = "REMOVED" ]; then
-        REMOVED_CHECK_GSTACK_REG=1
-        GENERATED+=(".claude/settings.json")
-        echo "  - .claude/settings.json — removed check-gstack PreToolUse hook"
-      fi
-    else
-      echo "Error: could not update .claude/settings.json to remove the check-gstack hook; aborting before updating CLAUDE.md." >&2
-      exit 1
-    fi
-  fi
-  if [ "$REMOVED_CHECK_GSTACK_REG" = 1 ]; then
-    if [ -f "$OPT_HOOKS_DIR/check-gstack.cjs" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.cjs" ]; then
-      if GSTACK_TEAM_INIT_SRC="${BASH_SOURCE[0]}" GSTACK_HOOK_FILE="$OPT_HOOKS_DIR/check-gstack.cjs" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-        const fs = require("fs");
-        const src = fs.readFileSync(process.env.GSTACK_TEAM_INIT_SRC, "utf8");
-        const endTok = "HOOK" + "_EOF";
-        const startMark = "cat > " + String.fromCharCode(34) + "$HOOKS_DIR/check-gstack.cjs" + String.fromCharCode(34) + " << " + String.fromCharCode(39) + endTok + String.fromCharCode(39) + "\n";
-        const i = src.indexOf(startMark);
-        const j = i >= 0 ? src.indexOf("\n" + endTok + "\n", i) : -1;
-        const expected = (i >= 0 && j > i) ? src.slice(i + startMark.length, j + 1) : "";
-        const actual = fs.readFileSync(process.env.GSTACK_HOOK_FILE, "utf8");
-        process.exit(expected !== "" && actual === expected ? 0 : 1);
-      '; then
-        git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.cjs" >/dev/null 2>&1 \
-          && GENERATED+=(".claude/hooks/check-gstack.cjs")
-        rm -f "$OPT_HOOKS_DIR/check-gstack.cjs"
-        echo "  - .claude/hooks/check-gstack.cjs — removed required-mode enforcement hook"
-      else
-        echo "  ! .claude/hooks/check-gstack.cjs was customized — kept on disk (registration removed from .claude/settings.json)"
-      fi
-    fi
-    if [ -f "$OPT_HOOKS_DIR/check-gstack.sh" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.sh" ]; then
-      if grep -qF 'BLOCKED: gstack is not installed globally.' "$OPT_HOOKS_DIR/check-gstack.sh" 2>/dev/null; then
-        git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.sh" >/dev/null 2>&1 \
-          && GENERATED+=(".claude/hooks/check-gstack.sh")
-        rm -f "$OPT_HOOKS_DIR/check-gstack.sh"
-        echo "  - .claude/hooks/check-gstack.sh — removed required-mode enforcement hook"
-      else
-        echo "  ! .claude/hooks/check-gstack.sh was customized — kept on disk (registration removed from .claude/settings.json)"
-      fi
-    fi
-  fi
-fi
-
-# ── CLAUDE.md snippet ──────────────────────────────────────────
+# ── CLAUDE.md snippet and preflight ────────────────────────────
 
 if [ "$MODE" = "optional" ]; then
   SNIPPET='## gstack (recommended)
@@ -213,8 +122,7 @@ fi
 MARKER_BEGIN_PREFIX='<!-- gstack:begin team-init hash:'
 MARKER_BEGIN_SUFFIX=' -->'
 MARKER_END='<!-- gstack:end team-init -->'
-SNIPPET_HASH=$(printf '%s
-' "$SNIPPET" | git -C "$REPO_ROOT" hash-object --stdin)
+SNIPPET_HASH=$(printf '%s\n' "$SNIPPET" | git -C "$REPO_ROOT" hash-object --stdin)
 BLOCK_BEGIN="${MARKER_BEGIN_PREFIX}${SNIPPET_HASH}${MARKER_BEGIN_SUFFIX}"
 
 LINES=()
@@ -226,129 +134,283 @@ IN_HARNESS_BLOCK=0
 HAS_UNMARKED_GSTACK=0
 ENDED_WITH_NL=1
 CR=$'\r'
-TAB=$'\t'
+CLAUDE_ACTION="append"
+CLAUDE_SKIP_REASON=""
 
 if [ -L "$CLAUDE_MD" ]; then
-  echo "CLAUDE.md is a symlink. Skipping CLAUDE.md update to preserve the link."
-  echo "  Update its target file manually if you want a gstack section there."
+  CLAUDE_ACTION="symlink"
+  CLAUDE_SKIP_REASON="CLAUDE.md is a symlink"
 else
-if [ -f "$CLAUDE_MD" ]; then
-  IDX=0
-  while true; do
-    if IFS= read -r RAW_LINE; then
-      :
-    elif [ -n "$RAW_LINE" ]; then
-      ENDED_WITH_NL=0
-    else
-      break
-    fi
-    LINES+=("$RAW_LINE")
-    CLEAN_LINE="${RAW_LINE%"$CR"}"
-    case "$CLEAN_LINE" in
-      '<!-- gstack:begin harness-routing -->')
-        IN_HARNESS_BLOCK=1
-        ;;
-      '<!-- gstack:end harness-routing -->')
-        IN_HARNESS_BLOCK=0
-        ;;
-      '<!-- gstack:begin team-init'*'-->')
-        BEGIN_COUNT=$(( BEGIN_COUNT + 1 ))
-        BEGIN_IDX=$IDX
-        ;;
-      '<!-- gstack:end team-init -->')
-        END_COUNT=$(( END_COUNT + 1 ))
-        END_IDX=$IDX
-        ;;
-      '## gstack'|'## gstack '*|"## gstack${TAB}"*|'## gstack('*)
-        if [ "$IN_HARNESS_BLOCK" -eq 0 ]; then
-          HAS_UNMARKED_GSTACK=1
-        fi
-        ;;
-    esac
-    IDX=$(( IDX + 1 ))
-  done < "$CLAUDE_MD"
-fi
-
-if [ "$BEGIN_COUNT" -gt 0 ] || [ "$END_COUNT" -gt 0 ]; then
-  STORED_HASH=""
-  if [ "$BEGIN_COUNT" -eq 1 ] && [ "$END_COUNT" -eq 1 ] && [ "$END_IDX" -gt $(( BEGIN_IDX + 1 )) ]; then
-    BEGIN_CLEAN="${LINES[$BEGIN_IDX]%"$CR"}"
-    case "$BEGIN_CLEAN" in
-      "${MARKER_BEGIN_PREFIX}"*"${MARKER_BEGIN_SUFFIX}")
-        STORED_HASH="${BEGIN_CLEAN#"$MARKER_BEGIN_PREFIX"}"
-        STORED_HASH="${STORED_HASH%"$MARKER_BEGIN_SUFFIX"}"
-        case "$STORED_HASH" in
-          ''|*[!0-9a-f]*) STORED_HASH="" ;;
-        esac
-        if [ "${#STORED_HASH}" -ne 40 ] && [ "${#STORED_HASH}" -ne 64 ]; then
-          STORED_HASH=""
-        fi
-        ;;
-    esac
+  if [ -f "$CLAUDE_MD" ]; then
+    IDX=0
+    while true; do
+      if IFS= read -r RAW_LINE; then
+        :
+      elif [ -n "$RAW_LINE" ]; then
+        ENDED_WITH_NL=0
+      else
+        break
+      fi
+      LINES+=("$RAW_LINE")
+      CLEAN_LINE="${RAW_LINE%"$CR"}"
+      case "$CLEAN_LINE" in
+        '<!-- gstack:begin harness-routing -->')
+          IN_HARNESS_BLOCK=1
+          ;;
+        '<!-- gstack:end harness-routing -->')
+          IN_HARNESS_BLOCK=0
+          ;;
+        '<!-- gstack:begin team-init'*'-->')
+          BEGIN_COUNT=$(( BEGIN_COUNT + 1 ))
+          BEGIN_IDX=$IDX
+          ;;
+        '<!-- gstack:end team-init -->')
+          END_COUNT=$(( END_COUNT + 1 ))
+          END_IDX=$IDX
+          ;;
+        *'## gstack'*)
+          if [ "$IN_HARNESS_BLOCK" -eq 0 ]; then
+            HAS_UNMARKED_GSTACK=1
+          fi
+          ;;
+      esac
+      IDX=$(( IDX + 1 ))
+    done < "$CLAUDE_MD"
   fi
 
-  if [ -z "$STORED_HASH" ]; then
+  if [ "$BEGIN_COUNT" -gt 0 ] || [ "$END_COUNT" -gt 0 ]; then
+    STORED_HASH=""
+    if [ "$BEGIN_COUNT" -eq 1 ] && [ "$END_COUNT" -eq 1 ] && [ "$END_IDX" -gt $(( BEGIN_IDX + 1 )) ]; then
+      BEGIN_CLEAN="${LINES[$BEGIN_IDX]%"$CR"}"
+      case "$BEGIN_CLEAN" in
+        "${MARKER_BEGIN_PREFIX}"*"${MARKER_BEGIN_SUFFIX}")
+          STORED_HASH="${BEGIN_CLEAN#"$MARKER_BEGIN_PREFIX"}"
+          STORED_HASH="${STORED_HASH%"$MARKER_BEGIN_SUFFIX"}"
+          case "$STORED_HASH" in
+            ''|*[!0-9a-f]*) STORED_HASH="" ;;
+          esac
+          if [ "${#STORED_HASH}" -ne 40 ] && [ "${#STORED_HASH}" -ne 64 ]; then
+            STORED_HASH=""
+          fi
+          ;;
+      esac
+    fi
+
+    if [ -z "$STORED_HASH" ]; then
+      CLAUDE_ACTION="malformed"
+      CLAUDE_SKIP_REASON="CLAUDE.md has incomplete or duplicate gstack team-init markers"
+    else
+      EXISTING_HASH=$(
+        _i=$(( BEGIN_IDX + 1 ))
+        while [ "$_i" -lt "$END_IDX" ]; do
+          printf '%s\n' "${LINES[$_i]%"$CR"}"
+          _i=$(( _i + 1 ))
+        done | git -C "$REPO_ROOT" hash-object --stdin
+      )
+      if [ "$EXISTING_HASH" != "$STORED_HASH" ]; then
+        CLAUDE_ACTION="modified"
+        CLAUDE_SKIP_REASON="CLAUDE.md gstack section was modified after gstack-team-init wrote it"
+      elif [ "$EXISTING_HASH" = "$SNIPPET_HASH" ]; then
+        CLAUDE_ACTION="up_to_date"
+      else
+        CLAUDE_ACTION="update"
+      fi
+    fi
+  elif [ "$HAS_UNMARKED_GSTACK" -eq 1 ]; then
+    CLAUDE_ACTION="unmarked"
+    CLAUDE_SKIP_REASON="CLAUDE.md already has an unmarked gstack section"
+  fi
+fi
+
+# ── Optional mode: clean up required-mode enforcement hook first ─
+# Preflight CLAUDE.md above AND update .claude/settings.json before mutating
+# anything so a downgrade never splits CLAUDE.md and .claude/settings.json into
+# half-required / half-optional. Match only exact generated hook commands,
+# preserve settings.json permissions via an exclusive sibling temp file, and
+# only remove unmodified generated check-gstack.cjs when its registration was
+# removed.
+if [ "$MODE" = "optional" ]; then
+  OPT_HOOKS_DIR="$REPO_ROOT/.claude/hooks"
+  OPT_SETTINGS="$REPO_ROOT/.claude/settings.json"
+  REMOVED_CJS_REG=0
+  REMOVED_SH_REG=0
+  if [ -f "$OPT_SETTINGS" ] && grep -q 'check-gstack' "$OPT_SETTINGS" 2>/dev/null; then
+    case "$CLAUDE_ACTION" in
+      symlink|malformed|modified|unmarked)
+        echo "Error: cannot switch from required to optional mode because ${CLAUDE_SKIP_REASON}." >&2
+        echo "  Remove or update the required gstack section in CLAUDE.md (or remove the check-gstack hook manually), then re-run." >&2
+        exit 1
+        ;;
+    esac
+    if ! command -v bun >/dev/null 2>&1; then
+      echo "Error: cannot switch from required to optional mode without bun to remove the check-gstack hook from .claude/settings.json." >&2
+      echo "  Install bun or remove the check-gstack PreToolUse entry from .claude/settings.json, then re-run." >&2
+      exit 1
+    fi
+    OPT_SETTINGS_OUT=""
+    if OPT_SETTINGS_OUT=$(GSTACK_SETTINGS_PATH="$OPT_SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+      const crypto = require("crypto");
+      const fs = require("fs");
+      const path = require("path");
+      const settingsPath = process.env.GSTACK_SETTINGS_PATH;
+      const expectedCjs = process.env.GSTACK_HOOK_COMMAND;
+      const legacySh = new Set([
+        "\"$CLAUDE_PROJECT_DIR/.claude/hooks/check-gstack.sh\"",
+        "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/check-gstack.sh\"",
+        ".claude/hooks/check-gstack.sh",
+      ]);
+      const origMode = fs.statSync(settingsPath).mode & 0o777;
+      const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+      const isCjs = h => h && h.type === "command" && h.command === expectedCjs;
+      const isSh = h => h && h.type === "command" && legacySh.has(h.command);
+      let removedCjs = 0;
+      let removedSh = 0;
+      if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
+        settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(entry => {
+          if (entry.matcher !== "Skill" && entry.matcher !== "Skill|skill") return true;
+          if (!Array.isArray(entry.hooks)) return true;
+          entry.hooks = entry.hooks.filter(h => {
+            if (isCjs(h)) { removedCjs++; return false; }
+            if (isSh(h)) { removedSh++; return false; }
+            return true;
+          });
+          return entry.hooks.length > 0;
+        });
+        if (settings.hooks.PreToolUse.length === 0) delete settings.hooks.PreToolUse;
+        if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
+      }
+      if (JSON.stringify(settings).includes("check-gstack")) {
+        process.stderr.write("Error: custom check-gstack hook registration remains in .claude/settings.json; remove it manually before switching to optional mode.\n");
+        process.exit(2);
+      }
+      if (removedCjs > 0 || removedSh > 0) {
+        const tmp = path.join(path.dirname(settingsPath), ".settings." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp");
+        let created = false;
+        try {
+          const fd = fs.openSync(tmp, "wx", origMode);
+          created = true;
+          try {
+            fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + "\n", "utf8");
+            fs.fchmodSync(fd, origMode);
+          } finally {
+            fs.closeSync(fd);
+          }
+          fs.renameSync(tmp, settingsPath);
+          created = false;
+        } finally {
+          if (created) { try { fs.unlinkSync(tmp); } catch {} }
+        }
+        process.stdout.write("REMOVED:" + (removedCjs > 0 ? "1" : "0") + ":" + (removedSh > 0 ? "1" : "0") + "\n");
+      } else {
+        process.stdout.write("NONE\n");
+      }
+    '); then
+      case "$OPT_SETTINGS_OUT" in
+        REMOVED:1:1) REMOVED_CJS_REG=1; REMOVED_SH_REG=1 ;;
+        REMOVED:1:0) REMOVED_CJS_REG=1 ;;
+        REMOVED:0:1) REMOVED_SH_REG=1 ;;
+      esac
+      if [ "$REMOVED_CJS_REG" = 1 ] || [ "$REMOVED_SH_REG" = 1 ]; then
+        GENERATED+=(".claude/settings.json")
+        echo "  - .claude/settings.json — removed check-gstack PreToolUse hook"
+      fi
+    else
+      echo "Error: could not update .claude/settings.json to remove the check-gstack hook; aborting before updating CLAUDE.md." >&2
+      exit 1
+    fi
+  fi
+  if [ "$REMOVED_CJS_REG" = 1 ] && [ -f "$OPT_HOOKS_DIR/check-gstack.cjs" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.cjs" ]; then
+    if GSTACK_TEAM_INIT_SRC="${BASH_SOURCE[0]}" GSTACK_HOOK_FILE="$OPT_HOOKS_DIR/check-gstack.cjs" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+      const fs = require("fs");
+      const src = fs.readFileSync(process.env.GSTACK_TEAM_INIT_SRC, "utf8");
+      const endTok = "HOOK" + "_EOF";
+      const startMark = "cat > " + String.fromCharCode(34) + "$HOOKS_DIR/check-gstack.cjs" + String.fromCharCode(34) + " << " + String.fromCharCode(39) + endTok + String.fromCharCode(39) + "\n";
+      const i = src.indexOf(startMark);
+      const j = i >= 0 ? src.indexOf("\n" + endTok + "\n", i) : -1;
+      const expected = (i >= 0 && j > i) ? src.slice(i + startMark.length, j + 1) : "";
+      const actual = fs.readFileSync(process.env.GSTACK_HOOK_FILE, "utf8");
+      process.exit(expected !== "" && actual === expected ? 0 : 1);
+    '; then
+      git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.cjs" >/dev/null 2>&1 \
+        && GENERATED+=(".claude/hooks/check-gstack.cjs")
+      rm -f "$OPT_HOOKS_DIR/check-gstack.cjs"
+      echo "  - .claude/hooks/check-gstack.cjs — removed required-mode enforcement hook"
+    else
+      echo "  ! .claude/hooks/check-gstack.cjs was customized — kept on disk (registration removed from .claude/settings.json)"
+    fi
+  fi
+  if [ "$REMOVED_SH_REG" = 1 ] && [ -e "$OPT_HOOKS_DIR/check-gstack.sh" ]; then
+    echo "  ! .claude/hooks/check-gstack.sh — left on disk (registration removed from .claude/settings.json; delete manually if unused)"
+  fi
+fi
+
+# ── Apply preflighted CLAUDE.md action ─────────────────────────
+
+case "$CLAUDE_ACTION" in
+  symlink)
+    echo "CLAUDE.md is a symlink. Skipping CLAUDE.md update to preserve the link."
+    echo "  Update its target file manually if you want a gstack section there."
+    ;;
+  malformed)
     echo "CLAUDE.md has incomplete or duplicate gstack team-init markers. Skipping CLAUDE.md update."
     echo "  Fix or remove the <!-- gstack:begin team-init ... --> / <!-- gstack:end team-init --> lines and re-run."
-  else
-    EXISTING_HASH=$(
-      _i=$(( BEGIN_IDX + 1 ))
-      while [ "$_i" -lt "$END_IDX" ]; do
-        printf '%s\n' "${LINES[$_i]%"$CR"}"
-        _i=$(( _i + 1 ))
-      done | git -C "$REPO_ROOT" hash-object --stdin
-    )
-    if [ "$EXISTING_HASH" != "$STORED_HASH" ]; then
-      echo "CLAUDE.md gstack section was modified after gstack-team-init wrote it. Skipping CLAUDE.md update."
-      echo "  To replace it, remove the lines from <!-- gstack:begin team-init ... --> through <!-- gstack:end team-init --> and re-run."
-    elif [ "$EXISTING_HASH" = "$SNIPPET_HASH" ]; then
-      echo "CLAUDE.md gstack section is already up to date."
-    else
-      CLAUDE_TARGET="$CLAUDE_MD"
-      CLAUDE_TMP=""
-      if command -v mv >/dev/null 2>&1; then
-        CLAUDE_TMP="${CLAUDE_MD}.tmp.$$"
+    ;;
+  modified)
+    echo "CLAUDE.md gstack section was modified after gstack-team-init wrote it. Skipping CLAUDE.md update."
+    echo "  To replace it, remove the lines from <!-- gstack:begin team-init ... --> through <!-- gstack:end team-init --> and re-run."
+    ;;
+  up_to_date)
+    echo "CLAUDE.md gstack section is already up to date."
+    ;;
+  unmarked)
+    echo "CLAUDE.md already has an unmarked gstack section. Skipping CLAUDE.md update."
+    echo "  To replace it with a managed section, remove the existing ## gstack section and re-run."
+    ;;
+  update)
+    CLAUDE_TARGET="$CLAUDE_MD"
+    CLAUDE_TMP=""
+    if command -v mktemp >/dev/null 2>&1 && command -v mv >/dev/null 2>&1; then
+      CLAUDE_TMP=$(mktemp "${CLAUDE_MD}.XXXXXX" 2>/dev/null || echo "")
+      if [ -n "$CLAUDE_TMP" ]; then
         CLAUDE_TARGET="$CLAUDE_TMP"
       fi
-      {
-        _i=0
-        while [ "$_i" -lt "$BEGIN_IDX" ]; do
-          printf '%s\n' "${LINES[$_i]}"
-          _i=$(( _i + 1 ))
-        done
-        printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
-        _i=$(( END_IDX + 1 ))
-        while [ "$_i" -lt "${#LINES[@]}" ]; do
-          printf '%s\n' "${LINES[$_i]}"
-          _i=$(( _i + 1 ))
-        done
-      } > "$CLAUDE_TARGET"
-      if [ -n "$CLAUDE_TMP" ]; then
-        mv "$CLAUDE_TMP" "$CLAUDE_MD"
-      fi
-      GENERATED+=("CLAUDE.md")
-      echo "  ~ CLAUDE.md — updated gstack $MODE section"
     fi
-  fi
-elif [ "$HAS_UNMARKED_GSTACK" -eq 1 ]; then
-  echo "CLAUDE.md already has an unmarked gstack section. Skipping CLAUDE.md update."
-  echo "  To replace it with a managed section, remove the existing ## gstack section and re-run."
-else
-  {
-    if [ -f "$CLAUDE_MD" ] && [ -s "$CLAUDE_MD" ]; then
-      if [ "$ENDED_WITH_NL" -eq 0 ]; then
-        printf '\n\n'
-      else
-        printf '\n'
-      fi
+    {
+      _i=0
+      while [ "$_i" -lt "$BEGIN_IDX" ]; do
+        printf '%s\n' "${LINES[$_i]}"
+        _i=$(( _i + 1 ))
+      done
+      printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
+      _i=$(( END_IDX + 1 ))
+      while [ "$_i" -lt "${#LINES[@]}" ]; do
+        printf '%s\n' "${LINES[$_i]}"
+        _i=$(( _i + 1 ))
+      done
+    } > "$CLAUDE_TARGET"
+    if [ -n "$CLAUDE_TMP" ]; then
+      _CLAUDE_MODE=$(stat -c '%a' "$CLAUDE_MD" 2>/dev/null || stat -f '%Lp' "$CLAUDE_MD" 2>/dev/null || echo "")
+      [ -n "$_CLAUDE_MODE" ] && chmod "$_CLAUDE_MODE" "$CLAUDE_TMP" 2>/dev/null || true
+      mv "$CLAUDE_TMP" "$CLAUDE_MD"
     fi
-    printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
-  } >> "$CLAUDE_MD"
-  GENERATED+=("CLAUDE.md")
-  echo "  + CLAUDE.md — added gstack $MODE section"
-fi
-fi
-
+    GENERATED+=("CLAUDE.md")
+    echo "  ~ CLAUDE.md — updated gstack $MODE section"
+    ;;
+  append)
+    {
+      if [ -f "$CLAUDE_MD" ] && [ -s "$CLAUDE_MD" ]; then
+        if [ "$ENDED_WITH_NL" -eq 0 ]; then
+          printf '\n\n'
+        else
+          printf '\n'
+        fi
+      fi
+      printf '%s\n%s\n%s\n' "$BLOCK_BEGIN" "$SNIPPET" "$MARKER_END"
+    } >> "$CLAUDE_MD"
+    GENERATED+=("CLAUDE.md")
+    echo "  + CLAUDE.md — added gstack $MODE section"
+    ;;
+esac
 # ── Required mode: enforcement hook ────────────────────────────
 
 if [ "$MODE" = "required" ]; then
@@ -413,17 +475,22 @@ HOOK_EOF
   # non-blocking error and lets the Skill call through, so the handler is
   # registered with onFailure: block (Claude Code 2.1.295+) to fail closed
   # (#3319). Older Claude Code ignores the field and keeps the old behavior.
-  HOOK_COMMAND="node -e \"require(require('path').resolve(process.env.CLAUDE_PROJECT_DIR || '.', '.claude', 'hooks', 'check-gstack.cjs'))\""
   if ! command -v bun >/dev/null 2>&1; then
     echo "  ! bun not found — manually add this PreToolUse hook (matcher Skill|skill, \"onFailure\": \"block\") to .claude/settings.json:"
     echo "    $HOOK_COMMAND"
   elif GSTACK_SETTINGS_PATH="$SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+      const crypto = require('crypto');
       const fs = require('fs');
+      const path = require('path');
       const settingsPath = process.env.GSTACK_SETTINGS_PATH;
       const handler = { type: 'command', command: process.env.GSTACK_HOOK_COMMAND, onFailure: 'block' };
 
       let settings = {};
-      try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {}
+      let origMode = null;
+      try {
+        origMode = fs.statSync(settingsPath).mode & 0o777;
+        settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      } catch {}
 
       if (!settings.hooks) settings.hooks = {};
       if (!settings.hooks.PreToolUse) settings.hooks.PreToolUse = [];
@@ -451,9 +518,22 @@ HOOK_EOF
       });
       if (!placed) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ ...handler }] });
 
-      const tmp = settingsPath + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
-      fs.renameSync(tmp, settingsPath);
+      const tmp = path.join(path.dirname(settingsPath), '.settings.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp');
+      let created = false;
+      try {
+        const fd = fs.openSync(tmp, 'wx', origMode !== null ? origMode : 0o666);
+        created = true;
+        try {
+          fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+          if (origMode !== null) fs.fchmodSync(fd, origMode);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, settingsPath);
+        created = false;
+      } finally {
+        if (created) { try { fs.unlinkSync(tmp); } catch {} }
+      }
     "; then
     GENERATED+=(".claude/settings.json")
     echo "  + .claude/settings.json — PreToolUse hook registered"
