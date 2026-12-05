@@ -790,19 +790,83 @@ describe("fetchGitClaimed — skips the currently checked-out branch", () => {
   test("local refs/remotes/origin fallback skips the checked-out branch and keeps rival claims", () => {
     const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
     try {
-      git(clone, "remote", "rename", "origin", "offline-origin");
-      for (const branch of ["main", "feat/mine", "rival"]) {
-        const sha = new TextDecoder()
-          .decode(git(clone, "rev-parse", `refs/remotes/offline-origin/${branch}`).stdout)
-          .trim();
-        git(clone, "update-ref", `refs/remotes/origin/${branch}`, sha);
-      }
+      git(clone, "remote", "set-url", "origin", join(root, "unreachable-origin"));
       const { branches, versions, warnings } = readBranchClaims(clone);
       expect(branches).not.toContain("origin/feat/mine");
       expect(versions).not.toContain("0.1.67.0");
       expect(branches).toContain("origin/rival");
       expect(versions).toContain("0.1.68.0");
       expect(warnings.join(" ")).toContain("stale local refs/remotes/origin");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("unrelated same-named local branch without tracking keeps the origin rival claim", () => {
+    const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      git(clone, "checkout", "-q", "main");
+      git(clone, "branch", "-qD", "feat/mine");
+      git(clone, "checkout", "-q", "--no-track", "-b", "feat/mine", "main");
+      const { branches, versions } = readBranchClaims(clone);
+      expect(branches).toContain("origin/feat/mine");
+      expect(versions).toContain("0.1.67.0");
+      expect(versions).toContain("0.1.68.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("branch tracking or pushing to a fork remote keeps same-named origin rival claims", () => {
+    const { root, clone } = fixtureWithOwnAndRival("patch-1", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      // Upstream tracks fork instead of origin (both live ls-remote and local-refs fallback)
+      git(clone, "remote", "add", "fork", join(root, "origin"));
+      git(clone, "config", "branch.patch-1.remote", "fork");
+      const live = readBranchClaims(clone);
+      expect(live.branches).toContain("origin/patch-1");
+      expect(live.versions).toContain("0.1.67.0");
+
+      // Triangular fork workflow: tracks origin/main but pushes to fork
+      git(clone, "config", "branch.patch-1.remote", "origin");
+      git(clone, "config", "branch.patch-1.merge", "refs/heads/main");
+      git(clone, "config", "branch.patch-1.pushRemote", "fork");
+      const triangular = readBranchClaims(clone);
+      expect(triangular.branches).toContain("origin/patch-1");
+      expect(triangular.versions).toContain("0.1.67.0");
+
+      // Local-refs fallback also keeps the origin rival when pushing to fork
+      git(clone, "remote", "set-url", "origin", join(root, "unreachable-origin"));
+      const fallback = readBranchClaims(clone);
+      expect(fallback.branches).toContain("origin/patch-1");
+      expect(fallback.versions).toContain("0.1.67.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("untracked branch pushed to origin without -u still skips its own ancestor claim, and tracked branch skips after amend", () => {
+    const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      // Case A: tracked branch amended locally (origin/feat/mine is no longer an ancestor of HEAD)
+      writeFileSync(join(clone, "note.txt"), "amended\n");
+      git(clone, "add", "note.txt");
+      git(clone, "commit", "-qm", "v0.1.67.0 feat: amended", "--amend");
+      const afterAmend = readBranchClaims(clone);
+      expect(afterAmend.branches).not.toContain("origin/feat/mine");
+      expect(afterAmend.versions).not.toContain("0.1.67.0");
+      expect(afterAmend.versions).toContain("0.1.68.0");
+
+      // Case B: untracked branch whose HEAD contains origin/feat/mine (e.g. pushed without -u)
+      git(clone, "reset", "-q", "--hard", "refs/remotes/origin/feat/mine");
+      git(clone, "branch", "--unset-upstream");
+      writeFileSync(join(clone, "followup.txt"), "followup\n");
+      git(clone, "add", "followup.txt");
+      git(clone, "commit", "-qm", "chore: followup");
+      const untrackedAncestor = readBranchClaims(clone);
+      expect(untrackedAncestor.branches).not.toContain("origin/feat/mine");
+      expect(untrackedAncestor.versions).not.toContain("0.1.67.0");
+      expect(untrackedAncestor.versions).toContain("0.1.68.0");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
