@@ -378,6 +378,9 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
   if (!git(home, ['diff', '--cached', '--quiet']).ok) {
     return { status: 'blocked', removed: [], message: 'push blocked: excluded transcript pages are in unpushed commits and the index has other staged changes' };
   }
+  if (!git(home, ['merge-base', '--is-ancestor', ref, 'HEAD']).ok) {
+    return { status: 'blocked', removed: [], message: `push blocked: ${excluded.length} transcript page(s) outside your transcript consent are in unpushed commits that have diverged from the remote branch` };
+  }
   if (!git(home, ['reset', '-q', '--soft', ref]).ok) return { status: 'blocked', removed: [], message: 'push blocked: could not rewrite unpushed sync commits' };
   const headExcluded = excluded.filter((rel) => inHead.has(rel));
   const published = new Set(git(home, ['ls-tree', '-r', '--name-only', ref, '--', ...headExcluded]).out.split('\n').filter(Boolean));

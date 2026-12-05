@@ -12,6 +12,7 @@ import { join } from 'path';
 import { canonicalizeRemote } from '../lib/gstack-memory-helpers';
 import {
   describeTranscriptPolicy,
+  guardUnpublished,
   pageExclusion,
   parseTranscriptMode,
   readTranscriptConsent,
@@ -278,6 +279,63 @@ describe('CLI', () => {
         writeFileSync(join(root, 'config.yaml'), yaml);
         expect({ yaml, status: check() }).toEqual({ yaml, status });
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('guardUnpublished blocks rather than soft-resetting when local sync commits diverged from origin', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gstack-guard-div-'));
+    const remote = join(root, 'remote.git');
+    const other = join(root, 'other');
+    const local = join(root, 'local');
+    const git = (args: string[], cwd: string, author = 'gstack-brain-sync') => {
+      const r = spawnSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: author,
+          GIT_AUTHOR_EMAIL: 'gstack@localhost',
+          GIT_COMMITTER_NAME: author,
+          GIT_COMMITTER_EMAIL: 'gstack@localhost',
+        },
+      });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', remote], root);
+      git(['clone', '-q', remote, other], root);
+      git(['checkout', '-q', '-B', 'main'], other);
+      writeFileSync(join(other, 'base.md'), 'base\n');
+      git(['add', 'base.md'], other);
+      git(['commit', '-q', '-m', 'base'], other);
+      git(['push', '-q', '-u', 'origin', 'main'], other);
+
+      git(['clone', '-q', remote, local], root);
+
+      // Other machine pushes a remote-only artifact.
+      writeFileSync(join(other, 'remote-only.md'), 'from peer\n');
+      git(['add', 'remote-only.md'], other);
+      git(['commit', '-q', '-m', 'peer artifact'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+
+      // Local machine commits an excluded transcript as gstack-brain-sync, then fetches origin (diverged).
+      mkdirSync(join(local, 'transcripts'), { recursive: true });
+      writeFileSync(join(local, 'transcripts', 'excluded.md'), '# private\n');
+      git(['add', 'transcripts/excluded.md'], local);
+      git(['commit', '-q', '-m', 'sync: local transcript'], local, 'gstack-brain-sync');
+      git(['fetch', '-q', 'origin'], local);
+      const headBefore = git(['rev-parse', 'HEAD'], local);
+
+      const offConsent: TranscriptConsent = { affirmative: false, window: null, reason: 'off', value: 'off' };
+      const res = guardUnpublished(local, offConsent);
+      expect(res.status).toBe('blocked');
+      expect(res.message).toContain('diverged');
+      // Must not rewrite HEAD or turn remote-only.md into a deletion commit.
+      expect(git(['rev-parse', 'HEAD'], local)).toBe(headBefore);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
