@@ -4686,9 +4686,11 @@ result current for HEAD (or the one passed with `--pregate` is not current). A
 carry certifies the new head, so it never keeps the old tree's checks. Nothing
 was rewritten.
 
-**Fix.** Run `gstack-pregate` at HEAD (the remote tests stage when the policy
-requires it), then rerun `carry --pregate <pregate.json>`. `--dry-run` still
-reports eligibility without one ([ship-policy.md](../../docs/ship-policy.md#receipt-carry)).
+**Fix.** Run `gstack-pregate run --allow-repo-commands` at HEAD (the remote tests
+stage when the policy requires it), then rerun `carry --pregate <pregate.json>`
+— or pass `--allow-repo-commands` directly to `carry` as a shorthand to reuse a
+verified pregate at HEAD or refresh it in place. `--dry-run` still reports
+eligibility without one ([ship-policy.md](../../docs/ship-policy.md#receipt-carry)).
 
 <a id="receipt-git-too-old"></a>
 ### `RECEIPT_GIT_TOO_OLD`
