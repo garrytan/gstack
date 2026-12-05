@@ -200,18 +200,23 @@ export function interleavePassAAndB(
 export function selectPassBAndPassARuns(
   allRuns: HistoryRun[],
   maxJobCalls: number,
+  expectedCallsForRun: (run: HistoryRun) => number = expectedAttemptCalls,
 ): { strata: StratumSample[]; passBRunWeights: Map<number, number>; passAIds: Set<number>; selectedRuns: HistoryRun[] } {
   if (allRuns.length === 0) {
     return { strata: [], passBRunWeights: new Map(), passAIds: new Set(), selectedRuns: [] };
   }
   const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
-  const totalExpectedCalls = allRuns.reduce((sum, r) => sum + expectedAttemptCalls(r), 0);
+  const callsByRunId = new Map<number, number>();
+  let totalExpectedCalls = 0;
+  for (const r of allRuns) {
+    const raw = expectedCallsForRun(r);
+    const calls = Math.max(0, Number.isFinite(raw) ? Math.floor(raw) : expectedAttemptCalls(r));
+    callsByRunId.set(r.id, calls);
+    totalExpectedCalls += calls;
+  }
   const sumExpectedCalls = (ids: Iterable<number>): number => {
     let total = 0;
-    for (const id of ids) {
-      const run = runById.get(id);
-      if (run) total += expectedAttemptCalls(run);
-    }
+    for (const id of ids) total += callsByRunId.get(id) ?? 0;
     return total;
   };
 
@@ -254,9 +259,8 @@ export function selectPassBAndPassARuns(
     if (passBRunWeights.has(id)) {
       passAIds.add(id);
     } else {
-      const run = runById.get(id);
-      if (!run) continue;
-      const calls = expectedAttemptCalls(run);
+      const calls = callsByRunId.get(id);
+      if (calls === undefined) continue;
       if (addedAOnlyCalls + calls <= passAOnlyCallCap) {
         passAIds.add(id);
         addedAOnlyCalls += calls;

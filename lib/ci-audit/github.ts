@@ -16,6 +16,7 @@ import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
 import { classifyRunnerLabel } from './pricing';
 import {
   computeStratifiedCi95HalfWidth,
+  expectedAttemptCalls,
   reconcileFetchedRunWeights,
   selectPassBAndPassARuns,
   type StratumSample,
@@ -252,7 +253,17 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     for (const f of r.truncationFlags) truncationFlags.add(f);
   }
 
-  const { strata, passAIds, selectedRuns } = selectPassBAndPassARuns(allRuns, opts.maxJobCalls);
+  const cacheNowMs = nowMs();
+  const uncachedAttemptCalls = (run: HistoryRun): number => {
+    const attempts = expectedAttemptCalls(run);
+    if (!opts.cache || run.status !== 'completed') return attempts;
+    let misses = 0;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (opts.cache.get(opts.repo, `jobs:${run.id}:${attempt}`, cacheNowMs) === null) misses++;
+    }
+    return misses;
+  };
+  const { strata, passAIds, selectedRuns } = selectPassBAndPassARuns(allRuns, opts.maxJobCalls, uncachedAttemptCalls);
   const jobRes = await collectJobsForRuns(opts.client.transport, {
     repo: opts.repo,
     runs: selectedRuns,

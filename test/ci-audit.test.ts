@@ -1434,6 +1434,46 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
     expect(detectSoakInStep(mkStep('echo "hello;" sleep 3600'), 60)).toBeNull();
     expect(detectSoakInStep(mkStep('# exec sleep 3600'), 60)).toBeNull();
     expect(detectSoakInStep(mkStep('sleep 1; sleep 5'), 60)).toBeNull();
+
+    // Round-2 regressions: bash <<< here-string, executable shell heredocs, multi-line/bracket arithmetic shifts, command -v/-V, and linear-time timeout parsing
+    expect(detectSoakInStep(mkStep('read -r tag <<< "release"\nsleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('y=$[1<<2]\nsleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('x=$(( a\n<< 2 ))\nsleep 3600'), 60)).toContain('sleep 3600');
+
+    expect(detectSoakInStep(mkStep([
+      "bash <<'EOF'",
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      'ssh user@host <<EOF',
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      "cat <<'EOF' | bash",
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      "bash <<'EOF'",
+      "cat <<'TXT'",
+      "Don't break outer quotes",
+      'TXT',
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+
+    // command -v / -V inspects PATH without executing sleep; command -p executes it
+    expect(detectSoakInStep(mkStep('command -v sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('command -V sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('command -p sleep 3600'), 60)).toContain('sleep 3600');
+
+    // Pathological repeated timeout flags must match in linear time (no catastrophic backtracking)
+    const tStart = Date.now();
+    expect(detectSoakInStep(mkStep('timeout ' + '-s -s '.repeat(35) + 'x'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('timeout ' + '-s a '.repeat(35) + 'x'), 60)).toBeNull();
+    expect(Date.now() - tStart).toBeLessThan(200);
   });
 });
 

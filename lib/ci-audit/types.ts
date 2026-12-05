@@ -252,6 +252,7 @@ export interface CiAuditWeeklySnapshot {
   total_minutes: number;
   estimated_usd: number;
   billed_usd?: number;
+  billed_scope?: 'account_total' | 'actions_only';
   cost_basis: 'billed_csv' | 'estimated_minutes_only';
   ci95_half_width_minutes: number;
   sample_insufficient?: boolean;

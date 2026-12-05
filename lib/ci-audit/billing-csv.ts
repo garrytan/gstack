@@ -9,6 +9,8 @@ export type CsvFormat = 'github-actions' | 'ubicloud' | 'generic';
 export type BillingRowKind = 'usage' | 'unallocated' | 'adjustment' | 'non_actions';
 
 const NON_ACTIONS_PRODUCT_RE = /\b(?:copilot|packages?|git\s+lfs|lfs|codespaces?|shared\s+storage|advanced\s+security|ghas|ghec|github\s+enterprise|github\s+models|github\s+spark|dependabot|security\s+overview)\b/i;
+const GITHUB_NON_ACTIONS_PRODUCT_EXACT_RE = /^(?:models|spark)$/i;
+const STRICT_QTY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/;
 
 export interface NormalizedBillingRow {
   date: string;
@@ -41,6 +43,7 @@ export interface ParsedBillingCsv {
   rawPeriodStart: string;
   rawPeriodEnd: string;
   totalUsageMinutes: number;
+  matchedUsageMinutes: number;
   rows: NormalizedBillingRow[];
   skuSummaries: SkuBillingSummary[];
   ledger: ReconciledLedger;
@@ -129,22 +132,23 @@ function parseRequiredMoney(raw: string | undefined): number {
 
 function parseRequiredQuantity(raw: string | undefined): number {
   if (raw === undefined) return NaN;
-  const cleaned = raw.trim().replace(/[,\s]/g, '');
-  if (!cleaned) return NaN;
-  const n = Number(cleaned);
+  const trimmed = raw.trim();
+  if (!trimmed || !STRICT_QTY_RE.test(trimmed)) return NaN;
+  const n = Number(trimmed.replace(/,/g, ''));
   return Number.isFinite(n) ? n : NaN;
 }
 
 function isNonActionsRow(format: CsvFormat, product: string, rawSku: string): boolean {
   const normProduct = product.replace(/[_-]+/g, ' ').trim();
-  const normSku = rawSku.replace(/[_-]+/g, ' ').trim();
   if (normProduct) {
     if (NON_ACTIONS_PRODUCT_RE.test(normProduct)) return true;
-    if (format === 'github-actions' && !/\bactions\b/i.test(normProduct) && !/^(?:github|ci|runners?|compute)$/i.test(normProduct)) {
-      return true;
-    }
+    if (format === 'github-actions' && GITHUB_NON_ACTIONS_PRODUCT_EXACT_RE.test(normProduct)) return true;
   }
-  return NON_ACTIONS_PRODUCT_RE.test(normSku);
+  if (format === 'github-actions') {
+    const normSku = rawSku.replace(/[_-]+/g, ' ').trim();
+    if (NON_ACTIONS_PRODUCT_RE.test(normSku)) return true;
+  }
+  return false;
 }
 
 function parseDateIso(raw: string | undefined): string | null {
@@ -260,28 +264,34 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
       || billedUsd < 0
     );
     let minutes = 0;
-    if (!isNonActions && !isAdjustment && idxQty >= 0) {
-      const unit = idxUnit >= 0 ? (cells[idxUnit] ?? '').trim().toLowerCase() : (headers[idxQty] === 'hours' ? 'hours' : 'minutes');
+    if (!isNonActions && !isAdjustment) {
+      const unit = idxUnit >= 0 ? (cells[idxUnit] ?? '').trim().toLowerCase() : (idxQty >= 0 && headers[idxQty] === 'hours' ? 'hours' : 'minutes');
       const isTimeUnit = !unit || unit.startsWith('min') || unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour' || unit === 'vcpu-hours' || unit.startsWith('sec');
-      const rawQtyCell = cells[idxQty];
-      if (isTimeUnit) {
-        const rawQty = parseRequiredQuantity(rawQtyCell);
-        if (!Number.isFinite(rawQty) || rawQty < 0) {
-          throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid runner usage quantity "${rawQtyCell ?? ''}".`);
+      if (idxQty < 0) {
+        if (format === 'github-actions' && idxUnit >= 0 && isTimeUnit) {
+          throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid runner usage quantity: missing quantity column for unit "${cells[idxUnit] ?? ''}".`);
         }
-        if (rawQty > 0) {
-          if (unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour' || unit === 'vcpu-hours') {
-            minutes = rawQty * 60;
-          } else if (unit.startsWith('sec')) {
-            minutes = rawQty / 60;
-          } else {
-            minutes = rawQty;
+      } else {
+        const rawQtyCell = cells[idxQty];
+        if (isTimeUnit) {
+          const rawQty = parseRequiredQuantity(rawQtyCell);
+          if (!Number.isFinite(rawQty) || rawQty < 0) {
+            throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid runner usage quantity "${rawQtyCell ?? ''}".`);
           }
-        }
-      } else if (rawQtyCell !== undefined && rawQtyCell.trim() !== '') {
-        const rawQty = parseRequiredQuantity(rawQtyCell);
-        if (!Number.isFinite(rawQty) || rawQty < 0) {
-          throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid usage quantity "${rawQtyCell}".`);
+          if (rawQty > 0) {
+            if (unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour' || unit === 'vcpu-hours') {
+              minutes = rawQty * 60;
+            } else if (unit.startsWith('sec')) {
+              minutes = rawQty / 60;
+            } else {
+              minutes = rawQty;
+            }
+          }
+        } else if (rawQtyCell !== undefined && rawQtyCell.trim() !== '') {
+          const rawQty = parseRequiredQuantity(rawQtyCell);
+          if (!Number.isFinite(rawQty) || rawQty < 0) {
+            throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid usage quantity "${rawQtyCell}".`);
+          }
         }
       }
     }
@@ -363,6 +373,51 @@ export function loadBillingCsvFiles(
   return parseBillingCsvTexts(rawInputs, opts);
 }
 
+function buildSkuBillingSummaries(
+  bySku: Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>,
+  customRates?: Record<string, number>,
+): SkuBillingSummary[] {
+  const skuSummaries: SkuBillingSummary[] = [];
+  for (const [sku, slot] of [...bySku.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const observedEffectiveRate = slot.billedUsd / slot.minutes;
+    const cls = classifyRunnerLabel(sku, customRates);
+    const customRate = customRates?.[sku] ?? customRates?.[sku.toLowerCase()];
+    let expectedListRate = cls.ratePerMinUsd;
+    let expectedSource: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
+      ? 'config'
+      : cls.ratePerMinUsd !== null
+        ? 'rates_table'
+        : 'unknown';
+    if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
+      const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
+      const stdCls = classifyRunnerLabel(stdSku, customRates);
+      if (stdCls.ratePerMinUsd !== null) {
+        expectedListRate = stdCls.ratePerMinUsd;
+        expectedSource = customRates?.[stdSku] !== undefined ? 'config' : 'rates_table';
+      }
+    }
+    const multiplier = expectedListRate !== null && expectedListRate > 0
+      ? Number((observedEffectiveRate / expectedListRate).toFixed(4))
+      : null;
+    const extraUsd = expectedListRate !== null && observedEffectiveRate > expectedListRate
+      ? round2((observedEffectiveRate - expectedListRate) * slot.minutes)
+      : 0;
+    skuSummaries.push({
+      sku,
+      provider: slot.provider,
+      minutes: Number(slot.minutes.toFixed(2)),
+      billedUsd: round2(slot.billedUsd),
+      observedEffectiveRate: Number(observedEffectiveRate.toFixed(6)),
+      expectedListRate,
+      expectedSource,
+      multiplier,
+      extraUsd,
+      repos: [...slot.repos].sort(),
+    });
+  }
+  return skuSummaries;
+}
+
 export function parseBillingCsvTexts(
   inputs: Array<{ label: string; text: string }>,
   opts: { targetRepos?: string[]; customRates?: Record<string, number>; startDate?: string; endDate?: string } = {},
@@ -410,6 +465,7 @@ export function parseBillingCsvTexts(
   let adjustments = 0;
   let nonActions = 0;
   let totalUsageMinutes = 0;
+  let matchedUsageMinutes = 0;
   const byRepo = new Map<string, number>();
   const bySku = new Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>();
 
@@ -428,9 +484,11 @@ export function parseBillingCsvTexts(
     const isMatched = repoNorm !== null && (!targetSet || targetSet.has(repoNorm));
     if (isMatched && r.repo) {
       matchedRepos += r.billedUsd;
+      if (r.minutes > 0) matchedUsageMinutes += r.minutes;
       byRepo.set(r.repo, (byRepo.get(r.repo) ?? 0) + r.billedUsd);
     } else {
       unallocatedPool += r.billedUsd;
+      if (!targetSet && r.minutes > 0) matchedUsageMinutes += r.minutes;
     }
 
     if (r.minutes > 0 && r.billedUsd > 0) {
@@ -442,46 +500,7 @@ export function parseBillingCsvTexts(
     }
   }
 
-  const skuSummaries: SkuBillingSummary[] = [];
-  for (const [sku, slot] of [...bySku.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const observedEffectiveRate = slot.billedUsd / slot.minutes;
-    const cls = classifyRunnerLabel(sku, opts.customRates);
-    const customRate = opts.customRates?.[sku] ?? opts.customRates?.[sku.toLowerCase()];
-    // Expected list/contractual rate comes ONLY from rates.json / config — NEVER from CSV itself.
-    // If the billed SKU itself is a premium tier (e.g. ubicloud-premium-8), compare against standard counterpart when checking surcharge.
-    let expectedListRate = cls.ratePerMinUsd;
-    let expectedSource: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
-      ? 'config'
-      : cls.ratePerMinUsd !== null
-        ? 'rates_table'
-        : 'unknown';
-    if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
-      const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
-      const stdCls = classifyRunnerLabel(stdSku, opts.customRates);
-      if (stdCls.ratePerMinUsd !== null) {
-        expectedListRate = stdCls.ratePerMinUsd;
-        expectedSource = opts.customRates?.[stdSku] !== undefined ? 'config' : 'rates_table';
-      }
-    }
-    const multiplier = expectedListRate !== null && expectedListRate > 0
-      ? Number((observedEffectiveRate / expectedListRate).toFixed(4))
-      : null;
-    const extraUsd = expectedListRate !== null && observedEffectiveRate > expectedListRate
-      ? round2((observedEffectiveRate - expectedListRate) * slot.minutes)
-      : 0;
-    skuSummaries.push({
-      sku,
-      provider: slot.provider,
-      minutes: Number(slot.minutes.toFixed(2)),
-      billedUsd: round2(slot.billedUsd),
-      observedEffectiveRate: Number(observedEffectiveRate.toFixed(6)),
-      expectedListRate,
-      expectedSource,
-      multiplier,
-      extraUsd,
-      repos: [...slot.repos].sort(),
-    });
-  }
+  const skuSummaries = buildSkuBillingSummaries(bySku, opts.customRates);
 
   const byRepoUsd: Record<string, number> = {};
   for (const [repo, usd] of [...byRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -501,7 +520,18 @@ export function parseBillingCsvTexts(
     by_repo_usd: byRepoUsd,
   };
 
-  return { formats: [...formats].sort(), periodStart, periodEnd, rawPeriodStart, rawPeriodEnd, totalUsageMinutes: Number(totalUsageMinutes.toFixed(2)), rows, skuSummaries, ledger };
+  return {
+    formats: [...formats].sort(),
+    periodStart,
+    periodEnd,
+    rawPeriodStart,
+    rawPeriodEnd,
+    totalUsageMinutes: Number(totalUsageMinutes.toFixed(2)),
+    matchedUsageMinutes: Number(matchedUsageMinutes.toFixed(2)),
+    rows,
+    skuSummaries,
+    ledger,
+  };
 }
 
 /** Enforce overlap between explicit audit window and billing CSV range; throws CI_AUDIT_CSV_PERIOD_MISMATCH on disjoint dates. */

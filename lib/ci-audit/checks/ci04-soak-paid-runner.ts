@@ -18,9 +18,28 @@ function parseSleepSeconds(raw: string): number | null {
 interface PendingHeredoc {
   delimiter: string;
   stripTabs: boolean;
+  executable: boolean;
+  bodyLines: string[];
 }
 
-function parseHeredocOperator(line: string, pos: number): { heredoc: PendingHeredoc; nextPos: number } | null {
+const SHELL_HEREDOC_CMD_RE = /(?:^|\s)(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|k|a)?sh|ssh|docker\s+exec|kubectl\s+exec)(?=\s|$)/i;
+const PIPE_TO_SHELL_RE = /\|\s*(?:(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|k|a)?sh|ssh|docker\s+exec|kubectl\s+exec)(?=\s|$)/i;
+
+function isExecutableHeredocCommand(unquotedPrefix: string, suffixAfterDelimiter: string): boolean {
+  const lastSep = Math.max(
+    unquotedPrefix.lastIndexOf(';'),
+    unquotedPrefix.lastIndexOf('&'),
+    unquotedPrefix.lastIndexOf('|'),
+    unquotedPrefix.lastIndexOf('('),
+    unquotedPrefix.lastIndexOf('{'),
+  );
+  const cmdSegment = lastSep >= 0 ? unquotedPrefix.slice(lastSep + 1) : unquotedPrefix;
+  if (SHELL_HEREDOC_CMD_RE.test(cmdSegment)) return true;
+  const beforeCommentOrSep = suffixAfterDelimiter.split(/[;#&]/)[0] ?? '';
+  return PIPE_TO_SHELL_RE.test(beforeCommentOrSep);
+}
+
+function parseHeredocOperator(line: string, pos: number, executable: boolean): { heredoc: PendingHeredoc; nextPos: number } | null {
   let i = pos + 2;
   let stripTabs = false;
   if (line[i] === '-') {
@@ -54,17 +73,162 @@ function parseHeredocOperator(line: string, pos: number): { heredoc: PendingHere
     i++;
   }
   if (!delimiter || i === start) return null;
-  return { heredoc: { delimiter, stripTabs }, nextPos: i };
+  return { heredoc: { delimiter, stripTabs, executable, bodyLines: [] }, nextPos: i };
 }
 
-function sanitizeShellForCommandScan(script: string): { stripped: string; unquoted: string } {
+function flushExecutableHeredoc(
+  bodyLines: string[],
+  strippedLines: string[],
+  unquotedLines: string[],
+  depth: number,
+): void {
+  if (bodyLines.length === 0) return;
+  if (depth >= 4) {
+    for (const l of bodyLines) {
+      strippedLines.push(l);
+      unquotedLines.push(l);
+    }
+    return;
+  }
+  const nested = sanitizeShellForCommandScan(bodyLines.join('\n'), depth + 1);
+  strippedLines.push(...nested.stripped.split('\n'));
+  unquotedLines.push(...nested.unquoted.split('\n'));
+}
+
+interface ShellScanState {
+  inSingle: boolean;
+  inAnsiSingle: boolean;
+  inDouble: boolean;
+  arithDepth: number;
+  bracketArithDepth: number;
+}
+
+function scanShellLine(
+  line: string,
+  state: ShellScanState,
+  pendingHeredocs: PendingHeredoc[],
+): { sLine: string; uLine: string } {
+  let sLine = '';
+  let uLine = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (state.inSingle) {
+      sLine += ch;
+      uLine += ' ';
+      if (ch === "'") state.inSingle = false;
+      i++;
+      continue;
+    }
+    if (state.inAnsiSingle || state.inDouble) {
+      const closing = state.inAnsiSingle ? "'" : '"';
+      if (ch === '\\' && i + 1 < line.length) {
+        sLine += ch + line[i + 1]!;
+        uLine += '  ';
+        i += 2;
+        continue;
+      }
+      sLine += ch;
+      uLine += ' ';
+      if (ch === closing) {
+        if (state.inAnsiSingle) state.inAnsiSingle = false;
+        else state.inDouble = false;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      sLine += ch + line[i + 1]!;
+      uLine += line[i + 1] === "'" || line[i + 1] === '"' ? '  ' : ch + line[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === "'") {
+      state.inAnsiSingle = true;
+      sLine += "$'";
+      uLine += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '[') {
+      state.bracketArithDepth++;
+      sLine += '$[';
+      uLine += '$[';
+      i += 2;
+      continue;
+    }
+    if (ch === ']' && state.bracketArithDepth > 0) {
+      state.bracketArithDepth--;
+      sLine += ']';
+      uLine += ']';
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      if (ch === "'") state.inSingle = true;
+      else state.inDouble = true;
+      sLine += ch;
+      uLine += ' ';
+      i++;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]!))) {
+      const restMask = ' '.repeat(line.length - i);
+      sLine += restMask;
+      uLine += restMask;
+      break;
+    }
+    if (ch === '(' && line[i + 1] === '(') {
+      state.arithDepth++;
+      sLine += '((';
+      uLine += '((';
+      i += 2;
+      continue;
+    }
+    if (ch === ')' && line[i + 1] === ')' && state.arithDepth > 0) {
+      state.arithDepth--;
+      sLine += '))';
+      uLine += '))';
+      i += 2;
+      continue;
+    }
+    if (ch === '<' && line[i + 1] === '<' && line[i + 2] === '<') {
+      sLine += '<<<';
+      uLine += '<<<';
+      i += 3;
+      continue;
+    }
+    if (state.arithDepth === 0 && state.bracketArithDepth === 0 && ch === '<' && line[i + 1] === '<') {
+      const probe = parseHeredocOperator(line, i, false);
+      if (probe) {
+        probe.heredoc.executable = isExecutableHeredocCommand(uLine, line.slice(probe.nextPos));
+        pendingHeredocs.push(probe.heredoc);
+        const span = ' '.repeat(probe.nextPos - i);
+        sLine += span;
+        uLine += span;
+        i = probe.nextPos;
+        continue;
+      }
+    }
+    sLine += ch;
+    uLine += ch;
+    i++;
+  }
+  return { sLine, uLine };
+}
+
+function sanitizeShellForCommandScan(script: string, depth = 0): { stripped: string; unquoted: string } {
   const lines = script.split(/\r?\n/);
   const strippedLines: string[] = [];
   const unquotedLines: string[] = [];
   const pendingHeredocs: PendingHeredoc[] = [];
-  let inSingle = false;
-  let inAnsiSingle = false;
-  let inDouble = false;
+  const state: ShellScanState = {
+    inSingle: false,
+    inAnsiSingle: false,
+    inDouble: false,
+    arithDepth: 0,
+    bracketArithDepth: 0,
+  };
 
   for (const line of lines) {
     if (pendingHeredocs.length > 0) {
@@ -72,117 +236,32 @@ function sanitizeShellForCommandScan(script: string): { stripped: string; unquot
       const candidate = cur.stripTabs ? line.replace(/^\t+/, '') : line;
       if (candidate === cur.delimiter) {
         pendingHeredocs.shift();
+        if (cur.executable) {
+          flushExecutableHeredoc(cur.bodyLines, strippedLines, unquotedLines, depth);
+        }
+        const masked = ' '.repeat(line.length);
+        strippedLines.push(masked);
+        unquotedLines.push(masked);
+        continue;
       }
-      const masked = ' '.repeat(line.length);
-      strippedLines.push(masked);
-      unquotedLines.push(masked);
+      if (cur.executable) {
+        cur.bodyLines.push(line);
+      } else {
+        const masked = ' '.repeat(line.length);
+        strippedLines.push(masked);
+        unquotedLines.push(masked);
+      }
       continue;
     }
-
-    let sLine = '';
-    let uLine = '';
-    let arithDepth = 0;
-    let i = 0;
-    while (i < line.length) {
-      const ch = line[i]!;
-      if (inSingle) {
-        sLine += ch;
-        uLine += ' ';
-        if (ch === "'") inSingle = false;
-        i++;
-        continue;
-      }
-      if (inAnsiSingle) {
-        if (ch === '\\' && i + 1 < line.length) {
-          sLine += ch + line[i + 1]!;
-          uLine += '  ';
-          i += 2;
-          continue;
-        }
-        sLine += ch;
-        uLine += ' ';
-        if (ch === "'") inAnsiSingle = false;
-        i++;
-        continue;
-      }
-      if (inDouble) {
-        if (ch === '\\' && i + 1 < line.length) {
-          sLine += ch + line[i + 1]!;
-          uLine += '  ';
-          i += 2;
-          continue;
-        }
-        sLine += ch;
-        uLine += ' ';
-        if (ch === '"') inDouble = false;
-        i++;
-        continue;
-      }
-
-      if (ch === '\\' && i + 1 < line.length) {
-        sLine += ch + line[i + 1]!;
-        uLine += line[i + 1] === "'" || line[i + 1] === '"' ? '  ' : ch + line[i + 1]!;
-        i += 2;
-        continue;
-      }
-      if (ch === '$' && line[i + 1] === "'") {
-        inAnsiSingle = true;
-        sLine += "$'";
-        uLine += '  ';
-        i += 2;
-        continue;
-      }
-      if (ch === "'") {
-        inSingle = true;
-        sLine += ch;
-        uLine += ' ';
-        i++;
-        continue;
-      }
-      if (ch === '"') {
-        inDouble = true;
-        sLine += ch;
-        uLine += ' ';
-        i++;
-        continue;
-      }
-      if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]!))) {
-        const restMask = ' '.repeat(line.length - i);
-        sLine += restMask;
-        uLine += restMask;
-        break;
-      }
-      if (ch === '(' && line[i + 1] === '(') {
-        arithDepth++;
-        sLine += '((';
-        uLine += '((';
-        i += 2;
-        continue;
-      }
-      if (ch === ')' && line[i + 1] === ')' && arithDepth > 0) {
-        arithDepth--;
-        sLine += '))';
-        uLine += '))';
-        i += 2;
-        continue;
-      }
-      if (arithDepth === 0 && ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
-        const parsed = parseHeredocOperator(line, i);
-        if (parsed) {
-          pendingHeredocs.push(parsed.heredoc);
-          const span = ' '.repeat(parsed.nextPos - i);
-          sLine += span;
-          uLine += span;
-          i = parsed.nextPos;
-          continue;
-        }
-      }
-      sLine += ch;
-      uLine += ch;
-      i++;
-    }
+    const { sLine, uLine } = scanShellLine(line, state, pendingHeredocs);
     strippedLines.push(sLine);
     unquotedLines.push(uLine);
+  }
+
+  for (const unclosed of pendingHeredocs) {
+    if (unclosed.executable) {
+      flushExecutableHeredoc(unclosed.bodyLines, strippedLines, unquotedLines, depth);
+    }
   }
 
   return { stripped: strippedLines.join('\n'), unquoted: unquotedLines.join('\n') };
@@ -197,7 +276,7 @@ function hasVisibleLoopBound(loopText: string): boolean {
 }
 
 const CMD_BOUNDARY = '(?:^|[;&|({`\\n]|\\b(?:then|do|else|elif)\\b)\\s*';
-const CMD_PREFIX = '(?:(?:exec(?:\\s+-a\\s+\\S+|\\s+-[cl])*|command(?:\\s+-[pvV])*|nohup|time|sudo(?:\\s+-[A-Za-z]+)*|env)\\s+|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-[A-Za-z0-9=-]+\\s+)*\\S+\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*';
+const CMD_PREFIX = '(?:(?:exec(?:\\s+-a\\s+[^\\s-]\\S*|\\s+-[cl])*|command(?:\\s+-p)*|nohup|time|sudo(?:\\s+-[A-Za-z]+)*|env)\\s+|timeout(?:\\s+-[ks]\\s+[^\\s-]\\S*|\\s+-[ks][A-Za-z0-9=-]+|\\s+--[A-Za-z][A-Za-z0-9=-]*|\\s+-[A-Za-jl-rt-z][A-Za-z0-9=-]*)*\\s+\\d\\S*\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*';
 const CMD_SLEEP_RE = new RegExp(`${CMD_BOUNDARY}${CMD_PREFIX}(?:(?:/usr)?/bin/)?(sleep)\\s+['"]?(\\d+(?:\\.\\d+)?[smhd]?)['"]?(?=[\\s;&|)}\\n]|$)`, 'gim');
 const CMD_GH_WATCH_RE = new RegExp(`${CMD_BOUNDARY}${CMD_PREFIX}gh\\s+run\\s+watch(?=[\\s;&|)}\\n]|$)`, 'm');
 

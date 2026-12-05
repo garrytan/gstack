@@ -361,7 +361,9 @@ function buildAggregateSnapshot(p: {
   targetRepos: string[];
 }) {
   const totalRuns = p.collectedRepos.reduce((s, c) => s + c.runs.length, 0);
-  const csvMinutes = p.billing ? p.billing.totalUsageMinutes : 0;
+  const csvMinutes = p.billing
+    ? (p.targetRepos.length > 0 ? p.billing.matchedUsageMinutes : p.billing.totalUsageMinutes)
+    : 0;
   const totalMinutes = p.collectedRepos.length > 0
     ? Number(p.collectedRepos.reduce((s, c) => s + c.totalMinutes, 0).toFixed(2))
     : Number(csvMinutes.toFixed(2));
@@ -387,6 +389,7 @@ function buildAggregateSnapshot(p: {
     total_minutes: totalMinutes,
     estimated_usd: estimatedUsd,
     ...(p.billedTotalUsd !== undefined ? { billed_usd: p.billedTotalUsd } : {}),
+    ...(p.billing && p.billing.ledger.non_actions_usd !== 0 ? { billed_scope: 'actions_only' as const } : {}),
     cost_basis: costBasis,
     ci95_half_width_minutes: ci95HalfWidth,
     ...(sampleInsufficient ? { sample_insufficient: true } : {}),

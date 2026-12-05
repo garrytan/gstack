@@ -1998,7 +1998,17 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
     expect(lbHigh.summary.status).toBe('findings');
     expect(lbHigh.findings).toHaveLength(1);
     expect(lbHigh.findings[0]!.severity).toBe('high');
-    expect(lbHigh.findings[0]!.title).toContain('at least +40.0%');
+    expect(lbHigh.findings[0]!.title).toContain('at least +38.0%');
+    expect(lbHigh.findings[0]!.savings_minutes).toBe(380);
+
+    // Lower-bound point estimate (+25%) whose conservative lower CI bound (+15%) is below threshold MUST stay unverified.
+    const lbEdgeCi = runCi00WeeklyDelta(
+      mkSnap({ week_end: '2026-11-01', total_minutes: 1250, estimated_usd: 12.5, ci95_half_width_minutes: 100, coverage: 'lower_bound' }),
+      prior,
+      DEFAULT_THRESHOLDS,
+    );
+    expect(lbEdgeCi.summary.status).toBe('unverified');
+    expect(lbEdgeCi.findings).toHaveLength(0);
     expect(lbHigh.findings[0]!.evidence).toContain('coverage=lower_bound');
 
     const lbCrit = runCi00WeeklyDelta(
@@ -2034,5 +2044,175 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
     );
     expect(lbWideCi.summary.status).toBe('unverified');
     expect(lbWideCi.findings).toHaveLength(0);
+  });
+
+  test('round-2 regressions: cache-aware retry budget, offline CSV matchedUsageMinutes, billed_scope isolation, format-scoped non-Actions, and strict comma quantities', async () => {
+    const dir = makeDir('ci-audit-r2-');
+    const yml = 'name: CI\non: push\njobs:\n  j: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }\n';
+    writeFiles(dir, { '.github/workflows/ci.yml': yml });
+
+    // 1. Cache-aware retry budgeting: 60 two-attempt runs already cached under maxJobCalls=100 achieve 100% census with 0 API calls.
+    const cachedRuns = Array.from({ length: 60 }, (_, i) => {
+      const startMs = Date.parse('2026-11-01T00:00:00Z') + i * 2 * 3_600_000;
+      const start = new Date(startMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const end = new Date(startMs + 10 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      return {
+        id: 50_000 + i,
+        workflow_id: 1,
+        path: '.github/workflows/ci.yml',
+        name: 'CI',
+        head_sha: `c${i}`,
+        head_branch: 'main',
+        event: 'push',
+        conclusion: 'success',
+        run_attempt: 2,
+        created_at: start,
+        run_started_at: start,
+        updated_at: end,
+        jobs: [{ id: 500_000 + i, name: 'j', conclusion: 'success', started_at: start, completed_at: end, labels: ['ubuntu-24.04'] }],
+      };
+    });
+    const cache = new HistoryDiskCache({ repoRoot: dir, stateRoot: path.join(dir, 'state') });
+    const cacheNow = Date.now();
+    for (const r of cachedRuns) {
+      for (const attempt of [1, 2]) {
+        cache.set(
+          'acme/cached',
+          `jobs:${r.id}:${attempt}`,
+          r.jobs.map((j) => ({
+            ...j,
+            id: j.id + attempt * 1000,
+            run_id: r.id,
+            run_attempt: attempt,
+            workflow_name: r.name,
+            status: 'completed',
+          })),
+          cacheNow,
+        );
+      }
+    }
+    let jobEndpointCalls = 0;
+    const baseTransport = makeReplayTransport({
+      'acme/cached': {
+        visibility: 'public',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: yml }],
+        runs: cachedRuns,
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+    const countingClient = new GitHubActionsHistoryClient({
+      getRateLimitSnapshot: baseTransport.getRateLimitSnapshot,
+      async getJson(apiPath: string, opts?: { timeoutMs?: number }): Promise<TransportResponse> {
+        if (apiPath.includes('/jobs')) jobEndpointCalls++;
+        return baseTransport.getJson(apiPath, opts);
+      },
+    });
+    const cachedCollected = await collectRepoRuntimeData({
+      repo: 'acme/cached',
+      repoRoot: dir,
+      startIso: '2026-11-01T00:00:00Z',
+      endIso: '2026-11-07T23:59:59Z',
+      client: countingClient,
+      cache,
+      maxListCalls: 100,
+      maxJobCalls: 100,
+      deadlineMs: Date.now() + 30_000,
+    });
+    expect(jobEndpointCalls).toBe(0);
+    expect(cachedCollected.coverage).toBe('exact');
+    expect(cachedCollected.ci95HalfWidthMinutes).toBe(0);
+    expect(cachedCollected.passBRunWeights.size).toBe(60);
+    expect(cachedCollected.totalMinutes).toBe(1200);
+
+    // 2. Offline CSV scoped to --repo records matchedUsageMinutes (100, not 1000 across unrelated repos) and does not compare CSV minutes to live runs.
+    const multiRepoCsv = path.join(dir, 'multi.csv');
+    fs.writeFileSync(multiRepoCsv, [
+      'Date,Product,SKU,Quantity,Unit Type,Net Amount,Organization,Repository',
+      '2026-11-02,Actions,Actions Linux,100,minutes,10.00,acme,app',
+      '2026-11-02,Actions,Actions Linux,900,minutes,90.00,acme,docs',
+      '2026-11-02,Copilot,copilot_for_business,5,user-month,95.00,acme,app',
+    ].join('\n') + '\n');
+    const parsedMulti = loadBillingCsvFiles([multiRepoCsv], { targetRepos: ['acme/app'] });
+    expect(parsedMulti.totalUsageMinutes).toBe(1000);
+    expect(parsedMulti.matchedUsageMinutes).toBe(100);
+
+    const priorPath = path.join(dir, 'prior-scoped.json');
+    const snapOut = path.join(dir, 'snap-out.json');
+    fs.writeFileSync(priorPath, JSON.stringify({
+      schema_version: 1,
+      snapshots: [
+        {
+          schema_version: 1, week_end: '2026-10-18', window_days: 7, repos: ['acme/app'],
+          total_minutes: 100, estimated_usd: 1, billed_usd: 150,
+          cost_basis: 'billed_csv', ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 50,
+        },
+        {
+          schema_version: 1, week_end: '2026-10-25', window_days: 7, repos: ['acme/app'],
+          total_minutes: 100, estimated_usd: 1, billed_usd: 150,
+          cost_basis: 'billed_csv', ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 50,
+        },
+      ],
+    }));
+    let jsonOut = '';
+    const offlineCode = await ciAuditMain(
+      [
+        'run', '--offline', '--json', '--root', dir, '--repo', 'acme/app',
+        '--billing-csv', multiRepoCsv, '--prior-snapshots', priorPath, '--snapshot-out', snapOut, '--today', '2026-11-08',
+      ],
+      { stdout: (s) => { jsonOut += s; }, stderr: () => {}, cwd: () => dir },
+    );
+    expect(offlineCode).toBe(0);
+    const offlineReport = JSON.parse(jsonOut) as AuditReport;
+    expect(offlineReport.findings.some((f) => f.id === 'CI-00')).toBe(false);
+    expect(offlineReport.checks.find((c) => c.id === 'CI-00')?.status).toBe('unverified');
+    const savedSnaps = JSON.parse(fs.readFileSync(snapOut, 'utf8')).snapshots as CiAuditWeeklySnapshot[];
+    const latestSnap = savedSnaps[savedSnaps.length - 1]!;
+    expect(latestSnap.total_minutes).toBe(100);
+    expect(latestSnap.billed_scope).toBe('actions_only');
+
+    // 3. billed_scope='actions_only' excludes pre-upgrade un-scoped snapshots, while firing against prior actions_only snapshots.
+    const mkBilled = (ov: Partial<CiAuditWeeklySnapshot>): CiAuditWeeklySnapshot => ({
+      schema_version: 1, week_end: '2026-10-25', window_days: 7, repos: ['acme/app'],
+      total_minutes: 100, estimated_usd: 1, billed_usd: 100, cost_basis: 'billed_csv',
+      ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 20, ...ov,
+    });
+    const curActionsOnly = mkBilled({ week_end: '2026-11-01', billed_usd: 60, billed_scope: 'actions_only', runs_count: 0, coverage: 'lower_bound' });
+    const vsLegacy = runCi00WeeklyDelta(curActionsOnly, [mkBilled({ billed_usd: 150 })], DEFAULT_THRESHOLDS);
+    expect(vsLegacy.summary.status).toBe('unverified');
+    const vsScoped = runCi00WeeklyDelta(curActionsOnly, [mkBilled({ billed_usd: 30, billed_scope: 'actions_only' })], DEFAULT_THRESHOLDS);
+    expect(vsScoped.summary.status).toBe('findings');
+    expect(vsScoped.findings[0]!.severity).toBe('critical');
+
+    // 4. Format-scoped non-Actions: Ubicloud / generic custom runner names containing 'copilot'/'packages' stay usage rows.
+    const ubiCsv = [
+      'date,project,resource,quantity,unit,amount',
+      '2026-11-02,gstack,standard-4 copilot-evals runner,120,minutes,0.24',
+    ].join('\n') + '\n';
+    const parsedUbi = parseBillingCsvTexts([{ label: 'ubi.csv', text: ubiCsv }]);
+    expect(parsedUbi.formats).toEqual(['ubicloud']);
+    expect(parsedUbi.ledger.non_actions_usd).toBe(0);
+    expect(parsedUbi.totalUsageMinutes).toBe(120);
+
+    const genericCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-11-02,custom,acme/app,packages-builder,60,1.20',
+    ].join('\n') + '\n';
+    const parsedGen = parseBillingCsvTexts([{ label: 'generic.csv', text: genericCsv }], { targetRepos: ['acme/app'] });
+    expect(parsedGen.formats).toEqual(['generic']);
+    expect(parsedGen.ledger.non_actions_usd).toBe(0);
+    expect(parsedGen.ledger.matched_repos_usd).toBe(1.2);
+    expect(parsedGen.matchedUsageMinutes).toBe(60);
+
+    // 5. Strict comma grouping and missing Quantity column on GitHub time-unit rows reject with CI_AUDIT_CSV_INVALID.
+    for (const badQty of ['1,2', '12,34', '1,23']) {
+      const badComma = `Date,Product,SKU,Quantity,Unit Type,Net Amount,Organization,Repository\n2026-11-02,Actions,Actions Linux,"${badQty}",minutes,4.40,acme,app\n`;
+      expect(() => parseBillingCsvTexts([{ label: 'bad-comma.csv', text: badComma }])).toThrow(/invalid runner usage quantity/i);
+    }
+    const validComma = 'Date,Product,SKU,Quantity,Unit Type,Net Amount,Organization,Repository\n2026-11-02,Actions,Actions Linux,"1,234.5",minutes,9.88,acme,app\n';
+    expect(parseBillingCsvTexts([{ label: 'ok-comma.csv', text: validComma }]).totalUsageMinutes).toBe(1234.5);
+
+    const missingQtyCol = 'Date,Product,SKU,Unit Type,Net Amount,Organization,Repository\n2026-11-02,Actions,Actions Linux,minutes,4.40,acme,app\n';
+    expect(() => parseBillingCsvTexts([{ label: 'no-qty.csv', text: missingQtyCol }])).toThrow(/missing quantity column/i);
   });
 });
