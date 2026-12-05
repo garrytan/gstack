@@ -742,7 +742,11 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
   /** An initialized sync home whose drain lock is held by this (live) test
    *  process, so skill start's merge and drain skip and the fixture's status
    *  file is what skill start reads. */
-  function syncHome(status: Record<string, unknown> | string | null, queued = 0): string {
+  function syncHome(
+    status: Record<string, unknown> | string | null,
+    queued = 0,
+    pullStatus: Record<string, unknown> | null = null,
+  ): string {
     const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-attn-'));
     execFileSync('git', ['init', '-q', '-b', 'main', gh], { timeout: 30_000, stdio: 'pipe' });
     fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\nartifacts_sync_mode: full\nartifacts_sync_mode_prompted: true\n');
@@ -750,6 +754,9 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     fs.writeFileSync(path.join(gh, '.brain-sync.lock.d', 'pid'), `${process.pid}\n`);
     if (status !== null) {
       fs.writeFileSync(path.join(gh, '.brain-sync-status.json'), typeof status === 'string' ? status : JSON.stringify(status) + '\n');
+    }
+    if (pullStatus !== null) {
+      fs.writeFileSync(path.join(gh, '.brain-pull-status.json'), JSON.stringify(pullStatus) + '\n');
     }
     fs.mkdirSync(path.join(gh, '.brain-queue.d'));
     for (let i = 0; i < queued; i++) {
@@ -761,7 +768,7 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     status: code, held_count: 0, drainable: 0, last_drain_at: NOW(), last_push_at: NOW(), ts: NOW(), held: [], message: 'm', ...extra,
   });
 
-  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string }> = {
+  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; pullStatus?: () => Record<string, unknown> }> = {
     held: { status: () => status('held', { held_count: 2 }), n: 2 },
     'case-collision': { status: () => status('collision', { case_held: 2, case_names: 'MyApp,myapp' }), n: 2, names: 'MyApp,myapp' },
     blocked: { status: () => status('blocked') },
@@ -770,6 +777,10 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     unknown: { status: () => status('rebooting') },
     'stale-push': { status: () => status('idle', { drainable: 3, last_push_at: OLD() }), queued: 3 },
     'stale-drain': { status: () => status('ok', { last_drain_at: OLD() }), queued: 1 },
+    pull_failed: {
+      status: () => status('idle'),
+      pullStatus: () => ({ status: 'pull_failed', phase: 'fetch', exit_code: 128, ts: NOW(), message: 'fatal: could not read from remote' }),
+    },
   };
 
   test('the table names every state skill start can report, each with a line and a fix', () => {
@@ -789,7 +800,7 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     test(`${row.state}: ${row.trigger}`, () => {
       const fx = FIXTURES[row.state];
       expect(fx).toBeDefined();
-      const gh = syncHome(fx.status(), fx.queued ?? 0);
+      const gh = syncHome(fx.status(), fx.queued ?? 0, fx.pullStatus?.() ?? null);
       try {
         const expected = row.line.replaceAll('<bin>', SYNC).replaceAll('<N>', String(fx.n ?? 0)).replaceAll('<names>', fx.names ?? '');
         expect(attention(runStart([], { GSTACK_HOME: gh }))).toEqual([expected]);
@@ -819,7 +830,13 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       message: `secret pattern detected (github-token:${leak.slice(0, 30)}...) in projects/p/learnings.jsonl`,
       held: [{ path: 'projects/p/learnings.jsonl', rule: 'github-token', dependents: [], fixes: ['gstack-brain-sync --skip-file projects/p/learnings.jsonl'] }],
       last_drain_at: `${NOW()}"; echo pwned`,
-    }), 1);
+    }), 1, {
+      status: 'pull_failed',
+      phase: 'fetch',
+      exit_code: 128,
+      ts: NOW(),
+      message: `fatal: https://user:${leak}@example.com/projects/p/repo.git "; echo pwned`,
+    });
     try {
       const lines = attention(runStart([], { GSTACK_HOME: gh }));
       expect(lines.length).toBeGreaterThan(0);
@@ -879,6 +896,614 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(attention(quiet)).toEqual([]);
     } finally {
       for (const dir of [home, gh, remote]) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('daily pull: failed fetch withholds .brain-last-pull, surfaces attention/status/doctor, and retries on recovery (#5081)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-pull-5081-'));
+    const remote = path.join(root, 'remote.git');
+    const remoteMoved = path.join(root, 'remote-gone.git');
+    const other = path.join(root, 'other');
+    const gh = path.join(root, 'state');
+    const home = path.join(root, 'home');
+    const stubBin = path.join(root, 'bin');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(stubBin, { recursive: true });
+    fs.writeFileSync(path.join(stubBin, 'gbrain'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const git = (args: string[], cwd: string) =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        timeout: 30_000,
+        stdio: 'pipe',
+        env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@example.com' },
+      }).trim();
+    const env = {
+      PATH: `${stubBin}${path.delimiter}${process.env.PATH!}`,
+      HOME: home,
+      GSTACK_HOME: gh,
+      GSTACK_LEASE_DIR: path.join(gh, 'leases'),
+    };
+    const brainSync = (args: string[]) =>
+      execFileSync(SYNC, args, { timeout: 30_000, encoding: 'utf-8', cwd: home, env, stdio: 'pipe' });
+
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', remote], root);
+      git(['clone', '-q', remote, other], root);
+      git(['checkout', '-q', '-B', 'main'], other);
+      fs.writeFileSync(path.join(other, 'base.txt'), 'base\n');
+      git(['add', 'base.txt'], other);
+      git(['commit', '-q', '-m', 'base'], other);
+      git(['push', '-q', '-u', 'origin', 'main'], other);
+
+      git(['clone', '-q', remote, gh], root);
+      fs.writeFileSync(
+        path.join(gh, 'config.yaml'),
+        'update_check: false\nartifacts_sync_mode: full\nartifacts_sync_mode_prompted: true\n',
+      );
+      const baseSha = git(['rev-parse', 'HEAD'], gh);
+
+      // Push 3 more commits from another machine.
+      for (let i = 1; i <= 3; i++) {
+        fs.writeFileSync(path.join(other, `note-${i}.txt`), `commit ${i}\n`);
+        git(['add', `note-${i}.txt`], other);
+        git(['commit', '-q', '-m', `commit ${i}`], other);
+      }
+      git(['push', '-q', 'origin', 'main'], other);
+      const remoteHead = git(['rev-parse', 'HEAD'], other);
+
+      // Make remote unreachable.
+      fs.renameSync(remote, remoteMoved);
+
+      const failedOut = runStart([], env);
+      expect(failedOut).toMatch(/^ARTIFACTS_SYNC: mode=full \| last_push=\S+ \| queue=0$/m);
+      expect(attention(failedOut)).toEqual([
+        `ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: ${SYNC} --status (retry: ${SYNC} --pull)`,
+      ]);
+      // Critical: .brain-last-pull must NOT be stamped on failure.
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(true);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(baseSha);
+
+      // --status surfaces pull_status, pull_phase, and pull_error in supplemental JSON.
+      const statusOut = brainSync(['--status']);
+      const supplemental = JSON.parse(statusOut.trim().split('\n').pop()!);
+      expect(supplemental.pull_status).toBe('pull_failed');
+      expect(supplemental.pull_phase).toBe('fetch');
+      expect(typeof supplemental.pull_error).toBe('string');
+      expect(supplemental.pull_error.length).toBeGreaterThan(0);
+
+      // gstack-doctor warns on artifacts sync (with clamped phase, never raw stderr).
+      // Doctor exits 1 when unrelated rows (such as install root in a synthetic HOME) fail.
+      const doctorRes = Bun.spawnSync([path.join(ROOT, 'bin', 'gstack-doctor')], {
+        cwd: home,
+        env,
+        timeout: 30_000,
+      });
+      const doctorOut = doctorRes.stdout.toString();
+      expect(doctorOut).toMatch(/warn\s+artifacts sync\s+.*daily pull failed \(fetch\)/);
+      expect(doctorOut).not.toContain(remote);
+
+      // Put remote back: immediate second start stays within default 5-min failure retry cooldown (no stall), keeping pull_failed visible.
+      fs.renameSync(remoteMoved, remote);
+      const cooledOut = runStart([], env);
+      expect(attention(cooledOut)).toHaveLength(1);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(baseSha);
+
+      // Once cooldown elapses, skill-start retries the same day, fast-forwards all 3 commits, stamps .brain-last-pull, and clears failure.
+      const recoveredOut = runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(attention(recoveredOut)).toEqual([]);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(remoteHead);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(true);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
+
+      const recoveredStatus = JSON.parse(brainSync(['--status']).trim().split('\n').pop()!);
+      expect(recoveredStatus.pull_status).toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('daily pull: non-fast-forward divergence records merge failure, withholds stamp, and redacts URL credentials on --pull (#5081)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-pull-div-'));
+    const remote = path.join(root, 'remote.git');
+    const other = path.join(root, 'other');
+    const gh = path.join(root, 'state');
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home, { recursive: true });
+
+    const git = (args: string[], cwd: string) =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        timeout: 30_000,
+        stdio: 'pipe',
+        env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@example.com' },
+      }).trim();
+    const env = {
+      PATH: process.env.PATH!,
+      HOME: home,
+      GSTACK_HOME: gh,
+      GSTACK_LEASE_DIR: path.join(gh, 'leases'),
+    };
+
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', remote], root);
+      git(['clone', '-q', remote, other], root);
+      git(['checkout', '-q', '-B', 'main'], other);
+      fs.writeFileSync(path.join(other, 'base.txt'), 'base\n');
+      git(['add', 'base.txt'], other);
+      git(['commit', '-q', '-m', 'base'], other);
+      git(['push', '-q', '-u', 'origin', 'main'], other);
+
+      git(['clone', '-q', remote, gh], root);
+      fs.writeFileSync(
+        path.join(gh, 'config.yaml'),
+        'update_check: false\nartifacts_sync_mode: full\nartifacts_sync_mode_prompted: true\n',
+      );
+
+      // Diverge: remote gets one commit, local clone gets a different commit.
+      fs.writeFileSync(path.join(other, 'remote.txt'), 'remote\n');
+      git(['add', 'remote.txt'], other);
+      git(['commit', '-q', '-m', 'remote-only'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+
+      fs.writeFileSync(path.join(gh, 'local.txt'), 'local\n');
+      git(['add', 'local.txt'], gh);
+      git(['commit', '-q', '-m', 'local-only'], gh);
+
+      const out = runStart([], env);
+      expect(attention(out)).toContain(
+        `ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: ${SYNC} --status (retry: ${SYNC} --pull)`,
+      );
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const pullDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(pullDiag.phase).toBe('merge');
+      expect(pullDiag.message).toMatch(/fast-forward/i);
+
+      // Manual --pull persists only closed-set failure categories/messages, never raw stderr or URL tokens (userinfo, path, or query).
+      const userSecret = 'tok_user_secret_111';
+      const pathSecret = 'tok_path_secret_222';
+      const querySecret = 'tok_query_secret_333';
+      const fakeBin = path.join(root, 'fake-git-bin');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      const realGit = Bun.which('git')!;
+      fs.writeFileSync(
+        path.join(fakeBin, 'git'),
+        `#!/bin/sh\nfor a in "$@"; do [ "$a" = "fetch" ] && { echo "fatal: unable to access 'https://user:${userSecret}@example.com/${pathSecret}/repo.git/?access_token=${querySecret}': Failed to connect" >&2; exit 128; }; done\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const pullRes = Bun.spawnSync([SYNC, '--pull'], {
+        cwd: home,
+        env: { ...env, PATH: `${fakeBin}${path.delimiter}${env.PATH}` },
+        timeout: 30_000,
+      });
+      expect(pullRes.exitCode).not.toBe(0);
+      const redDiag = fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8');
+      const statusOut = execFileSync(SYNC, ['--status'], { cwd: home, env, encoding: 'utf-8', timeout: 30_000 });
+      for (const secret of [userSecret, pathSecret, querySecret]) {
+        expect(pullRes.stderr.toString()).not.toContain(secret);
+        expect(redDiag).not.toContain(secret);
+        expect(statusOut).not.toContain(secret);
+      }
+      const parsedRed = JSON.parse(redDiag);
+      expect(parsedRed.phase).toBe('fetch');
+      expect(parsedRed.category).toBe('network');
+
+      // Detached HEAD fails merge, withholds .brain-last-pull, and records detached_head.
+      git(['checkout', '-q', '--detach', 'HEAD'], gh);
+      const detRes = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(detRes.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const detDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(detDiag.phase).toBe('merge');
+      expect(detDiag.category).toBe('detached_head');
+      expect(detDiag.message).toContain('detached HEAD');
+
+      // Populated remote with no matching branch or upstream fails instead of falsely stamping success.
+      git(['checkout', '-q', '-b', 'local-only-branch'], gh);
+      const missRes = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(missRes.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const missDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(missDiag.phase).toBe('merge');
+      expect(missDiag.category).toBe('missing_remote_branch');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('daily pull: retries outstanding pull failure even with fresh stamp, and never advances brain worktree to unpublished local commits (#5081)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-pull-edge-'));
+    const remote = path.join(root, 'remote.git');
+    const remoteMoved = path.join(root, 'remote-gone.git');
+    const other = path.join(root, 'other');
+    const gh = path.join(root, 'state');
+    const wt = path.join(root, 'brain-wt');
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home, { recursive: true });
+
+    const git = (args: string[], cwd: string) =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        timeout: 30_000,
+        stdio: 'pipe',
+        env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@example.com' },
+      }).trim();
+    const env = {
+      PATH: process.env.PATH!,
+      HOME: home,
+      GSTACK_HOME: gh,
+      GSTACK_BRAIN_WORKTREE: wt,
+      GSTACK_LEASE_DIR: path.join(gh, 'leases'),
+    };
+
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', remote], root);
+      git(['clone', '-q', remote, other], root);
+      git(['checkout', '-q', '-B', 'main'], other);
+      fs.writeFileSync(path.join(other, 'base.txt'), 'base\n');
+      git(['add', 'base.txt'], other);
+      git(['commit', '-q', '-m', 'base'], other);
+      git(['push', '-q', '-u', 'origin', 'main'], other);
+
+      git(['clone', '-q', remote, gh], root);
+      fs.writeFileSync(
+        path.join(gh, 'config.yaml'),
+        'update_check: false\nartifacts_sync_mode: full\nartifacts_sync_mode_prompted: true\n',
+      );
+      const baseSha = git(['rev-parse', 'HEAD'], gh);
+      // Create a detached brain worktree at baseSha.
+      git(['worktree', 'add', '--detach', wt, baseSha], gh);
+
+      // 1. Local unpushed commit ahead of origin: --pull succeeds ("Already up to date")
+      //    but MUST NOT advance the brain worktree to the unpublished local commit.
+      fs.writeFileSync(path.join(gh, 'unpublished.txt'), 'local only\n');
+      git(['add', 'unpublished.txt'], gh);
+      git(['commit', '-q', '-m', 'unpublished local'], gh);
+      const pullAhead = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(pullAhead.exitCode).toBe(0);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(baseSha);
+
+      // Reset gh back to baseSha to test manual failure after fresh stamp.
+      git(['reset', '-q', '--hard', baseSha], gh);
+      // .brain-last-pull is fresh (just written above). Now push from other, break remote, fail manual --pull.
+      fs.writeFileSync(path.join(other, 'next.txt'), 'next\n');
+      git(['add', 'next.txt'], other);
+      git(['commit', '-q', '-m', 'next'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      const nextSha = git(['rev-parse', 'HEAD'], other);
+
+      fs.renameSync(remote, remoteMoved);
+      const manualFail = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(manualFail.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(true);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(true);
+
+      // Restore remote: once cooldown elapses, skill-start MUST retry despite fresh .brain-last-pull because .brain-pull-status.json exists.
+      fs.renameSync(remoteMoved, remote);
+      const out = runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(attention(out)).toEqual([]);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(nextSha);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
+
+      // 2. Unconsented unpublished transcript commit on local HEAD: neither --pull nor
+      //    skill-start's subsequent --once empty-queue fast path may advance the brain worktree.
+      const wtBeforeTranscript = git(['rev-parse', 'HEAD'], wt);
+      fs.mkdirSync(path.join(gh, 'transcripts'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'transcripts', 'unconsented.md'), '# private transcript\n');
+      git(['add', 'transcripts/unconsented.md'], gh);
+      git(['commit', '-q', '-m', 'manual transcript commit'], gh);
+      const unconsentedSha = git(['rev-parse', 'HEAD'], gh);
+      // Force daily pull due + verify skill-start (--pull + --once) leaves wt at wtBeforeTranscript.
+      fs.writeFileSync(path.join(gh, '.brain-last-pull'), '0\n');
+      runStart([], env);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(wtBeforeTranscript);
+      expect(git(['rev-parse', 'HEAD'], wt)).not.toBe(unconsentedSha);
+
+      // 2b. Unpushed merge commit whose tree introduces a transcript change (which git log --name-only skips by default):
+      //     advance_brain_worktree's git diff --name-only guard must still refuse to advance wt.
+      git(['checkout', '-q', '-b', 'side-tx', nextSha], gh);
+      fs.mkdirSync(path.join(gh, 'transcripts'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'transcripts', 'merged-unconsented.md'), '# private merged transcript\n');
+      git(['add', 'transcripts/merged-unconsented.md'], gh);
+      git(['commit', '-q', '-m', 'side transcript commit'], gh);
+      git(['checkout', '-q', 'main'], gh);
+      git(['reset', '-q', '--hard', nextSha], gh);
+      fs.writeFileSync(path.join(gh, 'non-tx.txt'), 'non-tx\n');
+      git(['add', 'non-tx.txt'], gh);
+      git(['commit', '-q', '-m', 'main non-tx'], gh);
+      git(['merge', '-q', '--no-edit', 'side-tx'], gh);
+      git(['branch', '-q', '-D', 'side-tx'], gh);
+      const mergedTxSha = git(['rev-parse', 'HEAD'], gh);
+      fs.writeFileSync(path.join(gh, '.brain-last-pull'), '0\n');
+      runStart([], env);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(wtBeforeTranscript);
+      expect(git(['rev-parse', 'HEAD'], wt)).not.toBe(mergedTxSha);
+      git(['reset', '-q', '--hard', nextSha], gh);
+
+      // 3. Remote branch renamed/deleted (origin/main deleted, origin/trunk created):
+      //    fetch --prune removes stale origin/main so --pull fails with missing_remote_branch
+      //    (even if @{u} points at origin/trunk, keeping pull aligned with subcmd_once's origin/<branch>).
+      git(['checkout', '-q', '-B', 'trunk'], other);
+      fs.writeFileSync(path.join(other, 'trunk.txt'), 'trunk\n');
+      git(['add', 'trunk.txt'], other);
+      git(['commit', '-q', '-m', 'trunk commit'], other);
+      git(['push', '-q', 'origin', 'trunk'], other);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/trunk'], remote);
+      git(['push', '-q', 'origin', '--delete', 'main'], other);
+      fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const renamedPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(renamedPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const renamedDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(renamedDiag.category).toBe('missing_remote_branch');
+      // Even with branch.main.merge pointing at trunk, pull stays aligned with origin/main.
+      git(['branch', '--set-upstream-to=origin/trunk', 'main'], gh);
+      const mismatchPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(mismatchPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+
+      // 4. Queued ignored local artifact collision (--no-overwrite-ignore):
+      //    neither --pull nor the immediately following --once merge inside runStart
+      //    may overwrite an uncommitted ignored file created locally.
+      git(['checkout', '-q', '-B', 'main', nextSha], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+      git(['reset', '-q', '--hard', nextSha], gh);
+      fs.writeFileSync(path.join(gh, '.gitignore'), '*\n');
+      fs.writeFileSync(path.join(gh, '.brain-allowlist'), 'plans/*.md\nprojects/*/*.md\n');
+      fs.mkdirSync(path.join(other, 'plans'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'plans', 'shared.md'), 'remote version\n');
+      git(['add', 'plans/shared.md'], other);
+      git(['commit', '-q', '-m', 'peer plan'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      fs.mkdirSync(path.join(gh, 'plans'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'plans', 'shared.md'), 'local unsynced bytes\n');
+      fs.mkdirSync(path.join(gh, 'projects', 'p'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'projects', 'p', 'queued.md'), 'queued local change\n');
+      fs.mkdirSync(path.join(gh, '.brain-queue.d'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gh, '.brain-queue.d', `${Math.floor(Date.now() / 1000)}-1-collision.json`),
+        '{"file":"projects/p/queued.md"}\n',
+      );
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(fs.readFileSync(path.join(gh, 'plans', 'shared.md'), 'utf-8')).toBe('local unsynced bytes\n');
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const colDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(colDiag.category).toBe('local_changes');
+      const colSyncStatus = JSON.parse(fs.readFileSync(path.join(gh, '.brain-sync-status.json'), 'utf-8'));
+      expect(colSyncStatus.status).toBe('push_failed');
+      fs.unlinkSync(path.join(gh, 'plans', 'shared.md'));
+      fs.unlinkSync(path.join(gh, 'projects', 'p', 'queued.md'));
+      fs.unlinkSync(path.join(gh, '.gitignore'));
+      fs.unlinkSync(path.join(gh, '.brain-allowlist'));
+      fs.unlinkSync(path.join(gh, '.brain-sync-status.json'));
+      git(['reset', '-q', '--hard', nextSha], gh);
+
+      // 5. Diverged branch with an excluded sync-authored transcript commit:
+      //    skill-start (--pull + --once) must NOT soft-reset or drop peer artifacts.
+      const divPeerSha = git(['rev-parse', 'HEAD'], other);
+      fs.mkdirSync(path.join(gh, 'transcripts'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'transcripts', 'div-secret.md'), '# private\n');
+      git(['add', '-f', 'transcripts/div-secret.md'], gh);
+      execFileSync('git', ['commit', '-q', '-m', 'sync: local transcript'], {
+        cwd: gh,
+        timeout: 30_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'gstack-brain-sync', GIT_AUTHOR_EMAIL: 'gstack@localhost', GIT_COMMITTER_NAME: 'gstack-brain-sync', GIT_COMMITTER_EMAIL: 'gstack@localhost' },
+      });
+      const divLocalSha = git(['rev-parse', 'HEAD'], gh);
+      const wtBeforeDiv = git(['rev-parse', 'HEAD'], wt);
+      runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(divLocalSha);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(wtBeforeDiv);
+      expect(git(['rev-parse', 'origin/main'], gh)).toBe(divPeerSha);
+      git(['reset', '-q', '--hard', nextSha], gh);
+
+      // 5b. Backward clock jump (attempt_epoch in the future) is treated as expired,
+      //     so skill-start retries instead of suppressing pulls until the clock catches up.
+      fs.writeFileSync(
+        path.join(gh, '.brain-pull-status.json'),
+        JSON.stringify({ status: 'pull_failed', phase: 'fetch', category: 'network', exit_code: 128, ts: '2099-01-01T00:00:00Z', attempt_epoch: Math.floor(Date.now() / 1000) + 7200, message: 'network error' }) + '\n',
+      );
+      runStart([], env);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(divPeerSha);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
+
+      // 5c. core.sshCommand and GIT_SSH are preserved (default GIT_SSH_COMMAND is injected only when all three are empty).
+      const sshProbeBin = path.join(root, 'ssh-probe-bin');
+      const sshProbeLog = path.join(root, 'ssh-probe.log');
+      fs.mkdirSync(sshProbeBin, { recursive: true });
+      const realGitBin = Bun.which('git')!;
+      fs.writeFileSync(
+        path.join(sshProbeBin, 'git'),
+        [
+          '#!/bin/sh',
+          'for a in "$@"; do [ "$a" = "fetch" ] && printf \'%s\\n\' "${GIT_SSH_COMMAND-__UNSET__}" >> "${SSH_PROBE_LOG}"; done',
+          `exec "${realGitBin}" "$@"`,
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const probeEnv = { ...env, PATH: `${sshProbeBin}${path.delimiter}${env.PATH}`, SSH_PROBE_LOG: sshProbeLog };
+      // All empty -> injects default GIT_SSH_COMMAND
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env: probeEnv, timeout: 30_000 }).exitCode).toBe(0);
+      // GIT_SSH set -> does NOT inject GIT_SSH_COMMAND
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env: { ...probeEnv, GIT_SSH: '/bin/true' }, timeout: 30_000 }).exitCode).toBe(0);
+      // core.sshCommand set -> does NOT inject GIT_SSH_COMMAND
+      git(['config', 'core.sshCommand', 'ssh -i /nonexistent'], gh);
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env: probeEnv, timeout: 30_000 }).exitCode).toBe(0);
+      git(['config', '--unset', 'core.sshCommand'], gh);
+      const probeLines = fs.readFileSync(sshProbeLog, 'utf-8').trim().split('\n');
+      expect(probeLines).toEqual(['ssh -o ConnectTimeout=5 -o BatchMode=yes', '__UNSET__', '__UNSET__']);
+
+      // 6. Configured remote with narrowed or missing remote.origin.fetch refspec:
+      //    must fail with missing_remote_branch instead of reusing a stale refs/remotes/origin/main
+      //    or mistaking empty refs/remotes/origin/ for an empty remote.
+      git(['config', 'remote.origin.fetch', '+refs/heads/trunk:refs/remotes/origin/trunk'], gh);
+      fs.writeFileSync(path.join(other, 'after-narrow.txt'), 'after narrow\n');
+      git(['add', 'after-narrow.txt'], other);
+      git(['commit', '-q', '-m', 'after narrow'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const narrowedPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(narrowedPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const narrowedDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(narrowedDiag.category).toBe('missing_remote_branch');
+
+      git(['config', '--unset-all', 'remote.origin.fetch'], gh);
+      for (const ref of git(['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'], gh).split('\n').filter(Boolean)) {
+        git(['update-ref', '-d', ref], gh);
+      }
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const noRefspecPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(noRefspecPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const noRefspecDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(noRefspecDiag.category).toBe('missing_remote_branch');
+
+      // 6b. Non-matching wildcard refspec (refs/heads/release/*) with empty origin/* & empty FETCH_HEAD
+      //     on a populated repo must NOT falsely stamp success as an empty remote.
+      git(['config', 'remote.origin.fetch', '+refs/heads/release/*:refs/remotes/origin/release/*'], gh);
+      git(['config', '--unset', 'branch.main.merge'], gh);
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const wildMissPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(wildMissPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8')).category).toBe('missing_remote_branch');
+
+      // 6c. fetch.prune=true, fetch.pruneTags=true, and explicit +refs/tags/*:refs/tags/*
+      //     must NEITHER delete local-only tags NOR overwrite colliding local tags during --pull.
+      git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], gh);
+      git(['config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*'], gh);
+      git(['config', 'fetch.prune', 'true'], gh);
+      git(['config', 'fetch.pruneTags', 'true'], gh);
+      const localTagTarget = git(['rev-parse', 'HEAD'], gh);
+      git(['tag', 'local-recovery-tag', localTagTarget], gh);
+      git(['tag', 'v1-recovery', localTagTarget], gh);
+      // Push colliding tag v1-recovery pointing at newer remote commit
+      git(['tag', '-f', 'v1-recovery', 'HEAD'], other);
+      git(['push', '-q', 'origin', 'refs/tags/v1-recovery'], other);
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 }).exitCode).toBe(0);
+      expect(git(['tag', '-l', 'local-recovery-tag'], gh)).toBe('local-recovery-tag');
+      expect(git(['rev-parse', 'v1-recovery'], gh)).toBe(localTagTarget);
+      git(['tag', '-d', 'local-recovery-tag'], gh);
+      git(['tag', '-d', 'v1-recovery'], gh);
+      git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], gh);
+      git(['config', '--unset', 'fetch.prune'], gh);
+      git(['config', '--unset', 'fetch.pruneTags'], gh);
+
+      // 6d. Mixed tracked/ignored directory replaced by an incoming file during --once 3-way merge
+      //     must preserve the ignored local draft instead of clobbering it.
+      fs.mkdirSync(path.join(other, 'mixed-dir'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'mixed-dir', 'tracked.md'), 'tracked\n');
+      git(['add', 'mixed-dir/tracked.md'], other);
+      git(['commit', '-q', '-m', 'add mixed-dir'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      expect(Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 }).exitCode).toBe(0);
+      const beforeReplaceSha = git(['rev-parse', 'HEAD'], gh);
+      git(['rm', '-q', 'mixed-dir/tracked.md'], other);
+      fs.writeFileSync(path.join(other, 'mixed-dir'), 'remote file replacing dir\n');
+      git(['add', 'mixed-dir'], other);
+      git(['commit', '-q', '-m', 'replace dir with file'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      fs.writeFileSync(path.join(gh, '.gitignore'), '*\n');
+      fs.writeFileSync(path.join(gh, '.brain-allowlist'), 'projects/*/*.md\n');
+      fs.writeFileSync(path.join(gh, 'mixed-dir', 'draft.md'), 'local ignored draft\n');
+      fs.mkdirSync(path.join(gh, 'projects', 'p'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'projects', 'p', 'dir-test.md'), 'queued\n');
+      fs.mkdirSync(path.join(gh, '.brain-queue.d'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gh, '.brain-queue.d', `${Math.floor(Date.now() / 1000)}-1-dircol.json`),
+        '{"file":"projects/p/dir-test.md"}\n',
+      );
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      runStart([], { ...env, GSTACK_PULL_RETRY_COOLDOWN_S: '0' });
+      expect(fs.readFileSync(path.join(gh, 'mixed-dir', 'draft.md'), 'utf-8')).toBe('local ignored draft\n');
+      fs.unlinkSync(path.join(gh, 'mixed-dir', 'draft.md'));
+      fs.unlinkSync(path.join(gh, 'projects', 'p', 'dir-test.md'));
+      fs.unlinkSync(path.join(gh, '.gitignore'));
+      fs.unlinkSync(path.join(gh, '.brain-allowlist'));
+      git(['reset', '-q', '--hard', beforeReplaceSha], gh);
+
+      // 6e. Stalled fetch hits GSTACK_PULL_TIMEOUT_S (both GNU timeout and pure-bash fallback),
+      //     terminates nested grandchild transport processes, classifies as network timeout,
+      //     releases lock, and withholds stamp.
+      const hangBin = path.join(root, 'hang-git-bin');
+      const grandchildPidFile = path.join(root, 'grandchild.pid');
+      fs.mkdirSync(hangBin, { recursive: true });
+      fs.writeFileSync(
+        path.join(hangBin, 'git'),
+        [
+          '#!/bin/sh',
+          'for a in "$@"; do',
+          '  if [ "$a" = "fetch" ]; then',
+          `    sleep 30 & echo $! > "${grandchildPidFile}"; wait`,
+          '    exit 0',
+          '  fi',
+          'done',
+          `exec "${realGitBin}" "$@"`,
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      // Also shadow timeout/gtimeout with non-GNU stubs to exercise the pure-bash process-group fallback.
+      const nonGnuBin = path.join(root, 'non-gnu-timeout-bin');
+      fs.mkdirSync(nonGnuBin, { recursive: true });
+      fs.writeFileSync(path.join(nonGnuBin, 'timeout'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(nonGnuBin, 'gtimeout'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      for (const extraPath of [hangBin, `${hangBin}${path.delimiter}${nonGnuBin}`]) {
+        if (fs.existsSync(grandchildPidFile)) fs.unlinkSync(grandchildPidFile);
+        if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+        const hangRes = Bun.spawnSync([SYNC, '--pull'], {
+          cwd: home,
+          env: { ...env, PATH: `${extraPath}${path.delimiter}${env.PATH}`, GSTACK_PULL_TIMEOUT_S: '1' },
+          timeout: 15_000,
+        });
+        expect(hangRes.exitCode).not.toBe(0);
+        expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+        expect(fs.existsSync(path.join(gh, '.brain-sync.lock.d'))).toBe(false);
+        const hangDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+        expect(hangDiag.phase).toBe('fetch');
+        expect(hangDiag.category).toBe('network');
+        // Grandchild transport process must be dead after timeout reaping.
+        expect(fs.existsSync(grandchildPidFile)).toBe(true);
+        const gpid = Number(fs.readFileSync(grandchildPidFile, 'utf-8').trim());
+        expect(gpid).toBeGreaterThan(0);
+        let alive = true;
+        try { process.kill(gpid, 0); } catch { alive = false; }
+        expect(alive).toBe(false);
+      }
+
+      // 6f. Remote whose last branch was deleted leaving only a tag must NOT be mistaken
+      //     for an empty remote (must fail missing_remote_branch and withhold .brain-last-pull).
+      const tagOnlyRemote = path.join(root, 'tag-only-remote.git');
+      git(['init', '-q', '--bare', '-b', 'main', tagOnlyRemote], root);
+      git(['push', '-q', tagOnlyRemote, 'refs/tags/v1-recovery'], other);
+      const savedRemoteUrl = git(['remote', 'get-url', 'origin'], gh);
+      git(['remote', 'set-url', 'origin', tagOnlyRemote], gh);
+      if (fs.existsSync(path.join(gh, '.brain-last-pull'))) fs.unlinkSync(path.join(gh, '.brain-last-pull'));
+      const tagOnlyPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(tagOnlyPull.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8')).category).toBe('missing_remote_branch');
+      git(['remote', 'set-url', 'origin', savedRemoteUrl], gh);
+
+      // 7. remote_host isolates authority before stripping @ so query/path @ never leaks into egress receipts.
+      git(['remote', 'set-url', 'origin', 'https://example.invalid/org/repo.git?sig=token@leaked-host'], gh);
+      const queryPull = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(queryPull.exitCode).not.toBe(0);
+      const receiptFile = path.join(gh, 'security', 'egress.jsonl');
+      expect(fs.existsSync(receiptFile)).toBe(true);
+      const receiptText = fs.readFileSync(receiptFile, 'utf-8');
+      expect(receiptText).toContain('example.invalid');
+      expect(receiptText).not.toContain('leaked-host');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
 });
