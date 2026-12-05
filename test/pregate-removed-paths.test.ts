@@ -367,6 +367,37 @@ describe('removed paths in lanes (#3529)', () => {
       expect(lanes(repo).removed.some(l => l.startsWith('removed (no lane owed): test/util.test.js'))).toBe(true);
     });
 
+    const LINK_CHECK = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst doc = path.join(__dirname, '..', 'docs/guide.md');\ntest('every guide link resolves', () => {\n  const targets = [...fs.readFileSync(doc, 'utf8').matchAll(/\\]\\(([^)#]+)[^)]*\\)|^\\[[^\\]]+\\]:\\s*(\\S+)/gm)].map(m => m[1] ?? m[2]);\n  assert.deepStrictEqual(targets.filter(t => !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', t) : path.join(path.dirname(doc), t))), []);\n});\n";
+    // Value: protects=a removed test a doc still links to runs the test that checks that doc's links, so the dead link fails
+    //   loudly instead of the removal passing with nothing run (#3538); fails_when=Markdown links stay invisible to the namer scan;
+    //   seam=markdownLinkers + namerCoverage
+    test.each([
+      ['an inline link', '[alpha](../test/util.test.js)'],
+      ['a reference definition', 'See [alpha].\n\n[alpha]: ../test/util.test.js'],
+      ['a root-relative link with an anchor', '[alpha](/test/util.test.js#L3)'],
+    ])('a removed test a tested doc reaches by %s runs the doc\'s link check, which fails loudly (#3538)', (_how, link) => {
+      const repo = fixture({ baseFiles: { 'docs/guide.md': `# Guide\n\n${link}\n`, 'test/links.test.js': LINK_CHECK } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.ran).toContain('test/links.test.js');
+      expect(r.check.status).toBe('fail');
+      expect(r.removed[0]).toContain('files naming it run: test/links.test.js');
+    });
+
+    // Value: protects=a mention, a URL or a link from a doc no test reads neither runs nor refuses anything, so CHANGELOG-style
+    //   mentions do not pull in hundreds of tests (#3538); fails_when=any Markdown mention counts as a namer; seam=markdownLinkers
+    test('a doc that only mentions the removed test, links to it by URL, or links to it with no test reading it changes nothing (#3538)', () => {
+      const repo = fixture({ baseFiles: {
+        'docs/guide.md': '# Guide\n\nRun `test/util.test.js` or see [it](https://github.com/x/y/blob/main/test/util.test.js).\n', 'test/links.test.js': LINK_CHECK,
+        'notes/old.md': '[alpha](../test/util.test.js)\n',
+      } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.status).toBe('pass');
+      expect(r.ran).not.toContain('test/links.test.js');
+      expect(r.removed).toEqual(['removed (no lane owed): test/util.test.js — coverage removed: lib/util.js has no remaining test']);
+    });
+
     test('a rename into a waived path does not waive the old name: package.json renamed to Markdown fails closed', () => {
       const repo = fixture();
       move(repo, 'package.json', 'docs/package.md');

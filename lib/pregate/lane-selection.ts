@@ -245,7 +245,37 @@ const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
-/** The tests of the remaining non-Markdown files that name a removed test (a curation list, a durations manifest), and why it is refused when one of them has no test. */
+/** A Markdown link target: an inline link or image `](target)`, a reference definition `[label]: target`, or an HTML `href` or `src`. */
+const MD_LINK = /\]\(\s*<?([^)\s>]+)>?[^)]*\)|^ {0,3}\[[^\]]+\]:[ \t]*<?([^\s>]+)>?|\b(?:href|src)\s*=\s*["']([^"']+)["']/gim;
+
+/**
+ * Markdown files whose links resolve to `file` (#3538). Only a link counts, never a mention: 123 tracked Markdown files mention a
+ * test, three link to one. A target is resolved against the file's own directory (one starting with `/` against the repository
+ * root), without its `#anchor` or `?query`; a URL with a scheme or `//` host is skipped.
+ */
+function markdownLinkers(ctx: PregateContext, file: string): string[] {
+  const base = path.posix.basename(file);
+  const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '*.md', '*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  if (r.status === 1) return [];
+  if (r.status !== 0) return ['(git grep failed)'];
+  return (r.stdout ?? '').split('\n').filter(Boolean).filter(doc => {
+    let text: string;
+    try { text = fs.readFileSync(path.join(ctx.repoRoot, doc), 'utf8'); } catch { return true; }
+    return [...text.matchAll(MD_LINK)].some(m => {
+      let target = (m[1] ?? m[2] ?? m[3] ?? '').replace(/[#?].*$/, '');
+      if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(target)) return false;
+      try { target = decodeURIComponent(target); } catch { /* keep it as written */ }
+      return path.posix.normalize(target.startsWith('/') ? target.slice(1) : path.posix.join(path.posix.dirname(doc), target)) === file;
+    });
+  });
+}
+
+/**
+ * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
+ * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read it (a
+ * link checker) and needs none, since a doc nothing checks only shows a dead link.
+ */
 function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
   const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
@@ -253,6 +283,10 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
     for (const t of m.tests) suite.add(t);
     return !m.tests.length && !m.declaredNone;
   });
+  for (const doc of markdownLinkers(ctx, file).filter(f => !gone.has(f))) {
+    if (doc === '(git grep failed)') { uncovered.push(doc); continue; }
+    for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
+  }
   return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
 }
 
@@ -261,7 +295,8 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
  * no lane. Only a removed JS, TS, Python, Dart or bats test is waived; any other removed path, a renamed source's old name
  * included, owes what an edit owes. Nothing is waived while a remaining file imports it, directly or through a directory
  * reference. A removed test runs the tests of every remaining non-Markdown file that names its basename (a curation list, a
- * durations manifest), and is refused when such a file has no test. A test renamed to a test then defers to its new name. A
+ * durations manifest), and is refused when such a file has no test; a Markdown file that links to it adds the tests that read
+ * that file. A test renamed to a test then defers to its new name. A
  * deleted test, or one renamed to a non-test path, also runs the tests that directly exercise the files it exercised and names
  * those left with no test.
  */
