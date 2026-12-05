@@ -90,6 +90,99 @@ describe('GST-1350: a token-named file is a secret path only on secret-shaped co
   });
 });
 
+describe('#5018: static markup, vector and structured-doc files under tokens/ are judged by their changed lines', () => {
+  const BENIGN_ASSETS: Record<string, string[]> = {
+    'brand/tokens/swatches.html': ['<td>#ff6a00</td>'],
+    'brand/tokens/swatches.htm': ['<td>#ff6a00</td>'],
+    'brand/tokens/swatches.css': [':root { --accent: #ff6a00; }'],
+    'design/tokens/palette.svg': ['<rect fill="#ff6a00" width="24" height="24"/>'],
+    'docs/tokens/README.md': ['# Design Tokens', '| `--accent` | `#ff6a00` | Primary accent |'],
+    'docs/tokens/guide.mdx': ['<Swatch color="#ff6a00" />'],
+    'docs/tokens/notes.markdown': ['Primary accent is `#ff6a00`.'],
+    'docs/tokens/spec.rst': ['Design tokens reference'],
+    'docs/tokens/spec.adoc': ['= Design Tokens'],
+    'docs/tokens.md': ['# Design Tokens'],
+    'brand/tokens.html': ['<td>#ff6a00</td>'],
+    'design/tokens.svg': ['<rect fill="#ff6a00" width="24" height="24"/>'],
+  };
+
+  // Value: protects=#5018: benign design-token markup, style, vector and structured-doc assets are not false-flagged as
+  //   secret or gate paths; fails_when=brand/tokens/swatches.html, design/tokens/palette.svg or docs/tokens/README.md
+  //   raises secret/gate on benign swatch content; seam=secretPath + matchRisk + depthOfCommitInput + targetedClasses
+  test.each(Object.entries(BENIGN_ASSETS))('%s with benign content is not secret, not gate', (p, added) => {
+    expect(secretPath(p, added)).toBe(false);
+    expect(risk(p, added).has('secret')).toBe(false);
+    const d = depth(p, added);
+    expect(d.class).not.toBe('gate');
+    expect(d.risk).not.toContain('secret');
+    expect(targetedClasses({ paths: [p], added: { [p]: added }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toEqual([]);
+  });
+
+  test('docs/tokens/README.md edited alongside benign code does not promote the diff to gate', () => {
+    const added = {
+      'src/button.ts': ['export const label = "Save";'],
+      'docs/tokens/README.md': ['| `--accent` | `#ff6a00` | Primary accent |'],
+    };
+    const d = depthOfCommitInput({ paths: Object.keys(added), added, removed: {}, gateTagged: 0, scope: {} });
+    expect({ class: d.class, depth: d.depth, risk: d.risk }).toEqual({ class: 'code', depth: 'light', risk: [] });
+  });
+
+  // Value: protects=a credential-shaped line, unreadable lines, active SVG or secret-named parent directory still blocks
+  //   on markup/vector/doc assets; fails_when=broadening TOKEN_SOURCE drops real secret or security signals; seam=secretPath + matchRisk + depthOfCommitInput
+  test.each(['brand/tokens/swatches.html', 'design/tokens/palette.svg', 'docs/tokens/README.md'])('%s with a secret-shaped line or empty lines stays secret and gate', p => {
+    const pat = `<p>${fakePat()}</p>`;
+    const bearer = 'Authorization: Bearer tok_' + 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op0Qr1St2Uv';
+    const envKv = 'API_TOKEN=' + ['Zx9Qw8Er7Ty6Ui5Op4', 'As3Df2Gh1Jk0Lm'].join('');
+    for (const line of [pat, bearer, envKv]) {
+      expect(secretPath(p, [line])).toBe(true);
+      expect(risk(p, [line]).get('secret')).toBe('secret path: ' + p);
+      expect(matchRisk({ codePaths: [p], added: {}, removed: { [p]: [line] }, scopeAuth: false }).has('secret')).toBe(true);
+    }
+    expect(secretPath(p, [])).toBe(true);
+    expect(secretPath(p)).toBe(true);
+    const d = depthOfCommitInput({ paths: ['src/app.ts', p], added: { 'src/app.ts': ['export const x = 1;'], [p]: [pat] }, removed: {}, gateTagged: 0, scope: {} });
+    expect(d.class).toBe('gate');
+    expect(d.depth).toBe('full');
+  });
+
+  test('active SVG, env-secret reads in HTML, and credential-printing docs commands remain caught', () => {
+    const svg = depth('design/tokens/palette.svg', ['<svg><script>alert(1)</script></svg>']);
+    expect(svg.risk).toContain('security');
+    expect(svg.depth).toBe('full');
+
+    const htmlEnv = depth('brand/tokens/swatches.html', ['<script>const t = process.env.API_TOKEN;</script>']);
+    expect(htmlEnv.risk).toContain('secret');
+    expect(htmlEnv.depth).toBe('full');
+
+    const docCmd = depth('docs/tokens/README.md', ['Run `mcp get gbrain` to inspect your stored token.']);
+    expect(docCmd.risk).toContain('security');
+    expect(docCmd.depth).toBe('full');
+  });
+
+  test.each([
+    ['brand/tokens/list.txt', ['#ff6a00']],
+    ['auth/tokens/bearer.txt', ['placeholder']],
+    ['tokens/oauth.json', ['{ "accent": "#ff6a00" }']],
+    ['tokens/config.yaml', ['accent: ff6a00']],
+    ['tokens/.env', ['LOG_LEVEL=info']],
+    ['tokens/server.pem', ['not shown']],
+    ['tokens/api.key', ['not shown']],
+    ['tokens/verify.ts', ['export const ok = true;']],
+    ['tokens/refresh.py', ['ok = True']],
+    ['auth/tokens/raw', ['plain']],
+    ['tokens/store.db', []],
+    ['secrets/swatches.html', ['<td>#ff6a00</td>']],
+    ['credentials/README.md', ['# Docs']],
+    ['keychain/palette.svg', ['<rect fill="#ff6a00"/>']],
+  ] as const)('%s stays secret and gate by name alone', (p, added) => {
+    expect(secretPath(p, added)).toBe(true);
+    expect(risk(p, [...added]).get('secret')).toBe('secret path: ' + p);
+    const d = depthOfCommitInput({ paths: ['src/app.ts', p], added: { 'src/app.ts': ['export const x = 1;'], [p]: [...added] }, removed: {}, gateTagged: 0, scope: {} });
+    expect(d.class).toBe('gate');
+    expect(d.depth).toBe('full');
+  });
+});
+
 describe('GST-1350: founderstar#546 shape, a copy-only edit to a Godot token file', () => {
   const dirs: string[] = [];
   afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
