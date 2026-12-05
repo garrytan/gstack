@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
-import { isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
+import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 import { openRun, readRunRecord, withGateLock } from './ship-run-record';
 
@@ -217,7 +217,8 @@ export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly R
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
     return fp && fp !== n.finding && fingerprints.has(fp) ? [{ ...n, finding: fp }] : []; };
-  const mine = notes.flatMap(n => (fingerprints.has(n.finding) ? [n] : moved(n)));
+  const direct = (n: RuledNote) => { const hit = fingerprintAliases(n.finding).find(fp => fingerprints.has(fp)); return hit ? [{ ...n, finding: hit }] : null; };
+  const mine = notes.flatMap(n => direct(n) ?? moved(n));
   const holds = mine.length ? rowRange(cwd, row) : null;
   return holds ? mine.filter(n => holds(n.head)) : [];
 }

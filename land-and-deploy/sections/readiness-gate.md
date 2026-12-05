@@ -17,11 +17,11 @@ Collect evidence for each check below. Track warnings (yellow) and blockers (red
 ```
 
 Parse the output. For each review skill (plan-eng-review, plan-ceo-review,
-plan-design-review, design-review-lite, codex-review, review, adversarial-review,
-codex-plan-review):
+plan-design-review, design-review-lite, codex-review, review, edge-case-audit,
+adversarial-review, codex-plan-review):
 
 1. Find the most recent entry within the last 7 days.
-2. **Content-first rule (diff-scoped rows only: `review`, `adversarial-review`,
+2. **Content-first rule (diff-scoped rows only: `review`, `edge-case-audit`, `adversarial-review`,
    `codex-review`, ship-stage entries, `design-review-lite`).** Use the helper's
    computed `review_freshness.status` and show its `reason`. Only **CURRENT**
    certifies a completed clean pass whose start/end `wtree` still matches

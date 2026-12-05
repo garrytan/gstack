@@ -23,7 +23,7 @@ success for a newer failure. Ship metrics are not review records.
 | Eng Review | \`review\` or \`plan-eng-review\` | (DIFF) or (PLAN) |
 | CEO Review | \`plan-ceo-review\` | — |
 | Design Review | \`plan-design-review\` or \`design-review-lite\` | (FULL) or (LITE) |
-| Adversarial | \`adversarial-review\` or legacy \`codex-review\` | — |
+| Adversarial | \`adversarial-review\`, \`edge-case-audit\`, or legacy \`codex-review\` | — |
 | Outside Voice | \`codex-plan-review\` from CEO or Eng review | — |
 
 Keep each record's host, source, outside_provider, outside_status and phase.
@@ -38,7 +38,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
 
 **2. Check freshness before choosing a verdict.**
 
-- **Content-first rule:** For \`review\`, \`adversarial-review\`, \`codex-review\`,
+- **Content-first rule:** For \`review\`, \`edge-case-audit\`, \`adversarial-review\`, \`codex-review\`,
   ship-stage reviews and \`design-review-lite\`, use \`review_freshness.status\`
   and show its \`reason\`. CURRENT means a completed clean review whose start and
   end content fingerprints equal the current \`---WTREE---\` fingerprint.
@@ -49,7 +49,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
   codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If \`plan_sha256\` is present, you may compare the plan file and report a mismatch.
+  If \`plan_sha256\` is set, compare the plan file and report a mismatch.
   Compare the recorded commit with \`---HEAD---\`; if different, run
   \`git rev-list --count STORED_COMMIT..HEAD\` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -62,8 +62,8 @@ and its missing, stale or open-issue reason.${ctx.skillName === 'ship' ? ` With 
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 ${ctx.skillName === 'ship' ? 'This verdict never skips Step 9 or its finding, approval and convergence gates. Continue Step 1 even when history is NOT CLEARED.' : 'Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.'}
 
-Other rows provide context, not a substitute for Eng Review:
-- Recommend CEO Review for product/business or scope decisions, not routine fixes or cleanup.
+Other rows add context, not a substitute for Eng Review:
+- Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
 ${ctx.skillName === 'ship' ? '- Step 9\'s review plan decides the adversarial passes (Step 11).\n' : '- Adversarial review always includes a native pass. Available, enabled outside\n  challenges supplement it; diffs of 200+ lines also get the structured P1 gate.\n'}- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
   disables that extra step. Provider failure uses native fallback and records
