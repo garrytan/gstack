@@ -10,6 +10,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { resolveBase } from '../lib/gate-diff/git';
+import { createScopeAccumulator, formatScopeOutput } from '../lib/diff-scope';
 
 const SCRIPT = join(import.meta.dir, '..', 'bin', 'gstack-diff-scope');
 
@@ -473,6 +474,42 @@ describe('exit-code contract (#2526)', () => {
     });
     expect(result.stdout.toString()).toContain('ERR=unmatched FRONT=false');
   });
+
+  // Value: protects=an unmatched filename containing a newline or carriage return cannot break out of
+  //   `# unmatched: ...` and execute shell commands when sourced/eval'd; fails_when=formatScopeOutput
+  //   writes raw control characters into comment lines; seam=none
+  test('unmatched path with newline or control chars stays inside comment line (no shell injection)', () => {
+    const evil = 'zz\nSCOPE_PWNED=1; echo INJECTED\r\necho CR';
+    const acc = createScopeAccumulator();
+    acc.add(evil);
+    const formatted = formatScopeOutput(acc.finish());
+    expect(formatted.exitCode).toBe(2);
+    const lines = formatted.stdout.trimEnd().split('\n');
+    for (const line of lines) {
+      expect(/^(SCOPE_[A-Z]+=[a-z]+|# unmatched: [^\r\n]*)$/.test(line)).toBe(true);
+    }
+
+    if (process.platform !== 'win32') {
+      const dir = createRepo([]);
+      const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, stdio: 'pipe', timeout: 5000 });
+      writeFileSync(join(dir, 'zz\nSCOPE_PWNED=1; echo INJECTED'), 'x\n');
+      const runEval = (extra: string) =>
+        spawnSync('bash', ['-c', `unset SCOPE_PWNED; out="$(bash "${SCRIPT}" main ${extra})"; eval "$out"; echo "ERR=$SCOPE_ERROR PWNED=\${SCOPE_PWNED:-unset}"`], {
+          cwd: dir, stdio: 'pipe', timeout: 10000,
+        }).stdout.toString();
+
+      const wtOut = runEval('');
+      expect(wtOut).toContain('ERR=unmatched PWNED=unset');
+      expect(wtOut).not.toContain('INJECTED');
+
+      git('add', '.');
+      git('commit', '-qm', 'unmatched newline path');
+      const head = git('rev-parse', 'HEAD').stdout.toString().trim();
+      const headOut = runEval(`--head ${head}`);
+      expect(headOut).toContain('ERR=unmatched PWNED=unset');
+      expect(headOut).not.toContain('INJECTED');
+    }
+  }, 15_000);
 });
 
 describe('a bare base name reads origin/<base> when it exists (#3650)', () => {

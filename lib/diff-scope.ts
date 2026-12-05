@@ -369,7 +369,10 @@ export function formatScopeOutput(result: ScopeResult): { stdout: string; exitCo
     || flags.docs || flags.config || flags.migrations || flags.api || flags.auth;
   if (unmatchedCount > 0 && !anyMatched) {
     lines.push('SCOPE_ERROR=unmatched');
-    for (const u of unmatchedSample) lines.push(`# unmatched: ${u}`);
+    for (const u of unmatchedSample) {
+      const safe = u.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, (c) => JSON.stringify(c).slice(1, -1));
+      lines.push(`# unmatched: ${safe}`);
+    }
     return { stdout: lines.join('\n') + '\n', exitCode: 2 };
   }
   return { stdout: lines.join('\n') + '\n', exitCode: 0 };
