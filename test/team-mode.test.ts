@@ -725,9 +725,113 @@ describe('gstack-team-init', () => {
       expect(refresh.exitCode).not.toBe(0);
       expect(refresh.stderr).toContain('temporary file');
       expect(fs.readFileSync(claudePath, 'utf-8')).toBe(staleClaude);
+
+      // 3. Propagates write failure (ENOSPC via /dev/full) from the staging loop instead of replacing CLAUDE.md with a truncated file.
+      if (fs.existsSync('/dev/full')) {
+        fs.writeFileSync(fakeMktemp, '#!/bin/sh\nprintf "%s\\n" /dev/full\n', { mode: 0o755 });
+        const enospc = run(`${TEAM_INIT} optional`, { cwd: tmpDir, env });
+        expect(enospc.exitCode).not.toBe(0);
+        expect(enospc.stderr).toContain('could not write updated CLAUDE.md temporary file');
+        expect(fs.readFileSync(claudePath, 'utf-8')).toBe(staleClaude);
+        expect(fs.readFileSync(settingsPath, 'utf-8')).toBe(settingsBefore);
+        expect(fs.existsSync(hookCjs)).toBe(true);
+      }
     } finally {
       fs.rmSync(failBin, { recursive: true, force: true });
     }
+  });
+
+  test('optional mode refuses symlinked .claude settings outside repo root, tolerates read-only hooks dir, and rolls back on concurrent CLAUDE.md edit (#5071)', () => {
+    run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    const claudePath = path.join(tmpDir, 'CLAUDE.md');
+    const claudeDir = path.join(tmpDir, '.claude');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    const hooksDir = path.join(claudeDir, 'hooks');
+    const hookCjs = path.join(hooksDir, 'check-gstack.cjs');
+
+    // 1. Symlinked .claude pointing outside repo root must refuse before modifying shared settings.json or deleting hooks.
+    const sharedClaude = tmpDir + '-shared-claude';
+    fs.cpSync(claudeDir, sharedClaude, { recursive: true });
+    try {
+      const sharedSettings = path.join(sharedClaude, 'settings.json');
+      const sharedHook = path.join(sharedClaude, 'hooks', 'check-gstack.cjs');
+      const sharedSettingsBefore = fs.readFileSync(sharedSettings, 'utf-8');
+      const claudeBefore = fs.readFileSync(claudePath, 'utf-8');
+      fs.rmSync(claudeDir, { recursive: true, force: true });
+      fs.symlinkSync(sharedClaude, claudeDir);
+
+      const symRes = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+      expect(symRes.exitCode).not.toBe(0);
+      expect(symRes.stderr).toContain('resolves outside the repository');
+      expect(fs.readFileSync(sharedSettings, 'utf-8')).toBe(sharedSettingsBefore);
+      expect(fs.existsSync(sharedHook)).toBe(true);
+      expect(fs.readFileSync(claudePath, 'utf-8')).toBe(claudeBefore);
+
+      // Restore real in-repo .claude directory for the next assertions.
+      fs.unlinkSync(claudeDir);
+      fs.cpSync(sharedClaude, claudeDir, { recursive: true });
+    } finally {
+      fs.rmSync(sharedClaude, { recursive: true, force: true });
+    }
+
+    // 2. Concurrent edit to CLAUDE.md while settings.json is being updated must abort without losing the edit and restore settings.json.
+    const realBun = process.execPath;
+    const raceBin = mkTmpDir();
+    try {
+      const settingsBeforeRace = fs.readFileSync(settingsPath, 'utf-8');
+      const markerFile = path.join(raceBin, 'edited');
+      fs.writeFileSync(
+        path.join(raceBin, 'bun'),
+        `#!/bin/sh
+"${realBun}" "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ ! -f "${markerFile}" ]; then
+  touch "${markerFile}"
+  printf '\n# Concurrent team edit\n' >> "${claudePath}"
+fi
+exit "$rc"
+`,
+        { mode: 0o755 },
+      );
+      const raceRes = run(`${TEAM_INIT} optional`, {
+        cwd: tmpDir,
+        env: { PATH: `${raceBin}:${process.env.PATH || ''}` },
+      });
+      expect(raceRes.exitCode).not.toBe(0);
+      expect(raceRes.stderr).toContain('changed while gstack-team-init was running');
+      expect(fs.readFileSync(claudePath, 'utf-8')).toContain('# Concurrent team edit');
+      expect(fs.readFileSync(settingsPath, 'utf-8')).toBe(settingsBeforeRace);
+      expect(fs.existsSync(hookCjs)).toBe(true);
+      expect(fs.readdirSync(tmpDir).filter((f) => f.startsWith('CLAUDE.md.'))).toHaveLength(0);
+      expect(fs.readdirSync(claudeDir).filter((f) => f.startsWith('.settings.'))).toHaveLength(0);
+    } finally {
+      fs.rmSync(raceBin, { recursive: true, force: true });
+    }
+
+    // 3. Read-only .claude/hooks directory must commit both settings.json and CLAUDE.md, warning instead of aborting into split state.
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      fs.unlinkSync(claudePath);
+      run(`${TEAM_INIT} required`, { cwd: tmpDir });
+      fs.chmodSync(hooksDir, 0o555);
+      try {
+        const roRes = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+        expect(roRes.exitCode).toBe(0);
+        expect(roRes.stdout).toContain('could not be removed');
+        expect(fs.readFileSync(settingsPath, 'utf-8')).not.toContain('check-gstack');
+        expect(fs.readFileSync(claudePath, 'utf-8')).toContain('## gstack (recommended)');
+        expect(fs.existsSync(hookCjs)).toBe(true);
+      } finally {
+        fs.chmodSync(hooksDir, 0o755);
+      }
+    }
+
+    // 4. Required mode must not overwrite an unparseable .claude/settings.json.
+    const corruptJson = '{\n  // user comment\n  "hooks": {},\n}\n';
+    fs.writeFileSync(settingsPath, corruptJson);
+    const reqCorrupt = run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    expect(reqCorrupt.exitCode).toBe(0);
+    expect(reqCorrupt.stdout).toContain('could not update .claude/settings.json');
+    expect(fs.readFileSync(settingsPath, 'utf-8')).toBe(corruptJson);
   });
 
   test('removes vendored copy when present', () => {
