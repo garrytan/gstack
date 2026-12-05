@@ -54,12 +54,13 @@
 //       DRIFT_STALE_PKG path: sync package.json.version to the current VERSION
 //       file. No bump. Validates the VERSION pattern first.
 //
-//   at <ref>
+//   at [--with-path] <ref>
 //       Print the version committed at <ref>, read from the version source
 //       pinned there (.gstack/version-path at <ref>, else VERSION), so a skill
 //       that compares two commits reads a package.json-pinned repo the same way
-//       lib/restamp.ts versionAtRef does. Exit 2 with the reason on stderr and
-//       nothing on stdout when <ref> has no readable version.
+//       lib/restamp.ts versionAtRef does. With --with-path, print
+//       "<version>\t<rel>". Exit 2 with the reason on stderr and nothing on
+//       stdout when <ref> has no readable version.
 //
 // Contract: classify NEVER writes. write/repair mutate VERSION + the manifest
 // + npm lockfiles (package-lock.json / npm-shrinkwrap.json, when present) —
@@ -657,13 +658,20 @@ function cmdRepair(args: string[], cwd: string): void {
 }
 
 async function cmdAt(args: string[], cwd: string): Promise<void> {
-  const ref = args[0];
-  if (!ref || args.length > 1 || ref.startsWith("-")) fail("usage: gstack-version-bump at <ref>", 2);
+  let withPath = false;
+  const positional: string[] = [];
+  for (const a of args) {
+    if (a === "--with-path" && !withPath) withPath = true;
+    else if (a.startsWith("-")) fail("usage: gstack-version-bump at [--with-path] <ref>", 2);
+    else positional.push(a);
+  }
+  const ref = positional[0];
+  if (!ref || positional.length !== 1) fail("usage: gstack-version-bump at [--with-path] <ref>", 2);
   // Loaded only here: restamp's import graph is large and no other subcommand needs it.
   const { versionAtRef } = await import("../lib/restamp");
   const at = versionAtRef(cwd, ref);
   if ("error" in at) fail(`at: ${at.error}`, 2);
-  process.stdout.write(at.version + "\n");
+  process.stdout.write(withPath ? `${at.version}\t${at.rel}\n` : `${at.version}\n`);
 }
 
 // Exported for unit tests (pure logic, no I/O).

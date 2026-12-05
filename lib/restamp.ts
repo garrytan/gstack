@@ -89,15 +89,16 @@ export function ensureTmpExcluded(repoRoot: string): void {
 /** The configured version source at a committed revision: `.gstack/version-path` there, else VERSION. */
 export function versionAtRef(repoRoot: string, ref: string): { rel: string; version: string } | { error: string } {
   if (!ref || ref.startsWith('-') || /[\s:\0]/.test(ref)) return { error: `invalid ref (${ref})` };
-  const pin = git(repoRoot, ['show', `${ref}:.gstack/version-path`]);
+  const tree = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]);
+  if (!tree.ok || !tree.out) return { error: `unknown ref (${ref})` };
+  const pin = git(repoRoot, ['show', `${tree.out}:.gstack/version-path`]);
   const raw = pin.ok ? (pin.out.split('\n')[0]?.trim() ?? '') : '';
-  const rel = raw ? raw.replace(/^(?:\.\/)+/, '') : 'VERSION';
-  if (raw && (!rel || rel === '.' || rel.includes('..') || rel.includes('\0') || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
-  const show = git(repoRoot, ['show', `${ref}:${rel}`]);
+  const rel = raw ? path.posix.normalize(raw).replace(/\/+$/, '') : 'VERSION';
+  if (raw && (!rel || rel === '.' || raw.includes('..') || raw.includes('\0') || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || path.posix.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
+  const show = git(repoRoot, ['show', `${tree.out}:${rel}`]);
   if (!show.ok) return { error: `${rel} does not exist at ${ref}` };
   const v = extractVersion(show.out + '\n', rel);
-  if (!v || !parseVersion(v)) return { error: `${rel} at ${ref} holds no parsable version` };
-  return { rel, version: v };
+  return v && parseVersion(v) ? { rel, version: v } : { error: `${rel} at ${ref} holds no parsable version` };
 }
 
 function bumped(version: string, level: Bump): string {

@@ -191,6 +191,17 @@ describe('either mode', () => {
       .toBe('VERSION_CHECK: ok (stamp-at-merge: 0.4.10, base 0.4.9)');
   });
 
+  test('a version-source migration under claim-at-open reports unavailable instead of false ok', () => {
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.4.9' }, head: { pkg: '0.5.0' } }))
+      .toBe('VERSION_CHECK: unavailable: version source moved (claim-at-open: 0.5.0, base 0.4.9)');
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.5.0' }, head: { pkg: '0.5.0' } }))
+      .toStartWith('VERSION_CHECK: STOP base is at or above it');
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.4.9' }, head: { pkg: '0.5.0' }, queue: { offline: false, claimed: [claim(8, '0.5.0')], complete: true } }))
+      .toStartWith('VERSION_CHECK: STOP also claimed by #8');
+    expect(verdict({ mode: 'stamp-at-merge', base: { version: '0.4.9', changelog: changelog('0.4.9') }, head: { pkg: '0.5.0', changelog: changelog('0.5.0', '0.4.9') } }))
+      .toBe('VERSION_CHECK: ok (stamp-at-merge: 0.5.0, base 0.4.9)');
+  });
+
   test('no configured version source is not applicable', () => {
     expect(verdict({ mode: 'stamp-at-merge', base: {}, head: {}, queue: { no_version: true, version: null } })).toStartWith('VERSION_CHECK: NO_VERSION');
   });

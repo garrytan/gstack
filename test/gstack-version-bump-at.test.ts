@@ -69,13 +69,26 @@ describe('gstack-version-bump at <ref>', () => {
     expect(at([nestedPin])).toMatchObject({ status: 0, out: '2.3.4\n' });
   });
 
-  test('normalizes leading ./ in .gstack/version-path even from a subdirectory', () => {
+  test('normalizes leading and internal ./ in .gstack/version-path even from a subdirectory', () => {
     commit({
       '.gstack/version-path': './package.json\n',
       'package.json': pkg('0.8.1'),
       'sub/file.txt': 'ok\n',
     });
     expect(at(['HEAD'], join(repo, 'sub'))).toMatchObject({ status: 0, out: '0.8.1\n' });
+
+    const innerDot = commit({
+      '.gstack/version-path': 'packages/./web/package.json\n',
+      'packages/web/package.json': pkg('0.9.2'),
+    });
+    expect(at([innerDot])).toMatchObject({ status: 0, out: '0.9.2\n' });
+    expect(at(['--with-path', innerDot])).toMatchObject({ status: 0, out: '0.9.2\tpackages/web/package.json\n' });
+
+    const spaced = commit({
+      '.gstack/version-path': 'apps/my app/package.json\n',
+      'apps/my app/package.json': pkg('1.0.1'),
+    });
+    expect(at(['--with-path', spaced])).toMatchObject({ status: 0, out: '1.0.1\tapps/my app/package.json\n' });
   });
 
   test('blank .gstack/version-path falls back to VERSION', () => {
@@ -102,7 +115,9 @@ describe('gstack-version-bump at <ref>', () => {
     const invalid = commit({ '.gstack/version-path': 'package.json\n', 'package.json': pkg('0.5.0-beta.1') });
     expect(at([invalid])).toMatchObject({ status: 2, out: '' });
 
-    expect(at(['no-such-ref'])).toMatchObject({ status: 2, out: '' });
+    const missingRef = at(['no-such-ref']);
+    expect(missingRef).toMatchObject({ status: 2, out: '' });
+    expect(missingRef.err).toContain('unknown ref');
   });
 
   test('escaping or invalid pins are refused', () => {
@@ -111,7 +126,7 @@ describe('gstack-version-bump at <ref>', () => {
       'packages/../../VERSION',
       './../VERSION',
       '/etc/passwd',
-      './/etc/passwd',
+      '//etc/passwd',
       'C:\\Windows\\win.ini',
       'C:/Windows/win.ini',
       '\\\\server\\share\\package.json',
@@ -128,7 +143,7 @@ describe('gstack-version-bump at <ref>', () => {
 
   test('usage errors and unsafe refs exit 2 with no stdout', () => {
     commit({ VERSION: '1.2.3.4\n' });
-    for (const bad of [[], [''], ['HEAD', 'extra'], ['--ref'], ['-p'], ['--format=%H'], ['HEAD:VERSION'], ['HEAD main']]) {
+    for (const bad of [[], [''], ['--with-path'], ['--with-path', '--with-path', 'HEAD'], ['HEAD', 'extra'], ['--ref'], ['-p'], ['--format=%H'], ['HEAD:VERSION'], ['HEAD main']]) {
       expect(at(bad)).toMatchObject({ status: 2, out: '' });
     }
     expect(versionAtRef(repo, '-p')).toEqual({ error: 'invalid ref (-p)' });
@@ -176,8 +191,25 @@ describe('gstack-version-bump at <ref>', () => {
         env: { ...process.env, BASE_BRANCH: 'main' },
       });
       expect(r2.status).toBe(0);
-      expect(r2.stdout).toContain('origin/main VERSION: 0.0.0.0');
+      expect(r2.stdout).toContain('origin/main VERSION: unreadable');
       expect(r2.stdout).toContain('branch HEAD VERSION: 0.0.0.0');
+
+      // First-version PR: base has no version, branch introduces 1.0.0 -> base must NOT become 1.0.0.
+      mkdirSync(join(bare, '.gstack'), { recursive: true });
+      writeFileSync(join(bare, '.gstack', 'version-path'), 'package.json\n');
+      writeFileSync(join(bare, 'package.json'), pkg('1.0.0'));
+      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A'], { cwd: bare, timeout: 15_000 });
+      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'first version'], { cwd: bare, timeout: 15_000 });
+      const r3 = spawnSync('bash', ['-c', `${block}\necho "BASE_VAR: $BASE_VERSION"`], {
+        cwd: bare,
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: { ...process.env, BASE_BRANCH: 'main' },
+      });
+      expect(r3.status).toBe(0);
+      expect(r3.stdout).toContain('origin/main VERSION: unreadable');
+      expect(r3.stdout).toContain('BASE_VAR: \n');
+      expect(r3.stdout).toContain('branch HEAD VERSION: 1.0.0');
     } finally {
       rmSync(bare, { recursive: true, force: true });
     }
