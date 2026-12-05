@@ -29,13 +29,16 @@ Outside issues get a first reply within 48 hours and a recorded verdict within
 driven by a daily issue-intake sweep
 ([captain/templates/automation-issue-intake.md](../captain/templates/automation-issue-intake.md))
 alongside any active lane or controller pass. On Capy, schedule that template
-once a day with the automation tool so comments go out under `capy-ai[bot]`
-where a bot-identity tool covers the target and fall back to maintainer drafts
-where none does (never `gh issue comment` as the maintainer's personal account).
+once a day with the automation tool: comments post under `capy-ai[bot]` where a
+bot-identity tool covers the target (pull requests via `tools.pr.comment`), and
+for GitHub issues (where Capy has no bot-identity issue comment tool) the sweep
+leaves issue state and labels unchanged and writes both the comment draft and
+any proposed label or close actions into its report for the maintainer instead
+of closing or relabeling silently under the maintainer's personal account.
 Without Capy, run the same prompt from a daily cron or scheduled runner under a
 GitHub `Bot` account (when `gh api user --jq .type` does not print `Bot`, the
-sweep writes comment drafts in its report for the maintainer instead of posting
-as their personal account).
+sweep likewise leaves issue state and labels unchanged and puts both the
+comment drafts and proposed state changes in its report for the maintainer).
 
 ## The three states
 

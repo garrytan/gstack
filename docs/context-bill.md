@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,173 tok) | 89.0 KB (~21,839 tok) | ~2,729 tok | ~2,751 tok (`/review`) | 1.1 MB (~306,091 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 53 | 25.3 KB (~6,494 tok) | 1.1 MB (~276,703 tok) | ~4,462 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~436,535 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 63 | 33.8 KB (~8,667 tok) | 1.2 MB (~298,542 tok) | ~3,639 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~742,626 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 53 | 25.3 KB (~6,494 tok) | 1.1 MB (~276,703 tok) | ~4,462 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~436,806 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 63 | 33.8 KB (~8,667 tok) | 1.2 MB (~298,542 tok) | ~3,639 tok | ~18,815 tok (`/design-review`) | 2.8 MB (~742,897 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 52 opt-in skills omitted), cutting passive session-start frontmatter by ~6,423 tok (74%) vs all 63 shipped top-level skills (pack membership alone: 10 core vs 63 total is ~6,494 tok, 75%).
 
@@ -69,13 +69,13 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/design-shotgun` | opt-in | 1.1 KB (~277 tok) | 33.6 KB (~8,196 tok); +1.4 KB preamble | 48.2 KB (~12,022 tok); +2 sections | ~81,960 tok | ~204,900 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.7 KB (~7,991 tok); +1.4 KB preamble | 32.7 KB (~7,991 tok) | ~79,910 tok | ~199,775 tok | pending counted run |
 | `/codex` | opt-in | 395 B (~99 tok) | 32.0 KB (~7,800 tok); +1.4 KB preamble | 69.1 KB (~17,561 tok); +3 sections | ~78,000 tok | ~195,000 tok | pending counted run |
-| `/spec` | opt-in | 487 B (~122 tok) | 30.5 KB (~7,454 tok); +1.4 KB preamble | 61.5 KB (~15,581 tok); +1 section | ~74,540 tok | ~186,350 tok | pending counted run |
+| `/spec` | opt-in | 487 B (~122 tok) | 30.5 KB (~7,454 tok); +1.4 KB preamble | 62.5 KB (~15,833 tok); +1 section | ~74,540 tok | ~186,350 tok | pending counted run |
 | `/design-html` | opt-in | 449 B (~113 tok) | 30.1 KB (~7,341 tok); +1.4 KB preamble | 53.8 KB (~13,578 tok); +4 sections | ~73,410 tok | ~183,525 tok | pending counted run |
 | `/browse` | opt-in | 411 B (~103 tok) | 28.8 KB (~7,009 tok) | 46.9 KB (~11,765 tok); +1 section | ~70,090 tok | ~175,225 tok | pending counted run |
 | `/eval-plan` | opt-in | 487 B (~122 tok) | 27.9 KB (~6,811 tok); +1.4 KB preamble | 27.9 KB (~6,811 tok) | ~68,110 tok | ~170,275 tok | pending counted run |
 | `/land-and-deploy` | opt-in | 403 B (~101 tok) | 27.6 KB (~6,747 tok); +1.4 KB preamble | 89.4 KB (~22,957 tok); +4 sections | ~67,470 tok | ~168,675 tok | pending counted run |
 | `/canary` | opt-in | 368 B (~92 tok) | 27.0 KB (~6,588 tok); +1.4 KB preamble | 27.0 KB (~6,588 tok) | ~65,880 tok | ~164,700 tok | pending counted run |
-| `/captain` | opt-in | 513 B (~129 tok) | 26.7 KB (~6,510 tok); +1.4 KB preamble | 68.8 KB (~17,568 tok); +14 refs | ~65,100 tok | ~162,750 tok | pending counted run |
+| `/captain` | opt-in | 513 B (~129 tok) | 26.7 KB (~6,510 tok); +1.4 KB preamble | 68.8 KB (~17,587 tok); +14 refs | ~65,100 tok | ~162,750 tok | pending counted run |
 | `/benchmark` | opt-in | 402 B (~101 tok) | 25.6 KB (~6,217 tok) | 29.2 KB (~7,177 tok); +1 section | ~62,170 tok | ~155,425 tok | pending counted run |
 | `/gstack-upgrade` | opt-in | 285 B (~71 tok) | 23.5 KB (~5,726 tok) | 23.5 KB (~5,726 tok) | ~57,260 tok | ~143,150 tok | pending counted run |
 | `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,433 tok) | 22.3 KB (~5,433 tok) | ~54,330 tok | ~135,825 tok | pending counted run |

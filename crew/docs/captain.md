@@ -458,8 +458,11 @@ the risk classes in [review-policy.md](../../docs/review-policy.md)), spans a mu
 architectural rewrite, or introduces a one-way door (a default flip or trust-posture
 change). The controller names `--full` in the brief (for example
 `Plan: required (--full)`), and a lane that uncovers one of those triggers while reading
-the codebase escalates to `--full` on its own; lowering from `--full` back to
-`--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
+the codebase escalates to `--full` on its own; if a lean run is already initialized in
+`--out`, start a fresh `--out` directory with `--full` (passing `--full` to an existing
+lean `--out` continues that lean run because `gstack-autoplan next` applies `--full` only
+when creating a new `run.json`) and confirm the replacement run is full before accepting
+its gate. Lowering from `--full` back to `--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
 to `--full` when no kind is passed, pass `--kind feature` explicitly for routine features
 (or `--kind fix` for bug fixes; all-docs plans auto-detect `--docs-only`). When the
 problem statement, target user, or product direction is still open — an ambiguous request

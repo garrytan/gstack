@@ -194,6 +194,11 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
       expect(flat).toContain('GSTACK_CAPY=1');
       expect(flat).toContain('without calling `gh` to write');
       expect(flat).toContain('gh repo view');
+      expect(flat).toContain('GitLab-origin checkout');
+      expect(flat).toContain('Closes <owner>/<repo>#<number>');
+      expect(flat).toContain('Branch on `HOST_PUBLISH:` before');
+      expect(flat).toContain('public-repo exposure');
+      expect(flat).toContain('keep the same `GH_REPO=<owner>/<repo>` on any `--confirm <token>` rerun');
     }
   });
 });

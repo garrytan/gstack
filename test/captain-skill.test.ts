@@ -131,7 +131,17 @@ describe('/captain skill', () => {
     expect(read('captain/templates/plan-ask.md')).toContain('gstack-approvals import --autoplan');
     expect(read('captain/templates/automation-flaky-pass.md')).toContain('never merge');
     const intake = read('captain/templates/automation-issue-intake.md').replace(/\s+/g, ' ');
-    for (const s of ['48-hour', '7-day', 'capy-ai[bot]', 'gh api user --jq .type', 'never merge pull requests', 'park it instead']) {
+    for (const s of [
+      '48-hour',
+      '7-day',
+      'capy-ai[bot]',
+      'gh api user --jq .type',
+      'never merge pull requests',
+      'park it instead',
+      'new reporter activity after the last recorded verdict',
+      'never close or relabel an issue before its explanatory comment',
+      'Drafted for Maintainer',
+    ]) {
       expect(intake, s).toContain(s);
     }
     const triage = read('docs/triage.md').replace(/\s+/g, ' ');
@@ -150,6 +160,7 @@ describe('/captain skill', () => {
       'Plan: required (--full)',
       '/office-hours',
       '/plan-ceo-review',
+      'fresh `--out` directory with `--full`',
     ]) {
       expect(doc, s).toContain(s);
     }

@@ -585,7 +585,9 @@ features use `--kind feature` (pass it explicitly off Capy, where `next` default
 areas (money, auth, secrets, security boundaries, user data/storage/migrations, or
 merge/release gates), multi-area architectural rewrites, or one-way doors (default flips
 or trust-posture changes) — the controller sets `--full` in the brief and a lane that
-discovers a trigger escalates on its own. When the problem statement or product direction
+discovers a trigger escalates on its own (starting a fresh `--out` directory if a lean
+run already initialized `run.json`, since `next` reads `--full` only on a fresh `--out`,
+and verifying the replacement run is full before accepting its gate). When the problem statement or product direction
 is still open, run an interactive owner discussion (`/office-hours` or
 `/plan-ceo-review`) before writing a brief
 ([crew/docs/captain.md](../crew/docs/captain.md#plan-before-build)).

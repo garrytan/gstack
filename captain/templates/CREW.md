@@ -144,7 +144,7 @@ Homes are paths in the gstack checkout the lane checked at session start.
     re-pins under a written grant, S1 emergencies (broken install or upgrade, red main,
     a security bug) and fixes from an already-diagnosed, audited problem list. Any other
     bug fix is exempt too (`gstack-autoplan next --kind fix`, R65) and carries a repro on
-    current main or a failing test written first in the PR; a feature gets the lean run (`--kind feature`), escalating to `--full` for high-risk areas (money, auth, secrets, security, data/migrations, merge gates), multi-area architectural rewrites, or one-way doors (the controller sets it in the brief and a lane may escalate on its own). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
+    current main or a failing test written first in the PR; a feature gets the lean run (`--kind feature`), escalating to `--full` for high-risk areas (money, auth, secrets, security, data/migrations, merge gates), multi-area architectural rewrites, or one-way doors (the controller sets it in the brief and a lane may escalate on its own, starting a fresh `--out` directory if a lean run was already initialized). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
     `captain/templates/brief.md`.
 
 
