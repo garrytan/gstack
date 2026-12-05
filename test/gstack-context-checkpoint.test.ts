@@ -1198,4 +1198,102 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(day2Text).toContain('Update src/foo.ts');
     expect(day2Text).toContain('Update src/Foo.ts');
   }, 15_000);
+
+  test('branch reset + save carrying old-tip promises + fast-forward back to old tip still reports HEAD_MOVED (never HEAD_UNCHANGED)', () => {
+    const repo = initRepo('reset-ff-head-drift', { origin: 'https://github.com/acme/reset-ff.git', branch: 'main' });
+    const c1 = git(repo, 'rev-parse', 'HEAD');
+
+    fs.writeFileSync(path.join(repo, 'c2.txt'), 'commit 2\n');
+    git(repo, 'add', 'c2.txt');
+    git(repo, 'commit', '-m', 'commit 2');
+    const c2 = git(repo, 'rev-parse', 'HEAD');
+
+    // Save at c2 with promises
+    const s1 = runHelper(['save'], repo, {
+      input: '## Working on: Work at c2\n\n### Open Promises / Next Step\n1. Open. Run deploy check (target state checked)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(s1.status, s1.stderr).toBe(0);
+
+    // Reset branch back to c1, save a stub that carries c2's promises -> head: c1, carried_promises_head: c2
+    git(repo, 'reset', '--hard', c1);
+    const s2 = runHelper(['save'], repo, {
+      input: '## Working on: Stub at c1\n\n### Open Promises / Next Step\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(s2.status, s2.stderr).toBe(0);
+
+    // Fast-forward back to c2: saved_head (c1) != current_head (c2), even though carried_promises_head == c2
+    git(repo, 'merge', '--ff-only', c2);
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain('HEAD_STATUS: HEAD_MOVED 1');
+    expect(restored.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
+  }, 15_000);
+
+  test('indented sub-bullet or edited continuation in Reversals counts as a new reversal and prevents resurrecting superseded decisions', () => {
+    const repo = initRepo('indented-reversal', { origin: 'https://github.com/acme/indented-rev.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 decisions',
+        '',
+        '### Active Decisions',
+        '- Use SQLite for local cache.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Too heavy for single-node CLI',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Day 2 adds a new indented reversal sub-bullet under the existing reversal and replaces Active Decisions
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 reversal via sub-bullet',
+        '',
+        '### Active Decisions',
+        '- Use flat JSON files instead of SQLite.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Dropped Redis',
+        '  - Too heavy for single-node CLI',
+        '  - Also dropped SQLite in favor of flat JSON files',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('Use flat JSON files instead of SQLite.');
+    expect(day2Text).not.toContain('Use SQLite for local cache.');
+  }, 15_000);
+
+  test('same-HEAD carry still persists carried_promises_head to close stamp race', () => {
+    const repo = initRepo('persist-same-head-carry', { origin: 'https://github.com/acme/same-head-carry.git', branch: 'main' });
+    const head1 = git(repo, 'rev-parse', 'HEAD');
+
+    const day1 = runHelper(['save'], repo, {
+      input: '## Working on: Day 1\n\n### Open Promises / Next Step\n1. Open. Verify staging metrics\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    const day2 = runHelper(['save'], repo, {
+      input: '## Working on: Day 2 stub\n\n### Open Promises / Next Step\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day2File, 'utf-8')).toContain(`carried_promises_head: ${head1}`);
+
+    // Same-HEAD restore still reports HEAD_UNCHANGED
+    const r = runHelper(['restore'], repo);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('HEAD_STATUS: HEAD_UNCHANGED');
+  }, 15_000);
 });
