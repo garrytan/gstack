@@ -10,6 +10,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { ruledOn } from '../lib/gate-dispositions';
+import { unruledOpenBlockers } from '../lib/ship-receipt';
 import { READ_ONLY_RETRY, renderBrief, sectionTexts } from '../lib/review-brief';
 import { bindReview, captureReviewStart, reviewFreshness } from '../lib/review-evidence';
 import { checklistFile, resolveLegacyChecklistPath } from '../lib/review-pass';
@@ -405,7 +407,14 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       const repo = path.join(tmpDir, 'repo');
       const state = path.join(tmpDir, 'state');
       fs.mkdirSync(repo, { recursive: true });
-      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_HOME: state, GSTACK_PROJECT_SLUG: 'alias-fixture' };
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        GSTACK_STATE_ROOT: state,
+        GSTACK_HOME: state,
+        GSTACK_STATE_DIR: state,
+        GSTACK_PROJECT_SLUG: 'alias-fixture',
+      };
+      delete env.CLAUDE_PLUGIN_DATA;
       const run = (cmd: string, args: string[], cwd = repo) => {
         const r = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', timeout: 30_000 });
         if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed (${r.status}): ${r.stderr || r.stdout}`);
@@ -507,6 +516,73 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       expect(text, rel).toContain('edge-case-audit');
       expect(text, rel).toContain('adversarial-review');
+    }
+  });
+
+  test('ruledOn and unruledOpenBlockers match legacy :red-team and neutral :cross-cutting rulings symmetrically', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ruled-alias-'));
+    try {
+      const git = (args: string[]) => {
+        const r = spawnSync('git', args, { cwd: tmpDir, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      git(['init', '-b', 'main']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(tmpDir, 'app.ts'), 'export const v = 1;\n');
+      git(['add', 'app.ts']);
+      git(['commit', '-m', 'seed']);
+      const head = git(['rev-parse', 'HEAD']);
+
+      const legacyNote = { finding: 'app.ts:1:red-team', head, by: 'Owner', reason: 'accepted', at: '2026-12-05T00:00:00Z', approval: 'a-1' };
+      const neutralNote = { finding: 'app.ts:1:cross-cutting', head, by: 'Owner', reason: 'accepted', at: '2026-12-05T00:00:00Z', approval: 'a-2' };
+
+      const rowNeutral = { commit_full: head, range_base: null, findings: [{ fingerprint: 'app.ts:1:cross-cutting', action: 'open' }] };
+      const rowLegacy = { commit_full: head, range_base: null, findings: [{ fingerprint: 'app.ts:1:red-team', action: 'open' }] };
+      const rowOtherLine = { commit_full: head, range_base: null, findings: [{ fingerprint: 'app.ts:2:cross-cutting', action: 'open' }] };
+      const rowOtherCat = { commit_full: head, range_base: null, findings: [{ fingerprint: 'app.ts:1:security', action: 'open' }] };
+
+      expect(ruledOn(tmpDir, rowNeutral, [legacyNote]).map((n) => n.finding)).toEqual(['app.ts:1:cross-cutting']);
+      expect(ruledOn(tmpDir, rowLegacy, [neutralNote]).map((n) => n.finding)).toEqual(['app.ts:1:red-team']);
+      expect(ruledOn(tmpDir, rowOtherLine, [legacyNote])).toEqual([]);
+      expect(ruledOn(tmpDir, rowOtherCat, [legacyNote])).toEqual([]);
+
+      expect(unruledOpenBlockers({ open: [{ id: 'p2/cross-cutting#1', fingerprint: 'app.ts:1:cross-cutting' }] }, [legacyNote])).toEqual([]);
+      expect(unruledOpenBlockers({ open: [{ id: 'p2/red-team#1', fingerprint: 'app.ts:1:red-team' }] }, [neutralNote])).toEqual([]);
+      expect(unruledOpenBlockers({ open: [{ id: 'p2/security#1', fingerprint: 'app.ts:1:security' }] }, [legacyNote])).toEqual(['p2/security#1']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('bin/gstack-specialist-stats merges legacy red-team and cross-cutting history', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stats-alias-'));
+    try {
+      const repo = path.join(tmpDir, 'repo');
+      const state = path.join(tmpDir, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GSTACK_STATE_DIR: state };
+      delete env.CLAUDE_PLUGIN_DATA;
+      const rInit = spawnSync('git', ['init', '-q'], { cwd: repo, env, timeout: 30_000 });
+      expect(rInit.status).toBe(0);
+      const slugOut = spawnSync(path.join(ROOT, 'bin/gstack-slug'), [], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 }).stdout;
+      const slug = slugOut.match(/^SLUG=(.+)$/m)![1]!;
+      const dir = path.join(state, 'projects', slug);
+      fs.mkdirSync(dir, { recursive: true });
+      const rows = [
+        ...Array(10).fill(JSON.stringify({ specialists: { 'red-team': { dispatched: true, findings: 0 } } })),
+        JSON.stringify({ specialists: { 'cross-cutting': { dispatched: true, findings: 1 } } }),
+      ];
+      fs.writeFileSync(path.join(dir, 'main-reviews.jsonl'), rows.join('\n') + '\n');
+      const out = spawnSync(path.join(ROOT, 'bin/gstack-specialist-stats'), [], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout).toContain('SPECIALIST_STATS: 11 reviews analyzed');
+      expect(out.stdout).toContain('cross-cutting: 11/11 dispatched, 1 findings (9%)');
+      expect(out.stdout).not.toContain('red-team:');
+      expect(out.stdout).not.toContain('GATE_CANDIDATE');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
