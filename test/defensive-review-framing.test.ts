@@ -25,7 +25,7 @@ describe('defensive-security framing reaches every adversarial dispatch', () => 
     const adversarial = fs.readFileSync(path.join(ROOT, skill, 'sections', 'adversarial.md'), 'utf-8');
 
     test(`${skill}: adversarial subagent keeps the framing and fixture summary mode`, () => {
-      const prompt = between(adversarial, 'Subagent prompt:', 'Think like an attacker');
+      const prompt = between(adversarial, 'Subagent prompt:', 'Review as a defensive-security and chaos engineer');
       expect(prompt).toContain(DEFENSIVE_REVIEW_FRAMING);
       expect(prompt).toContain(fixtureSummaryMode(skill === 'ship'));
     });

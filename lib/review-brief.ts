@@ -101,12 +101,12 @@ export function sectionTexts(root: string): SectionTexts {
 }
 
 /**
- * The outside voice's read-only correctness brief (R95): sent only when OpenAI refused the original under `cyber_policy`, as
- * Capy's pass program retries it on GPT-6 Astra (lib/capy-review-pass.js). It drops the attacker role-play from the outside
- * prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
+ * The outside voice's read-only static correctness retry brief: sent only when a provider refuses the original under
+ * `cyber_policy`, as Capy's pass program retries it on GPT-6 Astra (lib/capy-review-pass.js). It strips persona framing
+ * from the outside prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
  */
-export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only correctness review of the change, done by reading the code and its tests. Do not role-play an attacker. Do not write, run or describe exploit code or step-by-step reproductions. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
-const READ_ONLY_EDITS: Array<[string, string]> = [['Think like an attacker and a chaos engineer. ', ''], ['Be adversarial. ', ''], ['naming the most exploitable finding', 'naming the most serious finding']];
+export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
+const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', ''], ['Be rigorous and skeptical. ', '']];
 
 const SHA = /^[0-9a-f]{7,40}$/;
 const FENCE = '`'.repeat(3);

@@ -625,7 +625,7 @@ test('testing specialist treats negative assertions as decisions and catches one
 });
 
 test('security specialist checks authorization paths a route-guard read misses', () => {
-  const auth = compact(between(readFileSync(join(root, 'review/specialists/security.md'), 'utf8'), '### Auth & Authorization Bypass', '\n### '));
+  const auth = compact(between(readFileSync(join(root, 'review/specialists/security.md'), 'utf8'), '### Auth & Authorization Boundary Enforcement', '\n### '));
   expectMentions(auth, [
     ['error', 'renderer', 'outside', 'guard'],
     ['ownership', 'role', 'downgrade'],

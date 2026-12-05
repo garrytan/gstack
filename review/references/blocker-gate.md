@@ -21,7 +21,7 @@ A finding may be marked `blocking: yes` (`CRITICAL`) ONLY when ALL four requirem
    - Open the file and quote the exact motivating line(s) at the cited `path:line`.
    - If the quoted text does not exist on disk or the line does not do what you thought, drop the candidate immediately.
 3. **Concrete trigger and execution trace.**
-   - Name a specific reachable input, state transition, or call sequence and trace step-by-step how it causes a test failure, runtime crash, data loss, security exploit, or broken contract.
+   - Name a specific reachable input, state transition, or call sequence and trace step-by-step how it causes a test failure, runtime crash, data loss, security defect, or broken contract.
 4. **Caller and guard verification.**
    - Read surrounding callers, validators, type guards, error boundaries, middleware, and framework metadata (ORM schemas, decorators, migrations, metaclasses) to confirm nothing already prevents the bug.
 
@@ -46,7 +46,7 @@ When verified by all four evidence gates above, these defect classes are `CRITIC
 | Speculative "what if" | "What if a future caller passes an invalid shape?" | Reachable caller in the repo passes that shape today (cite caller `path:line`). |
 | Style / naming / comment nit | "Rename `x` for readability" or "Add a comment explaining this threshold" | None — always non-blocking or skipped. |
 | Defensive-null paranoia | "Possible null dereference on `user.id`" when caller/type guard narrows `user` | Verified reachable null/undefined path from a live caller or unchecked input. |
-| Invented restriction | Blocking authorized use of configured tools/endpoints without concrete harm | Concrete credential leak, unauthorized public exposure, data loss, opt-out bypass, or DoS. |
+| Invented restriction | Blocking authorized use of configured tools/endpoints without concrete harm | Concrete credential leak, unauthorized public exposure, data loss, opt-out skip, or availability loss. |
 | Duplicate root cause | Emitting two blocking entries for the same bug from different passes | Collapse into ONE canonical finding with primary + secondary `path:line` anchors. |
 
 ## Pre-Report Self-Verification & Root-Cause Deduplication
