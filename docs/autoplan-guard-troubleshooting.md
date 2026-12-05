@@ -299,7 +299,8 @@ The hook failed unexpectedly. Restore the installation (`./setup`).
 <a id="foreign-install"></a>
 ### `foreign_install`
 The phase file belongs to another gstack installation than the hook. Restore
-this installation (`./setup`).
+this installation (`./setup`). When the requested section path does not exist,
+the denial instead names this installation's section file; read that path.
 
 ## Transient denials
 

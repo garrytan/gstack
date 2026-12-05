@@ -127,15 +127,19 @@ function driver(file: unknown, cwd: string, root: string): Phase | undefined {
   const phase = phaseName(file, cwd);
   if (!phase) return;
   const requested = requestedPath(cwd, file as string), base = path.basename(requested);
-  const canonical = path.join(root, 'autoplan', 'sections', base), actual = fs.realpathSync(requested);
-  if (samePath(fs.realpathSync(canonical), canonical)) {
-    if (samePath(actual, canonical)) return phase;
+  const canonical = path.join(root, 'autoplan', 'sections', base);
+  const real = (p: string): { path?: string; code?: string } => { try { return { path: fs.realpathSync(p) }; } catch (e) { return { code: (e as NodeJS.ErrnoException)?.code }; } };
+  const canonicalReal = real(canonical), actual = real(requested);
+  if (canonicalReal.path && samePath(canonicalReal.path, canonical)) {
+    if (actual.path && samePath(actual.path, canonical)) return phase;
     // setup serves the gbrain :user render (#2569) from exactly one render root,
     // whose section links point back into it. That render is this installation
     // only at its exact path and only with the install's bytes after that rewrite.
     const render = userRenderRoot();
-    if (render && samePath(actual, path.join(render, 'autoplan', 'sections', base)) &&
-        read(actual) === renderSectionBase(read(canonical), render)) return phase;
+    if (actual.path && render && samePath(actual.path, path.join(render, 'autoplan', 'sections', base)) &&
+        read(actual.path) === renderSectionBase(read(canonical), render)) return phase;
+    if (actual.code === 'ENOENT' || actual.code === 'ENOTDIR')
+      return fail('foreign_install', { cause: `the requested path ${requested} does not exist; read this installation's section file at ${canonical}` });
   }
   return fail('foreign_install');
 }

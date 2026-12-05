@@ -1321,10 +1321,14 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       const stop = () => {
         if (done || failed) return;
         failed = true;
+        clearTimeout(timer);
         killProcessGroup(child, 'SIGKILL');
         reaper = setTimeout(() => finish(null), 100);
       };
-      const timer = setTimeout(() => { if (!closed) errors.add('browser identity probe did not complete'); stop(); }, Math.max(1, Math.min(remaining, forced ? Infinity : forceAt - performance.now())));
+      const timer = setTimeout(() => {
+        if (!closed) errors.add('browser identity probe did not complete');
+        stop();
+      }, Math.max(1, Math.min(remaining, forced ? Infinity : forceAt - performance.now())));
       capture.abort.signal.addEventListener('abort', stop, { once: true });
       child.once('error', () => { failed = true; finish(null); });
       child.once('close', finish);
@@ -1350,19 +1354,22 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     errors.add(error instanceof BrowserCleanupError ? error.message : 'browser ownership unavailable');
   };
 
-  const inspectLinux = (pid: number): Omit<Identity, 'daemon' | 'root'> | null => {
+  const LINUX_PF_EXITING = 0x4;
+  type Inspected = Omit<Identity, 'daemon' | 'root'> & { exiting?: boolean };
+  const inspectLinux = (pid: number): Inspected | null => {
     try {
       const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       const fields = raw.slice(raw.lastIndexOf(') ') + 2).trim().split(/\s+/);
       if (!/^\d+$/.test(fields[19] ?? '')) throw new BrowserCleanupError('process start identity unavailable');
+      const flags = /^\d+$/.test(fields[6] ?? '') ? Number(fields[6]) : 0;
       return fields[0] === 'Z' || fields[0] === 'X' ? null
-        : { pid, parent: Number(fields[1]), start: fields[19] };
+        : { pid, parent: Number(fields[1]), start: fields[19], exiting: (flags & LINUX_PF_EXITING) !== 0 };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ESRCH') return null;
       throw error;
     }
   };
-  const inspect = async (capture: Capture, pid: number): Promise<Omit<Identity, 'daemon' | 'root'> | null> => {
+  const inspect = async (capture: Capture, pid: number): Promise<Inspected | null> => {
     check(capture);
     if (!Number.isSafeInteger(pid) || pid <= 1) throw new BrowserCleanupError('invalid process identity');
     if (process.platform === 'linux') return inspectLinux(pid);
@@ -1472,7 +1479,12 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
         const current = await inspect(operation, state.pid);
         if (current) {
           if (!await bound(operation, current.pid)) {
-            if (!await inspect(operation, current.pid)) return;
+            const after = await inspect(operation, current.pid);
+            const known = identities.get(current.pid);
+            if (!after || (known?.root && known.start === current.start && after.start === current.start && after.exiting)) {
+              ready = false;
+              return;
+            }
             throw new BrowserCleanupError('daemon is not bound to this shard');
           }
           remember(operation, { ...current, daemon: current.pid, root: true });
@@ -1523,7 +1535,11 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
         if (!await live(operation, identity)) continue;
         if (identity.root) {
           if (!await bound(operation, identity.pid)) {
-            if (!await live(operation, identity)) continue;
+            const after = await inspect(operation, identity.pid);
+            check(operation);
+            if (!after) continue;
+            if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); continue; }
+            if (after.exiting) continue;
             throw new BrowserCleanupError('daemon environment changed before termination');
           }
           if (!await live(operation, identity)) continue;
@@ -1550,7 +1566,10 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
         if (!current) continue;
         if (current.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
         if (identity.root && !boundLinux(identity.pid)) {
-          if (!inspectLinux(identity.pid)) continue;
+          const after = inspectLinux(identity.pid);
+          if (!after) continue;
+          if (after.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
+          if (after.exiting) continue;
           throw new BrowserCleanupError('daemon environment changed before termination');
         }
         if (inspectLinux(identity.pid)?.start === identity.start) process.kill(identity.pid, 'SIGKILL');
@@ -1588,7 +1607,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     if (!cancellation) {
       cancellation = true;
       stopping = true;
-      deadline = Math.min(deadline, performance.now() + 5500);
+      deadline = Math.min(deadline, performance.now() + 5800);
       forceAt = Math.min(forceAt, performance.now() + 5000);
       active?.abort.abort();
     }
@@ -1626,7 +1645,8 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
           enqueue();
           if (pending) await pending;
           if (observed && !alive) break;
-          await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline - performance.now()))));
+          const nextBound = forced ? deadline : Math.min(forceAt, deadline);
+          await new Promise(resolve => setTimeout(resolve, Math.min(forced ? 10 : 50, Math.max(0, nextBound - performance.now()))));
         }
       } catch {
         errors.add('owned browser settlement could not be verified');

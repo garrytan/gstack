@@ -32,7 +32,10 @@ export function ceoSplitOptionAction(label: string): 'include' | 'defer' | 'cut'
 export function ceoSplitCandidate(question: NativeQuestion): string | null {
   if (question.multiSelect || question.options.length < 3 || question.options.length > 4) return null;
   const header = question.header.trim();
-  const lead = question.question.split(/\r?\n/, 1)[0]!;
+  const firstLine = question.question.split(/\r?\n/, 1)[0]!;
+  const inlineContext = /\?\s+(?:Project(?:\/branch\/task)?|Branch|Task|Context|ELI10|Stakes|Recommendation|Pros\s*\/\s*cons|Note):/i.exec(firstLine);
+  const lead = inlineContext && firstLine.indexOf('?', inlineContext.index + 1) === -1
+    ? firstLine.slice(0, inlineContext.index + 1) : firstLine;
   const ids = new Set([...`${header}\n${lead}`.matchAll(/\bE([1-9]\d*)\b/g)].map(match => Number(match[1])));
   if (ids.size !== 1) return null;
   const [id] = ids as Set<number>;
