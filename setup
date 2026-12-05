@@ -2536,9 +2536,12 @@ ensure_emoji_font() {
     echo "Installing color-emoji font (fonts-noto-color-emoji) so make-pdf emoji render (set GSTACK_SKIP_FONTS=1 to skip)..."
     DEBIAN_FRONTEND=noninteractive timeout 30 $sudo apt-get update -qq >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive timeout 120 $sudo apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1 || return 1
-  elif command -v zypper >/dev/null 2>&1; then
-    # Check zypper before dnf: openSUSE ships dnf5 (/usr/bin/dnf), which would
-    # otherwise try the Fedora package name and fail.
+  elif command -v zypper >/dev/null 2>&1 && {
+    ! command -v dnf >/dev/null 2>&1 || grep -qiE '^(ID|ID_LIKE)=.*(suse|sles|sled)' -- "${GSTACK_OS_RELEASE:-/etc/os-release}" 2>/dev/null
+  }; then
+    # Prefer zypper over dnf on SUSE/openSUSE (openSUSE ships dnf5 at /usr/bin/dnf,
+    # which would try the Fedora package name and fail), while keeping dnf on
+    # non-SUSE hosts like Fedora that happen to have zypper installed.
     echo "Installing color-emoji font (google-noto-coloremoji-fonts)..."
     timeout 120 $sudo zypper --non-interactive install google-noto-coloremoji-fonts </dev/null >/dev/null 2>&1 || return 1
   elif command -v dnf >/dev/null 2>&1; then

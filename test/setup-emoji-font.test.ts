@@ -70,8 +70,8 @@ describe('setup: ensure_emoji_font static invariants', () => {
   });
 
   test('checks zypper before dnf because openSUSE also ships dnf5', () => {
-    expect(helper.indexOf('command -v zypper')).toBeGreaterThanOrEqual(0);
-    expect(helper.indexOf('command -v zypper')).toBeLessThan(helper.indexOf('command -v dnf'));
+    expect(helper.indexOf('elif command -v zypper')).toBeGreaterThanOrEqual(0);
+    expect(helper.indexOf('elif command -v zypper')).toBeLessThan(helper.indexOf('elif command -v dnf'));
   });
 
   test('manual fallback hint includes SLES/openSUSE zypper command', () => {
@@ -148,7 +148,7 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
         'echo "INSTALLED=$EMOJI_FONT_INSTALLED"',
       ].join('\n');
 
-      const result = runBashScript(script, { timeout: 10000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      const result = runBashScript(script, { timeout: 10000, env: { ...process.env, GSTACK_SKIP_FONTS: '0', PATH: `${bin}:${process.env.PATH}` } });
       const out = result.stdout ?? '';
       return {
         exit: Number((out.match(/EXIT=(\d+)/) ?? [])[1] ?? -1),
@@ -177,11 +177,17 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
     expect(r.installInstalled).toBe('1');
   });
 
-  function runOpenSuseHelper(opts: { fcMatchOutput?: string; zypperExit?: number; withDnf?: boolean } = {}): {
+  function runPackageManagerHelper(opts: {
+    fcMatchOutput?: string;
+    osRelease?: string | null;
+    zypperExit?: number;
+    withZypper?: boolean;
+    withDnf?: boolean;
+  } = {}): {
     exit: number;
     installInstalled: string;
     zypperArgs: string[] | null;
-    dnfCalled: boolean;
+    dnfArgs: string[] | null;
     fcCacheCalled: boolean;
     stderr: string;
   } {
@@ -190,8 +196,12 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
       const bin = path.join(tmp, 'bin');
       fs.mkdirSync(bin);
       const sentinelZypper = path.join(tmp, 'zypper-args');
-      const sentinelDnf = path.join(tmp, 'dnf-called');
+      const sentinelDnf = path.join(tmp, 'dnf-args');
       const sentinelCache = path.join(tmp, 'fc-cache-called');
+      const osReleasePath = path.join(tmp, 'os-release');
+      if (opts.osRelease != null) {
+        fs.writeFileSync(osReleasePath, opts.osRelease);
+      }
 
       const bashBin = Bun.which('bash') ?? '/bin/bash';
       const grepBin = Bun.which('grep') ?? '/usr/bin/grep';
@@ -205,9 +215,11 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
       };
       stub('uname', 'echo Linux');
       stub('fc-match', `printf '%s\\n' ${JSON.stringify(opts.fcMatchOutput ?? 'LastResort\tFalse')}`);
-      stub('zypper', `printf '%s\\n' "$@" > ${JSON.stringify(sentinelZypper)}; exit ${opts.zypperExit ?? 0}`);
+      if (opts.withZypper !== false) {
+        stub('zypper', `printf '%s\\n' "$@" > ${JSON.stringify(sentinelZypper)}; exit ${opts.zypperExit ?? 0}`);
+      }
       if (opts.withDnf !== false) {
-        stub('dnf', `printf 'called\\n' > ${JSON.stringify(sentinelDnf)}; exit 0`);
+        stub('dnf', `printf '%s\\n' "$@" > ${JSON.stringify(sentinelDnf)}; exit 0`);
       }
       stub('fc-cache', `printf 'called\\n' > ${JSON.stringify(sentinelCache)}; exit 0`);
       stub('sudo', '[ "$1" = "-n" ] || exit 99; shift; "$@"');
@@ -226,8 +238,17 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
         'echo "INSTALLED=$EMOJI_FONT_INSTALLED"',
       ].join('\n');
 
-      // Isolated PATH ensures host apt-get/dnf never shadow the openSUSE stubs.
-      const result = runBashScript(script, { timeout: 10000, env: { ...process.env, PATH: bin } });
+      // Isolated PATH, explicit GSTACK_SKIP_FONTS=0, and controlled os-release
+      // ensure ambient host tools/env never shadow the fixture stubs.
+      const result = runBashScript(script, {
+        timeout: 10000,
+        env: {
+          ...process.env,
+          GSTACK_SKIP_FONTS: '0',
+          GSTACK_OS_RELEASE: osReleasePath,
+          PATH: bin,
+        },
+      });
       const out = result.stdout ?? '';
       return {
         exit: Number((out.match(/EXIT=(\d+)/) ?? [])[1] ?? -1),
@@ -235,7 +256,9 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
         zypperArgs: fs.existsSync(sentinelZypper)
           ? fs.readFileSync(sentinelZypper, 'utf-8').trim().split('\n').filter(Boolean)
           : null,
-        dnfCalled: fs.existsSync(sentinelDnf),
+        dnfArgs: fs.existsSync(sentinelDnf)
+          ? fs.readFileSync(sentinelDnf, 'utf-8').trim().split('\n').filter(Boolean)
+          : null,
         fcCacheCalled: fs.existsSync(sentinelCache),
         stderr: result.stderr ?? '',
       };
@@ -245,19 +268,54 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
   }
 
   test('uses zypper before dnf on openSUSE when both are on PATH', () => {
-    const r = runOpenSuseHelper({ withDnf: true });
+    const r = runPackageManagerHelper({
+      osRelease: 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
+      withZypper: true,
+      withDnf: true,
+    });
     expect(r.exit).toBe(0);
     expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
-    expect(r.dnfCalled).toBe(false);
+    expect(r.dnfArgs).toBeNull();
     expect(r.fcCacheCalled).toBe(true);
     expect(r.installInstalled).toBe('1');
   });
 
-  test('returns 1 cleanly when zypper fails without falling through to dnf or fc-cache', () => {
-    const r = runOpenSuseHelper({ zypperExit: 104, withDnf: true });
+  test('keeps dnf on Fedora when both zypper and dnf are on PATH', () => {
+    const r = runPackageManagerHelper({
+      osRelease: 'ID=fedora\nVERSION_ID=41\n',
+      withZypper: true,
+      withDnf: true,
+    });
+    expect(r.exit).toBe(0);
+    expect(r.zypperArgs).toBeNull();
+    expect(r.dnfArgs).toEqual(['install', '-y', 'google-noto-color-emoji-fonts']);
+    expect(r.fcCacheCalled).toBe(true);
+    expect(r.installInstalled).toBe('1');
+  });
+
+  test('uses zypper when dnf is absent even without os-release', () => {
+    const r = runPackageManagerHelper({
+      osRelease: null,
+      withZypper: true,
+      withDnf: false,
+    });
+    expect(r.exit).toBe(0);
+    expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
+    expect(r.dnfArgs).toBeNull();
+    expect(r.fcCacheCalled).toBe(true);
+    expect(r.installInstalled).toBe('1');
+  });
+
+  test('returns 1 cleanly when zypper fails on openSUSE without falling through to dnf or fc-cache', () => {
+    const r = runPackageManagerHelper({
+      osRelease: 'ID="opensuse-leap"\nID_LIKE="suse opensuse"\n',
+      zypperExit: 104,
+      withZypper: true,
+      withDnf: true,
+    });
     expect(r.exit).toBe(1);
     expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
-    expect(r.dnfCalled).toBe(false);
+    expect(r.dnfArgs).toBeNull();
     expect(r.fcCacheCalled).toBe(false);
     expect(r.installInstalled).toBe('0');
   });
