@@ -40,51 +40,6 @@ REPO_ROOT=$(git rev-parse --show-toplevel)
 CLAUDE_MD="$REPO_ROOT/CLAUDE.md"
 GENERATED=()
 
-emit_check_gstack_cjs() {
-  cat << 'HOOK_EOF'
-'use strict';
-// Block skill usage when gstack is not installed globally.
-//
-// Resolve the install root the way gstack skill preambles do: the GSTACK_ROOT
-// env var first, then every host's global install location, then the migrated
-// repo location. Block only when NONE exist (#2500 — hardcoding
-// ~/.claude/skills/gstack false-blocked Codex-host and migrated-repo installs).
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
-const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-const roots = [process.env.GSTACK_ROOT || ''].concat([
-  '.claude/skills/gstack', '.codex/skills/gstack', '.factory/skills/gstack', '.kiro/skills/gstack',
-  '.config/opencode/skills/gstack', '.slate/skills/gstack', '.cursor/skills/gstack', '.openclaw/skills/gstack',
-  '.hermes/skills/gstack', '.gbrain/skills/gstack', '.copilot/skills/gstack', '.gemini/antigravity-cli/skills/gstack', '.gemini/skills/gstack', '.gstack/repos/gstack',
-].map((rel) => path.join(home, rel)));
-const gstackRoot = roots.find((root) => {
-  try { return root !== '' && fs.statSync(path.join(root, 'bin')).isDirectory(); } catch { return false; }
-});
-
-if (gstackRoot) {
-  process.stdout.write('{}\n');
-} else {
-  process.stderr.write(`BLOCKED: gstack is not installed globally.
-
-gstack is required for AI-assisted work in this repo.
-
-Install it:
-  git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
-  cd ~/.claude/skills/gstack && ./setup --team
-
-Then restart your AI coding tool.
-`);
-  // Exit 2 denies on Claude Code (#2413) and on Copilot CLI, which treats a
-  // preToolUse exit 2 as deny (#2229).
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-    permissionDecisionReason: 'gstack is required but not installed. See stderr for install instructions.' } }) + '\n');
-  process.exitCode = 2;
-}
-HOOK_EOF
-}
-
 # ── Migrate vendored copy if present ──────────────────────────
 
 if [ -d "$REPO_ROOT/.claude/skills/gstack" ] && [ ! -L "$REPO_ROOT/.claude/skills/gstack" ]; then
@@ -165,9 +120,17 @@ if [ "$MODE" = "optional" ]; then
   fi
   if [ "$REMOVED_CHECK_GSTACK_REG" = 1 ]; then
     if [ -f "$OPT_HOOKS_DIR/check-gstack.cjs" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.cjs" ]; then
-      EXPECTED_HOOK_HASH=$(emit_check_gstack_cjs | git -C "$REPO_ROOT" hash-object --stdin)
-      ACTUAL_HOOK_HASH=$(git -C "$REPO_ROOT" hash-object -- "$OPT_HOOKS_DIR/check-gstack.cjs")
-      if [ "$ACTUAL_HOOK_HASH" = "$EXPECTED_HOOK_HASH" ]; then
+      if GSTACK_TEAM_INIT_SRC="${BASH_SOURCE[0]}" GSTACK_HOOK_FILE="$OPT_HOOKS_DIR/check-gstack.cjs" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+        const fs = require("fs");
+        const src = fs.readFileSync(process.env.GSTACK_TEAM_INIT_SRC, "utf8");
+        const endTok = "HOOK" + "_EOF";
+        const startMark = "cat > " + String.fromCharCode(34) + "$HOOKS_DIR/check-gstack.cjs" + String.fromCharCode(34) + " << " + String.fromCharCode(39) + endTok + String.fromCharCode(39) + "\n";
+        const i = src.indexOf(startMark);
+        const j = i >= 0 ? src.indexOf("\n" + endTok + "\n", i) : -1;
+        const expected = (i >= 0 && j > i) ? src.slice(i + startMark.length, j + 1) : "";
+        const actual = fs.readFileSync(process.env.GSTACK_HOOK_FILE, "utf8");
+        process.exit(expected !== "" && actual === expected ? 0 : 1);
+      '; then
         git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/check-gstack.cjs" >/dev/null 2>&1 \
           && GENERATED+=(".claude/hooks/check-gstack.cjs")
         rm -f "$OPT_HOOKS_DIR/check-gstack.cjs"
@@ -398,7 +361,48 @@ if [ "$MODE" = "required" ]; then
   # CLAUDE_PROJECT_DIR through process.env. `.cjs` keeps a project's
   # package.json "type" from changing how node loads it.
   mkdir -p "$HOOKS_DIR"
-  emit_check_gstack_cjs > "$HOOKS_DIR/check-gstack.cjs"
+  cat > "$HOOKS_DIR/check-gstack.cjs" << 'HOOK_EOF'
+'use strict';
+// Block skill usage when gstack is not installed globally.
+//
+// Resolve the install root the way gstack skill preambles do: the GSTACK_ROOT
+// env var first, then every host's global install location, then the migrated
+// repo location. Block only when NONE exist (#2500 — hardcoding
+// ~/.claude/skills/gstack false-blocked Codex-host and migrated-repo installs).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const roots = [process.env.GSTACK_ROOT || ''].concat([
+  '.claude/skills/gstack', '.codex/skills/gstack', '.factory/skills/gstack', '.kiro/skills/gstack',
+  '.config/opencode/skills/gstack', '.slate/skills/gstack', '.cursor/skills/gstack', '.openclaw/skills/gstack',
+  '.hermes/skills/gstack', '.gbrain/skills/gstack', '.copilot/skills/gstack', '.gemini/antigravity-cli/skills/gstack', '.gemini/skills/gstack', '.gstack/repos/gstack',
+].map((rel) => path.join(home, rel)));
+const gstackRoot = roots.find((root) => {
+  try { return root !== '' && fs.statSync(path.join(root, 'bin')).isDirectory(); } catch { return false; }
+});
+
+if (gstackRoot) {
+  process.stdout.write('{}\n');
+} else {
+  process.stderr.write(`BLOCKED: gstack is not installed globally.
+
+gstack is required for AI-assisted work in this repo.
+
+Install it:
+  git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+  cd ~/.claude/skills/gstack && ./setup --team
+
+Then restart your AI coding tool.
+`);
+  // Exit 2 denies on Claude Code (#2413) and on Copilot CLI, which treats a
+  // preToolUse exit 2 as deny (#2229).
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+    permissionDecisionReason: 'gstack is required but not installed. See stderr for install instructions.' } }) + '\n');
+  process.exitCode = 2;
+}
+HOOK_EOF
   chmod +x "$HOOKS_DIR/check-gstack.cjs"
   GENERATED+=(".claude/hooks/check-gstack.cjs")
   echo "  + .claude/hooks/check-gstack.cjs — enforcement hook"
