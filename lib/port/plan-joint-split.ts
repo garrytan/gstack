@@ -5,6 +5,7 @@ import type { ChangedSymbolInfo } from './name-deps-symbols';
 import {
   buildGitUnifiedPatch,
   collectDeclaredNames,
+  findMovedDeclarationEdits,
   computeGitBlobOid,
   countTextLines,
   decomposeFileEdits,
@@ -54,6 +55,7 @@ interface JointFile {
   memberProviders: Map<string, string[]>;
   newDeclared: Map<string, string[]>;
   resOldDeclared: Set<string>;
+  moveMates: Map<string, Set<string>>;
   bindings: JointBinding[];
   starTargets: string[];
   resNewBound: Set<string>;
@@ -229,7 +231,7 @@ function buildJointFile(
   const jf: JointFile = {
     path, unitId, entry, isNewFile, baseText, trunkText, decomposed,
     nodes: [], lazyImports: [], exportProviders: new Map(), memberProviders: new Map(),
-    newDeclared: new Map(), resOldDeclared: new Set(), resNewBound: new Set(),
+    newDeclared: new Map(), resOldDeclared: new Set(), moveMates: new Map(), resNewBound: new Set(),
     importBinders: new Map(), importRemovers: new Map(), removedPairs: [],
     ...collectSccBindings(trunkClean, path, sccFiles, ctx.treePaths),
   };
@@ -286,7 +288,21 @@ function buildJointFile(
       if (!baseBound.has(name) && !lazyBound.has(name) && !jf.importBinders.has(name)) jf.resNewBound.add(name);
     }
   }
+  linkMovedDeclarations(jf);
   return jf;
+}
+
+function linkMovedDeclarations(jf: JointFile): void {
+  const keyOfEdit = new Map<number, string>();
+  for (const n of jf.nodes) for (const id of n.editIds) keyOfEdit.set(id, n.key);
+  for (const [id, mates] of findMovedDeclarationEdits(jf.decomposed.edits)) {
+    const from = keyOfEdit.get(id);
+    if (!from) continue;
+    for (const mate of mates) {
+      const to = keyOfEdit.get(mate);
+      if (to && to !== from) jf.moveMates.set(from, (jf.moveMates.get(from) ?? new Set()).add(to));
+    }
+  }
 }
 
 function resolveProvider(
@@ -340,6 +356,7 @@ function collectNodeDeps(ctx: JointSplitContext, graph: JointGraph, jf: JointFil
       deps.add(p.key);
     }
   }
+  add(jf.moveMates.get(node.key) ?? []);
   if (!isRes && jf.res && (jf.isNewFile || (node.declaredName && jf.resOldDeclared.has(node.declaredName)))) deps.add(jf.res.key);
   if (node.declaredName && !isRes) {
     for (const other of jf.nodes) {

@@ -5002,6 +5002,29 @@ describe('bin/gstack-port plan keeps every intermediate slice type-clean', () =>
     }
   }, 120_000);
 
+  test('a declaration that moves inside a split file is never missing or declared twice between slices', () => {
+    const label = "export function label(): string {\n  return 'impl';\n}\n";
+    const made = initOrderedRepo(
+      {
+        'src/engine.ts': ENGINE_BASE,
+        'src/impl.ts': "import type { Engine } from './engine';\n\n" + label + '\nexport class Impl implements Engine {\n  a(): void {}\n}\n',
+        'src/use.ts': "import { label } from './impl';\nexport const used = label();\n",
+      },
+      {
+        'src/engine.ts': 'export interface Row {\n  id: number;\n}\n\nexport interface Engine {\n  a(): void;\n  m1(): Row;\n  m2(): Row;\n}\n',
+        'src/impl.ts':
+          "import type { Engine, Row } from './engine';\n\nexport class Impl implements Engine {\n  a(): void {}\n  m1(): Row {\n    return { id: 1 };\n  }\n  m2(): Row {\n    return { id: 2 };\n  }\n}\n\n" +
+          label,
+      },
+    );
+    for (const cap of [12, 10]) {
+      const slices = planAndLandTypeClean(made, cap);
+      const moved = /^[+-]export function label/m;
+      const touching = slices.filter((s) => (s.file_parts ?? []).some((p) => p.path === 'src/impl.ts' && moved.test(p.patch)));
+      expect({ cap, slicesMovingLabel: touching.length }).toEqual({ cap, slicesMovingLabel: 1 });
+    }
+  }, 120_000);
+
   test('a removed export lands after its source and test-helper importers stop using it', () => {
     const made = initOrderedRepo(
       {

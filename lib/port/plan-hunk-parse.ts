@@ -445,13 +445,14 @@ export function collectDeclaredNames(
   lang: 'ts' | 'rust',
   startBrace = 0,
   startInClass = false,
+  topLevelOnly = false,
 ): string[] {
   const names: string[] = [];
   let st: DelimiterState = { brace: startBrace, paren: 0, bracket: 0, inBlockComment: false, inString: null, inClassOrImpl: startInClass };
   for (const line of splitLinesPreserveEol(text)) {
     const atTop = st.brace === 0;
     const atMember = st.brace === 1 && st.inClassOrImpl;
-    if ((atTop || atMember) && st.paren === 0 && st.bracket === 0 && !st.inBlockComment && st.inString === null) {
+    if ((atTop || (atMember && !topLevelOnly)) && st.paren === 0 && st.bracket === 0 && !st.inBlockComment && st.inString === null) {
       const name = extractDeclaredName(line, lang, atTop);
       if (name) names.push(name);
     }
@@ -679,6 +680,36 @@ export function parsePatchRanges(patch: string): Array<{ start_line: number; end
   return ranges;
 }
 
+/**
+ * A declaration that moves inside a file is removed by one edit and re-added by another. Landing only one of the two
+ * leaves the name missing or declared twice, so each edit maps to the edits it must land with.
+ */
+export function findMovedDeclarationEdits(edits: readonly AtomicEditItem[]): Map<number, Set<number>> {
+  const topNames = (ed: AtomicEditItem, text: string) => (text ? collectDeclaredNames(text, 'ts', ed.startBrace, ed.startInClass, true) : []);
+  const addedBy = new Map<string, number[]>();
+  const addedNamesOf = new Map<number, Set<string>>();
+  for (const ed of edits) {
+    if (ed.isImport) continue;
+    const added = new Set(topNames(ed, ed.newText));
+    addedNamesOf.set(ed.id, added);
+    for (const name of added) addedBy.set(name, [...(addedBy.get(name) ?? []), ed.id]);
+  }
+  const mates = new Map<number, Set<number>>();
+  const link = (a: number, b: number) => mates.set(a, (mates.get(a) ?? new Set()).add(b));
+  for (const ed of edits) {
+    if (ed.isImport || !ed.oldText) continue;
+    for (const name of topNames(ed, ed.oldText)) {
+      if (addedNamesOf.get(ed.id)?.has(name)) continue;
+      for (const adder of addedBy.get(name) ?? []) {
+        if (adder === ed.id) continue;
+        link(ed.id, adder);
+        link(adder, ed.id);
+      }
+    }
+  }
+  return mates;
+}
+
 export function buildIntraFileDepsAndPropagate(
   baseClean: string,
   edits: readonly AtomicEditItem[],
@@ -714,6 +745,8 @@ export function buildIntraFileDepsAndPropagate(
     }
     intraDeps.set(ed.id, deps);
   }
+
+  for (const ids of findMovedDeclarationEdits(edits).values()) for (const id of ids) coupled.add(id);
 
   const queue = [...coupled];
   while (queue.length > 0) {
