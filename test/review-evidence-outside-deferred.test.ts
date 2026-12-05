@@ -435,4 +435,116 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
     },
     60_000,
   );
+
+  test('stopped derived row clears CURRENT once blockers are ruled even with informational skipped/noted findings lacking blocking: false, and non-ruled derived clearance aligns with isOpenFinding', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const crit = { fingerprint: 'src/touched.ts:10:bug', path: 'src/touched.ts', severity: 'CRITICAL', blocking: true, locus: 'diff', action: 'open' };
+    const infoSkipped = { fingerprint: 'src/touched.ts:20:advisory', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'skipped' };
+    const infoNoted = { fingerprint: 'src/touched.ts:30:note', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'noted' };
+    const stoppedDerived = row([crit, infoSkipped, infoNoted], {
+      status: 'issues_open',
+      status_source: 'derived',
+      issues_found: 3,
+      critical: 1,
+      unresolved: 3,
+      critical_gaps: 1,
+      findings_open: 3,
+      converged: false,
+      wtree: undefined,
+      review_binding: { state: 'incomplete', start_wtree: W, end_wtree: W },
+    });
+
+    // Before ruling: rulingGap names only the CRITICAL blocker, not the informational skipped/noted entries
+    const gapBefore = rulingGap(stoppedDerived, new Set(), new Set(), verifier);
+    expect(gapBefore).toContain('1 finding(s) still need an owner ruling');
+    expect(gapBefore).toContain('src/touched.ts:10:bug');
+    expect(gapBefore).not.toContain('src/touched.ts:20:advisory');
+    expect(gapBefore).not.toContain('src/touched.ts:30:note');
+
+    // After ruling the CRITICAL blocker: rulingGap is empty and reviewFreshness clears CURRENT (no stall)
+    const ruled = new Set(['src/touched.ts:10:bug']);
+    expect(rulingGap(stoppedDerived, ruled, new Set(), verifier)).toBeUndefined();
+    expect(reviewFreshness(stoppedDerived, W, ruled, new Set(), undefined, verifier)?.status).toBe('CURRENT');
+
+    // Non-ruled derived outside-deferred clearance follows isOpenFinding (honors disposition/status)
+    const resolvedByDisposition = row(
+      [
+        outsideFinding(),
+        { fingerprint: 'src/touched.ts:40:disp', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'deferred', disposition: 'accepted' },
+        { fingerprint: 'src/touched.ts:41:stat', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'noted', status: 'closed' },
+      ],
+      { status: 'issues_open', status_source: 'derived', issues_found: 3, critical: 1, unresolved: 1, critical_gaps: 1, findings_open: 1 },
+    );
+    expect(reviewFreshness(resolvedByDisposition, W, new Set(), new Set(), undefined, verifier)?.status).toBe('CURRENT');
+
+    const openByStatus = row(
+      [
+        outsideFinding(),
+        { fingerprint: 'src/touched.ts:42:still-open', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'fixed', status: 'open' },
+      ],
+      { status: 'issues_open', status_source: 'derived', issues_found: 2, critical: 1, unresolved: 2, critical_gaps: 1, findings_open: 2 },
+    );
+    expect(reviewFreshness(openByStatus, W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'bin/gstack-review-read passes targetBase (--base and gh-merge-base) to baseMerged',
+    () => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-review-read-basemerged-',
+        baseFiles: { 'src/app.ts': 'export const app = 1;\n', 'docs/notes.md': 'v1\n' },
+      });
+      repos.push(repo);
+      repo.git('checkout', '-q', 'main');
+      repo.git('checkout', '-q', '-b', 'release/v1');
+      repo.git('push', '-q', 'origin', 'release/v1');
+
+      // Feature branch forks off release/v1 and makes a change
+      repo.git('checkout', '-q', '-b', 'fix/release-patch');
+      commit(repo, { 'src/app.ts': 'export const app = 2;\n' }, 'patch app on release/v1');
+
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rr-bm-home-'));
+      dirs.push(home);
+      const env = { ...process.env, ...repo.env, GSTACK_HOME: home, GSTACK_STATE_ROOT: home, GSTACK_SESSION_KIND: 'unattended' };
+      const logBin = path.join(ROOT, 'bin', 'gstack-review-log');
+      const readBin = path.join(ROOT, 'bin', 'gstack-review-read');
+
+      const start = spawnSync(logBin, ['--start', 'review'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(start.status, start.stderr).toBe(0);
+      const payload = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: '2026-12-05T00:00:00Z',
+        status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        completed: true, converged: true, review_scope: 'frozen', findings: [],
+      });
+      expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
+
+      // Advance release/v1 (NOT main) on an unrelated file, then merge origin/release/v1 cleanly into fix/release-patch
+      repo.git('checkout', '-q', 'release/v1');
+      write(repo.work, 'docs/notes.md', 'v1.1\n');
+      repo.git('commit', '-qam', 'release/v1: update notes');
+      repo.git('push', '-q', 'origin', 'release/v1');
+      repo.git('checkout', '-q', 'fix/release-patch');
+      repo.git('merge', '-q', '--no-edit', 'origin/release/v1');
+
+      // Explicit --base release/v1: baseMerged uses release/v1 and keeps the clean base-merge CURRENT
+      const withFlag = spawnSync(readBin, ['--base', 'release/v1'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(withFlag.status, withFlag.stderr).toBe(0);
+      const [flagRow] = withFlag.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(flagRow.review_freshness?.status).toBe('CURRENT');
+
+      // branch.<raw-name>.gh-merge-base = release/v1 without --base also keeps it CURRENT
+      repo.git('config', 'branch.fix/release-patch.gh-merge-base', 'release/v1');
+      const withConfig = spawnSync(readBin, [], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(withConfig.status, withConfig.stderr).toBe(0);
+      const [cfgRow] = withConfig.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(cfgRow.review_freshness?.status).toBe('CURRENT');
+
+      // Against main (which does not hold release/v1's commit), baseMerged rejects it as STALE
+      const againstMain = spawnSync(readBin, ['--base', 'main'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(againstMain.status, againstMain.stderr).toBe(0);
+      const [mainRow] = againstMain.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(mainRow.review_freshness?.status).toBe('STALE');
+    },
+    60_000,
+  );
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { deriveReviewStatus, isCriticalFinding, isOpenByAction, readJsonl } from './headless-artifacts';
+import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { thisRunOwner } from './ship-run-record';
 
@@ -483,16 +483,18 @@ function withoutRuledNotes(
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
 ): { rec: Record<string, any>; clearedByRuling: boolean } {
+  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
+    return { rec, clearedByRuling: false };
+  }
   const isRuled = isRuledBy(ruled, gated);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
+  const clearedByRuling = rec.findings.some(isRuled);
   const stillOpen = (f: unknown) => holdsOpen(f, hasEmptyPrDiff) ||
-    (rec.status_source === 'derived' && record(f) && isOpenByAction(f));
-  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings) ||
-      !rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
+    (!clearedByRuling && rec.status_source === 'derived' && record(f) && isOpenFinding(f));
+  if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
       rec.findings.some(f => !clearedFinding(f) && stillOpen(f))) return { rec, clearedByRuling: false };
-  const clearedByRuling = rec.findings.some(isRuled);
   return {
     rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
       ...(rec.status_source === 'derived' ? { unresolved: 0, critical_gaps: 0, findings_open: 0 } : {}) },

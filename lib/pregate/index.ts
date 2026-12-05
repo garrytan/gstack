@@ -178,6 +178,32 @@ export function pregateMirrorPath(tree: string, env: NodeJS.ProcessEnv = process
 }
 
 /**
+ * Why a by-tree pregate mirror cannot stand in for a checkout's own record,
+ * or null. The mirror is keyed by tree alone, so any pregate run anywhere mints
+ * one; the mirror must hold every tests-stage check (a `--only timing` or
+ * preflight-only run is not evidence), be recorded against the same base, and
+ * not come from `--policy-from head`.
+ */
+export function mirrorGap(file: PregateFile, base: string): string | null {
+  const baseBranch = base.replace(/^origin\//, '');
+  if (!(file.base ?? '').startsWith(`origin/${baseBranch}@`)) return `recorded against ${file.base ?? 'no base'}, not origin/${baseBranch}`;
+  if (file.policy?.startsWith('head ')) return 'recorded under the unreviewed head policy';
+  const missing = CHECKS.filter(c => c.stage === 'tests' && !file.checks.some(k => k.id === c.id)).map(c => c.id);
+  return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;
+}
+
+/** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror. */
+export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (!/^[0-9a-f]{12,128}$/.test(tree)) return;
+  try {
+    const mirror = pregateMirrorPath(tree, env);
+    fs.mkdirSync(path.dirname(mirror), { recursive: true });
+    fs.writeFileSync(`${mirror}.${process.pid}.tmp`, json);
+    fs.renameSync(`${mirror}.${process.pid}.tmp`, mirror);
+  } catch {}
+}
+
+/**
  * Write the record, then mirror the same bytes under the state root by tree
  * (pregateMirrorPath), so a checkout that did not run the pregate (a lane
  * whose `--remote` run had to happen in a separate clone) can still find the
@@ -193,13 +219,8 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
   fs.writeFileSync(abs, json);
-  if (/^[0-9a-f]{12,128}$/.test(file.tree)) {
-    try {
-      const mirror = pregateMirrorPath(file.tree);
-      fs.mkdirSync(path.dirname(mirror), { recursive: true });
-      fs.writeFileSync(`${mirror}.${process.pid}.tmp`, json);
-      fs.renameSync(`${mirror}.${process.pid}.tmp`, mirror);
-    } catch {}
+  if (process.env.GSTACK_PREGATE_NO_MIRROR !== '1') {
+    mirrorPregateFile(file.tree, json);
   }
   return abs;
 }

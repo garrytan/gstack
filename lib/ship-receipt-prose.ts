@@ -143,7 +143,7 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * of a `key=` or `key:` pair is that key's claim alone, never the start of a
  * `<n> <name>` claim about the next key (#3513).
  */
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const TABLE_SEP_RE = /^\s*(?:\|\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?|:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|:?-{3,}:?\s*\|)\s*$/;
 const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*:(?:\s*\d+\s+fail(?:ed|ing|ures?)?\b)?/;
 
 /**

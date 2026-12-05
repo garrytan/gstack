@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { pregateMirrorPath } from '../lib/pregate/index';
+import { pregateMirrorPath, readPregateFile, verifyPregate } from '../lib/pregate/index';
 import { RELEASE_RESULT_CODES } from '../lib/result-codes-release';
 import { extractReceipt } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
@@ -211,4 +211,202 @@ describe('carry with a recorded pregate', () => {
     },
     60_000,
   );
+
+  test('carry --allow-repo-commands rejects head-policy and wrong-base mirrors instead of reusing them', () => {
+    const repo = makeFixtureRepo(); repos.push(repo);
+    const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
+    expect(pregate(repo).status).toBe(EXIT.ok);
+    const validSample = JSON.parse(fs.readFileSync(outFile(repo), 'utf8'));
+    const body = path.join(repo.root, 'body.md');
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+
+    // 1. On a passing base-merge HEAD with a head-policy mirror, carry rejects reuse and refreshes under base policy
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, 'docs/README.md', '# docs moved on main\n');
+    repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const passingHead = repo.git('rev-parse', 'HEAD');
+    const passingTree = repo.git('rev-parse', 'HEAD^{tree}');
+    fs.rmSync(outFile(repo), { force: true });
+    const passingMirror = pregateMirrorPath(passingTree, repo.env);
+    fs.mkdirSync(path.dirname(passingMirror), { recursive: true });
+    fs.writeFileSync(passingMirror, JSON.stringify({ ...validSample, tree: passingTree, head: passingHead, policy: 'head (unreviewed) .gstack/pregate.json' }, null, 2) + '\n');
+    const refreshed = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(refreshed.status, refreshed.err).toBe(EXIT.ok);
+    expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.head).toBe(passingHead);
+    expect(readPregateFile(passingMirror).file?.policy?.startsWith('head ')).toBe(false);
+
+    // 2. On a broken test commit, head-policy and wrong-base mirrors are both rejected (refresh runs and fails)
+    const brokenHead = commit(repo, { 'test/util.test.js': "require('node:assert').strictEqual(1, 2);\n" });
+    const brokenTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const mirror = pregateMirrorPath(brokenTree, repo.env);
+    fs.mkdirSync(path.dirname(mirror), { recursive: true });
+
+    const headPolicyMirror = { ...validSample, tree: brokenTree, head: brokenHead, policy: 'head (unreviewed) .gstack/pregate.json' };
+    fs.writeFileSync(mirror, JSON.stringify(headPolicyMirror, null, 2) + '\n');
+    const headPolRefused = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(headPolRefused.status).toBe(EXIT.refused);
+    expect(headPolRefused.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
+
+    const wrongBaseMirror = { ...validSample, tree: brokenTree, head: brokenHead, base: 'origin/develop@0123456789ab' };
+    fs.writeFileSync(mirror, JSON.stringify(wrongBaseMirror, null, 2) + '\n');
+    const wrongBaseRefused = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(wrongBaseRefused.status).toBe(EXIT.refused);
+    expect(wrongBaseRefused.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
+    expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.head).toBe(passingHead);
+    expect(reviewed).not.toBe(passingHead);
+  }, 60_000);
+
+  test('carry --allow-repo-commands clears a stale failing local .gstack/tmp/pregate.json at the same tree when refresh succeeds', () => {
+    const repo = makeFixtureRepo(); repos.push(repo);
+    const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
+    expect(pregate(repo).status).toBe(EXIT.ok);
+    const body = path.join(repo.root, 'body.md');
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, 'docs/README.md', '# docs moved on main\n');
+    repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const head = repo.git('rev-parse', 'HEAD');
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+
+    // Plant a stale failing local .gstack/tmp/pregate.json at the exact current tree
+    const baseRecord = JSON.parse(fs.readFileSync(outFile(repo), 'utf8'));
+    const failingLocal = {
+      ...baseRecord,
+      tree: headTree,
+      head,
+      verdict: 'fail',
+      checks: baseRecord.checks.map((c: Record<string, unknown>, i: number) => (i === 0 ? { ...c, status: 'fail', detail: 'transient failure' } : c)),
+    };
+    fs.writeFileSync(outFile(repo), JSON.stringify(failingLocal, null, 2) + '\n');
+
+    const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(carried.status, carried.err).toBe(EXIT.ok);
+    expect(carried.out).toContain(`CARRY: carried from ${reviewed.slice(0, 12)} to ${head.slice(0, 12)}`);
+
+    // The stale failing local pregate.json at headTree is removed so gstack-ship-queue ready reads the fresh green mirror
+    expect(fs.existsSync(outFile(repo))).toBe(false);
+    const mirror = pregateMirrorPath(headTree, repo.env);
+    expect(fs.existsSync(mirror)).toBe(true);
+    const mirrorFile = readPregateFile(mirror).file;
+    expect(mirrorFile).not.toBeNull();
+    expect(verifyPregate(repo.work, mirrorFile!, undefined, 'main').ok).toBe(true);
+  }, 60_000);
+
+  test('post-pregate --body re-read preserves concurrent prose edits and refuses concurrent receipt mutations', () => {
+    // Seed an opt-in env hook in test/util.test.js on main so the feature diff stays minimal and carry-eligible
+    const mutateTest = [
+      "require('../lib/util.js');",
+      "const fs = require('node:fs');",
+      "const target = process.env.GSTACK_TEST_BODY_FILE;",
+      "const mode = process.env.GSTACK_TEST_BODY_MODE;",
+      "if (target && mode === 'prose') {",
+      "  fs.writeFileSync(target, 'Concurrent note\\n\\n' + fs.readFileSync(target, 'utf8'));",
+      "} else if (target && mode === 'mutate-receipt') {",
+      "  const cur = fs.readFileSync(target, 'utf8');",
+      "  const patch = process.env.GSTACK_TEST_BODY_PATCH;",
+      "  fs.writeFileSync(target, cur.replace('session_kind', patch));",
+      "}",
+      "",
+    ].join('\n');
+    const repo = makeFixtureRepo({ baseFiles: { 'test/util.test.js': mutateTest } }); repos.push(repo);
+    const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
+    expect(pregate(repo).status).toBe(EXIT.ok);
+    const bodyFile = path.join(repo.root, 'body.md');
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', bodyFile]).status).toBe(EXIT.ok);
+    const initialBody = fs.readFileSync(bodyFile, 'utf8');
+
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, 'docs/README.md', '# docs moved on main\n');
+    repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const head = repo.git('rev-parse', 'HEAD');
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const mirror = pregateMirrorPath(headTree, repo.env);
+
+    // 1. Concurrent non-receipt prose edit during pregate refresh is preserved on carry
+    fs.rmSync(outFile(repo), { force: true });
+    fs.rmSync(mirror, { force: true });
+    const ok = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', bodyFile, '--base', 'main', '--allow-repo-commands'], {
+      GSTACK_TEST_BODY_FILE: bodyFile,
+      GSTACK_TEST_BODY_MODE: 'prose',
+    });
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    const afterProse = fs.readFileSync(bodyFile, 'utf8');
+    expect(afterProse).toContain('Concurrent note');
+    expect(extractReceipt(afterProse).receipt!.head).toBe(head);
+
+    // 2. Concurrent receipt mutation during pregate refresh causes carry to refuse without clobbering bodyFile
+    fs.writeFileSync(bodyFile, initialBody);
+    fs.rmSync(outFile(repo), { force: true });
+    fs.rmSync(mirror, { force: true });
+    const refused = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', bodyFile, '--base', 'main', '--allow-repo-commands'], {
+      GSTACK_TEST_BODY_FILE: bodyFile,
+      GSTACK_TEST_BODY_MODE: 'mutate-receipt',
+      GSTACK_TEST_BODY_PATCH: 'base_red": { "base": "111111111111", "run": "99", "reason": "main red" },\n  "session_kind',
+    });
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.out).toContain('CARRY: refused (RECEIPT_CARRY_REFUSED)');
+    expect(refused.err).toContain('ship receipt changed while pregate ran');
+    expect(extractReceipt(fs.readFileSync(bodyFile, 'utf8')).receipt!.base_red).toBeTruthy();
+    expect(extractReceipt(fs.readFileSync(bodyFile, 'utf8')).receipt!.head).toBe(reviewed);
+  }, 60_000);
+
+  test('failed refresh does not clobber a concurrent green mirror clearance published by another checkout', () => {
+    const repo = makeFixtureRepo(); repos.push(repo);
+    commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
+    expect(pregate(repo).status).toBe(EXIT.ok);
+    const validSample = JSON.parse(fs.readFileSync(outFile(repo), 'utf8'));
+    const body = path.join(repo.root, 'body.md');
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+
+    // Failing test that simulates another checkout publishing a green mirror clearance mid-run before this run fails
+    const concurrentMirrorTest = [
+      "require('../lib/util.js');",
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const target = process.env.GSTACK_TEST_CONCURRENT_MIRROR;",
+      "const payload = process.env.GSTACK_TEST_CONCURRENT_PAYLOAD;",
+      "if (target && payload) {",
+      "  fs.mkdirSync(path.dirname(target), { recursive: true });",
+      "  fs.writeFileSync(target, fs.readFileSync(payload));",
+      "}",
+      "require('node:assert').strictEqual(1, 2);",
+      "",
+    ].join('\n');
+    const brokenHead = commit(repo, { 'test/util.test.js': concurrentMirrorTest });
+    const brokenTree = repo.git('rev-parse', 'HEAD^{tree}');
+    fs.rmSync(outFile(repo), { force: true });
+
+    const mirror = pregateMirrorPath(brokenTree, repo.env);
+    fs.mkdirSync(path.dirname(mirror), { recursive: true });
+    // Pre-existing failing mirror before refresh starts
+    const priorBytes = JSON.stringify({
+      ...validSample,
+      tree: brokenTree,
+      head: brokenHead,
+      verdict: 'fail',
+      checks: validSample.checks.map((c: Record<string, unknown>, i: number) => (i === 0 ? { ...c, status: 'fail', detail: 'prior fail' } : c)),
+    }, null, 2) + '\n';
+    fs.writeFileSync(mirror, priorBytes);
+
+    // Green clearance payload another checkout publishes concurrently during refresh
+    const greenPayloadPath = path.join(repo.root, 'concurrent-green.json');
+    const greenBytes = JSON.stringify({ ...validSample, tree: brokenTree, head: brokenHead, verdict: 'pass' }, null, 2) + '\n';
+    fs.writeFileSync(greenPayloadPath, greenBytes);
+
+    const failed = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands'], {
+      GSTACK_TEST_CONCURRENT_MIRROR: mirror,
+      GSTACK_TEST_CONCURRENT_PAYLOAD: greenPayloadPath,
+    });
+    expect(failed.status).toBe(EXIT.refused);
+    expect(failed.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
+    // The concurrent green clearance published mid-run must survive untouched (not overwritten by failed run or priorBytes)
+    expect(fs.readFileSync(mirror, 'utf8')).toBe(greenBytes);
+  }, 60_000);
 });
