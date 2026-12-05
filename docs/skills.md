@@ -827,7 +827,7 @@ When none of these exist, `/gstack-ship` ships without a version change: no bump
 
 > Shipped without a version change: no version source is configured (no VERSION file, no .gstack/version-path). To version releases, create VERSION or write the version file's path (for example package.json) to .gstack/version-path.
 
-It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/land-and-deploy` and `/document-release` read the same signal. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
+It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/land-and-deploy`, `/landing-report` and `/document-release` read the same signal; `/land-and-deploy` and `/landing-report` read the version committed at a given commit with `gstack-version-bump at <ref>`, which follows `.gstack/version-path` at that commit. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
 
 ### Third-party web actions (v1.72.0.0+)
 
