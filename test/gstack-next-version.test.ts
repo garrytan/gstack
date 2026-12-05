@@ -718,6 +718,149 @@ describe("fetchGitClaimed — non-mutating live remote query (ls-remote first)",
   });
 });
 
+describe("fetchGitClaimed — skips the currently checked-out branch", () => {
+  const NEXTVER = join(import.meta.dir, "..", "bin", "gstack-next-version");
+
+  function git(cwd: string, ...args: string[]) {
+    return Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, timeout: 30_000 });
+  }
+
+  function fixtureWithOwnAndRival(
+    ownBranch: string,
+    ownVersion: string,
+    rivalBranch?: string,
+    rivalVersion?: string,
+  ): { root: string; origin: string; clone: string } {
+    const root = mkdtempSync(join(tmpdir(), "nextver-own-branch-"));
+    const origin = join(root, "origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    writeFileSync(join(origin, "VERSION"), "0.1.66.0\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-qm", "v0.1.66.0 chore: base");
+
+    const branches: Array<[string, string]> = [[ownBranch, ownVersion]];
+    if (rivalBranch && rivalVersion) branches.push([rivalBranch, rivalVersion]);
+    for (const [branch, version] of branches) {
+      git(origin, "checkout", "-q", "-b", branch, "main");
+      writeFileSync(join(origin, "VERSION"), `${version}\n`);
+      git(origin, "add", "-A");
+      git(origin, "commit", "-qm", `v${version} feat: ${branch}`);
+    }
+    git(origin, "checkout", "-q", "main");
+
+    const clone = join(root, "clone");
+    git(root, "clone", "-q", origin, clone);
+    git(clone, "checkout", "-q", ownBranch);
+    return { root, origin, clone };
+  }
+
+  function readBranchClaims(dir: string): { branches: string[]; versions: string[]; warnings: string[] } {
+    const prevCwd = process.cwd();
+    const warnings: string[] = [];
+    try {
+      process.chdir(dir);
+      type Claim = { branch: string; version: string };
+      const claims = (fetchGitClaimed("main", "VERSION", warnings) as Claim[]).filter(
+        (item: Claim) => !item.branch.startsWith("(shipped on"),
+      );
+      return {
+        branches: claims.map((item: Claim) => item.branch),
+        versions: claims.map((item: Claim) => item.version),
+        warnings,
+      };
+    } finally {
+      process.chdir(prevCwd);
+    }
+  }
+
+  test("live ls-remote path skips the checked-out branch (including slash names) and keeps rival claims", () => {
+    const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      const { branches, versions } = readBranchClaims(clone);
+      expect(branches).not.toContain("origin/feat/mine");
+      expect(versions).not.toContain("0.1.67.0");
+      expect(branches).toContain("origin/rival");
+      expect(versions).toContain("0.1.68.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("local refs/remotes/origin fallback skips the checked-out branch and keeps rival claims", () => {
+    const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      git(clone, "remote", "rename", "origin", "offline-origin");
+      for (const branch of ["main", "feat/mine", "rival"]) {
+        const sha = new TextDecoder()
+          .decode(git(clone, "rev-parse", `refs/remotes/offline-origin/${branch}`).stdout)
+          .trim();
+        git(clone, "update-ref", `refs/remotes/origin/${branch}`, sha);
+      }
+      const { branches, versions, warnings } = readBranchClaims(clone);
+      expect(branches).not.toContain("origin/feat/mine");
+      expect(versions).not.toContain("0.1.67.0");
+      expect(branches).toContain("origin/rival");
+      expect(versions).toContain("0.1.68.0");
+      expect(warnings.join(" ")).toContain("stale local refs/remotes/origin");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("detached HEAD does not exclude any origin branch", () => {
+    const { root, clone } = fixtureWithOwnAndRival("feat/mine", "0.1.67.0", "rival", "0.1.68.0");
+    try {
+      git(clone, "checkout", "-q", "--detach", "feat/mine");
+      const { branches, versions } = readBranchClaims(clone);
+      expect(branches).toContain("origin/feat/mine");
+      expect(branches).toContain("origin/rival");
+      expect(versions).toContain("0.1.67.0");
+      expect(versions).toContain("0.1.68.0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("CLI rerun in git fallback keeps the branch's own bumped version and still bumps past a rival", () => {
+    const stubDir = mkdtempSync(join(tmpdir(), "nextver-own-stub-"));
+    writeFileSync(join(stubDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(stubDir, "glab"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const env = { ...process.env, PATH: `${stubDir}:${process.env.PATH}` };
+
+    const solo = fixtureWithOwnAndRival("feat/already-bumped", "0.1.67.0");
+    const contested = fixtureWithOwnAndRival("feat/already-bumped", "0.1.67.0", "rival", "0.1.67.0");
+    try {
+      const soloProc = Bun.spawnSync(
+        ["bun", "run", NEXTVER, "--base", "main", "--bump", "patch", "--current-version", "0.1.66.0", "--workspace-root", "null"],
+        { cwd: solo.clone, env, timeout: 30_000 },
+      );
+      expect(soloProc.exitCode).toBe(0);
+      const soloOut = JSON.parse(new TextDecoder().decode(soloProc.stdout));
+      expect(soloOut.fallback).toBe("git");
+      expect(soloOut.version).toBe("0.1.67.0");
+      expect(soloOut.reason).toBe("no collision; clean bump from base");
+      expect(soloOut.claimed.map((item: { branch: string }) => item.branch)).not.toContain("origin/feat/already-bumped");
+
+      const contestedProc = Bun.spawnSync(
+        ["bun", "run", NEXTVER, "--base", "main", "--bump", "patch", "--current-version", "0.1.66.0", "--workspace-root", "null"],
+        { cwd: contested.clone, env, timeout: 30_000 },
+      );
+      expect(contestedProc.exitCode).toBe(0);
+      const contestedOut = JSON.parse(new TextDecoder().decode(contestedProc.stdout));
+      expect(contestedOut.fallback).toBe("git");
+      expect(contestedOut.version).toBe("0.1.68.0");
+      expect(contestedOut.reason).toBe("bumped past claimed 0.1.67.0");
+      expect(contestedOut.claimed.map((item: { branch: string }) => item.branch)).toContain("origin/rival");
+      expect(contestedOut.claimed.map((item: { branch: string }) => item.branch)).not.toContain("origin/feat/already-bumped");
+    } finally {
+      rmSync(stubDir, { recursive: true, force: true });
+      rmSync(solo.root, { recursive: true, force: true });
+      rmSync(contested.root, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe("fetchGitClaimed — unfetched live claims (G2: ls-remote advertises SHAs without objects)", () => {
   // `git ls-remote` lists a branch's tip sha without transferring objects, so
   // a branch pushed AFTER the last local fetch has no local object and both

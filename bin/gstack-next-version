@@ -586,6 +586,11 @@ function fetchGitClaimed(
 ): ClaimedPR[] {
   const claims: ClaimedPR[] = [];
   const baseShort = base.replace(/^origin\//, "");
+  // Skip the currently checked-out branch on origin so rerunning /ship on a
+  // branch that already pushed its bump does not count itself as a rival claim.
+  // Detached HEAD yields an empty branch name and excludes nothing.
+  const headRef = runCommand("git", ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const ownBranch = headRef.ok ? headRef.stdout.trim() : "";
 
   // 1. The version-claim branches. FIRST try `git ls-remote --heads origin`:
   //    fresh remote data, zero local mutation. This scopes claims to branches
@@ -637,7 +642,7 @@ function fetchGitClaimed(
   const candidates: { branch: string; sha?: string }[] = [];
   if (lsTrusted) {
     for (const m of parsedHeads) {
-      if (m[2] === baseShort) continue;
+      if (m[2] === baseShort || (ownBranch !== "" && m[2] === ownBranch)) continue;
       candidates.push({ branch: m[2], sha: m[1] });
     }
   } else {
@@ -660,7 +665,7 @@ function fetchGitClaimed(
       for (const ref of refs.stdout.split("\n").map((r) => r.trim()).filter(Boolean)) {
         if (ref.endsWith("/HEAD")) continue;
         const branch = ref.replace(/^origin\//, "");
-        if (branch === baseShort) continue;
+        if (branch === baseShort || (ownBranch !== "" && branch === ownBranch)) continue;
         candidates.push({ branch });
       }
     } else {
