@@ -95,18 +95,102 @@ mark_done() {
   echo "$step" >> "$JOURNAL"
 }
 
+# First non-empty recorded remote URL from the legacy or migrated remote file.
+recorded_remote_url() {
+  local f url=""
+  for f in "$OLD_REMOTE_TXT" "$NEW_REMOTE_TXT"; do
+    if [ -f "$f" ]; then
+      url=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]' || true)
+      [ -n "$url" ] && break
+    fi
+  done
+  printf '%s' "$url"
+}
+
+# Lowercased host from a git remote URL (https://, ssh://, or SCP-style user@host:path).
+remote_url_host() {
+  local u="$1" rest host=""
+  u="${u%%[?#]*}"
+  case "$u" in
+    *://*)
+      rest="${u#*://}"
+      rest="${rest%%/*}"
+      rest="${rest##*@}"
+      host="${rest%%:*}"
+      ;;
+    *:*)
+      rest="${u%%:*}"
+      host="${rest##*@}"
+      ;;
+  esac
+  printf '%s' "$host" | tr '[:upper:]' '[:lower:]'
+}
+
+# Normalized "<owner>/<repo>" from a github.com (or ssh.github.com) remote URL,
+# or empty if the URL targets another host/alias or does not carry both segments.
+recorded_github_owner_repo() {
+  local url path_part
+  url=$(recorded_remote_url)
+  [ -n "$url" ] || return 0
+  case "$(remote_url_host "$url")" in
+    github.com|ssh.github.com) ;;
+    *) return 0 ;;
+  esac
+  url="${url%%[?#]*}"
+  while [ "${url%/}" != "$url" ]; do
+    url="${url%/}"
+  done
+  case "$url" in
+    *://*)
+      path_part="${url#*://}"
+      case "$path_part" in
+        */*) path_part="${path_part#*/}" ;;
+        *) return 0 ;;
+      esac
+      ;;
+    *:*)
+      path_part="${url#*:}"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+  while [ "${path_part#/}" != "$path_part" ]; do
+    path_part="${path_part#/}"
+  done
+  case "$path_part" in
+    */*/*) return 0 ;;
+    */*)
+      [ -n "${path_part%%/*}" ] && [ -n "${path_part#*/}" ] || return 0
+      printf '%s' "$path_part"
+      ;;
+    *) return 0 ;;
+  esac
+}
+
 # The GitHub owner of the brain repo, from the recorded remote URL
 # (https://github.com/<owner>/<repo> or git@github.com:<owner>/<repo>), else
 # the authenticated gh user. `gh repo rename --repo` and `gh repo edit` need
 # the "[HOST/]OWNER/REPO" form; a bare name always fails (#1437).
 repo_owner() {
-  local url="" owner=""
-  for f in "$OLD_REMOTE_TXT" "$NEW_REMOTE_TXT"; do
-    [ -f "$f" ] && url=$(head -1 "$f" 2>/dev/null) && break
-  done
-  owner=$(printf '%s\n' "$url" | sed -n 's#^.*github\.com[:/]\([^/]*\)/.*$#\1#p')
+  local owner_repo owner=""
+  owner_repo=$(recorded_github_owner_repo)
+  [ -n "$owner_repo" ] && owner="${owner_repo%%/*}"
   [ -z "$owner" ] && owner=$(gh api user --jq .login 2>/dev/null || true)
   printf '%s' "$owner"
+}
+
+# The brain repo's name as recorded in the GitHub remote URL, without ".git".
+# gstack-brain-init accepted any URL, so it need not be gstack-brain-$USER.
+recorded_repo_name() {
+  local owner_repo repo
+  owner_repo=$(recorded_github_owner_repo)
+  [ -n "$owner_repo" ] || return 0
+  repo="${owner_repo#*/}"
+  case "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" in
+    *.git) repo="${repo%????}" ;;
+  esac
+  printf '%s' "$repo"
 }
 
 # Point ~/.gstack-artifacts-remote.txt at the renamed repo. Only called once
@@ -114,13 +198,29 @@ repo_owner() {
 # at a repository that did not exist (#1437).
 rewrite_remote_to_new() {
   [ -f "$NEW_REMOTE_TXT" ] || return 0
-  local url new
+  local url new rec_name match_name
   url=$(head -1 "$NEW_REMOTE_TXT" 2>/dev/null)
-  new=$(echo "$url" | sed "s|/${OLD_REPO_NAME}|/${NEW_REPO_NAME}|; s|:${OLD_REPO_NAME}|:${NEW_REPO_NAME}|")
+  rec_name=$(recorded_repo_name)
+  match_name="$OLD_REPO_NAME"
+  if [ -n "$rec_name" ] \
+      && [ "$(printf '%s' "$rec_name" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+    match_name="$rec_name"
+  fi
+  case "$url" in
+    *"/${match_name}"*)
+      new="${url%"/${match_name}"*}/${NEW_REPO_NAME}${url##*"/${match_name}"}"
+      ;;
+    *":${match_name}"*)
+      new="${url%":${match_name}"*}:${NEW_REPO_NAME}${url##*":${match_name}"}"
+      ;;
+    *)
+      new="$url"
+      ;;
+  esac
   [ "$new" = "$url" ] && return 0
-  echo "$new" > "$NEW_REMOTE_TXT"
+  printf '%s\n' "$new" > "$NEW_REMOTE_TXT"
   chmod 600 "$NEW_REMOTE_TXT"
-  echo "    remote URL rewritten: $url → $new" >&2
+  printf '    remote URL rewritten: %s → %s\n' "$url" "$new" >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -147,6 +247,13 @@ fi
 
 # Ask once (idempotent: if journal exists from a prior partial run, skip ask).
 if [ ! -f "$JOURNAL" ]; then
+  PROMPT_RECORDED_NAME=$(recorded_repo_name)
+  if [ -n "$PROMPT_RECORDED_NAME" ] \
+      && [ "$(printf '%s' "$PROMPT_RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+    STEP1_PROMPT="Keep your custom remote repo \"$PROMPT_RECORDED_NAME\" (no rename needed)"
+  else
+    STEP1_PROMPT="Rename your private GitHub/GitLab repo \"$OLD_REPO_NAME\" → \"$NEW_REPO_NAME\""
+  fi
   cat >&2 <<EOF
 
   [v1.27.0.0] gstack-brain has been renamed to gstack-artifacts.
@@ -154,7 +261,7 @@ if [ ! -f "$JOURNAL" ]; then
   /investigate reports, retros (i.e. artifacts, not behavioral memory).
 
   This migration will:
-    1. Rename your private GitHub/GitLab repo "$OLD_REPO_NAME" → "$NEW_REPO_NAME"
+    1. $STEP1_PROMPT
     2. mv ~/.gstack-brain-remote.txt → ~/.gstack-artifacts-remote.txt
     3. Rename gbrain_sync_mode → artifacts_sync_mode in ~/.gstack/config.yaml
     4. Update any "## GBrain Configuration" block in CLAUDE.md
@@ -203,20 +310,20 @@ fi
 # Detect host (gh / glab / manual) for steps 1 + 5
 # ---------------------------------------------------------------------------
 detect_host() {
-  # Read the canonical-form remote URL (the legacy file in the migration window).
-  local url=""
-  if [ -f "$OLD_REMOTE_TXT" ]; then
-    url=$(head -1 "$OLD_REMOTE_TXT" 2>/dev/null | tr -d '[:space:]' || echo "")
-  elif [ -f "$NEW_REMOTE_TXT" ]; then
-    url=$(head -1 "$NEW_REMOTE_TXT" 2>/dev/null | tr -d '[:space:]' || echo "")
-  fi
-  if echo "$url" | grep -q 'github\.com'; then
-    echo "github"
-  elif echo "$url" | grep -q 'gitlab'; then
-    echo "gitlab"
-  else
-    echo "manual"
-  fi
+  local url host
+  url=$(recorded_remote_url)
+  host=$(remote_url_host "$url")
+  case "$host" in
+    github.com|ssh.github.com)
+      echo "github"
+      ;;
+    *gitlab*)
+      echo "gitlab"
+      ;;
+    *)
+      echo "manual"
+      ;;
+  esac
 }
 
 HOST=$(detect_host)
@@ -247,7 +354,17 @@ if ! journal_done "gh_repo_renamed"; then
   echo "  [v1.27.0.0] step 1: rename remote repo $OLD_REPO_NAME → $NEW_REPO_NAME" >&2
   case "$HOST" in
     github)
-      if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+      RECORDED_NAME=$(recorded_repo_name)
+      # Require a parsed owner/repo from the validated GitHub URL before calling
+      # gh so malformed URLs never guess and rename an unrelated repository, and
+      # skip the rename when the user chose a custom name instead of the default.
+      if [ -z "$RECORDED_NAME" ]; then
+        printf '    could not determine repo name from remote URL: skipping rename\n' >&2
+        mark_done "gh_repo_renamed"
+      elif [ "$(printf '%s' "$RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+        printf '    remote names %s, not %s: nothing to rename\n' "$RECORDED_NAME" "$OLD_REPO_NAME" >&2
+        mark_done "gh_repo_renamed"
+      elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
         GH_OWNER=$(repo_owner)
         OLD_QUALIFIED="${GH_OWNER:+$GH_OWNER/}${OLD_REPO_NAME}"
         NEW_QUALIFIED="${GH_OWNER:+$GH_OWNER/}${NEW_REPO_NAME}"
