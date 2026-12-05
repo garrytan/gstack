@@ -109,6 +109,17 @@ repo_owner() {
   printf '%s' "$owner"
 }
 
+# The brain repo's name as recorded in the remote URL, without ".git".
+# gstack-brain-init accepted any URL, so it need not be gstack-brain-$USER.
+recorded_repo_name() {
+  local url=""
+  for f in "$OLD_REMOTE_TXT" "$NEW_REMOTE_TXT"; do
+    [ -f "$f" ] && url=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]') && break
+  done
+  url="${url%.git}"
+  printf '%s' "${url##*[/:]}"
+}
+
 # Point ~/.gstack-artifacts-remote.txt at the renamed repo. Only called once
 # the rename is confirmed: rewriting it earlier pointed the artifacts remote
 # at a repository that did not exist (#1437).
@@ -247,7 +258,13 @@ if ! journal_done "gh_repo_renamed"; then
   echo "  [v1.27.0.0] step 1: rename remote repo $OLD_REPO_NAME → $NEW_REPO_NAME" >&2
   case "$HOST" in
     github)
-      if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+      RECORDED_NAME=$(recorded_repo_name)
+      # A repo the user named is not the one this rename targets. Renaming the
+      # guessed name could never succeed and kept the migration failing for good.
+      if [ -n "$RECORDED_NAME" ] && [ "$(printf '%s' "$RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+        echo "    remote names $RECORDED_NAME, not $OLD_REPO_NAME: nothing to rename" >&2
+        mark_done "gh_repo_renamed"
+      elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
         GH_OWNER=$(repo_owner)
         OLD_QUALIFIED="${GH_OWNER:+$GH_OWNER/}${OLD_REPO_NAME}"
         NEW_QUALIFIED="${GH_OWNER:+$GH_OWNER/}${NEW_REPO_NAME}"
