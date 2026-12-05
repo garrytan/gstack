@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { SVG_REFUSED, svgDrawing } from '../lib/review-depth';
-import { DATA_LINE, MONEY_LINE, SECRET_LINE, SECRET_PATH, SECURITY_JOINED, SECURITY_LINE, SWIFT_DATA_LINE, SWIFT_SECURITY_LINE, USD_COMPARE, matchRisk, usdMoney } from '../lib/review-risk';
+import { DATA_LINE, MONEY_LINE, SECRET_LINE, SECRET_PATH, SECURITY_JOINED, SECURITY_LINE, SWIFT_DATA_LINE, SWIFT_SECURITY_LINE, TOKEN_SECRET_LINE, USD_COMPARE, matchRisk, usdMoney } from '../lib/review-risk';
 
 const L = 100_000;
 const ms = (f: () => unknown) => { const t = performance.now(); f(); return performance.now() - t; };
@@ -27,8 +27,9 @@ describe('linear time on hostile input', () => {
     run('', 'a_'), run('', 'aU'), run('a', 'A'), run('spend', '_'), run('new Anthropic', ' '), run('.messages.create', ' '),
     run('$', 'A_'), run('${', 'A_'), run('', '$A_'), run('process.env.', 'A_'), run('process.env[', ' '), run('os.environ[', ' '), run('os.getenv(', ' '), run('ENV[', ' '),
     run('request', 'a'), run('', 'requestA'), run('HK', 'A'), run('', 'HKAQuery '), run('.write(', ' '), run('.write(to:', ' '), run('let ', 'a'), run('let ', 'Purge'), run('', 'let x'), run('import', ' '), run('NSFileProtection', 'a'),
+    run('name="access_token" ', 'a'), run('', 'name="access_token" '), run('value="12345678" ', 'a'), run('', 'value="12345678" '), run('value="', 'a'), run('?access_token=', 'a'), run('', '?access_token='),
   ];
-  test.each(Object.entries({ SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SECRET_LINE, MONEY_LINE, USD_COMPARE, SECRET_PATH: [SECRET_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }))('every %s pattern finishes under 100 ms on each 100k-character hostile line', (_n, patterns) => {
+  test.each(Object.entries({ SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SECRET_LINE, TOKEN_SECRET_LINE, MONEY_LINE, USD_COMPARE, SECRET_PATH: [SECRET_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }))('every %s pattern finishes under 100 ms on each 100k-character hostile line', (_n, patterns) => {
     const slow = patterns.flatMap(r => hostile.map(([label, s]) => [r.source.slice(0, 50), label, Math.round(ms(() => r.test(s)))] as const)).filter(([, , t]) => t >= 100);
     expect(slow).toEqual([]);
   }, 120_000);

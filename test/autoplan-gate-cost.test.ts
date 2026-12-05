@@ -120,6 +120,9 @@ describe('E22: the mirror honours the Captain-named approvals directory', () => 
     fs.mkdirSync(path.join(drive, 'captain-minder', 'approvals'));
     expect(captainApprovalsDir(base)).toBe(path.join(drive, 'captain-minder', 'approvals'));
     expect(at(base)).toMatchObject({ mirror_source: 'captain drive', mirror: path.join(drive, 'captain-minder', 'approvals', at(base).slug, path.basename(at(base).file)) });
+    fs.mkdirSync(path.join(drive, 'captain-other'), { recursive: true });
+    expect(captainApprovalsDir(base)).toBeUndefined();
+    expect(at(base)).toMatchObject({ mirror_source: 'project-user drive' });
     fs.mkdirSync(path.join(drive, 'captain-other', 'approvals'), { recursive: true });
     expect(captainApprovalsDir(base)).toBeUndefined();
     expect(at(base)).toMatchObject({ mirror_source: 'project-user drive' });

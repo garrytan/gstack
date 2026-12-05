@@ -33,14 +33,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { gitDiffInParts } from './diff-parts';
-import { collectLive } from './review-collect';
+import { collectLive, tokenShebangAt } from './review-collect';
 import { classifyPath as gateFloor, parseGateIntegrityBlock } from './gate-diff/classify';
 import { readClaudeMd, splitDiffGitLine, unquoteGitPath } from './gate-diff/git';
 import { lineTags, swallowsAcrossLines, tagHunk } from './gate-diff/tags';
 import { DATA_PATH, classifyPath, isAgentProse, isDataConfig, isGatePath, type PathLines } from './review-depth';
 import { scan } from './redact-engine';
 import { shannonEntropy } from './redact-patterns';
-import { KEY_NAME, RESULTS_TREE, SECRET_LINE, hashManifest, secretPath } from './review-risk';
+import { KEY_NAME, RESULTS_TREE, SECRET_LINE, TOKEN_PATH, TOKEN_SOURCE, hashManifest, secretPath } from './review-risk';
 import { secretExcerpt } from './review-secret-excerpt';
 import { cmpVersion, parseVersion } from './version-source';
 import { REVIEW_EXCLUDE_KEY_VERSION, SHIP_POLICY_PATH, excludeListTooLarge, isUnavailable, policyUnavailableLine } from './ship-policy';
@@ -89,8 +89,8 @@ export interface ExcludeInput {
   baseSha: string; ref: string;
   /** The merge base, and the head commit; no head reads the working tree with untracked files. */
   mergeBase: string; head?: string;
-  /** The collector's per-path lines (binary flags) and added lines (lib/review-collect.ts). */
-  perPath: readonly PathLines[]; added: Record<string, readonly string[]>;
+  /** The collector's per-path lines (binary flags), diff lines, and executables (lib/review-collect.ts). */
+  perPath: readonly PathLines[]; added: Record<string, readonly string[]>; removed?: Record<string, readonly string[]>; executables?: readonly string[];
   /** Skill directory names (commit mode) or the repository root (live): markdown in a skill directory is code. */
   classRoot: string | readonly string[];
   /** Paths whose hunks the gate scan tagged; null when unknown. */
@@ -271,8 +271,8 @@ function binaryContent(i: ExcludeInput, files: ReadonlyMap<string, Matched>, cla
  * git prints one section per path in byte order, so a chunk whose sections do not line up with its sorted paths, or a
  * git failure, puts every path of that chunk in `unread`.
  */
-function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread: Set<string>): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
+function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread: Set<string>): { added: Record<string, string[]>; removed: Record<string, string[]> } {
+  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {};
   const range = i.head ? [i.mergeBase, i.head] : [i.mergeBase];
   for (const chunk of argChunks([...paths].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))))) {
     const sections: string[] = [];
@@ -280,9 +280,9 @@ function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread:
     if (!r.ok) sections.length = 0;
     const aligned = sections.length === chunk.length && chunk.every((p, k) => /["\\\x00-\x1f\x7f]/.test(p) || sections[k]!.startsWith(`diff --git a/${p} b/${p}\n`));
     if (!aligned) { for (const p of chunk) unread.add(p); continue; }
-    chunk.forEach((p, k) => { let hunk = false; out[p] = sections[k]!.split('\n').filter(l => (hunk ||= l.startsWith('@@')) && l.startsWith('+')).map(l => l.slice(1)); });
+    chunk.forEach((p, k) => { let hunk = false; const ls = sections[k]!.split('\n').filter(l => (hunk ||= l.startsWith('@@')) && (l.startsWith('+') || l.startsWith('-'))); added[p] = ls.filter(l => l.startsWith('+')).map(l => l.slice(1)); removed[p] = ls.filter(l => l.startsWith('-')).map(l => l.slice(1)); });
   }
-  return out;
+  return { added, removed };
 }
 
 /** The kind of content a path holds when the policy may exclude it, or null for code (tests included). */
@@ -337,12 +337,12 @@ function declaredContent(i: ExcludeInput, patterns: readonly string[], content: 
  */
 const BINARY_CONTENT_EXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|tiff?|heic|heif|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|ogv|webm|mov|avi|mkv|flac|aac|opus|pdf|docx|xlsx|pptx|odt|ods|odp|gz|tgz|zip|tar|bz2|xz|zst|7z|bin|dat|parquet|arrow|feather|avro|orc|npy|npz|h5|hdf5|sqlite3?|db|safetensors)$/i;
 
-/** Why a matched file is kept by its path, mode and lines alone; null for content the policy may exclude. A binary file readers would only see as "Binary files differ" is content unless its directory, mode, gate tags, extension or magic keep it. */
 function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>, native: ReadonlySet<string>): KeptReason | null {
   if (/^\.(gstack|github)\//.test(p)) return 'policy-dir';
-  if (isGatePath(p) || secretPath(p, i.added[p] ?? [])) return 'gate-path';
-  if (m.oldMode === '100755' || m.newMode === '100755') return 'executable';
-  if ([m.oldMode, m.newMode].some(x => x === '120000' || x === '160000')) return 'link';
+  const execMode = m.oldMode === '100755' || m.newMode === '100755', linkMode = [m.oldMode, m.newMode].some(x => x === '120000' || x === '160000'), shebang = i.executables ? i.executables.includes(p) : (TOKEN_PATH.test(p) && TOKEN_SOURCE.test(p) && tokenShebangAt(i.root, p, [i.head, i.mergeBase]));
+  if (isGatePath(p) || secretPath(p, execMode || linkMode || shebang || (m.oldMode !== '000000' && !i.removed) || (m.newMode === '000000' && !(i.removed?.[p]?.length)) ? [] : [...(i.added[p] ?? []), ...(i.removed?.[p] ?? [])])) return 'gate-path';
+  if (execMode || (!linkMode && shebang)) return 'executable';
+  if (linkMode) return 'link';
   if (i.gateTagged?.has(p)) return 'gate-tagged';
   if (binary.has(p)) return (BINARY_CONTENT_EXT.test(p) || declaredData(i, p)) && !native.has(p) ? null : 'code';
   if (isAgentProse(p)) return 'agent-prose';
@@ -520,7 +520,8 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   const vendored = vsel && !('error' in vsel) ? new Set(vsel.verified) : undefined;
   const fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
   const x: Scope = { ...i, declared, vendored, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
-  const text = { ...x, added: { ...i.added, ...attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread) } };
+  const attr = attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread);
+  const text = { ...x, added: { ...i.added, ...attr.added }, removed: i.removed ? { ...i.removed, ...attr.removed } : undefined };
   const collected = new Map(i.perPath.map(e => [e.path, e]));
   const unseen = (p: string) => { const e = collected.get(p); return !e || (!e.binary && e.lines > 0 && !(p in text.added)); };
   const reasons = new Map<string, KeptReason | null>();
@@ -788,7 +789,7 @@ export function ceilingContext(root: string, base: string, known?: PlanExclude):
   let x = known;
   if (x === undefined) {
     const c = sha ? collectLive(root, b, { deferExcludedDeletes: true }) : null;
-    const live = c?.mergeBase ? reviewExclude({ root, baseSha: sha, ref, mergeBase: c.mergeBase, perPath: c.perPath, added: c.added, classRoot: root, context: 'ceiling' }) : { state: 'none' as const };
+    const live = c?.mergeBase ? reviewExclude({ root, baseSha: sha, ref, mergeBase: c.mergeBase, perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables, classRoot: root, context: 'ceiling' }) : { state: 'none' as const };
     x = live.state === 'active' ? { state: 'active', ...live.record } : live.state === 'head-only' ? live : null;
   }
   const floor = read?.policy.min_gstack_version ?? null;

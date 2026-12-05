@@ -9,7 +9,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { collectCommit } from '../lib/review-collect';
+import { collectCommit, collectLive } from '../lib/review-collect';
+import { reviewExclude } from '../lib/review-exclude';
+import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
 import { createHash } from 'node:crypto';
 import { depthOfCommitInput, isGatePath, planReview, ROLE_EFFORT, scanNumbers } from '../lib/review-depth';
 import { matchRisk, secretPath } from '../lib/review-risk';
@@ -87,6 +89,301 @@ describe('GST-1350: a token-named file is a secret path only on secret-shaped co
   // Value: protects=a dotenv template holds no secrets by convention; fails_when=.env.example raises the secret class on its name; seam=matchRisk
   test('.env.example is not a secret path by name', () => {
     expect(risk('.env.example', ['OPENAI_API_KEY=']).has('secret')).toBe(false);
+  });
+});
+
+describe('#5018: static markup, vector and structured-doc files under tokens/ are judged by their changed lines', () => {
+  const BENIGN_ASSETS: Record<string, string[]> = {
+    'brand/tokens/swatches.html': ['<td>#ff6a00</td>'],
+    'brand/tokens/swatches.htm': ['<td>#ff6a00</td>'],
+    'brand/tokens/swatches.css': [':root { --accent: #ff6a00; }'],
+    'design/tokens/palette.svg': ['<rect fill="#ff6a00" width="24" height="24"/>'],
+    'docs/tokens/README.md': ['# Design Tokens', '| `--accent` | `#ff6a00` | Primary accent |'],
+    'docs/tokens/guide.mdx': ['<Swatch color="#ff6a00" />'],
+    'docs/tokens/notes.markdown': ['Primary accent is `#ff6a00`.'],
+    'docs/tokens/spec.rst': ['Design tokens reference'],
+    'docs/tokens/spec.adoc': ['= Design Tokens'],
+    'docs/tokens.md': ['# Design Tokens'],
+    'brand/tokens.html': ['<td>#ff6a00</td>'],
+    'design/tokens.svg': ['<rect fill="#ff6a00" width="24" height="24"/>'],
+  };
+
+  // Value: protects=#5018: benign design-token markup, style, vector and structured-doc assets are not false-flagged as
+  //   secret or gate paths; fails_when=brand/tokens/swatches.html, design/tokens/palette.svg or docs/tokens/README.md
+  //   raises secret/gate on benign swatch content; seam=secretPath + matchRisk + depthOfCommitInput + targetedClasses
+  test.each(Object.entries(BENIGN_ASSETS))('%s with benign content is not secret, not gate', (p, added) => {
+    expect(secretPath(p, added)).toBe(false);
+    expect(risk(p, added).has('secret')).toBe(false);
+    const d = depth(p, added);
+    expect(d.class).not.toBe('gate');
+    expect(d.risk).not.toContain('secret');
+    expect(targetedClasses({ paths: [p], added: { [p]: added }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toEqual([]);
+  });
+
+  test('docs/tokens/README.md edited alongside benign code does not promote the diff to gate', () => {
+    const added = {
+      'src/button.ts': ['export const label = "Save";'],
+      'docs/tokens/README.md': ['| `--accent` | `#ff6a00` | Primary accent |'],
+    };
+    const d = depthOfCommitInput({ paths: Object.keys(added), added, removed: {}, gateTagged: 0, scope: {} });
+    expect({ class: d.class, depth: d.depth, risk: d.risk }).toEqual({ class: 'code', depth: 'light', risk: [] });
+  });
+
+  // Value: protects=a credential-shaped line, unreadable lines, active SVG or secret-named parent directory still blocks
+  //   on markup/vector/doc assets; fails_when=broadening TOKEN_SOURCE drops real secret or security signals; seam=secretPath + matchRisk + depthOfCommitInput
+  test.each(['brand/tokens/swatches.html', 'design/tokens/palette.svg', 'docs/tokens/README.md'])('%s with a secret-shaped line or empty lines stays secret and gate', p => {
+    const pat = `<p>${fakePat()}</p>`;
+    const bearer = 'Authorization: Bearer tok_' + 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op0Qr1St2Uv';
+    const envKv = 'API_TOKEN=' + ['Zx9Qw8Er7Ty6Ui5Op4', 'As3Df2Gh1Jk0Lm'].join('');
+    for (const line of [pat, bearer, envKv]) {
+      expect(secretPath(p, [line])).toBe(true);
+      expect(risk(p, [line]).get('secret')).toBe('secret path: ' + p);
+      expect(matchRisk({ codePaths: [p], added: {}, removed: { [p]: [line] }, scopeAuth: false }).has('secret')).toBe(true);
+    }
+    expect(secretPath(p, [])).toBe(true);
+    expect(secretPath(p)).toBe(true);
+    const d = depthOfCommitInput({ paths: ['src/app.ts', p], added: { 'src/app.ts': ['export const x = 1;'], [p]: [pat] }, removed: {}, gateTagged: 0, scope: {} });
+    expect(d.class).toBe('gate');
+    expect(d.depth).toBe('full');
+  });
+
+  test('OAuth payloads in HTML, $GH_TOKEN in token docs, active SVG, env-secret reads, and credential-printing commands remain caught', () => {
+    // OAuth JSON payload pasted into an HTML page keeps secretPath, targeted secret reader, and gate/full depth.
+    const oauthHtml = `<pre>${googleToken()}</pre>`;
+    expect(secretPath('support/tokens/debug.html', [oauthHtml])).toBe(true);
+    expect(targetedClasses({ paths: ['support/tokens/debug.html'], added: { 'support/tokens/debug.html': [oauthHtml] }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    const oauthDepth = depth('support/tokens/debug.html', [oauthHtml]);
+    expect({ class: oauthDepth.class, depth: oauthDepth.depth }).toEqual({ class: 'gate', depth: 'full' });
+
+    // HTML OAuth form-post responses (either attribute order, single-line or multi-line, added or removed) stay secret.
+    const opaque = 'opaque'.repeat(4);
+    const formPostCases = [
+      [`<input type="hidden" name="access_token" value="${opaque}" />`],
+      [`<input type="hidden" value="${opaque}" name="refresh_token" />`],
+      [`<input name=id_token value=${opaque}>`],
+      ['<input type="hidden"', '  name="access_token"', `  value="${opaque}" />`],
+      [`<meta name="api_token" content="${opaque}">`],
+    ];
+    for (const lines of formPostCases) {
+      expect(secretPath('support/tokens/response.html', lines)).toBe(true);
+      expect(risk('support/tokens/response.html', lines).has('secret')).toBe(true);
+      expect(matchRisk({ codePaths: ['support/tokens/response.html'], added: {}, removed: { 'support/tokens/response.html': lines }, scopeAuth: false }).has('secret')).toBe(true);
+      expect(targetedClasses({ paths: ['support/tokens/response.html'], added: { 'support/tokens/response.html': lines }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    }
+
+    // Unquoted OAuth callback URL query/fragment/form-urlencoded lines (added or removed) stay secret.
+    const callbackCases = [
+      `<a href="/callback#access_token=${opaque}&token_type=bearer">callback</a>`,
+      `<a href="/cb?state=abc&amp;refresh_token=${opaque}">callback</a>`,
+      `https://app.example/cb?id_token=${opaque}&state=1`,
+      `grant_type=authorization_code&client_secret=${opaque}`,
+    ];
+    for (const line of callbackCases) {
+      expect(secretPath('support/tokens/debug.html', [line])).toBe(true);
+      expect(risk('support/tokens/debug.html', [line]).has('secret')).toBe(true);
+      expect(matchRisk({ codePaths: ['support/tokens/debug.html'], added: {}, removed: { 'support/tokens/debug.html': [line] }, scopeAuth: false }).has('secret')).toBe(true);
+      expect(targetedClasses({ paths: ['support/tokens/debug.html'], added: { 'support/tokens/debug.html': [line] }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    }
+
+    // Benign UI text, placeholders, and non-credential design-token inputs/links are not false-flagged.
+    expect(secretPath('brand/tokens/swatches.html', ['<button>Show design tokens</button>'])).toBe(false);
+    expect(secretPath('brand/tokens/swatches.html', ['<input type="color" name="token_color" value="#2563eb">'])).toBe(false);
+    expect(secretPath('brand/tokens/swatches.html', ['<input type="hidden" name="access_token" value="">'])).toBe(false);
+    expect(secretPath('brand/tokens/swatches.html', ['<input name="access_token"><input value="submit_button_123456">'])).toBe(false);
+    expect(secretPath('brand/tokens/swatches.html', ['<a href="/docs/tokens?section=colors#palette">Palette</a>'])).toBe(false);
+    expect(secretPath('brand/tokens/swatches.html', ['<a href="/callback#access_token=<YOUR_TOKEN>">Docs</a>'])).toBe(false);
+
+    // Mixed diff where docs/tokens/README.md echoes $GH_TOKEN raises gate/full via SECRET_LINE.
+    const mixedEcho = depthOfCommitInput({
+      paths: ['src/button.ts', 'docs/tokens/README.md'],
+      added: { 'src/button.ts': ['export const label = "Save";'], 'docs/tokens/README.md': ['Run `echo $GH_TOKEN` to check auth.'] },
+      removed: {},
+      gateTagged: 0,
+      scope: {},
+    });
+    expect({ class: mixedEcho.class, depth: mixedEcho.depth }).toEqual({ class: 'gate', depth: 'full' });
+
+    const svg = depth('design/tokens/palette.svg', ['<svg><script>alert(1)</script></svg>']);
+    expect(svg.risk).toContain('security');
+    expect(svg.risk).toContain('secret');
+    expect(svg.depth).toBe('full');
+
+    // Active browser-executed HTML under tokens/ keeps secretPath and targeted secret review.
+    const activeHtml = "<script>console.log(sessionStorage.getItem('access_token'))</script>";
+    expect(secretPath('tokens/callback.html', [activeHtml])).toBe(true);
+    expect(targetedClasses({ paths: ['tokens/callback.html'], added: { 'tokens/callback.html': [activeHtml] }, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes).toContain('secret');
+    expect(secretPath('public/tokens/callback.html', ['<body onload="navigator.credentials.get()">'])).toBe(true);
+
+    const htmlEnv = depth('brand/tokens/swatches.html', ['<script>const t = process.env.API_TOKEN;</script>']);
+    expect(htmlEnv.risk).toContain('secret');
+    expect(htmlEnv.class).toBe('gate');
+    expect(htmlEnv.depth).toBe('full');
+
+    const docCmd = depth('docs/tokens/README.md', ['Run `mcp get gbrain` to inspect your stored token.']);
+    expect(docCmd.risk).toContain('security');
+    expect(docCmd.depth).toBe('full');
+  });
+
+  test('symlinks to token-named markup/doc files and removed PATs under review_exclude_paths stay protected', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'token-edge-')));
+    try {
+      const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+      fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
+      const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: root, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); return r.stdout.trim(); };
+      fs.mkdirSync(path.join(root, '.gstack'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'receipts/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.gstack/ship-policy.json'), JSON.stringify({ review_exclude_paths: ['receipts/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n');
+      fs.writeFileSync(path.join(root, 'receipts/tokens/note.md'), fakePat() + '\n');
+      sh('git init -q && git add -A && git commit -qm base');
+      const base = sh('git rev-parse HEAD');
+
+      // Replacing a PAT in an excluded token doc with benign text must keep the file as gate-path via removed lines.
+      fs.writeFileSync(path.join(root, 'receipts/tokens/note.md'), 'removed\n');
+      sh('git commit -qam scrub');
+      const scrubHead = sh('git rev-parse HEAD');
+      const cScrub = collectCommit(root, base, scrubHead);
+      const excl = reviewExclude({ root, baseSha: base, ref: 'main', mergeBase: cScrub.mergeBase!, head: scrubHead, perPath: cScrub.perPath, added: cScrub.added, removed: cScrub.removed, classRoot: cScrub.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(excl.state).toBe('active');
+      if (excl.state === 'active') expect(excl.kept).toContainEqual({ path: 'receipts/tokens/note.md', reason: 'gate-path' });
+      // Also fails closed if a caller omits removed lines on a modified token doc.
+      const exclNoRemoved = reviewExclude({ root, baseSha: base, ref: 'main', mergeBase: cScrub.mergeBase!, head: scrubHead, perPath: cScrub.perPath, added: cScrub.added, classRoot: cScrub.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(exclNoRemoved.state).toBe('active');
+      if (exclNoRemoved.state === 'active') expect(exclNoRemoved.kept).toContainEqual({ path: 'receipts/tokens/note.md', reason: 'gate-path' });
+
+      // Symlinks under tokens/ never receive the static-file exemption (mode 120000 is flagged in executables).
+      if (process.platform !== 'win32') {
+        sh(`git checkout -q ${base} -b symlink-test`);
+        fs.mkdirSync(path.join(root, 'public/tokens'), { recursive: true });
+        fs.symlinkSync('../../deploy/.env', path.join(root, 'public/tokens/guide.md'));
+        fs.symlinkSync('../../deploy/.env', path.join(root, 'public/tokens/swatches.html'));
+        sh('git add -A && git commit -qm symlink');
+        const symHead = sh('git rev-parse HEAD');
+        const cSym = collectCommit(root, base, symHead);
+        expect(cSym.executables).toContain('public/tokens/guide.md');
+        expect(cSym.executables).toContain('public/tokens/swatches.html');
+        const dSym = depthOfCommitInput({ ...cSym, scope: {}, gateTagged: 0 });
+        expect({ class: dSym.class, depth: dSym.depth }).toEqual({ class: 'gate', depth: 'full' });
+        expect(targetedClasses({ ...cSym, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+
+        // Replacing a base-side symlink with regular benign HTML (type-change 120000 -> 100644) retains secret review in collectCommit and collectLive.
+        sh('git branch -f main HEAD');
+        const symBase = sh('git rev-parse HEAD');
+        fs.unlinkSync(path.join(root, 'public/tokens/swatches.html'));
+        fs.writeFileSync(path.join(root, 'public/tokens/swatches.html'), '<div>#ff6a00</div>\n');
+        const cLiveTypeChange = collectLive(root, 'main');
+        expect(cLiveTypeChange.executables).toContain('public/tokens/swatches.html');
+        expect(depthOfCommitInput({ ...cLiveTypeChange, scope: {}, gateTagged: 0 }).class).toBe('gate');
+        expect(targetedClasses({ ...cLiveTypeChange, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+        sh('git add -A && git commit -qm replace-symlink-with-html');
+        const typeChangeHead = sh('git rev-parse HEAD');
+        const cCommitTypeChange = collectCommit(root, symBase, typeChangeHead);
+        expect(cCommitTypeChange.executables).toContain('public/tokens/swatches.html');
+        expect(depthOfCommitInput({ ...cCommitTypeChange, scope: {}, gateTagged: 0 }).class).toBe('gate');
+        expect(targetedClasses({ ...cCommitTypeChange, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      }
+
+      // Rotating only the value line of a multiline HTML OAuth form (git diff -U0 omits unchanged name="access_token") retains secret review.
+      sh(`git checkout -q ${base} -b multiline-form-test`);
+      fs.mkdirSync(path.join(root, 'support/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'support/tokens/response.html'), '<form>\n  <input type="hidden"\n    name="refresh_token"\n    value="opaque_old_token_123456" />\n</form>\n');
+      sh('git add -A && git commit -qm base-multiline-form');
+      const formBase = sh('git rev-parse HEAD');
+      sh('git branch -f main HEAD');
+      fs.writeFileSync(path.join(root, 'support/tokens/response.html'), '<form>\n  <input type="hidden"\n    name="refresh_token"\n    value="opaque_new_token_654321" />\n</form>\n');
+      const cFormLive = collectLive(root, 'main');
+      expect(cFormLive.executables).toContain('support/tokens/response.html');
+      expect(targetedClasses({ ...cFormLive, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      sh('git commit -qam rotate-multiline-form-value');
+      const formHead = sh('git rev-parse HEAD');
+      const cFormCommit = collectCommit(root, formBase, formHead);
+      expect(cFormCommit.executables).toContain('support/tokens/response.html');
+      expect(targetedClasses({ ...cFormCommit, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+      expect(depthOfCommitInput({ ...cFormCommit, scope: {}, gateTagged: 0 }).class).toBe('gate');
+
+      // Editing a benign line in an HTML file under tokens/ that already contains a <script> block retains secret review.
+      sh(`git checkout -q ${base} -b active-html-test`);
+      fs.mkdirSync(path.join(root, 'public/tokens'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'public/tokens/callback.html'), '<div>old</div>\n<script>navigator.credentials.get();</script>\n');
+      sh('git add -A && git commit -qm base-active-html');
+      const activeBase = sh('git rev-parse HEAD');
+      fs.writeFileSync(path.join(root, 'public/tokens/callback.html'), '<div>new</div>\n<script>navigator.credentials.get();</script>\n');
+      sh('git commit -qam edit-benign-line-in-active-html');
+      const cActive = collectCommit(root, activeBase, sh('git rev-parse HEAD'));
+      expect(cActive.executables).toContain('public/tokens/callback.html');
+      expect(targetedClasses({ ...cActive, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+
+      // A mode-100644 shebang script under an excluded token-doc path stays kept as gate-path even when .gitattributes marks *.md binary.
+      sh(`git checkout -q ${base} -b gitattr-binary-shebang-test`);
+      fs.writeFileSync(path.join(root, '.gitattributes'), '*.md binary\n');
+      sh('git add .gitattributes && git commit -qm attr-binary');
+      const attrBase = sh('git rev-parse HEAD');
+      fs.writeFileSync(path.join(root, 'receipts/tokens/run.md'), '#!/bin/sh\necho hi\n');
+      sh('git add -A && git commit -qm add-binary-attr-shebang');
+      const attrHead = sh('git rev-parse HEAD');
+      const cAttr = collectCommit(root, attrBase, attrHead);
+      expect(cAttr.executables).toContain('receipts/tokens/run.md');
+      const exclAttr = reviewExclude({ root, baseSha: attrBase, ref: 'main', mergeBase: cAttr.mergeBase!, head: attrHead, perPath: cAttr.perPath, added: cAttr.added, removed: cAttr.removed, executables: cAttr.executables, classRoot: cAttr.root ?? [], gateTagged: new Set(), context: 'test' });
+      expect(exclAttr.state).toBe('active');
+      if (exclAttr.state === 'active') expect(exclAttr.kept).toContainEqual({ path: 'receipts/tokens/run.md', reason: 'gate-path' });
+
+      // A mode-100644 shebang script under an excluded token-doc path stays kept as gate-path and requests targeted secret review.
+      sh(`git checkout -q ${base} -b shebang-exclude-test`);
+      fs.writeFileSync(path.join(root, 'receipts/tokens/report.md'), '#!/bin/sh\necho old\n');
+      sh('git add -A && git commit -qm add-shebang-token-doc');
+      const shebangBase = sh('git rev-parse HEAD');
+      fs.writeFileSync(path.join(root, 'receipts/tokens/report.md'), '#!/bin/sh\necho new\n');
+      sh('git add -A && git commit -qm edit-shebang-token-doc');
+      const shebangHead = sh('git rev-parse HEAD');
+      const cShebang = collectCommit(root, shebangBase, shebangHead);
+      expect(cShebang.executables).toContain('receipts/tokens/report.md');
+      for (const withExe of [true, false]) {
+        const exclShebang = reviewExclude({
+          root,
+          baseSha: shebangBase,
+          ref: 'main',
+          mergeBase: cShebang.mergeBase!,
+          head: shebangHead,
+          perPath: cShebang.perPath,
+          added: cShebang.added,
+          removed: cShebang.removed,
+          ...(withExe ? { executables: cShebang.executables } : {}),
+          classRoot: cShebang.root ?? [],
+          gateTagged: new Set(),
+          context: 'test',
+        });
+        expect(exclShebang.state).toBe('active');
+        if (exclShebang.state === 'active') {
+          expect(exclShebang.excluded.has('receipts/tokens/report.md')).toBe(false);
+          expect(exclShebang.kept).toContainEqual({ path: 'receipts/tokens/report.md', reason: 'gate-path' });
+          expect(targetedClasses({ ...cShebang, excluded: exclShebang.excluded, scope: {}, gateTagged: 0 }).classes).toContain('secret');
+        }
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test.each([
+    ['brand/tokens/list.txt', ['#ff6a00']],
+    ['auth/tokens/bearer.txt', ['placeholder']],
+    ['tokens/oauth.json', ['{ "accent": "#ff6a00" }']],
+    ['tokens/config.yaml', ['accent: ff6a00']],
+    ['tokens/.env', ['LOG_LEVEL=info']],
+    ['tokens/server.pem', ['not shown']],
+    ['tokens/api.key', ['not shown']],
+    ['tokens/verify.ts', ['export const ok = true;']],
+    ['tokens/refresh.py', ['ok = True']],
+    ['auth/tokens/raw', ['plain']],
+    ['tokens/store.db', []],
+    ['secrets/swatches.html', ['<td>#ff6a00</td>']],
+    ['credentials/README.md', ['# Docs']],
+    ['keychain/palette.svg', ['<rect fill="#ff6a00"/>']],
+  ] as const)('%s stays secret and gate by name alone', (p, added) => {
+    expect(secretPath(p, added)).toBe(true);
+    expect(risk(p, [...added]).get('secret')).toBe('secret path: ' + p);
+    const d = depthOfCommitInput({ paths: ['src/app.ts', p], added: { 'src/app.ts': ['export const x = 1;'], [p]: [...added] }, removed: {}, gateTagged: 0, scope: {} });
+    expect(d.class).toBe('gate');
+    expect(d.depth).toBe('full');
   });
 });
 
