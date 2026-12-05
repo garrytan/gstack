@@ -15,6 +15,7 @@ import { resolveBase, type ResolvedBase } from './gate-diff/git';
 import { GENERATED_PATH, parseRegistry } from './regen';
 import { RESULT_CODES } from './result-codes';
 import { BINARY_DATA_PATH, classifyPath, dataCandidate, svgCandidate, svgDrawing, type ClassInput, type DepthError, type PathLines, type RegistryInfo } from './review-depth';
+import { HTML_SVG_PATH, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, svgActive } from './review-risk';
 import { isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 
@@ -526,7 +527,7 @@ function drawingsAmong(perPath: readonly PathLines[], classRoot: string | readon
  * The changed paths a docs, data or run-log rule could move out of code that are executables: the exec bit, a symlink, or text
  * that starts with "#!" (GSTA-258 L7). `isExec` answers for one path and fails closed (true) when it cannot read it.
  */
-const movable = (e: PathLines, classRoot: string | readonly string[]) => (BINARY_DATA_PATH.test(e.path) && classifyPath(e.path, classRoot) === 'code') || dataCandidate(e.path, classRoot) || svgCandidate(e.path, classRoot) || classifyPath(e.path, classRoot) === 'docs';
+const movable = (e: PathLines, classRoot: string | readonly string[]) => (BINARY_DATA_PATH.test(e.path) && classifyPath(e.path, classRoot) === 'code') || dataCandidate(e.path, classRoot) || svgCandidate(e.path, classRoot) || classifyPath(e.path, classRoot) === 'docs' || (TOKEN_PATH.test(e.path) && TOKEN_SOURCE.test(e.path));
 function executablesAmong(perPath: readonly PathLines[], classRoot: string | readonly string[], isExec: (e: PathLines) => boolean): string[] {
   return perPath.filter(e => movable(e, classRoot)).filter(isExec).map(e => e.path).sort();
 }
@@ -557,22 +558,78 @@ function shebangCandidates(root: string, rev: string, paths: readonly string[]):
  * blob whose first two bytes are "#!" (read only for a blob shebangCandidates names, or for every one when it fails). A path the head
  * tree lacks is a deletion, never an executable; an unreadable tree or blob counts as one.
  */
+const EXEC_MODES = new Set(['100755', '120000', '160000']);
+function blobStartsShebang(root: string, sha: string): boolean {
+  const r = spawnSync('git', ['cat-file', 'blob', sha], { cwd: root, timeout: 30_000, maxBuffer: 2 });
+  const read = r.status === 0 || (r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
+  return !read || (r.stdout ?? Buffer.alloc(0)).subarray(0, 2).toString('latin1') === '#!';
+}
+
 function executablesAt(root: string, headSha: string, perPath: readonly PathLines[], classRoot: readonly string[]): string[] {
   const tree = git(root, ['ls-tree', '-r', '-z', headSha]);
-  const entries = new Map(tree.out.split('\0').flatMap(rec => { const m = /^(\d+) blob ([0-9a-f]+)\t(.*)$/s.exec(rec); return m ? [[m[3]!, { mode: m[1]!, sha: m[2]! }] as const] : []; }));
-  const plain = (e: PathLines) => { const mode = entries.get(e.path)?.mode; return !!mode && mode !== '100755' && mode !== '120000'; };
+  const entries = new Map(tree.out.split('\0').flatMap(rec => { const m = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.*)$/s.exec(rec); return m ? [[m[3]!, { mode: m[1]!, sha: m[2]! }] as const] : []; }));
+  const plain = (e: PathLines) => { const mode = entries.get(e.path)?.mode; return !!mode && !EXEC_MODES.has(mode); };
   const shebang = tree.ok ? shebangCandidates(root, headSha, perPath.filter(e => !e.binary && plain(e) && movable(e, classRoot)).map(e => e.path)) : null;
   return executablesAmong(perPath, classRoot, e => {
     if (!tree.ok) return true;
     const t = entries.get(e.path);
     if (!t) return false;
-    if (t.mode === '100755' || t.mode === '120000') return true;
+    if (EXEC_MODES.has(t.mode)) return true;
     if (e.binary) return false;
     if (shebang && !shebang.has(e.path)) return false;
-    const r = spawnSync('git', ['cat-file', 'blob', t.sha], { cwd: root, timeout: 30_000, maxBuffer: 2 });
-    const read = r.status === 0 || (r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
-    return !read || (r.stdout ?? Buffer.alloc(0)).subarray(0, 2).toString('latin1') === '#!';
+    return blobStartsShebang(root, t.sha);
   });
+}
+
+/** Whole-file check for a TOKEN_SOURCE file: fails closed on shebangs, binary/oversized files, active HTML/SVG scripts/handlers, or credential-shaped content (catches multiline form-post edits under diff -U0 and .gitattributes binary overrides). */
+function tokenBufUnsafe(p: string, buf: Buffer): boolean {
+  if (buf.subarray(0, 2).toString('latin1') === '#!') return true;
+  if (buf.length > DRAWING_READ_CAP || buf.subarray(0, 8000).includes(0)) return true;
+  const text = buf.toString('utf8');
+  return (HTML_SVG_PATH.test(p) && svgActive(text)) || TOKEN_SECRET_LINE.some(r => r.test(text));
+}
+function blobTokenUnsafe(root: string, p: string, sha: string): boolean {
+  const r = spawnSync('git', ['cat-file', 'blob', sha], { cwd: root, timeout: 30_000, maxBuffer: DRAWING_READ_CAP + 1 });
+  return r.status !== 0 || !!r.error || tokenBufUnsafe(p, r.stdout ?? Buffer.alloc(0));
+}
+function liveTokenUnsafe(root: string, p: string): boolean {
+  try {
+    const f = path.join(root, p);
+    const st = fs.lstatSync(f);
+    if (!st.isFile() || st.mode & 0o111 || st.size > DRAWING_READ_CAP) return true;
+    return tokenBufUnsafe(p, fs.readFileSync(f));
+  } catch (err) { return (err as NodeJS.ErrnoException).code !== 'ENOENT'; }
+}
+
+/** Token-source paths that are unsafe (symlink, exec, gitlink, shebang, binary, active HTML/SVG, or credential-bearing) at rev (undefined = working tree). */
+function tokenUnsafeAt(root: string, rev: string | undefined, paths: readonly string[]): string[] {
+  const candidates = paths.filter(p => TOKEN_PATH.test(p) && TOKEN_SOURCE.test(p));
+  if (!candidates.length) return [];
+  if (rev === undefined) return candidates.filter(p => liveTokenUnsafe(root, p));
+  const entries = new Map<string, { mode: string; sha: string }>();
+  for (let i = 0; i < candidates.length;) {
+    const chunk: string[] = [];
+    for (let bytes = 0; i < candidates.length && (!chunk.length || bytes + candidates[i]!.length <= CONSUMER_SCAN_PATHSPEC_BYTES); i++) {
+      chunk.push(candidates[i]!);
+      bytes += candidates[i]!.length;
+    }
+    const tree = git(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', rev, '--', ...chunk]);
+    if (!tree.ok) return [...candidates];
+    for (const rec of tree.out.split('\0')) {
+      const m = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.*)$/s.exec(rec);
+      if (m) entries.set(m[3]!, { mode: m[1]!, sha: m[2]! });
+    }
+  }
+  return candidates.filter(p => {
+    const t = entries.get(p);
+    if (!t) return false;
+    return EXEC_MODES.has(t.mode) || blobTokenUnsafe(root, p, t.sha);
+  });
+}
+
+/** Fallback check for direct callers of reviewExclude that omit executables: inspects both diff endpoints for unsafe token-source files. */
+export function tokenShebangAt(root: string, p: string, revs: readonly (string | undefined)[]): boolean {
+  return revs.some(rev => tokenUnsafeAt(root, rev, [p]).length > 0);
 }
 
 function result(diff: ReturnType<typeof readDiff>, extra: Pick<Collected, 'root' | 'registry' | 'errors' | 'mergeBase' | 'untracked' | 'consumed'> & { drawings?: string[]; executables?: string[] }): Collected {
@@ -599,7 +656,9 @@ export function collectCommit(root: string, baseSha: string, headSha: string, op
     const blob = spawnSync('git', ['cat-file', 'blob', `${headSha}:${p}`], { cwd: root, timeout: 60_000, maxBuffer: DRAWING_READ_CAP + 1 });
     return blob.status === 0 && !blob.error ? blob.stdout : null;
   });
-  return result(diff, { root: skillDirs, registry, errors, mergeBase, untracked: [], consumed, drawings, executables: executablesAt(root, headSha, diff.perPath, skillDirs) });
+  const paths = diff.perPath.map(e => e.path);
+  const executables = [...new Set([...executablesAt(root, headSha, diff.perPath, skillDirs), ...tokenUnsafeAt(root, headSha, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
+  return result(diff, { root: skillDirs, registry, errors, mergeBase, untracked: [], consumed, drawings, executables });
 }
 
 /**
@@ -636,7 +695,7 @@ export function collectLive(root: string, base: string, opts: CollectOptions = {
   const drawings = drawingsAmong(diff.perPath, root, p => {
     try { const st = fs.lstatSync(path.join(root, p)); return st.isFile() && st.size <= DRAWING_READ_CAP ? fs.readFileSync(path.join(root, p)) : null; } catch { return null; }
   });
-  const executables = executablesAmong(diff.perPath, root, e => {
+  const liveExec = executablesAmong(diff.perPath, root, e => {
     try {
       const f = path.join(root, e.path);
       const st = fs.lstatSync(f);
@@ -648,5 +707,7 @@ export function collectLive(root: string, base: string, opts: CollectOptions = {
       return buf.toString('latin1') === '#!';
     } catch (err) { return (err as NodeJS.ErrnoException).code !== 'ENOENT'; }
   });
+  const paths = diff.perPath.map(e => e.path);
+  const executables = [...new Set([...liveExec, ...tokenUnsafeAt(root, undefined, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
   return { ...result(diff, { root, registry, errors, mergeBase, untracked, consumed, drawings, executables }), base: resolved };
 }

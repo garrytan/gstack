@@ -4,13 +4,13 @@
  * the ship receipt never reads as a citation, idempotent autoplan import, and
  * the Capy Drive mirror with its "unavailable" state.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseCitations } from '../lib/approval-citations';
-import { APPROVALS_TABLE_HEADER, branchKey, buildRow, cell, importAutoplan, pathLabels, readRecord, renderRecord, type StoreLocation } from '../lib/approval-record';
+import { APPROVALS_TABLE_HEADER, branchKey, buildRow, captainApprovalsDir, cell, importAutoplan, locate, pathLabels, readRecord, renderRecord, type StoreLocation } from '../lib/approval-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const dirs: string[] = [];
@@ -546,6 +546,96 @@ describe('Capy mirror', () => {
     const read = readRecord({ file: path.join(d, 'local.jsonl'), mirror: path.join(d, 'mirror.jsonl'), branch: 'x', slug: 's', ephemeral: true });
     expect(read.rows.map(r => r.ask).sort()).toEqual(['a', 'b']);
     expect(read.state).toBe('present');
+  });
+
+  // Value: protects=#5017: when multiple ~/.capy/drive/captain-* drives are mounted and only one holds approvals/,
+  //   gstack-approvals never mirrors rows into that unrelated Captain's drive; fails_when=captainApprovalsDir picks
+  //   captain-alpha/approvals because captain-beta lacks approvals/, or leaks rows across crews; seam=captainApprovalsDir + locate + bin/gstack-approvals
+  test('multiple mounted captain-* drives never leak rows into the one holding approvals/ (#5017)', () => {
+    const base = tmp('appr-multi-captain-');
+    const home = path.join(base, 'home');
+    const drive = path.join(home, '.capy', 'drive');
+    const alphaApprovals = path.join(drive, 'captain-alpha', 'approvals');
+    const betaDir = path.join(drive, 'captain-beta');
+    fs.mkdirSync(alphaApprovals, { recursive: true });
+    fs.mkdirSync(betaDir, { recursive: true });
+    const cwd = repo('lane/x');
+    const state = path.join(base, 'state');
+    const env = { GSTACK_CAPY: '1', HOME: home, GSTACK_STATE_ROOT: state } as NodeJS.ProcessEnv;
+
+    // Without a project-user folder or GSTACK_APPROVALS_DIR: writes locally only, zero files in captain-alpha/approvals.
+    expect(captainApprovalsDir(env)).toBeUndefined();
+    const locNone = locate({ cwd, env, branch: 'lane/x' });
+    if ('code' in locNone) throw new Error(locNone.message);
+    expect(locNone.mirror).toBeUndefined();
+    expect(locNone.read_also).toEqual([]);
+    const addNone = bin(ADD, { cwd, env: { GSTACK_CAPY: '1', HOME: home, GSTACK_STATE_ROOT: state } });
+    expect(addNone.status, addNone.err).toBe(0);
+    expect(addNone.out).not.toContain('mirror=');
+    expect(fs.readdirSync(alphaApprovals)).toEqual([]);
+
+    // With a project-user folder present: falls back to project-user drive and never reads or writes captain-alpha.
+    const projectUser = path.join(drive, 'project-user-myrepo-owner');
+    fs.mkdirSync(projectUser, { recursive: true });
+    const locUser = locate({ cwd, env, branch: 'lane/x' });
+    if ('code' in locUser) throw new Error(locUser.message);
+    expect(locUser.mirror_source).toBe('project-user drive');
+    expect(locUser.mirror).toContain(path.join(projectUser, 'approvals'));
+    expect(locUser.read_also).toEqual([]);
+    const addUser = bin(ADD, { cwd, env: { GSTACK_CAPY: '1', HOME: home, GSTACK_STATE_ROOT: state } });
+    expect(addUser.status, addUser.err).toBe(0);
+    expect(addUser.out).toContain(`mirror=${path.join(projectUser, 'approvals')}`);
+    expect(fs.readdirSync(alphaApprovals)).toEqual([]);
+
+    // With GSTACK_APPROVALS_DIR explicitly set: binds strictly to that directory, never reads captain-alpha.
+    const explicit = path.join(betaDir, 'approvals');
+    fs.mkdirSync(explicit, { recursive: true });
+    const locExplicit = locate({ cwd, env: { ...env, GSTACK_APPROVALS_DIR: explicit }, branch: 'lane/x' });
+    if ('code' in locExplicit) throw new Error(locExplicit.message);
+    expect(locExplicit.mirror_source).toBe('GSTACK_APPROVALS_DIR');
+    expect(locExplicit.mirror).toContain(explicit);
+    expect((locExplicit.read_also ?? []).every(p => !p.includes('captain-alpha'))).toBe(true);
+    const addExplicit = bin(ADD, { cwd, env: { GSTACK_CAPY: '1', HOME: home, GSTACK_STATE_ROOT: state, GSTACK_APPROVALS_DIR: explicit } });
+    expect(addExplicit.status, addExplicit.err).toBe(0);
+    expect(addExplicit.out).toContain(`mirror=${explicit}`);
+    expect(fs.readdirSync(alphaApprovals)).toEqual([]);
+
+    // Removing captain-beta leaves one Captain drive; a stray captain-* regular file is ignored, while a broken symlink fails closed.
+    fs.rmSync(betaDir, { recursive: true, force: true });
+    fs.writeFileSync(path.join(drive, 'captain-notes.txt'), 'not a drive\n');
+    expect(captainApprovalsDir(env)).toBe(alphaApprovals);
+    if (process.platform !== 'win32') {
+      const broken = path.join(drive, 'captain-offline');
+      fs.symlinkSync(path.join(base, 'missing-drive'), broken);
+      expect(captainApprovalsDir(env)).toBeUndefined();
+      fs.unlinkSync(broken);
+      expect(captainApprovalsDir(env)).toBe(alphaApprovals);
+    }
+
+    // An unreadable second mountpoint (ENOTCONN/ESTALE on statSync/lstatSync) also fails closed instead of dropping the entry.
+    const staleMount = path.join(drive, 'captain-disconnected');
+    fs.mkdirSync(staleMount, { recursive: true });
+    const origStat = fs.statSync;
+    const origLstat = fs.lstatSync;
+    const enotconn = Object.assign(new Error('transport endpoint is not connected'), { code: 'ENOTCONN' });
+    const sSpy = spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p) === staleMount) throw enotconn;
+      return (origStat as (...args: unknown[]) => fs.Stats)(p, ...rest);
+    }) as typeof fs.statSync);
+    const lSpy = spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p) === staleMount) throw enotconn;
+      return (origLstat as (...args: unknown[]) => fs.Stats)(p, ...rest);
+    }) as typeof fs.lstatSync);
+    try {
+      expect(captainApprovalsDir(env)).toBeUndefined();
+      const locStale = locate({ cwd, env, branch: 'lane/x' });
+      if ('code' in locStale) throw new Error(locStale.message);
+      expect(locStale.mirror_source).toBe('project-user drive');
+      expect(locStale.mirror).not.toContain('captain-alpha');
+    } finally {
+      sSpy.mockRestore();
+      lSpy.mockRestore();
+    }
   });
 });
 

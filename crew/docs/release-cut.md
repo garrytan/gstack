@@ -103,7 +103,9 @@ gated.
 Another repository runs the same script with its own names:
 `--required-check <name>` (default `free-tests`), `--backstop-check <name>`
 (default `main-backstop`) and `--notes-ref <ref>` (default
-`refs/notes/gstack-trains`). `weekly-release.yml` passes none of them.
+`refs/notes/gstack-trains`). `weekly-release.yml` passes none of them. The tag
+message, GitHub release title and release-notes heading use the repository's
+own name, read from `--repo` (or the `origin` remote), falling back to `gstack`.
 
 A cut that stopped half-way (tag and `stable` pushed, release not created) is
 finished by the next run, by cron or by hand: `stable` itself stays a

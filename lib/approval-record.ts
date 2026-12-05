@@ -16,9 +16,10 @@
  * branches share a file, and the key is always one contained path segment).
  * On Capy (GSTACK_CAPY=1) the state root is thrown away with the machine, so
  * every write is mirrored: to GSTACK_APPROVALS_DIR when set, else to the
- * directory the Captain named by creating `approvals/` in its drive
+ * `approvals/` directory inside the single mounted Captain drive
  * (`~/.capy/drive/captain-<name>/approvals/<slug>/<branch key>.jsonl`, which every
- * crew thread can read), else to the private project-user Drive folder
+ * crew thread can read; skipped when more than one `captain-*` drive is mounted),
+ * else to the private project-user Drive folder
  * (`<drive>/approvals/<slug>/<branch key>.jsonl`). GSTACK_APPROVALS_MIRROR=0
  * turns the mirror off. Reads take the union of both. A fixture (bun test, or a
  * state root or repository in the temp directory) only mirrors inside the temp
@@ -139,18 +140,30 @@ export function locate(o: { cwd: string; env: Env; branch?: string }): StoreLoca
 }
 
 /**
- * The approvals directory a Captain named for its crew: exactly one mounted Captain drive
- * (`~/.capy/drive/captain-*`) holding an `approvals/` directory. Two Captains with one each
- * is ambiguous, so neither is taken and the private project-user folder stays the mirror.
+ * The approvals directory a Captain named for its crew: the `approvals/` directory inside
+ * the single mounted Captain drive (`~/.capy/drive/captain-*`). When more than one Captain
+ * drive is mounted (even if only one has created `approvals/`), gstack cannot tell which
+ * Captain controls this lane, so neither is taken and the private project-user folder stays
+ * the mirror unless `GSTACK_APPROVALS_DIR` names the controlling Captain's directory.
  */
 export function captainApprovalsDir(env: Env): string | undefined {
   if (env.GSTACK_CAPY !== '1') return undefined;
   const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
-  let found: string[];
+  let captains: string[];
   try {
-    found = fs.readdirSync(drive).filter(d => d.startsWith('captain-')).map(d => path.join(drive, d, 'approvals')).filter(p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+    captains = fs.readdirSync(drive)
+      .filter(d => d.startsWith('captain-'))
+      .map(d => path.join(drive, d))
+      .filter(p => {
+        try { return fs.statSync(p).isDirectory(); } catch (e: any) {
+          if (e?.code !== 'ENOENT' && e?.code !== 'ELOOP') return true;
+          try { const l = fs.lstatSync(p); return l.isDirectory() || l.isSymbolicLink(); } catch (le: any) { return le?.code !== 'ENOENT'; }
+        }
+      });
   } catch { return undefined; }
-  return found.length === 1 ? found[0] : undefined;
+  if (captains.length !== 1) return undefined;
+  const approvals = path.join(captains[0]!, 'approvals');
+  try { return fs.statSync(approvals).isDirectory() ? approvals : undefined; } catch { return undefined; }
 }
 
 function readRows(file: string | undefined): ApprovalRow[] {

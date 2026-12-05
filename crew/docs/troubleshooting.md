@@ -3488,9 +3488,14 @@ lines.
 **Meaning.** A conditional (base-red) PR or its fixer cannot ride this train.
 The train's policy has no `gates`, the fixer is missing or not at slot 1, two
 PRs declare `FIXES_BASE_RED`, the condition expired, or the fixer's own prefix
-T1 is red.
+T1 is red. `ready --fixes-base-red` also refuses up front, before writing a
+readiness record, when a key is one the configured gates can never report: a
+bare test name, an unknown workflow, a recorded-test key (`<workflow>:<id>`) on
+a gate with no `record`, or an out-of-range `command:<n>`.
 
-**Fix.** Seat the fixer at slot 1 of a train with gates and build again. A red
+**Fix.** For a refused key, copy the exact `red=` keys from the `PREFIX: T0`
+verdict line (use `--fixes-base-red-file`, one key per line, when a key holds a
+comma) and rerun `ready`. Otherwise, seat the fixer at slot 1 of a train with gates and build again. A red
 fixer prefix is the fixer lane's to repair; an expired condition is classified
 again by its lane ([ship-policy.md](../../docs/ship-policy.md#train-gates)).
 
