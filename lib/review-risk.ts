@@ -76,18 +76,24 @@ export const SECRET_LINE = [
   new RegExp(String.raw`\$\{?${KEY_NAME}`),
   /\b(?:keychain|keytar|find-generic-password|find-internet-password|secret-tool|git-credential|credential\.helper)\b/i, /\bgh auth token\b/, /(?:^|[\s'"/])\.netrc\b/,
 ];
-/** OAuth tokens, JSON/HTML credential fields and auth headers in TOKEN_SOURCE files that the generic scanner may miss; bounded quantifiers keep every pattern linear-time. */
+const TOKEN_FIELD = String.raw`(?:access|refresh|id|auth|oauth|api|bearer|session)_token|oauth_token_secret|client_secret|private_key|api_secret|secret_key|api_key|password|passwd`;
+/** OAuth tokens, JSON/URL/HTML form-post credential fields and auth headers in TOKEN_SOURCE files that the generic scanner may miss; bounded quantifiers keep every pattern linear-time. */
 export const TOKEN_SECRET_LINE = [
   /\bya29\.[A-Za-z0-9._-]{20,}/,
   /(?:^|[^\w/])1\/\/[A-Za-z0-9._-]{20,}/,
-  /["']?(?:access|refresh|id|auth|api|bearer|session)_token["']?\s{0,10}[:=]\s{0,10}["'][^\s"'$<{]{8,}["']/i,
-  /["']?(?:client_secret|private_key)["']?\s{0,10}[:=]\s{0,10}["'][^\s"'$<{]{8,}["']/i,
-  /\bAuthorization\s{0,10}:\s{0,10}\S/i,
-  /\bBearer\s{1,10}[A-Za-z0-9._~+\/=-]{8,}/,
+  new RegExp(String.raw`["']?(?:${TOKEN_FIELD})["']?\s{0,10}[:=]\s{0,10}["'][^\s"'$<{]{8,}["']`, 'i'),
+  new RegExp(String.raw`(?:^|[\s?&#;])(?:${TOKEN_FIELD})=[^\s"'&<>{}$]{8,}`, 'i'),
+  new RegExp(String.raw`\bname[ \t]{0,4}=[ \t]{0,4}["']?(?:${TOKEN_FIELD})["']?[^<>]{1,400}\b(?:value|content)[ \t]{0,4}=[ \t]{0,4}(?:["'][^\s"'$<{]{8,}["']|[^\s"'<>=$<{]{8,})`, 'i'),
+  new RegExp(String.raw`\b(?:value|content)[ \t]{0,4}=[ \t]{0,4}(?:["'][^\s"'$<{]{8,}["']|[^\s"'<>=$<{]{8,})[^<>]{1,400}\bname[ \t]{0,4}=[ \t]{0,4}["']?(?:${TOKEN_FIELD})["']?(?:[\s"'/>]|$)`, 'i'),
+  /\bAuthorization[ \t]{0,10}:[ \t]{0,10}\S/i,
+  /\bBearer[ \t]{1,10}[A-Za-z0-9._~+\/=-]{8,}/,
 ];
 /** The secret-category patterns of the credential scanner pregate's secrets check runs (lib/redact-engine.ts): RISK_RULES and TARGETED_RULES hash them. */
 export const SECRET_SCAN = PATTERNS.filter(r => r.category === 'secret').map(r => [r.id, r.tier, '/' + r.regex.source + '/' + r.regex.flags]);
-const secretShaped = (p: string, lines: readonly string[]) => scan(lines.join('\n'), { processEnv: {}, sourcePath: p }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW') || lines.some(l => TOKEN_SECRET_LINE.some(r => r.test(l)) || SECRET_LINE.some(r => r.test(l)));
+const secretShaped = (p: string, lines: readonly string[]) => {
+  const text = lines.join('\n');
+  return scan(text, { processEnv: {}, sourcePath: p }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW') || TOKEN_SECRET_LINE.some(r => r.test(text)) || lines.some(l => SECRET_LINE.some(r => r.test(l)));
+};
 /** Whether a changed path is a secret path: by name, or a token-named TOKEN_SOURCE file whose added or deleted lines hold a secret-shaped value, OAuth/credential indicator or cannot be read (no text lines fails closed). */
 export const secretPath = (p: string, lines: readonly string[] = []) => SECRET_PATH.test(p) || (TOKEN_PATH.test(p) && (!TOKEN_SOURCE.test(p) || !lines.length || secretShaped(p, lines)));
 
