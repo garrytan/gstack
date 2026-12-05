@@ -696,7 +696,7 @@ _setup_bun_auto_install() {
     if ! command -v unzip >/dev/null 2>&1 && { [ "$bun_is_win" -ne 1 ] || ! command -v powershell.exe >/dev/null 2>&1; }; then
       _setup_bun_fail SETUP_BUN_MISSING_TOOL \
         "required tool 'unzip' is not installed on PATH." \
-        "install unzip (for example: sudo apt-get install -y unzip or brew install unzip) or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
+        "install unzip (for example: sudo apt-get install -y unzip, sudo zypper install -y unzip, or brew install unzip) or install Bun $GSTACK_BUN_TESTED+ manually from https://bun.sh, then re-run ./setup." \
         "nothing was downloaded or changed." \
         "setup-bun-missing-tool"
     fi
@@ -2530,12 +2530,28 @@ ensure_emoji_font() {
     sudo="sudo -n"
   fi
 
+  local os_release=""
+  local os_release_root="${GSTACK_OS_RELEASE_ROOT:-}"
+  if [ -f "${os_release_root}/etc/os-release" ] && [ -r "${os_release_root}/etc/os-release" ]; then
+    os_release="${os_release_root}/etc/os-release"
+  elif [ -f "${os_release_root}/usr/lib/os-release" ] && [ -r "${os_release_root}/usr/lib/os-release" ]; then
+    os_release="${os_release_root}/usr/lib/os-release"
+  fi
+
   # Every package-manager call is wrapped in `timeout` so a stuck dpkg/rpm lock
   # or a wedged mirror fails fast into the warn path instead of hanging setup.
   if command -v apt-get >/dev/null 2>&1; then
     echo "Installing color-emoji font (fonts-noto-color-emoji) so make-pdf emoji render (set GSTACK_SKIP_FONTS=1 to skip)..."
     DEBIAN_FRONTEND=noninteractive timeout 30 $sudo apt-get update -qq >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive timeout 120 $sudo apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1 || return 1
+  elif command -v zypper >/dev/null 2>&1 && {
+    ! command -v dnf >/dev/null 2>&1 || { [ -n "$os_release" ] && grep -qiE '^(ID|ID_LIKE)=.*(suse|sles|sled)' -- "$os_release" 2>/dev/null; }
+  }; then
+    # Prefer zypper over dnf on SUSE/openSUSE (openSUSE ships dnf5 at /usr/bin/dnf,
+    # which would try the Fedora package name and fail), while keeping dnf on
+    # non-SUSE hosts like Fedora that happen to have zypper installed.
+    echo "Installing color-emoji font (google-noto-coloremoji-fonts)..."
+    timeout 120 $sudo zypper --non-interactive install google-noto-coloremoji-fonts </dev/null >/dev/null 2>&1 || return 1
   elif command -v dnf >/dev/null 2>&1; then
     echo "Installing color-emoji font (google-noto-color-emoji-fonts)..."
     timeout 120 $sudo dnf install -y google-noto-color-emoji-fonts >/dev/null 2>&1 || return 1
@@ -3191,6 +3207,7 @@ if ! ensure_emoji_font; then
   echo "  output may render as boxes (▯). Install one manually, e.g.:" >&2
   echo "    Debian/Ubuntu: sudo apt-get install fonts-noto-color-emoji" >&2
   echo "    Fedora:        sudo dnf install google-noto-color-emoji-fonts" >&2
+  echo "    SLES/openSUSE: sudo zypper install google-noto-coloremoji-fonts" >&2
   echo "    Arch:          sudo pacman -S noto-fonts-emoji" >&2
   echo "    Alpine:        sudo apk add font-noto-emoji" >&2
 elif [ -z "$_PW_FAIL_REASON" ]; then
