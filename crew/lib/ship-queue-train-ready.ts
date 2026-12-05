@@ -259,7 +259,7 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
       return outRefused({
         code: 'QUEUE_TRAIN_BASE_RED',
         message: `FIXES_BASE_RED names cases the configured gates cannot report: ${unknown.map(key => JSON.stringify(key)).join(', ')}`,
-        fix: 'copy the exact red= keys from the PREFIX: T0 verdict line, then rerun ready',
+        fix: 'copy the exact red= keys from the PREFIX: T0 verdict line (use --fixes-base-red-file with one key per line if a key holds a comma), then rerun ready',
       }, [], 'copy the gate keys from the T0 verdict, then rerun ready', 'none');
     }
   }

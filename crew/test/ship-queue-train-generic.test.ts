@@ -473,6 +473,7 @@ describe('base-red READYs and their train', () => {
     expect(rejected.err).toContain(otherWorkflow);
     expect(rejected.err).toContain('command:0');
     expect(rejected.err).toContain('red=');
+    expect(rejected.err).toContain('--fixes-base-red-file');
     expect(fs.existsSync(readyFile(fx, '7', head))).toBe(false);
 
     const gateKeys = ['ci.yml/test', 'ci.yml:a.test.ts.suite > saves, then closes', 'command:1'];

@@ -835,6 +835,7 @@ describe.skipIf(process.platform === 'win32')('release-cut: the workflow entry p
     expect(dry.stdout).toContain('CANDIDATE: ' + f.shas['1.0.3'] + ' (');
     expect(dry.stdout).toContain('VERSION: 1.0.3 -> tag v1.0.3');
     expect(dry.stdout).toContain('DRY_RUN: nothing pushed, nothing created.');
+    expect(dry.stdout).toContain('  gh release create v1.0.3 --verify-tag --title "r v1.0.3" --notes-file <notes>');
     expect(dry.stdout).not.toContain('--- notes ---');
     const written = fs.readFileSync(summary, 'utf8');
     expect(written).toContain('- CANDIDATE: ' + f.shas['1.0.3']);
