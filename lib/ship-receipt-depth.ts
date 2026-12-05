@@ -652,10 +652,8 @@ export function targetedClassesSince(root: string, from: string, head: string, b
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
   if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
-  const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []]));
-  const removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
-  const lines = paths.flatMap(p => [...added[p]!, ...removed[p]!]);
-  if (lines.some(l => l.toLowerCase().split(/[^a-z0-9]+/).some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a))))) return 'claim';
+  const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
+  if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(l => l.toLowerCase().split(/[^a-z0-9]+/).some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a))))) return 'claim';
   return platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
 }
 /** Classify the PR's own change since `from` (release stamps aside) as `plain` docs, docs `claim`, or `code` (null when unreadable). */
@@ -671,15 +669,23 @@ export function docsChangeSince(root: string, from: string, head: string, base: 
 }
 /** Whether the PR's own change since `from` carries a targeted record: release stamps, plain docs and `carried` paths only. */
 export const plainDocsSince = (root: string, from: string, head: string, base: string, carried: readonly string[] = []): boolean => docsChangeSince(root, from, head, base, carried)?.verdict === 'plain';
+const hasTextDocsClaim = (c: ReturnType<typeof collectCommit>): boolean => {
+  const docs = c.paths.filter(p => classifyPath(p, c.root) === 'docs' && !c.perPath.some(x => x.binary && x.path === p));
+  return docs.length > 0 && classifyDocsSlice(c, docs) === 'claim';
+};
+/** Whether any non-binary docs path changed since `from` (skipping stamps and `carried`) carries claim wording. */
+export function hasDocsClaimSince(root: string, from: string, head: string, base: string, carried: readonly string[] = []): boolean {
+  const change = git(root, ['merge-base', '--is-ancestor', from, head]).ok ? productChangeSince(root, base, from, head, carried) : null;
+  const c = change ? collectCommit(root, from, change.since) : null;
+  return !!(c && !c.errors.length && hasTextDocsClaim(c));
+}
 /** Owner `edit:<path>` rulings matching changed paths since `from` plus any unruled remainder (null on git error, no rulings, or any docs claim). */
 export function ruledEditsSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): { ruled: RuledNote[]; unruled: string[] } | null {
   const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
   const skip = excluded?.size ? [...new Set([...carried, ...excluded])] : carried;
   const change = edits.length ? productChangeSince(root, base, from, head, skip) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
-  if (!c || c.errors.length || !c.paths.length) return null;
-  const textDocs = c.paths.filter(p => classifyPath(p, c.root) === 'docs' && !c.perPath.some(x => x.binary && x.path === p));
-  if (textDocs.length && classifyDocsSlice(c, textDocs) === 'claim') return null;
+  if (!c || c.errors.length || !c.paths.length || hasTextDocsClaim(c)) return null;
   const { ruled } = ruledEdits(root, c.paths, head, edits);
   return ruled.size ? { ruled: [...ruled.values()], unruled: c.paths.filter(p => !ruled.has(p)) } : null;
 }

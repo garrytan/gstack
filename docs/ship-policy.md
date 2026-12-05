@@ -1912,8 +1912,10 @@ On any stopped review row, the final review and the native reader included,
 `gstack-review-read` names the findings that still need one: its UNVERIFIED reason
 ends `N finding(s) still need an owner ruling at this head: <fingerprint>
 (<severity>, <action>); …`, ten names at most. A `noted` or `deferred` CRITICAL is on
-that list, because neither action closes a CRITICAL, and a gate finding is listed
-with the `gate_id` its gate disposition needs, since a ruling never closes one
+that list, because neither action closes a CRITICAL—except a `deferred` CRITICAL
+placed outside the diff on an untouched base file (`locus: "outside"`, not a gate
+finding, verified against the git diff by `gstack-review-read`)—and a gate finding
+is listed with the `gate_id` its gate disposition needs, since a ruling never closes one
 (harness-evals#498, GST-3267). Nothing ruled is hidden:
 `gstack-approvals rulings` prints one `Ruled note: …` line per ruling for the
 Pre-Landing Review and the PR body, `gstack-ship-receipt write` records them as

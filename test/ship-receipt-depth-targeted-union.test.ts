@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt } from '../lib/ship-receipt';
+import { ruledCarries } from '../lib/review-targeted-delta';
 import { parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -122,14 +123,13 @@ describe('parseReviewTargeted union of plainDocsSince and ruledChangeSince', () 
     });
     expect(ruleEdit(repo, 'src/util.ts', head).status).toBe(0);
 
-    // Before union, plainDocsSince alone is false because src/util.ts is code
-    expect(plainDocsSince(repo.work, passHead, head, 'main')).toBe(false);
-    expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual([]);
-
     const saved = { ...process.env };
     try {
       Object.assign(process.env, repo.env, ENV);
       delete process.env.GSTACK_APPROVALS_DIR;
+      // Before union, plainDocsSince alone is false because src/util.ts is code
+      expect(plainDocsSince(repo.work, passHead, head, 'main')).toBe(false);
+      expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual([]);
       const partial = ruledEditsSince(repo.work, passHead, head, 'main');
       expect(partial?.ruled.map(n => n.finding)).toEqual(['edit:src/util.ts']);
       expect(partial?.unruled).toEqual(['docs/guide.md']);
@@ -171,7 +171,7 @@ describe('parseReviewTargeted union of plainDocsSince and ruledChangeSince', () 
     expect(refused.err).toContain('RECEIPT_INVALID');
   });
 
-  test('integration: docs claim alongside a ruled code edit still fails write', () => {
+  test('integration: docs claim alongside a ruled code edit fails write and ruledCarries agrees even when both paths are ruled', () => {
     const { repo, passHead, head } = setupBranch({
       'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'),
       'docs/pricing.md': '# Pricing\n\ncharge() caps spend at 30 USD per run.\n',
@@ -187,5 +187,34 @@ describe('parseReviewTargeted union of plainDocsSince and ruledChangeSince', () 
     ], ENV);
     expect(refused.status).toBe(EXIT.fail);
     expect(refused.err).toContain('RECEIPT_INVALID');
+
+    // Even when the owner also rules docs/pricing.md, both ruledCarries (review plan) and receipt write refuse
+    expect(ruleEdit(repo, 'docs/pricing.md', head).status).toBe(0);
+    repo.git('checkout', '-q', passHead);
+    let ranPatch = '';
+    try {
+      ranPatch = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--json'], ENV).out).targeted.targeted_patch_id;
+    } finally {
+      repo.git('checkout', '-q', 'feat');
+    }
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, repo.env, ENV);
+      delete process.env.GSTACK_APPROVALS_DIR;
+      expect(ruledCarries(repo.work, 'main', passHead, ranPatch)).toBe(false);
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+    }
+    const rulingsBoth = runBin(repo, 'gstack-approvals', ['rulings'], ENV);
+    const bodyBoth = path.join(repo.root, 'claim-both-body.md');
+    fs.writeFileSync(bodyBoth, '## Summary\n\nUpdate.\n\n' + rulingsBoth.out + '\n');
+    const refusedBoth = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '7', '--base', 'main', '--version', '1.2.3.0',
+      '--session-kind', 'unattended', '--body', bodyBoth,
+      '--review-targeted', JSON.stringify(targetedRecord(passHead)),
+    ], ENV);
+    expect(refusedBoth.status).toBe(EXIT.fail);
+    expect(refusedBoth.err).toContain('RECEIPT_INVALID');
   });
 });

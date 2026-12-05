@@ -13,7 +13,7 @@
 import { spawnSync } from './spawn-sync';
 import { gitDiffPatchId } from './diff-parts';
 import { comparePath, touchedPaths } from './ship-patch';
-import { docsChangeSince, targetedClassesSince } from './ship-receipt-depth';
+import { docsChangeSince, hasDocsClaimSince, targetedClassesSince } from './ship-receipt-depth';
 
 export type TargetedDelta = { state: 'dispatch'; range_base: string; paths: string[] } | { state: 'skip'; reason: string; carried?: true };
 
@@ -41,7 +41,7 @@ export function ruledCarries(root: string, base: string, rangeBase: string, ran:
   const head = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])?.trim();
   if (!read || !head || patchAt(root, git, base, read) !== ran) return false;
   const skip = excluded?.size ? [...excluded] : [];
-  if (docsChangeSince(root, read, head, base, skip)?.verdict === 'claim') return false;
+  if (hasDocsClaimSince(root, read, head, base, skip)) return false;
   return targetedClassesSince(root, read, head, base, excluded)?.length === 0;
 }
 

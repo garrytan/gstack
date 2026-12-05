@@ -1138,10 +1138,14 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
   if (local !== head) return { ok: false, message: `--allow-repo-commands runs gstack-pregate on this checkout's tree, but the checkout is at ${local?.slice(0, 12) ?? 'no commit'}, not the carried head ${head.slice(0, 12)}; check out ${head.slice(0, 12)} and run gstack-pregate run --allow-repo-commands there` };
   const baseBranch = base.replace(/^origin\//, '');
   const out = path.join(repoRoot, '.gstack/tmp/pregate.json');
-  const ran = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-pregate'), ['run', '--base', baseBranch, '--allow-repo-commands', '--out', out], { cwd: repoRoot, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+  const ran = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-pregate'), ['run', '--base', baseBranch, '--allow-repo-commands', '--out', out], { cwd: repoRoot, encoding: 'utf8', timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
   if (ran.status !== 0) {
-    const detail = (ran.stderr ?? ran.stdout ?? '').trim().split('\n').filter(Boolean).slice(-2).join('; ') || `exit ${ran.status}`;
-    return { ok: false, message: `gstack-pregate run --allow-repo-commands failed at HEAD ${head.slice(0, 12)} (${detail}); fix the failing check and rerun` };
+    const detail = (ran.stderr ?? ran.stdout ?? '').trim().split('\n').filter(Boolean).slice(-2).join('; ');
+    if (ran.error || ran.signal || ran.status === null) {
+      const cause = ran.error ? (ran.error as NodeJS.ErrnoException).code ?? ran.error.message : `signal ${ran.signal ?? 'unknown'}`;
+      return { ok: false, message: `gstack-pregate run --allow-repo-commands did not finish at HEAD ${head.slice(0, 12)} (${cause}${detail ? `; ${detail}` : ''}); run gstack-pregate run --allow-repo-commands directly and pass --pregate <pregate.json>` };
+    }
+    return { ok: false, message: `gstack-pregate run --allow-repo-commands failed at HEAD ${head.slice(0, 12)} (${detail || `exit ${ran.status}`}); fix the failing check and rerun` };
   }
   const read = pregateFieldFor(repoRoot, out, head, baseBranch);
   return read.ok ? { ok: true, field: read.field } : { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
