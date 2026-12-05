@@ -22,6 +22,27 @@ messages, DMs or social posts, and never reads the maintainer's inbox (Garry,
 2026-11-04: "never send emails or messages to human beings on my behalf ever";
 amended 2026-11-05: "Oh you can leave comments on GitHub").
 
+## Who runs triage and how often
+
+Outside issues get a first reply within 48 hours and a recorded verdict within
+7 days ([crew/docs/captain.md](../crew/docs/captain.md#contributions-from-outside-the-crew)),
+driven by a daily issue-intake sweep
+([captain/templates/automation-issue-intake.md](../captain/templates/automation-issue-intake.md))
+alongside any active lane or controller pass. On Capy, schedule that template
+once a day with the automation tool: comments post under `capy-ai[bot]` where a
+bot-identity tool covers the target (pull requests via `tools.pr.comment`), and
+for GitHub issues (where Capy has no bot-identity issue comment tool) the sweep
+leaves issue state and labels unchanged and writes both the comment draft and
+any proposed label or close actions into its report for the maintainer instead
+of closing or relabeling silently under the maintainer's personal account.
+Without Capy, run the same prompt from a daily cron or scheduled runner under a
+GitHub `Bot` account (when `gh api user --jq .type` does not print `Bot`, the
+sweep likewise leaves issue state and labels unchanged and puts both the
+comment drafts and proposed state changes in its report for the maintainer).
+In draft-only mode, meeting the 48-hour reply and 7-day verdict windows depends
+on the maintainer posting those drafts; subsequent sweeps list already-drafted
+issues once under "Still awaiting maintainer" rather than re-drafting them.
+
 ## The three states
 
 | State | Meaning | How it looks on GitHub |

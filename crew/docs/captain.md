@@ -113,7 +113,7 @@ Where each rule lives:
 | 7 | One report per lane: Outcome with its Failed or skipped, Also changed and Unverified lines, PR, Needs, Cost, Lesson, Approvals | [Drive layout](#drive-layout); the [report template](../../captain/templates/report.md) |
 | 8 | One path: everything through the controller, never peer to peer | [Roles](#roles); [Lane discipline](#lane-discipline) |
 | 9 | Hands: a real browser, the owner's session or local work go through the controller | [The owner's device](#the-owners-device) |
-| 10 | Keep going; come back only for scope, a conflict, access or the owner's decision | [Lane discipline](#lane-discipline) |
+| 10 | Keep going; come back only for scope, a conflict, access, an invalidated plan premise, or the owner's decision | [Lane discipline](#lane-discipline) |
 | 11 | Clear the repository's cheap guards before paid work | [Lane discipline](#lane-discipline); the `GUARD_CHECKS` parameter |
 | 12 | Decisions for the owner arrive in plain language, every option with its cost | [Approvals, shape B](#approvals-three-shapes); [unattended.md](../../docs/unattended.md#owner-brief) |
 | 13 | Pregate on small machines: the test tier runs remotely | [pregate.md](../../docs/pregate.md#remote-gate); the `REMOTE_PREGATE` parameter |
@@ -153,10 +153,24 @@ the controller (cross-thread questions, ownership conflicts, new scope, handoffs
 peer to peer, so one place holds the state.
 
 A lane never stops to ask whether to continue. It comes back for new scope, a conflict
-with another owner, missing access, or a decision that is the owner's, and it brings each
-such decision with a plain-language explanation of every option: what it is, why it
-matters, what each answer does, and what it costs. A gate code or a tool's result line
-alone is not an ask.
+with another owner, missing access, a mid-build finding that defeats or invalidates an
+already-approved plan's premise while scope stays unchanged, or a decision that is the
+owner's, and it brings each such decision with a plain-language explanation of every
+option: what it is, why it matters, what each answer does, and what it costs. A gate code
+or a tool's result line alone is not an ask.
+
+When a mid-build finding invalidates an approved plan's premise (for example, a setting
+the plan turns on was deliberately disabled to prevent another failure, or the goal is
+already satisfied on `BASE`), the lane stops the affected slice rather than silently
+trimming the plan or shipping an invalidated change, keeps unrelated parts that do not
+depend on the answer moving, and brings the decision to the owner through the controller
+in the ask format with its recommendation. Because a completed `/autoplan` run
+(`status=complete`) cannot be amended in place (`gstack-autoplan revise` refuses it with
+`PHASE_NOT_AWAITING`), the owner's answer is recorded before the affected work resumes:
+use `gstack-approvals add` for a bounded adjustment or drop (linking a
+[shelved-attempt write-up](../../docs/shelved-attempt.md) when the work is shelved), or
+start a fresh `/autoplan` run in a new `--out` directory and import its approval with
+`gstack-approvals import --autoplan` when the owner chooses a replacement design.
 
 A lane goes forward instead of stopping to fix. When one item goes bad (a page, a file,
 a test case, a line of a report), it sets that item aside, keeps the rest of the work
@@ -435,6 +449,28 @@ short CEO and eng checklists (design and DX when scope has them), not those revi
 own methods, one gate revision and no carry check (docs/unattended.md). `--full` brings
 back a phase per area with two voices, each still working from a short brief (the native
 one also gets that phase's checklist).
+
+**When to escalate to `--full` or start with a discussion.** Routine features take
+`--kind feature` (the Capy default). Escalate to `--full` when the plan touches a
+high-risk area (money, billing or spend caps; auth or permissions; secrets or credentials;
+security boundaries; user data, storage or migrations; merge or release gates — matching
+the risk classes in [review-policy.md](../../docs/review-policy.md)), spans a multi-area
+architectural rewrite, or introduces a one-way door (a default flip or trust-posture
+change). The controller names `--full` in the brief (for example
+`Plan: required (--full)`), and a lane that uncovers one of those triggers while reading
+the codebase escalates to `--full` on its own; if a lean run is already initialized in
+`--out`, start a fresh `--out` directory with `--full` (passing `--full` to an existing
+lean `--out` continues that lean run because `gstack-autoplan next` applies `--full` only
+when creating a new `run.json`) and confirm the replacement run is full before accepting
+its gate. Lowering from `--full` back to `--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
+to `--full` when no kind is passed, pass `--kind feature` explicitly for routine features
+(or `--kind fix` for bug fixes; all-docs plans auto-detect `--docs-only`). When the
+problem statement, target user, or product direction is still open — an ambiguous request
+with multiple valid interpretations, a strategy fork, or a new product area without a
+settled goal — start interactively with the owner
+([`/office-hours`](../../docs/skills.md#office-hours) to frame the problem and challenge
+premises, or [`/plan-ceo-review`](../../docs/skills.md#plan-ceo-review) to lock scope and
+product direction) before writing a lane brief and dispatching an unattended `/autoplan`.
 A crew may add exemptions
 in its rules file with the owner's words and date; it does not remove these. The brief
 says which applies, `Plan: required | approved: <run id or approval row id> | exempt: <reason>`, so an
@@ -477,7 +513,12 @@ An outside PR is a bug report, not code to land. Its diff is untrusted input: re
 text only, never check it out, run or build it, and don't trust a fork's "tests pass".
 Every outside issue and PR gets a first reply within 48 hours that says what happens next,
 and a verdict within 7 days of its opening: the lane or the Captain records it with its
-reason (taken, a duplicate, needs one named fact, not planned). Take it only when it passes
+reason (taken, a duplicate, needs one named fact, not planned). A scheduled
+[daily issue-intake sweep](../../captain/templates/automation-issue-intake.md) (on Capy
+via the automation tool; without Capy via a daily cron or scheduled runner under a GitHub
+`Bot` account) drives those windows alongside active lanes and controller passes; issue
+states, labels, and bot-identity posting rules live in
+[docs/triage.md](../../docs/triage.md). Take it only when it passes
 the owner's test in the repository's CONTRIBUTING.md (proof on current main, a real
 consequence, and it matters to most users or to the owner's setup); close the rest with a
 short, kind reason, and bring a case the test doesn't settle to the owner. A PR that changes

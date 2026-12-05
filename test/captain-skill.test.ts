@@ -15,7 +15,7 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const skill = read('captain/SKILL.md');
 const tmpl = read('captain/SKILL.md.tmpl');
 const flat = skill.replace(/\s+/g, ' ');
-const TEMPLATES = ['CREW.md', 'AGENTS.md', 'NOTES.md', 'DIGEST.md', 'flaky-ledger.md', 'report.md', 'READY.md', 'slot-call.md', 'plan-ask.md', 'merge-ask.md', 'automation-flaky-pass.md', 'brief.md', 'merge-train-peer.md', 'postmortem.md', 'spend-ceiling.md', 'spend-audit.md', 'self-audit.md'];
+const TEMPLATES = ['CREW.md', 'AGENTS.md', 'NOTES.md', 'DIGEST.md', 'flaky-ledger.md', 'report.md', 'READY.md', 'slot-call.md', 'plan-ask.md', 'merge-ask.md', 'automation-flaky-pass.md', 'automation-issue-intake.md', 'brief.md', 'merge-train-peer.md', 'postmortem.md', 'spend-ceiling.md', 'spend-audit.md', 'self-audit.md'];
 
 describe('/captain skill', () => {
   test('frontmatter names the skill and its /crew alias trigger', () => {
@@ -130,6 +130,45 @@ describe('/captain skill', () => {
     expect(read('captain/templates/plan-ask.md')).toContain('**do it**');
     expect(read('captain/templates/plan-ask.md')).toContain('gstack-approvals import --autoplan');
     expect(read('captain/templates/automation-flaky-pass.md')).toContain('never merge');
+    const intake = read('captain/templates/automation-issue-intake.md').replace(/\s+/g, ' ');
+    for (const s of [
+      '48-hour',
+      '7-day',
+      'capy-ai[bot]',
+      'gh api user --jq .type',
+      'never merge pull requests',
+      'park it instead',
+      'new reporter activity after the last recorded verdict',
+      'never close or relabel an issue before its explanatory comment',
+      'Drafted for Maintainer',
+    ]) {
+      expect(intake, s).toContain(s);
+    }
+    const triage = read('docs/triage.md').replace(/\s+/g, ' ');
+    expect(triage).toContain('## Who runs triage and how often');
+    expect(triage).toContain('captain/templates/automation-issue-intake.md');
+    expect(triage).toContain('gh api user --jq .type');
+  });
+
+  test('documents mid-build invalidated plan return and --full / interactive discussion boundaries', () => {
+    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
+    for (const s of [
+      'mid-build finding',
+      'PHASE_NOT_AWAITING',
+      'gstack-approvals add',
+      'When to escalate to `--full` or start with a discussion.',
+      'Plan: required (--full)',
+      '/office-hours',
+      '/plan-ceo-review',
+      'fresh `--out` directory with `--full`',
+    ]) {
+      expect(doc, s).toContain(s);
+    }
+    const crewFlat = read('captain/templates/CREW.md').replace(/\s+/g, ' ');
+    expect(crewFlat).toContain("invalidates an approved plan's premise");
+    expect(crewFlat).toContain('escalating to `--full`');
+    const unattended = read('docs/unattended.md').replace(/\s+/g, ' ');
+    expect(unattended).toContain('Picking `--kind feature`, `--full`, or an interactive discussion first.');
   });
 
   test('every copy of the plan-first exemptions names the two fix exemptions and the R65 no-review rule for other bug fixes', () => {
