@@ -240,6 +240,24 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
   if (o.baseRed && !o.baseRed.fixer) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: 'ready --base-red names no fixer: a conditional READY needs the PR whose merge fixes its cases' }, [], `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer <pr>`, 'none');
   if (env.train.gates && o.screen === 'screen') return outRefused({ code: 'READY_SCREEN_CHOICE_REQUIRED', message: 'a train with gates has no paid screen; every prefix is gated at build' }, [], `${Q} ready --pr ${o.pr} --no-screen`, 'none');
   if (o.baseRed) return conditionalReady(env, o, []);
+  if (o.fixesBaseRed && env.train.gates) {
+    const gates = env.train.gates;
+    // The exact set is checked at T0. Reject keys the configured gates cannot emit before writing READY.
+    const unknown = o.fixesBaseRed.filter(key => !gates.some((gate, index) => {
+      if (gate.kind === 'command') return key === `command:${index}`;
+      return gate.workflows.some(workflow => {
+        if (key.length <= workflow.length + 1) return false;
+        return key.startsWith(`${workflow}/`) || (!!gate.record && key.startsWith(`${workflow}:`));
+      });
+    }));
+    if (unknown.length) {
+      return outRefused({
+        code: 'QUEUE_TRAIN_BASE_RED',
+        message: `FIXES_BASE_RED names cases the configured gates cannot report: ${unknown.map(key => JSON.stringify(key)).join(', ')}`,
+        fix: 'copy the exact red= keys from the PREFIX: T0 verdict line, then rerun ready',
+      }, [], 'copy the gate keys from the T0 verdict, then rerun ready', 'none');
+    }
+  }
   const ciLines: string[] = [];
   if (o.dispatchCi && !o.dryRun) {
     const d = await dispatchCi(ctx, { pr: o.pr, pregate: o.pregate, ...o.dispatchCi });

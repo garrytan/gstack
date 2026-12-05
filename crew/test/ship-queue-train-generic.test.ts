@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
+import { CHECK_IDS } from '../../lib/pregate/index';
 import { TRAIN_GATES_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
 import { baseRedAdmission, classifyPrefixes, classifyWorkflowRun, commandReservation, concurrencyKeyed, gatedChain, parseTestRecord } from '../lib/ship-queue-train-gate';
 import { pushMatchesPrefix, workflowFacts } from '../lib/ship-queue-train-init';
@@ -403,6 +404,47 @@ const patchReady = (fx: TrainFixture, pr: string, head: string, extra: Record<st
 const RECEIPT_RED = (base: string) => ({ cases: ['ci.yml/test'], files: ['test/a.test.ts'], base, lane: 'gsta157', expires_at: '2026-10-19T00:00:00Z' });
 
 describe('base-red READYs and their train', () => {
+  test('a fixer READY rejects impossible gate case keys before writing a receipt', () => {
+    const commandGate = { kind: 'command', command: 'true', timeout_sec: 60, spend_cap_usd: 1 };
+    const fx = trainFixture(policyWith({
+      ...GENERIC,
+      gates: [{ ...WORKFLOWS_GATE, record: 'test-results' }, commandGate],
+    }), 'gstack-train-generic-');
+    fixtures.push(fx);
+    wrap(fx);
+    const head = openPr(fx, '7', { changelog: false });
+    fx.write(data => { data.ci[head] = [{ status: 'completed', conclusion: 'success' }]; });
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({
+      schema_version: 1,
+      tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(),
+      head,
+      verdict: 'pass',
+      checks: CHECK_IDS.map(id => ({ id, status: 'pass' })),
+    }));
+    const file = path.join(fx.repo.root, 'fixes-base-red.txt');
+    const args = ['ready', '--pr', '7', '--no-screen', '--pregate', pregate, '--fixes-base-red-file', file];
+    const bareCase = 'a.test.ts > suite > saves a draft';
+    const otherWorkflow = 'windows.yml/test';
+    fs.writeFileSync(file, [bareCase, otherWorkflow, 'command:0'].join('\n') + '\n');
+
+    const rejected = queue(fx, args);
+    expect(rejected.status, rejected.err + rejected.out).toBe(EXIT.refused);
+    expect(rejected.err).toContain('(QUEUE_TRAIN_BASE_RED)');
+    expect(rejected.err).toContain(bareCase);
+    expect(rejected.err).toContain(otherWorkflow);
+    expect(rejected.err).toContain('command:0');
+    expect(rejected.err).toContain('red=');
+    expect(fs.existsSync(readyFile(fx, '7', head))).toBe(false);
+
+    const gateKeys = ['ci.yml/test', 'ci.yml:a.test.ts.suite > saves, then closes', 'command:1'];
+    fs.writeFileSync(file, gateKeys.join('\n') + '\n');
+    const accepted = queue(fx, args);
+    expect(accepted.status, accepted.err + accepted.out).toBe(EXIT.ok);
+    expect(JSON.parse(fs.readFileSync(readyFile(fx, '7', head), 'utf8')).fixes_base_red).toEqual(gateKeys);
+    expect(fx.read().log.some(entry => entry.cmd === 'workflow run')).toBe(false);
+  }, 300_000);
+
   test('ready --base-red writes a conditional READY only for a paused receipt at the current base; a gstack-evals train refuses it', () => {
     const fx = trainFixture(policyWith(GENERIC), 'gstack-train-generic-'); fixtures.push(fx); wrap(fx);
     const head = openPr(fx, '5', { changelog: false });
