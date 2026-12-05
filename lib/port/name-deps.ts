@@ -31,7 +31,7 @@ import {
   type ChangedSymbolInfo,
   type ExportedSymbol,
 } from './name-deps-symbols';
-import type { GitDiffEntry, SliceUnit, TreeEntry } from './types';
+import { PortError, type GitDiffEntry, type SliceUnit, type TreeEntry } from './types';
 
 export const DEFAULT_MAX_BLOB_BYTES = 4 * 1024 * 1024;
 const BATCH_CHUNK_SIZE = 256;
@@ -62,12 +62,17 @@ export function forEachTextBlobBounded(
       ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
       { input: chunk.join('\n') + '\n', timeout: 30_000 },
     );
-    if (!checkRes.ok || !checkRes.stdoutBuf) continue;
+    if (!checkRes.ok || !checkRes.stdoutBuf) {
+      throw new PortError('PORT_INTERNAL', `git cat-file --batch-check failed (status=${checkRes.status}): ${checkRes.stderr.trim() || 'no output'}`);
+    }
     const subBatches: Array<{ oids: string[]; bytes: number }> = [];
     let curOids: string[] = [];
     let curBytes = 0;
     for (const line of checkRes.stdoutBuf.toString('utf8').split(/\r?\n/)) {
       const parts = line.trim().split(' ');
+      if (parts.length >= 2 && parts[1] === 'missing') {
+        throw new PortError('PORT_INTERNAL', `git blob missing in cat-file --batch-check: ${parts[0]}`);
+      }
       if (parts.length < 3 || parts[1] !== 'blob') continue;
       const size = Number.parseInt(parts[2]!, 10);
       if (!Number.isFinite(size) || size < 0) continue;
@@ -92,23 +97,34 @@ export function forEachTextBlobBounded(
         timeout: 60_000,
         maxBuffer: Math.max(64 * 1024 * 1024, sub.bytes + 65_536),
       });
-      if (!batchRes.ok || !batchRes.stdoutBuf) continue;
+      if (!batchRes.ok || !batchRes.stdoutBuf) {
+        throw new PortError('PORT_INTERNAL', `git cat-file --batch failed (status=${batchRes.status}): ${batchRes.stderr.trim() || 'no output'}`);
+      }
       const buf = batchRes.stdoutBuf;
       let offset = 0;
+      let seen = 0;
       while (offset < buf.length) {
         const nl = buf.indexOf(10, offset);
-        if (nl < 0) break;
+        if (nl < 0) throw new PortError('PORT_INTERNAL', 'truncated git cat-file --batch header');
         const hdr = buf.subarray(offset, nl).toString('utf8');
         offset = nl + 1;
         const parts = hdr.split(' ');
-        if (parts.length < 3 || parts[1] !== 'blob') break;
+        if (parts.length < 3 || parts[1] !== 'blob') {
+          throw new PortError('PORT_INTERNAL', `unexpected git cat-file --batch header: ${hdr}`);
+        }
         const oid = parts[0]!;
         const size = Number.parseInt(parts[2]!, 10);
-        if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) break;
+        if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
+          throw new PortError('PORT_INTERNAL', `truncated git cat-file --batch blob body for ${oid}`);
+        }
         const body = buf.subarray(offset, offset + size);
         offset += size + 1;
+        seen++;
         const scan = body.subarray(0, Math.min(body.length, NUL_SCAN_BYTES));
         if (!scan.includes(0)) onBlob(oid, body.toString('utf8'));
+      }
+      if (seen !== sub.oids.length) {
+        throw new PortError('PORT_INTERNAL', `incomplete git cat-file --batch response: read ${seen} of ${sub.oids.length} blobs`);
       }
     }
   }

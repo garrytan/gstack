@@ -2,8 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
 import { assertNoUserSymlinks } from '../safe-report-root';
-import { getPortStateDir } from './report';
-import { assertAdapterSucceeded, registerCleanupHook, resolveMaxOutputBytes, runAdapterCommand } from './exec';
+import { getPortStateDir, serializePlanForDisk } from './report';
+import { assertAdapterSucceeded, assertSafeCandidateCiEvent, registerCleanupHook, resolveMaxOutputBytes, runAdapterCommand } from './exec';
 import {
   countBlobLines,
   createPrivateWorktree,
@@ -239,6 +239,7 @@ async function resolveAdapterDeps(
       warnings: ['commands.deps_cmd is configured but --allow-repo-commands was not passed; using static dependency edges only (dep_order=partial_no_exec)'],
     };
   }
+  assertSafeCandidateCiEvent();
   const wtParent = path.join(getPortStateDir(repoRoot), 'worktrees');
   const wt = createPrivateWorktree(repoRoot, wtParent, trunkSha, 'plan-deps');
   const unhook = registerCleanupHook(wt.cleanup);
@@ -667,6 +668,7 @@ export interface RunPlanOpts {
   allowRepoCommands?: boolean;
   maxOutputBytesOverride?: number;
   writePath?: string;
+  publicSafe?: boolean;
 }
 
 export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
@@ -774,7 +776,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       fs.mkdirSync(parent, { recursive: true });
     }
     const safeTarget = assertNoUserSymlinks(resolved);
-    atomicWriteSync(safeTarget, JSON.stringify(result, null, 2) + '\n');
+    atomicWriteSync(safeTarget, serializePlanForDisk(result, { publicSafe: opts.publicSafe, repoRoot }), { mode: 0o600 });
     result.written_path = safeTarget;
   }
 

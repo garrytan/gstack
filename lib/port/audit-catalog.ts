@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { atomicWriteSync } from '../fs-atomic';
 import {
   SafeReportRootError,
   assertNoUserSymlinks,
@@ -315,7 +316,8 @@ export function loadResumeJournal(
   if (bounded.oversize) {
     throw new PortError('PORT_AUDIT_RESUME_MISMATCH', 'audit journal exceeds max size');
   }
-  const lines = bounded.data.toString('utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const raw = bounded.data.toString('utf8');
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
     throw new PortError('PORT_AUDIT_RESUME_MISMATCH', 'audit journal is empty');
   }
@@ -344,15 +346,23 @@ export function loadResumeJournal(
   }
 
   const completed = new Map<string, MutantVerdict>();
+  const validLines: string[] = [lines[0]!];
+  let needsRepair = !raw.endsWith('\n');
   for (let i = 1; i < lines.length; i++) {
     try {
       const rec = JSON.parse(lines[i]!) as JournalEntry;
       if (rec.type === 'result' && rec.verdict?.id) {
         completed.set(rec.verdict.id, rec.verdict);
+        validLines.push(lines[i]!);
+      } else {
+        needsRepair = true;
       }
     } catch {
-      // Ignore partial trailing crash line.
+      needsRepair = true;
     }
+  }
+  if (needsRepair) {
+    atomicWriteSync(safePath, validLines.join('\n') + '\n', { mode: 0o600 });
   }
   return { runId: header.run_id, journalPath: safePath, completed };
 }

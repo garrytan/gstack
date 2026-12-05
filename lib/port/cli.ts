@@ -365,7 +365,8 @@ async function dispatchLoadedCommand(
   if (command === 'plan') {
     const res = await runPlan({
       repoRoot, loaded, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
-      allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes, writePath: args.writePath,
+      allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+      writePath: args.writePath, publicSafe: args.publicSafe,
     });
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),

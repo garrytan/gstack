@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import { applyPatch } from 'diff';
 import {
   DEFAULT_MAX_BLOB_BYTES,
@@ -378,9 +379,19 @@ interface VerifiedFileSplit {
   prefixOutgoing: Array<{ hard: Set<string>; soft: Set<string> }>;
 }
 
+function computeGitBlobOid(text: string, oidLength: number): string | undefined {
+  const alg = oidLength === 40 ? 'sha1' : oidLength === 64 ? 'sha256' : null;
+  if (!alg) return undefined;
+  const body = Buffer.from(text, 'utf8');
+  return crypto.createHash(alg).update(`blob ${body.length}\0`).update(body).digest('hex');
+}
+
 function buildAndVerifyFileSplit(opts: {
   filePath: string;
   isNewFile: boolean;
+  oldMode: string;
+  newMode: string;
+  expectedTrunkOid: string;
   baseText: string;
   trunkText: string;
   decomposed: DecomposedFile;
@@ -398,6 +409,9 @@ function buildAndVerifyFileSplit(opts: {
   const {
     filePath,
     isNewFile,
+    oldMode,
+    newMode,
+    expectedTrunkOid,
     baseText,
     trunkText,
     decomposed,
@@ -438,9 +452,17 @@ function buildAndVerifyFileSplit(opts: {
     const lines = measureDiffPartLines(prevText, nextText, lineMode);
     if (lines <= 0 || lines > cap) return null;
 
-    const patch = buildGitUnifiedPatch(filePath, isNewFile && i === 0, prevText, nextText);
+    const patch = buildGitUnifiedPatch(
+      filePath,
+      isNewFile && i === 0,
+      prevText,
+      nextText,
+      i === 0 ? { oldMode, newMode } : { newMode },
+    );
     const applied = applyPatch(prevText, patch);
     if (applied === false || applied !== nextText) return null;
+    const expectedBlobOid = computeGitBlobOid(nextText, expectedTrunkOid.length);
+    if (isFinal && expectedBlobOid && expectedBlobOid !== expectedTrunkOid) return null;
 
     if (!isFinal) {
       if (baseExports && stateAddsRequiredMembers(baseExports, nextText, lang)) return null;
@@ -475,6 +497,8 @@ function buildAndVerifyFileSplit(opts: {
       members,
       ranges: parsePatchRanges(patch),
       patch,
+      ...(expectedBlobOid ? { expected_blob_oid: expectedBlobOid } : {}),
+      expected_mode: newMode,
     });
     prevText = nextText;
     prevIds = curIds;
@@ -505,6 +529,8 @@ function trySplitSingleFile(opts: {
   if (!lang) return null;
 
   const isNewFile = entry.status === 'A' || isZeroOid(entry.oldOid);
+  const isRegMode = (m: string) => m === '100644' || m === '100755';
+  if (!isRegMode(entry.newMode) || (!isNewFile && !isRegMode(entry.oldMode))) return null;
   const oids = isNewFile ? [entry.newOid] : [entry.oldOid, entry.newOid];
   const blobs = readTextBlobsBounded(repoRoot, oids, DEFAULT_MAX_BLOB_BYTES);
   const trunkText = blobs.get(entry.newOid);
@@ -534,6 +560,9 @@ function trySplitSingleFile(opts: {
   return buildAndVerifyFileSplit({
     filePath: entry.path,
     isNewFile,
+    oldMode: entry.oldMode,
+    newMode: entry.newMode,
+    expectedTrunkOid: entry.newOid,
     baseText,
     trunkText,
     decomposed,

@@ -5,7 +5,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { extractCaughtBy } from '../lib/port/audit';
+import { loadResumeJournal } from '../lib/port/audit-catalog';
 import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice';
+import { readTextBlobsBounded } from '../lib/port/name-deps';
+import { buildGitUnifiedPatch } from '../lib/port/plan-hunk-parse';
 import { assertSafeCandidateCiEvent, enforceBunIsolation, redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
 import { diffGapRows } from '../lib/port/gap-rows';
 import { globMatch, listWorktrees } from '../lib/port/git';
@@ -868,7 +871,7 @@ await child.exited;
       try { process.kill(gcPid, 0); gcAlive = true; } catch { gcAlive = false; }
       expect(gcAlive).toBe(false);
     }
-  });
+  }, 45_000);
 
   test('security: unconditional full-buffer redaction before clipping (with --public-safe OFF) + --no-env-file with explicit base --config', () => {
     // 1. Multiline PEM private key spanning the tail-clipping boundary is withheld BEFORE clipping!
@@ -4584,6 +4587,299 @@ test('parses valid json', () => {
     expect(st.plan_error).toBeUndefined();
     expect(st.slices_planned).toBeGreaterThan(0);
   }, 45_000);
+
+  test('split-file recipes preserve executable mode, track intermediate part landing in status, and withhold patches under --public-safe --write', () => {
+    // 1. Unit check: new executable split file emits mode 100755
+    const newExecPatch = buildGitUnifiedPatch('bin/tool.ts', true, '', '#!/usr/bin/env bun\nexport const v = 1;\n', { newMode: '100755' });
+    expect(newExecPatch).toContain('new file mode 100755');
+
+    // 2. Integration: oversized SCC with executable mode transition (100644 -> 100755)
+    const repo = initBaseRepo();
+    const baseBigCli = [
+      '#!/usr/bin/env bun',
+      'import type { Engine } from "./engine";',
+      'export class BigCli implements Engine {',
+      '  baseRun(): number { return 0; }',
+      '}',
+      '',
+    ].join('\n');
+    const trunkBigCliLines = [
+      '#!/usr/bin/env bun',
+      'import type { Engine } from "./engine";',
+      'export class BigCli implements Engine {',
+      '  baseRun(): number { return 0; }',
+      '  // Sentinel marker for public-safe redaction verification',
+    ];
+    for (let i = 1; i <= 5; i++) {
+      trunkBigCliLines.push(
+        `  cmd${i}(v: number): number {`,
+        `    const x = v + ${i};`,
+        `    const y = x * 2;`,
+        `    const z = y + 3;`,
+        `    const w = z - 1;`,
+        `    const q = w + ${i};`,
+        `    const r = q * 3;`,
+        `    return r;`,
+        `  }`,
+      );
+    }
+    trunkBigCliLines[1] = 'import type { Engine, OpArg } from "./engine";';
+    trunkBigCliLines.push(
+      '  requiredOp(x: OpArg): number { return x.v + 99; }',
+      '}',
+      '',
+    );
+    const trunkBigCli = trunkBigCliLines.join('\n');
+
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+        limits: { cap_source_lines: 45 },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/engine.ts', 'export interface Engine { baseRun(): number; }\n');
+    writeFileRel(repo.repo, 'src/big-cli.ts', baseBigCli);
+    commitAll(repo.repo, 'base engine and big-cli', '2026-12-04T01:00:00Z');
+
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(repo.repo, 'src/engine.ts', 'export interface OpArg { v: number; }\nexport interface Engine { baseRun(): number; requiredOp(x: OpArg): number; }\n');
+    writeFileRel(repo.repo, 'src/big-cli.ts', trunkBigCli);
+    if (process.platform !== 'win32') fs.chmodSync(path.join(repo.repo, 'src/big-cli.ts'), 0o755);
+    git(repo.repo, ['add', '-A']);
+    git(repo.repo, ['update-index', '--chmod=+x', 'src/big-cli.ts']);
+    git(repo.repo, ['commit', '-q', '-m', 'trunk engine and executable big-cli'], {
+      GIT_AUTHOR_DATE: '2026-12-04T02:00:00Z',
+      GIT_COMMITTER_DATE: '2026-12-04T02:00:00Z',
+    });
+    git(repo.repo, ['checkout', '-q', 'main']);
+
+    // Pre-create private plan target with loose 0644 permissions to verify atomic 0600 replacement
+    const privPlanPath = path.join(repo.repo, '.gstack', 'private-plan.json');
+    fs.writeFileSync(privPlanPath, 'old', { mode: 0o644 });
+    const planRes = runPort(['plan', '--trust', 'worktree', '--cap', '45', '--json', '--write', privPlanPath], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planRes.status).toBe(0);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(privPlanPath).mode & 0o777).toBe(0o600);
+    }
+    const plan = JSON.parse(fs.readFileSync(privPlanPath, 'utf8')) as {
+      slices: Array<{
+        id: string;
+        files: string[];
+        file_parts?: Array<{
+          path: string;
+          part_id: string;
+          part_index: number;
+          total_parts: number;
+          patch: string;
+          expected_blob_oid?: string;
+          expected_mode?: string;
+        }>;
+      }>;
+    };
+    const partSlices = plan.slices
+      .map((s) => ({ slice: s, part: s.file_parts?.find((fp) => fp.path === 'src/big-cli.ts') }))
+      .filter((x): x is { slice: typeof plan.slices[number]; part: NonNullable<typeof plan.slices[number]['file_parts']>[number] } => Boolean(x.part));
+    expect(partSlices.length).toBeGreaterThanOrEqual(2);
+    expect(partSlices[0]!.part.patch).toContain('old mode 100644');
+    expect(partSlices[0]!.part.patch).toContain('new mode 100755');
+    expect(partSlices[0]!.part.expected_mode).toBe('100755');
+    expect(partSlices[0]!.part.expected_blob_oid).toMatch(/^[0-9a-f]{40}$/);
+
+    // Verify --public-safe --write and --public-safe --json withhold raw source patches and use 0600
+    const pubPlanPath = path.join(repo.repo, '.gstack', 'public-plan.json');
+    const pubRes = runPort(['plan', '--trust', 'worktree', '--cap', '45', '--public-safe', '--json', '--write', pubPlanPath], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(pubRes.status).toBe(0);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(pubPlanPath).mode & 0o777).toBe(0o600);
+    }
+    const pubDisk = fs.readFileSync(pubPlanPath, 'utf8');
+    expect(pubDisk).toContain('[withheld in --public-safe mode]');
+    expect(pubDisk).not.toContain('Sentinel marker for public-safe redaction');
+    expect(pubDisk).not.toContain(repo.repo);
+    expect(pubRes.stdout).toContain('[withheld in --public-safe mode]');
+    expect(pubRes.stdout).not.toContain('Sentinel marker for public-safe redaction');
+
+    // Remove scratch plan files before git apply + status checks
+    fs.unlinkSync(privPlanPath);
+    fs.unlinkSync(pubPlanPath);
+
+    // Apply ONLY Part 1 via git apply --index on main, verify 100755 mode, and check status recognizes Part 1 landed
+    const p1File = path.join(makeTempDir('gstack-port-p1-'), 'part1.patch');
+    fs.writeFileSync(p1File, partSlices[0]!.part.patch, 'utf8');
+    git(repo.repo, ['apply', '--index', p1File]);
+    const lsMode = git(repo.repo, ['ls-files', '-s', 'src/big-cli.ts']).trim();
+    expect(lsMode.startsWith('100755 ')).toBe(true);
+    commitAll(repo.repo, 'land part 1 of big-cli', '2026-12-04T03:00:00Z');
+
+    const stAfterP1 = runPort(['status', '--trust', 'worktree', '--now', '2026-12-04T04:30:00Z', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(stAfterP1.status).toBe(0);
+    const st1 = JSON.parse(stAfterP1.stdout).result as {
+      slice_progress: Array<{ id: string; landed: boolean; unlanded_paths: string[] }>;
+      unlanded_slices: number;
+    };
+    const p1Prog = st1.slice_progress.find((sp) => sp.id === partSlices[0]!.slice.id);
+    const pFinalProg = st1.slice_progress.find((sp) => sp.id === partSlices[partSlices.length - 1]!.slice.id);
+    expect(p1Prog?.landed).toBe(true);
+    expect(p1Prog?.unlanded_paths).toEqual([]);
+    expect(pFinalProg?.landed).toBe(false);
+
+    // Apply remaining parts + src/engine.ts and verify all slices report landed
+    for (let i = 1; i < partSlices.length; i++) {
+      const pf = path.join(makeTempDir('gstack-port-pn-'), `part${i + 1}.patch`);
+      fs.writeFileSync(pf, partSlices[i]!.part.patch, 'utf8');
+      git(repo.repo, ['apply', '--index', pf]);
+    }
+    git(repo.repo, ['checkout', 'port/main', '--', 'src/engine.ts']);
+    commitAll(repo.repo, 'land remaining parts', '2026-12-04T04:00:00Z');
+    const stAfterAll = runPort(['status', '--trust', 'worktree', '--now', '2026-12-04T04:30:00Z', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(stAfterAll.status).toBe(0);
+    const stAll = JSON.parse(stAfterAll.stdout).result as { unlanded_slices: number };
+    expect(stAll.unlanded_slices).toBe(0);
+  }, 45_000);
+
+  test('readTextBlobsBounded fails closed on missing OIDs or non-git repositories', () => {
+    const repo = initBaseRepo();
+    expect(() => readTextBlobsBounded(repo.repo, ['deadbeef'.repeat(5)])).toThrow(/missing|cat-file/i);
+    const notGit = makeTempDir('gstack-port-nongit-');
+    expect(() => readTextBlobsBounded(notGit, ['deadbeef'.repeat(5)])).toThrow(/cat-file/i);
+  });
+
+  test('privileged CI events block audit mutants_cmd and plan deps_cmd before worktree checkout, and private worktrees disable hooks', () => {
+    const sentinel = path.join(makeTempDir('gstack-port-hook-sentinel-'), 'hook-ran');
+    const hooksDir = makeTempDir('gstack-port-hooks-');
+    const hookScript = path.join(hooksDir, 'post-checkout');
+    fs.writeFileSync(hookScript, `#!/bin/sh\necho ran > "${sentinel.replace(/\\/g, '/')}"\n`, { mode: 0o755 });
+
+    const repo = initBaseRepo();
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+        commands: {
+          deps_cmd: { argv: ['bun', '-e', 'console.log(JSON.stringify({ edges: [] }))'] },
+          mutants_cmd: { argv: ['bun', '-e', 'console.log(JSON.stringify({ mutants: [] }))'] },
+          parity_test_cmd: { argv: ['bun', '-e', 'console.log("1 pass")'] },
+        },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/a.ts', 'export const a = 1;\n');
+    commitAll(repo.repo, 'base config', '2026-12-04T01:00:00Z');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(repo.repo, 'src/a.ts', 'export const a = 2;\n');
+    commitAll(repo.repo, 'trunk change', '2026-12-04T02:00:00Z');
+    git(repo.repo, ['checkout', '-q', 'main']);
+    git(repo.repo, ['config', 'core.hooksPath', hooksDir]);
+
+    const prTargetAudit = runPort(['audit', '--trust', 'worktree', '--list', '--allow-repo-commands', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+      env: { GITHUB_EVENT_NAME: 'pull_request_target' },
+    });
+    expect(prTargetAudit.status).not.toBe(0);
+    expect(prTargetAudit.stdout).toContain('PORT_UNSAFE_CI_EVENT');
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    const wfRunPlan = runPort(['plan', '--trust', 'worktree', '--allow-repo-commands', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+      env: { GITHUB_EVENT_NAME: 'workflow_run' },
+    });
+    expect(wfRunPlan.status).not.toBe(0);
+    expect(wfRunPlan.stdout).toContain('PORT_UNSAFE_CI_EVENT');
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // Even in normal local execution, private worktree creation suppresses core.hooksPath
+    const localPlan = runPort(['plan', '--trust', 'worktree', '--allow-repo-commands', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(localPlan.status).toBe(0);
+    expect(fs.existsSync(sentinel)).toBe(false);
+  }, 45_000);
+
+  test('Go nonverbose FAIL rejects Jest module-load headers and loadResumeJournal repairs torn trailing lines', () => {
+    const jestModuleErr = [
+      'FAIL tests/port.test.ts',
+      '  ● Test suite failed to run',
+      "    Cannot find module './missing'",
+      'Test Suites: 1 failed, 1 total',
+      'Tests:       0 total',
+    ].join('\n');
+    const jestSummary = parseParityTestSummary(Buffer.from(jestModuleErr), 1, ['tests/port.test.ts']);
+    expect(jestSummary.failedCases).toBe(0);
+    expect(jestSummary.executedCases).toBe(0);
+
+    const goFail = 'FAIL\texample.com/pkg/math\t0.042s\n';
+    const goSummary = parseParityTestSummary(Buffer.from(goFail), 1, ['pkg/math_test.go']);
+    expect(goSummary.failedCases).toBe(1);
+    expect(goSummary.executedCases).toBe(1);
+
+    const tmpState = makeTempDir('gstack-port-journal-');
+    const runId = 'run-torn-1';
+    const journalPath = path.join(tmpState, `audit-${runId}.jsonl`);
+    const header = {
+      type: 'header',
+      schema_version: 1,
+      run_id: runId,
+      tree_oid: 'a'.repeat(40),
+      head_oid: 'b'.repeat(40),
+      config_sha: 'c'.repeat(64),
+      catalog_sha: 'd'.repeat(64),
+      expected_ids: ['m1', 'm2'],
+      created_at: '2026-12-05T00:00:00.000Z',
+    };
+    const v1 = {
+      type: 'result',
+      verdict: { id: 'm1', file: 'src/a.ts', status: 'caught', duration_ms: 10 },
+    };
+    const v2 = {
+      type: 'result',
+      verdict: { id: 'm2', file: 'src/a.ts', status: 'caught', duration_ms: 12 },
+    };
+    // Simulate a mid-write crash leaving a torn trailing JSON line with no newline
+    fs.writeFileSync(
+      journalPath,
+      JSON.stringify(header) + '\n' + JSON.stringify(v1) + '\n{"type":"result","verdict":{"id":"m2"',
+      { mode: 0o600 },
+    );
+    const expected = {
+      treeOid: 'a'.repeat(40),
+      configSha: 'c'.repeat(64),
+      catalogSha: 'd'.repeat(64),
+      expectedIds: ['m1', 'm2'],
+    };
+    const loaded1 = loadResumeJournal(tmpState, runId, expected);
+    expect(loaded1.completed.size).toBe(1);
+    expect(loaded1.completed.has('m1')).toBe(true);
+    expect(fs.readFileSync(journalPath, 'utf8').endsWith('\n')).toBe(true);
+
+    // Subsequent append lands cleanly on a new line and is recovered on a second resume
+    fs.appendFileSync(journalPath, JSON.stringify(v2) + '\n');
+    const loaded2 = loadResumeJournal(tmpState, runId, expected);
+    expect(loaded2.completed.size).toBe(2);
+    expect(loaded2.completed.has('m2')).toBe(true);
+  });
 });
 
 

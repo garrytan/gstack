@@ -244,19 +244,47 @@ function computeSliceLandingProgress(
     return { ok: false, progress: [], planError: outcome.planError, warnings: outcome.warnings };
   }
 
+  const partTargetsByPath = new Map<string, Array<{ partIndex: number; oid?: string; mode: string }>>();
+  for (const slice of outcome.slices) {
+    for (const fp of slice.file_parts ?? []) {
+      const list = partTargetsByPath.get(fp.path) ?? [];
+      list.push({
+        partIndex: fp.part_index,
+        oid: fp.expected_blob_oid,
+        mode: fp.expected_mode ?? trunkTree.get(fp.path)?.mode ?? '100644',
+      });
+      partTargetsByPath.set(fp.path, list);
+    }
+  }
+
   const out: StatusSliceProgress[] = [];
   for (const slice of outcome.slices) {
-    const partPaths = (slice.file_parts ?? []).map((fp) => fp.path);
-    const paths = [...new Set([...slice.files, ...partPaths, ...slice.deleted_files])].sort();
-    const unlanded: string[] = [];
-    for (const p of paths) {
+    const wholePaths = [...new Set([...slice.files, ...slice.deleted_files])].sort();
+    const parts = slice.file_parts ?? [];
+    const checkedPaths = new Set<string>(wholePaths);
+    const unlandedSet = new Set<string>();
+    for (const p of wholePaths) {
       if (!treeEntriesEqual(baseTree.get(p), trunkTree.get(p))) {
-        unlanded.push(p);
+        unlandedSet.add(p);
       }
     }
+    for (const fp of parts) {
+      checkedPaths.add(fp.path);
+      const baseEnt = baseTree.get(fp.path);
+      const trunkEnt = trunkTree.get(fp.path);
+      if (treeEntriesEqual(baseEnt, trunkEnt)) continue;
+      const targets = partTargetsByPath.get(fp.path) ?? [];
+      const prefixLanded =
+        baseEnt !== undefined &&
+        targets.some(
+          (t) => t.partIndex >= fp.part_index && Boolean(t.oid) && baseEnt.oid === t.oid && baseEnt.mode === t.mode,
+        );
+      if (!prefixLanded) unlandedSet.add(fp.path);
+    }
+    const unlanded = [...unlandedSet].sort();
     out.push({
       id: slice.id,
-      paths_checked: paths.length,
+      paths_checked: checkedPaths.size,
       landed: unlanded.length === 0,
       unlanded_paths: unlanded,
     });

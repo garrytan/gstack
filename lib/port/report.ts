@@ -67,16 +67,23 @@ export function sanitizeValue<T>(value: T, opts: { publicSafe?: boolean; repoRoo
   if (typeof value === 'string') return sanitizeText(value, opts) as unknown as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeValue(item, opts)) as unknown as T;
   if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    const isFilePartObj =
+      Boolean(opts.publicSafe) &&
+      typeof rec.part_id === 'string' &&
+      typeof rec.part_index === 'number' &&
+      typeof rec.patch === 'string';
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(rec)) {
       let safeKey = sanitizeText(k, opts);
       if (Object.prototype.hasOwnProperty.call(out, safeKey)) {
         let idx = 2;
         while (Object.prototype.hasOwnProperty.call(out, `${safeKey}#${idx}`)) idx++;
         safeKey = `${safeKey}#${idx}`;
       }
+      const nextVal = isFilePartObj && k === 'patch' ? '[withheld in --public-safe mode]' : sanitizeValue(v, opts);
       Object.defineProperty(out, safeKey, {
-        value: sanitizeValue(v, opts),
+        value: nextVal,
         enumerable: true,
         writable: true,
         configurable: true,
@@ -164,6 +171,11 @@ export function formatErrorFooter(opts: {
 
 export function formatJsonEnvelope(envelope: PortJsonEnvelope, opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
   return JSON.stringify(sanitizeValue(envelope, opts), null, 2) + '\n';
+}
+
+export function serializePlanForDisk(result: PlanResult, opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
+  const payload = opts.publicSafe ? sanitizeValue(result, { publicSafe: true, repoRoot: opts.repoRoot }) : result;
+  return JSON.stringify(payload, null, 2) + '\n';
 }
 
 export function renderInitConfigText(res: InitConfigResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {

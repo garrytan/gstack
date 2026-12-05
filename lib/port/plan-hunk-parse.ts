@@ -554,16 +554,26 @@ export function measureDiffPartLines(prevText: string, nextText: string, lineMod
   return lineMode === 'added' ? added : added + deleted;
 }
 
-export function buildGitUnifiedPatch(filePath: string, isNewFile: boolean, prevText: string, nextText: string): string {
+export function buildGitUnifiedPatch(
+  filePath: string,
+  isNewFile: boolean,
+  prevText: string,
+  nextText: string,
+  modes?: { oldMode?: string; newMode?: string },
+): string {
   const oldLabel = isNewFile ? '/dev/null' : 'a/' + filePath;
   const newLabel = 'b/' + filePath;
   const raw = createTwoFilesPatch(oldLabel, newLabel, prevText, nextText, undefined, undefined, { context: 3 });
   const eqEnd = raw.indexOf('\n');
   const body = raw.startsWith('===') && eqEnd >= 0 ? raw.slice(eqEnd + 1) : raw;
-  const hdr = isNewFile
-    ? `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\n`
-    : `diff --git a/${filePath} b/${filePath}\n`;
-  return hdr + body;
+  const newMode = modes?.newMode === '100755' ? '100755' : '100644';
+  const oldMode = modes?.oldMode === '100755' || modes?.oldMode === '100644' ? modes.oldMode : undefined;
+  const modeLines = isNewFile
+    ? `new file mode ${newMode}\n`
+    : oldMode && oldMode !== newMode
+      ? `old mode ${oldMode}\nnew mode ${newMode}\n`
+      : '';
+  return `diff --git a/${filePath} b/${filePath}\n${modeLines}${body}`;
 }
 
 export function parsePatchRanges(patch: string): Array<{ start_line: number; end_line: number }> {

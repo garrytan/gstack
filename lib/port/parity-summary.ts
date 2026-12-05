@@ -19,7 +19,7 @@ const RUNNER_SIGNAL_RE =
   /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|error)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
 
 const ZERO_TEST_RE =
-  /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
+  /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
 
 function normHeader(s: string): string {
   return s.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -370,7 +370,7 @@ export function parseParityTestSummary(
   }
 
   // 5. Nonverbose Go FAIL (nonverbose Go ok lacks case-level pass/skip evidence so fails closed).
-  const goPkgFail = [...text.matchAll(/^FAIL\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])?/gm)].length;
+  const goPkgFail = [...text.matchAll(/^FAIL[\t ]+\S+[\t ]+\d+(?:\.\d+)?s(?:\s|$)/gm)].length;
   if (exitCode !== 0 && goPkgFail > 0 && !/\[build failed\]/.test(text)) {
     return {
       filesExecuted: resolvedFiles,

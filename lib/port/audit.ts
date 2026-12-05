@@ -302,7 +302,7 @@ function classifyMutantParityResult(
     });
     const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
     const zeroTestsCollected =
-      /\b(?:collected\s+0\s+items|no\s+tests?\s+ran|ran\s+0\s+tests?|0\s+tests?\s+ran|running\s+0\s+tests?)\b|\[no\s+test\s+files\]/i.test(
+      /\b(?:collected\s+0\s+items|no\s+tests?\s+ran|ran\s+0\s+tests?|0\s+tests?\s+ran|running\s+0\s+tests?|tests:\s+0\s+total)\b|\[no\s+test\s+files\]/i.test(
         combined,
       ) ||
       (pRes.exitCode === 5 && summary.failedCases === 0 && !ranAnyTest);
@@ -617,6 +617,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
 
   const usesMutantsCmd = !opts.mutantsFileOverride && !loaded.config.audit?.mutants_file && Boolean(loaded.config.commands?.mutants_cmd);
+  if (usesMutantsCmd && Boolean(opts.allowRepoCommands)) assertSafeCandidateCiEvent();
   const wtAttemptId = `attempt-${crypto.randomBytes(6).toString('hex')}`;
   const preWt = usesMutantsCmd && Boolean(opts.allowRepoCommands)
     ? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId)

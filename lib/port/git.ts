@@ -598,7 +598,7 @@ export function createPrivateWorktree(
   );
 
   const addRes = withWorktreeLock(repoRoot, () =>
-    runGit(repoRoot, ['worktree', 'add', '--detach', worktreeDir, commitOid], { timeout: 60_000 }),
+    runGit(repoRoot, ['-c', `core.hooksPath=${path.join(runDir, 'no-hooks')}`, 'worktree', 'add', '--detach', worktreeDir, commitOid], { timeout: 60_000 }),
   );
   if (!addRes.ok) {
     try { fs.rmSync(runDir, { recursive: true, force: true }); } catch {}

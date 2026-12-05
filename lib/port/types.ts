@@ -200,6 +200,8 @@ export interface SliceFilePart {
   members: string[];
   ranges: Array<{ start_line: number; end_line: number }>;
   patch: string;
+  expected_blob_oid?: string;
+  expected_mode?: string;
 }
 
 export interface SliceUnit {
