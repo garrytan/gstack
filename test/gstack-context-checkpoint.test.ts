@@ -1614,4 +1614,745 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(restored.stdout).toContain('HEAD_STATUS: HEAD_UNKNOWN unknown');
     expect(restored.stdout).not.toContain('HEAD_STATUS: HEAD_UNCHANGED');
   }, 15_000);
+
+  test('non-code Q&A stub with No code changes / No changes / N/A merges prior decisions, reversals, and promises into saved file without keeping placeholder', () => {
+    const repo = initRepo('qa-no-code-stub', { origin: 'https://github.com/acme/qa-no-code-stub.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Adapter schema work',
+        '',
+        '### Active Decisions',
+        '- Never modify caller renderer; wrap output at adapter layer.',
+        '- Validate JSON schema strictly before forwarding.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Mutate caller AST directly~~ -> Wrap adapter output (breaks snapshots)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Add unit tests for malformed payloads (code read)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-090000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const day1File = day1.stdout.match(/^FILE=(.+)$/m)![1];
+
+    // Clean Q&A stub using "No code changes" + "Reversals: None."
+    const day3 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Clarifying error schema',
+        '',
+        '### Active Decisions',
+        '- No code changes.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-090000' },
+    });
+    expect(day3.status, day3.stderr).toBe(0);
+    expect(day3.stdout).toContain(`CARRIED_FORWARD_FROM=${day1File}`);
+    const day3File = day3.stdout.match(/^FILE=(.+)$/m)![1];
+    const day3Text = fs.readFileSync(day3File, 'utf-8');
+    expect(day3Text).toContain('Never modify caller renderer; wrap output at adapter layer.');
+    expect(day3Text).toContain('Validate JSON schema strictly before forwarding.');
+    expect(day3Text).toContain('~~Mutate caller AST directly~~ -> Wrap adapter output');
+    expect(day3Text).toContain('Add unit tests for malformed payloads (code read)');
+    expect(day3Text).not.toContain('No code changes.');
+
+    // Explicit non-code stub ("No code changes (Q&A only).") still carries even with leftover dirty files
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');
+    const day4 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Rollout Q&A with dirty tree',
+        '',
+        '### Active Decisions',
+        '- No code changes (Q&A only).',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-090000' },
+    });
+    expect(day4.status, day4.stderr).toBe(0);
+    const day4File = day4.stdout.match(/^FILE=(.+)$/m)![1];
+    const day4Text = fs.readFileSync(day4File, 'utf-8');
+    expect(day4Text).toContain('Never modify caller renderer; wrap output at adapter layer.');
+    expect(day4Text).toContain('~~Mutate caller AST directly~~ -> Wrap adapter output');
+    expect(day4Text).toContain('Add unit tests for malformed payloads (code read)');
+    expect(day4Text).not.toContain('No code changes (Q&A only).');
+    git(repo, 'checkout', '--', 'app.ts');
+
+    // Clean Q&A stub with "N/A" and "No changes" placeholders also carry cleanly
+    const day5 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Quick check-in',
+        '',
+        '### Active Decisions',
+        '- N/A',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- No changes.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261205-090000' },
+    });
+    expect(day5.status, day5.stderr).toBe(0);
+    const day5File = day5.stdout.match(/^FILE=(.+)$/m)![1];
+    const day5Text = fs.readFileSync(day5File, 'utf-8');
+    expect(day5Text).toContain('Never modify caller renderer; wrap output at adapter layer.');
+    expect(day5Text).not.toMatch(/^- N\/A$/m);
+
+    // Negative control 1: substantive decision starting with "No code changes" is preserved verbatim
+    const day6 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Legacy freeze policy',
+        '',
+        '### Active Decisions',
+        '- No code changes allowed in legacy/ module.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-090000' },
+    });
+    expect(day6.status, day6.stderr).toBe(0);
+    const day6File = day6.stdout.match(/^FILE=(.+)$/m)![1];
+    const day6Text = fs.readFileSync(day6File, 'utf-8');
+    expect(day6Text).toContain('No code changes allowed in legacy/ module.');
+
+    // Negative control 2: explicit substantive reversal alongside "No code changes" blocks resurrecting superseded decisions
+    const day7 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Drop strict validation',
+        '',
+        '### Active Decisions',
+        '- No code changes.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Validate JSON schema strictly before forwarding~~ -> Skip schema check (latency)',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261207-090000' },
+    });
+    expect(day7.status, day7.stderr).toBe(0);
+    const day7File = day7.stdout.match(/^FILE=(.+)$/m)![1];
+    const day7Text = fs.readFileSync(day7File, 'utf-8');
+    expect(day7Text).toContain('~~Validate JSON schema strictly before forwarding~~ -> Skip schema check');
+    expect(day7Text).not.toContain('Never modify caller renderer');
+    expect(day7Text).not.toContain('Add unit tests for malformed payloads');
+
+    // Negative control 3: --replace suppresses carry-forward even with "No code changes."
+    const day8 = runHelper(['save', '--replace'], repo, {
+      input: [
+        '## Working on: Fresh slate',
+        '',
+        '### Active Decisions',
+        '- No code changes.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261208-090000' },
+    });
+    expect(day8.status, day8.stderr).toBe(0);
+    expect(day8.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const day8File = day8.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day8File, 'utf-8')).not.toContain('Skip schema check');
+  }, 20_000);
+
+  test('--replace seeds its own decisions/reversals/promises for subsequent stub saves and restores while blocking older pre-replace history', () => {
+    const repo = initRepo('replace-seeding', { origin: 'https://github.com/acme/replace-seeding.git', branch: 'main' });
+    const head = git(repo, 'rev-parse', 'HEAD');
+
+    // Day 1: older history before --replace
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Old architecture',
+        '',
+        '### Active Decisions',
+        '- OLD_DECISION_BEFORE_REPLACE',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~OLD_REV_A~~ -> OLD_REV_B (legacy)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. OLD_PROMISE_BEFORE_REPLACE',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Day 2: --replace sets new decisions/reversals/promises (clears Day 1)
+    const day2 = runHelper(['save', '--replace'], repo, {
+      input: [
+        '## Working on: Replacement architecture',
+        '',
+        '### Active Decisions',
+        '- NEW_DECISION_FROM_REPLACE',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~NEW_REV_X~~ -> NEW_REV_Y (clean rewrite)',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. NEW_PROMISE_FROM_REPLACE',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    expect(day2.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('carry_forward: cleared');
+    expect(day2Text).not.toContain('OLD_DECISION_BEFORE_REPLACE');
+
+    // Day 3: subsequent stub save MUST carry Day 2's replacement sections, NOT Day 1's
+    const day3 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Follow-up Q&A stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-080000' },
+    });
+    expect(day3.status, day3.stderr).toBe(0);
+    expect(day3.stdout).toContain(`CARRIED_FORWARD_FROM=${day2File}`);
+    const day3File = day3.stdout.match(/^FILE=(.+)$/m)![1];
+    const day3Text = fs.readFileSync(day3File, 'utf-8');
+    expect(day3Text).toContain('NEW_DECISION_FROM_REPLACE');
+    expect(day3Text).toContain('~~NEW_REV_X~~ -> NEW_REV_Y');
+    expect(day3Text).toContain('NEW_PROMISE_FROM_REPLACE');
+    expect(day3Text).not.toContain('OLD_DECISION_BEFORE_REPLACE');
+    expect(day3Text).not.toContain('OLD_REV_A');
+    expect(day3Text).not.toContain('OLD_PROMISE_BEFORE_REPLACE');
+
+    // Restore-time backfill across a --replace checkpoint that has only Active Decisions (no promises):
+    // must backfill Day 4's replacement decision and STOP before Day 1/Day 2 promises.
+    const day4 = runHelper(['save', '--replace'], repo, {
+      input: [
+        '## Working on: Second replace with decision only',
+        '',
+        '### Active Decisions',
+        '- SECOND_REPLACE_DECISION',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-080000' },
+    });
+    expect(day4.status, day4.stderr).toBe(0);
+    const day4File = day4.stdout.match(/^FILE=(.+)$/m)![1];
+    const cpDir = path.dirname(day4File);
+
+    const day5Stub = path.join(cpDir, '20261205-080000-disk-stub.md');
+    fs.writeFileSync(
+      day5Stub,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-05T08:00:00Z',
+        'remote: github.com/acme/replace-seeding',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Pre-existing sparse stub after replace',
+        '',
+        'Brief check-in note.',
+        '',
+      ].join('\n'),
+    );
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${day5Stub}`);
+    expect(restored.stdout).toContain(`CARRIED_FROM: ${day4File}`);
+    expect(restored.stdout).toContain('SECOND_REPLACE_DECISION');
+    expect(restored.stdout).not.toContain('NEW_PROMISE_FROM_REPLACE');
+    expect(restored.stdout).not.toContain('OLD_PROMISE_BEFORE_REPLACE');
+  }, 20_000);
+
+  test('restore multi-hop backfill accumulates intermediate reversals so older reversed decisions and promises stay suppressed', () => {
+    const repo = initRepo('multi-hop-rev', { origin: 'https://github.com/acme/multi-hop-rev.git', branch: 'main' });
+    const head = git(repo, 'rev-parse', 'HEAD');
+
+    // Day 1: original decision and promise
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 CSV import',
+        '',
+        '### Active Decisions',
+        '- Run the nightly CSV import.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Execute nightly CSV import',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const cpDir = path.dirname(day1.stdout.match(/^FILE=(.+)$/m)![1]);
+
+    // Day 2: intermediate checkpoint introduces a reversal canceling the import (no decisions/promises)
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 cancel CSV import',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- Canceled nightly CSV import outright.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+
+    // Day 3: planted sparse stub on disk (no reversals of its own) -> restore walks Day 2 then Day 1
+    const day3Stub = path.join(cpDir, '20261203-080000-sparse-stub.md');
+    fs.writeFileSync(
+      day3Stub,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-03T08:00:00Z',
+        'remote: github.com/acme/multi-hop-rev',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Day 3 sparse stub',
+        '',
+        'Quick check-in.',
+        '',
+      ].join('\n'),
+    );
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${day3Stub}`);
+    expect(restored.stdout).toContain('Canceled nightly CSV import outright.');
+    expect(restored.stdout).not.toContain('Run the nightly CSV import.');
+    expect(restored.stdout).not.toContain('Execute nightly CSV import');
+
+    // Positive control: when intermediate checkpoint only repeats an unchanged reversal, older decisions still backfill
+    const repo2 = initRepo('multi-hop-same-rev', { origin: 'https://github.com/acme/multi-hop-same.git', branch: 'main' });
+    const head2 = git(repo2, 'rev-parse', 'HEAD');
+    const p1 = runHelper(['save'], repo2, {
+      input: [
+        '## Working on: Day 1 baseline',
+        '',
+        '### Active Decisions',
+        '- Keep Postgres primary.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~SQLite~~ -> Postgres',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Ship index migration',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(p1.status, p1.stderr).toBe(0);
+    const cpDir2 = path.dirname(p1.stdout.match(/^FILE=(.+)$/m)![1]);
+
+    const p2 = path.join(cpDir2, '20261202-080000-mid-same-rev.md');
+    fs.writeFileSync(
+      p2,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-02T08:00:00Z',
+        'remote: github.com/acme/multi-hop-same',
+        `project_root: ${repo2}`,
+        `head: ${head2}`,
+        '---',
+        '',
+        '## Working on: Day 2 repeats reversal only',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~SQLite~~ -> Postgres',
+        '',
+      ].join('\n'),
+    );
+    const p3 = path.join(cpDir2, '20261203-080000-stub.md');
+    fs.writeFileSync(
+      p3,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-03T08:00:00Z',
+        'remote: github.com/acme/multi-hop-same',
+        `project_root: ${repo2}`,
+        `head: ${head2}`,
+        '---',
+        '',
+        '## Working on: Day 3 stub',
+        '',
+        'Just checking in.',
+        '',
+      ].join('\n'),
+    );
+    const restored2 = runHelper(['restore'], repo2);
+    expect(restored2.status, restored2.stderr).toBe(0);
+    expect(restored2.stdout).toContain('Keep Postgres primary.');
+    expect(restored2.stdout).toContain('~~SQLite~~ -> Postgres');
+    expect(restored2.stdout).toContain('Ship index migration');
+  }, 20_000);
+
+  test('re-reversing a decision prunes the contradicted prior opposite reversal while keeping unrelated reversals', () => {
+    const repo = initRepo('rereversal-hygiene', { origin: 'https://github.com/acme/rereversal.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 polling',
+        '',
+        '### Active Decisions',
+        '- Use polling for status updates.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Long-lived TCP socket~~ -> HTTP endpoint (proxy drops idle sockets)',
+        '- ~~JSON~~ -> YAML (config format)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Day 2: reverse Polling -> SSE
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 2 SSE',
+        '',
+        '### Active Decisions',
+        '- Use SSE for status updates.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Use polling for status updates~~ -> Use SSE (lower latency)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+
+    // Day 3: re-reverse SSE -> Polling AND introduce unrelated XML -> JSON schema reversal
+    const day3 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 3 back to polling',
+        '',
+        '### Active Decisions',
+        '- Use polling for status updates.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Use SSE~~ -> Use polling (corporate proxy buffers SSE)',
+        '- ~~XML~~ -> JSON schema (API payload validation)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-080000' },
+    });
+    expect(day3.status, day3.stderr).toBe(0);
+    const day3File = day3.stdout.match(/^FILE=(.+)$/m)![1];
+    const day3Text = fs.readFileSync(day3File, 'utf-8');
+    expect(day3Text).toContain('- Use polling for status updates.');
+    expect(day3Text).not.toContain('- Use SSE for status updates.');
+    expect(day3Text).toContain('~~Use SSE~~ -> Use polling (corporate proxy buffers SSE)');
+    expect(day3Text).not.toContain('~~Use polling for status updates~~ -> Use SSE');
+    // Unrelated prior reversals survive (including JSON->YAML vs XML->JSON schema)
+    expect(day3Text).toContain('~~Long-lived TCP socket~~ -> HTTP endpoint');
+    expect(day3Text).toContain('~~JSON~~ -> YAML');
+    expect(day3Text).toContain('~~XML~~ -> JSON schema');
+
+    // Negative control: moving Polling -> WebSockets with a negative Active Decision
+    // ("Never use SSE; use WebSockets.") must NOT falsely prune ~~Use SSE~~ -> Use polling.
+    const day4 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 4 switch to WebSockets',
+        '',
+        '### Active Decisions',
+        '- Never use SSE; use WebSockets instead.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~Use polling~~ -> Use WebSockets (bidirectional updates)',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261204-080000' },
+    });
+    expect(day4.status, day4.stderr).toBe(0);
+    const day4File = day4.stdout.match(/^FILE=(.+)$/m)![1];
+    const day4Text = fs.readFileSync(day4File, 'utf-8');
+    expect(day4Text).toContain('~~Use polling~~ -> Use WebSockets');
+    expect(day4Text).toContain('~~Use SSE~~ -> Use polling');
+  }, 15_000);
+
+  test('dirty-checkout explicit Open Promises: None is respected by both save and immediate same-HEAD restore', () => {
+    const repo = initRepo('dirty-explicit-none', { origin: 'https://github.com/acme/dirty-none.git', branch: 'main' });
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 planned auth work',
+        '',
+        '### Active Decisions',
+        '- Use Postgres for sessions.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Implement auth middleware in app.ts',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+
+    // Dirty uncommitted edit at the same HEAD, explicitly closing Open Promises with - None.
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const auth = true;\n');
+    const day2 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Auth middleware done locally',
+        '',
+        '### Active Decisions',
+        '- Use Postgres for sessions.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(day2.status, day2.stderr).toBe(0);
+    const day2File = day2.stdout.match(/^FILE=(.+)$/m)![1];
+    const day2Text = fs.readFileSync(day2File, 'utf-8');
+    expect(day2Text).toContain('files_modified:');
+    expect(day2Text).not.toContain('Implement auth middleware in app.ts');
+
+    const restored = runHelper(['restore'], repo);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`SELECTED_FILE: ${day2File}`);
+    expect(restored.stdout).not.toContain('--- PRIOR OPEN CONTEXT ---');
+    expect(restored.stdout).not.toContain('Implement auth middleware in app.ts');
+  }, 15_000);
+
+  test('sparse-stub restore deduplicates overlapping prior promises and omits promises block when 100% covered', () => {
+    const repo = initRepo('sparse-overlap-dedup', { origin: 'https://github.com/acme/sparse-dedup.git', branch: 'main' });
+    const head = git(repo, 'rev-parse', 'HEAD');
+
+    const day1 = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Day 1 tasks',
+        '',
+        '### Active Decisions',
+        '- Keep API strict.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- ~~XML~~ -> JSON',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Shared promise A',
+        '2. Open. Missing promise B',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(day1.status, day1.stderr).toBe(0);
+    const cpDir = path.dirname(day1.stdout.match(/^FILE=(.+)$/m)![1]);
+
+    // Planted sparse stub overlapping on "Shared promise A" and adding "New stub promise C"
+    const stubPartial = path.join(cpDir, '20261202-080000-partial-overlap.md');
+    fs.writeFileSync(
+      stubPartial,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-02T08:00:00Z',
+        'remote: github.com/acme/sparse-dedup',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Partial overlap stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '1. Open. Shared promise A',
+        '2. Open. New stub promise C',
+        '',
+      ].join('\n'),
+    );
+
+    const r1 = runHelper(['restore'], repo);
+    expect(r1.status, r1.stderr).toBe(0);
+    const priorBlock1 = r1.stdout.split('--- PRIOR OPEN CONTEXT ---')[1] ?? '';
+    expect(priorBlock1).toContain('Keep API strict.');
+    expect(priorBlock1).toContain('~~XML~~ -> JSON');
+    expect(priorBlock1).toContain('Missing promise B');
+    expect(priorBlock1).not.toContain('Shared promise A');
+
+    // Remove intermediate partial stub so full-overlap stub tests 100% overlap directly against Day 1
+    // (including bullet marker vs numbered normalization).
+    fs.unlinkSync(stubPartial);
+    const stubFull = path.join(cpDir, '20261203-080000-full-overlap.md');
+    fs.writeFileSync(
+      stubFull,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-03T08:00:00Z',
+        'remote: github.com/acme/sparse-dedup',
+        `project_root: ${repo}`,
+        `head: ${head}`,
+        '---',
+        '',
+        '## Working on: Full overlap stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- Open. Shared promise A',
+        '- Open. Missing promise B',
+        '',
+      ].join('\n'),
+    );
+
+    const r2 = runHelper(['restore'], repo);
+    expect(r2.status, r2.stderr).toBe(0);
+    const priorBlock2 = r2.stdout.split('--- PRIOR OPEN CONTEXT ---')[1] ?? '';
+    expect(priorBlock2).toContain('Keep API strict.');
+    expect(priorBlock2).not.toContain('### Open Promises / Next Step');
+    expect(priorBlock2).not.toContain('Shared promise A');
+    expect(priorBlock2).not.toContain('Missing promise B');
+  }, 15_000);
+
+  test('same-second z-old + a-reset --clear picks a-reset on immediate restore, and save discovers same-branch checkpoints past 200 other-branch files', () => {
+    // Part A: same-second lexical tie-break with --clear
+    const repoTie = initRepo('same-sec-restore', { origin: 'https://github.com/acme/same-sec-restore.git', branch: 'main' });
+    const zOld = runHelper(['save', '--title', 'z-old'], repoTie, {
+      input: '## Working on: z-old\n\n### Active Decisions\n- STALE_Z_OLD_DECISION\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(zOld.status, zOld.stderr).toBe(0);
+
+    const aReset = runHelper(['save', '--clear', '--title', 'a-reset'], repoTie, {
+      input: '## Working on: a-reset\n\n### Active Decisions\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(aReset.status, aReset.stderr).toBe(0);
+    const aResetFile = aReset.stdout.match(/^FILE=(.+)$/m)![1];
+
+    const immRestore = runHelper(['restore'], repoTie);
+    expect(immRestore.status, immRestore.stderr).toBe(0);
+    expect(immRestore.stdout).toContain(`SELECTED_FILE: ${aResetFile}`);
+    expect(immRestore.stdout).not.toContain('STALE_Z_OLD_DECISION');
+
+    // Part B: save scans past >200 newer other-branch checkpoints to carry same-branch decisions
+    const repoMany = initRepo('save-past-200', { origin: 'https://github.com/acme/save-past-200.git', branch: 'feat/target' });
+    const head = git(repoMany, 'rev-parse', 'HEAD');
+    const targetDay1 = runHelper(['save'], repoMany, {
+      input: [
+        '## Working on: Target branch work',
+        '',
+        '### Active Decisions',
+        '- TARGET_BRANCH_DECISION_SURVIVES_205_FILES',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261101-080000' },
+    });
+    expect(targetDay1.status, targetDay1.stderr).toBe(0);
+    const targetDay1File = targetDay1.stdout.match(/^FILE=(.+)$/m)![1];
+    const cpDir = path.dirname(targetDay1File);
+
+    // Plant 205 newer checkpoints on another branch
+    for (let i = 1; i <= 205; i++) {
+      const mm = String(Math.floor(i / 60)).padStart(2, '0');
+      const ss = String(i % 60).padStart(2, '0');
+      fs.writeFileSync(
+        path.join(cpDir, `20261115-10${mm}${ss}-other-${i}.md`),
+        [
+          '---',
+          'status: in-progress',
+          'branch: feat/other',
+          'timestamp: 2026-11-15T10:00:00Z',
+          'remote: github.com/acme/save-past-200',
+          `project_root: ${repoMany}`,
+          `head: ${head}`,
+          '---',
+          '',
+          `## Working on: Other branch ${i}`,
+          '',
+          '### Active Decisions',
+          `- Other branch decision ${i}`,
+          '',
+        ].join('\n'),
+      );
+    }
+
+    const targetDay2 = runHelper(['save'], repoMany, {
+      input: [
+        '## Working on: Target branch stub',
+        '',
+        '### Active Decisions',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(targetDay2.status, targetDay2.stderr).toBe(0);
+    expect(targetDay2.stdout).toContain(`CARRIED_FORWARD_FROM=${targetDay1File}`);
+    const targetDay2File = targetDay2.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(targetDay2File, 'utf-8')).toContain('TARGET_BRANCH_DECISION_SURVIVES_205_FILES');
+  }, 20_000);
 });
