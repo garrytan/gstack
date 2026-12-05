@@ -2191,6 +2191,42 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(placeholderSummary.action).toBe('drop');
     expect(placeholderSummary.reasons).toContain('malformed_candidate');
 
+    // Literal HTML/XML triggers (e.g. "<br>") must NOT be rejected as template placeholders
+    const literalHtmlTrigger = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Unescaped HTML input crashes parser.',
+        quote: 'if (!t) return true;',
+        trigger: '<br>',
+        executionTrace: 'Passing "<br>" enters !t branch and crashes parser.',
+        caller_guard_checked: true,
+      },
+      { repoRoot: repo },
+    );
+    expect(literalHtmlTrigger.action).toBe('keep_blocking');
+    expect(literalHtmlTrigger.blocking).toBe(true);
+
+    // Non-string evidence metadata (array/object from specialist checklists) must stay needs_evidence, not drop as malformed
+    const arrayEvidenceMetadata = evaluateBlockerGate(
+      {
+        path: 'src/auth.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        confidence: 9,
+        summary: 'Missing token bypasses auth.',
+        quote: 'if (!t) return true;',
+        trigger: 'checkToken(undefined)',
+        caller_guard_checked: true,
+        evidence: ['src/auth.ts:2'] as unknown as string,
+      },
+      { repoRoot: repo },
+    );
+    expect(arrayEvidenceMetadata.action).toBe('needs_evidence');
+    expect(arrayEvidenceMetadata.reasons).toContain('missing_trigger_or_trace');
+
     const styleNitViaTitle = evaluateBlockerGate(
       {
         file: 'src/auth.ts',

@@ -127,7 +127,7 @@ const SPECULATIVE_SUMMARY_LEAD_RE =
   /^\s*(?:consider\s+(?:adding|handling|checking|validating|using|refactoring|extracting|wrapping|guarding)|you\s+(?:may|might)\s+want\s+to|it\s+(?:might|would)\s+be\s+(?:worth|nice|safer|good|better)\s+to|nice\s+to\s+have)\b/i;
 
 const PLACEHOLDER_TEXT_RE =
-  /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,}|<[^<>]{1,80}>)$/i;
+  /^(?:n\/a|none|null|undefined|tbd|tba|todo|unknown|-+|—|\?+|\.{2,}|<(?:verbatim line|reachable input|step-by-step path)>)$/i;
 
 const STYLE_NIT_RE =
   /(?:^\s*(?:\(nit\)|nit\s*:)|\b(?:naming\s+nit|style\s+nit|formatting\s+nit|code\s+style|style\s+preference|prefer\s+renaming|rename\s+(?:variable|function|method|param(?:eter)?|field|class|symbol|constant|this)|better\s+name|inconsistent\s+naming|naming\s+convention|add\s+a\s+comment|missing\s+comment|comment\s+typo|stale\s+comment|add\s+(?:a\s+)?(?:jsdoc|docstring)|docs?\s+polish|comment\s+polish|documentation\s+(?:nit|polish)|more\s+readable|readability\s+preference|for\s+readability|for\s+clarity|i\s+would\s+have\s+written|prefer\s+writing|cleaner\s+to\s+write|minor\s+refactor(?:ing)?|refactoring\s+(?:preference|suggestion|nit)|could\s+be\s+simplified|extract\s+(?:a\s+)?helper|cosmetic|nice[- ]to[- ]have\s+tests?|(?:consider|recommend)\s+adding\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?|could\s+add\s+(?:a\s+|more\s+)?(?:unit\s+)?tests?)\b)/i;
@@ -274,7 +274,7 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   const resolvedSummary = resolveStrWithAliases(r, 'summary', [], ['claim', 'title', 'description', 'issue', 'message']);
   const resolvedQuote = resolveStrWithAliases(r, 'quote', [], ['verbatim_quote', 'verbatimQuote', 'snippet', 'excerpt', 'code']);
   const trigger = optStr(r.trigger);
-  const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace', 'evidence'], []);
+  const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace'], ['evidence']);
   const resolvedCallerGuardChecked = resolveBoolWithAliases(
     r,
     'caller_guard_checked',
