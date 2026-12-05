@@ -134,7 +134,7 @@ describe('contract blocks (frozen v1 schema)', () => {
       for (const item of contract.items) {
         const markers = item.kind === 'report_labels' ? [item.heading, ...item.labels.map(l => l + ':')]
           : item.kind === 'selected_specialists_dispatched' ? [item.marker]
-          : item.kind === 'agent_dispatch' ? [item.match]
+          : item.kind === 'agent_dispatch' ? [item.match.split('|')[0]]
           : [];
         for (const marker of markers) {
           expect(text.includes(marker), tmpl + ': contract item ' + item.id + ' needs "' + marker + '", which the skill text never prints. ' + fix(skill)).toBe(true);
@@ -150,7 +150,7 @@ describe('contract-done-means renderer', () => {
     items: [
       { id: 'debug-report', kind: 'report_labels', heading: 'DEBUG REPORT', labels: ['Symptom', 'Root cause', 'Status'] },
       { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:' },
-      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'chaos engineer' },
+      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer|an \\w+ and a chaos' },
     ],
   }, 'fixture/SKILL.md.tmpl');
   const out = renderDoneMeans(all, HOST_PATHS.claude.binDir, true);
@@ -159,7 +159,7 @@ describe('contract-done-means renderer', () => {
     expect(out).toContain('## Done means');
     expect(out).toContain('- ' + BT + 'debug-report' + BT + ': a ' + BT + 'DEBUG REPORT' + BT + ' with Symptom, Root cause and Status filled in (' + BT + 'none: <why>' + BT + " where the skill's own stop rule leaves one empty).");
     expect(out).toContain('- ' + BT + 'specialists-dispatched' + BT + ': the specialist selection printed (' + BT + 'Dispatching N specialists:' + BT + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them).');
-    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "chaos engineer".');
+    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -228,8 +228,8 @@ describe('contract-done-means renderer', () => {
     expect(ids('claude')).toEqual(['specialists-dispatched', 'adversarial-pass', 'outside-voice', 'review-report']);
     expect(ids('codex')).toEqual(['adversarial-pass', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'adversarial-pass' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: adversarial' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "chaos engineer".');
-    expect(render('claude')).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "chaos engineer".');
+    expect(render('codex')).toContain('- ' + BT + 'adversarial-pass' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: adversarial' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer".');
+    expect(render('claude')).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

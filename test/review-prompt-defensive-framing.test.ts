@@ -213,7 +213,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
 
     const skill = read('review/SKILL.md');
-    expect(skill).toContain('its prompt including "chaos engineer"');
+    expect(skill).toContain('its prompt including "defensive-security and chaos engineer"');
     expect(skill).toContain('gstack-review-precision gate');
     expect(skill).toContain('Never downgrade a verified bug to `INFORMATIONAL`.');
     expect(skill).toContain('`<=300L`: risk-matched');

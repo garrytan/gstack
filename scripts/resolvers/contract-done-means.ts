@@ -126,9 +126,12 @@ function plainWords(item: ContractItem, host: string): string {
     case 'selected_specialists_dispatched': return 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
       (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when Bash prints ' + code(item.large_diff.marker) + ' over ' + item.large_diff.over : '');
     case 'outside_voice': return 'Step 4.8\'s ' + code('gstack-outside-voice --pass ' + item.pass) + ' status, or a non-ready ' + code('CODEX_MODE:');
-    case 'agent_dispatch': return host === 'codex' && item.task_name
-      ? 'a ' + code('spawn_agent') + ' (' + code('task_name: ' + item.task_name) + ', ' + code('fork_turns: "none"') + '), its prompt including "' + item.match + '"'
-      : 'an Agent dispatch for the ' + item.id.replace(/-/g, ' ') + ', its prompt including "' + item.match + '"';
+    case 'agent_dispatch': {
+      const marker = item.match.split('|')[0];
+      return host === 'codex' && item.task_name
+        ? 'a ' + code('spawn_agent') + ' (' + code('task_name: ' + item.task_name) + ', ' + code('fork_turns: "none"') + '), its prompt including "' + marker + '"'
+        : 'an Agent dispatch for the ' + item.id.replace(/-/g, ' ') + ', its prompt including "' + marker + '"';
+    }
   }
 }
 
