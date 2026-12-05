@@ -179,7 +179,8 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
 
   function runPackageManagerHelper(opts: {
     fcMatchOutput?: string;
-    osRelease?: string | null;
+    etcOsRelease?: string | null;
+    usrLibOsRelease?: string | null;
     zypperExit?: number;
     withZypper?: boolean;
     withDnf?: boolean;
@@ -194,13 +195,19 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-emoji-zypper-'));
     try {
       const bin = path.join(tmp, 'bin');
+      const rootFs = path.join(tmp, 'rootfs');
       fs.mkdirSync(bin);
+      fs.mkdirSync(rootFs);
       const sentinelZypper = path.join(tmp, 'zypper-args');
       const sentinelDnf = path.join(tmp, 'dnf-args');
       const sentinelCache = path.join(tmp, 'fc-cache-called');
-      const osReleasePath = path.join(tmp, 'os-release');
-      if (opts.osRelease != null) {
-        fs.writeFileSync(osReleasePath, opts.osRelease);
+      if (opts.etcOsRelease != null) {
+        fs.mkdirSync(path.join(rootFs, 'etc'), { recursive: true });
+        fs.writeFileSync(path.join(rootFs, 'etc', 'os-release'), opts.etcOsRelease);
+      }
+      if (opts.usrLibOsRelease != null) {
+        fs.mkdirSync(path.join(rootFs, 'usr', 'lib'), { recursive: true });
+        fs.writeFileSync(path.join(rootFs, 'usr', 'lib', 'os-release'), opts.usrLibOsRelease);
       }
 
       const bashBin = Bun.which('bash') ?? '/bin/bash';
@@ -238,14 +245,14 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
         'echo "INSTALLED=$EMOJI_FONT_INSTALLED"',
       ].join('\n');
 
-      // Isolated PATH, explicit GSTACK_SKIP_FONTS=0, and controlled os-release
+      // Isolated PATH, explicit GSTACK_SKIP_FONTS=0, and controlled rootfs
       // ensure ambient host tools/env never shadow the fixture stubs.
       const result = runBashScript(script, {
         timeout: 10000,
         env: {
           ...process.env,
           GSTACK_SKIP_FONTS: '0',
-          GSTACK_OS_RELEASE: osReleasePath,
+          GSTACK_OS_RELEASE_ROOT: rootFs,
           PATH: bin,
         },
       });
@@ -269,7 +276,21 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
 
   test('uses zypper before dnf on openSUSE when both are on PATH', () => {
     const r = runPackageManagerHelper({
-      osRelease: 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
+      etcOsRelease: 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
+      withZypper: true,
+      withDnf: true,
+    });
+    expect(r.exit).toBe(0);
+    expect(r.zypperArgs).toEqual(['--non-interactive', 'install', 'google-noto-coloremoji-fonts']);
+    expect(r.dnfArgs).toBeNull();
+    expect(r.fcCacheCalled).toBe(true);
+    expect(r.installInstalled).toBe('1');
+  });
+
+  test('falls back to /usr/lib/os-release on openSUSE when /etc/os-release is absent', () => {
+    const r = runPackageManagerHelper({
+      etcOsRelease: null,
+      usrLibOsRelease: 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
       withZypper: true,
       withDnf: true,
     });
@@ -282,7 +303,21 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
 
   test('keeps dnf on Fedora when both zypper and dnf are on PATH', () => {
     const r = runPackageManagerHelper({
-      osRelease: 'ID=fedora\nVERSION_ID=41\n',
+      etcOsRelease: 'ID=fedora\nVERSION_ID=41\n',
+      withZypper: true,
+      withDnf: true,
+    });
+    expect(r.exit).toBe(0);
+    expect(r.zypperArgs).toBeNull();
+    expect(r.dnfArgs).toEqual(['install', '-y', 'google-noto-color-emoji-fonts']);
+    expect(r.fcCacheCalled).toBe(true);
+    expect(r.installInstalled).toBe('1');
+  });
+
+  test('prefers /etc/os-release over /usr/lib/os-release per os-release(5)', () => {
+    const r = runPackageManagerHelper({
+      etcOsRelease: 'ID=fedora\nVERSION_ID=41\n',
+      usrLibOsRelease: 'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n',
       withZypper: true,
       withDnf: true,
     });
@@ -295,7 +330,8 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
 
   test('uses zypper when dnf is absent even without os-release', () => {
     const r = runPackageManagerHelper({
-      osRelease: null,
+      etcOsRelease: null,
+      usrLibOsRelease: null,
       withZypper: true,
       withDnf: false,
     });
@@ -308,7 +344,7 @@ describe.skipIf(process.platform === 'win32')('setup: ensure_emoji_font behavior
 
   test('returns 1 cleanly when zypper fails on openSUSE without falling through to dnf or fc-cache', () => {
     const r = runPackageManagerHelper({
-      osRelease: 'ID="opensuse-leap"\nID_LIKE="suse opensuse"\n',
+      etcOsRelease: 'ID="opensuse-leap"\nID_LIKE="suse opensuse"\n',
       zypperExit: 104,
       withZypper: true,
       withDnf: true,

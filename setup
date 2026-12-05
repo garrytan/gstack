@@ -2530,6 +2530,14 @@ ensure_emoji_font() {
     sudo="sudo -n"
   fi
 
+  local os_release=""
+  local os_release_root="${GSTACK_OS_RELEASE_ROOT:-}"
+  if [ -f "${os_release_root}/etc/os-release" ] && [ -r "${os_release_root}/etc/os-release" ]; then
+    os_release="${os_release_root}/etc/os-release"
+  elif [ -f "${os_release_root}/usr/lib/os-release" ] && [ -r "${os_release_root}/usr/lib/os-release" ]; then
+    os_release="${os_release_root}/usr/lib/os-release"
+  fi
+
   # Every package-manager call is wrapped in `timeout` so a stuck dpkg/rpm lock
   # or a wedged mirror fails fast into the warn path instead of hanging setup.
   if command -v apt-get >/dev/null 2>&1; then
@@ -2537,7 +2545,7 @@ ensure_emoji_font() {
     DEBIAN_FRONTEND=noninteractive timeout 30 $sudo apt-get update -qq >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive timeout 120 $sudo apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1 || return 1
   elif command -v zypper >/dev/null 2>&1 && {
-    ! command -v dnf >/dev/null 2>&1 || grep -qiE '^(ID|ID_LIKE)=.*(suse|sles|sled)' -- "${GSTACK_OS_RELEASE:-/etc/os-release}" 2>/dev/null
+    ! command -v dnf >/dev/null 2>&1 || { [ -n "$os_release" ] && grep -qiE '^(ID|ID_LIKE)=.*(suse|sles|sled)' -- "$os_release" 2>/dev/null; }
   }; then
     # Prefer zypper over dnf on SUSE/openSUSE (openSUSE ships dnf5 at /usr/bin/dnf,
     # which would try the Fedora package name and fail), while keeping dnf on
