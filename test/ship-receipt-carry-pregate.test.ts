@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { RELEASE_RESULT_CODES } from '../lib/result-codes-release';
 import { extractReceipt } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -35,6 +36,7 @@ describe('carry with a recorded pregate', () => {
     const bare = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);
     expect(bare.status).toBe(EXIT.refused);
     expect(bare.out).toContain('CARRY: refused (RECEIPT_CARRY_PREGATE_STALE)');
+    expect(RELEASE_RESULT_CODES.RECEIPT_CARRY_PREGATE_STALE.fix).toContain('gstack-pregate run --allow-repo-commands');
     expect(bare.err).toContain(`run gstack-pregate at HEAD ${head.slice(0, 12)}`);
     expect(bare.err).toContain('gstack-pregate run --allow-repo-commands');
     expect(fs.readFileSync(outFile(repo), 'utf8')).toBe(oldPregate);

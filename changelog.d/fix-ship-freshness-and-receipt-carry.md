@@ -1,4 +1,0 @@
-- Fixed review freshness and receipt updates during `/gstack-ship`:
-  - Deferred critical findings in untouched base files are verified against the git diff instead of forcing an extra review loop, while modified-file, unplaced, and gate findings still fail closed.
-  - Targeted review checks accept a combination of plain documentation edits and owner-approved file edits made after the targeted read.
-  - `gstack-ship-receipt carry` points stale-pregate refusals to `gstack-pregate run --allow-repo-commands`, refreshes pregate in place when `--allow-repo-commands` is passed at HEAD, falls back to REST `gh api` PATCH when `gh pr edit` lacks GraphQL `read:org` scope, keeps plain-text `SHIP_RECEIPT:` lines updated outside code fences, and ignores `FAIL:` result cells in Markdown tables during prose checks.
