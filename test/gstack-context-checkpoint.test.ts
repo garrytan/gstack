@@ -1734,46 +1734,49 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(fs.readFileSync(day6File, 'utf-8')).toContain('No code changes allowed in legacy/ module.');
 
     fs.writeFileSync(path.join(repo, 'notes.txt'), 'untracked\n');
-    const day6b = runHelper(['save'], repo, {
-      input: [
-        '## Working on: Cache migration decision',
-        '',
-        '### Active Decisions',
-        '- No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.',
-        '',
-        '### Reversals / Do-Not-Repeat',
-        '- None.',
-        '',
-        '### Open Promises / Next Step',
-        '- None.',
-        '',
-      ].join('\n'),
-      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-093000' },
-    });
-    expect(day6b.status, day6b.stderr).toBe(0);
-    expect(day6b.stdout).not.toContain('CARRIED_FORWARD_FROM=');
-    const day6bFile = day6b.stdout.match(/^FILE=(.+)$/m)![1];
-    const day6bText = fs.readFileSync(day6bFile, 'utf-8');
-    expect(day6bText).toContain('No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.');
-    expect(day6bText).not.toContain('Never modify caller renderer');
+    try {
+      const day6b = runHelper(['save'], repo, {
+        input: [
+          '## Working on: Cache migration decision',
+          '',
+          '### Active Decisions',
+          '- No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.',
+          '',
+          '### Reversals / Do-Not-Repeat',
+          '- None.',
+          '',
+          '### Open Promises / Next Step',
+          '- None.',
+          '',
+        ].join('\n'),
+        env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-093000' },
+      });
+      expect(day6b.status, day6b.stderr).toBe(0);
+      expect(day6b.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+      const day6bFile = day6b.stdout.match(/^FILE=(.+)$/m)![1];
+      const day6bText = fs.readFileSync(day6bFile, 'utf-8');
+      expect(day6bText).toContain('No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.');
+      expect(day6bText).not.toContain('Never modify caller renderer');
 
-    const day6c = runHelper(['save'], repo, {
-      input: [
-        '## Working on: Write routing decision',
-        '',
-        '### Active Decisions',
-        '- None; only keep Postgres for writes.',
-        '',
-        '### Reversals / Do-Not-Repeat',
-        '- None.',
-        '',
-      ].join('\n'),
-      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-094500' },
-    });
-    expect(day6c.status, day6c.stderr).toBe(0);
-    const day6cFile = day6c.stdout.match(/^FILE=(.+)$/m)![1];
-    expect(fs.readFileSync(day6cFile, 'utf-8')).toContain('None; only keep Postgres for writes.');
-    fs.unlinkSync(path.join(repo, 'notes.txt'));
+      const day6c = runHelper(['save'], repo, {
+        input: [
+          '## Working on: Write routing decision',
+          '',
+          '### Active Decisions',
+          '- None; only keep Postgres for writes.',
+          '',
+          '### Reversals / Do-Not-Repeat',
+          '- None.',
+          '',
+        ].join('\n'),
+        env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-094500' },
+      });
+      expect(day6c.status, day6c.stderr).toBe(0);
+      const day6cFile = day6c.stdout.match(/^FILE=(.+)$/m)![1];
+      expect(fs.readFileSync(day6cFile, 'utf-8')).toContain('None; only keep Postgres for writes.');
+    } finally {
+      fs.rmSync(path.join(repo, 'notes.txt'), { force: true });
+    }
 
     // Negative control 2: explicit substantive reversal alongside "No code changes" blocks resurrecting superseded decisions
     const day7 = runHelper(['save'], repo, {
@@ -2396,4 +2399,177 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     const targetDay2File = targetDay2.stdout.match(/^FILE=(.+)$/m)![1];
     expect(fs.readFileSync(targetDay2File, 'utf-8')).toContain('TARGET_BRANCH_DECISION_SURVIVES_205_FILES');
   }, 20_000);
+
+  test('review regressions: nested stub-worded child preserved, single-endpoint reversal not pruned, intermediate dirty closure and Q&A stub handled, zero-indent files_modified honored, same-second post-clear save wins', () => {
+    // 1. Nested child "- Read-only." under substantive parent is preserved verbatim across carry-forward
+    const rNested = initRepo('nested-child-preserve', { origin: 'https://github.com/acme/nested-child.git', branch: 'main' });
+    const n1 = runHelper(['save'], rNested, {
+      input: [
+        '## Working on: Token policy',
+        '',
+        '### Active Decisions',
+        '- Default API token access:',
+        '  - Read-only.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(n1.status, n1.stderr).toBe(0);
+    const n2 = runHelper(['save'], rNested, {
+      input: '## Working on: Q&A turn\n\n### Active Decisions\n- No code changes.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(n2.status, n2.stderr).toBe(0);
+    const n2Text = fs.readFileSync(n2.stdout.match(/^FILE=(.+)$/m)![1], 'utf-8');
+    expect(n2Text).toContain('- Default API token access:');
+    expect(n2Text).toContain('  - Read-only.');
+
+    // 2. Single-endpoint match (~~JSON~~ -> YAML vs ~~XML~~ -> JSON) does NOT prune unrelated reversal
+    const rSingle = initRepo('single-endpoint-rev', { origin: 'https://github.com/acme/single-ep.git', branch: 'main' });
+    const s1 = runHelper(['save'], rSingle, {
+      input: '## Working on: Config format\n\n### Reversals / Do-Not-Repeat\n- ~~JSON~~ -> YAML (configuration files)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(s1.status, s1.stderr).toBe(0);
+    const s2 = runHelper(['save'], rSingle, {
+      input: '## Working on: Wire format\n\n### Reversals / Do-Not-Repeat\n- ~~XML~~ -> JSON (network payloads)\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(s2.status, s2.stderr).toBe(0);
+    const s2Text = fs.readFileSync(s2.stdout.match(/^FILE=(.+)$/m)![1], 'utf-8');
+    expect(s2Text).toContain('~~JSON~~ -> YAML (configuration files)');
+    expect(s2Text).toContain('~~XML~~ -> JSON (network payloads)');
+
+    // 3 & 5. Intermediate dirty checkpoint closing Open Promises: None (including zero-indent files_modified) stays closed across later sparse restore
+    const rDirty = initRepo('mid-dirty-close', { origin: 'https://github.com/acme/mid-dirty.git', branch: 'main' });
+    const dHead = git(rDirty, 'rev-parse', 'HEAD');
+    const d1 = runHelper(['save'], rDirty, {
+      input: '## Working on: Open task\n\n### Active Decisions\n- Use Postgres.\n\n### Open Promises / Next Step\n1. Open. Finish migration script\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(d1.status, d1.stderr).toBe(0);
+    const dDir = path.dirname(d1.stdout.match(/^FILE=(.+)$/m)![1]);
+    // Caller-supplied zero-indent files_modified YAML list + explicit Open Promises: None while keeping Active Decisions
+    const d2 = runHelper(['save'], rDirty, {
+      input: [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'files_modified:',
+        '- app.ts',
+        '---',
+        '',
+        '## Working on: Migration done locally',
+        '',
+        '### Active Decisions',
+        '- Use Postgres.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(d2.status, d2.stderr).toBe(0);
+    // Immediate restore of d2 respects zero-indent files_modified
+    const rD2 = runHelper(['restore'], rDirty);
+    expect(rD2.status, rD2.stderr).toBe(0);
+    expect(rD2.stdout).not.toContain('Finish migration script');
+
+    // Later sparse stub C must get d2's decision and NOT resurrect d1's closed promise
+    const d3Stub = path.join(dDir, '20261203-080000-brief-checkin.md');
+    fs.writeFileSync(
+      d3Stub,
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-03T08:00:00Z',
+        'remote: github.com/acme/mid-dirty',
+        `project_root: ${rDirty}`,
+        `head: ${dHead}`,
+        '---',
+        '',
+        '## Working on: Brief check-in',
+        '',
+        'Waiting on review.',
+        '',
+      ].join('\n'),
+    );
+    const rD3 = runHelper(['restore'], rDirty);
+    expect(rD3.status, rD3.stderr).toBe(0);
+    expect(rD3.stdout).toContain('Use Postgres.');
+    expect(rD3.stdout).not.toContain('Finish migration script');
+
+    // 4. Intermediate pre-existing Q&A stub with "Active Decisions: No code changes" does NOT act as a reset barrier
+    const rMidQa = initRepo('mid-qa-passthrough', { origin: 'https://github.com/acme/mid-qa.git', branch: 'main' });
+    const qHead = git(rMidQa, 'rev-parse', 'HEAD');
+    const q1 = runHelper(['save'], rMidQa, {
+      input: '## Working on: Core decision\n\n### Active Decisions\n- KEEP_CORE_DECISION_PAST_MID_QA\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(q1.status, q1.stderr).toBe(0);
+    const qDir = path.dirname(q1.stdout.match(/^FILE=(.+)$/m)![1]);
+    fs.writeFileSync(
+      path.join(qDir, '20261202-080000-preexisting-qa.md'),
+      [
+        '---',
+        'status: in-progress',
+        'branch: main',
+        'timestamp: 2026-12-02T08:00:00Z',
+        'remote: github.com/acme/mid-qa',
+        `project_root: ${rMidQa}`,
+        `head: ${qHead}`,
+        '---',
+        '',
+        '## Working on: Preexisting Q&A stub',
+        '',
+        '### Active Decisions',
+        '- No code changes.',
+        '',
+      ].join('\n'),
+    );
+    const q3Save = runHelper(['save'], rMidQa, {
+      input: '## Working on: Follow-up stub\n\nQuick note.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261203-080000' },
+    });
+    expect(q3Save.status, q3Save.stderr).toBe(0);
+    expect(fs.readFileSync(q3Save.stdout.match(/^FILE=(.+)$/m)![1], 'utf-8')).toContain('KEEP_CORE_DECISION_PAST_MID_QA');
+
+    // 6. Same-second --clear followed by a later normal save keeps the post-clear decision on restore and next carry
+    const rPostClr = initRepo('same-sec-post-clear', { origin: 'https://github.com/acme/post-clear.git', branch: 'main' });
+    const pc0 = runHelper(['save'], rPostClr, {
+      input: '## Working on: Old pre-clear\n\n### Active Decisions\n- PRE_CLEAR_DECISION_MUST_STAY_GONE\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261130-080000' },
+    });
+    expect(pc0.status, pc0.stderr).toBe(0);
+    const pcClr = runHelper(['save', '--clear', '--title', 'z-clear-first'], rPostClr, {
+      input: '## Working on: z-clear-first\n\n### Active Decisions\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(pcClr.status, pcClr.stderr).toBe(0);
+    const pcNew = runHelper(['save', '--title', 'a-new-after-clear'], rPostClr, {
+      input: '## Working on: a-new-after-clear\n\n### Active Decisions\n- POST_CLEAR_SAME_SECOND_DECISION\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261201-080000' },
+    });
+    expect(pcNew.status, pcNew.stderr).toBe(0);
+    const pcNewFile = pcNew.stdout.match(/^FILE=(.+)$/m)![1];
+    const pcNewText = fs.readFileSync(pcNewFile, 'utf-8');
+    expect(pcNewText).toContain('POST_CLEAR_SAME_SECOND_DECISION');
+    expect(pcNewText).not.toContain('PRE_CLEAR_DECISION_MUST_STAY_GONE');
+
+    const rPc = runHelper(['restore'], rPostClr);
+    expect(rPc.status, rPc.stderr).toBe(0);
+    expect(rPc.stdout).toContain(`SELECTED_FILE: ${pcNewFile}`);
+    expect(rPc.stdout).toContain('POST_CLEAR_SAME_SECOND_DECISION');
+
+    const pcNext = runHelper(['save'], rPostClr, {
+      input: '## Working on: Day 2 stub\n\n### Active Decisions\n- None.\n',
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261202-080000' },
+    });
+    expect(pcNext.status, pcNext.stderr).toBe(0);
+    const pcNextText = fs.readFileSync(pcNext.stdout.match(/^FILE=(.+)$/m)![1], 'utf-8');
+    expect(pcNextText).toContain('POST_CLEAR_SAME_SECOND_DECISION');
+    expect(pcNextText).not.toContain('PRE_CLEAR_DECISION_MUST_STAY_GONE');
+  }, 25_000);
 });

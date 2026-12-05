@@ -334,6 +334,7 @@ _discover_checkpoints() {
     return 0
   fi
 
+  CLEARED_TS_MAP=""
   ORDERED=$(printf '%s\n' "$all" | GSTACK_CUR_BR="$CURRENT_BRANCH" awk -v same_only="$same_branch_only" '
     function base_ts(path,    n, segs, bn) {
       n = split(path, segs, "/")
@@ -343,13 +344,23 @@ _discover_checkpoints() {
       }
       return ""
     }
-    function emit_list(arr, ts_arr, clr_arr, n,    i, j, cur_ts, nc, nn, cbuf, nbuf) {
-      cur_ts = ""; nc = 0; nn = 0
+    function flush_grp(g_f, g_seq, g_clr, gn,    i, j, kf, ks, kc) {
+      for (i = 2; i <= gn; i++) {
+        kf = g_f[i]; ks = g_seq[i]; kc = g_clr[i]
+        j = i - 1
+        while (j >= 1 && (g_seq[j] < ks || (g_seq[j] == ks && g_clr[j] < kc))) {
+          g_f[j + 1] = g_f[j]; g_seq[j + 1] = g_seq[j]; g_clr[j + 1] = g_clr[j]
+          j--
+        }
+        g_f[j + 1] = kf; g_seq[j + 1] = ks; g_clr[j + 1] = kc
+      }
+      for (i = 1; i <= gn; i++) print g_f[i]
+    }
+    function emit_list(arr, ts_arr, seq_arr, clr_arr, n,    i, cur_ts, gn, g_f, g_seq, g_clr) {
+      cur_ts = ""; gn = 0
       for (i = 1; i <= n; i++) {
         if (ts_arr[i] == "" || ts_arr[i] != cur_ts) {
-          for (j = 1; j <= nc; j++) print cbuf[j]
-          for (j = 1; j <= nn; j++) print nbuf[j]
-          nc = 0; nn = 0
+          if (gn > 0) { flush_grp(g_f, g_seq, g_clr, gn); gn = 0 }
           if (ts_arr[i] == "") {
             cur_ts = ""
             print arr[i]
@@ -357,16 +368,15 @@ _discover_checkpoints() {
           }
           cur_ts = ts_arr[i]
         }
-        if (clr_arr[i]) cbuf[++nc] = arr[i]
-        else nbuf[++nn] = arr[i]
+        gn++
+        g_f[gn] = arr[i]; g_seq[gn] = seq_arr[i]; g_clr[gn] = clr_arr[i]
       }
-      for (j = 1; j <= nc; j++) print cbuf[j]
-      for (j = 1; j <= nn; j++) print nbuf[j]
+      if (gn > 0) flush_grp(g_f, g_seq, g_clr, gn)
     }
     BEGIN { cur = ENVIRON["GSTACK_CUR_BR"]; ns = 0; no = 0 }
     $0 == "" { next }
     {
-      f = $0; b = ""; clr = 0; fm = 0; ln = 0
+      f = $0; b = ""; clr = 0; seq = 0; fm = 0; ln = 0
       while ((getline line < f) > 0) {
         ln++
         sub(/\r$/, "", line)
@@ -383,20 +393,24 @@ _discover_checkpoints() {
           sub(/^carry_forward:[ \t]*/, "", line)
           sub(/[ \t]+$/, "", line)
           if (tolower(line) == "cleared") clr = 1
+        } else if (fm && line ~ /^save_seq:/) {
+          sub(/^save_seq:[ \t]*/, "", line)
+          sub(/[ \t]+$/, "", line)
+          if (line ~ /^[0-9]+$/) seq = line + 0
         }
       }
       close(f)
       if (cur != "" && b == cur) {
         ns++
-        same[ns] = f; same_ts[ns] = base_ts(f); same_clr[ns] = clr
+        same[ns] = f; same_ts[ns] = base_ts(f); same_seq[ns] = seq; same_clr[ns] = clr
       } else if (!same_only) {
         no++
-        other[no] = f; other_ts[no] = base_ts(f); other_clr[no] = clr
+        other[no] = f; other_ts[no] = base_ts(f); other_seq[no] = seq; other_clr[no] = clr
       }
     }
     END {
-      emit_list(same, same_ts, same_clr, ns)
-      if (!same_only) emit_list(other, other_ts, other_clr, no)
+      emit_list(same, same_ts, same_seq, same_clr, ns)
+      if (!same_only) emit_list(other, other_ts, other_seq, other_clr, no)
     }
   ')
   if [ -z "$ORDERED" ]; then
@@ -413,6 +427,34 @@ _discover_checkpoints() {
   FOREIGN_N=$(printf '%s\n' "$CLASSIFIED" | grep -c '^foreign' || true)
   MATCHED_ALL=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' \
     '$1 == "match" || $1 == "match-root" { print $2 }' | grep -v '^[[:space:]]*$' || true)
+  if [ -n "$MATCHED_ALL" ]; then
+    CLEARED_TS_MAP=$(printf '%s\n' "$MATCHED_ALL" | awk '
+      $0 == "" { next }
+      {
+        f = $0; b = ""; clr = 0; seq = 0; fm = 0; ln = 0
+        while ((getline line < f) > 0) {
+          ln++; sub(/\r$/, "", line)
+          if (ln == 1) { if (line == "---") { fm = 1; continue } else break }
+          if (fm && line == "---") break
+          if (fm && line ~ /^branch:/ && b == "") { sub(/^branch:[ \t]*/, "", line); sub(/[ \t]+$/, "", line); b = line }
+          else if (fm && line ~ /^carry_forward:/) { sub(/^carry_forward:[ \t]*/, "", line); sub(/[ \t]+$/, "", line); if (tolower(line) == "cleared") clr = 1 }
+          else if (fm && line ~ /^save_seq:/) { sub(/^save_seq:[ \t]*/, "", line); sub(/[ \t]+$/, "", line); if (line ~ /^[0-9]+$/) seq = line + 0 }
+        }
+        close(f)
+        if (clr && b != "") {
+          n = split(f, segs, "/"); bn = segs[n]
+          if (bn ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]/) {
+            ts = substr(bn, 1, 15)
+            k = b "\t" ts
+            if (!(k in max_seq) || seq > max_seq[k]) max_seq[k] = seq
+          }
+        }
+      }
+      END {
+        for (k in max_seq) print k "\t" max_seq[k]
+      }
+    ')
+  fi
   VERIFIED_ALL=$(printf '%s\n' "$CLASSIFIED" | awk -F '\t' -v f="$FOREIGN_N" \
     '$1 == "match" || $1 == "match-root" || ($1 == "unstamped" && f == 0) { print $2 }' | grep -v '^[[:space:]]*$' || true)
   if [ -z "$VERIFIED_ALL" ]; then
@@ -448,13 +490,23 @@ _checkpoint_carry_cleared() {
   [ "$val" = "cleared" ]
 }
 
+_checkpoint_save_seq() {
+  local val
+  val=$(tr -d '\r' < "$1" 2>/dev/null | awk '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm && /^---[ \t]*$/ { exit }
+    fm && /^save_seq:/ { sub(/^save_seq:[ \t]*/, ""); sub(/[ \t]+$/, ""); if ($0 ~ /^[0-9]+$/) print $0; exit }
+  ')
+  printf '%s' "${val:-0}"
+}
+
 _checkpoint_has_modified_files() {
   local val
   val=$(tr -d '\r' < "$1" 2>/dev/null | awk '
     NR == 1 && $0 == "---" { fm = 1; next }
     fm && /^---[ \t]*$/ { exit }
     fm && in_mod {
-      if ($0 ~ /^[ \t]+-[ \t]*[^ \t]/) { found = 1; exit }
+      if ($0 ~ /^[ \t]*-[ \t]*[^ \t]/) { found = 1; exit }
       if ($0 !~ /^[ \t]*$/) in_mod = 0
     }
     fm && /^files_modified:/ {
@@ -563,6 +615,19 @@ _extract_checkpoint_section_to_file() {
         }
         return 0
       }
+      function leading_indent(s,    i, c, n) {
+        n = 0
+        for (i = 1; i <= length(s); i++) {
+          c = substr(s, i, 1)
+          if (c == " ") n++
+          else if (c == "\t") n += 4
+          else break
+        }
+        return n
+      }
+      function is_list_marker(s) {
+        return (s ~ /^ ? ? ?(-|\*|•|[0-9]+[.)])[ \t]+/)
+      }
       function is_stub_line(s) {
         return (classify_stub(s) > 0) ? 1 : 0
       }
@@ -622,24 +687,46 @@ _extract_checkpoint_section_to_file() {
       }
       /^###?[ \t]+/ {
         k = match_heading($0)
-        if (k == kind || (kind == "explicit-non-code" && k == "decisions")) { in_sec = 1; next }
-        if (in_sec) { in_sec = 0 }
+        if (k == kind || (kind == "explicit-non-code" && k == "decisions")) {
+          in_sec = 1; sec_base_ind = -1; cur_parent_real = 0; sec_has_item = 0
+          next
+        }
+        if (in_sec) { in_sec = 0; sec_base_ind = -1; cur_parent_real = 0; sec_has_item = 0 }
         next
       }
       in_sec {
         if ($0 ~ /^[ \t]*$/) next
-        cls = classify_stub($0)
-        if (cls == 0) has_real = 1
-        else if (cls == 2) has_explicit_nc = 1
+        ind = leading_indent($0)
+        is_m = is_list_marker($0)
+        if (sec_base_ind < 0) sec_base_ind = is_m ? ind : 0
+        is_child = (sec_has_item && !((is_m && ind <= sec_base_ind) || (!is_m && ind == 0 && sec_base_ind == 0)))
         buf[++n] = $0
         in_fence_line[n] = 0
+        if (is_child && cur_parent_real) {
+          has_real = 1
+          keep_line[n] = 1
+        } else {
+          cls = classify_stub($0)
+          if (!is_child) {
+            if (is_m && ind < sec_base_ind) sec_base_ind = ind
+            cur_parent_real = (cls == 0) ? 1 : 0
+            sec_has_item = 1
+          }
+          if (cls == 0) {
+            has_real = 1
+            keep_line[n] = 1
+          } else {
+            if (cls == 2) has_explicit_nc = 1
+            keep_line[n] = 0
+          }
+        }
       }
       END {
         if (kind == "explicit-non-code") {
           if (has_explicit_nc && !has_real) print "1"
         } else if (has_real) {
           for (i = 1; i <= n; i++) {
-            if (in_fence_line[i] || !is_stub_line(buf[i])) print buf[i]
+            if (in_fence_line[i] || keep_line[i]) print buf[i]
           }
         }
       }
@@ -1064,7 +1151,6 @@ _prune_superseded_reversals() {
     function is_contradicted(p_old, p_new,    i, d) {
       for (i = 1; i <= n_pairs; i++) {
         if (terms_match_loose(p_old, new_new[i]) && terms_match_loose(p_new, new_old[i])) return 1
-        if (terms_match_exact(p_old, new_new[i])) return 1
         for (d = 1; d <= n_decs; d++) {
           if (!is_negative_decision(decs[d]) && terms_match_exact(p_old, decs[d]) && terms_match_loose(p_new, new_old[i])) return 1
         }
@@ -1128,21 +1214,18 @@ _prune_superseded_reversals() {
   ' "$nrev_file" "$ndec_file" "$prev_file" > "$out_file"
 }
 
-# Check whether any same-branch candidate in MATCHED_ALL sharing ts has carry_forward: cleared.
+# Check whether any verified same-branch checkpoint at ts has carry_forward: cleared
+# with save_seq >= min_seq (defaults to 0). Uses the prebuilt CLEARED_TS_MAP lookup (zero forks).
 _timestamp_has_cleared() {
-  local ts="$1" br="$2" f f_ts f_br
-  [ -n "$ts" ] || return 1
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    f_ts=$(_basename_ts "$f")
-    [ "$f_ts" = "$ts" ] || continue
-    f_br=$(_checkpoint_branch "$f")
-    [ "$f_br" = "$br" ] || continue
-    if _checkpoint_carry_cleared "$f"; then
+  local ts="$1" br="$2" min_seq="${3:-0}" cb cts cseq
+  [ -n "$ts" ] && [ -n "${CLEARED_TS_MAP:-}" ] || return 1
+  while IFS="$_TAB" read -r cb cts cseq; do
+    [ -n "$cb" ] || continue
+    if [ "$cb" = "$br" ] && [ "$cts" = "$ts" ] && [ "${cseq:-0}" -ge "$min_seq" ] 2>/dev/null; then
       return 0
     fi
   done <<EOF
-$MATCHED_ALL
+$CLEARED_TS_MAP
 EOF
   return 1
 }
@@ -1463,14 +1546,15 @@ _emit_prior_open_context() {
   ')
   [ "${has_prior_sec:-0}" -eq 1 ] || return 0
 
-  local sel_branch sel_ts sel_head sel_dec sel_rev sel_prom
+  local sel_branch sel_ts sel_seq sel_head sel_dec sel_rev sel_prom
   PRIOR_CTX_OUT=""
   PRIOR_PROM_HEAD=""
   sel_branch=$(_checkpoint_branch "$file")
   [ -n "$sel_branch" ] && [ "$sel_branch" != "unknown" ] && [ "$sel_branch" != "HEAD" ] || return 0
   sel_ts=$(_basename_ts "$file")
   [ -n "$sel_ts" ] || return 0
-  if _timestamp_has_cleared "$sel_ts" "$sel_branch"; then
+  sel_seq=$(_checkpoint_save_seq "$file")
+  if _timestamp_has_cleared "$sel_ts" "$sel_branch" "$sel_seq"; then
     return 0
   fi
   sel_head=$(_checkpoint_head "$file")
@@ -1502,8 +1586,9 @@ _emit_prior_open_context() {
   _extract_checkpoint_section_to_file "$file" reversals "$bf_dir/seen_rev" 2>/dev/null || : > "$bf_dir/seen_rev"
   _extract_checkpoint_section_to_file "$file" promises "$bf_dir/sel_prom" 2>/dev/null || : > "$bf_dir/sel_prom"
 
-  local rec_dec="" rec_rev="" rec_prom="" rec_prom_head="" src_file="" cand cand_br cand_ts cand_head c_dec c_rev c_prom
-  local sel_phys cand_phys walked=0 cand_new_rev=0 cand_cleared=0 rc_rev=0
+  local rec_dec="" rec_rev="" rec_prom="" rec_prom_head="" src_file="" cand cand_br cand_ts cand_seq cand_head c_dec c_rev c_prom
+  local sel_phys cand_phys walked=0 cand_new_rev=0 cand_cleared=0 cand_has_mod=0 cand_explicit_nc=0 rc_rev=0
+  local dec_closed_head="" rev_closed_head="" prom_closed_head=""
   sel_phys=$(_phys_path "$file" || printf '%s' "$file")
   while IFS= read -r cand; do
     [ -n "$cand" ] || continue
@@ -1512,10 +1597,14 @@ _emit_prior_open_context() {
     cand_br=$(_checkpoint_branch "$cand")
     [ "$cand_br" = "$sel_branch" ] || continue
     cand_ts=$(_basename_ts "$cand")
-    [ -n "$cand_ts" ] && [[ "$cand_ts" < "$sel_ts" ]] || continue
+    [ -n "$cand_ts" ] || continue
+    cand_seq=$(_checkpoint_save_seq "$cand")
+    if ! { [[ "$cand_ts" < "$sel_ts" ]] || { [ "$cand_ts" = "$sel_ts" ] && [ "$cand_seq" -lt "$sel_seq" ]; }; }; then
+      continue
+    fi
     cand_cleared=0
     _checkpoint_carry_cleared "$cand" && cand_cleared=1
-    if [ "$cand_cleared" -eq 0 ] && _timestamp_has_cleared "$cand_ts" "$sel_branch"; then
+    if [ "$cand_cleared" -eq 0 ] && _timestamp_has_cleared "$cand_ts" "$sel_branch" "$cand_seq"; then
       continue
     fi
     walked=$((walked + 1))
@@ -1525,7 +1614,13 @@ _emit_prior_open_context() {
     c_rev=$(_extract_checkpoint_section "$cand" reversals)
     c_prom=$(_extract_checkpoint_section "$cand" promises)
     if [ -z "$c_dec" ] && [ -z "$c_rev" ] && [ -z "$c_prom" ]; then
-      if [ "$cand_cleared" -eq 1 ] || _has_section_heading "$cand" any; then
+      if [ "$cand_cleared" -eq 1 ]; then
+        break
+      fi
+      if _has_explicit_non_code_stub "$cand"; then
+        continue
+      fi
+      if _has_section_heading "$cand" any; then
         break
       fi
       continue
@@ -1542,19 +1637,22 @@ _emit_prior_open_context() {
       [ "$rc_rev" -eq 0 ] && cand_new_rev=1
     fi
 
-    if [ "$need_dec" -eq 1 ] && [ -z "$rec_dec" ] && [ -n "$c_dec" ] && [ "$cand_new_rev" -eq 0 ]; then
+    if [ "$need_dec" -eq 1 ] && [ -z "$rec_dec" ] && [ -n "$c_dec" ] && [ "$cand_new_rev" -eq 0 ] \
+      && { [ -z "$dec_closed_head" ] || [ "$cand_head" = "$dec_closed_head" ]; }; then
       if [ "$sel_has_dec_h" -eq 0 ] || [ "$sel_explicit_non_code" -eq 1 ] || { [ "$sel_has_mod" -eq 0 ] && [ -n "$sel_head" ] && [ "$cand_head" = "$sel_head" ]; }; then
         rec_dec="$c_dec"
         [ -n "$src_file" ] || src_file="$cand"
       fi
     fi
-    if [ "$need_rev" -eq 1 ] && [ -z "$rec_rev" ] && [ -n "$c_rev" ]; then
+    if [ "$need_rev" -eq 1 ] && [ -z "$rec_rev" ] && [ -n "$c_rev" ] \
+      && { [ -z "$rev_closed_head" ] || [ "$cand_head" = "$rev_closed_head" ]; }; then
       if [ "$sel_has_rev_h" -eq 0 ] || [ "$sel_explicit_non_code" -eq 1 ] || { [ "$sel_has_mod" -eq 0 ] && [ -n "$sel_head" ] && [ "$cand_head" = "$sel_head" ]; }; then
         rec_rev="$c_rev"
         [ -n "$src_file" ] || src_file="$cand"
       fi
     fi
-    if [ -z "$rec_prom" ] && [ -n "$c_prom" ] && [ "$cand_new_rev" -eq 0 ]; then
+    if [ -z "$rec_prom" ] && [ -n "$c_prom" ] && [ "$cand_new_rev" -eq 0 ] \
+      && { [ -z "$prom_closed_head" ] || [ "$cand_head" = "$prom_closed_head" ]; }; then
       if [ "$need_prom" -eq 1 ]; then
         if [ "$sel_has_prom_h" -eq 0 ] || [ "$sel_explicit_non_code" -eq 1 ] || { [ "$sel_has_mod" -eq 0 ] && [ -n "$sel_head" ] && [ "$cand_head" = "$sel_head" ]; }; then
           rec_prom="$c_prom"
@@ -1583,6 +1681,29 @@ _emit_prior_open_context() {
     fi
     if [ "$cand_cleared" -eq 1 ]; then
       break
+    fi
+    # Track explicit section closures on intermediate non-stub checkpoints (dirty edits or moved HEAD)
+    # so walking past an intermediate checkpoint never resurrects a section it explicitly closed.
+    cand_explicit_nc=0
+    _has_explicit_non_code_stub "$cand" && cand_explicit_nc=1
+    if [ "$cand_explicit_nc" -eq 0 ]; then
+      cand_has_mod=0
+      _checkpoint_has_modified_files "$cand" && cand_has_mod=1
+      if [ -z "$c_dec" ] && _has_section_heading "$cand" decisions; then
+        if [ "$cand_has_mod" -eq 1 ]; then need_dec=0
+        elif [ -n "$cand_head" ] && [ -z "$dec_closed_head" ]; then dec_closed_head="$cand_head"
+        fi
+      fi
+      if [ -z "$c_rev" ] && _has_section_heading "$cand" reversals; then
+        if [ "$cand_has_mod" -eq 1 ]; then need_rev=0
+        elif [ -n "$cand_head" ] && [ -z "$rev_closed_head" ]; then rev_closed_head="$cand_head"
+        fi
+      fi
+      if [ -z "$c_prom" ] && _has_section_heading "$cand" promises; then
+        if [ "$cand_has_mod" -eq 1 ]; then need_prom=0; sparse_stub=0
+        elif [ -n "$cand_head" ] && [ -z "$prom_closed_head" ]; then prom_closed_head="$cand_head"
+        fi
+      fi
     fi
     if { [ "$need_dec" -eq 0 ] || [ -n "$rec_dec" ]; } \
       && { [ "$need_rev" -eq 0 ] || [ -n "$rec_rev" ]; } \
@@ -1771,6 +1892,17 @@ case "$MODE" in
       MOD_FILES=$(printf '%s\n' "$ALL_MOD_FILES" | head -30)
     fi
 
+    # Assign a monotonically increasing same-second save_seq when another checkpoint
+    # already shares TIMESTAMP, preserving exact publication order across same-second saves/clears.
+    SAVE_SEQ=0
+    for _same_ts_f in "$CHECKPOINT_DIR/${TIMESTAMP}"-*.md; do
+      [ -e "$_same_ts_f" ] || break
+      _f_seq=$(_checkpoint_save_seq "$_same_ts_f")
+      if [ "${_f_seq:-0}" -ge "$SAVE_SEQ" ] 2>/dev/null; then
+        SAVE_SEQ=$((_f_seq + 1))
+      fi
+    done
+
     # Carry forward open Active Decisions, Reversals / Do-Not-Repeat, and Open Promises / Next Step
     # from the prior verified same-branch checkpoint unless --replace/--clear was passed.
     # Fast single-grep pre-check avoids classifying the bucket when no prior file has structured sections.
@@ -1784,7 +1916,7 @@ case "$MODE" in
       && grep -qiE '^###?[[:space:]]+(active decisions|decisions made|reversals|open promises|next step|remaining work)' "$CHECKPOINT_DIR"/*.md 2>/dev/null; then
       CURRENT_BRANCH="$BRANCH"
       _discover_checkpoints 0 1
-      if [ "$IDENTITY_STATE" = "OK" ] && [ -n "$MATCHED_ALL" ] && ! _timestamp_has_cleared "$TIMESTAMP" "$BRANCH"; then
+      if [ "$IDENTITY_STATE" = "OK" ] && [ -n "$MATCHED_ALL" ] && ! _timestamp_has_cleared "$TIMESTAMP" "$BRANCH" "$SAVE_SEQ"; then
         CURR_HEAD=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
         PREV_CAND=""
         _cf_walked=0
@@ -1793,10 +1925,14 @@ case "$MODE" in
           cf_br=$(_checkpoint_branch "$cf")
           [ "$cf_br" = "$BRANCH" ] || continue
           cf_ts=$(_basename_ts "$cf")
-          [ -n "$cf_ts" ] && [[ "$cf_ts" < "$TIMESTAMP" ]] || continue
+          [ -n "$cf_ts" ] || continue
+          cf_seq=$(_checkpoint_save_seq "$cf")
+          if ! { [[ "$cf_ts" < "$TIMESTAMP" ]] || { [ "$cf_ts" = "$TIMESTAMP" ] && [ "$cf_seq" -lt "$SAVE_SEQ" ]; }; }; then
+            continue
+          fi
           cf_cleared=0
           _checkpoint_carry_cleared "$cf" && cf_cleared=1
-          if [ "$cf_cleared" -eq 0 ] && _timestamp_has_cleared "$cf_ts" "$BRANCH"; then
+          if [ "$cf_cleared" -eq 0 ] && _timestamp_has_cleared "$cf_ts" "$BRANCH" "$cf_seq"; then
             continue
           fi
           _cf_walked=$((_cf_walked + 1))
@@ -1807,7 +1943,13 @@ case "$MODE" in
             PREV_CAND="$cf"
             break
           fi
-          if [ "$cf_cleared" -eq 1 ] || _has_section_heading "$cf" any; then
+          if [ "$cf_cleared" -eq 1 ]; then
+            break
+          fi
+          if _has_explicit_non_code_stub "$cf"; then
+            continue
+          fi
+          if _has_section_heading "$cf" any; then
             break
           fi
         done <<EOF
@@ -1816,7 +1958,7 @@ EOF
         if [ -n "$PREV_CAND" ]; then
           IS_NON_CODE=0
           PREV_HEAD=$(_checkpoint_head "$PREV_CAND")
-          if { [ "$MOD_COUNT" -eq 0 ] && [ -n "$CURR_HEAD" ] && [ "$PREV_HEAD" = "$CURR_HEAD" ]; } \
+          if { [ "$MOD_COUNT" -eq 0 ] && ! _checkpoint_has_modified_files "$BODY_TMP" && [ -n "$CURR_HEAD" ] && [ "$PREV_HEAD" = "$CURR_HEAD" ]; } \
             || _has_explicit_non_code_stub "$BODY_TMP"; then
             IS_NON_CODE=1
           fi
@@ -1859,13 +2001,14 @@ EOF
       HAS_MOD=$(awk 'NR==1{fm=1;next} fm&&/^---/{exit} fm&&/^files_modified:/{f=1} END{print f+0}' "$BODY_TMP")
       GSTACK_MOD_FILES="$MOD_FILES" awk -v st="$STATUS" -v br="$BRANCH" -v ts="$ISO_TS" -v dur="$SESSION_DURATION_S" \
           -v hst="$HAS_STATUS" -v hbr="$HAS_BRANCH" -v hts="$HAS_TS" -v hdur="$HAS_DUR" \
-          -v hmod="$HAS_MOD" -v cclr="$CLEAR_CARRY" -v cph="$CARRIED_PROMISES_HEAD" '
+          -v hmod="$HAS_MOD" -v cclr="$CLEAR_CARRY" -v cph="$CARRIED_PROMISES_HEAD" -v sseq="$SAVE_SEQ" '
         NR == 1 { infm = 1; print; next }
         infm && /^---[[:space:]]*$/ {
           if (!hst) print "status: " st
           if (!hbr) print "branch: " br
           if (!hts) print "timestamp: " ts
           if (!hdur && dur != "unknown") print "session_duration_s: " dur
+          if (sseq > 0) print "save_seq: " sseq
           if (cclr) print "carry_forward: cleared"
           if (cph != "") print "carried_promises_head: " cph
           modfiles = ENVIRON["GSTACK_MOD_FILES"]
@@ -1878,7 +2021,7 @@ EOF
           infm = 0
           next
         }
-        infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/ || /^carried_promises_head:/ || (cclr && /^carry_forward:/)) { next }
+        infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/ || /^carried_promises_head:/ || /^save_seq:/ || (cclr && /^carry_forward:/)) { next }
         { print }
       ' "$BODY_TMP" > "$OUT_TMP" || { echo "gstack-context-checkpoint: failed to assemble checkpoint" >&2; exit 1; }
     else
@@ -1888,6 +2031,7 @@ EOF
         echo "branch: $BRANCH"
         echo "timestamp: $ISO_TS"
         [ "$SESSION_DURATION_S" = "unknown" ] || echo "session_duration_s: $SESSION_DURATION_S"
+        [ "$SAVE_SEQ" -eq 0 ] || echo "save_seq: $SAVE_SEQ"
         [ "$CLEAR_CARRY" -eq 0 ] || echo "carry_forward: cleared"
         [ -z "$CARRIED_PROMISES_HEAD" ] || echo "carried_promises_head: $CARRIED_PROMISES_HEAD"
         if [ -n "$MOD_FILES" ]; then
