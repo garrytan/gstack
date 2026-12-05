@@ -147,8 +147,8 @@ case "$POST_OUT" in
   *)
     ISSUE_URL=$(printf '%s\n' "$POST_OUT" | grep -m1 -E '^https?://')
     ISSUE_NUMBER=$(echo "$ISSUE_URL" | sed -E 's|.*/issues/([0-9]+)$|\1|')
-    ISSUE_REPO=$(printf '%s\n' "$ISSUE_URL" | sed -E 's|^https?://[^/]+/([^/]+/[^/]+)/issues/[0-9]+$|\1|' | tr A-Z a-z)
-    ORIGIN_REPO=$(git remote get-url origin 2>/dev/null | sed -E 's|^git@[^:]+:||; s|^ssh://[^/]+/||; s|^https?://[^/]+/||; s|\.git$||' | tr A-Z a-z)
+    ISSUE_REPO=$(printf '%s\n' "$ISSUE_URL" | sed -E 's|^https?://[^/]+/||; s|/-/issues/[0-9]+$||; s|/issues/[0-9]+$||' | tr A-Z a-z)
+    ORIGIN_REPO=$(git remote get-url origin 2>/dev/null | sed -E 's|^git@[^:]+:||; s|^ssh://[^/]+/||; s|^https?://[^/]+/||; s|/$||; s|\.git$||; s|/$||' | tr A-Z a-z)
     echo "Filed: $ISSUE_URL (ISSUE_NUMBER: $ISSUE_NUMBER)"
     if [ -n "$ISSUE_NUMBER" ] && [ -n "$ORIGIN_REPO" ] && [ "$ISSUE_REPO" = "$ORIGIN_REPO" ] && [ -s "$APPROACH_FILE" ]; then
       ~/.claude/skills/gstack/bin/gstack-decision-log "$(jq -cn --arg n "$ISSUE_NUMBER" --rawfile t "$TITLE_FILE" --rawfile a "$APPROACH_FILE" \
@@ -227,7 +227,7 @@ TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<tit
 [ -s "$REDACT_FILE" ] && [ -s "$TITLE_FILE" ] || { echo "Not archived: $REDACT_FILE or $TITLE_FILE is missing or empty." >&2; exit 1; }
 ISSUE_NUMBER=<issue-number>
 ISSUE_URL="<url>"
-[ -n "$ISSUE_URL" ] || ISSUE_URL=$([ -n "$ISSUE_NUMBER" ] && gh issue view "$ISSUE_NUMBER" --json url -q .url 2>/dev/null)
+case "$ISSUE_URL" in ''|'<'*) ISSUE_URL=$([ -n "$ISSUE_NUMBER" ] && gh issue view "$ISSUE_NUMBER" --json url -q .url 2>/dev/null) ;; esac
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)
 ARCHIVE_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/specs"
