@@ -39,6 +39,9 @@ Without Capy, run the same prompt from a daily cron or scheduled runner under a
 GitHub `Bot` account (when `gh api user --jq .type` does not print `Bot`, the
 sweep likewise leaves issue state and labels unchanged and puts both the
 comment drafts and proposed state changes in its report for the maintainer).
+In draft-only mode, meeting the 48-hour reply and 7-day verdict windows depends
+on the maintainer posting those drafts; subsequent sweeps list already-drafted
+issues once under "Still awaiting maintainer" rather than re-drafting them.
 
 ## The three states
 

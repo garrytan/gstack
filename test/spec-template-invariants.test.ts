@@ -196,7 +196,9 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
       expect(flat).toContain('gh repo view');
       expect(flat).toContain('GitLab-origin checkout');
       expect(flat).toContain('Closes <owner>/<repo>#<number>');
-      expect(flat).toContain('Branch on `HOST_PUBLISH:` before');
+      expect(flat).toContain('*HOST_PUBLISH:*)');
+      expect(flat).toContain('ISSUE_URL="<url>"');
+      expect(flat).toContain('[ "$ISSUE_REPO" = "$ORIGIN_REPO" ]');
       expect(flat).toContain('public-repo exposure');
       expect(flat).toContain('keep the same `GH_REPO=<owner>/<repo>` on any `--confirm <token>` rerun');
     }

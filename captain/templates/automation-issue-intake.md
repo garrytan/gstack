@@ -16,7 +16,10 @@ and TODOS.md first.
    - no recorded verdict at all yet (keep the 7-day verdict promise), or
    - new reporter activity after the last recorded verdict.
    Skip already-parked or needs-info issues with no new reporter activity so the sweep
-   does not post duplicate replies.
+   does not post duplicate replies. In draft-only mode (when step 2 cannot post under a
+   bot identity), check the previous intake report's Maintainer Drafts list and note
+   already-drafted issues with no new reporter activity once under `Still awaiting
+   maintainer` instead of re-drafting them.
 2. Identity guardrail first (docs/triage.md): never post comments under the maintainer's
    personal GitHub account, and never close or relabel an issue before its explanatory
    comment has been posted under a bot identity.
