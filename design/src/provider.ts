@@ -143,7 +143,7 @@ export function isOpenAiVerificationError(status: number, body: string): boolean
 export function geminiSwitchFix(): string {
   const gemini = resolveGeminiKeyInfo();
   if (gemini) return `Fix: a Gemini key is configured (${describeKeySource("gemini", gemini)}); set GSTACK_DESIGN_PROVIDER=gemini to use it.`;
-  return "Fix: or use Gemini instead: get a free key at https://aistudio.google.com/apikey, run $D setup --provider gemini, then set GSTACK_DESIGN_PROVIDER=gemini.";
+  return "Fix: or use Gemini instead: create a key at https://aistudio.google.com/apikey, turn on billing for its project (Gemini image models have no free tier), run $D setup --provider gemini, then set GSTACK_DESIGN_PROVIDER=gemini.";
 }
 
 export interface ProviderFailure {
@@ -177,9 +177,14 @@ export function geminiFailure(auth: DesignAuth, status: number, body: string, ca
     return { message: `${head}\nFix: create a key at https://aistudio.google.com/apikey and run $D setup --provider gemini. See docs/troubleshooting.md#design-gemini-key-rejected`, retryable: false };
   }
   if (status === 429) {
-    const perDay = /PerDay/i.test(JSON.stringify(details)) || /limit: 0\b/.test(message);
+    const detailsJson = JSON.stringify(details);
+    const perDay = /PerDay/i.test(detailsJson) || /limit: 0\b/.test(message);
+    const freeTier = /FreeTier/i.test(detailsJson) || /limit: 0\b/.test(message);
+    if (call === "image" && freeTier) {
+      return { message: `${head}\nFix: Gemini image models have no free tier; enable billing in Google AI Studio for this key's project, or set GSTACK_DESIGN_PROVIDER=openai. See docs/troubleshooting.md#design-gemini-quota`, retryable: false };
+    }
     if (perDay) {
-      return { message: `${head}\nFix: this key has no ${call} quota left today (free-tier keys may have none for image models); enable billing in Google AI Studio or set GSTACK_DESIGN_PROVIDER=openai. See docs/troubleshooting.md#design-gemini-quota`, retryable: false };
+      return { message: `${head}\nFix: this key has no ${call} quota left today; enable billing in Google AI Studio or set GSTACK_DESIGN_PROVIDER=openai. See docs/troubleshooting.md#design-gemini-quota`, retryable: false };
     }
     return { message: `Rate limited (429): ${message}`, retryable: true, retryAfterMs: retryDelayMs(details) };
   }
