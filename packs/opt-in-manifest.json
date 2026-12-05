@@ -85,7 +85,7 @@
     },
     "dev-tools": {
       "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 15,
+      "count": 16,
       "skills": [
         "claude-code",
         "codex",
@@ -98,6 +98,7 @@
         "make-pdf",
         "plan-devex-review",
         "plan-tune",
+        "port",
         "qa-only",
         "spec",
         "test-audit",
@@ -441,6 +442,14 @@
       "description": "Self-tuning question sensitivity + developer psychographic for gstack (v1: observational). Use for: tune questions, stop asking me that. (gstack)",
       "path": "plan-tune/SKILL.md",
       "template_path": "plan-tune/SKILL.md.tmpl"
+    },
+    {
+      "name": "port",
+      "dir": "port",
+      "pack": "dev-tools",
+      "description": "Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites. Use for /port. (gstack)",
+      "path": "port/SKILL.md",
+      "template_path": "port/SKILL.md.tmpl"
     },
     {
       "name": "qa-only",

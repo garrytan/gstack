@@ -39,7 +39,7 @@ const HOOK_FILES = [
   'lib/result-codes-autoplan.ts',
   'lib/result-codes-browse.ts',
   'lib/result-codes-clean.ts',
-  'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts',
+  'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts',
 ];
 const SLUG = 'stop-hook-slug-test';
 const BUDGET_MS = 2000;

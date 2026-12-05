@@ -243,7 +243,22 @@
     { "file": "lib/ci-audit/checks/ci02-redundant-pr-runs.ts", "movedFrom": "(new: CI-02 redundant same-workflow full CI dispatches per merged PR check)" },
     { "file": "lib/ci-audit/checks/ci03-runtime-cache.ts", "movedFrom": "(new: CI-03a CI-reuse hit rate and CI-03b Actions cache quota/churn checks)" },
     { "file": "lib/ci-audit/checks/ci04-07-runtime-jobs.ts", "movedFrom": "(new: runtime CI-04 dynamic label resolution, CI-05 verified free-standard eligibility, CI-06 overlap, and CI-07 fail/cancel waste)" },
-    { "file": "lib/ci-audit/checks/ci09b-live-vms.ts", "movedFrom": "(new: opt-in CI-09b live ephemeral VM check via --vms-json or trusted CLI-only --check-ubicloud-vms)" }
+    { "file": "lib/ci-audit/checks/ci09b-live-vms.ts", "movedFrom": "(new: opt-in CI-09b live ephemeral VM check via --vms-json or trusted CLI-only --check-ubicloud-vms)" },
+    { "file": "lib/result-codes-port.ts", "movedFrom": "lib/result-codes.ts (the /port migration CLI result code table)" },
+    { "file": "lib/port/types.ts", "movedFrom": "(new: /port CLI schema, config, result, and error types)" },
+    { "file": "lib/port/schema.ts", "movedFrom": "(new: JSON Schema definitions for /port config, mutants, member-map, and envelopes)" },
+    { "file": "lib/port/config.ts", "movedFrom": "(new: strict .gstack/port.json validator, base-ref precedence, trust/bootstrap loader, and init-config)" },
+    { "file": "lib/port/git.ts", "movedFrom": "(new: offline git metadata, byte-aware .gitattributes-safe diff, tree-entry list, worktree, and glob helpers)" },
+    { "file": "lib/port/exec.ts", "movedFrom": "(new: async Bun.spawn process-group supervisor, Bun isolation enforcer, allowlisted env, and full-buffer secret redactor)" },
+    { "file": "lib/port/gap-rows.ts", "movedFrom": "(new: shared refused-call gap row parser and before/after differ)" },
+    { "file": "lib/port/plan.ts", "movedFrom": "(new: byte-aware slice planner, Tarjan SCC cycle detector, parity binder, and mutually exclusive slice-cut recipes)" },
+    { "file": "lib/port/check-slice.ts", "movedFrom": "(new: slice PR cap/strict gate, isolated detached-worktree parity runner, and tree-bound receipt writer)" },
+    { "file": "lib/port/status.ts", "movedFrom": "(new: 3-way gap tracker, exact tree-entry slice landing progress, ref freshness, and overdue base sync alarm)" },
+    { "file": "lib/port/sync.ts", "movedFrom": "(new: off-checkout merge-tree sync, 5-tier conflict sorting, criss-cross guard, verified worktree, CAS update, and exact-OID push)" },
+    { "file": "lib/port/audit-catalog.ts", "movedFrom": "(new: declarative/command mutant catalog loader and resume journal validator)" },
+    { "file": "lib/port/audit.ts", "movedFrom": "(new: crash-resumable, order-independent detached-worktree mutation audit runner and cleanup)" },
+    { "file": "lib/port/report.ts", "movedFrom": "(new: deterministic PORT footer, JSON envelope, text renderers, public-safe sanitizer, and redacted crash logger)" },
+    { "file": "lib/port/cli.ts", "movedFrom": "(new: CLI entrypoint behind bin/gstack-port)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
