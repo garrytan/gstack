@@ -73,7 +73,9 @@ export function runCi00WeeklyDelta(
     : 0;
 
   const triggeredMinutes = !minutesBlockReason && baselineMinutes >= 10 && minutesPct >= jumpThresholdPct;
-  const triggeredEstUsd = !minutesBlockReason && !canEvaluateBilled && baselineEstUsd >= 1 && estUsdPct >= jumpThresholdPct;
+  // On a lower_bound window we have a 95% CI half-width for minutes, not estimated USD (a sampled mix of free/paid runners
+  // can have zero minute variance with wide dollar variance), so lower_bound never triggers solely on estimated_usd.
+  const triggeredEstUsd = !isLowerBound && !minutesBlockReason && !canEvaluateBilled && baselineEstUsd >= 1 && estUsdPct >= jumpThresholdPct;
 
   if (!triggeredBilled && !triggeredMinutes && !triggeredEstUsd) {
     const blockReason = minutesBlockReason
@@ -96,8 +98,11 @@ export function runCi00WeeklyDelta(
     };
   }
 
+  const lowerBoundTriggered = isLowerBound && !triggeredBilled && triggeredMinutes;
   const useBilledUsd = triggeredBilled || (canEvaluateBilled && !triggeredEstUsd);
-  const currentUsd = useBilledUsd ? current.billed_usd! : current.estimated_usd;
+  const currentUsd = useBilledUsd
+    ? current.billed_usd!
+    : (lowerBoundTriggered ? effectiveCurrentEstUsd : current.estimated_usd);
   const baselineUsd = useBilledUsd ? baselineBilledUsd : baselineEstUsd;
   const usdPct = useBilledUsd ? billedPct : estUsdPct;
   const maxPct = Math.max(triggeredMinutes ? minutesPct : 0, (triggeredBilled || triggeredEstUsd) ? usdPct : 0);
@@ -106,8 +111,10 @@ export function runCi00WeeklyDelta(
   const basisTag = current.cost_basis;
   const repoTag = current.repos.join(',') || 'repo';
   const priorCount = triggeredBilled ? billedHistory.length : exactMinutesHistory.length;
-  const lowerBoundTriggered = isLowerBound && !triggeredBilled && (triggeredMinutes || triggeredEstUsd);
   const lowerBoundQualifier = lowerBoundTriggered ? 'at least ' : '';
+  const lowerBoundMinutesNote = lowerBoundTriggered && current.ci95_half_width_minutes > 0
+    ? ` (lower bound ${effectiveCurrentMinutes.toFixed(1)} min)`
+    : '';
   const lowerBoundEvidence = lowerBoundTriggered ? '; coverage=lower_bound, true jump is at least this large' : '';
 
   const finding: Finding = {
@@ -119,7 +126,7 @@ export function runCi00WeeklyDelta(
     title: `Weekly CI usage jumped ${lowerBoundQualifier}+${maxPct.toFixed(1)}% vs ${priorCount}-week median [${basisTag}]`,
     file: '.github/workflows',
     key_path: `weekly:${current.week_end}`,
-    evidence: `Current week (${current.week_end}, ${basisTag}): ${current.total_minutes.toFixed(1)} min / $${currentUsd.toFixed(2)} vs ${priorCount}-week median ${baselineMinutes.toFixed(1)} min / $${baselineUsd.toFixed(2)} (${minutesPct >= 0 ? '+' : ''}${minutesPct.toFixed(1)}% min, ${usdPct >= 0 ? '+' : ''}${usdPct.toFixed(1)}% USD; 95% CI +/-${current.ci95_half_width_minutes} min${lowerBoundEvidence}).`,
+    evidence: `Current week (${current.week_end}, ${basisTag}): ${current.total_minutes.toFixed(1)} min${lowerBoundMinutesNote} / $${currentUsd.toFixed(2)} vs ${priorCount}-week median ${baselineMinutes.toFixed(1)} min / $${baselineUsd.toFixed(2)} (${minutesPct >= 0 ? '+' : ''}${minutesPct.toFixed(1)}% min, ${usdPct >= 0 ? '+' : ''}${usdPct.toFixed(1)}% USD; 95% CI +/-${current.ci95_half_width_minutes} min${lowerBoundEvidence}).`,
     recommendation: current.cost_basis === 'estimated_minutes_only'
       ? 'Inspect top contributing workflows in this report (CI-02..CI-07) and run gstack-ci-audit run --billing-csv <path> against your next invoice export to rule out provider-side rate changes.'
       : 'Inspect top contributing workflows and SKU rate multipliers (CI-01..CI-07) driving the billed jump before next week.',

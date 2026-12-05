@@ -253,17 +253,18 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     for (const f of r.truncationFlags) truncationFlags.add(f);
   }
 
-  const cacheNowMs = nowMs();
   const uncachedAttemptCalls = (run: HistoryRun): number => {
     const attempts = expectedAttemptCalls(run);
     if (!opts.cache || run.status !== 'completed') return attempts;
+    const now = nowMs();
+    if (now >= opts.deadlineMs) return attempts;
     let misses = 0;
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      if (opts.cache.get(opts.repo, `jobs:${run.id}:${attempt}`, cacheNowMs) === null) misses++;
+      if (!opts.cache.has(opts.repo, `jobs:${run.id}:${attempt}`, now)) misses++;
     }
     return misses;
   };
-  const { strata, passAIds, selectedRuns } = selectPassBAndPassARuns(allRuns, opts.maxJobCalls, uncachedAttemptCalls);
+  const { strata, requestedPassAIds, selectedRuns } = selectPassBAndPassARuns(allRuns, opts.maxJobCalls, uncachedAttemptCalls);
   const jobRes = await collectJobsForRuns(opts.client.transport, {
     repo: opts.repo,
     runs: selectedRuns,
@@ -284,7 +285,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   }
 
   const { allRunsFetched, effectiveWeights, effectiveStrata } = reconciled;
-  const passAComplete = [...passAIds].every((id) => jobRes.fetchedRunIds.has(id));
+  const passAComplete = [...requestedPassAIds].every((id) => jobRes.fetchedRunIds.has(id));
   const built = aggregateJobMetrics(
     opts.repo,
     meta.visibility,

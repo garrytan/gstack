@@ -1474,6 +1474,14 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
     expect(detectSoakInStep(mkStep('timeout ' + '-s -s '.repeat(35) + 'x'), 60)).toBeNull();
     expect(detectSoakInStep(mkStep('timeout ' + '-s a '.repeat(35) + 'x'), 60)).toBeNull();
     expect(Date.now() - tStart).toBeLessThan(200);
+
+    // Round-3 regressions: unquoted data heredoc $(...) expansion, variable/expression timeout durations, and let bitshift
+    expect(detectSoakInStep(mkStep(['cat <<EOF', '$(sleep 3600)', 'EOF'].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep(["cat <<'EOF'", '$(sleep 3600)', 'EOF'].join('\n')), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep(['cat <<EOF', "Don't run sleep 3600", 'EOF'].join('\n')), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('timeout $T sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('timeout ${{ inputs.t }} sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('let x=1<<2\nsleep 3600'), 60)).toContain('sleep 3600');
   });
 });
 

@@ -197,13 +197,97 @@ export function interleavePassAAndB(
   return combined;
 }
 
+function fitPassBWithinCap(
+  allRuns: HistoryRun[],
+  maxJobCalls: number,
+  callsByRunId: Map<number, number>,
+  sumExpectedCalls: (ids: Iterable<number>) => number,
+): { strata: StratumSample[]; weights: Map<number, number> } {
+  const byWf = new Map<string, HistoryRun[]>();
+  for (const r of allRuns) {
+    const k = r.workflow_path || r.name || String(r.workflow_id);
+    const list = byWf.get(k) ?? [];
+    list.push(r);
+    byWf.set(k, list);
+  }
+  const affordableRuns: HistoryRun[] = [];
+  const uncoveredStrata: StratumSample[] = [];
+  for (const [wf, wfRuns] of [...byWf.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const hasUnaffordable = wfRuns.some((r) => (callsByRunId.get(r.id) ?? 0) > maxJobCalls);
+    if (hasUnaffordable) {
+      uncoveredStrata.push({ workflowPath: wf, stratumSize: wfRuns.length, sampledRunIds: [], weight: wfRuns.length });
+    } else {
+      affordableRuns.push(...wfRuns);
+    }
+  }
+
+  if (affordableRuns.length > 0 && maxJobCalls > 0) {
+    const affordableCalls = affordableRuns.reduce((s, r) => s + (callsByRunId.get(r.id) ?? 0), 0);
+    if (affordableCalls <= maxJobCalls) {
+      const fit = buildPassBStratifiedSample(affordableRuns, affordableRuns.length);
+      return {
+        strata: [...fit.strata, ...uncoveredStrata].sort((a, b) => a.workflowPath.localeCompare(b.workflowPath)),
+        weights: fit.weights,
+      };
+    }
+    const meanCalls = Math.max(1e-6, affordableCalls / affordableRuns.length);
+    const targetCalls = Math.max(1, Math.ceil(maxJobCalls * 0.65));
+    const hiStart = Math.max(1, Math.min(affordableRuns.length, Math.floor(targetCalls / meanCalls)));
+    let lo = 1;
+    let hi = hiStart;
+    let best: { strata: StratumSample[]; weights: Map<number, number> } | null = null;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const cand = buildPassBStratifiedSample(affordableRuns, mid);
+      if (sumExpectedCalls(cand.weights.keys()) <= maxJobCalls) {
+        best = cand;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (best) {
+      return {
+        strata: [...best.strata, ...uncoveredStrata].sort((a, b) => a.workflowPath.localeCompare(b.workflowPath)),
+        weights: best.weights,
+      };
+    }
+  }
+
+  // More workflows than maxJobCalls (or every workflow exceeds cap): greedily cover largest strata that fit.
+  const greedyStrata: StratumSample[] = [];
+  const greedyWeights = new Map<number, number>();
+  let usedCalls = 0;
+  const wfEntries = [...byWf.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  for (const [wf, wfRuns] of wfEntries) {
+    const one = buildPassBStratifiedSample(wfRuns, 1);
+    const pickedId = one.strata[0]?.sampledRunIds[0];
+    const pickedCalls = pickedId !== undefined ? (callsByRunId.get(pickedId) ?? 0) : Infinity;
+    if (pickedId !== undefined && usedCalls + pickedCalls <= maxJobCalls) {
+      greedyStrata.push(one.strata[0]!);
+      greedyWeights.set(pickedId, one.strata[0]!.weight);
+      usedCalls += pickedCalls;
+    } else {
+      greedyStrata.push({ workflowPath: wf, stratumSize: wfRuns.length, sampledRunIds: [], weight: wfRuns.length });
+    }
+  }
+  greedyStrata.sort((a, b) => a.workflowPath.localeCompare(b.workflowPath));
+  return { strata: greedyStrata, weights: greedyWeights };
+}
+
 export function selectPassBAndPassARuns(
   allRuns: HistoryRun[],
   maxJobCalls: number,
   expectedCallsForRun: (run: HistoryRun) => number = expectedAttemptCalls,
-): { strata: StratumSample[]; passBRunWeights: Map<number, number>; passAIds: Set<number>; selectedRuns: HistoryRun[] } {
+): {
+  strata: StratumSample[];
+  passBRunWeights: Map<number, number>;
+  passAIds: Set<number>;
+  requestedPassAIds: Set<number>;
+  selectedRuns: HistoryRun[];
+} {
   if (allRuns.length === 0) {
-    return { strata: [], passBRunWeights: new Map(), passAIds: new Set(), selectedRuns: [] };
+    return { strata: [], passBRunWeights: new Map(), passAIds: new Set(), requestedPassAIds: new Set(), selectedRuns: [] };
   }
   const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
   const callsByRunId = new Map<number, number>();
@@ -229,9 +313,9 @@ export function selectPassBAndPassARuns(
     const passBCallTarget = Math.max(1, Math.ceil(maxJobCalls * 0.65));
     const initBudget = Math.max(1, Math.min(allRuns.length, Math.floor(passBCallTarget / meanAttemptCalls)));
     ({ strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, initBudget));
-    if (sumExpectedCalls(passBRunWeights.keys()) > maxJobCalls && initBudget > 1) {
+    if (sumExpectedCalls(passBRunWeights.keys()) > maxJobCalls) {
       let lo = 1;
-      let hi = initBudget - 1;
+      let hi = Math.max(0, initBudget - 1);
       let best: { strata: StratumSample[]; weights: Map<number, number> } | null = null;
       while (lo <= hi) {
         const mid = Math.floor((lo + hi) / 2);
@@ -243,7 +327,7 @@ export function selectPassBAndPassARuns(
           hi = mid - 1;
         }
       }
-      ({ strata, weights: passBRunWeights } = best ?? buildPassBStratifiedSample(allRuns, 1));
+      ({ strata, weights: passBRunWeights } = best ?? fitPassBWithinCap(allRuns, maxJobCalls, callsByRunId, sumExpectedCalls));
     }
   }
 
@@ -269,7 +353,7 @@ export function selectPassBAndPassARuns(
   }
 
   const selectedRuns = interleavePassAAndB(strata, passAIds, runById);
-  return { strata, passBRunWeights, passAIds, selectedRuns };
+  return { strata, passBRunWeights, passAIds, requestedPassAIds: rawPassA, selectedRuns };
 }
 
 export function reconcileFetchedRunWeights(

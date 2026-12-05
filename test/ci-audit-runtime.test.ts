@@ -2214,5 +2214,123 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
 
     const missingQtyCol = 'Date,Product,SKU,Unit Type,Net Amount,Organization,Repository\n2026-11-02,Actions,Actions Linux,minutes,4.40,acme,app\n';
     expect(() => parseBillingCsvTexts([{ label: 'no-qty.csv', text: missingQtyCol }])).toThrow(/missing quantity column/i);
+
+    // Round-3 hardening regressions:
+    // A. lower_bound never triggers solely on estimated_usd (no dollar CI), and aligns savings_usd + evidence with lower-bound minutes.
+    const mkExact = (ov: Partial<CiAuditWeeklySnapshot>): CiAuditWeeklySnapshot => ({
+      schema_version: 1, week_end: '2026-10-25', window_days: 7, repos: ['acme/app'],
+      total_minutes: 1000, estimated_usd: 100, cost_basis: 'estimated_minutes_only',
+      ci95_half_width_minutes: 0, coverage: 'exact', runs_count: 50, ...ov,
+    });
+    const exactPrior = [mkExact({ week_end: '2026-10-04' }), mkExact({ week_end: '2026-10-11' }), mkExact({ week_end: '2026-10-18' })];
+    const lbUsdOnly = runCi00WeeklyDelta(
+      mkExact({ week_end: '2026-11-01', total_minutes: 1000, estimated_usd: 200, ci95_half_width_minutes: 0, coverage: 'lower_bound' }),
+      exactPrior,
+      DEFAULT_THRESHOLDS,
+    );
+    expect(lbUsdOnly.summary.status).toBe('unverified');
+    expect(lbUsdOnly.findings).toHaveLength(0);
+
+    const lbBoth = runCi00WeeklyDelta(
+      mkExact({ week_end: '2026-11-01', total_minutes: 2000, estimated_usd: 200, ci95_half_width_minutes: 100, coverage: 'lower_bound' }),
+      exactPrior,
+      DEFAULT_THRESHOLDS,
+    );
+    expect(lbBoth.summary.status).toBe('findings');
+    expect(lbBoth.findings[0]!.title).toContain('at least +90.0%');
+    expect(lbBoth.findings[0]!.savings_minutes).toBe(900);
+    expect(lbBoth.findings[0]!.savings_usd).toBe(90);
+    expect(lbBoth.findings[0]!.evidence).toContain('lower bound 1900.0 min');
+    expect(lbBoth.findings[0]!.evidence).toContain('$190.00');
+
+    // B. GitHub CSV with $0 non-Actions still tags billed_scope='actions_only', and offline --repo aligns estimated_usd to matched_repos_usd.
+    expect(latestSnap.estimated_usd).toBe(10);
+    const ghZeroNonActCsv = path.join(dir, 'gh-zero-nonact.csv');
+    const ghZeroSnapOut = path.join(dir, 'gh-zero-snap.json');
+    fs.writeFileSync(ghZeroNonActCsv, 'Date,Product,SKU,Quantity,Unit Type,Net Amount,Organization,Repository\n2026-10-25,Actions,Actions Linux,100,minutes,100.00,acme,app\n');
+    expect(await ciAuditMain(
+      ['run', '--offline', '--json', '--root', dir, '--repo', 'acme/app', '--billing-csv', ghZeroNonActCsv, '--snapshot-out', ghZeroSnapOut, '--today', '2026-10-26'],
+      { stdout: () => {}, stderr: () => {}, cwd: () => dir },
+    )).toBe(0);
+    const w1Snap = (JSON.parse(fs.readFileSync(ghZeroSnapOut, 'utf8')).snapshots as CiAuditWeeklySnapshot[])[0]!;
+    expect(w1Snap.billed_scope).toBe('actions_only');
+    const w2Jump = runCi00WeeklyDelta(
+      { ...w1Snap, week_end: '2026-11-01', billed_usd: 200, billed_scope: 'actions_only', runs_count: 0, coverage: 'lower_bound' },
+      [w1Snap],
+      DEFAULT_THRESHOLDS,
+    );
+    expect(w2Jump.summary.status).toBe('findings');
+    expect(w2Jump.findings[0]!.severity).toBe('critical');
+
+    // C. Cap-respecting fallback when a single workflow exceeds maxJobCalls, plus requestedPassAIds tracking for passAComplete.
+    const capRuns: HistoryRun[] = [
+      {
+        id: 70_000, workflow_id: 2, workflow_path: '.github/workflows/huge.yml', name: 'Huge',
+        head_sha: 'h0', head_branch: 'main', head_repository_full_name: 'acme/cap',
+        event: 'push', status: 'completed', conclusion: 'success', run_attempt: 60,
+        created_at: '2026-11-02T00:00:00Z', updated_at: '2026-11-02T00:10:00Z', run_started_at: '2026-11-02T00:00:00Z', pull_requests: [],
+      },
+      ...Array.from({ length: 200 }, (_, i) => ({
+        id: 71_000 + i, workflow_id: 1, workflow_path: '.github/workflows/ci.yml', name: 'CI',
+        head_sha: `c${i}`, head_branch: 'main', head_repository_full_name: 'acme/cap',
+        event: 'push', status: 'completed', conclusion: 'success', run_attempt: 1,
+        created_at: '2026-11-02T01:00:00Z', updated_at: '2026-11-02T01:05:00Z', run_started_at: '2026-11-02T01:00:00Z', pull_requests: [],
+      })),
+    ];
+    const capSel = selectPassBAndPassARuns(capRuns, 20);
+    const capPlannedCalls = capSel.selectedRuns.reduce((s, r) => s + expectedAttemptCalls(r), 0);
+    expect(capPlannedCalls).toBeLessThanOrEqual(20);
+    expect(capSel.strata.find((s) => s.workflowPath === '.github/workflows/huge.yml')!.sampledRunIds).toEqual([]);
+    const ciSampled = capSel.strata
+      .filter((s) => s.workflowPath === '.github/workflows/ci.yml')
+      .reduce((sum, s) => sum + s.sampledRunIds.length, 0);
+    expect(ciSampled).toBeGreaterThanOrEqual(10);
+    expect(capSel.passBRunWeights.size).toBe(ciSampled);
+
+    const burstRuns: HistoryRun[] = Array.from({ length: 100 }, (_, i) => ({
+      id: 75_000 + i, workflow_id: 1, workflow_path: '.github/workflows/burst.yml', name: 'Burst',
+      head_sha: `b${i}`, head_branch: 'main', head_repository_full_name: 'acme/burst',
+      event: 'push', status: 'completed', conclusion: 'success', run_attempt: i === 0 ? 15 : 1,
+      created_at: '2026-11-02T12:00:00Z', updated_at: '2026-11-02T12:10:00Z', run_started_at: '2026-11-02T12:00:00Z', pull_requests: [],
+    }));
+    const burstSel = selectPassBAndPassARuns(burstRuns, 20);
+    expect(burstSel.requestedPassAIds.size).toBeGreaterThanOrEqual(burstSel.passAIds.size);
+    const burstMissing = [...burstSel.requestedPassAIds].filter((id) => !burstSel.passAIds.has(id));
+    if (burstMissing.length > 0) {
+      expect(burstMissing.every((id) => !burstSel.selectedRuns.some((r) => r.id === id))).toBe(true);
+    }
+
+    // D. Ubicloud 'service' column stays usage, unknown GitHub product ('Code Security') is non_actions, scientific notation + storage quantities parse cleanly.
+    const ubiServiceCsv = 'date,project,service,quantity,unit,amount\n2026-11-02,gstack,standard-4 copilot-evals runner,120,minutes,0.24\n';
+    const parsedUbiService = parseBillingCsvTexts([{ label: 'ubi-svc.csv', text: ubiServiceCsv }]);
+    expect(parsedUbiService.formats).toEqual(['ubicloud']);
+    expect(parsedUbiService.ledger.non_actions_usd).toBe(0);
+    expect(parsedUbiService.totalUsageMinutes).toBe(120);
+
+    const ghExtraCsv = [
+      'Date,Product,SKU,Quantity,Unit Type,Net Amount,Organization,Repository',
+      '2026-11-02,Code Security,code_security_seats,3,user-month,57.00,acme,app',
+      '2026-11-02,Actions,actions_storage,1.5e-05,GigabyteHours,0.01,acme,app',
+      '2026-11-02,Actions,Actions Linux,.5,minutes,0.00,acme,app',
+    ].join('\n') + '\n';
+    const parsedGhExtra = parseBillingCsvTexts([{ label: 'gh-extra.csv', text: ghExtraCsv }], { targetRepos: ['acme/app'] });
+    expect(parsedGhExtra.ledger.non_actions_usd).toBe(57);
+    expect(parsedGhExtra.ledger.matched_repos_usd).toBe(0.01);
+    expect(parsedGhExtra.totalUsageMinutes).toBe(0.5);
+
+    // E. CI-09b matches digit-leading owners normalized with 'u' prefix (matching ubi-runner.sh).
+    const digitKeep = path.join(dir, 'digit-keep.md');
+    const digitVms = path.join(dir, 'digit-vms.json');
+    fs.writeFileSync(digitKeep, '- owner=7-team | soak | until=2026-12-31\n');
+    fs.writeFileSync(digitVms, JSON.stringify([
+      { name: 'ubirun-u7team-1730000001-a-t24', age_hours: 48 },
+      { name: 'ubirun-u8team-1730000002-b-t24', age_hours: 48 },
+    ]));
+    const digitRes = runCi09bLiveVms({ vmsJsonPath: digitVms, keepFilePath: digitKeep, todayIsoDate: '2026-11-08', thresholds: DEFAULT_THRESHOLDS });
+    expect(digitRes.findings.map((f) => f.key_path)).toEqual(['vm:ubirun-u8team-1730000002-b-t24']);
+
+    // F. HistoryDiskCache.has() uses stat-only TTL check without reading JSON.
+    expect(cache.has('acme/cached', `jobs:${cachedRuns[0]!.id}:1`, cacheNow)).toBe(true);
+    expect(cache.has('acme/cached', 'jobs:9999999:1', cacheNow)).toBe(false);
   });
 });

@@ -18,6 +18,7 @@ function parseSleepSeconds(raw: string): number | null {
 interface PendingHeredoc {
   delimiter: string;
   stripTabs: boolean;
+  quotedDelimiter: boolean;
   executable: boolean;
   bodyLines: string[];
 }
@@ -50,11 +51,13 @@ function parseHeredocOperator(line: string, pos: number, executable: boolean): {
   if (i >= line.length) return null;
 
   let delimiter = '';
+  let quotedDelimiter = false;
   const start = i;
   while (i < line.length) {
     const ch = line[i]!;
     if (/\s|[;&|<>()]/.test(ch)) break;
     if (ch === "'" || ch === '"') {
+      quotedDelimiter = true;
       const q = ch;
       i++;
       while (i < line.length && line[i] !== q) {
@@ -65,6 +68,7 @@ function parseHeredocOperator(line: string, pos: number, executable: boolean): {
       continue;
     }
     if (ch === '\\' && i + 1 < line.length) {
+      quotedDelimiter = true;
       delimiter += line[i + 1]!;
       i += 2;
       continue;
@@ -73,7 +77,66 @@ function parseHeredocOperator(line: string, pos: number, executable: boolean): {
     i++;
   }
   if (!delimiter || i === start) return null;
-  return { heredoc: { delimiter, stripTabs, executable, bodyLines: [] }, nextPos: i };
+  return { heredoc: { delimiter, stripTabs, quotedDelimiter, executable, bodyLines: [] }, nextPos: i };
+}
+
+function extractExpandingHeredocCmds(line: string): string {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\' && i + 1 < line.length) {
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '(' && line[i + 2] === '(') {
+      let depth = 1;
+      let j = i + 3;
+      while (j < line.length && depth > 0) {
+        if (line[j] === '(' && line[j + 1] === '(') { depth++; j += 2; }
+        else if (line[j] === ')' && line[j + 1] === ')') { depth--; j += 2; }
+        else j++;
+      }
+      out += ' '.repeat(j - i);
+      i = j;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+      let inner = '';
+      while (j < line.length && depth > 0) {
+        if (line[j] === '\\' && j + 1 < line.length) { inner += line[j]! + line[j + 1]!; j += 2; continue; }
+        if (line[j] === '(') depth++;
+        else if (line[j] === ')') {
+          depth--;
+          if (depth === 0) { j++; break; }
+        }
+        inner += line[j]!;
+        j++;
+      }
+      out += '; ' + inner + ' ;';
+      i = j;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      let inner = '';
+      while (j < line.length && line[j] !== '`') {
+        if (line[j] === '\\' && j + 1 < line.length) { inner += line[j + 1]!; j += 2; continue; }
+        inner += line[j]!;
+        j++;
+      }
+      if (j < line.length && line[j] === '`') j++;
+      out += '; ' + inner + ' ;';
+      i = j;
+      continue;
+    }
+    out += ' ';
+    i++;
+  }
+  return out;
 }
 
 function flushExecutableHeredoc(
@@ -199,6 +262,13 @@ function scanShellLine(
       continue;
     }
     if (state.arithDepth === 0 && state.bracketArithDepth === 0 && ch === '<' && line[i + 1] === '<') {
+      const isLetArith = /(?:^|[;&|({])\s*let\s+[^;&|({]*$/.test(uLine);
+      if (isLetArith) {
+        sLine += '<<';
+        uLine += '<<';
+        i += 2;
+        continue;
+      }
       const probe = parseHeredocOperator(line, i, false);
       if (probe) {
         probe.heredoc.executable = isExecutableHeredocCommand(uLine, line.slice(probe.nextPos));
@@ -246,6 +316,10 @@ function sanitizeShellForCommandScan(script: string, depth = 0): { stripped: str
       }
       if (cur.executable) {
         cur.bodyLines.push(line);
+      } else if (!cur.quotedDelimiter && (line.includes('$(') || line.includes('`'))) {
+        const extracted = extractExpandingHeredocCmds(line);
+        strippedLines.push(extracted);
+        unquotedLines.push(extracted);
       } else {
         const masked = ' '.repeat(line.length);
         strippedLines.push(masked);
@@ -276,7 +350,7 @@ function hasVisibleLoopBound(loopText: string): boolean {
 }
 
 const CMD_BOUNDARY = '(?:^|[;&|({`\\n]|\\b(?:then|do|else|elif)\\b)\\s*';
-const CMD_PREFIX = '(?:(?:exec(?:\\s+-a\\s+[^\\s-]\\S*|\\s+-[cl])*|command(?:\\s+-p)*|nohup|time|sudo(?:\\s+-[A-Za-z]+)*|env)\\s+|timeout(?:\\s+-[ks]\\s+[^\\s-]\\S*|\\s+-[ks][A-Za-z0-9=-]+|\\s+--[A-Za-z][A-Za-z0-9=-]*|\\s+-[A-Za-jl-rt-z][A-Za-z0-9=-]*)*\\s+\\d\\S*\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*';
+const CMD_PREFIX = '(?:(?:exec(?:\\s+-a\\s+[^\\s-]\\S*|\\s+-[cl])*|command(?:\\s+-p)*|nohup|time|sudo(?:\\s+-[A-Za-z]+)*|env)\\s+|timeout(?:\\s+-[ks]\\s+[^\\s-]\\S*|\\s+-[ks][A-Za-z0-9=-]+|\\s+--[A-Za-z][A-Za-z0-9=-]*|\\s+-[A-Za-jl-rt-z][A-Za-z0-9=-]*)*\\s+(?:\\$\\{\\{[^}]+\\}\\}|[^\\s-]\\S*)\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*';
 const CMD_SLEEP_RE = new RegExp(`${CMD_BOUNDARY}${CMD_PREFIX}(?:(?:/usr)?/bin/)?(sleep)\\s+['"]?(\\d+(?:\\.\\d+)?[smhd]?)['"]?(?=[\\s;&|)}\\n]|$)`, 'gim');
 const CMD_GH_WATCH_RE = new RegExp(`${CMD_BOUNDARY}${CMD_PREFIX}gh\\s+run\\s+watch(?=[\\s;&|)}\\n]|$)`, 'm');
 

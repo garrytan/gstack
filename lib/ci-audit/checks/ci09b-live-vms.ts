@@ -40,7 +40,9 @@ interface KeepEntry {
 }
 
 function normalizeOwnerId(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const stripped = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!stripped) return '';
+  return /^[a-z]/.test(stripped) ? stripped : `u${stripped}`;
 }
 
 function matchesUbirunOwner(nameLower: string, ownerNorm: string): boolean {

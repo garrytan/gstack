@@ -9,8 +9,9 @@ export type CsvFormat = 'github-actions' | 'ubicloud' | 'generic';
 export type BillingRowKind = 'usage' | 'unallocated' | 'adjustment' | 'non_actions';
 
 const NON_ACTIONS_PRODUCT_RE = /\b(?:copilot|packages?|git\s+lfs|lfs|codespaces?|shared\s+storage|advanced\s+security|ghas|ghec|github\s+enterprise|github\s+models|github\s+spark|dependabot|security\s+overview)\b/i;
-const GITHUB_NON_ACTIONS_PRODUCT_EXACT_RE = /^(?:models|spark)$/i;
-const STRICT_QTY_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/;
+const GITHUB_ACTIONS_PRODUCT_RE = /\bactions\b|^(?:github|ci|runners?|compute|runner\s+minutes)$/i;
+const COMMA_QTY_RE = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+const PLAIN_QTY_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export interface NormalizedBillingRow {
   date: string;
@@ -133,22 +134,27 @@ function parseRequiredMoney(raw: string | undefined): number {
 function parseRequiredQuantity(raw: string | undefined): number {
   if (raw === undefined) return NaN;
   const trimmed = raw.trim();
-  if (!trimmed || !STRICT_QTY_RE.test(trimmed)) return NaN;
-  const n = Number(trimmed.replace(/,/g, ''));
+  if (!trimmed) return NaN;
+  if (trimmed.includes(',')) {
+    if (!COMMA_QTY_RE.test(trimmed)) return NaN;
+    const n = Number(trimmed.replace(/,/g, ''));
+    return Number.isFinite(n) ? n : NaN;
+  }
+  if (!PLAIN_QTY_RE.test(trimmed)) return NaN;
+  const n = Number(trimmed);
   return Number.isFinite(n) ? n : NaN;
 }
 
 function isNonActionsRow(format: CsvFormat, product: string, rawSku: string): boolean {
+  if (format !== 'github-actions') return false;
   const normProduct = product.replace(/[_-]+/g, ' ').trim();
   if (normProduct) {
     if (NON_ACTIONS_PRODUCT_RE.test(normProduct)) return true;
-    if (format === 'github-actions' && GITHUB_NON_ACTIONS_PRODUCT_EXACT_RE.test(normProduct)) return true;
+    if (!GITHUB_ACTIONS_PRODUCT_RE.test(normProduct)) return true;
+    return false;
   }
-  if (format === 'github-actions') {
-    const normSku = rawSku.replace(/[_-]+/g, ' ').trim();
-    if (NON_ACTIONS_PRODUCT_RE.test(normSku)) return true;
-  }
-  return false;
+  const normSku = rawSku.replace(/[_-]+/g, ' ').trim();
+  return NON_ACTIONS_PRODUCT_RE.test(normSku);
 }
 
 function parseDateIso(raw: string | undefined): string | null {
@@ -286,11 +292,6 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
             } else {
               minutes = rawQty;
             }
-          }
-        } else if (rawQtyCell !== undefined && rawQtyCell.trim() !== '') {
-          const rawQty = parseRequiredQuantity(rawQtyCell);
-          if (!Number.isFinite(rawQty) || rawQty < 0) {
-            throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid usage quantity "${rawQtyCell}".`);
           }
         }
       }
