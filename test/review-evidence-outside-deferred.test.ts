@@ -1,0 +1,258 @@
+/**
+ * Diff-verified locus=outside deferred CRITICAL findings:
+ * under frozen review scope, a placed CRITICAL finding in an untouched base file
+ * is deferred rather than expanding the PR into untouched files. reviewFreshness
+ * treats it as disclosed (CURRENT) only when a diff verifier confirms every path
+ * on the finding has an empty PR diff against the base. Spoofed locus=outside on
+ * a modified file, locus=diff/fix-range, unplaced findings, gate findings, and
+ * calls without a diff verifier all stay UNVERIFIED.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  holdsOpen,
+  isVerifiedOutsideDeferred,
+  prOutsideDiffChecker,
+  reviewFreshness,
+  rulingGap,
+  unresolvedFinding,
+} from '../lib/review-evidence';
+import { cleanup, commit, makeFixtureRepo, ROOT, write, type FixtureRepo } from './helpers/pregate-fixture';
+
+const repos: FixtureRepo[] = [];
+const dirs: string[] = [];
+afterEach(() => {
+  while (repos.length) cleanup(repos.pop()!);
+  while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+const W = 'a'.repeat(40);
+const row = (findings: Record<string, unknown>[], extra: Record<string, unknown> = {}) => ({
+  skill: 'review',
+  status: 'clean',
+  issues_found: 0,
+  critical: 0,
+  completed: true,
+  converged: true,
+  wtree: W,
+  review_binding: { state: 'verified', start_wtree: W, end_wtree: W },
+  status_source: 'claimed',
+  findings,
+  ...extra,
+});
+
+const outsideFinding = (overrides: Record<string, unknown> = {}) => ({
+  fingerprint: 'src/untouched.ts:42:null-deref',
+  path: 'src/untouched.ts',
+  severity: 'CRITICAL',
+  blocking: true,
+  kind: 'defect',
+  locus: 'outside',
+  action: 'deferred',
+  ...overrides,
+});
+
+const emptyDiffFor = (untouched: string[]) => {
+  const set = new Set(untouched);
+  return (p: string) => set.has(p);
+};
+
+describe('diff-verified locus=outside deferred CRITICAL findings', () => {
+  test('untouched-base locus=outside deferred CRITICAL clears freshness; missing verifier fails closed', () => {
+    const f = outsideFinding();
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    expect(isVerifiedOutsideDeferred(f, verifier)).toBe(true);
+    expect(isVerifiedOutsideDeferred(f)).toBe(false);
+    expect(unresolvedFinding(f, verifier)).toBe(false);
+    expect(unresolvedFinding(f)).toBe(true);
+    expect(holdsOpen(f, verifier)).toBe(false);
+    expect(holdsOpen(f)).toBe(true);
+
+    // Verified outside deferred clears clean row and issues_found converged row
+    expect(reviewFreshness(row([f]), W, new Set(), new Set(), undefined, verifier)).toEqual({
+      status: 'CURRENT',
+      reason: 'completed clean pass on unchanged content',
+    });
+    expect(
+      reviewFreshness(
+        row([f], { status: 'issues_found', issues_found: 1, critical: 1 }),
+        W,
+        new Set(),
+        new Set(),
+        undefined,
+        verifier,
+      )?.status,
+    ).toBe('CURRENT');
+
+    // Without a diff verifier, locus=outside is never trusted blindly
+    expect(reviewFreshness(row([f]), W)?.status).toBe('UNVERIFIED');
+  });
+
+  test('spoofed locus=outside on a touched file, cause in touched file, or fingerprint mismatch stay UNVERIFIED', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const cases = [
+      outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:10:bug' }),
+      outsideFinding({ path: undefined, fingerprint: 'src/touched.ts:10:bug' }),
+      outsideFinding({ path: 'src/untouched.ts', fingerprint: 'src/touched.ts:10:bug' }),
+      outsideFinding({ path: 'src/untouched.ts', cause: { path: 'src/touched.ts', line: 5 } }),
+      outsideFinding({ path: '../escape.ts', fingerprint: '../escape.ts:1:bug' }),
+    ];
+    for (const f of cases) {
+      expect(isVerifiedOutsideDeferred(f, verifier)).toBe(false);
+      expect(reviewFreshness(row([f]), W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+    }
+  });
+
+  test('locus=diff, locus=fix-range, unplaced, scope=fix, non-deferred, and all gate findings stay UNVERIFIED', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['locus=diff', outsideFinding({ locus: 'diff' })],
+      ['locus=fix-range', outsideFinding({ locus: 'fix-range' })],
+      ['missing locus', outsideFinding({ locus: undefined })],
+      ['unplaced no path or fp', { severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
+      ['unplaced question-mark fp', { fingerprint: '?:12:bug', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
+      ['unplaced shared-libs fp', { fingerprint: 'shared-libs:deadbeef', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
+      ['scope=fix', outsideFinding({ scope: 'fix' })],
+      ['action=noted', outsideFinding({ action: 'noted' })],
+      ['action=open', outsideFinding({ action: 'open' })],
+      ['gate=true CRITICAL', outsideFinding({ gate: true })],
+      ['gate=true INFORMATIONAL', outsideFinding({ gate: true, severity: 'INFORMATIONAL', blocking: false })],
+      ['gate=RH1', outsideFinding({ gate: 'RH1', gate_id: 'g1' })],
+      ['gate_id only', outsideFinding({ gate_id: 'g1' })],
+    ];
+    for (const [label, f] of cases) {
+      expect([label, isVerifiedOutsideDeferred(f, verifier)]).toEqual([label, false]);
+      expect([label, reviewFreshness(row([f]), W, new Set(), new Set(), undefined, verifier)?.status]).toEqual([label, 'UNVERIFIED']);
+    }
+  });
+
+  test('stopped non-converged pass needs a ruling for diff blockers; diff-verified outside deferrals do not trigger rulingGap', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    const outside = outsideFinding();
+    const inDiff = outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:9:bug', locus: 'diff' });
+    const stopped = row([outside, inDiff], {
+      status: 'issues_found',
+      issues_found: 2,
+      critical: 2,
+      converged: false,
+      wtree: undefined,
+      review_binding: { state: 'incomplete', start_wtree: W, end_wtree: W },
+    });
+
+    // Stopped pass with ONLY outside deferred and NO rulings stays UNVERIFIED (not converged)
+    const stoppedOutsideOnly = row([outside], {
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      converged: false,
+      wtree: undefined,
+      review_binding: { state: 'incomplete', start_wtree: W, end_wtree: W },
+    });
+    expect(reviewFreshness(stoppedOutsideOnly, W, new Set(), new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+
+    // Ruling gap names only the diff blocker, not the verified outside deferral
+    const gap = rulingGap(stopped, new Set(), new Set(), verifier);
+    expect(gap).toContain('1 finding(s) still need an owner ruling');
+    expect(gap).toContain('src/touched.ts:9:bug');
+    expect(gap).not.toContain('src/untouched.ts:42:null-deref');
+
+    // Once the diff blocker is ruled, the stopped pass clears CURRENT alongside the verified outside deferral
+    expect(
+      reviewFreshness(stopped, W, new Set(['src/touched.ts:9:bug']), new Set(), undefined, verifier)?.status,
+    ).toBe('CURRENT');
+  });
+
+  test('prOutsideDiffChecker verifies real git diffs, untracked/staged/unstaged edits, subdirectory cwd, and nonexistent files', () => {
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-outside-diff-',
+      baseFiles: {
+        'src/untouched.ts': 'export const baseVal = 1;\n',
+        'src/touched.ts': 'export const orig = 1;\n',
+        'src/sub/deep.ts': 'export const deep = 1;\n',
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'src/touched.ts': 'export const orig = 2;\n' }, 'modify touched.ts');
+
+    const checker = prOutsideDiffChecker(repo.work, 'main');
+    expect(checker).toBeDefined();
+    expect(checker!('src/untouched.ts')).toBe(true);
+    expect(checker!('src/sub/deep.ts')).toBe(true);
+    expect(checker!('src/touched.ts')).toBe(false);
+    expect(checker!('src/nonexistent.ts')).toBe(false);
+    expect(checker!('src')).toBe(false);
+
+    // Unstaged edit to untouched base file flips it to false
+    write(repo.work, 'src/untouched.ts', 'export const baseVal = 99;\n');
+    expect(prOutsideDiffChecker(repo.work, 'main')!('src/untouched.ts')).toBe(false);
+    repo.git('checkout', '--', 'src/untouched.ts');
+
+    // Staged edit to untouched base file flips it to false
+    write(repo.work, 'src/untouched.ts', 'export const baseVal = 100;\n');
+    repo.git('add', 'src/untouched.ts');
+    expect(prOutsideDiffChecker(repo.work, 'main')!('src/untouched.ts')).toBe(false);
+    repo.git('reset', '-q', 'HEAD', '--', 'src/untouched.ts');
+    repo.git('checkout', '--', 'src/untouched.ts');
+
+    // Untracked file at repo root is caught even when invoked from a subdirectory
+    write(repo.work, 'src/brand-new.ts', 'export const fresh = true;\n');
+    const subChecker = prOutsideDiffChecker(path.join(repo.work, 'src', 'sub'), 'main');
+    expect(subChecker!('src/brand-new.ts')).toBe(false);
+    expect(subChecker!('src/untouched.ts')).toBe(true);
+  }, 60_000);
+
+  test.skipIf(process.platform === 'win32')(
+    'bin/gstack-review-read marks verified outside deferred CURRENT and spoofed outside on modified file UNVERIFIED',
+    () => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-review-read-outside-',
+        baseFiles: {
+          'src/untouched.ts': 'export const keep = 1;\n',
+          'src/touched.ts': 'export const change = 1;\n',
+        },
+      });
+      repos.push(repo);
+      commit(repo, { 'src/touched.ts': 'export const change = 2;\n' }, 'feature edit');
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rr-home-'));
+      dirs.push(home);
+      const env = { ...process.env, ...repo.env, GSTACK_HOME: home, GSTACK_STATE_ROOT: home, GSTACK_SESSION_KIND: 'unattended' };
+
+      const logBin = path.join(ROOT, 'bin', 'gstack-review-log');
+      const readBin = path.join(ROOT, 'bin', 'gstack-review-read');
+      const logPass = (finding: Record<string, unknown>) => {
+        const start = spawnSync(logBin, ['--start', 'review'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+        expect(start.status, start.stderr).toBe(0);
+        const token = start.stdout.trim();
+        const payload = JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          timestamp: '2026-12-04T00:00:00Z',
+          status: 'clean',
+          issues_found: 0,
+          critical: 0,
+          informational: 0,
+          completed: true,
+          converged: true,
+          review_scope: 'frozen',
+          findings: [finding],
+        });
+        const fin = spawnSync(logBin, [payload, '--finish', token], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+        expect(fin.status, fin.stderr).toBe(0);
+      };
+
+      logPass(outsideFinding({ path: 'src/untouched.ts', fingerprint: 'src/untouched.ts:1:preexisting' }));
+      logPass(outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:1:spoofed' }));
+
+      const read = spawnSync(readBin, [], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(read.status, read.stderr).toBe(0);
+      const rows = read.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(rows).toHaveLength(2);
+      expect(rows[0].review_freshness?.status).toBe('CURRENT');
+      expect(rows[1].review_freshness?.status).toBe('UNVERIFIED');
+    },
+    60_000,
+  );
+});

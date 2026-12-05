@@ -31,7 +31,7 @@ GSTACK_HOME="$_gstack_sr_root"
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
   GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
@@ -59,6 +59,19 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         };
       } catch (e) { console.error("gstack-review-read: base-merge check unavailable, rows read on other content stay STALE: " + e.message); }
     }
+    let outsideChecker;
+    if (recs.some(rec => rec && Array.isArray(rec.findings) && rec.findings.some(f => f && f.action === "deferred" && f.locus === "outside" && !f.gate && !f.gate_id))) {
+      try {
+        const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
+        const checkers = new Map();
+        let base;
+        outsideChecker = rec => {
+          const key = typeof rec.commit_full === "string" ? rec.commit_full : "";
+          if (!checkers.has(key)) checkers.set(key, prOutsideDiffChecker(process.cwd(), base ??= resolveBaseBranch(process.cwd()), key || undefined));
+          return checkers.get(key);
+        };
+      } catch (e) { console.error("gstack-review-read: outside-diff check unavailable, deferred outside findings stay UNVERIFIED: " + e.message); }
+    }
     for (const rec of recs) {
       try {
         if (!rec) throw new Error("malformed");
@@ -69,8 +82,9 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
-        const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged);
-        const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet) : undefined;
+        const hasEmptyPrDiff = outsideChecker?.(rec);
+        const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
+        const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
         showDispositioned(rec, closed);
