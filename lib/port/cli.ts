@@ -283,6 +283,7 @@ function emitSuccess(opts: {
         configSource: opts.configSource,
         trust: opts.trust,
         refs: opts.refs,
+        sanOpts,
       }) + '\n',
     );
   }
@@ -336,6 +337,7 @@ function emitPortError(opts: {
         configSource: opts.configSource,
         trust: opts.trust,
         refs: opts.refs,
+        sanOpts,
       }) + '\n',
     );
   }
@@ -344,9 +346,6 @@ function emitPortError(opts: {
 
 function checkSkippedNotInBase(loaded: LoadedPortConfig, args: ParsedArgs, cmd: PortCommandName): string | null {
   if (loaded.trust !== 'base' || !loaded.effectiveCi) return null;
-  if (cmd === 'check-slice' && args.runParity && !loaded.config.commands?.parity_test_cmd) {
-    return 'commands.parity_test_cmd is not configured in base .gstack/port.json yet';
-  }
   if (cmd === 'audit' && !args.cleanup && !loaded.config.audit?.mutants_file && !loaded.config.commands?.mutants_cmd) {
     return 'audit.mutants_file / commands.mutants_cmd is not configured in base .gstack/port.json yet';
   }

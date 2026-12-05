@@ -1,7 +1,7 @@
 import { PortError, type GapDiff, type GapRow } from './types';
 
-export function gapRowKey(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'>): string {
-  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? ''].join('\0');
+export function gapRowKey(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'> & { status?: GapRow['status'] }): string {
+  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? '', row.status ?? 'refused'].join('\0');
 }
 
 function normalizeStatus(raw: string | undefined): GapRow['status'] {
@@ -169,8 +169,8 @@ export function parseGapRows(raw: string): GapRow[] {
 }
 
 export function diffGapRows(beforeRows: GapRow[], afterRows: GapRow[]): GapDiff {
-  const before = aggregateGapRows(beforeRows);
-  const after = aggregateGapRows(afterRows);
+  const before = aggregateGapRows(beforeRows.filter((r) => r.status !== 'safe'));
+  const after = aggregateGapRows(afterRows.filter((r) => r.status !== 'safe'));
   const added: GapRow[] = [];
   const increased: GapDiff['increased'] = [];
   const removed: GapRow[] = [];

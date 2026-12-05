@@ -19,6 +19,7 @@ export interface TestAttachmentTarget {
   id: string;
   sourceFiles: readonly string[];
   explicitParityFiles: readonly string[];
+  explicitCoveredSources?: readonly string[];
   alreadyIncludedFiles?: readonly string[];
 }
 
@@ -231,6 +232,60 @@ function findBestStemTarget(
   return bestIdx >= 0 ? { index: bestIdx, score: bestScore } : null;
 }
 
+function markTargetStemCovered(t: TestAttachmentTarget, tf: string, cov: Set<string>): void {
+  const testStem = extractTestStem(tf);
+  if (!testStem) return;
+  for (const sf of t.sourceFiles) {
+    if (extractSourceStems(sf).some((srcStem) => scoreStemMatch(testStem, srcStem) >= 45)) cov.add(sf);
+  }
+}
+
+function applyTier3StemFallback(ctx: {
+  targets: readonly TestAttachmentTarget[];
+  allCandidates: readonly string[];
+  floatingSet: ReadonlySet<string>;
+  claimedFloating: Map<string, string>;
+  ciParityGlobs: readonly string[];
+  targetAttachedSets: Map<string, Set<string>>;
+  targetParitySets: Map<string, Set<string>>;
+  coveredSourcesByTarget: Map<string, Set<string>>;
+  isParityMatch: (p: string) => boolean;
+  markStemCovered: (t: TestAttachmentTarget, tf: string) => void;
+}): string[] {
+  const { targets, allCandidates, floatingSet, claimedFloating, ciParityGlobs } = ctx;
+  const unclaimedFloating = [...floatingSet].filter((tf) => !claimedFloating.has(tf)).sort();
+  const stillUnattached: string[] = [];
+  for (const tf of unclaimedFloating) {
+    const matched = findBestStemTarget(tf, targets);
+    if (matched && matched.score >= 35) {
+      const owner = targets[matched.index]!;
+      claimedFloating.set(tf, owner.id);
+      ctx.targetAttachedSets.get(owner.id)!.add(tf);
+      if (ctx.isParityMatch(tf)) {
+        ctx.targetParitySets.get(owner.id)!.add(tf);
+        ctx.markStemCovered(owner, tf);
+      }
+    } else {
+      stillUnattached.push(tf);
+    }
+  }
+  if (ciParityGlobs.length > 0) {
+    const unchangedParity = allCandidates.filter((tf) => !floatingSet.has(tf) && matchesAnyGlob(tf, ciParityGlobs));
+    for (const t of targets) {
+      if (t.sourceFiles.length === 0) continue;
+      const cov = ctx.coveredSourcesByTarget.get(t.id)!;
+      const uncovered = t.sourceFiles.filter((sf) => !cov.has(sf));
+      if (uncovered.length === 0) continue;
+      const uncoveredTarget: TestAttachmentTarget = { ...t, sourceFiles: uncovered };
+      for (const tf of unchangedParity) {
+        const best = findBestStemTarget(tf, [uncoveredTarget]);
+        if (best && best.score >= 45) ctx.targetParitySets.get(t.id)!.add(tf);
+      }
+    }
+  }
+  return stillUnattached;
+}
+
 export function associateTestsToTargets(opts: {
   repoRoot: string;
   treeEntries: ReadonlyMap<string, TreeEntry>;
@@ -253,20 +308,37 @@ export function associateTestsToTargets(opts: {
 
   const isParityMatch = (p: string) => ciParityGlobs.length > 0 && matchesAnyGlob(p, ciParityGlobs);
   const claimedFloating = new Map<string, string>();
+  const coveredSourcesByTarget = new Map<string, Set<string>>();
+  for (const t of targets) {
+    const cov = new Set<string>();
+    if (t.explicitCoveredSources) {
+      for (const sf of t.explicitCoveredSources) cov.add(sf);
+    } else if (t.explicitParityFiles.length > 0) {
+      for (const sf of t.sourceFiles) cov.add(sf);
+    }
+    coveredSourcesByTarget.set(t.id, cov);
+  }
 
-  // Tier 1: explicit member.parity_files and already-included slice files.
+  const markStemCovered = (t: TestAttachmentTarget, tf: string) =>
+    markTargetStemCovered(t, tf, coveredSourcesByTarget.get(t.id)!);
+
+  // Tier 1: explicit member.parity_files (claim new floating files on first requiring target)
+  // and already-included slice files.
   for (const t of targets) {
     const pSet = targetParitySets.get(t.id)!;
     for (const pf of t.explicitParityFiles) {
       pSet.add(pf);
-      if (floatingSet.has(pf)) claimedFloating.set(pf, t.id);
+      if (floatingSet.has(pf) && !claimedFloating.has(pf)) {
+        claimedFloating.set(pf, t.id);
+        targetAttachedSets.get(t.id)!.add(pf);
+      }
     }
     for (const f of t.alreadyIncludedFiles ?? []) {
-      if (ciParityGlobs.length > 0 && matchesAnyGlob(f, ciParityGlobs)) pSet.add(f);
+      if (ciParityGlobs.length > 0 && matchesAnyGlob(f, ciParityGlobs)) {
+        pSet.add(f);
+        markStemCovered(t, f);
+      }
     }
-  }
-  for (const [pf, ownerId] of claimedFloating) {
-    targetAttachedSets.get(ownerId)?.add(pf);
   }
 
   const sourceToTargetIdx = new Map<string, number>();
@@ -303,49 +375,50 @@ export function associateTestsToTargets(opts: {
     ].sort((a, b) => a - b);
     if (matchedIndices.length === 0) continue;
 
+    const markImportCovered = (targetIdx: number) => {
+      const target = targets[targetIdx]!;
+      const cov = coveredSourcesByTarget.get(target.id)!;
+      for (const src of imported) {
+        if (sourceToTargetIdx.get(src) === targetIdx) cov.add(src);
+      }
+    };
     if (floatingSet.has(tf)) {
       if (!claimedFloating.has(tf)) {
         const ownerIdx = matchedIndices[matchedIndices.length - 1]!;
         const owner = targets[ownerIdx]!;
         claimedFloating.set(tf, owner.id);
         targetAttachedSets.get(owner.id)!.add(tf);
-        if (isParityMatch(tf)) targetParitySets.get(owner.id)!.add(tf);
+        if (isParityMatch(tf)) {
+          targetParitySets.get(owner.id)!.add(tf);
+          markImportCovered(ownerIdx);
+        }
       }
       if (existingBase.has(tf) && isParityMatch(tf)) {
-        for (const idx of matchedIndices) targetParitySets.get(targets[idx]!.id)!.add(tf);
+        for (const idx of matchedIndices) {
+          targetParitySets.get(targets[idx]!.id)!.add(tf);
+          markImportCovered(idx);
+        }
       }
     } else if (isParityMatch(tf)) {
-      for (const idx of matchedIndices) targetParitySets.get(targets[idx]!.id)!.add(tf);
-    }
-  }
-
-  // Tier 3: basename / prefix-stem fallback when import analysis found no direct match.
-  const unclaimedFloating = [...floatingSet].filter((tf) => !claimedFloating.has(tf)).sort();
-  const stillUnattached: string[] = [];
-  for (const tf of unclaimedFloating) {
-    const matched = findBestStemTarget(tf, targets);
-    if (matched && matched.score >= 35) {
-      const owner = targets[matched.index]!;
-      claimedFloating.set(tf, owner.id);
-      targetAttachedSets.get(owner.id)!.add(tf);
-      if (isParityMatch(tf)) targetParitySets.get(owner.id)!.add(tf);
-    } else {
-      stillUnattached.push(tf);
-    }
-  }
-
-  // Also allow unchanged CI parity files to stem-match targets that still have zero parity coverage.
-  if (ciParityGlobs.length > 0) {
-    const unchangedParity = allCandidates.filter((tf) => !floatingSet.has(tf) && matchesAnyGlob(tf, ciParityGlobs));
-    for (let i = 0; i < targets.length; i++) {
-      const t = targets[i]!;
-      if (targetParitySets.get(t.id)!.size > 0 || t.sourceFiles.length === 0) continue;
-      for (const tf of unchangedParity) {
-        const best = findBestStemTarget(tf, [t]);
-        if (best && best.score >= 45) targetParitySets.get(t.id)!.add(tf);
+      for (const idx of matchedIndices) {
+        targetParitySets.get(targets[idx]!.id)!.add(tf);
+        markImportCovered(idx);
       }
     }
   }
+
+  const stillUnattached = applyTier3StemFallback({
+    targets,
+    allCandidates,
+    floatingSet,
+    claimedFloating,
+    ciParityGlobs,
+    targetAttachedSets,
+    targetParitySets,
+    coveredSourcesByTarget,
+    isParityMatch,
+    markStemCovered,
+  });
 
   const targetParityFiles = new Map<string, string[]>();
   const targetAttachedFiles = new Map<string, string[]>();
@@ -454,7 +527,7 @@ export function attachTestsToPlannedSlices(opts: {
     cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
     cut_commands: string[];
   }>;
-  memberMap: ReadonlyArray<{ id: string; parity_files?: string[] }>;
+  memberMap: ReadonlyArray<{ id: string; paths?: string[]; parity_files?: string[] }>;
   testGlobs?: readonly string[];
   ciGlobs: readonly string[];
   floatingTests: ReadonlyMap<string, FloatingTestMeta>;
@@ -470,17 +543,32 @@ export function attachTestsToPlannedSlices(opts: {
 
   const targets: TestAttachmentTarget[] = slices.map((s) => {
     const explicit = new Set<string>();
+    const explicitGlobs: string[] = [];
     for (const rawId of s.members) {
       const baseId = rawId.endsWith(':strict') ? rawId.slice(0, -':strict'.length) : rawId;
       const member = memberById.get(baseId);
-      for (const pf of member?.parity_files ?? []) {
-        if (allCiParityFiles.length === 0 || allCiParityFiles.includes(pf) || changedParityFiles.has(pf) || trunkTree.has(pf)) {
-          explicit.add(pf);
-        }
+      const validPfs = (member?.parity_files ?? []).filter(
+        (pf) => allCiParityFiles.length === 0 || allCiParityFiles.includes(pf) || changedParityFiles.has(pf) || trunkTree.has(pf),
+      );
+      if (validPfs.length > 0) {
+        for (const pf of validPfs) explicit.add(pf);
+        if (member?.paths) explicitGlobs.push(...member.paths);
       }
     }
     const sourceFiles = s.files.filter((f) => !matchesAnyGlob(f, testGlobs));
-    return { id: s.id, sourceFiles, explicitParityFiles: [...explicit].sort(), alreadyIncludedFiles: s.files };
+    const explicitCoveredSources =
+      explicitGlobs.length > 0
+        ? sourceFiles.filter((sf) => matchesAnyGlob(sf, explicitGlobs))
+        : explicit.size > 0
+          ? sourceFiles
+          : [];
+    return {
+      id: s.id,
+      sourceFiles,
+      explicitParityFiles: [...explicit].sort(),
+      explicitCoveredSources,
+      alreadyIncludedFiles: s.files,
+    };
   });
 
   const floatingPresent = new Set<string>();
@@ -525,6 +613,23 @@ export function attachTestsToPlannedSlices(opts: {
       s.cut_commands = buildCut(s.files, s.deleted_files);
     }
     s.parity_files = assoc.targetParityFiles.get(s.id) ?? [];
+  }
+
+  // If a later slice references a newly added explicit parity file attached to an earlier slice,
+  // record the slice dependency so cutting slices in order always has the file present on base.
+  const ownerByNewAttached = new Map<string, string>();
+  for (const s of slices) {
+    for (const tf of assoc.targetAttachedFiles.get(s.id) ?? []) {
+      if (!existingInBaseFiles.has(tf)) ownerByNewAttached.set(tf, s.id);
+    }
+  }
+  for (const s of slices) {
+    for (const pf of s.parity_files) {
+      const ownerId = ownerByNewAttached.get(pf);
+      if (ownerId && ownerId !== s.id && !s.depends_on_slices.includes(ownerId)) {
+        s.depends_on_slices = [...s.depends_on_slices, ownerId].sort();
+      }
+    }
   }
 
   const remaining = [...assoc.unattachedFiles, ...floatingDeleted.sort()];

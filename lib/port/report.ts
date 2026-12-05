@@ -117,6 +117,7 @@ export function formatFooter(opts: {
   configSource: string;
   trust: PortTrustMode;
   refs: PortRefs;
+  sanOpts?: { publicSafe?: boolean; repoRoot?: string };
 }): string {
   const parts: string[] = [`PORT: cmd=${opts.command}`, `status=${opts.status}`];
   for (const [k, v] of Object.entries(opts.extras ?? {})) {
@@ -127,7 +128,7 @@ export function formatFooter(opts: {
   parts.push(`base=${opts.refs.base_sha ? opts.refs.base_sha.slice(0, 12) : 'none'}`);
   parts.push(`trunk=${opts.refs.trunk_sha ? opts.refs.trunk_sha.slice(0, 12) : 'none'}`);
   parts.push(`shallow=${opts.refs.shallow ? 'yes' : 'no'}`);
-  return parts.join(' ');
+  return sanitizeText(parts.join(' '), opts.sanOpts);
 }
 
 export function formatErrorFooter(opts: {
@@ -137,6 +138,7 @@ export function formatErrorFooter(opts: {
   configSource: string;
   trust: PortTrustMode;
   refs: PortRefs;
+  sanOpts?: { publicSafe?: boolean; repoRoot?: string };
 }): string {
   return formatFooter({
     command: opts.command,
@@ -145,6 +147,7 @@ export function formatErrorFooter(opts: {
     configSource: opts.configSource,
     trust: opts.trust,
     refs: opts.refs,
+    sanOpts: opts.sanOpts,
   });
 }
 
@@ -156,9 +159,9 @@ export function renderInitConfigText(res: InitConfigResult, opts: { publicSafe?:
   const lines = [`Initialized ${sanitizeText(res.config_path, opts)}`, ''];
   lines.push('Detected / configured fields:');
   for (const e of res.evidence) {
-    lines.push(`- ${e.field} = ${JSON.stringify(e.value)} (evidence: ${sanitizeText(e.evidence, opts)})`);
+    lines.push(`- ${e.field} = ${JSON.stringify(e.value)} (evidence: ${e.evidence})`);
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
 }
 
 export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
@@ -194,10 +197,10 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     lines.push('', `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}):`);
     for (const s of res.slices) {
       lines.push(`- ${s.id}:`);
-      for (const cmd of s.cut_commands) lines.push(`    ${sanitizeText(cmd, opts)}`);
+      for (const cmd of s.cut_commands) lines.push(`    ${cmd}`);
     }
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
 }
 
 export function renderCheckSliceText(res: CheckSliceResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
@@ -220,9 +223,9 @@ export function renderCheckSliceText(res: CheckSliceResult, opts: { publicSafe?:
     }
   }
   if (res.receipt_path) {
-    lines.push(`Receipt: ${sanitizeText(res.receipt_path, opts)} (verified=${Boolean(res.receipt_verified)})`);
+    lines.push(`Receipt: ${res.receipt_path} (verified=${Boolean(res.receipt_verified)})`);
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
 }
 
 export function renderStatusText(res: StatusResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
@@ -234,9 +237,9 @@ export function renderStatusText(res: StatusResult, opts: { publicSafe?: boolean
   ];
   if (res.warnings.length > 0) {
     lines.push('', 'Warnings:');
-    for (const w of res.warnings) lines.push(`- ${sanitizeText(w, opts)}`);
+    for (const w of res.warnings) lines.push(`- ${w}`);
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
 }
 
 export function renderSyncText(res: SyncResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
@@ -259,27 +262,30 @@ export function renderSyncText(res: SyncResult, opts: { publicSafe?: boolean; re
       lines.push(sanitizeText(`- [ADDED] ${row.path} ${row.symbol} ${row.member} ${row.callee} (count=${row.count})`, opts));
     }
     for (const inc of res.gap_diff.increased) {
-      lines.push(sanitizeText(`- [INCREASED +${inc.delta}] ${inc.row.path} ${inc.row.symbol} ${inc.row.member} ${inc.row.callee} (${inc.before} -> ${inc.after})`, opts));
+      lines.push(`- [INCREASED +${inc.delta}] ${inc.row.path} ${inc.row.symbol} ${inc.row.member} ${inc.row.callee} (${inc.before} -> ${inc.after})`);
     }
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
 }
 
 export function renderAuditText(res: AuditResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
   if (res.mode === 'cleanup' && res.cleanup) {
-    return [
-      `Audit Worktree Cleanup:`,
-      `- cleaned: ${res.cleanup.cleaned.length} (${res.cleanup.cleaned.join(', ') || 'none'})`,
-      `- skipped_live: ${res.cleanup.skipped_live.length} (${res.cleanup.skipped_live.join(', ') || 'none'})`,
-      `- skipped_unrelated: ${res.cleanup.skipped_unrelated.length}`,
-    ].join('\n');
+    return sanitizeText(
+      [
+        `Audit Worktree Cleanup:`,
+        `- cleaned: ${res.cleanup.cleaned.length} (${res.cleanup.cleaned.join(', ') || 'none'})`,
+        `- skipped_live: ${res.cleanup.skipped_live.length} (${res.cleanup.skipped_live.join(', ') || 'none'})`,
+        `- skipped_unrelated: ${res.cleanup.skipped_unrelated.length}`,
+      ].join('\n'),
+      opts,
+    );
   }
   if (res.mode === 'list' && res.listed) {
     const lines = [`Frozen Mutant Catalog (${res.listed.length} mutants, sha=${res.catalog_sha.slice(0, 12)}):`];
     for (const m of res.listed) {
-      lines.push(`- ${m.id} [${m.file}]${m.equivalent ? ' (declared_equivalent)' : ''}${m.description ? `: ${sanitizeText(m.description, opts)}` : ''}`);
+      lines.push(`- ${m.id} [${m.file}]${m.equivalent ? ' (declared_equivalent)' : ''}${m.description ? `: ${m.description}` : ''}`);
     }
-    return lines.join('\n');
+    return sanitizeText(lines.join('\n'), opts);
   }
   const lines: string[] = [
     `Mutation Audit (run=${res.run_id}, order=${res.order}, head=${res.head_sha.slice(0, 12)})`,
@@ -287,10 +293,22 @@ export function renderAuditText(res: AuditResult, opts: { publicSafe?: boolean; 
     '',
   ];
   for (const v of res.verdicts) {
-    const extra = v.caught_by ? ` caught_by=${v.caught_by}` : v.detail ? ` (${sanitizeText(v.detail.replace(/\s+/g, ' '), opts).slice(0, 140)})` : '';
+    const extra = v.caught_by ? ` caught_by=${v.caught_by}` : v.detail ? ` (${v.detail.replace(/\s+/g, ' ').slice(0, 140)})` : '';
     lines.push(`- [${v.status.toUpperCase()}] ${v.id} (${v.file}, ${v.duration_ms}ms)${extra}`);
   }
-  return lines.join('\n');
+  return sanitizeText(lines.join('\n'), opts);
+}
+
+export function getPortStateDir(repoRoot: string): string {
+  const stateRoot = resolveStateRoot();
+  fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+  const safeState = assertNoUserSymlinks(stateRoot);
+  const slug = slugFromEnvironment(safeState, repoRoot) || 'unknown';
+  const projectsDir = path.join(safeState, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true, mode: 0o700 });
+  const slugDir = path.join(projectsDir, slug);
+  fs.mkdirSync(slugDir, { recursive: true, mode: 0o700 });
+  return ensurePrivateDirectory(slugDir, 'port');
 }
 
 export function writeRedactedPortErrorLog(

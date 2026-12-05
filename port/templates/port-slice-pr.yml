@@ -42,10 +42,12 @@ jobs:
       - name: Fetch PR head commit as data only
         env:
           GH_FETCH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
-          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/origin/pr-${{ github.event.pull_request.number }}"
-          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -58,11 +60,14 @@ jobs:
           bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
 
       - name: Run static check-slice (zero repo commands)
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
             --ci \
-            --base "origin/${{ github.base_ref }}" \
-            --head "${{ github.event.pull_request.head.sha }}" \
+            --base "origin/${PR_BASE_REF}" \
+            --head "${PR_HEAD_SHA}" \
             --public-safe
 
   slice-parity:
@@ -83,9 +88,10 @@ jobs:
       - name: Fetch base branch
         env:
           GH_FETCH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
-          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -98,11 +104,14 @@ jobs:
           bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
 
       - name: Execute required slice parity tests
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
             --ci \
-            --base "origin/${{ github.base_ref }}" \
-            --head "${{ github.event.pull_request.head.sha }}" \
+            --base "origin/${PR_BASE_REF}" \
+            --head "${PR_HEAD_SHA}" \
             --run-parity \
             --allow-repo-commands \
             --public-safe

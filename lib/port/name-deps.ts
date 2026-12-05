@@ -4,7 +4,13 @@ import type { GitDiffEntry, SliceUnit, TreeEntry } from './types';
 
 const DEFAULT_MAX_BLOB_BYTES = 512 * 1024;
 const BATCH_CHUNK_SIZE = 256;
+const MAX_BATCH_PAYLOAD_BYTES = 24 * 1024 * 1024;
 const NUL_SCAN_BYTES = 8000;
+const TS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 const TS_JS_EXT_RE = /\.(?:[cm]?[tj]s|[tj]sx)$/i;
 const RUST_EXT_RE = /\.rs$/i;
 const TS_RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
@@ -30,36 +36,48 @@ export function readTextBlobsBounded(
       { input: chunk.join('\n') + '\n', timeout: 30_000 },
     );
     if (!checkRes.ok || !checkRes.stdoutBuf) continue;
-    const eligible: string[] = [];
+    const subBatches: string[][] = [];
+    let curBatch: string[] = [];
+    let curBytes = 0;
     for (const line of checkRes.stdoutBuf.toString('utf8').split(/\r?\n/)) {
       const parts = line.trim().split(' ');
       if (parts.length < 3 || parts[1] !== 'blob') continue;
       const size = Number.parseInt(parts[2]!, 10);
-      if (Number.isFinite(size) && size >= 0 && size <= maxBlobBytes) eligible.push(parts[0]!);
+      if (!Number.isFinite(size) || size < 0 || size > maxBlobBytes) continue;
+      const est = size + 128;
+      if (curBatch.length > 0 && curBytes + est > MAX_BATCH_PAYLOAD_BYTES) {
+        subBatches.push(curBatch);
+        curBatch = [];
+        curBytes = 0;
+      }
+      curBatch.push(parts[0]!);
+      curBytes += est;
     }
-    if (eligible.length === 0) continue;
+    if (curBatch.length > 0) subBatches.push(curBatch);
 
-    const batchRes = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
-      input: eligible.join('\n') + '\n',
-      timeout: 60_000,
-    });
-    if (!batchRes.ok || !batchRes.stdoutBuf) continue;
-    const buf = batchRes.stdoutBuf;
-    let offset = 0;
-    while (offset < buf.length) {
-      const nl = buf.indexOf(10, offset);
-      if (nl < 0) break;
-      const hdr = buf.subarray(offset, nl).toString('utf8');
-      offset = nl + 1;
-      const parts = hdr.split(' ');
-      if (parts.length < 3 || parts[1] !== 'blob') break;
-      const oid = parts[0]!;
-      const size = Number.parseInt(parts[2]!, 10);
-      if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) break;
-      const body = buf.subarray(offset, offset + size);
-      offset += size + 1;
-      const scan = body.subarray(0, Math.min(body.length, NUL_SCAN_BYTES));
-      if (!scan.includes(0)) out.set(oid, body.toString('utf8'));
+    for (const sub of subBatches) {
+      const batchRes = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
+        input: sub.join('\n') + '\n',
+        timeout: 60_000,
+      });
+      if (!batchRes.ok || !batchRes.stdoutBuf) continue;
+      const buf = batchRes.stdoutBuf;
+      let offset = 0;
+      while (offset < buf.length) {
+        const nl = buf.indexOf(10, offset);
+        if (nl < 0) break;
+        const hdr = buf.subarray(offset, nl).toString('utf8');
+        offset = nl + 1;
+        const parts = hdr.split(' ');
+        if (parts.length < 3 || parts[1] !== 'blob') break;
+        const oid = parts[0]!;
+        const size = Number.parseInt(parts[2]!, 10);
+        if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) break;
+        const body = buf.subarray(offset, offset + size);
+        offset += size + 1;
+        const scan = body.subarray(0, Math.min(body.length, NUL_SCAN_BYTES));
+        if (!scan.includes(0)) out.set(oid, body.toString('utf8'));
+      }
     }
   }
   return out;
@@ -474,12 +492,13 @@ function extractTsExportMap(cleanSource: string): Map<string, string> {
       const parts = cleaned.split(/\s+as\s+/);
       const localName = parts[0]!.trim();
       const exportedName = (parts[1] ?? localName).trim();
-      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(exportedName)) continue;
+      if (!TS_IDENT_RE.test(exportedName)) continue;
       if (fromSpec) {
         add(exportedName, `reexport:${fromSpec}:${localName}`);
       } else {
+        if (!TS_IDENT_RE.test(localName)) continue;
         const localRe = new RegExp(
-          `(?:^|[;\n])\\s*(?:async\\s+function\\*?|function\\*?|abstract\\s+class|class|interface|type|const\\s+enum|enum|const|let|var)\\s+${localName}\\b`,
+          `(?:^|[;\n])\\s*(?:async\\s+function\\*?|function\\*?|abstract\\s+class|class|interface|type|const\\s+enum|enum|const|let|var)\\s+${escapeRegExp(localName)}(?![A-Za-z0-9_$])`,
         );
         const lm = localRe.exec(cleanSource);
         add(exportedName, lm ? extractBalancedSnippet(cleanSource, lm.index) : m[0]!);
@@ -662,8 +681,8 @@ export function extractNameLevelDiffEdges(opts: {
         if (!changedSyms) continue;
         let hit = imp.names.some((n) => changedSyms.has(n)) || (imp.isDefault && changedSyms.has('default'));
         if (!hit && imp.isNamespace && changedSyms.size > 0) {
-          if (imp.namespaceAlias) {
-            const propRe = new RegExp(`\\b${imp.namespaceAlias}\\.([A-Za-z_$][A-Za-z0-9_$]*)`, 'g');
+          if (imp.namespaceAlias && TS_IDENT_RE.test(imp.namespaceAlias)) {
+            const propRe = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(imp.namespaceAlias)}\\.([A-Za-z_$][A-Za-z0-9_$]*)`, 'g');
             const usedProps = [...clean.matchAll(propRe)].map((pm) => pm[1]!);
             hit = usedProps.length === 0 ? true : usedProps.some((p) => changedSyms.has(p));
           } else {

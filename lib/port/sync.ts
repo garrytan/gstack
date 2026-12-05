@@ -473,6 +473,38 @@ export interface RunSyncOpts {
   maxOutputBytesOverride?: number;
 }
 
+function materializeMergeConflicts(
+  repoRoot: string,
+  trunkName: string,
+  trunkOld: string,
+  baseSha: string,
+): void {
+  if (!isWorkingTreeClean(repoRoot)) {
+    throw new PortError('PORT_DIRTY_WORKTREE', '--materialize-conflicts requires a clean working tree');
+  }
+  const curBranch = symbolicRefShort(repoRoot, 'HEAD');
+  if (curBranch !== trunkName) {
+    throw new PortError('PORT_USAGE', `--materialize-conflicts requires HEAD == ${trunkName} (currently ${curBranch ?? 'detached'})`);
+  }
+  const headOid = revParse(repoRoot, 'HEAD');
+  if (headOid !== trunkOld) {
+    throw new PortError(
+      'PORT_USAGE',
+      `--materialize-conflicts requires HEAD (${headOid.slice(0, 12)}) to match resolved trunk commit ${trunkOld.slice(0, 12)}`,
+    );
+  }
+  const mergeRes = runGit(
+    repoRoot,
+    ['-c', 'rerere.enabled=false', 'merge', '--no-commit', '--no-ff', baseSha],
+    { timeout: 60_000 },
+  );
+  const unmerged = runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U'], { timeout: 10_000 });
+  if (mergeRes.status !== 1 || !unmerged.ok || !unmerged.stdout.trim()) {
+    runGit(repoRoot, ['merge', '--abort'], { timeout: 15_000 });
+    throw new PortError('PORT_ADAPTER_FAILED', `git merge --no-commit failed to materialize conflicts: ${mergeRes.stderr.trim()}`);
+  }
+}
+
 export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
   const { repoRoot, loaded } = opts;
   if (opts.dryRun && opts.materializeConflicts) {
@@ -530,18 +562,7 @@ export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
     const { conflicts } = parseMergeTreeConflicts(mt.stdout, loaded.config.paths);
     let materialized = false;
     if (opts.materializeConflicts) {
-      if (!isWorkingTreeClean(repoRoot)) {
-        throw new PortError('PORT_DIRTY_WORKTREE', '--materialize-conflicts requires a clean working tree');
-      }
-      const curBranch = symbolicRefShort(repoRoot, 'HEAD');
-      if (curBranch !== trunkName) {
-        throw new PortError('PORT_USAGE', `--materialize-conflicts requires HEAD == ${trunkName} (currently ${curBranch ?? 'detached'})`);
-      }
-      const mergeRes = runGit(repoRoot, ['merge', '--no-commit', '--no-ff', loaded.baseSha], { timeout: 60_000 });
-      const unmerged = runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U'], { timeout: 10_000 });
-      if (mergeRes.status !== 1 || !unmerged.ok || !unmerged.stdout.trim()) {
-        throw new PortError('PORT_ADAPTER_FAILED', `git merge --no-commit failed to materialize conflicts: ${mergeRes.stderr.trim()}`);
-      }
+      materializeMergeConflicts(repoRoot, trunkName, trunkOld, loaded.baseSha);
       materialized = true;
     }
     throw new PortError(

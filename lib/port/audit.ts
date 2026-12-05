@@ -2,14 +2,18 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
-import { assertOwnedPath, ensurePrivateDirectory } from '../safe-report-root';
+import { assertOwnedPath } from '../safe-report-root';
 import {
+  buildCacheEnvVars,
+  extractCaughtBy,
   loadMutantsCatalog,
   loadResumeJournal,
   sha256Hex,
   type JournalEntry,
   type JournalHeader,
 } from './audit-catalog';
+
+export { extractCaughtBy };
 import { getPortStateDir, parseParityTestSummary } from './check-slice';
 import {
   assertRepoCommandsAllowed,
@@ -37,21 +41,6 @@ import {
   type MutantVerdict,
 } from './types';
 
-function buildCacheEnvVars(runDir: string, loaded: LoadedPortConfig): Record<string, string> {
-  const mapping = {
-    ...(loaded.config.commands?.build_cache_env ?? {}),
-    ...(loaded.config.audit?.build_cache_env ?? {}),
-  };
-  const out: Record<string, string> = {};
-  if (Object.keys(mapping).length === 0) return out;
-  const cacheBase = ensurePrivateDirectory(runDir, 'build-cache');
-  for (const [envVar, subdir] of Object.entries(mapping)) {
-    const cleanSub = subdir.replace(/[^a-zA-Z0-9._-]/g, '_') || 'cache';
-    out[envVar] = ensurePrivateDirectory(cacheBase, cleanSub);
-  }
-  return out;
-}
-
 function countNonOverlapping(haystack: string, needle: string): number {
   if (!needle) return 0;
   let count = 0;
@@ -63,103 +52,6 @@ function countNonOverlapping(haystack: string, needle: string): number {
     pos = idx + needle.length;
   }
   return count;
-}
-
-const TEST_FILE_TOKEN_RE =
-  /([a-zA-Z0-9_./-]+\.(?:test|spec)\.[a-z0-9]+|[a-zA-Z0-9_./-]+_test\.[a-z0-9]+|(?:[a-zA-Z0-9_./-]+\/)?test_[a-zA-Z0-9_.-]+\.[a-z0-9]+)/;
-
-function normCaughtPath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\.\//, '');
-}
-
-export function extractCaughtBy(redactedText: string): string | undefined {
-  const lines = redactedText.split(/\r?\n/);
-
-  // Pass 1: explicit failing file named directly on a failure line (Jest/Vitest/pytest/Bun/Go).
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    const failLine =
-      /^(?:FAIL|FAILED)\s+(?:[✗×✕✘❯]\s+)?([^\s()[\]:]+\.(?:test|spec)\.[a-z0-9]+|[^\s()[\]:]+_test\.[a-z0-9]+|(?:[^\s()[\]:]+\/)?test_[^\s()[\]:]+\.[a-z0-9]+|[^\s()[\]:]+\.(?:py|rs|go|ts|tsx|js|jsx))(?:::|\s|$)/.exec(
-        line,
-      );
-    if (failLine) return normCaughtPath(failLine[1]!);
-    const symFail =
-      /^[✗×✕✘❯]\s+([^\s()[\]:]+\.(?:test|spec)\.[a-z0-9]+|[^\s()[\]:]+_test\.[a-z0-9]+)(?:::|\s|$)/.exec(line);
-    if (symFail) return normCaughtPath(symFail[1]!);
-    const pyShort = /^([^\s:]+\.py)\s+[.sxf]*[FE][.sxfEF]*(?:\s+\[\s*\d+%\])?$/.exec(line);
-    if (pyShort) return normCaughtPath(pyShort[1]!);
-    const pyTrace = /^([^\s:]+\.py):\d+:\s*(?:AssertionError|E\s|[A-Za-z]+Error\b)/.exec(line);
-    if (pyTrace) return normCaughtPath(pyTrace[1]!);
-    if (/^\(fail\)\b/.test(line)) {
-      const inline = TEST_FILE_TOKEN_RE.exec(line);
-      if (inline) return normCaughtPath(inline[1]!);
-    }
-  }
-
-  // Pass 2: stateful header tracking (Bun file headers + (fail), cargo Running + test result: FAILED).
-  const cargoHeaders: string[] = [];
-  let cargoResultIdx = 0;
-  let currentHeader: string | undefined;
-  let cargoFallbackHeader: string | undefined;
-  let errorUnderHeader: string | undefined;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    const bunHdr = /^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/.exec(line);
-    if (bunHdr) {
-      currentHeader = normCaughtPath(bunHdr[1]!);
-      continue;
-    }
-    const cargoHdr = /^Running\s+(?:unittests\s+)?([^\s()]+\.rs)\b/.exec(line);
-    if (cargoHdr) {
-      const h = normCaughtPath(cargoHdr[1]!);
-      currentHeader = h;
-      cargoHeaders.push(h);
-      continue;
-    }
-    if (/^PASS\s+/.test(line)) {
-      currentHeader = undefined;
-      continue;
-    }
-    const cargoRes = /^test result:\s+(ok|FAILED)\b/i.exec(line);
-    if (cargoRes) {
-      if (cargoRes[1]!.toUpperCase() === 'FAILED') {
-        return cargoHeaders[cargoResultIdx] ?? currentHeader;
-      }
-      cargoResultIdx++;
-      continue;
-    }
-    if (currentHeader) {
-      if (/^(?:\(fail\)\b|[✗×✕✘]\s+)/.test(line)) return currentHeader;
-      if (/^test\s+\S+\s+\.\.\.\s+FAILED\b/.test(line) && !cargoFallbackHeader) {
-        cargoFallbackHeader = currentHeader;
-      }
-      if (!errorUnderHeader && /^(?:error:|AssertionError\b|SyntaxError\b|TypeError\b|ReferenceError\b)/.test(line)) {
-        errorUnderHeader = currentHeader;
-      }
-    }
-  }
-  if (cargoFallbackHeader) return cargoFallbackHeader;
-  if (errorUnderHeader) return errorUnderHeader;
-
-  // Pass 3: error/stack lines naming a test file (excluding PASS/(pass) lines).
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || /^(?:PASS\s+|\(pass\)\b)/.test(line)) continue;
-    if (/(?:at\s+.*?\(|error:|AssertionError|FAILED|\(fail\)|panicked at)/i.test(line)) {
-      const m = TEST_FILE_TOKEN_RE.exec(line);
-      if (m) return normCaughtPath(m[1]!);
-    }
-  }
-
-  // Pass 4: fallback only when output has no pass lines from a structured test runner.
-  const hasPassLines = lines.some((l) => /^(?:PASS\s+|\(pass\)\b)/.test(l.trim()));
-  if (!hasPassLines) {
-    const m = TEST_FILE_TOKEN_RE.exec(redactedText);
-    if (m) return normCaughtPath(m[1]!);
-  }
-  return undefined;
 }
 
 function bumpMtimeForward(filePath: string, minMs: number): void {
@@ -226,6 +118,7 @@ async function runBaselinePreflight(opts: {
 
   const batches = getAuditParityBatches(parityCmd, parityFiles);
   for (const arm of arms) {
+    const executedFiles = new Set<string>();
     for (const batch of batches) {
       const pRes = await runAdapterCommand({
         name: `commands.parity_test_cmd[baseline:${arm}]`,
@@ -248,13 +141,29 @@ async function runBaselinePreflight(opts: {
         throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
       }
       const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw);
-      if (pRes.timedOut || pRes.exitCode !== 0 || summary.executedCases === 0 || summary.failedCases > 0 || summary.skippedCases > 0) {
+      if (
+        pRes.timedOut ||
+        pRes.exitCode !== 0 ||
+        summary.executedCases === 0 ||
+        summary.passedCases === 0 ||
+        summary.passedCases !== summary.executedCases ||
+        summary.failedCases > 0 ||
+        summary.skippedCases > 0
+      ) {
         const failFile = extractCaughtBy(pRes.stderrRedacted + '\n' + pRes.stdoutRedacted) ?? batch[0] ?? 'unknown';
         throw new PortError(
           'PORT_AUDIT_BASELINE_FAILED',
           `baseline parity failed on arm=${arm} file=${failFile}: ${clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 800)}`,
         );
       }
+      for (const f of summary.filesExecuted) executedFiles.add(f);
+    }
+    const missingBaseline = parityFiles.filter((req) => !executedFiles.has(req));
+    if (missingBaseline.length > 0) {
+      throw new PortError(
+        'PORT_AUDIT_BASELINE_FAILED',
+        `baseline parity on arm=${arm} did not execute required file(s): ${missingBaseline.join(', ')}`,
+      );
     }
   }
 }
@@ -307,6 +216,14 @@ function applyMutantToFile(
     return { ok: true, mutatedMtimeMs: fs.statSync(targetPath).mtimeMs };
   }
   if (typeof mutant.patch === 'string') {
+    if (/^(?:deleted file mode|new file mode|old mode 120000|new mode 120000|rename from|copy from)\b/m.test(mutant.patch)) {
+      return { ok: false, detail: 'patch must modify the existing regular file in place (no deletes, creates, renames, or symlinks)' };
+    }
+    const sum = runGit(worktreeDir, ['apply', '--summary', '-'], { input: mutant.patch, timeout: 15_000 });
+    if (!sum.ok) return { ok: false, detail: `patch summary failed: ${sum.stderr.trim().slice(0, 300)}` };
+    if (/^\s*(?:delete mode|create mode|mode change|rename|copy)\b|\b120000\b/m.test(sum.stdout)) {
+      return { ok: false, detail: `patch attempts disallowed file mode/lifecycle change: ${sum.stdout.trim().slice(0, 200)}` };
+    }
     const stat = runGit(worktreeDir, ['apply', '--numstat', '-'], { input: mutant.patch, timeout: 15_000 });
     if (!stat.ok) return { ok: false, detail: `patch numstat failed: ${stat.stderr.trim().slice(0, 300)}` };
     const touched = stat.stdout
@@ -322,8 +239,17 @@ function applyMutantToFile(
     if (!chk.ok) return { ok: false, detail: `patch failed to apply cleanly: ${chk.stderr.trim().slice(0, 300)}` };
     const app = runGit(worktreeDir, ['apply', '-'], { input: mutant.patch, timeout: 15_000 });
     if (!app.ok) return { ok: false, detail: `patch apply failed: ${app.stderr.trim().slice(0, 300)}` };
+    let lst: fs.Stats;
+    try {
+      lst = fs.lstatSync(targetPath);
+    } catch {
+      return { ok: false, detail: `patch removed target file "${expectedPath}"` };
+    }
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      return { ok: false, detail: `patch replaced "${expectedPath}" with a non-regular file or symlink` };
+    }
     bumpMtimeForward(targetPath, origMtimeMs + 2000);
-    return { ok: true, mutatedMtimeMs: fs.statSync(targetPath).mtimeMs };
+    return { ok: true, mutatedMtimeMs: fs.lstatSync(targetPath).mtimeMs };
   }
   return { ok: false, detail: 'mutant declares neither find nor patch' };
 }
@@ -339,14 +265,15 @@ function classifyMutantParityResult(
   if (pRes.outputCapExceeded) {
     throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
   }
+  const safeFile = redactCompleteOutput(mutant.file, false);
   if (pRes.timedOut) {
-    return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
+    return { id: mutant.id, file: safeFile, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
   }
   const sigKind = classifySignalExit(pRes.exitCode, pRes.signalCode);
   if (sigKind === 'infra') {
     return {
       id: mutant.id,
-      file: mutant.file,
+      file: safeFile,
       status: 'unbuildable',
       duration_ms: Date.now() - startedAt,
       exit_code: pRes.exitCode,
@@ -357,7 +284,7 @@ function classifyMutantParityResult(
     const sigLabel = pRes.signalCode ?? `exit-${pRes.exitCode}`;
     return {
       id: mutant.id,
-      file: mutant.file,
+      file: safeFile,
       status: 'caught',
       duration_ms: Date.now() - startedAt,
       exit_code: pRes.exitCode,
@@ -369,32 +296,38 @@ function classifyMutantParityResult(
     const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
     const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
     const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
+    const zeroTestsCollected =
+      /\b(?:collected\s+0\s+items|no\s+tests?\s+ran|ran\s+0\s+tests?|0\s+tests?\s+ran|running\s+0\s+tests?)\b|\[no\s+test\s+files\]/i.test(
+        combined,
+      ) ||
+      (pRes.exitCode === 5 && summary.failedCases === 0 && !ranAnyTest);
     const runnerInfraError = /\b(?:ENOENT|EACCES|command not found|unknown option|unrecognized option|invalid option|Cannot find module|ModuleNotFoundError|No such file or directory)\b/i.test(combined);
     if (
       !summary.structured &&
-      !ranAnyTest &&
-      ((!loaded.config.commands?.build_cmd && isCompileFailureOutput(combined)) || runnerInfraError)
+      ((!ranAnyTest && (isCompileFailureOutput(combined) || runnerInfraError)) ||
+        (summary.failedCases === 0 && zeroTestsCollected))
     ) {
       return {
         id: mutant.id,
-        file: mutant.file,
+        file: safeFile,
         status: 'unbuildable',
         duration_ms: Date.now() - startedAt,
         exit_code: pRes.exitCode,
         detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
       };
     }
+    const caughtBy = extractCaughtBy(combined);
     return {
       id: mutant.id,
-      file: mutant.file,
+      file: safeFile,
       status: 'caught',
       duration_ms: Date.now() - startedAt,
       exit_code: pRes.exitCode,
-      caught_by: extractCaughtBy(combined),
+      caught_by: caughtBy ? redactCompleteOutput(caughtBy, false) : undefined,
       detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
     };
   }
-  return { id: mutant.id, file: mutant.file, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
+  return { id: mutant.id, file: safeFile, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
 }
 
 async function evaluateSingleMutant(opts: {
@@ -409,17 +342,18 @@ async function evaluateSingleMutant(opts: {
 }): Promise<MutantVerdict> {
   const { mutant, worktreeDir, loaded, parityFiles, defaultArm, cacheEnv, allowRepoCommands, maxOutputBytes } = opts;
   const startedAt = Date.now();
+  const safeFile = redactCompleteOutput(mutant.file, false);
   if (mutant.equivalent) {
-    return { id: mutant.id, file: mutant.file, status: 'declared_equivalent', duration_ms: 0, detail: mutant.equivalent_reason };
+    return { id: mutant.id, file: safeFile, status: 'declared_equivalent', duration_ms: 0, detail: mutant.equivalent_reason };
   }
   let targetPath: string;
   try {
     targetPath = assertOwnedPath(worktreeDir, mutant.file);
   } catch (err) {
-    return { id: mutant.id, file: mutant.file, status: 'stale', duration_ms: Date.now() - startedAt, detail: `unsafe target path: ${(err as Error).message}` };
+    return { id: mutant.id, file: safeFile, status: 'stale', duration_ms: Date.now() - startedAt, detail: `unsafe target path: ${redactCompleteOutput((err as Error).message, false)}` };
   }
   if (!fs.existsSync(targetPath)) {
-    return { id: mutant.id, file: mutant.file, status: 'stale', duration_ms: Date.now() - startedAt, detail: `target file missing: ${mutant.file}` };
+    return { id: mutant.id, file: safeFile, status: 'stale', duration_ms: Date.now() - startedAt, detail: `target file missing: ${safeFile}` };
   }
 
   const origBytes = fs.readFileSync(targetPath);
@@ -435,7 +369,7 @@ async function evaluateSingleMutant(opts: {
   try {
     const applied = applyMutantToFile(mutant, worktreeDir, targetPath, origBytes, origStat.mtimeMs);
     if (!applied.ok) {
-      return { id: mutant.id, file: mutant.file, status: 'stale', duration_ms: Date.now() - startedAt, detail: applied.detail };
+      return { id: mutant.id, file: safeFile, status: 'stale', duration_ms: Date.now() - startedAt, detail: redactCompleteOutput(applied.detail, false) };
     }
     mutatedMtimeMs = applied.mutatedMtimeMs;
 
@@ -457,12 +391,12 @@ async function evaluateSingleMutant(opts: {
         throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `build_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
       }
       if (bRes.timedOut) {
-        return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'build timed out' };
+        return { id: mutant.id, file: safeFile, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'build timed out' };
       }
       if (bRes.exitCode !== 0) {
         return {
           id: mutant.id,
-          file: mutant.file,
+          file: safeFile,
           status: 'unbuildable',
           duration_ms: Date.now() - startedAt,
           exit_code: bRes.exitCode,
@@ -472,7 +406,7 @@ async function evaluateSingleMutant(opts: {
     }
 
     const paritySpec = loaded.config.commands!.parity_test_cmd!;
-    let finalVerdict: MutantVerdict = { id: mutant.id, file: mutant.file, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
+    let finalVerdict: MutantVerdict = { id: mutant.id, file: safeFile, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
     for (const batch of getAuditParityBatches(paritySpec, parityFiles)) {
       const pRes = await runAdapterCommand({
         name: `commands.parity_test_cmd[${mutant.id}]`,
@@ -497,9 +431,10 @@ async function evaluateSingleMutant(opts: {
     }
     return finalVerdict;
   } finally {
-    if (typeof mutant.patch === 'string') {
-      runGit(worktreeDir, ['checkout', '--', '.'], { timeout: 15_000 });
-      runGit(worktreeDir, ['clean', '-fdq'], { timeout: 15_000 });
+    try {
+      if (fs.lstatSync(targetPath).isSymbolicLink()) fs.unlinkSync(targetPath);
+    } catch {
+      // File may have been removed before restore.
     }
     fs.writeFileSync(targetPath, origBytes);
     bumpMtimeForward(targetPath, mutatedMtimeMs + 2000);
@@ -695,7 +630,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
         total: selected.length,
         reachable: selected.filter((m) => !m.equivalent).length,
         declared_equivalent: selected.filter((m) => m.equivalent).length,
-        listed: selected.map((m) => ({ id: m.id, file: m.file, equivalent: Boolean(m.equivalent), description: m.description })),
+        listed: selected.map((m) => ({ id: m.id, file: redactCompleteOutput(m.file, false), equivalent: Boolean(m.equivalent), description: m.description })),
       });
     }
     assertSafeCandidateCiEvent();

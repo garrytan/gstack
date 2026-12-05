@@ -382,19 +382,21 @@ export function resolveLimits(limits?: PortLimitsConfig): ResolvedLimits {
 
 function readWorktreeConfig(repoRoot: string, configPath?: string): { path: string; text: string } | null {
   let target: string;
+  let bounded: ReturnType<typeof readRegularFileBounded>;
   try {
     const safeRoot = assertSafeReportRoot(repoRoot);
     target = configPath
       ? assertOwnedPath(safeRoot, path.isAbsolute(configPath) ? configPath : path.join(safeRoot, configPath))
       : assertOwnedPath(safeRoot, DEFAULT_CONFIG_REL_PATH);
+    if (!fs.existsSync(target)) return null;
+    bounded = readRegularFileBounded(target, MAX_CONFIG_BYTES);
   } catch (err) {
+    if (err instanceof PortError) throw err;
     if (err instanceof SafeReportRootError) {
       throw new PortError('PORT_UNSAFE_PATH', err.message);
     }
     throw new PortError('PORT_UNSAFE_PATH', (err as Error).message);
   }
-  if (!fs.existsSync(target)) return null;
-  const bounded = readRegularFileBounded(target, MAX_CONFIG_BYTES);
   if (bounded.oversize) {
     throw new PortError('PORT_CONFIG_INVALID', `config file ${target} exceeds ${MAX_CONFIG_BYTES} bytes`);
   }
@@ -459,7 +461,7 @@ function loadMemberMapExternal(
   trust: PortTrustMode,
   baseRef: string,
   sourcePrefix: string,
-): MemberMapEntry[] {
+): { members: MemberMapEntry[]; rawText: string } {
   if (path.isAbsolute(relPath) || relPath.split(/[\\/]/).includes('..')) {
     throw new PortError('PORT_UNSAFE_PATH', `member_map_file "${relPath}" must be a safe repo-relative path`);
   }
@@ -495,7 +497,7 @@ function loadMemberMapExternal(
     cfgInvalid('/member_map_file', `invalid JSON: ${(err as Error).message}`, src);
   }
   const arr = Array.isArray(parsed) ? parsed : (parsed as Record<string, unknown>)?.members;
-  return validateMemberMap(arr, '/member_map_file', src);
+  return { members: validateMemberMap(arr, '/member_map_file', src), rawText };
 }
 
 function resolveTrunkRef(
@@ -531,23 +533,28 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     throw new PortError('PORT_USAGE', '--config <path> is refused in CI mode (config must load from --base)');
   }
 
-  const worktreeCfg = readWorktreeConfig(opts.repoRoot, opts.configPath);
+  const allowWorktreePeek = !effectiveCi && opts.trust !== 'base';
+  let worktreeCfg: { path: string; text: string } | null = null;
+  let worktreeReadErr: unknown = null;
   let wtPeekBase: string | undefined;
-  if (worktreeCfg && !effectiveCi && opts.trust !== 'base') {
+  if (allowWorktreePeek) {
     try {
-      const parsed = JSON.parse(worktreeCfg.text) as Record<string, unknown>;
-      if (typeof parsed?.base_branch === 'string' && parsed.base_branch.trim()) {
-        wtPeekBase = parsed.base_branch.trim();
+      worktreeCfg = readWorktreeConfig(opts.repoRoot, opts.configPath);
+      if (worktreeCfg) {
+        const parsed = JSON.parse(worktreeCfg.text) as Record<string, unknown>;
+        if (typeof parsed?.base_branch === 'string' && parsed.base_branch.trim()) {
+          wtPeekBase = parsed.base_branch.trim();
+        }
       }
-    } catch {
-      // Full validation runs below.
+    } catch (err) {
+      worktreeReadErr = err;
     }
   }
 
   const rawBaseRef = resolveBaseRefPrecedence(opts.repoRoot, {
     explicitBase: opts.base,
     worktreeBaseBranch: wtPeekBase,
-    allowWorktreeBase: !effectiveCi && opts.trust !== 'base',
+    allowWorktreeBase: allowWorktreePeek,
     env,
   });
   const baseResolved = resolveRefWithOriginFallback(opts.repoRoot, rawBaseRef);
@@ -557,12 +564,18 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const baseBlob = readBaseBlob(opts.repoRoot, baseSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
 
   const effectiveTrust: PortTrustMode =
-    opts.trust ?? (effectiveCi || baseBlob.found ? 'base' : 'worktree');
+    opts.trust ?? (effectiveCi ? 'base' : opts.configPath ? 'worktree' : baseBlob.found ? 'base' : 'worktree');
   const warnings: string[] = [];
 
   if (effectiveTrust === 'base' && !baseBlob.found) {
-    let bootText = worktreeCfg?.text ?? null;
+    let bootText: string | null = null;
     let bootSource = 'worktree-bootstrap';
+    if (!effectiveCi && !worktreeCfg && !worktreeReadErr) {
+      try { worktreeCfg = readWorktreeConfig(opts.repoRoot, opts.configPath); } catch (err) { worktreeReadErr = err; }
+    }
+    if (!effectiveCi && worktreeCfg) {
+      bootText = worktreeCfg.text;
+    }
     if (!bootText && opts.head) {
       const headSha = revParseOptional(opts.repoRoot, opts.head);
       const headBlob = headSha ? readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES) : { found: false as const };
@@ -571,7 +584,16 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
         bootSource = `head-bootstrap@${headSha!.slice(0, 12)}`;
       }
     }
+    if (!bootText && effectiveCi) {
+      try {
+        const wtBoot = readWorktreeConfig(opts.repoRoot, opts.configPath);
+        if (wtBoot) bootText = wtBoot.text;
+      } catch {
+        // Ignore untrusted worktree errors during CI bootstrap fallback.
+      }
+    }
     if (!bootText) {
+      if (worktreeReadErr) throw worktreeReadErr;
       throw new PortError('PORT_CONFIG_INVALID', `no ${DEFAULT_CONFIG_REL_PATH} found at ${baseRef} or in worktree; run gstack-port init-config --detect`);
     }
     const config = parseAndValidateConfig(bootText, bootSource);
@@ -589,12 +611,19 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   if (effectiveTrust === 'base' && baseBlob.found) {
     rawText = baseBlob.content;
     configSource = `base@${baseSha.slice(0, 12)}`;
-    if (worktreeCfg && worktreeCfg.text !== baseBlob.content) {
-      warnings.push(
-        `worktree ${DEFAULT_CONFIG_REL_PATH} differs from ${configSource}; using base config (pass --trust worktree locally to test unmerged config changes)`,
-      );
+    if (!effectiveCi) {
+      if (!worktreeCfg && !worktreeReadErr) {
+        try { worktreeCfg = readWorktreeConfig(opts.repoRoot, opts.configPath); } catch { /* ignore untrusted worktree in base mode */ }
+      }
+      if (worktreeCfg && worktreeCfg.text !== baseBlob.content) {
+        warnings.push(
+          `worktree ${DEFAULT_CONFIG_REL_PATH} differs from ${configSource}; using base config (pass --trust worktree locally to test unmerged config changes)`,
+        );
+      }
     }
   } else {
+    if (worktreeReadErr) throw worktreeReadErr;
+    if (!worktreeCfg) worktreeCfg = readWorktreeConfig(opts.repoRoot, opts.configPath);
     if (!worktreeCfg) {
       throw new PortError(
         'PORT_CONFIG_INVALID',
@@ -607,20 +636,25 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
 
   const config = parseAndValidateConfig(rawText, configSource);
   if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
-  const memberMap = config.member_map
-    ? config.member_map
-    : config.member_map_file
-      ? loadMemberMapExternal(opts.repoRoot, config.member_map_file, effectiveTrust, baseSha, configSource)
-      : [];
+  let memberMap: MemberMapEntry[] = [];
+  let memberMapRaw: string | null = null;
+  if (config.member_map) {
+    memberMap = config.member_map;
+  } else if (config.member_map_file) {
+    const ext = loadMemberMapExternal(opts.repoRoot, config.member_map_file, effectiveTrust, baseSha, configSource);
+    memberMap = ext.members;
+    memberMapRaw = ext.rawText;
+  }
 
   const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
+  const configSha = memberMapRaw !== null ? sha256Hex(`${rawText}\0member_map_file\0${memberMapRaw}`) : sha256Hex(rawText);
   return {
     mode: 'normal',
     config,
     limits: resolveLimits(config.limits),
     memberMap,
     configSource,
-    configSha: sha256Hex(rawText),
+    configSha,
     trust: effectiveTrust,
     effectiveCi,
     baseRef,

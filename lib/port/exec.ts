@@ -189,6 +189,27 @@ function isBunExecutable(bin: string): boolean {
  *   is present, preserve that explicit base --config while STILL passing --no-env-file.
  * - Otherwise inject bunIsolationArgs() (--no-env-file + --config=<empty>).
  */
+function isBunConfigFlag(arg: string): 'exact' | 'eq' | null {
+  if (arg === '--config' || arg === '-c') return 'exact';
+  if (arg.startsWith('--config=') || arg.startsWith('-c=')) return 'eq';
+  return null;
+}
+
+function isBunEnvFileFlag(arg: string): 'exact' | 'eq' | null {
+  if (arg === '--env-file') return 'exact';
+  if (arg.startsWith('--env-file=')) return 'eq';
+  return null;
+}
+
+function specDeclaresBunConfig(specArgv: readonly string[]): boolean {
+  for (let i = 1; i < specArgv.length; i++) {
+    const a = specArgv[i]!;
+    if (a === '--') break;
+    if (isBunConfigFlag(a)) return true;
+  }
+  return false;
+}
+
 export function enforceBunIsolation(
   argv: readonly string[],
   spec: CommandSpec,
@@ -197,26 +218,42 @@ export function enforceBunIsolation(
   if (argv.length === 0 || !isBunExecutable(argv[0]!)) return [...argv];
   const [bin, ...rest] = argv;
   const iso = bunIsolationArgs();
-  const hasNoEnvFile = rest.includes('--no-env-file');
-  const existingConfigIdx = rest.findIndex((a) => a === '--config' || a.startsWith('--config='));
-  const cleaned = [...rest];
+  const cleaned: string[] = [];
+  let pastDoubleDash = false;
 
-  if (configProvenance !== 'base' && existingConfigIdx >= 0) {
-    if (cleaned[existingConfigIdx] === '--config') {
-      cleaned.splice(existingConfigIdx, 2);
-    } else {
-      cleaned.splice(existingConfigIdx, 1);
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (!pastDoubleDash && a === '--') {
+      pastDoubleDash = true;
+      cleaned.push(a);
+      continue;
     }
+    if (!pastDoubleDash) {
+      const envFlag = isBunEnvFileFlag(a);
+      if (envFlag) {
+        if (envFlag === 'exact' && i + 1 < rest.length) i++;
+        continue;
+      }
+      if (configProvenance !== 'base') {
+        const cfgFlag = isBunConfigFlag(a);
+        if (cfgFlag) {
+          if (cfgFlag === 'exact' && i + 1 < rest.length) i++;
+          continue;
+        }
+      }
+      if (cleaned.length === 0 && a === '--no-env-file') {
+        continue;
+      }
+    }
+    cleaned.push(a);
   }
 
-  const hasBaseConfig =
-    configProvenance === 'base' &&
-    (Boolean(spec.bun_config) || cleaned.some((a) => a === '--config' || a.startsWith('--config=')));
+  const baseDeclaredConfig = configProvenance === 'base' && specDeclaresBunConfig(spec.argv);
+  const hasBaseConfig = configProvenance === 'base' && (Boolean(spec.bun_config) || baseDeclaredConfig);
 
-  const prefix: string[] = [];
-  if (!hasNoEnvFile) prefix.push(iso[0]!);
+  const prefix: string[] = [iso[0]!];
   if (hasBaseConfig) {
-    if (spec.bun_config && !cleaned.some((a) => a === '--config' || a.startsWith('--config='))) {
+    if (spec.bun_config && !baseDeclaredConfig) {
       prefix.push(`--config=${spec.bun_config}`);
     }
   } else {
@@ -233,13 +270,16 @@ export function expandCommandArgv(
   for (const token of argv) {
     const exactMatch = /^\{([a-zA-Z0-9_]+)\}$/.exec(token);
     if (exactMatch) {
-      const val = vars[exactMatch[1]!];
+      const key = exactMatch[1]!;
+      const val = vars[key];
+      const safeFile = (s: string) =>
+        (key === 'file' || key === 'files') && s.startsWith('-') ? `./${s}` : s;
       if (Array.isArray(val)) {
-        out.push(...val);
+        out.push(...val.map(safeFile));
         continue;
       }
       if (typeof val === 'string') {
-        out.push(val);
+        out.push(safeFile(val));
         continue;
       }
     }

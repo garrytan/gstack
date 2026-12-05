@@ -327,11 +327,17 @@ function parseNumstatZ(raw: string): Map<string, { added: number; deleted: numbe
   return map;
 }
 
-export function countBlobLines(repoRoot: string, oid: string): number {
+export function countBlobLines(repoRoot: string, oid: string): number | null {
   if (!oid || /^0+$/.test(oid)) return 0;
+  const sz = runGit(repoRoot, ['cat-file', '-s', oid], { timeout: 10_000 });
+  if (!sz.ok) return null;
+  const bytes = Number.parseInt(sz.stdout.trim(), 10);
+  if (!Number.isFinite(bytes) || bytes < 0 || bytes > GIT_MAX_BUFFER) return null;
+  if (bytes === 0) return 0;
   const r = runGitBuffer(repoRoot, ['cat-file', 'blob', oid], { timeout: 15_000 });
-  if (!r.ok || !r.stdoutBuf || r.stdoutBuf.length === 0) return 0;
-  if (bufferHasNul(r.stdoutBuf)) return 0;
+  if (!r.ok || !r.stdoutBuf) return null;
+  if (r.stdoutBuf.length === 0) return 0;
+  if (bufferHasNul(r.stdoutBuf)) return null;
   let lines = 0;
   for (let i = 0; i < r.stdoutBuf.length; i++) {
     if (r.stdoutBuf[i] === 10) lines++;
@@ -523,7 +529,9 @@ export interface WorktreeInfo {
 
 export function listWorktrees(repoRoot: string): WorktreeInfo[] {
   const r = runGit(repoRoot, ['worktree', 'list', '--porcelain'], { timeout: 15_000 });
-  if (!r.ok) return [];
+  if (!r.ok) {
+    throw new PortError('PORT_ADAPTER_FAILED', `git worktree list failed: ${r.stderr.trim() || 'exit ' + r.status}`);
+  }
   const out: WorktreeInfo[] = [];
   let cur: WorktreeInfo | null = null;
   for (const line of r.stdout.split(/\r?\n/)) {
@@ -564,7 +572,7 @@ export function createPrivateWorktree(
   repoRoot: string,
   parentBaseDir: string,
   commitOid: string,
-  kind: 'check-slice' | 'sync' | 'audit',
+  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps',
   runId = crypto.randomBytes(6).toString('hex'),
 ): PrivateWorktreeHandle {
   const gitCommonDir = getGitCommonDir(repoRoot);
@@ -763,7 +771,14 @@ export function globMatch(filePath: string, pattern: string): boolean {
   const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
   const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
   if (normPat.endsWith('/')) {
-    return normFile.startsWith(normPat);
+    if (!/[*?[{]/.test(normPat)) return normFile.startsWith(normPat);
+    const expanded = `${normPat}**`;
+    let re = globCache.get(expanded);
+    if (!re) {
+      re = globToRegExp(expanded);
+      globCache.set(expanded, re);
+    }
+    return re.test(normFile);
   }
   let re = globCache.get(normPat);
   if (!re) {

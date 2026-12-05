@@ -1,19 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { slugFromEnvironment } from '../bin-context';
 import { atomicWriteSync } from '../fs-atomic';
 import {
   SafeReportRootError,
   assertNoUserSymlinks,
-  ensurePrivateDirectory,
   readRegularFileBounded,
 } from '../safe-report-root';
-import { resolveStateRoot } from '../state-root';
 import {
   assertAdapterSucceeded,
   assertRepoCommandsAllowed,
   assertSafeCandidateCiEvent,
   clipRedactedTail,
+  redactCompleteOutput,
   registerCleanupHook,
   resolveMaxOutputBytes,
   runAdapterCommand,
@@ -30,8 +28,12 @@ import {
   revParseTree,
   runGit,
 } from './git';
+import { parseParityTestSummary } from './parity-summary';
 import { classifyDiffEntry } from './plan';
+import { getPortStateDir } from './report';
 import { associateTestsToTargets } from './test-attach';
+
+export { getPortStateDir, parseParityTestSummary };
 import {
   PortError,
   type CheckSliceResult,
@@ -44,26 +46,21 @@ import {
 
 const MAX_RECEIPT_BYTES = 128 * 1024;
 
-export function getPortStateDir(repoRoot: string): string {
-  const stateRoot = resolveStateRoot();
-  fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
-  const safeState = assertNoUserSymlinks(stateRoot);
-  const slug = slugFromEnvironment(safeState, repoRoot) || 'unknown';
-  const projectsDir = path.join(safeState, 'projects');
-  fs.mkdirSync(projectsDir, { recursive: true, mode: 0o700 });
-  const slugDir = path.join(projectsDir, slug);
-  fs.mkdirSync(slugDir, { recursive: true, mode: 0o700 });
-  return ensurePrivateDirectory(slugDir, 'port');
-}
-
 export function receiptPathForTree(repoRoot: string, treeOid: string): string {
   return path.join(getPortStateDir(repoRoot), `slice-receipt-${treeOid}.json`);
 }
 
-function assertReceiptNotTrackedInHead(repoRoot: string, headSha: string, receiptPath: string): void {
-  const absReceipt = path.resolve(receiptPath);
-  const realRoot = fs.realpathSync(repoRoot);
-  const rel = path.relative(realRoot, absReceipt);
+function assertReceiptNotTrackedInHead(
+  repoRoot: string,
+  headSha: string,
+  safeReceiptPath: string,
+  headTree?: ReadonlyMap<string, TreeEntry>,
+): void {
+  const realRoot = fs.realpathSync.native(repoRoot);
+  const realReceipt = fs.existsSync(safeReceiptPath)
+    ? fs.realpathSync.native(safeReceiptPath)
+    : path.resolve(safeReceiptPath);
+  const rel = path.relative(realRoot, realReceipt);
   if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
     const posixRel = rel.split(path.sep).join('/');
     const ls = runGit(repoRoot, ['ls-tree', headSha, '--', posixRel], { timeout: 10_000 });
@@ -73,197 +70,18 @@ function assertReceiptNotTrackedInHead(repoRoot: string, headSha: string, receip
         `receipt "${posixRel}" is tracked inside candidate commit ${headSha.slice(0, 12)}`,
       );
     }
-  }
-}
-
-function extractStructuredReport(text: string): Record<string, unknown> | null {
-  if (text.startsWith('{') && text.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch {
-      // Not pure JSON.
-    }
-  }
-  const lines = text.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!.trim();
-    const idx = line.indexOf('PORT_PARITY_REPORT:');
-    if (idx >= 0) {
-      try {
-        const parsed = JSON.parse(line.slice(idx + 'PORT_PARITY_REPORT:'.length).trim());
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-      } catch {
-        // Ignore malformed marker.
+    if (headTree && (process.platform === 'darwin' || process.platform === 'win32')) {
+      const lower = posixRel.toLowerCase();
+      for (const p of headTree.keys()) {
+        if (p.toLowerCase() === lower) {
+          throw new PortError(
+            'PORT_UNTRUSTED_RECEIPT',
+            `receipt "${p}" is tracked inside candidate commit ${headSha.slice(0, 12)}`,
+          );
+        }
       }
     }
   }
-  return null;
-}
-
-function parsePlainTextCounts(
-  text: string,
-  resolvedFiles: string[],
-): {
-  filesExecuted: string[];
-  executedCases: number;
-  passedCases: number;
-  skippedCases: number;
-  failedCases: number;
-  structured: false;
-} | null {
-  const cargoMatches = [...text.matchAll(/^test result:\s+\S+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored/gim)];
-  if (cargoMatches.length > 0) {
-    let passed = 0;
-    let failed = 0;
-    let skipped = 0;
-    for (const m of cargoMatches) {
-      passed += Number.parseInt(m[1]!, 10);
-      failed += Number.parseInt(m[2]!, 10);
-      skipped += Number.parseInt(m[3]!, 10);
-    }
-    return { filesExecuted: resolvedFiles, executedCases: passed + skipped + failed, passedCases: passed, skippedCases: skipped, failedCases: failed, structured: false };
-  }
-  const summaryLines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(
-      (l) =>
-        !/^(?:\((?:pass|fail|skip)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(l) &&
-        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|fail(?:ed|ing)?)|tests?:\s+|=+\s+.*\d+\s+(?:passed|failed|skipped))/i.test(l)),
-    );
-  const countScope = summaryLines.length > 0 ? summaryLines.join('\n') : text;
-  const passMatches = [...countScope.matchAll(/\b(\d+)\s+pass(?:ed|ing)?\b/gi)];
-  const skipMatches = [...countScope.matchAll(/\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending)\b/gi)];
-  const failMatches = [...countScope.matchAll(/\b(\d+)\s+fail(?:ed|ing)?\b/gi)];
-  if (passMatches.length === 0 && skipMatches.length === 0 && failMatches.length === 0) return null;
-  const passed = passMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
-  const skipped = skipMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
-  const failed = failMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
-  return { filesExecuted: resolvedFiles, executedCases: passed + skipped + failed, passedCases: passed, skippedCases: skipped, failedCases: failed, structured: false };
-}
-
-export function parseParityTestSummary(
-  stdoutRaw: Buffer,
-  exitCode: number | null,
-  requestedFiles: readonly string[],
-  stderrRaw?: Buffer,
-): {
-  filesExecuted: string[];
-  executedCases: number;
-  passedCases: number;
-  skippedCases: number;
-  failedCases: number;
-  structured: boolean;
-} {
-  const stdoutText = stdoutRaw.toString('utf8').trim();
-  const stderrText = stderrRaw ? stderrRaw.toString('utf8').trim() : '';
-  const jsonObj = extractStructuredReport(stdoutText) ?? (stderrText ? extractStructuredReport(stderrText) : null);
-  if (jsonObj) {
-    const filesExecuted = Array.isArray(jsonObj.files_executed)
-      ? jsonObj.files_executed.map((x) => String(x))
-      : requestedFiles.length <= 1
-        ? [...requestedFiles]
-        : [];
-    const passed = Number(jsonObj.passed_cases ?? jsonObj.passed ?? 0);
-    const skipped = Number(jsonObj.skipped_cases ?? jsonObj.skipped ?? 0);
-    const failed = Number(jsonObj.failed_cases ?? jsonObj.failed ?? 0);
-    const executed = Number(jsonObj.executed_cases ?? jsonObj.executed ?? passed + skipped + failed);
-    return {
-      filesExecuted,
-      executedCases: Number.isFinite(executed) ? executed : 0,
-      passedCases: Number.isFinite(passed) ? passed : 0,
-      skippedCases: Number.isFinite(skipped) ? skipped : 0,
-      failedCases: Number.isFinite(failed) ? failed : 0,
-      structured: true,
-    };
-  }
-
-  const text = stderrText ? `${stdoutText}\n${stderrText}`.trim() : stdoutText;
-  const normHeader = (s: string) => s.replace(/\\/g, '/').replace(/^\.\//, '');
-  const fileHeaders = [
-    ...[...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):\r?$/gim)].map((m) => normHeader(m[1]!)),
-    ...[...text.matchAll(/^(?:PASS|FAIL)\s+([^\s()]+\.[a-z0-9]+)(?:\s|$)/gm)].map((m) => normHeader(m[1]!)),
-    ...[...text.matchAll(/^\s*Running\s+(?:unittests\s+)?([^\s()]+\.rs)\b/gm)].map((m) => normHeader(m[1]!)),
-    ...[...text.matchAll(/^([^\s:]+\.py)::/gm)].map((m) => normHeader(m[1]!)),
-  ];
-  const resolvedFiles =
-    fileHeaders.length > 0 ? [...new Set(fileHeaders)] : requestedFiles.length <= 1 ? [...requestedFiles] : [];
-
-  const counted = parsePlainTextCounts(text, resolvedFiles);
-  if (counted) return counted;
-
-  const goVerbosePass = [...text.matchAll(/^---\s+PASS:\s+\S+/gm)].length;
-  const goVerboseSkip = [...text.matchAll(/^---\s+SKIP:\s+\S+/gm)].length;
-  const goVerboseFail = [...text.matchAll(/^---\s+FAIL:\s+\S+/gm)].length;
-  if (goVerbosePass + goVerboseSkip + goVerboseFail > 0) {
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: goVerbosePass + goVerboseSkip + goVerboseFail,
-      passedCases: goVerbosePass,
-      skippedCases: goVerboseSkip,
-      failedCases: goVerboseFail,
-      structured: false,
-    };
-  }
-
-  if (/\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i.test(text)) {
-    return {
-      filesExecuted: [...requestedFiles],
-      executedCases: 0,
-      passedCases: 0,
-      skippedCases: 0,
-      failedCases: 0,
-      structured: false,
-    };
-  }
-
-  const goPkgOk = [...text.matchAll(/^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/gm)].length;
-  const goPkgFail = [...text.matchAll(/^FAIL\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])?/gm)].length;
-  if (goPkgOk > 0 || (exitCode !== 0 && goPkgFail > 0 && !/\[build failed\]/.test(text))) {
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: goPkgOk + goPkgFail,
-      passedCases: goPkgOk,
-      skippedCases: 0,
-      failedCases: goPkgFail,
-      structured: false,
-    };
-  }
-
-  const ranMatch = /\bran\s+(\d+)\s+tests?\b/i.exec(text);
-  if (ranMatch) {
-    const count = Number.parseInt(ranMatch[1]!, 10);
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: count,
-      passedCases: exitCode === 0 ? count : 0,
-      skippedCases: 0,
-      failedCases: exitCode === 0 ? 0 : count,
-      structured: false,
-    };
-  }
-
-  const jestPass = exitCode === 0 ? [...text.matchAll(/^\s*PASS\s+\S+/gm)].length : 0;
-  if (jestPass > 0) {
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: jestPass,
-      passedCases: jestPass,
-      skippedCases: 0,
-      failedCases: 0,
-      structured: false,
-    };
-  }
-
-  return {
-    filesExecuted: [...requestedFiles],
-    executedCases: 0,
-    passedCases: 0,
-    skippedCases: 0,
-    failedCases: 0,
-    structured: false,
-  };
 }
 
 function deriveRequiredParityFiles(
@@ -276,14 +94,16 @@ function deriveRequiredParityFiles(
 ): { required: string[]; missingInHead: string[] } {
   const ciGlobs = loaded.config.ci_parity?.globs ?? [];
   const explicitSet = new Set<string>();
+  const explicitCoveredSources = new Set<string>();
   const touchedSources = [...new Set([...changedSourceFiles, ...strictPaths])].filter(
     (f) => !matchesAnyGlob(f, loaded.config.paths.test_globs),
   );
 
   for (const m of loaded.memberMap) {
-    const touchesMember = touchedSources.some((f) => matchesAnyGlob(f, m.paths));
-    if (touchesMember && m.parity_files) {
+    const memberSources = touchedSources.filter((f) => matchesAnyGlob(f, m.paths));
+    if (memberSources.length > 0 && m.parity_files && m.parity_files.length > 0) {
       for (const pf of m.parity_files) explicitSet.add(pf);
+      for (const sf of memberSources) explicitCoveredSources.add(sf);
     }
   }
 
@@ -305,6 +125,7 @@ function deriveRequiredParityFiles(
         id: 'slice',
         sourceFiles: touchedSources,
         explicitParityFiles: [...explicitSet].sort(),
+        explicitCoveredSources: [...explicitCoveredSources],
         alreadyIncludedFiles: changedFiles,
       },
     ],
@@ -320,20 +141,22 @@ function deriveRequiredParityFiles(
 function verifyExternalReceipt(
   repoRoot: string,
   headSha: string,
+  baseSha: string,
   treeOid: string,
   configSha: string,
   receiptPath: string,
   requiredParityFiles: readonly string[],
   requiredArms: readonly string[],
   result: CheckSliceResult,
+  headTree: ReadonlyMap<string, TreeEntry>,
 ): void {
-  assertReceiptNotTrackedInHead(repoRoot, headSha, receiptPath);
   let safePath: string;
   try {
     safePath = assertNoUserSymlinks(receiptPath);
   } catch (err) {
     throw new PortError('PORT_UNTRUSTED_RECEIPT', err instanceof SafeReportRootError ? err.message : (err as Error).message);
   }
+  assertReceiptNotTrackedInHead(repoRoot, headSha, safePath, headTree);
   if (!fs.existsSync(safePath)) throw new PortError('PORT_UNTRUSTED_RECEIPT', `receipt file not found: ${receiptPath}`);
   const bounded = readRegularFileBounded(safePath, MAX_RECEIPT_BYTES);
   if (bounded.oversize) throw new PortError('PORT_UNTRUSTED_RECEIPT', 'receipt file exceeds size cap');
@@ -343,8 +166,11 @@ function verifyExternalReceipt(
   } catch (err) {
     throw new PortError('PORT_UNTRUSTED_RECEIPT', `invalid receipt JSON: ${(err as Error).message}`);
   }
-  if (receipt.tree_oid !== treeOid || receipt.config_sha !== configSha) {
-    throw new PortError('PORT_UNTRUSTED_RECEIPT', `receipt tree_oid/config_sha mismatch (expected tree=${treeOid.slice(0, 12)})`);
+  if (receipt.tree_oid !== treeOid || receipt.config_sha !== configSha || receipt.base_oid !== baseSha) {
+    throw new PortError(
+      'PORT_UNTRUSTED_RECEIPT',
+      `receipt tree_oid/base_oid/config_sha mismatch (expected tree=${treeOid.slice(0, 12)}, base=${baseSha.slice(0, 12)})`,
+    );
   }
   const missingFiles = requiredParityFiles.filter((f) => !receipt.executed_files?.includes(f));
   const missingArms = requiredArms.filter((a) => !receipt.arms?.includes(a));
@@ -382,6 +208,7 @@ export async function executeParityCommandForArm(opts: {
   let skippedCases = 0;
   let failedCases = 0;
   let anyNonZeroExit = false;
+  let anyBatchFailed = false;
   let failureDetail = '';
 
   for (const batch of batches) {
@@ -409,17 +236,34 @@ export async function executeParityCommandForArm(opts: {
     passedCases += summary.passedCases;
     skippedCases += summary.skippedCases;
     failedCases += summary.failedCases;
-    if (pRes.exitCode !== 0 || summary.executedCases > 0 || summary.structured) {
-      for (const f of summary.filesExecuted) filesExecutedSet.add(f);
-    }
-    if (!(pRes.exitCode === 0 && summary.executedCases > 0 && summary.skippedCases === 0 && summary.failedCases === 0) && !failureDetail) {
-      failureDetail = clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200);
+    const batchOk =
+      pRes.exitCode === 0 &&
+      summary.executedCases > 0 &&
+      summary.passedCases > 0 &&
+      summary.passedCases === summary.executedCases &&
+      summary.skippedCases === 0 &&
+      summary.failedCases === 0;
+    if (batchOk) {
+      for (const f of summary.filesExecuted) filesExecutedSet.add(redactCompleteOutput(f, false));
+    } else {
+      anyBatchFailed = true;
+      if (!failureDetail) {
+        failureDetail = clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 1200);
+      }
     }
   }
 
   const filesExecuted = [...filesExecutedSet].sort();
   const missingFiles = opts.requiredFiles.filter((req) => !filesExecutedSet.has(req));
-  const ok = !anyNonZeroExit && executedCases > 0 && skippedCases === 0 && failedCases === 0 && missingFiles.length === 0;
+  const ok =
+    !anyNonZeroExit &&
+    !anyBatchFailed &&
+    executedCases > 0 &&
+    passedCases > 0 &&
+    passedCases === executedCases &&
+    skippedCases === 0 &&
+    failedCases === 0 &&
+    missingFiles.length === 0;
   const missingNote = missingFiles.length > 0 ? `missing parity files: ${missingFiles.join(', ')}` : '';
   return {
     armResult: {
@@ -487,26 +331,34 @@ async function executeSliceParity(ctx: {
   missingInHead: string[];
   requiredArms: string[];
   requireParity: boolean;
-  sourceLines: number;
+  changedSourceCount: number;
   filesOverride?: string[];
   allowRepoCommands: boolean;
   maxOutputBytes: number;
   result: CheckSliceResult;
 }): Promise<CheckSliceResult> {
   const { repoRoot, loaded, headSha, treeOid, requiredParityFiles, missingInHead, requiredArms, result, maxOutputBytes } = ctx;
-  assertSafeCandidateCiEvent();
-  const parityCmd = loaded.config.commands?.parity_test_cmd;
-  if (!parityCmd) throw new PortError('PORT_CONFIG_INVALID', 'commands.parity_test_cmd is required for check-slice --run-parity');
-  if (ctx.requireParity && ctx.sourceLines > 0 && requiredParityFiles.length === 0) {
+  if (ctx.requireParity && ctx.changedSourceCount > 0 && requiredParityFiles.length === 0) {
     throw new PortError('PORT_SLICE_MISSING_PARITY', 'no required parity files matched for changed source files', { gateResult: result });
   }
   if (missingInHead.length > 0) {
     throw new PortError('PORT_SLICE_MISSING_PARITY', `required parity file(s) missing from candidate commit: ${missingInHead.join(', ')}`, { gateResult: result });
   }
+  const filesToRun = ctx.filesOverride && ctx.filesOverride.length > 0 ? [...ctx.filesOverride] : [...requiredParityFiles];
+  if (filesToRun.length === 0) {
+    return result;
+  }
+  const parityCmd = loaded.config.commands?.parity_test_cmd;
+  if (!parityCmd) {
+    if (loaded.effectiveCi && loaded.trust === 'base') {
+      loaded.warnings.push('commands.parity_test_cmd is not configured in base .gstack/port.json yet; static checks passed, parity execution skipped');
+      return result;
+    }
+    throw new PortError('PORT_CONFIG_INVALID', 'commands.parity_test_cmd is required for check-slice --run-parity');
+  }
+  assertSafeCandidateCiEvent();
   const provenance = loaded.trust === 'base' ? 'base' : 'candidate';
   assertRepoCommandsAllowed('commands.parity_test_cmd', loaded.config.commands?.setup_cmd ?? loaded.config.commands?.build_cmd ?? parityCmd, ctx.allowRepoCommands, provenance);
-
-  const filesToRun = ctx.filesOverride && ctx.filesOverride.length > 0 ? [...ctx.filesOverride] : [...requiredParityFiles];
   const wtParent = path.join(getPortStateDir(repoRoot), 'worktrees');
   const wt = createPrivateWorktree(repoRoot, wtParent, headSha, 'check-slice');
   const unhook = registerCleanupHook(wt.cleanup);
@@ -553,12 +405,19 @@ async function executeSliceParity(ctx: {
     result.parity_executed = true;
     result.missing_parity_files = [...missingFilesSet].sort();
     result.missing_arms = [...missingArmsSet].sort();
+    const failedArms = result.arm_results.filter((a) => !a.ok);
+    if (anyNonZeroExit && failedArms.length > 0) {
+      throw new PortError(
+        'PORT_PARITY_FAILED',
+        `parity failed on arm(s): ${failedArms.map((a) => `${a.arm} (executed=${a.executed_cases}, skipped=${a.skipped_cases}, failed=${a.failed_cases})`).join('; ')}`,
+        { gateResult: result },
+      );
+    }
     if (result.missing_parity_files.length > 0) {
       throw new PortError('PORT_SLICE_MISSING_PARITY', `missing required parity files: ${result.missing_parity_files.join(', ')}${result.missing_arms.length ? ` (arms: ${result.missing_arms.join(', ')})` : ''}`, { gateResult: result });
     }
-    const failedArms = result.arm_results.filter((a) => !a.ok);
     if (failedArms.length > 0) {
-      const zeroOrSkip = !anyNonZeroExit && failedArms.some((a) => a.executed_cases === 0 || a.skipped_cases > 0);
+      const zeroOrSkip = failedArms.some((a) => a.executed_cases === 0 || a.skipped_cases > 0 || a.passed_cases === 0);
       throw new PortError(zeroOrSkip ? 'PORT_SLICE_MISSING_PARITY' : 'PORT_PARITY_FAILED', `parity failed on arm(s): ${failedArms.map((a) => `${a.arm} (executed=${a.executed_cases}, skipped=${a.skipped_cases}, failed=${a.failed_cases})`).join('; ')}`, { gateResult: result });
     }
     const receipt: SliceReceipt = {
@@ -630,7 +489,11 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     } else if (cls.excluded) {
       excludedLines += cls.lines;
     }
-    if (cls.strict || (strictMemberGlobs.length > 0 && matchesAnyGlob(entry.path, strictMemberGlobs))) {
+    const strictByMember =
+      strictMemberGlobs.length > 0 &&
+      (matchesAnyGlob(entry.path, strictMemberGlobs) ||
+        Boolean(entry.oldPath && matchesAnyGlob(entry.oldPath, strictMemberGlobs)));
+    if (cls.strict || strictByMember) {
       strictPaths.push(entry.path);
     }
   }
@@ -672,7 +535,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   };
 
   if (opts.receiptPath) {
-    verifyExternalReceipt(repoRoot, headSha, treeOid, loaded.configSha, opts.receiptPath, requiredParityFiles, requiredArms, result);
+    verifyExternalReceipt(repoRoot, headSha, loaded.baseSha, treeOid, loaded.configSha, opts.receiptPath, requiredParityFiles, requiredArms, result, headTree);
   }
   if (uncountableSources.length > 0) {
     throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', `uncountable binary source file(s): ${uncountableSources.join(', ')}`, { gateResult: result });
@@ -699,7 +562,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
       missingInHead,
       requiredArms,
       requireParity,
-      sourceLines,
+      changedSourceCount: changedSourceFiles.length,
       filesOverride: opts.parityFilesOverride,
       allowRepoCommands: Boolean(opts.allowRepoCommands),
       maxOutputBytes,
@@ -707,7 +570,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     });
   }
 
-  if (requireParity && sourceLines > 0) {
+  if (requireParity && changedSourceFiles.length > 0) {
     if (requiredParityFiles.length === 0) {
       throw new PortError(
         'PORT_SLICE_MISSING_PARITY',

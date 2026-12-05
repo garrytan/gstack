@@ -2,9 +2,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
 import { assertNoUserSymlinks } from '../safe-report-root';
-import { assertAdapterSucceeded, resolveMaxOutputBytes, runAdapterCommand } from './exec';
+import { getPortStateDir } from './report';
+import { assertAdapterSucceeded, registerCleanupHook, resolveMaxOutputBytes, runAdapterCommand } from './exec';
 import {
   countBlobLines,
+  createPrivateWorktree,
   diffNumstatAndRaw,
   isAncestor,
   listMergeBases,
@@ -74,7 +76,7 @@ export function classifyDiffEntry(
   entry: GitDiffEntry,
   pathsCfg: PortPathsConfig,
   mode: LineCountMode,
-  blobLineCounter?: (oid: string) => number,
+  blobLineCounter?: (oid: string) => number | null,
 ): ClassifiedFile {
   const p = entry.path;
   const isTest = matchesAnyGlob(p, pathsCfg.test_globs);
@@ -105,7 +107,7 @@ export function classifyDiffEntry(
   const inSourceScope = isPort || isShared || isPortNamed;
   const oldCountedSource = oldP ? isCountedSourcePath(oldP, pathsCfg) : false;
   const countedSource = (inSourceScope && !excluded) || (oldCountedSource && !excluded);
-  const uncountableBinarySource =
+  let uncountableBinarySource =
     inSourceScope && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
   let lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
   if (
@@ -117,7 +119,12 @@ export function classifyDiffEntry(
     !isCountedSourcePath(entry.oldPath, pathsCfg) &&
     blobLineCounter
   ) {
-    lines = Math.max(lines, blobLineCounter(entry.newOid));
+    const counted = blobLineCounter(entry.newOid);
+    if (counted === null) {
+      uncountableBinarySource = true;
+    } else {
+      lines = Math.max(lines, counted);
+    }
   }
 
   return {
@@ -234,6 +241,7 @@ function mergeStaticAndNameDeps(
 async function resolveAdapterDeps(
   loaded: LoadedPortConfig,
   repoRoot: string,
+  trunkSha: string,
   diffEntries: readonly GitDiffEntry[],
   trunkTree: ReadonlyMap<string, TreeEntry>,
   units: ReadonlyMap<string, SliceUnit>,
@@ -253,18 +261,27 @@ async function resolveAdapterDeps(
       warning: 'commands.deps_cmd is configured but --allow-repo-commands was not passed; using static dependency edges only (dep_order=partial_no_exec)',
     };
   }
-  const run = await runAdapterCommand({
-    name: 'commands.deps_cmd',
-    spec: depsCmd,
-    cwd: repoRoot,
-    allowRepoCommands: true,
-    configProvenance: loaded.trust === 'base' ? 'base' : 'candidate',
-    vars: { base: loaded.baseSha, trunk: loaded.trunkSha ?? loaded.trunkRef },
-    envPassthrough: loaded.config.commands?.env_passthrough,
-    timeoutMs: loaded.config.commands?.timeout_ms,
-    maxOutputBytes: opts.maxOutputBytes,
-  });
-  assertAdapterSucceeded('commands.deps_cmd', run, opts.maxOutputBytes);
+  const wtParent = path.join(getPortStateDir(repoRoot), 'worktrees');
+  const wt = createPrivateWorktree(repoRoot, wtParent, trunkSha, 'plan-deps');
+  const unhook = registerCleanupHook(wt.cleanup);
+  let run: Awaited<ReturnType<typeof runAdapterCommand>>;
+  try {
+    run = await runAdapterCommand({
+      name: 'commands.deps_cmd',
+      spec: depsCmd,
+      cwd: wt.worktreeDir,
+      allowRepoCommands: true,
+      configProvenance: loaded.trust === 'base' ? 'base' : 'candidate',
+      vars: { worktree: wt.worktreeDir, base: loaded.baseSha, trunk: trunkSha },
+      envPassthrough: loaded.config.commands?.env_passthrough,
+      timeoutMs: loaded.config.commands?.timeout_ms,
+      maxOutputBytes: opts.maxOutputBytes,
+    });
+    assertAdapterSucceeded('commands.deps_cmd', run, opts.maxOutputBytes);
+  } finally {
+    unhook();
+    wt.cleanup();
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(run.stdoutRaw.toString('utf8'));
@@ -648,7 +665,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const { units, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const depRes = await resolveAdapterDeps(loaded, repoRoot, diffEntries, trunkTree, units, {
+  const depRes = await resolveAdapterDeps(loaded, repoRoot, trunkSha, diffEntries, trunkTree, units, {
     allowRepoCommands: Boolean(opts.allowRepoCommands),
     maxOutputBytes,
   });
@@ -666,8 +683,12 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   });
 
   const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
+  const sliceTouchesSource = (s: SliceSpec) =>
+    s.source_lines > 0 ||
+    s.members.some((m) => !m.startsWith('tests:')) &&
+      [...s.files, ...s.deleted_files].some((f) => isCountedSourcePath(f, loaded.config.paths));
   const missingParitySlices = requireParity
-    ? slices.filter((s) => s.source_lines > 0 && s.parity_files.length === 0).map((s) => s.id)
+    ? slices.filter((s) => sliceTouchesSource(s) && s.parity_files.length === 0).map((s) => s.id)
     : [];
 
   const result: PlanResult = {
