@@ -87,7 +87,7 @@ function printUsage(): void {
   }
   console.log(`\n${OUTPUT_CONTRACT}`);
   console.log("\nAuth: OpenAI (~/.gstack/openai.json, then OPENAI_API_KEY) when set, else Gemini (~/.gstack/gemini.json, then GEMINI_API_KEY).");
-  console.log("GSTACK_DESIGN_PROVIDER=openai|gemini picks one explicitly. Free Gemini key: https://aistudio.google.com/apikey");
+  console.log("GSTACK_DESIGN_PROVIDER=openai|gemini picks one explicitly. Gemini key: https://aistudio.google.com/apikey (image models need billing; there is no free tier).");
   console.log("If a key matches a current-directory .env file, the source is reported before billing.");
   console.log("Setup: $D setup [--provider openai|gemini] [--key-stdin]");
 }
@@ -129,7 +129,7 @@ async function runSetup(flags: Record<string, string | boolean>): Promise<void> 
     if (!flags["key-stdin"]) {
       console.log(provider
         ? `Enter your ${provider === "gemini" ? "Gemini" : "OpenAI"} API key (get one at ${KEY_PAGE[provider]}).`
-        : `No API key found. Enter an OpenAI key (sk-…, ${KEY_PAGE.openai}) or a free Gemini key (AIza… or AQ.…, ${KEY_PAGE.gemini}).`);
+        : `No API key found. Enter an OpenAI key (sk-…, ${KEY_PAGE.openai}) or a Gemini key with billing turned on (AIza… or AQ.…, ${KEY_PAGE.gemini}).`);
       process.stdout.write("API key: ");
     }
     const key = await readStdinKey();
