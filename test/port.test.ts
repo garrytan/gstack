@@ -159,6 +159,7 @@ describe('bin/gstack-port PR 1', () => {
     git(repo, ['checkout', '-q', '-b', 'port/main']);
     writeFileRel(repo, 'crates/engine/lib.rs', linesOf('eng', 40));
     writeFileRel(repo, 'tests/parity/engine.test.ts', 'test("ok", () => {});\n');
+    writeFileRel(repo, 'tests/fixtures/input.json', '{"sample":1}\n');
     writeFileRel(repo, '.github/workflows/ci.yml', 'name: ci\n');
     commitAll(repo, 'add port code');
 
@@ -171,7 +172,8 @@ describe('bin/gstack-port PR 1', () => {
     expect(cfg.base_branch).toBe('main');
     expect(cfg.trunk_branch).toBe('port/main');
     expect(cfg.paths.port_paths).toEqual(['crates/**']);
-    expect(cfg.ci_parity?.globs).toContain('tests/**');
+    expect(cfg.ci_parity?.globs).toEqual(['tests/**/*.test.*']);
+    expect(cfg.ci_parity?.globs).not.toContain('tests/**');
 
     // Refuses overwrite without --force
     const dup = runPort(['init-config', '--detect', '--base', 'main'], { cwd: repo, stateRoot });
@@ -1982,5 +1984,91 @@ test('parses valid json', () => {
     const badArmRes = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: audRepo.repo, stateRoot: audRepo.stateRoot });
     expect(badArmRes.status).toBe(3);
     expect(JSON.parse(badArmRes.stdout).error.code).toBe('PORT_AUDIT_BASELINE_FAILED');
+  }, 30_000);
+
+  test('non-push sync preserves unpushed local commits on --trunk origin/<trunk>, exec allows cwd ".", audit fans out {file}, and schedule template reads base_branch', async () => {
+    // 1. Non-push sync with --trunk origin/port/main preserves unpushed local trunk commits
+    const bareDir = makeTempDir('gstack-port-nonpush-bare-');
+    git(bareDir, ['init', '--bare', '-q']);
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, 'tests/a.test.ts', 'export const a = 1;\n');
+    writeFileRel(repo, 'crates/lib.rs', 'pub fn v() -> i32 { 1 }\n');
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      commands: { parity_test_cmd: { argv: ['bun', '-e', 'console.log("tests/a.test.ts:"); console.log("1 pass"); console.log("0 fail");'] } },
+    }));
+    commitAll(repo, 'base');
+    git(repo, ['remote', 'add', 'origin', bareDir]);
+    git(repo, ['push', '-q', 'origin', 'main']);
+    git(repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(repo, 'crates/p.rs', 'pub fn p() -> i32 { 2 }\n');
+    commitAll(repo, 'remote trunk');
+    git(repo, ['push', '-q', 'origin', 'port/main']);
+    writeFileRel(repo, 'crates/local_only.rs', 'pub fn keep() -> i32 { 42 }\n');
+    commitAll(repo, 'unpushed local trunk commit');
+    const localOnlySha = git(repo, ['rev-parse', 'refs/heads/port/main']);
+    git(repo, ['checkout', '-q', 'main']);
+    writeFileRel(repo, 'src/base_new.ts', 'export const b = 1;\n');
+    commitAll(repo, 'base advance');
+    git(repo, ['push', '-q', 'origin', 'main']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const nonPush = runPort(['sync', '--base', 'main', '--trunk', 'origin/port/main', '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(nonPush.status).toBe(0);
+    const npJ = JSON.parse(nonPush.stdout).result;
+    expect(npJ.local_ref_state).toBe('skipped');
+    expect(npJ.ff_command).toContain('rebase');
+    expect(git(repo, ['rev-parse', 'refs/heads/port/main'])).toBe(localOnlySha);
+
+    // 2. exec accepts cwd "." cleanly
+    const dotRes = await runAdapterCommand({
+      name: 'commands.dot_cwd',
+      spec: { argv: ['bun', '-e', 'console.log("ok")'], cwd: '.' },
+      cwd: repo,
+      allowRepoCommands: true,
+      configProvenance: 'base',
+      skipCiEventCheck: true,
+    });
+    expect(dotRes.exitCode).toBe(0);
+
+    // 3. audit fans out {file} across all parity files so a mutant caught only by file #2 is caught
+    const audRepo = initBaseRepo();
+    writeFileRel(audRepo.repo, 'crates/x.ts', 'export const x = 1;\n');
+    writeFileRel(audRepo.repo, 'tests/t1.test.ts', 'export const t1 = 1;\n');
+    writeFileRel(audRepo.repo, 'tests/t2.test.ts', 'export const t2 = 2;\n');
+    writeFileRel(audRepo.repo, '.gstack/mutants.json', JSON.stringify({
+      mutants: [{ id: 'm-second-file', file: 'crates/x.ts', find: 'x = 1', replace: 'x = 2' }],
+    }));
+    writeFileRel(audRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      ci_parity: { globs: ['tests/*.test.ts'], require_per_slice: true },
+      audit: { mutants_file: '.gstack/mutants.json' },
+      commands: {
+        parity_test_cmd: {
+          argv: [
+            'bun',
+            '-e',
+            'const f = process.argv[1]; const src = require("fs").readFileSync("crates/x.ts","utf8"); if (f.endsWith("t2.test.ts") && src.includes("x = 2")) { console.error("t2 failed"); process.exit(1); } console.log(f + ":"); console.log("1 pass"); console.log("0 fail");',
+            '{file}',
+          ],
+        },
+      },
+    }));
+    commitAll(audRepo.repo, 'audit {file} fanout');
+    const audFan = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: audRepo.repo, stateRoot: audRepo.stateRoot });
+    expect(audFan.status).toBe(0);
+    expect(JSON.parse(audFan.stdout).result.caught).toBe(1);
+
+    // 4. port-status-schedule.yml reads configured base_branch from .gstack/port.json
+    const schedYml = fs.readFileSync(path.join(ROOT, 'port/templates/port-status-schedule.yml'), 'utf8');
+    expect(schedYml).toContain('.base_branch');
+    expect(schedYml).toContain('steps.refs.outputs.base');
   }, 30_000);
 });

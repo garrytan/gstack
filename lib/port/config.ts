@@ -719,13 +719,13 @@ export function initPortConfig(
       if (d.binary || d.added <= 0) continue;
       const segs = d.path.split('/');
       if (segs.length < 2) continue;
-      if (/^(?:tests?|__tests__|spec)$/i.test(segs[0]!)) {
-        testHits.add(`${segs[0]}/**`);
-        continue;
-      }
-      if (/\.test\.|_test\.|\.spec\./i.test(d.path)) {
-        const pat = /\.test\./i.test(d.path) ? '**/*.test.*' : /\.spec\./i.test(d.path) ? '**/*.spec.*' : '**/*_test.*';
-        testHits.add(`${segs[0]}/${pat}`);
+      const inTestRoot = /^(?:tests?|__tests__|spec)$/i.test(segs[0]!);
+      if (inTestRoot || /\.test\.|_test\.|\.spec\./i.test(d.path)) {
+        const isData = /(?:^|\/)fixtures?\//i.test(d.path) || /\.(?:json|txt|md|ya?ml|toml|lock|snap|bin)$/i.test(d.path);
+        if (!isData) {
+          const pat = /\.test\./i.test(d.path) ? '**/*.test.*' : /\.spec\./i.test(d.path) ? '**/*.spec.*' : /_test\./i.test(d.path) ? '**/*_test.*' : /(?:^|\/)test_[^/]+\./i.test(d.path) ? '**/test_*.*' : `**/${path.extname(d.path) ? `*${path.extname(d.path)}` : '*'}`;
+          testHits.add(`${segs[0]}/${pat}`);
+        }
         continue;
       }
       const key = `${segs[0]}/**`;

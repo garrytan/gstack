@@ -132,36 +132,49 @@ async function runBaselinePreflight(opts: {
     }
   }
 
+  const batches = getAuditParityBatches(parityCmd, parityFiles);
   for (const arm of arms) {
-    const pRes = await runAdapterCommand({
-      name: `commands.parity_test_cmd[baseline:${arm}]`,
-      spec: parityCmd,
-      cwd: worktreeDir,
-      allowRepoCommands,
-      configProvenance: provenance,
-      vars: { worktree: worktreeDir, arm, files: parityFiles, file: parityFiles[0] ?? '' },
-      envPassthrough: envPass,
-      extraEnv: {
-        ...cacheEnv,
-        GSTACK_PORT_ARM: arm,
-        ...(armEnvVar ? { [armEnvVar]: arm } : {}),
-      },
-      timeoutOverrideMs: loaded.config.audit?.timeout_ms,
-      timeoutMs: loaded.config.commands!.timeout_ms,
-      maxOutputBytes,
-    });
-    if (pRes.outputCapExceeded) {
-      throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
-    }
-    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
-    if (pRes.timedOut || pRes.exitCode !== 0 || summary.executedCases === 0 || summary.failedCases > 0 || summary.skippedCases > 0) {
-      const failFile = extractCaughtBy(pRes.stderrRedacted || pRes.stdoutRedacted) ?? parityFiles[0] ?? 'unknown';
-      throw new PortError(
-        'PORT_AUDIT_BASELINE_FAILED',
-        `baseline parity failed on arm=${arm} file=${failFile}: ${clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 800)}`,
-      );
+    for (const batch of batches) {
+      const pRes = await runAdapterCommand({
+        name: `commands.parity_test_cmd[baseline:${arm}]`,
+        spec: parityCmd,
+        cwd: worktreeDir,
+        allowRepoCommands,
+        configProvenance: provenance,
+        vars: { worktree: worktreeDir, arm, files: batch, file: batch[0] ?? '' },
+        envPassthrough: envPass,
+        extraEnv: {
+          ...cacheEnv,
+          GSTACK_PORT_ARM: arm,
+          ...(armEnvVar ? { [armEnvVar]: arm } : {}),
+        },
+        timeoutOverrideMs: loaded.config.audit?.timeout_ms,
+        timeoutMs: loaded.config.commands!.timeout_ms,
+        maxOutputBytes,
+      });
+      if (pRes.outputCapExceeded) {
+        throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
+      }
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw);
+      if (pRes.timedOut || pRes.exitCode !== 0 || summary.executedCases === 0 || summary.failedCases > 0 || summary.skippedCases > 0) {
+        const failFile = extractCaughtBy(pRes.stderrRedacted || pRes.stdoutRedacted) ?? batch[0] ?? 'unknown';
+        throw new PortError(
+          'PORT_AUDIT_BASELINE_FAILED',
+          `baseline parity failed on arm=${arm} file=${failFile}: ${clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 800)}`,
+        );
+      }
     }
   }
+}
+
+function getAuditParityBatches(
+  parityCmd: NonNullable<NonNullable<LoadedPortConfig['config']['commands']>['parity_test_cmd']>,
+  parityFiles: readonly string[],
+): string[][] {
+  const usesPerFile =
+    parityCmd.argv.some((a) => a.includes('{file}')) &&
+    !parityCmd.argv.some((a) => a.includes('{files}'));
+  return usesPerFile && parityFiles.length > 1 ? parityFiles.map((f) => [f]) : [[...parityFiles]];
 }
 
 const FAULT_SIGNALS = new Set(['SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGTRAP', 'SIGSYS']);
@@ -366,25 +379,31 @@ async function evaluateSingleMutant(opts: {
       }
     }
 
-    const pRes = await runAdapterCommand({
-      name: `commands.parity_test_cmd[${mutant.id}]`,
-      spec: loaded.config.commands!.parity_test_cmd!,
-      cwd: worktreeDir,
-      allowRepoCommands,
-      configProvenance: provenance,
-      vars: { worktree: worktreeDir, arm, files: parityFiles, file: parityFiles[0] ?? '', mutant_id: mutant.id },
-      envPassthrough: envPass,
-      extraEnv: {
-        ...cacheEnv,
-        GSTACK_PORT_ARM: arm,
-        GSTACK_PORT_MUTANT_ID: mutant.id,
-        ...(armEnvVar ? { [armEnvVar]: arm } : {}),
-      },
-      timeoutOverrideMs,
-      timeoutMs,
-      maxOutputBytes,
-    });
-    return classifyMutantParityResult(mutant, pRes, loaded, parityFiles, startedAt, maxOutputBytes);
+    const paritySpec = loaded.config.commands!.parity_test_cmd!;
+    let finalVerdict: MutantVerdict = { id: mutant.id, file: mutant.file, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
+    for (const batch of getAuditParityBatches(paritySpec, parityFiles)) {
+      const pRes = await runAdapterCommand({
+        name: `commands.parity_test_cmd[${mutant.id}]`,
+        spec: paritySpec,
+        cwd: worktreeDir,
+        allowRepoCommands,
+        configProvenance: provenance,
+        vars: { worktree: worktreeDir, arm, files: batch, file: batch[0] ?? '', mutant_id: mutant.id },
+        envPassthrough: envPass,
+        extraEnv: {
+          ...cacheEnv,
+          GSTACK_PORT_ARM: arm,
+          GSTACK_PORT_MUTANT_ID: mutant.id,
+          ...(armEnvVar ? { [armEnvVar]: arm } : {}),
+        },
+        timeoutOverrideMs,
+        timeoutMs,
+        maxOutputBytes,
+      });
+      finalVerdict = classifyMutantParityResult(mutant, pRes, loaded, batch, startedAt, maxOutputBytes);
+      if (finalVerdict.status !== 'survived') break;
+    }
+    return finalVerdict;
   } finally {
     if (typeof mutant.patch === 'string') {
       runGit(worktreeDir, ['checkout', '--', '.'], { timeout: 15_000 });

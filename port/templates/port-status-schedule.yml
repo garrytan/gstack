@@ -31,13 +31,15 @@ jobs:
         env:
           GH_FETCH_TOKEN: ${{ github.token }}
         run: |
-          BASE_BRANCH="${{ github.event.repository.default_branch }}"
+          CFG_BASE=$(node -e 'const fs=require("fs"); if(fs.existsSync(".gstack/port.json")) console.log(JSON.parse(fs.readFileSync(".gstack/port.json","utf8")).base_branch || "")')
+          BASE_BRANCH="${CFG_BASE:-${{ github.event.repository.default_branch }}}"
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
           TRUNK_BRANCH=$(node -e 'const fs=require("fs"); if(fs.existsSync(".gstack/port.json")) console.log(JSON.parse(fs.readFileSync(".gstack/port.json","utf8")).trunk_branch || "")')
           if [ -n "${TRUNK_BRANCH}" ]; then
             git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "+refs/heads/${TRUNK_BRANCH}:refs/remotes/origin/${TRUNK_BRANCH}"
           fi
+          printf 'base=%s\n' "${BASE_BRANCH}" >> "$GITHUB_OUTPUT"
           printf 'trunk=%s\n' "${TRUNK_BRANCH}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Bun
@@ -52,9 +54,9 @@ jobs:
 
       - name: Run gstack-port status
         env:
+          BASE_BRANCH: ${{ steps.refs.outputs.base }}
           TRUNK_BRANCH: ${{ steps.refs.outputs.trunk }}
         run: |
-          BASE_BRANCH="${{ github.event.repository.default_branch }}"
           TRUNK_ARGS=()
           if [ -n "${TRUNK_BRANCH}" ]; then
             TRUNK_ARGS=(--trunk "origin/${TRUNK_BRANCH}")

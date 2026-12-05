@@ -410,14 +410,17 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   let runCwd = opts.cwd;
   if (opts.spec.cwd) {
-    if (path.isAbsolute(opts.spec.cwd)) {
+    if (path.isAbsolute(opts.spec.cwd) || opts.spec.cwd.split(/[\\/]/).includes('..')) {
       throw new PortError('PORT_UNSAFE_PATH', `${opts.name}.cwd "${opts.spec.cwd}" must be a relative path inside the worktree`);
     }
-    try {
-      runCwd = assertOwnedPath(opts.cwd, path.resolve(opts.cwd, opts.spec.cwd));
-    } catch (err) {
-      const msg = err instanceof SafeReportRootError ? err.message : (err as Error).message;
-      throw new PortError('PORT_UNSAFE_PATH', `${opts.name}.cwd escapes worktree: ${msg}`);
+    const resolved = path.resolve(opts.cwd, opts.spec.cwd);
+    if (resolved !== path.resolve(opts.cwd)) {
+      try {
+        runCwd = assertOwnedPath(opts.cwd, resolved);
+      } catch (err) {
+        const msg = err instanceof SafeReportRootError ? err.message : (err as Error).message;
+        throw new PortError('PORT_UNSAFE_PATH', `${opts.name}.cwd escapes worktree: ${msg}`);
+      }
     }
   }
   const env = buildAllowlistedEnv(opts.spec, {

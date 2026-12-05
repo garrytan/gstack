@@ -319,6 +319,11 @@ function publishVerifiedCandidate(opts: {
     return verifiedRes;
   }
 
+  if (localTrunkOld && !isAncestor(repoRoot, localTrunkOld, candidateSha)) {
+    verifiedRes.local_ref_state = 'skipped';
+    verifiedRes.ff_command = `git rebase ${candidateSha}`;
+    return verifiedRes;
+  }
   if (checkedOutWts.length > 0) {
     verifiedRes.local_ref_state = 'checked_out';
     verifiedRes.trunk_checked_out_worktree = checkedOutWts[0]!.path;
