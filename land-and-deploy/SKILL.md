@@ -267,8 +267,8 @@ only a red `required=n` check can pass Step 3.5. Exit 2 (`PR_WAIT_REFUSED`): sho
 ## Step 3.4: VERSION drift detection (workspace-aware ship)
 
 ```bash
-BRANCH_VERSION=$(git show "$PR_HEAD:VERSION" 2>/dev/null | tr -d '\r\n[:space:]')
-BASE_VERSION=$(git show "$BASE_SHA:VERSION" 2>/dev/null | tr -d '\r\n[:space:]')
+BRANCH_VERSION=$(~/.claude/skills/gstack/bin/gstack-version-bump at "$PR_HEAD" 2>/dev/null)
+BASE_VERSION=$(~/.claude/skills/gstack/bin/gstack-version-bump at "$BASE_SHA" 2>/dev/null)
 git fetch -q origin "$BASE_BRANCH"
 read -r MODE CL < <(~/.claude/skills/gstack/bin/gstack-ship-policy show-effective --base "$BASE_BRANCH" --json |
   jq -r 'select(.valid).policy | "\(.queue_mode) \(.changelog)"')

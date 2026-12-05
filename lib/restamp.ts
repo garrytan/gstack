@@ -88,9 +88,11 @@ export function ensureTmpExcluded(repoRoot: string): void {
 
 /** The configured version source at a committed revision: `.gstack/version-path` there, else VERSION. */
 export function versionAtRef(repoRoot: string, ref: string): { rel: string; version: string } | { error: string } {
+  if (!ref || ref.startsWith('-') || /[\s:\0]/.test(ref)) return { error: `invalid ref (${ref})` };
   const pin = git(repoRoot, ['show', `${ref}:.gstack/version-path`]);
-  const rel = pin.ok && pin.out.split('\n')[0]?.trim() ? pin.out.split('\n')[0]!.trim() : 'VERSION';
-  if (rel.includes('..') || path.isAbsolute(rel)) return { error: `.gstack/version-path at ${ref} escapes the repository (${rel})` };
+  const raw = pin.ok ? (pin.out.split('\n')[0]?.trim() ?? '') : '';
+  const rel = raw ? raw.replace(/^(?:\.\/)+/, '') : 'VERSION';
+  if (raw && (!rel || rel === '.' || rel.includes('..') || rel.includes('\0') || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
   const show = git(repoRoot, ['show', `${ref}:${rel}`]);
   if (!show.ok) return { error: `${rel} does not exist at ${ref}` };
   const v = extractVersion(show.out + '\n', rel);
