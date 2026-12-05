@@ -6,7 +6,9 @@ import { CiAuditError, type ReconciledLedger } from './types';
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
 
 export type CsvFormat = 'github-actions' | 'ubicloud' | 'generic';
-export type BillingRowKind = 'usage' | 'unallocated' | 'adjustment';
+export type BillingRowKind = 'usage' | 'unallocated' | 'adjustment' | 'non_actions';
+
+const NON_ACTIONS_PRODUCT_RE = /\b(?:copilot|packages?|git\s+lfs|lfs|codespaces?|shared\s+storage|advanced\s+security|ghas|ghec|github\s+enterprise|github\s+models|github\s+spark|dependabot|security\s+overview)\b/i;
 
 export interface NormalizedBillingRow {
   date: string;
@@ -125,6 +127,26 @@ function parseRequiredMoney(raw: string | undefined): number {
   return Number.isFinite(n) ? n : NaN;
 }
 
+function parseRequiredQuantity(raw: string | undefined): number {
+  if (raw === undefined) return NaN;
+  const cleaned = raw.trim().replace(/[,\s]/g, '');
+  if (!cleaned) return NaN;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function isNonActionsRow(format: CsvFormat, product: string, rawSku: string): boolean {
+  const normProduct = product.replace(/[_-]+/g, ' ').trim();
+  const normSku = rawSku.replace(/[_-]+/g, ' ').trim();
+  if (normProduct) {
+    if (NON_ACTIONS_PRODUCT_RE.test(normProduct)) return true;
+    if (format === 'github-actions' && !/\bactions\b/i.test(normProduct) && !/^(?:github|ci|runners?|compute)$/i.test(normProduct)) {
+      return true;
+    }
+  }
+  return NON_ACTIONS_PRODUCT_RE.test(normSku);
+}
+
 function parseDateIso(raw: string | undefined): string | null {
   if (!raw) return null;
   const s = raw.trim();
@@ -153,7 +175,7 @@ function detectFormat(headers: string[]): CsvFormat {
   const hasGithub = (headers.includes('product') || headers.includes('sku'))
     && (headers.includes('quantity') || headers.includes('unit_type'))
     && (headers.includes('net_amount') || headers.includes('gross_amount') || headers.includes('price_per_unit'));
-  if (hasGithub && (headers.includes('repository') || headers.includes('repository_slug') || headers.includes('organization') || headers.includes('actions_workflow') || headers.includes('sku'))) {
+  if (hasGithub && (headers.includes('repository') || headers.includes('repository_slug') || headers.includes('organization') || headers.includes('owner') || headers.includes('actions_workflow') || headers.includes('sku'))) {
     const isUbiHeader = headers.includes('project') || headers.includes('resource') || headers.includes('period_start');
     if (!isUbiHeader) return 'github-actions';
   }
@@ -172,11 +194,12 @@ function detectFormat(headers: string[]): CsvFormat {
 function normalizeSku(rawSku: string, format: CsvFormat): string {
   const s = rawSku.trim().toLowerCase();
   if (!s) return 'unknown';
-  if (format === 'github-actions' || s.startsWith('actions_')) {
-    if (s === 'actions_linux' || s === 'linux' || s === 'ubuntu') return 'ubuntu-latest';
-    if (s === 'actions_windows' || s === 'windows') return 'windows-latest';
-    if (s === 'actions_macos' || s === 'macos') return 'macos-latest';
-    const ghCores = s.match(/actions[_-](linux|windows)[_-](\d+)[_-]core(?:s)?(?:[_-](arm))?/);
+  const norm = s.replace(/[\s-]+/g, '_');
+  if (format === 'github-actions' || norm.startsWith('actions_')) {
+    if (norm === 'actions_linux' || norm === 'linux' || norm === 'ubuntu') return 'ubuntu-latest';
+    if (norm === 'actions_windows' || norm === 'windows') return 'windows-latest';
+    if (norm === 'actions_macos' || norm === 'macos') return 'macos-latest';
+    const ghCores = norm.match(/actions_(linux|windows)_(\d+)_core(?:s)?(?:_(arm)(?:64)?)?/);
     if (ghCores) {
       const osName = ghCores[1] === 'windows' ? 'windows-latest' : 'ubuntu-latest';
       const arm = ghCores[3] ? '-arm' : '';
@@ -200,6 +223,7 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
 
   const idxDate = colIndex(headers, ['date', 'usage_date', 'period_start', 'billing_date', 'day', 'timestamp']);
   const idxProvider = colIndex(headers, ['provider', 'vendor']);
+  const idxOrg = colIndex(headers, ['organization', 'org', 'owner', 'account', 'organization_name']);
   const idxRepo = colIndex(headers, ['repo', 'repository', 'repository_slug', 'project']);
   const idxSku = colIndex(headers, ['runner_label', 'sku', 'runner_type', 'resource', 'metric', 'description', 'service', 'product']);
   const idxProduct = colIndex(headers, ['product', 'service', 'category']);
@@ -229,20 +253,35 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
       throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has non-numeric amount "${cells[idxAmount] ?? ''}".`);
     }
 
-    const isAdjustment = rawRowType === 'adjustment' || rawRowType === 'credit' || rawRowType === 'tax' || rawRowType === 'discount'
+    const isNonActions = isNonActionsRow(format, product, rawSku);
+    const isAdjustment = !isNonActions && (
+      rawRowType === 'adjustment' || rawRowType === 'credit' || rawRowType === 'tax' || rawRowType === 'discount'
       || /\b(?:credit|discount|tax|adjustment|refund|minimum)\b/i.test(rawSku)
-      || billedUsd < 0;
+      || billedUsd < 0
+    );
     let minutes = 0;
-    if (!isAdjustment && idxQty >= 0) {
-      const rawQty = parseMoney(cells[idxQty]);
-      if (Number.isFinite(rawQty) && rawQty > 0) {
-        const unit = idxUnit >= 0 ? (cells[idxUnit] ?? '').trim().toLowerCase() : (headers[idxQty] === 'hours' ? 'hours' : 'minutes');
-        if (unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour') {
-          minutes = rawQty * 60;
-        } else if (unit.startsWith('sec')) {
-          minutes = rawQty / 60;
-        } else if (!unit || unit.startsWith('min')) {
-          minutes = rawQty;
+    if (!isNonActions && !isAdjustment && idxQty >= 0) {
+      const unit = idxUnit >= 0 ? (cells[idxUnit] ?? '').trim().toLowerCase() : (headers[idxQty] === 'hours' ? 'hours' : 'minutes');
+      const isTimeUnit = !unit || unit.startsWith('min') || unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour' || unit === 'vcpu-hours' || unit.startsWith('sec');
+      const rawQtyCell = cells[idxQty];
+      if (isTimeUnit) {
+        const rawQty = parseRequiredQuantity(rawQtyCell);
+        if (!Number.isFinite(rawQty) || rawQty < 0) {
+          throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid runner usage quantity "${rawQtyCell ?? ''}".`);
+        }
+        if (rawQty > 0) {
+          if (unit.startsWith('hour') || unit === 'hr' || unit === 'hrs' || unit === 'vcpu-hour' || unit === 'vcpu-hours') {
+            minutes = rawQty * 60;
+          } else if (unit.startsWith('sec')) {
+            minutes = rawQty / 60;
+          } else {
+            minutes = rawQty;
+          }
+        }
+      } else if (rawQtyCell !== undefined && rawQtyCell.trim() !== '') {
+        const rawQty = parseRequiredQuantity(rawQtyCell);
+        if (!Number.isFinite(rawQty) || rawQty < 0) {
+          throw new CiAuditError('CI_AUDIT_CSV_INVALID', 2, `Billing CSV "${sourceLabel}" row ${r + 1} has invalid usage quantity "${rawQtyCell}".`);
         }
       }
     }
@@ -254,9 +293,16 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
       if (Number.isFinite(disc) && disc !== 0) effectiveUsd = billedUsd - Math.abs(disc);
     }
 
+    const rawOrg = idxOrg >= 0 ? (cells[idxOrg] ?? '').trim() : '';
+    const validOrg = rawOrg && rawOrg !== '-' && rawOrg.toLowerCase() !== 'unallocated' && rawOrg.toLowerCase() !== 'none'
+      ? rawOrg
+      : '';
     const rawRepo = idxRepo >= 0 ? (cells[idxRepo] ?? '').trim() : '';
-    const repo = rawRepo && rawRepo !== '-' && rawRepo.toLowerCase() !== 'unallocated' && rawRepo.toLowerCase() !== 'none'
+    const validRepo = rawRepo && rawRepo !== '-' && rawRepo.toLowerCase() !== 'unallocated' && rawRepo.toLowerCase() !== 'none'
       ? rawRepo
+      : '';
+    const repo = validRepo
+      ? (validRepo.includes('/') || !validOrg ? validRepo : `${validOrg}/${validRepo}`)
       : null;
     const provider = idxProvider >= 0 && (cells[idxProvider] ?? '').trim()
       ? cells[idxProvider]!.trim().toLowerCase()
@@ -265,11 +311,13 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
         : format === 'ubicloud'
           ? 'ubicloud'
           : (product || 'custom');
-    const kind: BillingRowKind = isAdjustment
-      ? 'adjustment'
-      : rawRowType === 'unallocated' || !repo
-        ? 'unallocated'
-        : 'usage';
+    const kind: BillingRowKind = isNonActions
+      ? 'non_actions'
+      : isAdjustment
+        ? 'adjustment'
+        : rawRowType === 'unallocated' || !repo
+          ? 'unallocated'
+          : 'usage';
 
     rows.push({
       date,
@@ -360,12 +408,17 @@ export function parseBillingCsvTexts(
   let matchedRepos = 0;
   let unallocatedPool = 0;
   let adjustments = 0;
+  let nonActions = 0;
   let totalUsageMinutes = 0;
   const byRepo = new Map<string, number>();
   const bySku = new Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>();
 
   for (const r of rows) {
     accountTotal += r.billedUsd;
+    if (r.kind === 'non_actions') {
+      nonActions += r.billedUsd;
+      continue;
+    }
     if (r.kind === 'adjustment') {
       adjustments += r.billedUsd;
       continue;
@@ -434,7 +487,7 @@ export function parseBillingCsvTexts(
   for (const [repo, usd] of [...byRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     byRepoUsd[repo] = round2(usd);
   }
-  const reconciledSum = matchedRepos + unallocatedPool + adjustments;
+  const reconciledSum = matchedRepos + unallocatedPool + adjustments + nonActions;
   const ledger: ReconciledLedger = {
     provider_formats: [...formats].sort(),
     period_start: periodStart,
@@ -443,6 +496,7 @@ export function parseBillingCsvTexts(
     matched_repos_usd: round2(matchedRepos),
     unallocated_pool_usd: round2(unallocatedPool),
     adjustments_usd: round2(adjustments),
+    non_actions_usd: round2(nonActions),
     reconciliation_delta_usd: round2(accountTotal - reconciledSum),
     by_repo_usd: byRepoUsd,
   };

@@ -38,23 +38,24 @@ export function runCi00WeeklyDelta(
     : 0;
   const triggeredBilled = canEvaluateBilled && baselineBilledUsd >= 1 && billedPct >= jumpThresholdPct;
 
-  // Evaluate runner-minute / estimated-USD baseline only on exact, statistically supported windows.
+  // Evaluate runner-minute / estimated-USD baseline on statistically supported windows.
+  // A lower_bound current window cannot verify a pass, but if even the lower bound exceeds
+  // the threshold against exact prior medians, the true jump is at least that large and fires.
   const baselineMinutes = exactMinutesHistory.length > 0 ? median(exactMinutesHistory.map((h) => h.total_minutes)) : 0;
   const halfThresholdMinutes = 0.5 * (jumpThresholdPct / 100) * Math.max(baselineMinutes, 1);
   let minutesBlockReason: string | null = null;
   if (exactMinutesHistory.length === 0) {
     minutesBlockReason = 'no exact compatible prior weekly snapshots';
-  } else if (current.coverage !== 'exact') {
-    minutesBlockReason = 'lower_bound current window cannot be reliably compared to exact weekly medians';
   } else if (current.sample_insufficient) {
     minutesBlockReason = 'insufficient_sample: one or more non-census strata had <2 sampled runs';
   } else if (baselineMinutes > 0 && current.ci95_half_width_minutes >= halfThresholdMinutes) {
     minutesBlockReason = `insufficient_sample: 95% CI half-width (+/- ${current.ci95_half_width_minutes} min) exceeds half the ${jumpThresholdPct}% threshold (${halfThresholdMinutes.toFixed(1)} min)`;
   }
 
+  const isLowerBound = current.coverage !== 'exact';
   const minutesPct = !minutesBlockReason && baselineMinutes > 0
     ? ((current.total_minutes - baselineMinutes) / baselineMinutes) * 100
-    : (!minutesBlockReason && current.total_minutes > 0 ? 100 : 0);
+    : (!minutesBlockReason && !isLowerBound && current.total_minutes > 0 ? 100 : 0);
   const baselineEstUsd = exactMinutesHistory.length > 0 ? median(exactMinutesHistory.map((h) => h.estimated_usd)) : 0;
   const estUsdPct = !minutesBlockReason && baselineEstUsd > 0
     ? ((current.estimated_usd - baselineEstUsd) / baselineEstUsd) * 100
@@ -64,10 +65,12 @@ export function runCi00WeeklyDelta(
   const triggeredEstUsd = !minutesBlockReason && !canEvaluateBilled && baselineEstUsd >= 1 && estUsdPct >= jumpThresholdPct;
 
   if (!triggeredBilled && !triggeredMinutes && !triggeredEstUsd) {
-    if (minutesBlockReason && !canEvaluateBilled) {
+    const blockReason = minutesBlockReason
+      ?? (isLowerBound ? 'lower_bound current window below jump threshold cannot be verified as pass against exact weekly medians' : null);
+    if (blockReason && !canEvaluateBilled) {
       const label = exactMinutesHistory.length === 0
         ? `Baseline week recorded (${current.total_minutes} min, $${current.estimated_usd.toFixed(2)}); CI-00 triggers once compatible exact weekly snapshots exist.`
-        : `${minutesBlockReason}.`;
+        : `${blockReason}.`;
       return {
         summary: { id: 'CI-00', status: 'unverified', findings_count: 0, note: `${label} ${basisNote}` },
         findings: [],
@@ -91,7 +94,10 @@ export function runCi00WeeklyDelta(
   const severity = maxPct >= 50 || (useBilledUsd && deltaUsd >= 100) ? 'critical' : 'high';
   const basisTag = current.cost_basis;
   const repoTag = current.repos.join(',') || 'repo';
-  const priorCount = useBilledUsd ? billedHistory.length : exactMinutesHistory.length;
+  const priorCount = triggeredBilled ? billedHistory.length : exactMinutesHistory.length;
+  const lowerBoundTriggered = isLowerBound && !triggeredBilled && (triggeredMinutes || triggeredEstUsd);
+  const lowerBoundQualifier = lowerBoundTriggered ? 'at least ' : '';
+  const lowerBoundEvidence = lowerBoundTriggered ? '; coverage=lower_bound, true jump is at least this large' : '';
 
   const finding: Finding = {
     id: 'CI-00',
@@ -99,10 +105,10 @@ export function runCi00WeeklyDelta(
     severity,
     status: 'open',
     category: 'weekly-spend-delta',
-    title: `Weekly CI usage jumped +${maxPct.toFixed(1)}% vs ${priorCount}-week median [${basisTag}]`,
+    title: `Weekly CI usage jumped ${lowerBoundQualifier}+${maxPct.toFixed(1)}% vs ${priorCount}-week median [${basisTag}]`,
     file: '.github/workflows',
     key_path: `weekly:${current.week_end}`,
-    evidence: `Current week (${current.week_end}, ${basisTag}): ${current.total_minutes.toFixed(1)} min / $${currentUsd.toFixed(2)} vs ${priorCount}-week median ${baselineMinutes.toFixed(1)} min / $${baselineUsd.toFixed(2)} (${minutesPct >= 0 ? '+' : ''}${minutesPct.toFixed(1)}% min, ${usdPct >= 0 ? '+' : ''}${usdPct.toFixed(1)}% USD; 95% CI +/-${current.ci95_half_width_minutes} min).`,
+    evidence: `Current week (${current.week_end}, ${basisTag}): ${current.total_minutes.toFixed(1)} min / $${currentUsd.toFixed(2)} vs ${priorCount}-week median ${baselineMinutes.toFixed(1)} min / $${baselineUsd.toFixed(2)} (${minutesPct >= 0 ? '+' : ''}${minutesPct.toFixed(1)}% min, ${usdPct >= 0 ? '+' : ''}${usdPct.toFixed(1)}% USD; 95% CI +/-${current.ci95_half_width_minutes} min${lowerBoundEvidence}).`,
     recommendation: current.cost_basis === 'estimated_minutes_only'
       ? 'Inspect top contributing workflows in this report (CI-02..CI-07) and run gstack-ci-audit run --billing-csv <path> against your next invoice export to rule out provider-side rate changes.'
       : 'Inspect top contributing workflows and SKU rate multipliers (CI-01..CI-07) driving the billed jump before next week.',
@@ -115,7 +121,7 @@ export function runCi00WeeklyDelta(
       id: 'CI-00',
       status: 'findings',
       findings_count: 1,
-      note: `${basisNote} Jump +${maxPct.toFixed(1)}% over ${priorCount}-week median.`,
+      note: `${basisNote} Jump ${lowerBoundQualifier}+${maxPct.toFixed(1)}% over ${priorCount}-week median.`,
     },
     findings: [finding],
   };

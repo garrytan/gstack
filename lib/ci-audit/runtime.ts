@@ -492,7 +492,9 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   const allFindings: Finding[] = [...bundle.offlineFindings];
 
   const allJobMetrics = collectedRepos.flatMap((c) => c.jobMetrics);
-  const billedTotalUsd = billing ? billing.ledger.account_total_usd : undefined;
+  const billedTotalUsd = billing
+    ? Number((billing.ledger.account_total_usd - billing.ledger.non_actions_usd).toFixed(2))
+    : undefined;
   const attributor = new SavingsAttributor(allJobMetrics, billedTotalUsd);
 
   const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);

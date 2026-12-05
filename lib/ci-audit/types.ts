@@ -239,6 +239,7 @@ export interface ReconciledLedger {
   matched_repos_usd: number;
   unallocated_pool_usd: number;
   adjustments_usd: number;
+  non_actions_usd: number;
   reconciliation_delta_usd: number;
   by_repo_usd: Record<string, number>;
 }

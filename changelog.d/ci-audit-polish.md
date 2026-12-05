@@ -1,0 +1,6 @@
+- Hardened `/ci-audit` runtime sampling, billing CSV parsing, VM keep-file matching, and check accuracy:
+  - Budget `--max-job-calls` by expected attempt calls (`sum(run_attempt)`) instead of one call per run so busy repositories with retries stay at `exact` coverage instead of flipping prematurely to `lower_bound`.
+  - Replace fixed-position systematic sampling within strata with hash-keyed sampling to prevent aliasing on periodic alternating workloads, and give every run census weight 1 (including burst-only runs) whenever 100% of runs are fetched.
+  - Normalize `--keep-file` `owner=` values and `ubirun-` prefixes via alphanumeric folding so hyphenated owner IDs match running VMs without prefix collisions.
+  - Join separate GitHub billing CSV `Organization` and unqualified `Repository` columns into `org/repo`, reject invalid runner usage quantities instead of defaulting them to zero, and separate non-Actions products (Copilot, Packages, Git LFS) into `non_actions_usd` while preserving zero-delta ledger reconciliation.
+  - Fire `CI-00` when even a `lower_bound` week exceeds the jump threshold against exact prior baselines, and fix `CI-04` to handle unbalanced apostrophes in heredocs plus chained `sleep 1; sleep 3600` and `exec sleep 3600` commands.
