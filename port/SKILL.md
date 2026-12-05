@@ -2,9 +2,6 @@
 name: port
 preamble-tier: 1
 version: 0.1.0
-description: |
-  Plan capped migration slices, track trunk drift, verify base syncs, and run
-  isolated mutation audits for large rewrites. Use for /port. (gstack)
 allowed-tools:
   - Bash
   - Read
@@ -18,6 +15,9 @@ triggers:
   - sync port trunk
   - mutation audit port
   - check rewrite slice
+description: |
+  Plan capped migration slices, track trunk drift, verify base syncs, and run
+  isolated mutation audits for large rewrites. Use for /port. (gstack)
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -84,7 +84,6 @@ Manage large language or engine ports against a reference implementation using `
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port init-config --detect
    ```
-   (On Codex installs, use `~/.codex/skills/gstack/bin/gstack-port`.)
 2. **Plan ordered, capped slices** (`<= 5,000` non-test/non-fixture/non-lockfile source lines each):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port plan --base origin/main

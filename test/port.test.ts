@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { getPortStateDir } from '../lib/port/check-slice';
+import { getPortStateDir, parseParityTestSummary } from '../lib/port/check-slice';
 import { redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD } from '../lib/port/exec';
 import { PORT_RESULT_CODES } from '../lib/result-codes-port';
 import { spawnSync } from '../lib/spawn-sync';
@@ -76,6 +76,7 @@ function runPort(
   delete env.GSTACK_PORT_CI_EVENT;
   delete env.GSTACK_PORT_FORCE_LEGACY_BINARY;
   env.GSTACK_STATE_ROOT = opts.stateRoot;
+  env.GSTACK_HOME = opts.stateRoot;
   env.GIT_AUTHOR_NAME = 'Port Test';
   env.GIT_AUTHOR_EMAIL = 'port-test@example.com';
   env.GIT_COMMITTER_NAME = 'Port Test';
@@ -194,10 +195,12 @@ describe('bin/gstack-port PR 1', () => {
     expect(failDet.status).toBe(2);
     expect(failDet.stderr).toContain('--port-path');
 
-    // Verify both Claude & Codex host layout docs & template references exist cleanly
+    // Verify Claude SKILL.md has zero Codex paths while docs/port.md documents both layouts
     const skillDoc = fs.readFileSync(path.join(ROOT, 'port/SKILL.md'), 'utf8');
+    const portDoc = fs.readFileSync(path.join(ROOT, 'docs/port.md'), 'utf8');
     expect(skillDoc).toContain('~/.claude/skills/gstack/bin/gstack-port');
-    expect(skillDoc).toContain('~/.codex/skills/gstack/bin/gstack-port');
+    expect(skillDoc).not.toContain('~/.codex/');
+    expect(portDoc).toContain('~/.codex/skills/gstack/bin/gstack-port');
   });
 
   test('config strict validation, KNOWN_FUTURE_KEYS, base mismatch, CI trust, and adoption bootstrap', () => {
@@ -772,14 +775,19 @@ console.log(JSON.stringify({ files_executed: ['tests/math.test.ts'], executed_ca
     expect(staleJ.result.reconciled).toBe(true);
 
     // --cleanup cleans dead PID, skips live PID, and skips unrelated worktree dir
-    const wtParent = path.join(getPortStateDir(repo).replace(os.homedir(), stateRoot), 'audit-wt');
-    // Compute exact stateDir matching stateRoot
     const prevRoot = process.env.GSTACK_STATE_ROOT;
-    process.env.GSTACK_STATE_ROOT = stateRoot;
-    const actualWtParent = path.join(getPortStateDir(repo), 'audit-wt');
-    if (prevRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
-    else process.env.GSTACK_STATE_ROOT = prevRoot;
-    void wtParent;
+    const prevHome = process.env.GSTACK_HOME;
+    let actualWtParent: string;
+    try {
+      process.env.GSTACK_STATE_ROOT = stateRoot;
+      process.env.GSTACK_HOME = stateRoot;
+      actualWtParent = path.join(getPortStateDir(repo), 'audit-wt');
+    } finally {
+      if (prevRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevRoot;
+      if (prevHome === undefined) delete process.env.GSTACK_HOME;
+      else process.env.GSTACK_HOME = prevHome;
+    }
 
     const commonDir = fs.realpathSync(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
     const deadDir = path.join(actualWtParent, 'audit-dead');
@@ -1053,5 +1061,151 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     const listed = runPort(['audit', '--list', '--json'], { cwd: repo, stateRoot });
     expect(listed.status).toBe(0);
     expect(JSON.parse(listed.stdout).result.listed[0].id).toBe('m1');
+  });
+
+  test('parseParityTestSummary fails closed on zero-test and unrecognized exit-0 outputs', () => {
+    for (const out of [
+      '  0 passing (2ms)',
+      '0 passed in 0.01s',
+      'Tests: 0 passed, 0 total',
+      'running 0 tests',
+      'collected 0 items',
+      'hello world',
+      '',
+    ]) {
+      const s = parseParityTestSummary(Buffer.from(out), 0, ['tests/a.test.ts']);
+      expect(s.executedCases).toBe(0);
+      expect(s.passedCases).toBe(0);
+    }
+    const mocha = parseParityTestSummary(Buffer.from('  3 passing (12ms)\n'), 0, ['tests/a.test.ts']);
+    expect(mocha.executedCases).toBe(3);
+    expect(mocha.passedCases).toBe(3);
+    const cargo = parseParityTestSummary(Buffer.from('test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured\n'), 0, ['tests/a.test.ts']);
+    expect(cargo.executedCases).toBe(6);
+    expect(cargo.passedCases).toBe(5);
+    expect(cargo.skippedCases).toBe(1);
+  });
+
+  test('status scheduled-workflow smoke test resolves origin/<trunk> without a local trunk branch', () => {
+    const upstream = initBaseRepo();
+    writeFileRel(upstream.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(upstream.repo, 'base cfg');
+    git(upstream.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(upstream.repo, 'crates/lib.rs', 'pub fn x() -> i32 { 1 }\n');
+    commitAll(upstream.repo, 'trunk work');
+    git(upstream.repo, ['checkout', '-q', 'main']);
+
+    // Clone only default branch (no local port/main branch, matching Actions checkout)
+    const cloneParent = makeTempDir('gstack-port-sched-');
+    const cloneDir = path.join(cloneParent, 'clone');
+    const stateRoot = makeTempDir('gstack-port-sched-state-');
+    git(cloneParent, ['clone', '-q', upstream.repo, cloneDir]);
+    git(cloneDir, ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+    git(cloneDir, ['fetch', '--no-tags', 'origin', '+refs/heads/port/main:refs/remotes/origin/port/main']);
+
+    // 1. Explicit --trunk origin/port/main (exact scheduled workflow invocation)
+    const explicit = runPort(['status', '--ci', '--base', 'origin/main', '--trunk', 'origin/port/main', '--public-safe', '--json'], {
+      cwd: cloneDir,
+      stateRoot,
+      env: { GITHUB_ACTIONS: 'true' },
+    });
+    expect(explicit.status).toBe(0);
+    const expJ = JSON.parse(explicit.stdout);
+    expect(['pass', 'warn']).toContain(expJ.result.overall_status);
+    expect(expJ.result.trunk_ahead).toBe(1);
+
+    // 2. Implicit fallback to origin/port/main when --trunk is omitted
+    const fallback = runPort(['status', '--ci', '--base', 'origin/main', '--public-safe', '--json'], {
+      cwd: cloneDir,
+      stateRoot,
+      env: { GITHUB_ACTIONS: 'true' },
+    });
+    expect(fallback.status).toBe(0);
+    const fbJ = JSON.parse(fallback.stdout);
+    expect(fbJ.refs.trunk).toBe('origin/port/main');
+    expect(fbJ.result.trunk_ahead).toBe(1);
+  });
+
+  test('check-slice enforces strict-slice isolation and honors member_map.strict', () => {
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], lockfile_globs: ['Cargo.lock'] },
+      member_map: [
+        { id: 'auth', paths: ['crates/auth/**'], strict: true },
+        { id: 'math', paths: ['crates/math/**'] },
+      ],
+    }));
+    commitAll(repo, 'base cfg');
+
+    // Mixing strict member (auth) or lockfile with non-strict port source (math) fails PORT_SLICE_STRICT_MIXED
+    git(repo, ['checkout', '-q', '-b', 'slice/mixed']);
+    writeFileRel(repo, 'crates/math/add.rs', 'pub fn add() {}\n');
+    writeFileRel(repo, 'crates/auth/token.rs', 'pub fn tok() {}\n');
+    commitAll(repo, 'mixed strict + non-strict');
+    const mixed = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(mixed.status).toBe(1);
+    const mixedJ = JSON.parse(mixed.stdout);
+    expect(mixedJ.error.code).toBe('PORT_SLICE_STRICT_MIXED');
+    expect(mixedJ.result.strict).toBe(true);
+    expect(mixedJ.result.strict_paths).toContain('crates/auth/token.rs');
+
+    // Dedicated strict-only slice passes with strict: true
+    git(repo, ['checkout', '-q', 'main']);
+    git(repo, ['checkout', '-q', '-b', 'slice/strict-only']);
+    writeFileRel(repo, 'crates/auth/token.rs', 'pub fn tok() {}\n');
+    writeFileRel(repo, 'Cargo.lock', '# lock\n');
+    commitAll(repo, 'dedicated strict slice');
+    const dedicated = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(dedicated.status).toBe(0);
+    const dedJ = JSON.parse(dedicated.stdout);
+    expect(dedJ.result.strict).toBe(true);
+    expect(dedJ.result.strict_paths).toEqual(['Cargo.lock', 'crates/auth/token.rs']);
+  });
+
+  test('audit classifies compile failures (without build_cmd) and signal kills as unbuildable, not caught', () => {
+    const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, 'crates/m.ts', 'export const ok = 1;\n');
+    writeFileRel(repo, 'tests/m.test.ts', `
+import * as fs from 'node:fs';
+const s = fs.readFileSync('crates/m.ts', 'utf8');
+if (s.includes('COMPILE_BREAK')) {
+  console.error('SyntaxError: Unexpected token');
+  process.exit(1);
+}
+if (s.includes('SIGNAL_CRASH') && process.platform !== 'win32') {
+  process.kill(process.pid, 'SIGKILL');
+}
+console.log(JSON.stringify({ files_executed: ['tests/m.test.ts'], executed_cases: 1, passed_cases: 1, skipped_cases: 0, failed_cases: 0 }));
+`);
+    const mutants = [
+      { id: 'compile-err', file: 'crates/m.ts', find: 'ok = 1', replace: 'COMPILE_BREAK = 1' },
+      ...(process.platform !== 'win32' ? [{ id: 'sig-kill', file: 'crates/m.ts', find: 'ok = 1', replace: 'SIGNAL_CRASH = 1' }] : []),
+    ];
+    writeFileRel(repo, '.gstack/mutants.json', JSON.stringify({ mutants }));
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+      ci_parity: { globs: ['tests/**/*.test.ts'] },
+      audit: { mutants_file: '.gstack/mutants.json' },
+      commands: { parity_test_cmd: { argv: ['bun', 'tests/m.test.ts'] } },
+    }));
+    commitAll(repo, 'audit unbuildable repo');
+
+    const res = runPort(['audit', '--allow-repo-commands', '--json'], { cwd: repo, stateRoot });
+    expect(res.status).toBe(4); // reachable === 0 -> PORT_AUDIT_INCOMPLETE
+    const j = JSON.parse(res.stdout);
+    expect(j.error.code).toBe('PORT_AUDIT_INCOMPLETE');
+    expect(j.result.caught).toBe(0);
+    expect(j.result.unbuildable).toBe(mutants.length);
   });
 });

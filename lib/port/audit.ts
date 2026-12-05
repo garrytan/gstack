@@ -162,6 +162,12 @@ async function runBaselinePreflight(opts: {
   }
 }
 
+function isCompileFailureOutput(output: string): boolean {
+  return /(?:^|\s)(?:error\[E\d+\]|error\s+TS\d+:|SyntaxError:|IndentationError:|could not compile|compilation failed|failed to compile|build failed|\[build failed\])/im.test(
+    output,
+  );
+}
+
 function applyMutantToFile(
   mutant: MutantSpec,
   worktreeDir: string,
@@ -285,8 +291,29 @@ async function evaluateSingleMutant(opts: {
     if (pRes.timedOut) {
       return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
     }
+    if (pRes.exitCode === null || pRes.signalCode !== null || (pRes.exitCode > 128 && pRes.exitCode < 165)) {
+      return {
+        id: mutant.id,
+        file: mutant.file,
+        status: 'unbuildable',
+        duration_ms: Date.now() - startedAt,
+        exit_code: pRes.exitCode,
+        detail: `parity command terminated by signal ${pRes.signalCode ?? `exit ${pRes.exitCode}`}`,
+      };
+    }
     if (pRes.exitCode !== 0) {
       const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles);
+      if (!loaded.config.commands?.build_cmd && !summary.structured && summary.failedCases === 0 && summary.passedCases === 0 && isCompileFailureOutput(combined)) {
+        return {
+          id: mutant.id,
+          file: mutant.file,
+          status: 'unbuildable',
+          duration_ms: Date.now() - startedAt,
+          exit_code: pRes.exitCode,
+          detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
+        };
+      }
       return {
         id: mutant.id,
         file: mutant.file,

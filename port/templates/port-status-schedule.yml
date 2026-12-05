@@ -27,6 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Fetch base and trunk branches
+        id: refs
         run: |
           BASE_BRANCH="${{ github.event.repository.default_branch }}"
           git fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
@@ -34,6 +35,7 @@ jobs:
           if [ -n "${TRUNK_BRANCH}" ]; then
             git fetch --no-tags origin "+refs/heads/${TRUNK_BRANCH}:refs/remotes/origin/${TRUNK_BRANCH}"
           fi
+          printf 'trunk=%s\n' "${TRUNK_BRANCH}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -46,9 +48,16 @@ jobs:
           bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
 
       - name: Run gstack-port status
+        env:
+          TRUNK_BRANCH: ${{ steps.refs.outputs.trunk }}
         run: |
           BASE_BRANCH="${{ github.event.repository.default_branch }}"
+          TRUNK_ARGS=()
+          if [ -n "${TRUNK_BRANCH}" ]; then
+            TRUNK_ARGS=(--trunk "origin/${TRUNK_BRANCH}")
+          fi
           "$RUNNER_TEMP/gstack/bin/gstack-port" status \
             --ci \
             --base "origin/${BASE_BRANCH}" \
+            "${TRUNK_ARGS[@]}" \
             --public-safe

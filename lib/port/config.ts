@@ -489,6 +489,22 @@ function loadMemberMapExternal(
   return validateMemberMap(arr, '/member_map_file', src);
 }
 
+function resolveTrunkRef(
+  repoRoot: string,
+  explicitTrunk: string | undefined,
+  configTrunk: string,
+): { trunkRef: string; trunkSha: string | null } {
+  const raw = explicitTrunk ?? configTrunk;
+  const direct = revParseOptional(repoRoot, raw);
+  if (direct) return { trunkRef: raw, trunkSha: direct };
+  if (!explicitTrunk && !raw.startsWith('refs/') && !raw.startsWith('origin/')) {
+    const remoteRef = `origin/${raw}`;
+    const remoteSha = revParseOptional(repoRoot, remoteRef);
+    if (remoteSha) return { trunkRef: remoteRef, trunkSha: remoteSha };
+  }
+  return { trunkRef: raw, trunkSha: null };
+}
+
 export interface LoadPortConfigOpts {
   repoRoot: string;
   base?: string;
@@ -546,8 +562,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     }
     const config = parseAndValidateConfig(worktreeCfg.text, 'worktree-bootstrap');
     if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
-    const trunkRef = opts.trunk ?? config.trunk_branch;
-    const trunkSha = revParseOptional(opts.repoRoot, trunkRef);
+    const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
     return {
       mode: 'bootstrap',
       config,
@@ -595,8 +610,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
       ? loadMemberMapExternal(opts.repoRoot, config.member_map_file, effectiveTrust, baseSha, configSource)
       : [];
 
-  const trunkRef = opts.trunk ?? config.trunk_branch;
-  const trunkSha = revParseOptional(opts.repoRoot, trunkRef);
+  const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
   return {
     mode: 'normal',
     config,

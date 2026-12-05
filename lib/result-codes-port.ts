@@ -50,6 +50,15 @@ export const PORT_RESULT_CODES = {
     summary: 'a port slice exceeds cap_source_lines after excluding test, fixture, and lockfile globs',
     fix: 'split the oversized unit into smaller reviewable slices at or below cap_source_lines and rerun',
   },
+  PORT_SLICE_STRICT_MIXED: {
+    anchor: 'port-slice-strict-mixed',
+    exit_code: 1,
+    side_effects: 'none',
+    recovery: 'fix_code',
+    max_retries: 0,
+    summary: 'a port slice mixes strict paths (shared code, lockfiles, CI workflows, migrations, or strict members) with non-strict port source files',
+    fix: 'move the strict path changes into their own dedicated slice PR and rerun check-slice',
+  },
   PORT_SLICE_SCC_OVERSIZED: {
     anchor: 'port-slice-scc-oversized',
     exit_code: 1,

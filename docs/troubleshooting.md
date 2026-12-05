@@ -3883,6 +3883,13 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Fix.** Split the oversized unit into smaller reviewable slices at or below cap_source_lines and rerun.
 
+<a id="port-slice-strict-mixed"></a>
+### `PORT_SLICE_STRICT_MIXED` (exit 1)
+
+**Meaning.** A port slice mixes strict paths (shared code, lockfiles, CI workflows, migrations, or strict members) with non-strict port source files. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Move the strict path changes into their own dedicated slice PR and rerun check-slice.
+
 <a id="port-slice-scc-oversized"></a>
 ### `PORT_SLICE_SCC_OVERSIZED` (exit 1)
 

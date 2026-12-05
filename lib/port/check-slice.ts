@@ -133,9 +133,9 @@ export function parseParityTestSummary(
     };
   }
 
-  const passMatch = /\b(\d+)\s+pass\b/i.exec(text);
-  const skipMatch = /\b(\d+)\s+skip(?:ped)?\b/i.exec(text);
-  const failMatch = /\b(\d+)\s+fail(?:ed)?\b/i.exec(text);
+  const passMatch = /\b(\d+)\s+pass(?:ed|ing)?\b/i.exec(text);
+  const skipMatch = /\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending)\b/i.exec(text);
+  const failMatch = /\b(\d+)\s+fail(?:ed|ing)?\b/i.exec(text);
   if (passMatch || skipMatch || failMatch) {
     const passed = passMatch ? Number.parseInt(passMatch[1]!, 10) : 0;
     const skipped = skipMatch ? Number.parseInt(skipMatch[1]!, 10) : 0;
@@ -151,7 +151,7 @@ export function parseParityTestSummary(
     };
   }
 
-  if (/\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b/i.test(text)) {
+  if (/\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\bno\s+tests?\s+(?:found|ran|collected)\b/i.test(text)) {
     return {
       filesExecuted: [...requestedFiles],
       executedCases: 0,
@@ -162,13 +162,23 @@ export function parseParityTestSummary(
     };
   }
 
-  const ok = exitCode === 0;
+  if (exitCode === 0) {
+    return {
+      filesExecuted: [...requestedFiles],
+      executedCases: 0,
+      passedCases: 0,
+      skippedCases: 0,
+      failedCases: 0,
+      structured: false,
+    };
+  }
+
   return {
     filesExecuted: [...requestedFiles],
-    executedCases: ok ? Math.max(1, requestedFiles.length) : 1,
-    passedCases: ok ? Math.max(1, requestedFiles.length) : 0,
+    executedCases: 0,
+    passedCases: 0,
     skippedCases: 0,
-    failedCases: ok ? 0 : 1,
+    failedCases: 0,
     structured: false,
   };
 }
@@ -327,6 +337,7 @@ async function executeSliceParity(ctx: {
     const missingArmsSet = new Set<string>();
     const executedFilesAll = new Set<string>();
     let totalExecutedCases = 0;
+    let anyNonZeroExit = false;
 
     for (const arm of requiredArms) {
       const pRes = await runAdapterCommand({
@@ -343,6 +354,7 @@ async function executeSliceParity(ctx: {
       });
       if (pRes.outputCapExceeded) throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`, { gateResult: result });
       if (pRes.timedOut) throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${arm}] timed out after ${pRes.durationMs}ms`, { gateResult: result });
+      if (pRes.exitCode !== 0) anyNonZeroExit = true;
       const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, filesToRun);
       for (const f of summary.filesExecuted) executedFilesAll.add(f);
       totalExecutedCases += summary.executedCases;
@@ -376,7 +388,7 @@ async function executeSliceParity(ctx: {
     }
     const failedArms = result.arm_results.filter((a) => !a.ok);
     if (failedArms.length > 0) {
-      const zeroOrSkip = failedArms.some((a) => a.executed_cases === 0 || a.skipped_cases > 0);
+      const zeroOrSkip = !anyNonZeroExit && failedArms.some((a) => a.executed_cases === 0 || a.skipped_cases > 0);
       throw new PortError(zeroOrSkip ? 'PORT_SLICE_MISSING_PARITY' : 'PORT_PARITY_FAILED', `parity failed on arm(s): ${failedArms.map((a) => `${a.arm} (executed=${a.executed_cases}, skipped=${a.skipped_cases}, failed=${a.failed_cases})`).join('; ')}`, { gateResult: result });
     }
     const receipt: SliceReceipt = {
@@ -437,6 +449,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   const changedSourceFiles: string[] = [];
   const changedFiles = diffEntries.map((d) => d.path);
 
+  const strictMemberGlobs = loaded.memberMap.filter((m) => m.strict).flatMap((m) => m.paths);
   for (const entry of diffEntries) {
     const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode);
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
@@ -446,7 +459,9 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     } else if (cls.excluded) {
       excludedLines += cls.lines;
     }
-    if (cls.strict) strictPaths.push(entry.path);
+    if (cls.strict || (strictMemberGlobs.length > 0 && matchesAnyGlob(entry.path, strictMemberGlobs))) {
+      strictPaths.push(entry.path);
+    }
   }
 
   const { required: requiredParityFiles, missingInHead } = deriveRequiredParityFiles(
@@ -491,6 +506,15 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   }
   if (sourceLines > cap) {
     throw new PortError('PORT_SLICE_OVERSIZED', `slice has ${sourceLines} source lines, exceeding cap ${cap}`, { gateResult: result });
+  }
+  const strictSet = new Set(strictPaths);
+  const nonStrictSourceFiles = changedSourceFiles.filter((f) => !strictSet.has(f));
+  if (strictPaths.length > 0 && nonStrictSourceFiles.length > 0) {
+    throw new PortError(
+      'PORT_SLICE_STRICT_MIXED',
+      `slice mixes strict path(s) [${result.strict_paths.join(', ')}] with non-strict source file(s) [${nonStrictSourceFiles.join(', ')}]`,
+      { gateResult: result },
+    );
   }
   if (opts.runParity) {
     return executeSliceParity({

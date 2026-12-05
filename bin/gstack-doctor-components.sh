@@ -519,6 +519,7 @@ gstack_result_anchor() {
     CI_AUDIT_INTERNAL) printf '%s' 'ci-audit-internal' ;;
     PORT_SLICE_MISSING_PARITY) printf '%s' 'port-slice-missing-parity' ;;
     PORT_SLICE_OVERSIZED) printf '%s' 'port-slice-oversized' ;;
+    PORT_SLICE_STRICT_MIXED) printf '%s' 'port-slice-strict-mixed' ;;
     PORT_SLICE_SCC_OVERSIZED) printf '%s' 'port-slice-scc-oversized' ;;
     PORT_STATUS_WARN) printf '%s' 'port-status-warn' ;;
     PORT_SYNC_OVERDUE) printf '%s' 'port-sync-overdue' ;;
@@ -972,6 +973,7 @@ gstack_result_doc() {
     CI_AUDIT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_MISSING_PARITY) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_STRICT_MIXED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_SCC_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_STATUS_WARN) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SYNC_OVERDUE) printf '%s' 'docs/troubleshooting.md' ;;

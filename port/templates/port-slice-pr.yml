@@ -9,8 +9,11 @@ name: Port Slice PR Gate
 
 on:
   pull_request_target:
+    # Replace 'main' with your .gstack/port.json base_branch so PRs targeting trunk are not gated here.
+    branches: [main]
     types: [opened, synchronize, reopened]
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
 
 permissions:
