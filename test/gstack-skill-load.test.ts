@@ -6,6 +6,7 @@
  * must grant it in allowed-tools (a bare Bash grant does not cover plan mode).
  */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -31,8 +32,19 @@ function fakeBin(start: string | null): string {
   return dir;
 }
 
+const SESSION_ENV_KEYS = [
+  'GSTACK_SESSION_ID',
+  'CLAUDE_SESSION_ID',
+  'CLAUDE_CODE_SESSION_ID',
+  'CODEX_SESSION_ID',
+  'CODEX_THREAD_ID',
+  'GSTACK_PREAMBLE_NO_DEDUP',
+] as const;
+
 function load(dir: string, args: string[], env: Record<string, string> = {}) {
-  const r = spawnSync('bash', [path.join(dir, 'gstack-skill-load'), ...args], { encoding: 'utf-8', timeout: 20_000, env: { ...process.env, ...env } });
+  const cleanEnv: Record<string, string | undefined> = { ...process.env };
+  for (const k of SESSION_ENV_KEYS) delete cleanEnv[k];
+  const r = spawnSync('bash', [path.join(dir, 'gstack-skill-load'), ...args], { encoding: 'utf-8', timeout: 20_000, env: { ...cleanEnv, ...env } });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -147,6 +159,90 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       }
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
+
+  test('preamble deduplicates identical content hash within the same session and invalidates across sessions, hash changes, missing IDs, and --force/env opt-outs', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-skill-load-dedup-'));
+    const stateRoot = path.join(root, 'state');
+    try {
+      const bin = path.join(root, 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.copyFileSync(LOADER, path.join(bin, 'gstack-skill-load'));
+      fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(bin, 'gstack-state-root.sh'));
+      fs.chmodSync(path.join(bin, 'gstack-skill-load'), 0o755);
+
+      const p1 = path.join(root, 'review', 'sections', 'preamble.md');
+      const p2 = path.join(root, 'ship', 'sections', 'preamble.md');
+      fs.mkdirSync(path.dirname(p1), { recursive: true });
+      fs.mkdirSync(path.dirname(p2), { recursive: true });
+      const bodyV1 = '<!-- AUTO-GENERATED -->\n# gstack shared preamble 61e2cb24e415\n\n## Ground Rules\n- v1\n';
+      const bodyV2 = '<!-- AUTO-GENERATED -->\n# gstack shared preamble 99aabbccddee\n\n## Ground Rules\n- v2\n';
+      fs.writeFileSync(p1, bodyV1);
+      fs.writeFileSync(p2, bodyV1);
+      const shortV1 = createHash('sha256').update(bodyV1).digest('hex').slice(0, 12);
+      const shortV2 = createHash('sha256').update(bodyV2).digest('hex').slice(0, 12);
+
+      const baseEnv = { GSTACK_STATE_ROOT: stateRoot };
+
+      // (a) First call in a session emits the full preamble
+      const first = load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' });
+      expect(first).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+
+      // (b) Second call in the SAME session with identical hash (even at a different skill path) emits the 1-line compact note naming the file for recovery after compaction or inside subagents
+      const second = load(bin, ['preamble', p2], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' });
+      expect(second).toEqual({
+        status: 0,
+        stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p2} -->\n`,
+        stderr: '',
+      });
+
+      // Marker lives privately under state root outside sessions/ (0600) so active-session scanners never count or reap it
+      const cacheDir = path.join(stateRoot, 'preamble-seen');
+      const markers = fs.readdirSync(cacheDir).filter(f => f.endsWith('.sha256'));
+      expect(markers).toHaveLength(1);
+      expect(fs.statSync(path.join(cacheDir, markers[0]!)).mode & 0o777).toBe(0o600);
+      expect(fs.existsSync(path.join(stateRoot, 'sessions'))).toBe(false);
+
+      // (c1) A DIFFERENT session ID emits the full preamble (also verify CODEX_SESSION_ID and GSTACK_SESSION_ID)
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-beta' }))
+        .toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CODEX_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CODEX_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p1} -->\n`, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, GSTACK_SESSION_ID: 'g-sess-1' }))
+        .toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, GSTACK_SESSION_ID: 'g-sess-1' }))
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV1}); if not in your context, Read ${p1} -->\n`, stderr: '' });
+
+      // (c2) Missing or whitespace-only session ID NEVER suppresses across repeated calls
+      expect(load(bin, ['preamble', p1], baseEnv)).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+      expect(load(bin, ['preamble', p1], baseEnv)).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: '   ' })).toEqual({ status: 0, stdout: bodyV1, stderr: '' });
+
+      // (c3) Changed file hash in the SAME session emits the full new preamble, then dedups against the new hash
+      fs.writeFileSync(p1, bodyV2);
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: bodyV2, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: `<!-- preamble already loaded in this session (${shortV2}); if not in your context, Read ${p1} -->\n`, stderr: '' });
+
+      // (d) Escape hatches (--force before/after file, and GSTACK_PREAMBLE_NO_DEDUP=1) emit full preamble
+      expect(load(bin, ['preamble', '--force', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: bodyV2, stderr: '' });
+      expect(load(bin, ['preamble', p1, '--force'], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' }))
+        .toEqual({ status: 0, stdout: bodyV2, stderr: '' });
+      expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha', GSTACK_PREAMBLE_NO_DEDUP: '1' }))
+        .toEqual({ status: 0, stdout: bodyV2, stderr: '' });
+
+      // (e) Invalid file still returns not-loaded even inside an active session
+      const bad = path.join(root, 'not-a-preamble.md');
+      fs.writeFileSync(bad, 'SECRET_DATA\n');
+      const invalid = load(bin, ['preamble', bad], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-alpha' });
+      expect(invalid.status).toBe(0);
+      expect(invalid.stdout).toStartWith('SHARED_PREAMBLE: not loaded (');
+      expect(invalid.stdout).not.toContain('SECRET_DATA');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('addLoadGrant', () => {
@@ -190,6 +286,16 @@ describe('load-time injection in renders', () => {
       for (const l of injected) expect(l, skill).toMatch(/^!`~\/\.claude\/skills\/gstack\/bin\/gstack-skill-load (?:start --skill "[a-z0-9-]+" --model "[a-z0-9.-]+"|preamble ~\/\.claude\/skills\/gstack\/[a-z0-9-]+\/sections\/preamble\.md)`$/);
       const gated = skill === 'plan-design-review' || skill === 'plan-eng-review';
       expect(injected.some(l => l.includes(' start ')), skill).toBe(!gated);
+    }
+  });
+
+  test('/context-save and /context-restore run at preamble-tier 0 with no shared preamble or load-time injection', () => {
+    for (const skill of ['context-save', 'context-restore']) {
+      const text = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
+      expect(text, skill).toMatch(/^preamble-tier:\s*0$/m);
+      expect(text, skill).not.toContain('gstack-skill-load');
+      expect(text, skill).not.toContain('Shared preamble (load first)');
+      expect(fs.existsSync(path.join(ROOT, skill, 'sections', 'preamble.md')), skill).toBe(false);
     }
   });
 

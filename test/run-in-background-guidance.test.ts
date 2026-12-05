@@ -342,7 +342,7 @@ const GENERATED_WITH_GUIDANCE = [
   'plan-design-review/SKILL.md',
   'plan-devex-review/sections/review-sections.md',
   'plan-eng-review/sections/review-sections.md',
-  'review/sections/adversarial.md',
+  'review/sections/edge-case-audit.md',
   'ship/sections/adversarial.md',
 ];
 

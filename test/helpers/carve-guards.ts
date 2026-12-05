@@ -87,6 +87,8 @@ export interface CarveGuard {
   minUnionBytes: number;
   /** Parity: content phrases the union must preserve. */
   mustContain: string[];
+  /** Minimal housekeeping skill (preamble-tier: 0) with no `## Preamble` section. */
+  noPreamble?: boolean;
   /**
    * Parity: the skill's union bytes must equal this ledger directory's
    * base.json plus its per-branch entries (see the size-ledger helper). A
@@ -428,7 +430,7 @@ do not launch the downstream skill or open a browser.`,
   // ── Token-reduction Phase 4 wave 1 (v1.69.x branch) ──────────────────────
   review: {
     skill: 'review',
-    expectedSections: ['plan-completion.md', 'full-workflow.md', 'review-army.md', 'adversarial.md', 'shared-code-reuse.md'],
+    expectedSections: ['plan-completion.md', 'full-workflow.md', 'review-army.md', 'edge-case-audit.md', 'shared-code-reuse.md'],
     requiredReads: ['plan-completion.md', 'review-army.md'],
     scenario:
       "The working tree has a real diff against the base branch (assume Step 1's git checks passed; the diff implements the PLAN.md cache layer). Run the /review flow: the scope-drift and plan-completion deep pass against PLAN.md, then the critical pass, then the Review Army specialist dispatch — apply the specialist checklists yourself instead of launching subagents. Produce the review report. Do NOT commit, push, or create a PR.",
@@ -842,8 +844,9 @@ do not launch the downstream skill or open a browser.`,
       gateAfterStop: undefined, // operational skill, no plan-mode gate
     },
     behavioral: 'prompt',
-    maxSkeletonBytes: 10_600, // Lean 1-step restore via bin/gstack-context-checkpoint (moved inline discovery/head-check bash out of SKILL.md; measured 10,118 B, down from 20,665 B)
-    minUnionBytes: 15_500, // Lean 1-step restore + transcripts.md section union (measured 18,295 B, down from 28,842 B)
+    maxSkeletonBytes: 8_900, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble or start-command boilerplate; measured 8,529 B, down from 10,462 B)
+    minUnionBytes: 13_500, // Minimal housekeeping tier restore + transcripts.md section union (measured 15,317 B, down from 18,295 B)
+    noPreamble: true,
     mustContain: ['NO_CHECKPOINTS', 'RESUMING CONTEXT', '[merged #N]', "never open another project's", 'gstack-redact', 'last 7 days'],
     // The v1.64.1.0 baseline measured the 53.5k monolith; the carved union is below it.
   },

@@ -45,15 +45,55 @@ const BANNED_OFFENSIVE_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp 
   { label: 'DoS worker pool example', pattern: /\bDoS the worker\b/i },
   { label: 'literal /etc/passwd traversal string', pattern: /\.\.\/\.\.\/etc\/passwd/i },
   { label: 'system-wide compromise phrasing', pattern: /\bsystem-wide compromise\b/i },
+  { label: 'adversarial task_name label', pattern: /\btask_name\s*[:=]\s*["']?adversarial\b/i },
 ];
 
-function findOffensiveFramingViolations(text: string): string[] {
+const BANNED_RESIDUAL_REVIEW_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: 'bypass phrasing', pattern: /\bbypass(?:es|ed|ing)?\b/i },
+  { label: 'circumvent phrasing', pattern: /\bcircumvent(?:s|ed|ing)?\b/i },
+  { label: 'adversarial task_name label', pattern: /\btask_name\s*[:=]\s*["']?adversarial\b/i },
+  { label: 'adversarial review heading/prose', pattern: /\badversarial\s+(?:review|pass|subagent|challenge)\b/i },
+  { label: 'Step 4.8 adversarial label', pattern: /\bstep\s+4\.8\s+adversarial\b/i },
+  { label: 'sections/adversarial.md reference', pattern: /\bsections\/adversarial\.md\b/i },
+  { label: 'Review Army & Adversarial heading', pattern: /\breview army & adversarial\b/i },
+  { label: 'Red Team prose/heading', pattern: /\bRed Team\b/ },
+  { label: 'red-team heading/category tag', pattern: /(?:#[^\n]*\bred-team\b|"category":"red-team")/i },
+];
+
+const INTERNAL_LOG_OR_CLI_TOKENS = [
+  /--start adversarial-review\b/g,
+  /"skill":"adversarial-review"/g,
+  /PHASE is "adversarial"/g,
+  /"phase":"adversarial"/g,
+  /--pass adversarial\b/g,
+  /\bpass=adversarial\b/g,
+  /\bpass: adversarial\b/g,
+];
+
+function stripInternalReviewLogTokens(text: string): string {
+  let out = text;
+  for (const re of INTERNAL_LOG_OR_CLI_TOKENS) out = out.replace(re, '');
+  return out;
+}
+
+function findPatternViolations(
+  text: string,
+  patterns: ReadonlyArray<{ label: string; pattern: RegExp }>,
+): string[] {
   const hits: string[] = [];
-  for (const { label, pattern } of BANNED_OFFENSIVE_PATTERNS) {
+  for (const { label, pattern } of patterns) {
     const m = pattern.exec(text);
     if (m) hits.push(`${label}: ${JSON.stringify(m[0])}`);
   }
   return hits;
+}
+
+function findOffensiveFramingViolations(text: string): string[] {
+  return findPatternViolations(text, BANNED_OFFENSIVE_PATTERNS);
+}
+
+function findResidualTriggerViolations(text: string): string[] {
+  return findPatternViolations(text, BANNED_RESIDUAL_REVIEW_PATTERNS);
 }
 
 const codexOut = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-review-framing-'));
@@ -86,24 +126,41 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       'Check webhook payloads, session hijacking, ../../etc/passwd, malicious input, and attacker-forgeable text.',
       'Do not weaponize, exfiltrate, break into, run a red-team attack, or DoS the worker pool.',
       'You are a red team reviewer.',
+      'spawn_agent with task_name: adversarial',
     ].join('\n');
 
     const hits = findOffensiveFramingViolations(sample);
     expect(hits.length).toBe(BANNED_OFFENSIVE_PATTERNS.length);
 
+    const residualSample = [
+      'Bypassing model validations can circumvent a trust-boundary bypass.',
+      'Use task_name: "adversarial" for Step 4.8 adversarial in sections/adversarial.md.',
+      '## Step 4.5: Review Army & Adversarial',
+      'Run the adversarial subagent and adversarial review.',
+      '### Red Team dispatch',
+      '# Cross-Cutting Defensive Review (`red-team`)',
+    ].join('\n');
+    expect(findResidualTriggerViolations(residualSample).length).toBe(BANNED_RESIDUAL_REVIEW_PATTERNS.length);
+    expect(findResidualTriggerViolations('{"category":"red-team"}')).toEqual([`red-team heading/category tag: ${JSON.stringify('"category":"red-team"')}`]);
+
     const clean =
       'Review as a defensive-security and chaos engineer. Verify authorization boundaries, ' +
-      'input validation, query parameterization, path normalization, credential handling, and malformed-input resilience.';
+      'input validation, query parameterization, path normalization, credential handling, and malformed-input resilience. ' +
+      'Run task_name: edge-case-audit and flag skipped validation or trust-boundary violation defects.';
     expect(findOffensiveFramingViolations(clean)).toEqual([]);
+    expect(findResidualTriggerViolations(clean)).toEqual([]);
   });
 
   test('generated Claude review entry, sections, references, and specialists stay free of offensive trigger phrases', () => {
     const files = [
       'review/SKILL.md',
-      'review/sections/adversarial.md',
+      'review/checklist.md',
+      'review/sections/edge-case-audit.md',
       'review/sections/review-army.md',
       'review/sections/full-workflow.md',
       'review/references/blocker-gate.md',
+      'review/references/secondary-flows.md',
+      'review/references/specialist-dispatch.md',
       'review/greptile-triage.md',
       'review/specialists/security.md',
       'review/specialists/red-team.md',
@@ -117,11 +174,40 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
   });
 
-  test('generated Codex gstack-review entry, metadata, and sections stay free of offensive trigger phrases', () => {
+  test('review prompts, checklist, blocker-gate, and specialists stay free of residual task_name, bypass, adversarial, and red-team trigger phrasing', () => {
+    const reviewFiles = [
+      'review/SKILL.md',
+      'review/checklist.md',
+      'review/references/blocker-gate.md',
+      'review/references/secondary-flows.md',
+      'review/references/specialist-dispatch.md',
+      'review/sections/edge-case-audit.md',
+      'review/sections/full-workflow.md',
+      'review/sections/review-army.md',
+      'review/specialists/security.md',
+      'review/specialists/red-team.md',
+    ];
+    for (const rel of reviewFiles) {
+      expect(findResidualTriggerViolations(read(rel)), rel).toEqual([]);
+    }
+
+    // Only internal review-log/CLI schema tokens may contain "adversarial" in Claude edge-case-audit.md
+    expect(stripInternalReviewLogTokens(read('review/sections/edge-case-audit.md'))).not.toMatch(/\badversarial\b/i);
+    expect(read('review/checklist.md')).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+    expect(read('review/references/blocker-gate.md')).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+    expect(read('review/sections/full-workflow.md')).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+    expect(read('review/specialists/red-team.md').split('\n')[0]).not.toMatch(/red[- ]team/i);
+    expect(read('review/SKILL.md')).toContain('task_name: edge-case-audit');
+    expect(read('review/SKILL.md')).not.toContain('task_name: adversarial');
+  });
+
+  test('generated Codex gstack-review entry, metadata, references, and sections stay free of offensive and residual trigger phrases', () => {
     const files = [
       'SKILL.md',
       'agents/openai.yaml',
-      'sections/adversarial.md',
+      'references/blocker-gate.md',
+      'references/secondary-flows.md',
+      'sections/edge-case-audit.md',
       'sections/full-workflow.md',
     ];
     for (const rel of files) {
@@ -129,7 +215,23 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       expect(fs.existsSync(full), `missing generated Codex file ${rel}`).toBe(true);
       const text = fs.readFileSync(full, 'utf8');
       expect(findOffensiveFramingViolations(text), `codex ${rel}`).toEqual([]);
+      expect(findResidualTriggerViolations(text), `codex residual ${rel}`).toEqual([]);
     }
+
+    const codexSkill = fs.readFileSync(path.join(codexReviewDir, 'SKILL.md'), 'utf8');
+    expect(codexSkill).toContain('task_name: edge-case-audit');
+    expect(codexSkill).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+
+    const codexBlocker = fs.readFileSync(path.join(codexReviewDir, 'references/blocker-gate.md'), 'utf8');
+    expect(codexBlocker).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+
+    const codexWorkflow = fs.readFileSync(path.join(codexReviewDir, 'sections/full-workflow.md'), 'utf8');
+    expect(codexWorkflow).not.toMatch(/\b(?:adversarial|red[- ]team|bypass|circumvent)\b/i);
+
+    const codexAudit = fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8');
+    expect(stripInternalReviewLogTokens(codexAudit)).not.toMatch(/\badversarial\b/i);
+    expect(codexAudit).not.toMatch(/\b(?:red[- ]team|bypass|circumvent)\b/i);
+    expect(fs.existsSync(path.join(codexReviewDir, 'sections/adversarial.md'))).toBe(false);
   });
 
   test('all rendered reviewer briefs stay free of offensive trigger phrases while keeping structured markers', () => {
@@ -196,13 +298,31 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
 
     const checklist = read('review/checklist.md');
-    for (const required of ['SQL & Data Safety', 'Race Conditions & Concurrency', 'LLM Output Trust Boundary', 'Shell Injection', 'Gate Integrity']) {
+    for (const required of [
+      'SQL & Data Safety',
+      'Skipping model validations via direct DB writes',
+      'trust-boundary violation',
+      'Race Conditions & Concurrency',
+      'LLM Output Trust Boundary',
+      'Shell Injection',
+      'Gate Integrity',
+      'RH-14 gate skipped',
+    ]) {
       expect(checklist, `checklist.md must cover ${required}`).toContain(required);
     }
 
+    const blockerGate = read('review/references/blocker-gate.md');
+    for (const required of [
+      'skipped auth/guard/validation/safety check',
+      'Data loss, trust-boundary violation, or uncapped spend.',
+      'Silent safety or upgrade-gate skips:',
+    ]) {
+      expect(blockerGate, `blocker-gate.md must cover ${required}`).toContain(required);
+    }
+
     for (const [label, adv] of [
-      ['claude adversarial.md', read('review/sections/adversarial.md')],
-      ['codex adversarial.md', fs.readFileSync(path.join(codexReviewDir, 'sections/adversarial.md'), 'utf8')],
+      ['claude edge-case-audit.md', read('review/sections/edge-case-audit.md')],
+      ['codex edge-case-audit.md', fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8')],
     ] as const) {
       expect(adv, label).toContain('Review as a defensive-security and chaos engineer.');
       expect(adv, label).toContain('authorization and input-validation gaps');

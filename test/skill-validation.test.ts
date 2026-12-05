@@ -1408,7 +1408,7 @@ describe('ship step numbering', () => {
     // these would vanish. This test catches that.
     expect(skill).toContain('## Step 1.5: Scope Drift Detection');
     expect(skill).toContain('## Step 4.5: Review Army');
-    expect(skill).toContain('## Step 4.8: Adversarial review');
+    expect(skill).toContain('## Step 4.8: Edge-case audit');
   });
 });
 
@@ -1581,10 +1581,10 @@ describe('Codex skill', () => {
   test('adversarial review in /review always runs both passes', () => {
     // Carved skill: the Step 4.8 adversarial body lives in sections/adversarial.md.
     const content = readSkillUnion('review');
-    expect(content).toContain('Adversarial review (always-on)');
-    // Always-on: both Claude and Codex adversarial
-    expect(content).toContain('Claude adversarial subagent (always runs)');
-    expect(content).toContain('Codex adversarial challenge (runs whenever');
+    expect(content).toContain('Edge-case audit (always-on)');
+    // Always-on: both Claude and Codex edge-case audit
+    expect(content).toContain('Claude edge-case audit subagent (always runs)');
+    expect(content).toContain('Codex defensive audit pass (runs whenever');
     // Claude adversarial subagent dispatch
     expect(content).toContain('Agent tool');
     expect(content).toContain('FIXABLE');
@@ -1597,7 +1597,7 @@ describe('Codex skill', () => {
     // Review log
     expect(content).toContain('adversarial-review');
     expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass adversarial --gate review --effort high ');
-    expect(content).toContain('ADVERSARIAL REVIEW SYNTHESIS');
+    expect(content).toContain('EDGE-CASE AUDIT SYNTHESIS');
     // Large diff structured review still gated
     expectMentions(content, [['only', 'structured', 'review']], 'content');
     expect(content).toContain('200');

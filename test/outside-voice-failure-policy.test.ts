@@ -65,7 +65,7 @@ describe('timeout MISSING COVERAGE wording is retained', () => {
       expect(timeoutLine(generateAdversarialStep(ctxFor(host, skill)))).toContain('MISSING COVERAGE');
     });
 
-  test.each(['review/sections/adversarial.md', 'ship/sections/adversarial.md'])('generated %s', (rel) => {
+  test.each(['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md'])('generated %s', (rel) => {
     expect(timeoutLine(fs.readFileSync(path.join(ROOT, rel), 'utf8'))).toContain('MISSING COVERAGE');
   });
 });

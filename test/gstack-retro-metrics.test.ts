@@ -37,11 +37,17 @@ function runMetrics(args: string[], cwd: string = repoDir): string {
   return execFileSync(SCRIPT, args, { encoding: 'utf-8', cwd, env: hermeticEnv() });
 }
 
-/** Commit with pinned author AND committer dates (guard + --until read %ci). */
-function commit(dir: string, msg: string, date: string, author?: { name: string; email: string }): void {
+/** Commit with pinned author AND committer dates (guard + --until read %ci); pass committerDate to simulate rebase/cherry-pick. */
+function commit(
+  dir: string,
+  msg: string,
+  date: string,
+  author?: { name: string; email: string },
+  committerDate: string = date,
+): void {
   const env: Record<string, string> = {
     ...hermeticEnv(),
-    GIT_COMMITTER_DATE: date,
+    GIT_COMMITTER_DATE: committerDate,
     ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email } : {}),
   };
   const r = spawnSync('git', ['commit', '-m', msg, '--date', date], {
@@ -356,6 +362,70 @@ describe('gstack-retro-metrics edges', () => {
       expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
     } finally {
       fs.rmSync(oneDir, { recursive: true, force: true });
+    }
+  });
+
+  function makeRebasedRepo(
+    prefix: string,
+    entries: Array<{ authored: string; committed: string; author?: { name: string; email: string } }>,
+  ): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    git(dir, ['init', '-b', 'main']);
+    git(dir, ['config', 'user.email', 'solo@example.com']);
+    git(dir, ['config', 'user.name', 'Solo']);
+    entries.forEach((entry, idx) => {
+      write(dir, 'work.txt', `step ${idx}\n`);
+      commit(dir, `feat: step ${idx}`, entry.authored, entry.author, entry.committed);
+    });
+    return dir;
+  }
+
+  test('streak anchors at newest author date when a rebased commit sits on top', () => {
+    const dir = makeRebasedRepo('gstack-rm-rebased-top-', [
+      { authored: '2026-03-10T09:00:00', committed: '2026-03-10T09:00:00' },
+      { authored: '2026-03-11T09:00:00', committed: '2026-03-11T09:00:00' },
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
+      { authored: '2026-03-11T16:00:00', committed: '2026-03-13T10:00:00' },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(out).toMatch(/^TEAM_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+      expect(out).toMatch(/^USER_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('cherry-picked commit with an older author date on top does not break the streak', () => {
+    const dir = makeRebasedRepo('gstack-rm-rebased-gap-', [
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
+      { authored: '2026-03-13T09:00:00', committed: '2026-03-13T09:00:00' },
+      { authored: '2026-03-04T09:00:00', committed: '2026-03-14T09:00:00' },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(out).toMatch(/^TEAM_STREAK: 2 days \(anchor 2026-03-13\)$/m);
+      expect(out).toMatch(/^USER_STREAK: 2 days \(anchor 2026-03-13\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('older cherry-pick in the middle of history does not truncate team or user streak', () => {
+    const peer = { name: 'Peer', email: 'peer@example.com' };
+    const dir = makeRebasedRepo('gstack-rm-rebased-mid-', [
+      { authored: '2026-03-10T09:00:00', committed: '2026-03-10T09:00:00' },
+      { authored: '2026-03-11T09:00:00', committed: '2026-03-11T09:00:00' },
+      { authored: '2026-03-01T09:00:00', committed: '2026-03-12T08:00:00' },
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T10:00:00' },
+      { authored: '2026-03-13T09:00:00', committed: '2026-03-13T09:00:00', author: peer },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(out).toMatch(/^TEAM_STREAK: 4 days \(anchor 2026-03-13\)$/m);
+      expect(out).toMatch(/^USER_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

@@ -677,9 +677,9 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
   }
 
   // Standalone /review runs both passes through gstack-outside-voice, whose own --timeout-ms stops Codex first.
-  for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/adversarial.md']) {
+  for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {
     test(`${relPath} (/review): both Codex passes run through gstack-outside-voice under the outer Bash gate`, () => {
-      const text = relPath === 'review/sections/adversarial.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
+      const text = relPath === 'review/sections/edge-case-audit.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
         : generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
       const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
       expect(budgets.length).toBe(2);

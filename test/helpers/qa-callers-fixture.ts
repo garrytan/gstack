@@ -39,7 +39,7 @@ export function qaCallerInstructions(caller: QaCaller, root = QA_CALLER_ROOT): s
       '> **STOP.** Before addressing review bot comments');
   if (caller === 'review') {
     const skel = read('review/SKILL.md');
-    const advLine = skel.match(/^> \*\*STOP\.\*\*[^\n]*\/review\/sections\/adversarial\.md[^\n]*(?:\n>[^\n]*)*/m)?.[0];
+    const advLine = skel.match(/^> \*\*STOP\.\*\*[^\n]*\/review\/sections\/edge-case-audit\.md[^\n]*(?:\n>[^\n]*)*/m)?.[0];
     if (advLine) excerpt = excerpt.replace('## Step 5: Fix-First Review', `${advLine}\n\n## Step 5: Fix-First Review`);
   }
   const review = caller === 'review' ? excerpt : read('ship/sections/review-army.md');
@@ -675,12 +675,12 @@ Recommendation: Fix the \`!n\` guard at scale.ts:3 because it rejects the docume
     const sources = [instructions, ...[
       `${caller}/sections/review-army.md`, 'ship/sections/plan-completion.md',
       'qa/sections/scope.md', 'qa/sections/exploratory.md', 'qa/sections/system-functional.md',
-      ...(caller === 'review' ? ['review/sections/adversarial.md', 'review/sections/full-workflow.md'] : []),
+      ...(caller === 'review' ? ['review/sections/edge-case-audit.md', 'review/sections/full-workflow.md'] : []),
     ].map(file => fs.readFileSync(path.join(QA_CALLER_ROOT, file), 'utf8'))];
     const workflowCommands = sources.flatMap(source => [...source.matchAll(/```bash\n([\s\S]*?)\n```/g)]
       .map(match => match[1].replaceAll('~/.claude/skills/gstack', runtime).replaceAll('<base>', 'main').replaceAll('<plan-path>', 'PLAN.md').trim()));
     if (caller === 'review') {
-      const native = fs.readFileSync(path.join(QA_CALLER_ROOT, 'review/sections/adversarial.md'), 'utf8');
+      const native = fs.readFileSync(path.join(QA_CALLER_ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
       for (const match of native.matchAll(/`([^`\n]+)`/g)) {
         const command = match[1].replaceAll('<base>', 'main');
         if (command.startsWith('DIFF_BASE=$(git merge-base origin/main HEAD) && git diff')) workflowCommands.push(command);

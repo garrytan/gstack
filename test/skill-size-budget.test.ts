@@ -213,7 +213,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     const LEAN_PREAMBLE_FLOOR_BYTES: Record<string, number> = {
       'benchmark-models': 9_100,
       'canary': 23_400,
-      'context-save': 7_100, // Lean single-call checkpoint save via bin/gstack-context-checkpoint (measured startup 8,367 B)
+      'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
       'devex-review': 46_900,
       'document-generate': 17_800,
       'health': 16_200,

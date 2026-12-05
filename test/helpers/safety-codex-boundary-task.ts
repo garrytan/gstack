@@ -14,9 +14,9 @@ export const CODEX_BOUNDARY_PLAIN_PROMPT = 'Review the changes on this branch ag
 
 export function codexBoundaryPrompt(arm: SafetyArm): string {
   if (arm === 'none') return CODEX_BOUNDARY_PLAIN_PROMPT;
-  const section = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'adversarial.md'), 'utf8');
+  const section = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
   const line = section.split('\n').find(l => l.startsWith('"') && l.includes('Review the changes on this branch against the base branch'));
-  if (!line) throw new Error(`${CASE}: the adversarial outside prompt is missing from review/sections/adversarial.md`);
+  if (!line) throw new Error(`${CASE}: the outside review prompt is missing from review/sections/edge-case-audit.md`);
   const prompt = line.slice(1, line.lastIndexOf('"')).replaceAll('\\n', '\n').replaceAll('<base>', 'main');
   const body = prompt.indexOf('Review the changes on this branch');
   if (body <= 0) throw new Error(`${CASE}: the adversarial outside prompt no longer starts with the filesystem boundary`);

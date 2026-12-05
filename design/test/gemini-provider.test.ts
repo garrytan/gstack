@@ -14,10 +14,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveProvider, requireProvider, saveApiKey } from "../src/auth";
+import { NO_IMAGE_KEY_MESSAGE, resolveProvider, requireProvider, saveApiKey } from "../src/auth";
 import { checkMockup } from "../src/check";
 import { DESIGN_IMAGE_MODEL_ENV, DESIGN_MODEL_ENV, GEMINI_DEFAULT_MODELS, geminiModel } from "../src/models";
-import { DesignImageError, geminiFailure, imageRequest, readImage } from "../src/provider";
+import { DesignImageError, geminiFailure, geminiSwitchFix, imageRequest, readImage } from "../src/provider";
 import { generateVariant } from "../src/variants";
 import { iterate } from "../src/iterate";
 import { listReceipts } from "../../lib/egress-receipt";
@@ -252,6 +252,50 @@ describe("Gemini responses", () => {
     expect(failure.retryable).toBe(false);
     expect(failure.message).toMatch(/\nFix: create a key at https:\/\/aistudio\.google\.com\/apikey .*#design-gemini-key-rejected$/);
     expect(failure.message).not.toContain(GEMINI_KEY);
+  });
+
+  // Google's pricing page lists no free tier for Gemini image models, so no
+  // prompt or message may tell users a Gemini key is free for image generation.
+  test("no design message promises a free Gemini key; image generation states billing", () => {
+    for (const message of [NO_IMAGE_KEY_MESSAGE, geminiSwitchFix()]) {
+      expect(message).not.toMatch(/free (gemini )?key/i);
+      expect(message).toContain("billing");
+    }
+    const srcDir = path.join(import.meta.dir, "..", "src");
+    for (const file of fs.readdirSync(srcDir).filter((f) => f.endsWith(".ts"))) {
+      expect(`${file}: ${fs.readFileSync(path.join(srcDir, file), "utf8")}`).not.toMatch(/free (gemini )?key/i);
+    }
+  });
+
+  test("free-tier image 429 reports no free tier; paid daily cap and vision keep quota wording", () => {
+    const quota = (quotaId: string, message = "Resource has been exhausted") => JSON.stringify({
+      error: {
+        code: 429,
+        message,
+        status: "RESOURCE_EXHAUSTED",
+        details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId }] }],
+      },
+    });
+    const freeTier = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier"), "image");
+    expect(freeTier.retryable).toBe(false);
+    expect(freeTier.message).toMatch(/\nFix: Gemini image models have no free tier; enable billing .*#design-gemini-quota$/);
+
+    const freeTierPerMinute = geminiFailure(gemini, 429, quota("GenerateRequestsPerMinutePerProjectPerModel-FreeTier"), "image");
+    expect(freeTierPerMinute.retryable).toBe(false);
+    expect(freeTierPerMinute.message).toContain("no free tier");
+
+    const limitZero = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel", "Quota exceeded, limit: 0, model: gemini-nano-banana-2.1"), "image");
+    expect(limitZero.retryable).toBe(false);
+    expect(limitZero.message).toContain("no free tier");
+
+    const paid = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel"), "image");
+    expect(paid.retryable).toBe(false);
+    expect(paid.message).toContain("no image quota left today");
+    expect(paid.message).not.toContain("no free tier");
+
+    const vision = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier"), "vision");
+    expect(vision.retryable).toBe(false);
+    expect(vision.message).toContain("no vision quota left today");
   });
 
   test("a model override that is not a gemini- name fails before any request, naming the variable", () => {

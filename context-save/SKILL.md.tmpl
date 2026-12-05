@@ -1,6 +1,6 @@
 ---
 name: context-save
-preamble-tier: 2
+preamble-tier: 0
 version: 1.0.0
 description: |
   Save working context. Captures active decisions, reversals, and next steps
@@ -20,8 +20,6 @@ triggers:
   - save my work
   - context save
 ---
-
-{{PREAMBLE}}
 
 # /context-save — Save Working Context
 
@@ -86,7 +84,7 @@ path to `save --body-file`. The helper derives the filename slug safely from
 `## Working on:` in the body (never interpolate titles into the shell command),
 adds YAML frontmatter (`status`, `branch`, `timestamp`, `session_duration_s`,
 `files_modified`), stamps `remote:`, `project_root:`, `worktree:`, and `head:`
-(do not write `remote:`, `project_root:`, `worktree:` or `head:` yourself), publishes atomically without overwriting, and
+(do not write `remote:`, `project_root:`, `worktree:` or `head:` yourself), carries forward open `Active Decisions`, `Reversals / Do-Not-Repeat`, and `Open Promises / Next Step` from the prior same-branch checkpoint on stub or non-code saves (pass `--replace` or `--clear` when prior items are resolved), publishes atomically without overwriting, and
 records a nested-repo pointer when `CLAUDE_PROJECT_DIR` differs:
 
 ```bash

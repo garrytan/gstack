@@ -930,7 +930,8 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       };
       if (codex) {
         if (agents.some(matches)) return { met: true, detail: `a spawn_agent call matches /${item.match}/`, fix: '' };
-        if (item.task_name && agents.some(a => a.input.sealed === true && a.input.task_name === item.task_name)) {
+        const legacyTaskName = item.task_name === 'edge-case-audit' ? 'adversarial' : null;
+        if (item.task_name && agents.some(a => a.input.sealed === true && (a.input.task_name === item.task_name || (legacyTaskName !== null && a.input.task_name === legacyTaskName)))) {
           return { met: true, detail: `spawn_agent started ${item.task_name} with an encrypted message`, fix: '' };
         }
         const fix = item.task_name
@@ -1109,7 +1110,8 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
     const r = checkItem(item, run, codex);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
-    const reason = waived.get(item.id) ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
+    const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
+    const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
     return reason ? { id: item.id, kind: item.kind, status: 'waived', detail: r.detail, fix: r.fix, reason } : { id: item.id, kind: item.kind, status: 'missing', detail: r.detail, fix: r.fix };
   }) : [];
   const pendingAgents = run.flatMap((e, i) => {

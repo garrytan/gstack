@@ -76,7 +76,7 @@
         "## Step 2.5: Check for review bot comments",
         "## Step 3: Get the diff",
         "## Step 4: Critical pass (core review)",
-        "## Step 4.5: Review Army & Adversarial",
+        "## Step 4.5: Review Army & Edge-Case Audit",
         "## Step 5: Fix-First Review",
         "## Step 5.8: Persist Eng Review result"
       ],
@@ -100,8 +100,8 @@
         "### 1. Re-review after edits",
         "### 2. Fill the record"
       ],
-      "sections/adversarial.md": [
-        "## Step 4.8: Adversarial review (always-on)"
+      "sections/edge-case-audit.md": [
+        "## Step 4.8: Edge-case audit (always-on)"
       ],
       "sections/review-army.md": [
         "## Step 4.5: Review Army — Specialist Dispatch",
