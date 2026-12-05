@@ -144,7 +144,26 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * `<n> <name>` claim about the next key (#3513).
  */
 const TABLE_SEP_RE = /^\s*(?:\|\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?|:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|:?-{3,}:?\s*\|)\s*$/;
+const TABLE_INTERRUPT_RE = /^\s{0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d+[.)])\s|(?:[-*_]\s*){3,}$|<\/?[a-zA-Z])/;
 const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*:(?:\s*\d+\s+fail(?:ed|ing|ures?)?\b)?/;
+
+function tableCellCount(line: string): number {
+  const trimmed = line.trim();
+  if (!trimmed) return 0;
+  const cells = trimmed.split(/(?<!\\)\|/g);
+  if (cells[0] === '') cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
+  return cells.length;
+}
+
+function tableHeaderCols(headerLine: string, sepLine: string): number {
+  if (!TABLE_SEP_RE.test(sepLine)) return 0;
+  if (!headerLine.trim() || TABLE_SEP_RE.test(headerLine) || TABLE_INTERRUPT_RE.test(headerLine)) return 0;
+  const sepCols = tableCellCount(sepLine);
+  if (sepCols < 1) return 0;
+  if (sepCols > 1 && !headerLine.includes('|')) return 0;
+  return tableCellCount(headerLine) === sepCols ? sepCols : 0;
+}
 
 /**
  * Neutralize only the leading uppercase `FAIL:` status label inside Markdown table cells
@@ -157,17 +176,28 @@ function withoutFailTableCells(body: string): string {
     const m = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
     return { raw, line: m[1]!, eol: m[2] ?? '' };
   });
-  let inTable = false;
+  let tableCols = 0;
   return parts.map(({ raw, line, eol }, idx) => {
-    if (TABLE_SEP_RE.test(line)) { inTable = true; return raw; }
-    const isHeader = idx + 1 < parts.length && line.includes('|') && TABLE_SEP_RE.test(parts[idx + 1]!.line);
-    if (!isHeader && (!inTable || !line.includes('|') || !line.trim())) { inTable = false; return raw; }
-    const framed = /^\s*\|.*\|\s*$/.test(line);
+    const sepCols = idx > 0 ? tableHeaderCols(parts[idx - 1]!.line, line) : 0;
+    if (sepCols > 0) { tableCols = sepCols; return raw; }
+    const headerCols = idx + 1 < parts.length ? tableHeaderCols(line, parts[idx + 1]!.line) : 0;
+    if (headerCols === 0 && (tableCols === 0 || !line.trim() || TABLE_INTERRUPT_RE.test(line) || (tableCols > 1 && !line.includes('|')))) {
+      tableCols = 0;
+      return raw;
+    }
+    const activeCols = headerCols || tableCols;
+    if (!line.includes('|')) {
+      if (activeCols === 1 && FAIL_STATUS_CELL_RE.test(line)) {
+        return line.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)') + eol;
+      }
+      return raw;
+    }
     const cells = line.split(/(?<!\\)\|/g);
-    const start = framed ? 1 : 0;
-    const end = framed ? cells.length - 1 : cells.length;
+    const start = /^\s*\|/.test(line) ? 1 : 0;
+    const end = /(?<!\\)\|\s*$/.test(line) ? cells.length - 1 : cells.length;
+    const limit = Math.min(end, start + activeCols);
     let touched = false;
-    for (let i = start; i < end; i++) {
+    for (let i = start; i < limit; i++) {
       if (FAIL_STATUS_CELL_RE.test(cells[i]!)) {
         cells[i] = cells[i]!.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)');
         touched = true;

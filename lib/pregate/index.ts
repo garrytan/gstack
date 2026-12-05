@@ -192,15 +192,18 @@ export function mirrorGap(file: PregateFile, base: string): string | null {
   return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;
 }
 
-/** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror. */
-export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): void {
-  if (!/^[0-9a-f]{12,128}$/.test(tree)) return;
+/** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror; returns true when published. */
+export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!/^[0-9a-f]{12,128}$/.test(tree)) return false;
   try {
     const mirror = pregateMirrorPath(tree, env);
     fs.mkdirSync(path.dirname(mirror), { recursive: true });
     fs.writeFileSync(`${mirror}.${process.pid}.tmp`, json);
     fs.renameSync(`${mirror}.${process.pid}.tmp`, mirror);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -210,7 +213,7 @@ export function mirrorPregateFile(tree: string, json: string, env: NodeJS.Proces
  * verdict for its tree through `gstack-ship-queue ready`. The mirror is best
  * effort: a failure to write it never fails the record.
  */
-export function writePregateFile(repoRoot: string, rel: string, file: PregateFile): string {
+export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean }): string {
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const errors: ValidationError[] = [];
@@ -219,19 +222,26 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
   fs.writeFileSync(abs, json);
-  if (process.env.GSTACK_PREGATE_NO_MIRROR !== '1') {
+  if (opts?.mirror !== false) {
     mirrorPregateFile(file.tree, json);
   }
   return abs;
 }
 
-export function readPregateFile(file: string): { file: PregateFile | null; errors: ValidationError[] } {
+export function parsePregateJson(raw: string, source: string): { file: PregateFile | null; errors: ValidationError[] } {
   const errors: ValidationError[] = [];
   let parsed: unknown;
-  try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: file, message: e.message }] }; }
-  checkSchema(parsed, ARTIFACT_SCHEMAS.pregate, '', errors, file);
+  try { parsed = JSON.parse(raw); }
+  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: source, message: e.message }] }; }
+  checkSchema(parsed, ARTIFACT_SCHEMAS.pregate, '', errors, source);
   return { file: errors.length ? null : (parsed as PregateFile), errors };
+}
+
+export function readPregateFile(file: string): { file: PregateFile | null; errors: ValidationError[] } {
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e: any) { return { file: null, errors: [{ code: 'ARTIFACT_INVALID_JSON', path: file, message: e.message }] }; }
+  return parsePregateJson(raw, file);
 }
 
 export interface Verification { ok: boolean; code?: 'PREGATE_STALE' | 'PREGATE_REMOTE_UNCLEARED' | 'PREGATE_INCOMPLETE' | 'PREGATE_ENVIRONMENT' | 'PREGATE_LANE_FAILED'; message: string; current: boolean; uncleared: PregateRemote[] }

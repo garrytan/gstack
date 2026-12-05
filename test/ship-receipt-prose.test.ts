@@ -285,8 +285,17 @@ describe('Markdown table cells starting with FAIL: are not receipt counters', ()
     expect(checkReceiptProse(lanes, '| Status\n| ---\n| FAIL: 3 retries\n')).toEqual({ checked: 0, mismatches: [] });
     expect(checkReceiptProse(lanes, 'Status |\n--- |\nFAIL: 3 retries |\n')).toEqual({ checked: 0, mismatches: [] });
 
+    // Unframed 1-column GFM body rows (valid per marked) are also recognized, and blank line ends the table
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\nFAIL: 401 Unauthorized\n')).toEqual({ checked: 0, mismatches: [] });
+    expect(checkReceiptProse(lanes, 'Status\n| --- |\nFAIL: 401 Unauthorized\n\nGate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+
+    // Standalone | --- | without a matching header or mismatched header column count stays prose (caught)
+    expect(checkReceiptProse(lanes, '| --- |\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| A | B |\n| --- |\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
+
     // Real counter mismatches inside single-column tables and after bare horizontal rules stay caught
     expect(checkReceiptProse(lanes, '| Status |\n| --- |\n| FAIL: timeout; passes=9 |\n').mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\nFAIL: timeout; passes=9\n').mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
     expect(checkReceiptProse(lanes, '| Status |\n| --- |\n| fail: 2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
     expect(checkReceiptProse(lanes, '---\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
   });

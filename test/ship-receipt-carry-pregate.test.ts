@@ -264,6 +264,7 @@ describe('carry with a recorded pregate', () => {
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
     expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    const initialBody = fs.readFileSync(body, 'utf8');
 
     repo.git('checkout', '-q', 'main');
     write(repo.work, 'docs/README.md', '# docs moved on main\n');
@@ -282,7 +283,8 @@ describe('carry with a recorded pregate', () => {
       verdict: 'fail',
       checks: baseRecord.checks.map((c: Record<string, unknown>, i: number) => (i === 0 ? { ...c, status: 'fail', detail: 'transient failure' } : c)),
     };
-    fs.writeFileSync(outFile(repo), JSON.stringify(failingLocal, null, 2) + '\n');
+    const failingLocalBytes = JSON.stringify(failingLocal, null, 2) + '\n';
+    fs.writeFileSync(outFile(repo), failingLocalBytes);
 
     const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
     expect(carried.status, carried.err).toBe(EXIT.ok);
@@ -295,6 +297,27 @@ describe('carry with a recorded pregate', () => {
     const mirrorFile = readPregateFile(mirror).file;
     expect(mirrorFile).not.toBeNull();
     expect(verifyPregate(repo.work, mirrorFile!, undefined, 'main').ok).toBe(true);
+
+    // When the state-root mirror dir is unwritable, carry persists the verified record to local .gstack/tmp/pregate.json instead of losing it
+    const pregateDir = path.dirname(path.dirname(mirror));
+    fs.rmSync(pregateDir, { recursive: true, force: true });
+    fs.writeFileSync(pregateDir, 'file blocking mirror directory\n');
+    fs.writeFileSync(body, initialBody);
+    fs.writeFileSync(outFile(repo), failingLocalBytes);
+    const carriedFallback = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(carriedFallback.status, carriedFallback.err).toBe(EXIT.ok);
+    expect(fs.existsSync(outFile(repo))).toBe(true);
+    expect(verifyPregate(repo.work, readPregateFile(outFile(repo)).file!, undefined, 'main').ok).toBe(true);
+    fs.rmSync(pregateDir, { force: true });
+
+    // A passing local pregate.json for another base at the same tree is NOT deleted during a refresh for main
+    const otherBase = { ...baseRecord, tree: headTree, head, base: 'origin/release@0123456789ab' };
+    const otherBaseBytes = JSON.stringify(otherBase, null, 2) + '\n';
+    fs.writeFileSync(body, initialBody);
+    fs.writeFileSync(outFile(repo), otherBaseBytes);
+    const carriedOtherBase = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main', '--allow-repo-commands']);
+    expect(carriedOtherBase.status, carriedOtherBase.err).toBe(EXIT.ok);
+    expect(fs.readFileSync(outFile(repo), 'utf8')).toBe(otherBaseBytes);
   }, 60_000);
 
   test('post-pregate --body re-read preserves concurrent prose edits and refuses concurrent receipt mutations', () => {

@@ -466,6 +466,29 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
     expect(rulingGap(stoppedDerived, ruled, new Set(), verifier)).toBeUndefined();
     expect(reviewFreshness(stoppedDerived, W, ruled, new Set(), undefined, verifier)?.status).toBe('CURRENT');
 
+    // Ruling one blocker must NOT silence unruled HIGH deferred, disposition:'open', or status:'open' findings on a derived row
+    const highOpenCases = [
+      { fingerprint: 'src/touched.ts:50:high-def', path: 'src/touched.ts', severity: 'HIGH', locus: 'diff', action: 'deferred' },
+      { fingerprint: 'src/touched.ts:51:disp-open', path: 'src/touched.ts', severity: 'HIGH', locus: 'diff', disposition: 'open' },
+      { fingerprint: 'src/touched.ts:52:stat-open', path: 'src/touched.ts', severity: 'INFORMATIONAL', locus: 'diff', action: 'fixed', status: 'open' },
+    ];
+    for (const openF of highOpenCases) {
+      const mixed = row([crit, openF], {
+        status: 'issues_open',
+        status_source: 'derived',
+        issues_found: 2,
+        critical: 1,
+        unresolved: 2,
+        critical_gaps: 1,
+        findings_open: 2,
+        converged: false,
+        wtree: undefined,
+        review_binding: { state: 'incomplete', start_wtree: W, end_wtree: W },
+      });
+      expect(reviewFreshness(mixed, W, ruled, new Set(), undefined, verifier)?.status).toBe('UNVERIFIED');
+      expect(rulingGap(mixed, ruled, new Set(), verifier)).toContain(openF.fingerprint);
+    }
+
     // Non-ruled derived outside-deferred clearance follows isOpenFinding (honors disposition/status)
     const resolvedByDisposition = row(
       [
