@@ -46,10 +46,26 @@ export class HistoryDiskCache {
     this.maxBytes = Math.max(1, opts.maxMb ?? 100) * 1024 * 1024;
   }
 
+  private entryPathReadOnly(repo: string, key: string): string {
+    const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
+    return path.join(this.cacheRoot, repoCacheSlug(repo), `${hash}.json`);
+  }
+
   private entryPath(repo: string, key: string): string {
     const dir = ensurePrivateDirectory(this.cacheRoot, repoCacheSlug(repo));
     const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
     return path.join(dir, `${hash}.json`);
+  }
+
+  /** Fast stat-only freshness check for planning without reading/parsing JSON or mutating files. */
+  has(repo: string, key: string, nowMs = Date.now()): boolean {
+    try {
+      const stat = fs.lstatSync(this.entryPathReadOnly(repo, key));
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_CACHE_FILE_BYTES) return false;
+      return nowMs - stat.mtimeMs <= this.ttlMs;
+    } catch {
+      return false;
+    }
   }
 
   get<T>(repo: string, key: string, nowMs = Date.now()): T | null {

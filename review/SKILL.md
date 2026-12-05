@@ -25,7 +25,7 @@ contract:
   version: 1
   items:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
-    - { id: adversarial-pass, kind: agent_dispatch, match: Think like an attacker and a chaos engineer, task_name: adversarial }
+    - { id: adversarial-pass, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: adversarial }
     - { id: outside-voice, kind: outside_voice, pass: adversarial }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -37,7 +37,7 @@ contract:
 Finish only when each of these exists (contract v1):
 
 - `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `red-team` when Bash prints `DIFF_LINES: N` over 200.
-- `adversarial-pass`: an Agent dispatch for the adversarial pass, its prompt including "Think like an attacker and a chaos engineer".
+- `adversarial-pass`: an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass adversarial` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
 

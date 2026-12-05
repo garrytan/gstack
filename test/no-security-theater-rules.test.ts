@@ -125,8 +125,8 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(sec).toMatch(/policy not yet confirmed/i);
     for (const heading of [
       '### Input Validation at Trust Boundaries',
-      '### Auth & Authorization Bypass',
-      '### Injection Vectors (beyond SQL)',
+      '### Auth & Authorization Boundary Enforcement',
+      '### Input Validation & Interpolation Safety (beyond SQL)',
       '### Cryptographic Misuse',
       '### Secrets Exposure',
       '### XSS via Escape Hatches',

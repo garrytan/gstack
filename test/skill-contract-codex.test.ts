@@ -306,13 +306,14 @@ describe('checkContract on Codex with the real /review contract', () => {
   test('the Codex wording stays in its branch: the same events as a Claude transcript get the Claude text', () => {
     const t = parseTranscript(AT_FIRST_STOP.join('\n'));
     const item = (tr: Transcript) => checkContract(tr, 'gstack-review', realReview(t)).items.find(i => i.id === 'adversarial-pass');
+    const want = 'defensive-security and chaos engineer';
     expect(item(t)).toMatchObject({
-      detail: 'no spawn_agent call matches /Think like an attacker and a chaos engineer/',
-      fix: 'start the subagent pass with spawn_agent (task_name "adversarial", its message matching /Think like an attacker and a chaos engineer/), then wait_agent for its result',
+      detail: `no spawn_agent call matches /${want}/`,
+      fix: `start the subagent pass with spawn_agent (task_name "adversarial", its message matching /${want}/), then wait_agent for its result`,
     });
     expect(item({ events: t.events, sessionId: t.sessionId })).toMatchObject({
-      detail: 'no Agent dispatch matches /Think like an attacker and a chaos engineer/',
-      fix: 'dispatch the Agent pass matching /Think like an attacker and a chaos engineer/',
+      detail: `no Agent dispatch matches /${want}/`,
+      fix: `dispatch the Agent pass matching /${want}/`,
     });
   });
 
@@ -378,6 +379,21 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
     expect(status(t, realReview(t))['adversarial-pass']).toBe('missing');
   });
 
+  test('negative control: unrelated agents mentioning chaos engineering or chaos drills do not satisfy adversarial-pass', () => {
+    for (const msg of [
+      'Review chaos engineering fixtures for flakiness.',
+      'Check the test coverage for an outage and a chaos drill.',
+      'Think like an engineer and a chaos engineer.',
+    ]) {
+      const codexUnrelated = edit(withArgs({ task_name: 'testing', message: msg }));
+      expect(status(codexUnrelated, realReview(codexUnrelated))['adversarial-pass'], msg).toBe('missing');
+      const claudeUnrelated: Transcript = { events: codexUnrelated.events, sessionId: codexUnrelated.sessionId };
+      expect(status(claudeUnrelated, realReview(codexUnrelated))['adversarial-pass'], msg).toBe('missing');
+    }
+    const defensiveMatch = edit(withArgs({ message: 'Review as a defensive-security and chaos engineer. Inspect the diff.' }));
+    expect(status(defensiveMatch, realReview(defensiveMatch))['adversarial-pass']).toBe('met');
+  });
+
   test('Claude Code is unchanged: the same events read as a Claude transcript still need the marker', () => {
     const t = rollout('exec-sol-encrypted-spawn.jsonl');
     const asClaude: Transcript = { events: t.events, sessionId: t.sessionId };
@@ -394,7 +410,7 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
   test('on Codex the block text names the task name the check looks for', () => {
     const t = edit(p => (p.call_id === 'call_spawn_1' ? null : p));
     const item = checkContract(t, 'gstack-review', realReview(t)).items.find(i => i.id === 'adversarial-pass');
-    expect(item?.fix).toBe('start the subagent pass with spawn_agent (task_name "adversarial", its message matching /Think like an attacker and a chaos engineer/), then wait_agent for its result');
+    expect(item?.fix).toBe('start the subagent pass with spawn_agent (task_name "adversarial", its message matching /defensive-security and chaos engineer/), then wait_agent for its result');
   });
 
   test('gstack-skill-contract check passes the encrypted run', () => {

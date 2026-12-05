@@ -126,7 +126,8 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(astra.model).toEqual({ model_id: 'openai/gpt-6.2-astra', reasoning_mode: 'high' });
     expect(astra.prompt).toContain(READ_ONLY_RETRY);
     expect(astra.prompt).not.toContain('Think like an attacker');
-    expect(created('outside-voice')!.prompt).toContain('Think like an attacker and a chaos engineer.');
+    expect(astra.prompt).not.toContain('Review as a defensive-security and chaos engineer.');
+    expect(created('outside-voice')!.prompt).toContain('Review as a defensive-security and chaos engineer.');
     expect(created('outside-voice/gemini-4-carbon')).toBeUndefined();
     expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"openai/gpt-6.2-astra","outside_status":"completed","outside_note":"second-family read by openai/gpt-6.2-astra on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
     expect(res).not.toContain('"outside_model":"openai/gpt-6.2-sol"');

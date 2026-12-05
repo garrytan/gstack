@@ -39,6 +39,50 @@ interface KeepEntry {
   until: string;
 }
 
+function normalizeOwnerId(raw: string): string {
+  const stripped = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!stripped) return '';
+  return /^[a-z]/.test(stripped) ? stripped : `u${stripped}`;
+}
+
+function matchesUbirunOwner(nameLower: string, ownerNorm: string): boolean {
+  if (!ownerNorm || !nameLower.startsWith('ubirun-')) return false;
+  const rest = nameLower.slice('ubirun-'.length);
+  const epochIdx = rest.search(/-\d{10}(?:-|$)/);
+  if (epochIdx > 0) {
+    return normalizeOwnerId(rest.slice(0, epochIdx)) === ownerNorm;
+  }
+  if (rest.startsWith(`${ownerNorm}-`)) return true;
+  let pos = rest.indexOf('-');
+  while (pos > 0) {
+    if (normalizeOwnerId(rest.slice(0, pos)) === ownerNorm) return true;
+    pos = rest.indexOf('-', pos + 1);
+  }
+  return false;
+}
+
+function matchesKeepPrefix(nameLower: string, prefixLower: string): boolean {
+  if (nameLower.startsWith(prefixLower)) return true;
+  if (!prefixLower.startsWith('ubirun-') || !nameLower.startsWith('ubirun-')) return false;
+  const prefRest = prefixLower.slice('ubirun-'.length);
+  const prefEpoch = prefRest.match(/^(.+?)(-\d{6,}.*)$/);
+  if (prefEpoch) {
+    const ownerNorm = normalizeOwnerId(prefEpoch[1]!);
+    const tail = prefEpoch[2]!;
+    if (!ownerNorm) return false;
+    if (nameLower.startsWith(`ubirun-${ownerNorm}${tail}`)) return true;
+    const vmRest = nameLower.slice('ubirun-'.length);
+    const vmEpoch = vmRest.match(/^(.+?)(-\d{6,}.*)$/);
+    return Boolean(vmEpoch && normalizeOwnerId(vmEpoch[1]!) === ownerNorm && vmEpoch[2]!.startsWith(tail));
+  }
+  const ownerNorm = normalizeOwnerId(prefRest);
+  if (!ownerNorm) return false;
+  if (prefRest.endsWith('-') || /[^a-z0-9]/.test(prefRest)) {
+    return matchesUbirunOwner(nameLower, ownerNorm);
+  }
+  return false;
+}
+
 function parseKeepFile(keepFilePath: string): KeepEntry[] {
   const safe = assertNoUserSymlinks(path.resolve(keepFilePath));
   const read = readRegularFileBounded(safe, MAX_VM_INPUT_BYTES);
@@ -48,14 +92,16 @@ function parseKeepFile(keepFilePath: string): KeepEntry[] {
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
-    const ownerM = line.match(/\bowner\s*=\s*([a-z0-9][a-z0-9-]{0,62})\b[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i);
+    const ownerM = line.match(/\bowner\s*=\s*`?([a-z0-9][a-z0-9._-]{0,62})`?(?=\s|\||$|[,;])[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
+      ?? line.match(/^\|\s*`?owner\s*=\s*([a-z0-9][a-z0-9._-]{0,62})`?\s*\|[^\n]*?(\d{4}-\d{2}-\d{2})\s*\|/i);
     if (ownerM) {
-      entries.push({ kind: 'owner', value: ownerM[1]!.toLowerCase(), until: ownerM[2]! });
+      const ownerNorm = normalizeOwnerId(ownerM[1]!);
+      if (ownerNorm) entries.push({ kind: 'owner', value: ownerNorm, until: ownerM[2]! });
       continue;
     }
     const stripped = line.replace(/^[-*+]\s+/, '');
-    const prefixM = stripped.match(/^`?([a-z0-9][a-z0-9-]{2,63})`?(?=\s|\||$)[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
-      ?? line.match(/^\|\s*`?([a-z0-9][a-z0-9-]{2,63})`?\s*\|[^\n]*?(\d{4}-\d{2}-\d{2})\s*\|/i);
+    const prefixM = stripped.match(/^`?([a-z0-9][a-z0-9_-]{2,63})`?(?=\s|\||$)[^\n]*\buntil\s*[:=]?\s*(\d{4}-\d{2}-\d{2})/i)
+      ?? line.match(/^\|\s*`?([a-z0-9][a-z0-9_-]{2,63})`?\s*\|[^\n]*?(\d{4}-\d{2}-\d{2})\s*\|/i);
     if (prefixM) {
       entries.push({ kind: 'prefix', value: prefixM[1]!.toLowerCase(), until: prefixM[2]! });
     }
@@ -65,12 +111,12 @@ function parseKeepFile(keepFilePath: string): KeepEntry[] {
 
 function matchKeepUntil(vm: LiveVmRecord, entries: KeepEntry[]): string | undefined {
   const nameLower = vm.name.toLowerCase();
-  const ownerLower = vm.owner?.toLowerCase();
+  const ownerNorm = vm.owner ? normalizeOwnerId(vm.owner) : undefined;
   let best: string | undefined;
   for (const e of entries) {
     const matched = e.kind === 'owner'
-      ? (ownerLower === e.value || nameLower.startsWith(`ubirun-${e.value}-`))
-      : nameLower.startsWith(e.value);
+      ? ((ownerNorm !== undefined && ownerNorm === e.value) || matchesUbirunOwner(nameLower, e.value))
+      : matchesKeepPrefix(nameLower, e.value);
     if (matched && (!best || e.until > best)) best = e.until;
   }
   return best;
@@ -128,7 +174,7 @@ function computeAgeHours(vm: LiveVmRecord, nowMs: number): number | null {
     const ms = Date.parse(vm.created_at);
     if (Number.isFinite(ms)) return Math.max(0, (nowMs - ms) / 3_600_000);
   }
-  const epochMatch = vm.name.match(/^ubirun-(?:[a-z][a-z0-9]{0,30}-)?(\d{10})(?:-|$)/);
+  const epochMatch = vm.name.match(/^ubirun-(?:[a-z0-9][a-z0-9-]{0,62}-)?(\d{10})(?:-|$)/i);
   if (epochMatch) {
     const epochMs = Number.parseInt(epochMatch[1]!, 10) * 1000;
     if (Number.isFinite(epochMs)) return Math.max(0, (nowMs - epochMs) / 3_600_000);

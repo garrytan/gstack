@@ -116,6 +116,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --from-run <id|url>           a Free Tests run on this exact tree, verified against the base branch's run profile for this OS
                                 whose workflow holds a local lane (docs/pregate.md#from-run): the selected test files its tree.json lists count as passed and
                                 are recorded with its receipt; the rest still run. A refused run prints REUSE: refused and runs everything
+  --no-mirror                   do not mirror pregate.json under the shared state root
   --no-ci-carry                 without --from-run, the tests stage looks up the newest verified CI run at HEAD's clean tree under
                                 those profiles itself and uses it (CI_CARRY: accepted <receipt> or CI_CARRY: none (<reason>);
                                 docs/pregate.md#ci-carry); this flag skips that lookup
@@ -137,7 +138,7 @@ function flag(args: string[], name: string): string | undefined { const i = args
 
 /** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
 const VERB_FLAGS: Record<string, [string[], string[]]> = {
-  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry']],
+  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
   verify: [['--out', '--base'], ['--json']],
   clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
   lanes: [[], ['--explain', '--json']],
@@ -226,7 +227,7 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const merged = stage === 'guards' ? null : mergeSameTreeChecks(before, file);
   const kept = [...(merged ? [merged] : []), ...keepSameTreeClears(before, file)];
   let written: string;
-  try { written = writePregateFile(root, out, file); }
+  try { written = writePregateFile(root, out, file, { mirror: !rest.includes('--no-mirror') }); }
   catch (e: any) { process.stderr.write(resultLine('gstack-pregate', 'ARTIFACT_SCHEMA', e.message) + '\n'); return EXIT.fail; }
   for (const line of kept) (json ? process.stderr : process.stdout).write(`${line}\n`);
   const blocking = file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed');

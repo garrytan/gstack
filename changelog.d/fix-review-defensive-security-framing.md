@@ -1,0 +1,1 @@
+- Reframe `/review`, Codex `$review`, and security/cross-cutting review prompts in defensive engineering language to prevent false safety-filter stops while keeping full vulnerability detection.

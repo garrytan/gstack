@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { deriveReviewStatus, isCriticalFinding, isOpenByAction, readJsonl } from './headless-artifacts';
+import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { thisRunOwner } from './ship-run-record';
 
@@ -477,21 +477,32 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
+const isNonBlockingInformationalNote = (f: Record<string, any>) =>
+  typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
+  (f.action === 'skipped' || f.action === 'noted') &&
+  f.blocking !== true && !f.gate && !f.gate_id &&
+  f.disposition === undefined && f.status === undefined;
+
+const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+  holdsOpen(f, hasEmptyPrDiff) ||
+  (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
+    isOpenFinding(f) && !isNonBlockingInformationalNote(f));
+
 function withoutRuledNotes(
   rec: Record<string, any>,
   ruled: ReadonlySet<string>,
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
 ): { rec: Record<string, any>; clearedByRuling: boolean } {
+  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
+    return { rec, clearedByRuling: false };
+  }
   const isRuled = isRuledBy(ruled, gated);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
-  const stillOpen = (f: unknown) => holdsOpen(f, hasEmptyPrDiff) ||
-    (rec.status_source === 'derived' && record(f) && isOpenByAction(f));
-  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings) ||
-      !rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
+  if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
-      rec.findings.some(f => !clearedFinding(f) && stillOpen(f))) return { rec, clearedByRuling: false };
+      rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
   const clearedByRuling = rec.findings.some(isRuled);
   return {
     rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
@@ -566,7 +577,7 @@ export function rulingGap(
   }
   const isRuled = isRuledBy(ruled, gated);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
-  const left = rec.findings.filter(f => !isRuled(f) && holdsOpen(f, rowOutsideDiff))
+  const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
     .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;

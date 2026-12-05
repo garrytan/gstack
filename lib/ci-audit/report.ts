@@ -188,11 +188,14 @@ export function renderTextReport(report: AuditReport, publicSafe = false): strin
       lines.push('');
       lines.push('## Reconciled Billing Ledger');
       lines.push(`- Period: ${rt.ledger.period_start}..${rt.ledger.period_end} (${rt.ledger.provider_formats.join(', ')})`);
+      const nonActionsPart = rt.ledger.non_actions_usd !== 0
+        ? ` + Non-Actions $${rt.ledger.non_actions_usd.toFixed(2)}`
+        : '';
       lines.push(
         `- Account Total: $${rt.ledger.account_total_usd.toFixed(2)} = ` +
         `Matched Repos $${rt.ledger.matched_repos_usd.toFixed(2)} + ` +
         `Unallocated Pool $${rt.ledger.unallocated_pool_usd.toFixed(2)} + ` +
-        `Adjustments $${rt.ledger.adjustments_usd.toFixed(2)} (delta $${rt.ledger.reconciliation_delta_usd.toFixed(2)})`,
+        `Adjustments $${rt.ledger.adjustments_usd.toFixed(2)}${nonActionsPart} (delta $${rt.ledger.reconciliation_delta_usd.toFixed(2)})`,
       );
     }
     if (rt.per_repo.length > 1) {

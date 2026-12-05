@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { detectSoakInStep } from '../lib/ci-audit/checks/ci04-soak-paid-runner';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { classifyRunnerLabel } from '../lib/ci-audit/pricing';
 import { escapePublicMarkdown } from '../lib/ci-audit/report';
@@ -1377,6 +1378,110 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
     });
     const res = runCli(['diff', '--base', 'HEAD', '--json', '--root', repo], { cwd: repo });
     expect(res.status).toBe(4);
+  });
+
+  test('CI-04 handles unbalanced apostrophes in heredocs, chained sleeps, and exec/wrapper prefixes without false positives', () => {
+    const mkStep = (run: string) => ({ index: 0, stableId: 's0', run });
+
+    // Unbalanced apostrophe in heredoc body must NOT desync quote masking before sleep 3600
+    expect(detectSoakInStep(mkStep([
+      "cat <<'EOF' > note.txt",
+      "Don't forget! It's a release check.",
+      'EOF',
+      'sleep 3600',
+    ].join('\n')), 60)).toContain('sleep 3600');
+
+    // Tab-indented <<- heredoc with unbalanced apostrophe
+    expect(detectSoakInStep(mkStep([
+      "if true; then",
+      "\tcat <<-'END_DOC'",
+      "\tcan't skip this",
+      "\tEND_DOC",
+      "\tsleep 3600",
+      'fi',
+    ].join('\n')), 60)).toContain('sleep 3600');
+
+    // Arithmetic left-shift << must NOT be mistaken for a heredoc
+    expect(detectSoakInStep(mkStep('x=$((1 << 4))\nsleep 3600'), 60)).toContain('sleep 3600');
+
+    // ANSI-C $'...' and backslash-escaped apostrophe must NOT desync quote masking
+    expect(detectSoakInStep(mkStep("echo $'don\\'t stop'; sleep 3600"), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep("echo it\\'s ok; sleep 3600"), 60)).toContain('sleep 3600');
+
+    // Chained sleeps (separator must not be consumed by earlier short sleep)
+    expect(detectSoakInStep(mkStep('sleep 1; sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('sleep 1;sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('sleep 1\nsleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('sleep 1; sleep 2; sleep 3600'), 60)).toContain('sleep 3600');
+
+    // exec and command wrapper prefixes
+    expect(detectSoakInStep(mkStep('exec sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('sleep 1; exec sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('command sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('nohup sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('timeout -k 5 2h sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('FOO=1 exec /bin/sleep 3600'), 60)).toContain('sleep 3600');
+
+    // Negative controls: sleep inside heredoc data, quoted strings, comments, or short chains only
+    expect(detectSoakInStep(mkStep([
+      "cat <<'EOF' > README.md",
+      "It's an example: sleep 3600",
+      'EOF',
+      'echo done',
+    ].join('\n')), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('echo "sleep 1; sleep 3600"'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('echo "exec sleep 3600"'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('echo "hello;" sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('# exec sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('sleep 1; sleep 5'), 60)).toBeNull();
+
+    // Round-2 regressions: bash <<< here-string, executable shell heredocs, multi-line/bracket arithmetic shifts, command -v/-V, and linear-time timeout parsing
+    expect(detectSoakInStep(mkStep('read -r tag <<< "release"\nsleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('y=$[1<<2]\nsleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('x=$(( a\n<< 2 ))\nsleep 3600'), 60)).toContain('sleep 3600');
+
+    expect(detectSoakInStep(mkStep([
+      "bash <<'EOF'",
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      'ssh user@host <<EOF',
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      "cat <<'EOF' | bash",
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep([
+      "bash <<'EOF'",
+      "cat <<'TXT'",
+      "Don't break outer quotes",
+      'TXT',
+      'sleep 3600',
+      'EOF',
+    ].join('\n')), 60)).toContain('sleep 3600');
+
+    // command -v / -V inspects PATH without executing sleep; command -p executes it
+    expect(detectSoakInStep(mkStep('command -v sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('command -V sleep 3600'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('command -p sleep 3600'), 60)).toContain('sleep 3600');
+
+    // Pathological repeated timeout flags must match in linear time (no catastrophic backtracking)
+    const tStart = Date.now();
+    expect(detectSoakInStep(mkStep('timeout ' + '-s -s '.repeat(35) + 'x'), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('timeout ' + '-s a '.repeat(35) + 'x'), 60)).toBeNull();
+    expect(Date.now() - tStart).toBeLessThan(200);
+
+    // Round-3 regressions: unquoted data heredoc $(...) expansion, variable/expression timeout durations, and let bitshift
+    expect(detectSoakInStep(mkStep(['cat <<EOF', '$(sleep 3600)', 'EOF'].join('\n')), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep(["cat <<'EOF'", '$(sleep 3600)', 'EOF'].join('\n')), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep(['cat <<EOF', "Don't run sleep 3600", 'EOF'].join('\n')), 60)).toBeNull();
+    expect(detectSoakInStep(mkStep('timeout $T sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('timeout ${{ inputs.t }} sleep 3600'), 60)).toContain('sleep 3600');
+    expect(detectSoakInStep(mkStep('let x=1<<2\nsleep 3600'), 60)).toContain('sleep 3600');
   });
 });
 

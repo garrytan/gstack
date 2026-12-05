@@ -14,6 +14,13 @@ import {
 import { spawnSync } from '../spawn-sync';
 import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
 import { classifyRunnerLabel } from './pricing';
+import {
+  computeStratifiedCi95HalfWidth,
+  expectedAttemptCalls,
+  reconcileFetchedRunWeights,
+  selectPassBAndPassARuns,
+  type StratumSample,
+} from './sampling';
 import { discoverWorktreeSources, type DiscoveredSources } from './sources';
 import type { RepoVisibility, UncoveredRangeSummary } from './types';
 import { parseWorkflowYaml, type ParsedWorkflow } from './yaml';
@@ -126,196 +133,6 @@ export function computeSweepPeak(intervals: Array<{ start: number; end: number }
     if (cur > peak) peak = cur;
   }
   return peak;
-}
-
-function selectPassABurstRuns(runs: HistoryRun[], maxRuns: number): Set<number> {
-  if (runs.length <= maxRuns) return new Set(runs.map((r) => r.id));
-  // Score each run by how many other runs overlap its execution interval, pick highest-overlap burst window
-  const spans = runs.map((r) => {
-    const s = Date.parse(r.run_started_at || r.created_at);
-    const e = Math.max(s + 60_000, Date.parse(r.updated_at || r.created_at));
-    return { id: r.id, s, e };
-  }).filter((x) => Number.isFinite(x.s) && Number.isFinite(x.e));
-
-  const events: Array<{ t: number; delta: number; id: number }> = [];
-  for (const sp of spans) {
-    events.push({ t: sp.s, delta: 1, id: sp.id }, { t: sp.e, delta: -1, id: sp.id });
-  }
-  events.sort((a, b) => a.t - b.t || a.delta - b.delta);
-  let peakT = spans[0]?.s ?? 0;
-  let cur = 0;
-  let peak = 0;
-  for (const ev of events) {
-    cur += ev.delta;
-    if (cur > peak) { peak = cur; peakT = ev.t; }
-  }
-  // Rank runs by distance to peak burst timestamp (runs overlapping peakT first)
-  const ranked = [...spans].sort((a, b) => {
-    const aIn = a.s <= peakT && peakT <= a.e ? 0 : Math.min(Math.abs(a.s - peakT), Math.abs(a.e - peakT));
-    const bIn = b.s <= peakT && peakT <= b.e ? 0 : Math.min(Math.abs(b.s - peakT), Math.abs(b.e - peakT));
-    return aIn - bIn || a.id - b.id;
-  });
-  return new Set(ranked.slice(0, maxRuns).map((r) => r.id));
-}
-
-interface StratumSample {
-  workflowPath: string;
-  stratumSize: number;
-  sampledRunIds: number[];
-  weight: number;
-}
-
-function buildPassBStratifiedSample(runs: HistoryRun[], maxRuns: number): { strata: StratumSample[]; weights: Map<number, number> } {
-  const byWf = new Map<string, HistoryRun[]>();
-  for (const r of runs) {
-    const list = byWf.get(r.workflow_path) ?? [];
-    list.push(r);
-    byWf.set(r.workflow_path, list);
-  }
-  const strata: StratumSample[] = [];
-  const weights = new Map<number, number>();
-  const totalRuns = runs.length;
-  if (totalRuns === 0) return { strata, weights };
-
-  const wfEntries = [...byWf.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const quotas = new Map<string, number>();
-  for (const [wfPath, wfRuns] of wfEntries) {
-    const q = totalRuns <= maxRuns
-      ? wfRuns.length
-      : Math.max(1, Math.min(wfRuns.length, Math.round((wfRuns.length / totalRuns) * maxRuns)));
-    quotas.set(wfPath, q);
-  }
-  let qSum = [...quotas.values()].reduce((s, n) => s + n, 0);
-  while (qSum > maxRuns) {
-    const largest = wfEntries.filter(([p]) => (quotas.get(p) ?? 0) > 1).sort((a, b) => (quotas.get(b[0]) ?? 0) - (quotas.get(a[0]) ?? 0))[0];
-    if (!largest) break;
-    quotas.set(largest[0], quotas.get(largest[0])! - 1);
-    qSum--;
-  }
-
-  for (const [wfPath, wfRuns] of wfEntries) {
-    const sorted = [...wfRuns].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
-    const wfQuota = quotas.get(wfPath) ?? 1;
-    const numStrata = Math.max(1, Math.min(7, Math.floor(wfQuota / 2) || 1));
-    for (let h = 0; h < numStrata; h++) {
-      const lo = Math.floor((h * sorted.length) / numStrata);
-      const hi = Math.floor(((h + 1) * sorted.length) / numStrata);
-      const bucket = sorted.slice(lo, hi);
-      if (bucket.length === 0) continue;
-      const nH = totalRuns <= maxRuns
-        ? bucket.length
-        : Math.max(1, Math.min(bucket.length, Math.round((bucket.length / sorted.length) * wfQuota)));
-      const picked: number[] = [];
-      if (nH >= bucket.length) {
-        for (const r of bucket) picked.push(r.id);
-      } else {
-        // Deterministic systematic sample within chronological stratum
-        const step = bucket.length / nH;
-        for (let k = 0; k < nH; k++) {
-          const idx = Math.min(bucket.length - 1, Math.floor((k + 0.5) * step));
-          picked.push(bucket[idx]!.id);
-        }
-      }
-      const weight = bucket.length / picked.length;
-      strata.push({ workflowPath: wfPath, stratumSize: bucket.length, sampledRunIds: picked, weight });
-      for (const id of picked) weights.set(id, weight);
-    }
-  }
-  return { strata, weights };
-}
-
-function interleavePassAAndB(
-  strata: StratumSample[],
-  passAIds: Set<number>,
-  runById: Map<number, HistoryRun>,
-): HistoryRun[] {
-  const passBOrdered: HistoryRun[] = [];
-  const seenB = new Set<number>();
-  const maxLen = strata.reduce((m, s) => Math.max(m, s.sampledRunIds.length), 0);
-  for (let i = 0; i < maxLen; i++) {
-    for (const st of strata) {
-      const id = st.sampledRunIds[i];
-      if (id === undefined || seenB.has(id)) continue;
-      const run = runById.get(id);
-      if (run) { seenB.add(id); passBOrdered.push(run); }
-    }
-  }
-  const passAOnly: HistoryRun[] = [];
-  for (const id of passAIds) {
-    if (seenB.has(id)) continue;
-    const run = runById.get(id);
-    if (run) passAOnly.push(run);
-  }
-  // Interleave ~2 Pass-B runs per 1 Pass-A-only burst run (matching the 65%/35% split)
-  // so truncation degrades both proportionally rather than starving peak concurrency.
-  const combined: HistoryRun[] = [];
-  let bi = 0;
-  let ai = 0;
-  while (bi < passBOrdered.length || ai < passAOnly.length) {
-    if (bi < passBOrdered.length) combined.push(passBOrdered[bi++]!);
-    if (bi < passBOrdered.length) combined.push(passBOrdered[bi++]!);
-    if (ai < passAOnly.length) combined.push(passAOnly[ai++]!);
-  }
-  return combined;
-}
-
-function reweightStrataForFetchedRuns(
-  strata: StratumSample[],
-  fetchedRunIds: Set<number>,
-  repo: string,
-  startIso: string,
-  endIso: string,
-  stopReason: 'deadline' | 'job_call_cap',
-): {
-  effectiveStrata: StratumSample[];
-  effectiveWeights: Map<number, number>;
-  uncoveredStrata: UncoveredRangeSummary[];
-  sampleInsufficient: boolean;
-} {
-  const effectiveStrata: StratumSample[] = [];
-  const effectiveWeights = new Map<number, number>();
-  const uncoveredStrata: UncoveredRangeSummary[] = [];
-  let sampleInsufficient = false;
-  for (const st of strata) {
-    const fetched = st.sampledRunIds.filter((id) => fetchedRunIds.has(id));
-    if (fetched.length === 0) {
-      sampleInsufficient = true;
-      uncoveredStrata.push({
-        repo,
-        workflow: st.workflowPath,
-        start_iso: startIso,
-        end_iso: endIso,
-        reason: stopReason,
-        reported_total_count: st.stratumSize,
-        fetched_count: 0,
-      });
-      continue;
-    }
-    if (fetched.length < 2 && st.stratumSize > 1) sampleInsufficient = true;
-    const weight = st.stratumSize / fetched.length;
-    effectiveStrata.push({ workflowPath: st.workflowPath, stratumSize: st.stratumSize, sampledRunIds: fetched, weight });
-    for (const id of fetched) effectiveWeights.set(id, weight);
-  }
-  return { effectiveStrata, effectiveWeights, uncoveredStrata, sampleInsufficient };
-}
-
-function computeStratifiedCi95HalfWidth(
-  strata: StratumSample[],
-  runMinutesById: Map<number, number>,
-): number {
-  let totalVar = 0;
-  for (const st of strata) {
-    const n = st.sampledRunIds.length;
-    const N = st.stratumSize;
-    if (n <= 1 || n >= N) continue;
-    const vals = st.sampledRunIds.map((id) => runMinutesById.get(id) ?? 0);
-    const mean = vals.reduce((a, b) => a + b, 0) / n;
-    const s2 = vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1);
-    // Finite-population-corrected Horvitz-Thompson stratum total variance: N^2 * (1 - n/N) * s^2 / n
-    const fpc = 1 - n / N;
-    totalVar += (N * N) * fpc * (s2 / n);
-  }
-  return Number((1.96 * Math.sqrt(Math.max(0, totalVar))).toFixed(2));
 }
 
 async function discoverRepoSources(
@@ -436,19 +253,18 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     for (const f of r.truncationFlags) truncationFlags.add(f);
   }
 
-  const passBBudget = Math.max(1, Math.min(allRuns.length, Math.max(Math.ceil(opts.maxJobCalls * 0.65), opts.maxJobCalls - Math.floor(opts.maxJobCalls * 0.35))));
-  const { strata, weights: passBRunWeights } = buildPassBStratifiedSample(allRuns, passBBudget);
-  const passAOnlyCap = Math.max(0, opts.maxJobCalls - passBRunWeights.size);
-  const rawPassA = selectPassABurstRuns(allRuns, Math.min(allRuns.length, Math.max(10, Math.floor(opts.maxJobCalls * 0.35))));
-  const passAIds = new Set<number>();
-  let addedAOnly = 0;
-  for (const id of rawPassA) {
-    if (passBRunWeights.has(id)) { passAIds.add(id); }
-    else if (addedAOnly < passAOnlyCap) { passAIds.add(id); addedAOnly++; }
-  }
-
-  const runById = new Map<number, HistoryRun>(allRuns.map((r) => [r.id, r]));
-  const selectedRuns = interleavePassAAndB(strata, passAIds, runById);
+  const uncachedAttemptCalls = (run: HistoryRun): number => {
+    const attempts = expectedAttemptCalls(run);
+    if (!opts.cache || run.status !== 'completed') return attempts;
+    const now = nowMs();
+    if (now >= opts.deadlineMs) return attempts;
+    let misses = 0;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (!opts.cache.has(opts.repo, `jobs:${run.id}:${attempt}`, now)) misses++;
+    }
+    return misses;
+  };
+  const { strata, requestedPassAIds, selectedRuns } = selectPassBAndPassARuns(allRuns, opts.maxJobCalls, uncachedAttemptCalls);
   const jobRes = await collectJobsForRuns(opts.client.transport, {
     repo: opts.repo,
     runs: selectedRuns,
@@ -462,21 +278,21 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
 
   const stopFlag = jobRes.truncationFlags.includes('--deadline-s') ? '--deadline-s' : '--max-job-calls';
   const stopReason: 'deadline' | 'job_call_cap' = stopFlag === '--deadline-s' ? 'deadline' : 'job_call_cap';
-  const reweighted = reweightStrataForFetchedRuns(strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso, stopReason);
-  if (reweighted.uncoveredStrata.length > 0) {
-    uncoveredRanges.push(...reweighted.uncoveredStrata);
+  const reconciled = reconcileFetchedRunWeights(allRuns, strata, jobRes.fetchedRunIds, opts.repo, opts.startIso, opts.endIso, stopReason);
+  if (reconciled.uncoveredStrata.length > 0) {
+    uncoveredRanges.push(...reconciled.uncoveredStrata);
     truncationFlags.add(stopFlag);
   }
 
-  const allRunsFetched = allRuns.every((r) => jobRes.fetchedRunIds.has(r.id));
-  const passAComplete = [...passAIds].every((id) => jobRes.fetchedRunIds.has(id));
+  const { allRunsFetched, effectiveWeights, effectiveStrata } = reconciled;
+  const passAComplete = [...requestedPassAIds].every((id) => jobRes.fetchedRunIds.has(id));
   const built = aggregateJobMetrics(
     opts.repo,
     meta.visibility,
     allRuns,
     jobRes.jobsByRunAttempt,
-    reweighted.effectiveWeights,
-    reweighted.effectiveStrata,
+    effectiveWeights,
+    effectiveStrata,
     opts.customRates,
   );
 
@@ -489,7 +305,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     workflows: activeWorkflows,
     runs: allRuns,
     jobsByRunAttempt: jobRes.jobsByRunAttempt,
-    passBRunWeights: reweighted.effectiveWeights,
+    passBRunWeights: effectiveWeights,
     jobMetrics: built.jobMetrics,
     workflowSummaries: built.workflowSummaries,
     mergedPrs: prRes.prs,
@@ -497,7 +313,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     totalMinutes: built.totalMinutes,
     estimatedUsd: built.estimatedUsd,
     ci95HalfWidthMinutes: allRunsFetched ? 0 : built.ci95HalfWidthMinutes,
-    sampleInsufficient: !allRunsFetched && reweighted.sampleInsufficient,
+    sampleInsufficient: !allRunsFetched && reconciled.sampleInsufficient,
     passAComplete,
     observedFailedMinutes: built.observedFailedMinutes,
     avoidableWasteMinutes: built.avoidableWasteMinutes,
