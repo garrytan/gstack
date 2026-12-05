@@ -623,7 +623,9 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ? slices.filter((s) => sliceTouchesSource(s) && s.parity_files.length === 0).map((s) => s.id)
     : [];
 
+  for (const s of slices) s.verification = 'unverified';
   const result: PlanResult = {
+    plan_status: 'draft',
     merge_base: mergeBase,
     base_is_ancestor_of_trunk: baseIsAnc,
     line_count_mode: lineMode,

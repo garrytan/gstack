@@ -187,6 +187,9 @@ export function renderInitConfigText(res: InitConfigResult, opts: { publicSafe?:
   return sanitizeText(lines.join('\n'), opts);
 }
 
+export const PLAN_DRAFT_NOTE =
+  "DRAFT: this static plan is unverified. No slice is landable until it passes the repository's typecheck, build, and runtime smoke.";
+
 export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
   const lines: string[] = [
     `Port Plan (${res.slices.length} slice${res.slices.length === 1 ? '' : 's'}, ${res.total_source_lines} source lines, ${res.total_excluded_lines} excluded, cap=${res.cap_source_lines}, mode=${res.line_count_mode}, dep_order=${res.dep_order})`,
@@ -194,13 +197,14 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     ...(res.base_is_ancestor_of_trunk
       ? []
       : ['WARNING: base is not an ancestor of trunk. This plan covers merge-base..trunk only; run `gstack-port sync` so trunk contains base before landing slices.']),
+    PLAN_DRAFT_NOTE,
     '',
-    '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On |',
-    '|---:|---|---|---:|---|---|---|',
+    '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On | Verification |',
+    '|---:|---|---|---:|---|---|---|---|',
   ];
   for (const s of res.slices) {
     lines.push(
-      `| ${s.index} | ${s.id} | ${s.members.join(', ')} | ${s.source_lines} | ${s.strict ? `yes (${s.strict_reasons.join(',')})` : 'no'} | ${s.parity_files.length > 0 ? s.parity_files.join(', ') : '(none)'} | ${s.depends_on_slices.join(', ') || '-'} |`,
+      `| ${s.index} | ${s.id} | ${s.members.join(', ')} | ${s.source_lines} | ${s.strict ? `yes (${s.strict_reasons.join(',')})` : 'no'} | ${s.parity_files.length > 0 ? s.parity_files.join(', ') : '(none)'} | ${s.depends_on_slices.join(', ') || '-'} | ${s.verification ?? 'unverified'} |`,
     );
   }
   if (res.oversized_sccs.length > 0) {
@@ -241,7 +245,7 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     }
   }
   if (res.slices.length > 0) {
-    lines.push('', `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}):`);
+    lines.push('', `Draft Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; every slice is unverified):`);
     for (const s of res.slices) {
       lines.push(`- ${s.id}:`);
       for (const cmd of s.cut_commands) lines.push(`    ${cmd}`);

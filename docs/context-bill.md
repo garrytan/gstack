@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,174 tok) | 89.1 KB (~21,842 tok) | ~2,729 tok | ~2,754 tok (`/review`) | 1.1 MB (~306,155 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 54 | 25.6 KB (~6,582 tok) | 1.1 MB (~276,708 tok) | ~4,441 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~438,556 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 64 | 34.1 KB (~8,756 tok) | 1.2 MB (~298,550 tok) | ~3,619 tok | ~18,815 tok (`/design-review`) | 2.9 MB (~744,711 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 54 | 25.6 KB (~6,582 tok) | 1.1 MB (~276,762 tok) | ~4,441 tok | ~18,815 tok (`/design-review`) | 1.7 MB (~438,610 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 64 | 34.1 KB (~8,756 tok) | 1.2 MB (~298,604 tok) | ~3,619 tok | ~18,815 tok (`/design-review`) | 2.9 MB (~744,765 tok) | ~90,966 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 53 opt-in skills omitted), cutting passive session-start frontmatter by ~6,511 tok (74%) vs all 64 shipped top-level skills (pack membership alone: 10 core vs 64 total is ~6,582 tok, 75%).
 
@@ -114,8 +114,8 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/ios-clean` | opt-in | 457 B (~115 tok) | 7.1 KB (~1,762 tok); +1.4 KB preamble | 7.1 KB (~1,762 tok) | ~17,620 tok | ~44,050 tok | pending counted run |
 | `/learn` | opt-in | 384 B (~96 tok) | 6.9 KB (~1,714 tok); +1.4 KB preamble | 17.8 KB (~4,571 tok); +1 section | ~17,140 tok | ~42,850 tok | pending counted run |
 | `/build-check` | opt-in | 472 B (~118 tok) | 7.0 KB (~1,711 tok) | 7.0 KB (~1,711 tok) | ~17,110 tok | ~42,775 tok | pending counted run |
+| `/port` | opt-in | 465 B (~117 tok) | 7.0 KB (~1,706 tok) | 13.0 KB (~3,176 tok); +1 ref | ~17,060 tok | ~42,650 tok | pending counted run |
 | `/write-skill` | opt-in | 487 B (~122 tok) | 6.9 KB (~1,699 tok); +1.4 KB preamble | 10.1 KB (~2,494 tok); +1 ref | ~16,990 tok | ~42,475 tok | pending counted run |
-| `/port` | opt-in | 465 B (~117 tok) | 6.8 KB (~1,652 tok) | 12.7 KB (~3,122 tok); +1 ref | ~16,520 tok | ~41,300 tok | pending counted run |
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,635 tok); +1.4 KB preamble | 6.6 KB (~1,635 tok) | ~16,350 tok | ~40,875 tok | pending counted run |
 | `/careful` | core | 743 B (~186 tok) | 5.1 KB (~1,249 tok) | 5.1 KB (~1,249 tok) | ~12,490 tok | ~31,225 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |

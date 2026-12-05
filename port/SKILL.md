@@ -89,6 +89,7 @@ Manage large language or engine ports against a reference implementation using `
    ~/.claude/skills/gstack/bin/gstack-port plan --base origin/main
    ```
    Inspect the full slice table, strict-slice flags, dependency order, and mutually exclusive slice-cut recipes.
+   The plan is a **draft**: it is computed statically and every slice is `unverified`. No slice is landable until it passes the repository's typecheck, its build (for example `cargo check` when Rust changes), and a runtime smoke.
 3. **Gate a submitted slice PR** (size, strict rules, and executed parity in a clean detached worktree):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port check-slice --base origin/main --head HEAD --run-parity --allow-repo-commands

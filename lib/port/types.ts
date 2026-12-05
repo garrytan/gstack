@@ -232,6 +232,8 @@ export interface SliceSpec {
   parity_files: string[];
   cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
   cut_commands: string[];
+  /** A planned slice is never verified: the plan is static and runs no typecheck, build, or smoke. */
+  verification?: 'unverified';
 }
 
 export interface OversizedScc {
@@ -246,6 +248,8 @@ export interface OversizedScc {
 }
 
 export interface PlanResult {
+  /** The static plan is a draft: no slice is landable until the repository's own checks pass on it. */
+  plan_status: 'draft';
   merge_base: string;
   base_is_ancestor_of_trunk: boolean;
   line_count_mode: LineCountMode;

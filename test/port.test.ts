@@ -12,7 +12,7 @@ import { buildGitUnifiedPatch } from '../lib/port/plan-hunk-parse';
 import { assertSafeCandidateCiEvent, enforceBunIsolation, redactCompleteOutput, clipRedactedTail, REDACTED_WITHHELD, runAdapterCommand } from '../lib/port/exec';
 import { diffGapRows } from '../lib/port/gap-rows';
 import { globMatch, listWorktrees } from '../lib/port/git';
-import { formatFooter, renderCheckSliceText, sanitizeValue } from '../lib/port/report';
+import { PLAN_DRAFT_NOTE, formatFooter, renderCheckSliceText, sanitizeValue } from '../lib/port/report';
 import { resolveOpenSlices } from '../lib/port/status';
 import { PORT_RESULT_CODES } from '../lib/result-codes-port';
 import { spawnSync } from '../lib/spawn-sync';
@@ -5096,6 +5096,55 @@ describe('bin/gstack-port plan keeps every intermediate slice type-clean', () =>
     }
     expect(at('src/a-inline.ts')).toBeGreaterThan(at('src/x.ts'));
   }, 120_000);
+
+  test('plan output is labelled a draft and every slice unverified, in JSON, text, and the written file', () => {
+    const made = initOrderedRepo({}, { 'src/one.ts': pad('ONE', 4), 'src/two.ts': pad('TWO', 4) });
+    const writePath = path.join(makeTempDir('gstack-port-plan-'), 'plan.json');
+    const json = runPort(['plan', '--trust', 'worktree', '--cap', '4', '--json', '--write', writePath], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(json.status).toBe(0);
+    const written = JSON.parse(fs.readFileSync(writePath, 'utf8')) as { result?: unknown };
+    for (const result of [JSON.parse(json.stdout).result, written.result ?? written] as Array<{ plan_status: string; slices: Array<Record<string, unknown>> }>) {
+      expect(result.plan_status).toBe('draft');
+      expect(result.slices.length).toBe(2);
+      for (const slice of result.slices) {
+        expect(slice.verification).toBe('unverified');
+        expect(slice.status).toBeUndefined();
+      }
+    }
+
+    const text = runPort(['plan', '--trust', 'worktree', '--cap', '4'], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain(PLAN_DRAFT_NOTE);
+    expect(text.stdout).toContain('PORT: cmd=plan status=ok');
+    const body = text.stdout.split('\n').filter((l) => !l.startsWith('PORT: '));
+    const rows = body.filter((l) => /^\| \d+ \| slice-/.test(l));
+    expect(rows.length).toBe(2);
+    for (const row of rows) expect(row.endsWith('| unverified |')).toBe(true);
+    for (const line of body) {
+      expect(line).not.toMatch(/ready to cut/i);
+      expect(line).not.toMatch(/(?:^|[\s|=:])ok(?:$|[\s|,.])/i);
+    }
+    expect(body.join('\n')).toContain('every slice is unverified');
+  }, 60_000);
+
+  test('check-slice counts changed lines with the minimal diff, never more than a planned part could', () => {
+    const noisy = (seed: number) => {
+      let x = seed;
+      return Array.from({ length: 600 }, (_, i) => {
+        x = (x * 48271) % 2147483647;
+        return `export const v${i % 7} = ${x % 12};\n`;
+      }).join('');
+    };
+    const made = initOrderedRepo({ 'src/noisy.ts': noisy(1) }, { 'src/noisy.ts': noisy(2) });
+    const changed = (extra: string[]) => {
+      const [added, deleted] = git(made.repo, ['diff', '--numstat', ...extra, 'main', 'port/main', '--', 'src/noisy.ts']).split('\t');
+      return Number(added) + Number(deleted);
+    };
+    const minimal = changed(['--minimal']);
+    expect(changed([])).toBeGreaterThan(minimal);
+    const res = runPort(['check-slice', '--trust', 'worktree', '--base', 'main', '--head', 'port/main', '--json'], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(JSON.parse(res.stdout).result.source_lines).toBe(minimal);
+  }, 60_000);
 
   test('init-config --detect adds a code directory that changed tests import and warns about the ones it leaves out', () => {
     const made = initBaseRepo();
