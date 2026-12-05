@@ -181,7 +181,7 @@ for (const entry of [
         expect(fs.existsSync(path.join(config, 'events.jsonl'))).toBe(false);
       }
     } else {
-      for (let i = 0; i < 50 && !fs.existsSync(path.join(config, 'launch.json')); i++) await Bun.sleep(10);
+      for (let i = 0; i < 200 && !fs.existsSync(path.join(config, 'launch.json')); i++) await Bun.sleep(10);
       expect(fs.existsSync(path.join(config, 'events.jsonl'))).toBe(false);
     }
     const launch = JSON.parse(fs.readFileSync(path.join(config, 'launch.json'), 'utf8'));

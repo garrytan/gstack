@@ -15,8 +15,10 @@ if(scenario==='wrong-start')status.procStart+='0';
 if(scenario==='wrong-domain')status.pidDomain+='-different';
 if(scenario==='startup-waiting')status.waitingFor='permission prompt';
 fs.writeFileSync(statusFile,JSON.stringify(status));
-fs.writeFileSync(path.join(dir,'launch.json'),JSON.stringify({argv:process.argv.slice(2),planModeHint:process.env.GSTACK_PLAN_MODE??null,planModeForce:process.env.GSTACK_PLAN_MODE_FORCE??null,term:process.env.TERM??null,forceColor:process.env.FORCE_COLOR??null,
+const launchPath=path.join(dir,'launch.json'),launchTmp=launchPath+'.'+process.pid+'.tmp';
+fs.writeFileSync(launchTmp,JSON.stringify({argv:process.argv.slice(2),planModeHint:process.env.GSTACK_PLAN_MODE??null,planModeForce:process.env.GSTACK_PLAN_MODE_FORCE??null,term:process.env.TERM??null,forceColor:process.env.FORCE_COLOR??null,
  terminalEnv:Object.fromEntries(['CI','TERM','COLORTERM','FORCE_COLOR','NO_COLOR'].map(key=>[key,process.env[key]??null]))}));
+fs.renameSync(launchTmp,launchPath);
 const event=(kind,value)=>fs.appendFileSync(events,JSON.stringify({kind,value,at:Date.now()})+'\n');
 const row=(type,content,stop)=>JSON.stringify({type,sessionId:sid,cwd,message:{role:type,content,stop_reason:stop}})+'\n';
 const text=s=>[{type:'text',text:s}];
