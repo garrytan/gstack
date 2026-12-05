@@ -478,21 +478,18 @@ _extract_checkpoint_section_to_file() {
   local file="$1" kind="$2" out_file="${3:-}"
   if [ -n "$out_file" ]; then
     tr -d '\r' < "$file" 2>/dev/null | awk -v kind="$kind" '
-      function is_non_code_qualifier(q) {
-        gsub(/^[ \t]+|[ \t]+$/, "", q)
-        if (q == "") return 0
-        if (index(q, "~~") > 0 || index(q, "->") > 0 || index(q, "=>") > 0 || index(q, "→") > 0) return 0
-        if (q ~ /^(q&a|qa|inquiry|clarification|discussion|question|answered|explaining|explained|read[- ]only|non[- ]code|no code changes?|no changes?|unchanged|same as (previous|before|prior)|this session|this turn|only|just checking|status check)/) return 1
-        if (q ~ /(q&a only|qa only|inquiry only|clarification only|discussion only|read[- ]only|non[- ]code|no code changes?)$/) return 1
-        return 0
-      }
       function is_explicit_non_code_qualifier(q) {
         gsub(/^[ \t]+|[ \t]+$/, "", q)
         if (q == "") return 0
-        if (index(q, "~~") > 0 || index(q, "->") > 0 || index(q, "=>") > 0 || index(q, "→") > 0) return 0
-        if (q ~ /^(q&a|qa|inquiry|clarification|discussion|question|answered|explaining|explained|read[- ]only|non[- ]code|no code changes?|just checking|status check)/) return 1
-        if (q ~ /(q&a only|qa only|inquiry only|clarification only|discussion only|read[- ]only|non[- ]code|no code changes?)$/) return 1
+        if (q ~ /^(q&a|qa|inquiry|clarification|discussion|question|read[- ]only|non[- ]code|no code changes?|just checking|status check)( (only|turn|session))?$/) return 1
+        if (q ~ /^(q&a|qa|inquiry|clarification|discussion)\/(q&a|qa|inquiry|clarification|discussion)( (only|turn|session))?$/) return 1
         return 0
+      }
+      function is_non_code_qualifier(q) {
+        gsub(/^[ \t]+|[ \t]+$/, "", q)
+        if (q == "") return 0
+        if (is_explicit_non_code_qualifier(q)) return 1
+        return (q ~ /^(no changes?|unchanged|same as (previous|before|prior)|this session|this turn|only)$/) ? 1 : 0
       }
       function is_explicit_non_code_stem(t) {
         return (t == "no code changes" || t == "no code changes made" || t == "no new code changes" ||

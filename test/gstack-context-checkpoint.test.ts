@@ -1715,7 +1715,7 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(day5Text).toContain('Never modify caller renderer; wrap output at adapter layer.');
     expect(day5Text).not.toMatch(/^- N\/A$/m);
 
-    // Negative control 1: substantive decision starting with "No code changes" is preserved verbatim
+    // Negative control 1: substantive decisions starting with stub phrases (standalone, with or without separator) are preserved verbatim
     const day6 = runHelper(['save'], repo, {
       input: [
         '## Working on: Legacy freeze policy',
@@ -1731,8 +1731,49 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     });
     expect(day6.status, day6.stderr).toBe(0);
     const day6File = day6.stdout.match(/^FILE=(.+)$/m)![1];
-    const day6Text = fs.readFileSync(day6File, 'utf-8');
-    expect(day6Text).toContain('No code changes allowed in legacy/ module.');
+    expect(fs.readFileSync(day6File, 'utf-8')).toContain('No code changes allowed in legacy/ module.');
+
+    fs.writeFileSync(path.join(repo, 'notes.txt'), 'untracked\n');
+    const day6b = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Cache migration decision',
+        '',
+        '### Active Decisions',
+        '- No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+        '### Open Promises / Next Step',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-093000' },
+    });
+    expect(day6b.status, day6b.stderr).toBe(0);
+    expect(day6b.stdout).not.toContain('CARRIED_FORWARD_FROM=');
+    const day6bFile = day6b.stdout.match(/^FILE=(.+)$/m)![1];
+    const day6bText = fs.readFileSync(day6bFile, 'utf-8');
+    expect(day6bText).toContain('No code changes; discussion with engineering concluded we drop SQLite and move the cache to Postgres.');
+    expect(day6bText).not.toContain('Never modify caller renderer');
+
+    const day6c = runHelper(['save'], repo, {
+      input: [
+        '## Working on: Write routing decision',
+        '',
+        '### Active Decisions',
+        '- None; only keep Postgres for writes.',
+        '',
+        '### Reversals / Do-Not-Repeat',
+        '- None.',
+        '',
+      ].join('\n'),
+      env: { GSTACK_CHECKPOINT_TIMESTAMP: '20261206-094500' },
+    });
+    expect(day6c.status, day6c.stderr).toBe(0);
+    const day6cFile = day6c.stdout.match(/^FILE=(.+)$/m)![1];
+    expect(fs.readFileSync(day6cFile, 'utf-8')).toContain('None; only keep Postgres for writes.');
+    fs.unlinkSync(path.join(repo, 'notes.txt'));
 
     // Negative control 2: explicit substantive reversal alongside "No code changes" blocks resurrecting superseded decisions
     const day7 = runHelper(['save'], repo, {
