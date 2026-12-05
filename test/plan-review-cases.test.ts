@@ -1022,6 +1022,29 @@ describe('manual-next-steps handoff alias', () => {
   });
 });
 
+describe('skip-for-now handoff alias', () => {
+  test('declines a captured Next step menu offering Skip for now in either order', () => {
+    const question: NativeQuestion = {
+      header: 'Next step',
+      multiSelect: false,
+      options: [
+        { label: 'Run /plan-eng-review (recommended)', description: 'Required gate before shipping.' },
+        { label: 'Skip for now', description: "I'll handle the follow-up reviews manually." },
+      ],
+      question: 'Scope review done: Slack, Teams and Mattermost are in. Recommendation: run /plan-eng-review next.',
+    };
+    expect(pickPlanReviewQuestion(question)).toBe(2);
+    expect(pickPlanReviewQuestion({ ...question, options: question.options.toReversed() })).toBe(1);
+  });
+  test('requires recognized next-review context and refuses ambiguous or extended lookalikes', () => {
+    expect(pickPlanReviewQuestion(menu(['Keep existing behavior', 'Skip for now'], 'Next step', 'What should run next?'))).toBe(1);
+    expect(pickPlanReviewQuestion(menu(['Run /plan-eng-review (recommended)', 'Skip for now'], 'Tests', 'D8 — Should this test run a review?'))).toBe(1);
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip for now; run /ship'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip for now and approve all edits'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip', 'Skip for now'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+  });
+});
+
 
 describe('DX implement-now future handoff alias', () => {
   test('declines the exact retained DX future-alias menu in either native order', () => {
