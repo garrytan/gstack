@@ -1,6 +1,6 @@
 {
   "_comment": "Context-budget ratchet ceilings (~tokens). Regenerate: bun test/helpers/capture-context-budget.ts. Headroom: alwaysOnTotal x1.05, eagerPerInvocation x1.1. Graded by test/context-budget-ratchet.test.ts via lib/context-bill.ts checkBudget.",
-  "alwaysOnTotal": 9598,
+  "alwaysOnTotal": 9536,
   "eagerPerInvocation": {
     "autoplan": 2622,
     "benchmark": 6839,
@@ -14,8 +14,8 @@
     "careful": 1375,
     "ci-audit": 1855,
     "codex": 8189,
-    "context-restore": 2644,
-    "context-save": 1824,
+    "context-restore": 2229,
+    "context-save": 1317,
     "design-consultation": 9111,
     "design-html": 7684,
     "design-motion": 3796,

@@ -25,6 +25,8 @@ import { injectsAtLoad, loadLine } from './load-injection';
 
 /** A skill name no generator special-cases; a section that mentions it names the skill. */
 const SHARED_SKILL = 'gstack-shared-preamble';
+/** Sentinel for the opt-in references/preamble-full.md reference doc (may carry cross-skill notes without breaking per-skill hoisting). */
+const FULL_REFERENCE_SKILL = 'gstack-full-preamble-reference';
 const SHARED_TIER = 2;
 export const SHARED_PREAMBLE_FILE = 'preamble.md';
 
@@ -42,11 +44,11 @@ function assertValidTier(ctx: TemplateContext): number {
   if (tier === undefined) {
     throw new Error(
       `Missing preamble-tier frontmatter in ${ctx.tmplPath}: every template that ` +
-      `resolves {{PREAMBLE}} must declare 'preamble-tier: N' (1-4).`
+      `resolves {{PREAMBLE}} must declare 'preamble-tier: N' (0-4).`
     );
   }
-  if (tier < 1 || tier > 4) {
-    throw new Error(`Invalid preamble-tier: ${tier} in ${ctx.tmplPath}. Must be 1-4.`);
+  if (tier < 0 || tier > 4) {
+    throw new Error(`Invalid preamble-tier: ${tier} in ${ctx.tmplPath}. Must be 0-4.`);
   }
   return tier;
 }
@@ -129,9 +131,9 @@ ${loadLine(ctx, `preamble ${claudeSharedPath(ctx)}`)}`;
 This skill follows gstack shared preamble \`${id}\` (${summary}). If your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read ${sharedPath(ctx)} in full before the command below. A section or subsection here with a shared heading replaces the shared one.`;
 }
 
-/** {{PREAMBLE}}: lean hot-path stub by default; full hoisted preamble on explicit --loadout full/lite. */
+/** {{PREAMBLE}}: tier 0 emits nothing; lean hot-path stub by default; full hoisted preamble on explicit --loadout full/lite. */
 export function generateSkillPreamble(ctx: TemplateContext): string {
-  assertValidTier(ctx);
+  if (assertValidTier(ctx) === 0) return '';
   if (isLeanPreamble(ctx)) {
     const startParts = [
       generatePreambleBash(ctx),
@@ -178,7 +180,7 @@ ${shared.join('\n\n')}
 export function generateFullPreambleReference(ctx: TemplateContext): string {
   const fullCtx: TemplateContext = {
     ...ctx,
-    skillName: SHARED_SKILL,
+    skillName: FULL_REFERENCE_SKILL,
     preambleTier: 3,
     interactive: undefined,
     modules: {
@@ -190,7 +192,7 @@ export function generateFullPreambleReference(ctx: TemplateContext): string {
   };
   const sections = preambleSections(fullCtx)
     .flatMap(part => splitSections(part))
-    .map(section => section.replaceAll(SHARED_SKILL, '<SKILL_NAME>'));
+    .map(section => section.replaceAll(FULL_REFERENCE_SKILL, '<SKILL_NAME>'));
   return [
     '# gstack Full Preamble Reference (Opt-In)',
     '',

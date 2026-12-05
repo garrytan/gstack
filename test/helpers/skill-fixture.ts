@@ -243,6 +243,13 @@ export function extractSkillSections(skillDir: string, sections: string[]): stri
  */
 export function extractSkillBody(skillDir: string): string {
   const { file, frontmatter, bodyLines, sections: all } = loadSkill(skillDir, true);
+  if (/^preamble-tier:\s*0$/m.test(frontmatter)) {
+    const body = bodyLines.join('\n').trimEnd();
+    if (!body.trim()) {
+      throw new Error(`skill-fixture: ${file} has no body content.`);
+    }
+    return [frontmatter, '', body, ''].join('\n');
+  }
   const boundary = (names: string[]): H2Section => {
     const matches = all.filter(section => names.includes(section.heading));
     const label = names.map(name => `"## ${name}"`).join(' or ');

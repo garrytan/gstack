@@ -18,8 +18,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { generatePreamble } from '../scripts/resolvers/preamble';
-import { generateSharedPreambleFile, generateSkillPreamble, hoistsPreamble } from '../scripts/resolvers/preamble-hoist';
+import { generatePreamble, preambleSections } from '../scripts/resolvers/preamble';
+import { generateFullPreambleReference, generateSharedPreambleFile, generateSkillPreamble, hoistsPreamble } from '../scripts/resolvers/preamble-hoist';
 import { HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_NAMES } from '../hosts/index';
@@ -197,6 +197,53 @@ describe('shared-preamble hoist', () => {
       ].join('\n'));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('preamble-tier: 0 emits no preamble sections and hoists nothing across all hosts and loadouts', () => {
+    for (const host of ALL_HOST_NAMES) {
+      const base: TemplateContext = {
+        skillName: 'context-save',
+        tmplPath: 'context-save/SKILL.md.tmpl',
+        host,
+        paths: HOST_PATHS[host],
+        preambleTier: 0,
+      };
+      for (const ctx of [base, withFullPreamble(base)]) {
+        expect(hoistsPreamble(ctx), host).toBe(false);
+        expect(preambleSections(ctx), host).toEqual([]);
+        expect(generateSkillPreamble(ctx), host).toBe('');
+      }
+    }
+  });
+
+  test('full opt-in: standard tier 2+ skills do not duplicate ### Format inline while plan-eng-review and preamble-full.md keep their rules', () => {
+    for (const host of ['claude', 'codex'] as const) {
+      for (const skillName of ['review', 'ship', 'autoplan', 'office-hours', 'qa']) {
+        const ctx = withFullPreamble({
+          skillName,
+          tmplPath: `${skillName}/SKILL.md.tmpl`,
+          host,
+          paths: HOST_PATHS[host],
+          preambleTier: 2,
+        });
+        const own = generateSkillPreamble(ctx);
+        const shared = generateSharedPreambleFile(ctx);
+        expect(shared.match(/^### Format$/gm) ?? [], `${host}/${skillName} shared`).toHaveLength(1);
+        expect(own.match(/^### Format$/gm) ?? [], `${host}/${skillName} inline`).toHaveLength(0);
+      }
+      const engCtx = withFullPreamble({
+        skillName: 'plan-eng-review',
+        tmplPath: 'plan-eng-review/SKILL.md.tmpl',
+        host,
+        paths: HOST_PATHS[host],
+        preambleTier: 3,
+      });
+      expect(generateSkillPreamble(engCtx).match(/^### Format$/gm) ?? [], `${host}/plan-eng-review inline`).toHaveLength(1);
+      const refDoc = generateFullPreambleReference(engCtx);
+      expect(refDoc.match(/^### Format$/gm) ?? [], `${host}/preamble-full.md`).toHaveLength(1);
+      expect(refDoc).toContain('first question in a skill invocation is `D1`');
+      expect(refDoc).toContain('D-numbering: exclude the initial target menu');
     }
   });
 });

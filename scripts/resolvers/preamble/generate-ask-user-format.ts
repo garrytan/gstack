@@ -65,7 +65,7 @@ Net: <one-line synthesis of what you're actually trading off>
 
 ${ctx.skillName === 'plan-eng-review'
   ? 'D-numbering: exclude the initial target menu. Start `D1` at the first later brief; increment through preamble, prerequisite, inline /office-hours, preparation, complexity and review. Never reset between stages or on return. This is a model-maintained counter.'
-  : ctx.skillName === 'gstack-shared-preamble'
+  : ctx.skillName === 'gstack-full-preamble-reference'
     ? 'D-numbering: first question in a skill invocation is `D1`; increment yourself. This is a model-level instruction, not a runtime counter. For `/plan-eng-review`, D-numbering: exclude the initial target menu. Start `D1` at the first later brief; increment through preamble, prerequisite, inline /office-hours, preparation, complexity and review. Never reset between stages or on return. This is a model-maintained counter.'
     : 'D-numbering: first question in a skill invocation is `D1`; increment yourself. This is a model-level instruction, not a runtime counter.'}
 
