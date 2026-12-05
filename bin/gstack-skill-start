@@ -501,33 +501,35 @@ elif [ -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE" != "off" ]; then
   _BRAIN_LAST_PULL_FILE="$_GH/.brain-last-pull"
   _BRAIN_NOW=$(date +%s)
   _BRAIN_DO_PULL=1
-  if [ -f "$_BRAIN_LAST_PULL_FILE" ]; then
+  _BRAIN_PULL_COOLDOWN="${GSTACK_PULL_RETRY_COOLDOWN_S:-300}"
+  case "$_BRAIN_PULL_COOLDOWN" in ''|*[!0-9]*) _BRAIN_PULL_COOLDOWN=300 ;; esac
+  if [ -f "$_GH/.brain-pull-status.json" ]; then
+    _BRAIN_FAIL_EPOCH=0
+    _BRAIN_STATUS_LINE=$(cat "$_GH/.brain-pull-status.json" 2>/dev/null || echo "")
+    case "$_BRAIN_STATUS_LINE" in
+      *'"attempt_epoch":'*)
+        _BRAIN_FAIL_EPOCH="${_BRAIN_STATUS_LINE#*\"attempt_epoch\":}"
+        _BRAIN_FAIL_EPOCH="${_BRAIN_FAIL_EPOCH#${_BRAIN_FAIL_EPOCH%%[! 	]*}}"
+        _BRAIN_FAIL_EPOCH="${_BRAIN_FAIL_EPOCH%%[!0-9]*}"
+        ;;
+    esac
+    case "$_BRAIN_FAIL_EPOCH" in ''|*[!0-9]*) _BRAIN_FAIL_EPOCH=0 ;; esac
+    _BRAIN_FAIL_AGE=$(( _BRAIN_NOW - _BRAIN_FAIL_EPOCH ))
+    if [ "$_BRAIN_PULL_COOLDOWN" -gt 0 ] && [ "$_BRAIN_FAIL_EPOCH" -gt 0 ] && [ "$_BRAIN_FAIL_AGE" -ge 0 ] && [ "$_BRAIN_FAIL_AGE" -lt "$_BRAIN_PULL_COOLDOWN" ]; then
+      _BRAIN_DO_PULL=0
+    fi
+  elif [ -f "$_BRAIN_LAST_PULL_FILE" ]; then
     _BRAIN_LAST=$(cat "$_BRAIN_LAST_PULL_FILE" 2>/dev/null || echo 0)
     case "$_BRAIN_LAST" in ''|*[!0-9]*) _BRAIN_LAST=0 ;; esac
     _BRAIN_AGE=$(( _BRAIN_NOW - _BRAIN_LAST ))
-    [ "$_BRAIN_AGE" -lt 86400 ] && _BRAIN_DO_PULL=0
+    [ "$_BRAIN_AGE" -ge 0 ] && [ "$_BRAIN_AGE" -lt 86400 ] && _BRAIN_DO_PULL=0
   fi
   if [ "$_BRAIN_DO_PULL" = "1" ]; then
-    # Daily artifacts pull is a brain-sync-class sink: receipt-before-send,
-    # fail-closed (same wiring as bin/gstack-brain-sync's fetch/push).
-    . "$_BIN/gstack-egress-lib.sh" 2>/dev/null || true
-    _PULL_HOST=$(cd "$_GH" 2>/dev/null && git remote get-url origin 2>/dev/null | sed -E 's|^[a-z+]+://([^/@]*@)?([^/:]+).*|\2|; s|^([^@]+@)?([^:]+):.*|\2|' | head -1)
-    # The merge writes the artifacts repo's git state, so it takes the drain
-    # lock every gstack writer shares; when a drain holds it, the pull waits
-    # for the next start (no stamp).
-    . "$_BIN/gstack-brain-lock.sh" 2>/dev/null || true
-    if command -v _receipted_git >/dev/null 2>&1 && command -v gstack_brain_lock_acquire >/dev/null 2>&1 \
-        && gstack_brain_lock_acquire "$_GH" try; then
-      # Non-interactive + slow-network bounded (same guards as gstack-update-check):
-      # a hung remote or a credential prompt must not stall the preamble.
-      ( cd "$_GH" && GSTACK_HOME="$_GH" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
-          _receipted_git closed brain-sync "${_PULL_HOST:-unknown}" curated-memory-git-fetch "artifacts_sync_mode!=off" \
-          git fetch origin >/dev/null 2>&1 && git merge --ff-only "origin/$(git rev-parse --abbrev-ref HEAD)" >/dev/null 2>&1 ) || true
-      gstack_brain_lock_release
-      # Stamp only when the receipted path actually ran — a missing egress lib
-      # must surface as a retry next start, not a silent 24h suppression.
-      echo "$_BRAIN_NOW" > "$_BRAIN_LAST_PULL_FILE"
-    fi
+    # Daily artifacts pull runs through gstack-brain-sync --pull (receipt-before-send,
+    # fail-closed, shared drain lock). It stamps .brain-last-pull only on success;
+    # on a failed fetch or fast-forward merge it records .brain-pull-status.json
+    # so --attention and doctor surface it and the next skill start retries.
+    "$_BRAIN_SYNC_BIN" --pull --quiet 2>/dev/null || true
   fi
   "$_BRAIN_SYNC_BIN" --once 2>/dev/null || true
 fi

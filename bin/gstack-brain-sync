@@ -3,6 +3,7 @@
 #
 # Usage:
 #   gstack-brain-sync --once           drain queue, commit, push (default)
+#   gstack-brain-sync --pull [--quiet] fetch and fast-forward from remote (receipted)
 #   gstack-brain-sync --status         print sync health as JSON
 #   gstack-brain-sync --skip-file <p>  permanently exclude <p> (and any coupled
 #                                      group it belongs to) from future syncs
@@ -62,6 +63,9 @@
 #   stale-drain  trigger: last_drain_at older than 24 hours while the queue directory holds records
 #                line:    ARTIFACTS_SYNC: attention: stale-drain. The sync has not run for over 24 hours while files wait in the queue. See why: <bin> --status
 #                fix:     if no gstack process is running, remove ~/.gstack/.brain-sync.lock.d, then run <bin> --once
+#   pull_failed  trigger: the daily artifacts pull could not complete its fetch or fast-forward merge
+#                line:    ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: <bin> --status (retry: <bin> --pull)
+#                fix:     see the cause with <bin> --status, fix remote access or branch divergence, then retry with <bin> --pull
 #
 # Env:
 #   GSTACK_HOME — override ~/.gstack (aligns with writers).
@@ -95,6 +99,8 @@ PRIVACY_MAP="$GSTACK_HOME/.brain-privacy-map.json"
 SKIP_FILE="$GSTACK_HOME/.brain-skip.txt"
 STATUS_FILE="$GSTACK_HOME/.brain-sync-status.json"
 LAST_PUSH_FILE="$GSTACK_HOME/.brain-last-push"
+LAST_PULL_FILE="$GSTACK_HOME/.brain-last-pull"
+PULL_STATUS_FILE="$GSTACK_HOME/.brain-pull-status.json"
 DISCOVER_CURSOR="$GSTACK_HOME/.brain-discover-cursor"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -124,9 +130,23 @@ ST_CASE_NAMES=""
 
 # origin host for receipt records (github.com etc).
 remote_host() {
-  local url host
+  local url authority host=""
   url=$(git -C "$GSTACK_HOME" remote get-url origin 2>/dev/null || echo "")
-  host="${url#*://}"; host="${host#*@}"; host="${host%%[/:]*}"
+  case "$url" in
+    *://*)
+      authority="${url#*://}"
+      authority="${authority%%[/?#]*}"
+      host="${authority##*@}"
+      case "$host" in
+        \[*\]*) host="${host%%\]*}]" ;;
+        *) host="${host%%:*}" ;;
+      esac
+      ;;
+    *:*)
+      authority="${url%%:*}"
+      host="${authority##*@}"
+      ;;
+  esac
   echo "${host:-unknown}"
 }
 
@@ -191,6 +211,90 @@ with open(path, "w") as f:
     json.dump(data, f)
     f.write("\n")
 PYEOF
+}
+
+# Classify raw git/receipt stderr into a closed set of safe diagnostic
+# categories and fixed messages. Raw stderr and remote URLs are never persisted
+# to .brain-pull-status.json or echoed by --status, so signed query strings or
+# path tokens in a remote URL can never leak into status files.
+classify_pull_error() {
+  local err_file="$1" phase="$2" rc="$3" text="" stripped=""
+  if [ -n "$err_file" ] && [ -s "$err_file" ]; then
+    text=$(head -c 8192 "$err_file" 2>/dev/null || echo "")
+    # Strip single-quoted URLs/paths so words like "403" or "auth" inside a
+    # repo path do not misclassify the failure category.
+    stripped=$(printf '%s\n' "$text" | grep -v '^To ' | sed "s/'[^']*'//g")
+  fi
+  if [ "$phase" = "fetch" ]; then
+    if [ "$rc" -eq 3 ] || printf '%s' "$stripped" | grep -qiE 'egress receipt'; then
+      echo "receipt_refused|egress receipt refused before fetching"
+      return 0
+    fi
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      echo "network|network or connection timed out reaching remote"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'authentication failed|permission denied|could not read username|publickey|access denied|forbidden|unauthorized|(^|[^0-9])(401|403)([^0-9]|$)'; then
+      echo "auth|remote authentication or permission failed"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'could not resolve|failed to connect|timed out|operation too slow|connection refused|network is unreachable|unable to access|ssl|tls'; then
+      echo "network|network or connection error reaching remote"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'not found|does not appear to be a git repository|could not read from remote|not a git repository'; then
+      echo "not_found|remote repository unreachable or not found"
+      return 0
+    fi
+    echo "fetch_failed|git fetch failed"
+    return 0
+  fi
+  if printf '%s' "$stripped" | grep -qiE 'not possible to fast-forward|diverging branches'; then
+    echo "non_fast_forward|local branch diverged from origin; cannot fast-forward"
+    return 0
+  fi
+  if printf '%s' "$stripped" | grep -qiE 'would be overwritten by merge|unmerged files|needs merge|local changes'; then
+    echo "local_changes|local uncommitted changes conflict with incoming merge"
+    return 0
+  fi
+  echo "merge_failed|git fast-forward merge failed"
+}
+
+write_pull_status() {
+  local phase="$1" category="$2" rc="$3" msg="$4" ts epoch tmp
+  case "$phase" in fetch|merge) ;; *) phase="unknown" ;; esac
+  case "$category" in
+    receipt_refused|auth|network|not_found|fetch_failed|detached_head|missing_remote_branch|non_fast_forward|local_changes|merge_failed) ;;
+    *) category="unknown" ;;
+  esac
+  case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
+  epoch=$(date +%s 2>/dev/null || echo 0)
+  case "$epoch" in ''|*[!0-9]*) epoch=0 ;; esac
+  tmp=$(mktemp "$GSTACK_HOME/.brain-pull-status.XXXXXX" 2>/dev/null || echo "$PULL_STATUS_FILE.tmp.$$")
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$tmp" "$phase" "$category" "$rc" "$ts" "$epoch" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
+import json, sys
+path, phase, category, rc, ts, epoch, msg = sys.argv[1:8]
+data = {
+    "status": "pull_failed",
+    "phase": phase,
+    "category": category,
+    "exit_code": int(rc) if rc.isdigit() else 1,
+    "ts": ts,
+    "attempt_epoch": int(epoch) if epoch.isdigit() else 0,
+    "message": msg[:240],
+}
+with open(path, "w") as f:
+    json.dump(data, f, separators=(",", ":"))
+    f.write("\n")
+PYEOF
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  local safe_msg
+  safe_msg=$(printf '%s' "$msg" | tr -d '"\\' | head -c 240)
+  printf '{"status":"pull_failed","phase":"%s","category":"%s","exit_code":%s,"ts":"%s","attempt_epoch":%s,"message":"%s"}\n' \
+    "$phase" "$category" "$rc" "$ts" "$epoch" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 # Status for a drain that pushed nothing. While local commits are still not on
@@ -612,7 +716,41 @@ rebuild_conflicted_snapshots() {
 
 merge_origin_keeping_local_edits() {
   local branch="$1" out rc=0 p stash_before="" stash_sha=""
-  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=()
+  local diff_base="" incoming_p="" dir_untracked="" ancestor="" next_ancestor=""
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=()
+  # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
+  # untracked files; preflight incoming paths (including directory-to-file
+  # replacements with untracked/ignored descendants) so unsynced files survive.
+  if "${lit[@]}" rev-parse -q --verify "origin/$branch" >/dev/null 2>&1; then
+    diff_base=$("${lit[@]}" merge-base HEAD "origin/$branch" 2>/dev/null || echo "HEAD")
+    while IFS= read -r -d '' incoming_p; do
+      if [ -d "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ]; then
+        if ! dir_untracked=$("${lit[@]}" ls-files --others -- "$incoming_p" 2>/dev/null) || [ -n "$dir_untracked" ]; then
+          incoming_collisions+=("$incoming_p")
+          continue
+        fi
+      elif ! "${lit[@]}" cat-file -e ":0:$incoming_p" 2>/dev/null \
+        && { [ -e "$GSTACK_HOME/$incoming_p" ] || [ -L "$GSTACK_HOME/$incoming_p" ]; }; then
+        incoming_collisions+=("$incoming_p")
+        continue
+      fi
+      ancestor="${incoming_p%/*}"
+      while [ "$ancestor" != "$incoming_p" ] && [ -n "$ancestor" ]; do
+        if { [ -f "$GSTACK_HOME/$ancestor" ] || [ -L "$GSTACK_HOME/$ancestor" ]; } \
+          && ! "${lit[@]}" cat-file -e ":0:$ancestor" 2>/dev/null; then
+          incoming_collisions+=("$ancestor")
+          break
+        fi
+        next_ancestor="${ancestor%/*}"
+        [ "$next_ancestor" != "$ancestor" ] || break
+        ancestor="$next_ancestor"
+      done
+    done < <("${lit[@]}" diff -z --no-renames --diff-filter=d --name-only "$diff_base" "origin/$branch" 2>/dev/null)
+  fi
+  if [ "${#incoming_collisions[@]}" -gt 0 ]; then
+    MERGE_ERR="untracked or ignored local file(s) would be overwritten by merge: ${incoming_collisions[*]}"
+    return 1
+  fi
   while IFS= read -r -d '' p; do
     "${lit[@]}" diff --quiet --no-renames HEAD "origin/$branch" -- "$p" 2>/dev/null || blocking+=("$p")
   done < <("${lit[@]}" diff -z --no-renames --name-only HEAD 2>/dev/null)
@@ -625,7 +763,7 @@ merge_origin_keeping_local_edits() {
     stash_sha=$("${lit[@]}" rev-parse -q --verify refs/stash 2>/dev/null)
     [ "$stash_sha" != "$stash_before" ] || stash_sha=""
   fi
-  out=$("${lit[@]}" merge --no-edit "origin/$branch" 2>&1) || rc=$?
+  out=$("${lit[@]}" merge --no-edit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] && rebuild_conflicted_snapshots && rc=0
   if [ "$rc" -ne 0 ]; then
     MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
@@ -1248,9 +1386,23 @@ advance_brain_worktree() {
   BRAIN_ADVANCE_ARMED=0
   local wt="${GSTACK_BRAIN_WORKTREE:-$HOME/.gstack-brain-worktree}" stamp="$GSTACK_HOME/.brain-worktree-last-advance"
   [ -e "$wt" ] || return 0
-  local head now last rc=0
+  local head branch transcript_diff="" now last rc=0
   head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null) || return 0
   [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$head" ] || return 0
+  # Read-only transcript guard: never mutate HEAD/index from an EXIT trap, and
+  # never expose unpushed commits (including merges) touching transcripts to
+  # the brain worktree. Fail closed on nonzero git exit.
+  branch=$(git -C "$GSTACK_HOME" symbolic-ref --short HEAD 2>/dev/null || echo "")
+  if [ -n "$branch" ] && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+    if ! transcript_diff=$(git -C "$GSTACK_HOME" diff --name-only "refs/remotes/origin/$branch" HEAD -- transcripts 2>/dev/null); then
+      return 0
+    fi
+  else
+    if ! transcript_diff=$(git -C "$GSTACK_HOME" ls-tree -r --name-only HEAD -- transcripts 2>/dev/null); then
+      return 0
+    fi
+  fi
+  [ -z "$transcript_diff" ] || return 0
   now=$(date +%s)
   last=$(cat "$stamp" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
@@ -1541,6 +1693,8 @@ subcmd_once() {
             bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME"; then
           finalize_queue "$snapshot_file" "$class_file" "$paths_file"
           date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
+          date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
+          rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
           write_status "$ok_code" "pushed $n file(s) after rebase"
           exit 0
         fi
@@ -1560,6 +1714,305 @@ subcmd_once() {
   date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
   write_status "$ok_code" "pushed $n file(s)"
   exit 0
+}
+
+# Receipted daily/manual pull: fetch origin (fail-closed receipt) and
+# fast-forward the current branch. Writes .brain-last-pull ONLY on success;
+# a failed fetch (network, auth, egress refusal) or fast-forward refusal leaves
+# .brain-last-pull untouched and records a sanitized diagnostic in
+# .brain-pull-status.json so --attention, --status, and doctor surface it.
+# Owned child process-group tracking so both timeout and INT/TERM kill and
+# reap the entire fetch process tree before releasing .brain-sync.lock.d.
+_PULL_CHILD_PID=""
+_PULL_WATCH_PID=""
+_PULL_TIMEOUT_FILE=""
+
+_pull_cleanup_children() {
+  if [ -n "${_PULL_WATCH_PID:-}" ]; then
+    kill -TERM "$_PULL_WATCH_PID" 2>/dev/null || true
+    wait "$_PULL_WATCH_PID" 2>/dev/null || true
+    _PULL_WATCH_PID=""
+  fi
+  if [ -n "${_PULL_CHILD_PID:-}" ]; then
+    kill -TERM -- -"$_PULL_CHILD_PID" 2>/dev/null || kill -TERM "$_PULL_CHILD_PID" 2>/dev/null || true
+    local i=0
+    while [ "$i" -lt 20 ] && kill -0 "$_PULL_CHILD_PID" 2>/dev/null; do
+      sleep 0.1
+      i=$(( i + 1 ))
+    done
+    if kill -0 "$_PULL_CHILD_PID" 2>/dev/null; then
+      kill -KILL -- -"$_PULL_CHILD_PID" 2>/dev/null || kill -KILL "$_PULL_CHILD_PID" 2>/dev/null || true
+    fi
+    wait "$_PULL_CHILD_PID" 2>/dev/null || true
+    _PULL_CHILD_PID=""
+  fi
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
+  fi
+}
+
+# Run a command in its own process group with an overall wall-clock deadline
+# (exits 124 on timeout) so a stalled transfer never hangs skill start or holds
+# the sync lock. Probes GNU timeout/gtimeout first and falls back to a pure-bash
+# process-group watcher (no Python child exec, preserving Windows invariants).
+_pull_run_with_timeout() {
+  local secs="$1"; shift
+  local had_m=0 rc=0 timeout_bin=""
+  case "$-" in *m*) had_m=1 ;; esac
+  case "$secs" in
+    ''|*[!0-9]*|0)
+      set -m
+      "$@" &
+      _PULL_CHILD_PID=$!
+      [ "$had_m" = 1 ] || set +m
+      wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+      _PULL_CHILD_PID=""
+      return "$rc"
+      ;;
+  esac
+  if command -v timeout >/dev/null 2>&1 && timeout -k 1 1 true >/dev/null 2>&1; then
+    timeout_bin="timeout"
+  elif command -v gtimeout >/dev/null 2>&1 && gtimeout -k 1 1 true >/dev/null 2>&1; then
+    timeout_bin="gtimeout"
+  fi
+  if [ -n "$timeout_bin" ]; then
+    set -m
+    "$timeout_bin" -k 2 "$secs" "$@" &
+    _PULL_CHILD_PID=$!
+    [ "$had_m" = 1 ] || set +m
+    wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+    _PULL_CHILD_PID=""
+    return "$rc"
+  fi
+  # Keep the private mktemp file in place (never unlink-and-reopen) and mark
+  # timeout by writing to it so a shared TMPDIR cannot suffer symlink races.
+  _PULL_TIMEOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/brain-sync-timeout.XXXXXX" 2>/dev/null || echo "")
+  set -m
+  "$@" &
+  _PULL_CHILD_PID=$!
+  [ "$had_m" = 1 ] || set +m
+  local child_pgid="$_PULL_CHILD_PID" tf="$_PULL_TIMEOUT_FILE"
+  (
+    sleep "$secs" &
+    sp=$!
+    trap 'kill "$sp" 2>/dev/null || true; exit 0' TERM INT
+    if ! wait "$sp" 2>/dev/null; then
+      exit 0
+    fi
+    if kill -0 "$child_pgid" 2>/dev/null; then
+      [ -n "$tf" ] && printf 'timeout\n' > "$tf" 2>/dev/null || true
+      kill -TERM -- -"$child_pgid" 2>/dev/null || kill -TERM "$child_pgid" 2>/dev/null || true
+      sleep 2 &
+      sp=$!
+      wait "$sp" 2>/dev/null || true
+      kill -KILL -- -"$child_pgid" 2>/dev/null || kill -KILL "$child_pgid" 2>/dev/null || true
+    fi
+  ) >/dev/null 2>&1 &
+  _PULL_WATCH_PID=$!
+  wait "$_PULL_CHILD_PID" 2>/dev/null || rc=$?
+  _PULL_CHILD_PID=""
+  if [ -n "${_PULL_WATCH_PID:-}" ]; then
+    kill -TERM "$_PULL_WATCH_PID" 2>/dev/null || true
+    wait "$_PULL_WATCH_PID" 2>/dev/null || true
+    _PULL_WATCH_PID=""
+  fi
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ] && [ -s "$_PULL_TIMEOUT_FILE" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
+    return 124
+  fi
+  if [ -n "${_PULL_TIMEOUT_FILE:-}" ]; then
+    rm -f "$_PULL_TIMEOUT_FILE" 2>/dev/null || true
+    _PULL_TIMEOUT_FILE=""
+  fi
+  return "$rc"
+}
+
+subcmd_pull() {
+  local quiet=0
+  [ "${1:-}" = "--quiet" ] && quiet=1
+  if ! sync_active; then
+    [ "$quiet" = 1 ] && exit 0
+    echo "BRAIN_SYNC: artifacts sync is off or not initialized." >&2
+    exit 1
+  fi
+
+  if ! gstack_brain_lock_acquire "$GSTACK_HOME" try; then
+    [ "$quiet" = 1 ] && exit 0
+    echo "BRAIN_SYNC: another sync is running; retry shortly." >&2
+    exit 1
+  fi
+
+  local err_file="" ls_file=""
+  # Install traps immediately after acquiring the lock so a signal before mktemp
+  # never leaks .brain-sync.lock.d, and always terminate/reap any owned fetch
+  # process group before unlocking. Never advance the brain worktree unless this
+  # pull moved HEAD to a verified fetched remote commit.
+  BRAIN_ADVANCE_ARMED=0
+  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
+  trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
+  err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
+
+  local pull_host ssh_cmd_default="" fetch_refspecs="" pull_timeout="" rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" before_head="" remote_head="" after_head="" fetch_head_path=""
+  local spec="" dest="" has_positive_refspec=0
+  local -a fetch_cmd=() branch_refspecs=()
+  pull_host=$(remote_host)
+  pull_timeout="${GSTACK_PULL_TIMEOUT_S:-60}"
+  case "$pull_timeout" in ''|*[!0-9]*) pull_timeout=60 ;; esac
+  fetch_refspecs=$(git -C "$GSTACK_HOME" config --get-all remote.origin.fetch 2>/dev/null || echo "")
+  # Restrict fetch destinations strictly to refs/remotes/origin/* so explicit
+  # tag refspecs (+refs/tags/*:refs/tags/*) or fetch.prune/fetch.pruneTags
+  # settings can never delete or overwrite local tags during a daily pull.
+  while IFS= read -r spec; do
+    [ -n "$spec" ] || continue
+    case "$spec" in
+      \^refs/heads/*) branch_refspecs+=("$spec") ;;
+      *:*)
+        dest="${spec#*:}"
+        case "$dest" in
+          refs/remotes/origin/*)
+            branch_refspecs+=("$spec")
+            has_positive_refspec=1
+            ;;
+        esac
+        ;;
+    esac
+  done <<EOF
+$fetch_refspecs
+EOF
+  fetch_cmd=(git -C "$GSTACK_HOME" -c fetch.prune=false -c fetch.pruneTags=false fetch --no-tags --no-prune-tags)
+  if git --version 2>/dev/null | awk '{ if (match($0, /[0-9]+\.[0-9]+/)) { split(substr($0, RSTART, RLENGTH), v, "."); exit (v[1] > 2 || (v[1] == 2 && v[2] >= 29) ? 0 : 1) } exit 1 }'; then
+    fetch_cmd+=(--write-fetch-head)
+  fi
+  if [ "$has_positive_refspec" = 1 ]; then
+    fetch_cmd+=(--prune origin "${branch_refspecs[@]}")
+  else
+    fetch_cmd+=(origin HEAD)
+  fi
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git -C "$GSTACK_HOME" config --get core.sshCommand 2>/dev/null || echo "")" ]; then
+    ssh_cmd_default="ssh -o ConnectTimeout=5 -o BatchMode=yes"
+  fi
+  if [ -n "$ssh_cmd_default" ]; then
+    GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+      GIT_SSH_COMMAND="$ssh_cmd_default" \
+      _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+      _pull_run_with_timeout "$pull_timeout" "${fetch_cmd[@]}" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+  else
+    GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+      _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+      _pull_run_with_timeout "$pull_timeout" "${fetch_cmd[@]}" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    phase="fetch"
+  else
+    branch=$(git -C "$GSTACK_HOME" symbolic-ref --short HEAD 2>/dev/null || echo "")
+    if [ -z "$branch" ]; then
+      phase="merge"
+      rc=1
+      category="detached_head"
+      summary="detached HEAD: cannot fast-forward"
+    else
+      fetch_head_path=$(git -C "$GSTACK_HOME" rev-parse --path-format=absolute --git-path FETCH_HEAD 2>/dev/null || echo "")
+      # Pull the exact same origin/<branch> ref that subcmd_once publishes to,
+      # and verify FETCH_HEAD actually fetched origin's branch at that SHA so a
+      # missing or narrowed remote.origin.fetch refspec cannot silently reuse a
+      # stale refs/remotes/origin/<branch>.
+      if [ "$has_positive_refspec" = 1 ] \
+        && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+        remote_head=$(git -C "$GSTACK_HOME" rev-parse "refs/remotes/origin/$branch" 2>/dev/null || echo "")
+        if [ -n "$remote_head" ] && [ -n "$fetch_head_path" ] && [ -s "$fetch_head_path" ] \
+          && FETCH_SHA="$remote_head" FETCH_PREFIX="branch '${branch}' of " \
+            awk -F '\t' '$1 == ENVIRON["FETCH_SHA"] && index($3, ENVIRON["FETCH_PREFIX"]) == 1 { found = 1; exit } END { exit (found ? 0 : 1) }' \
+            "$fetch_head_path" 2>/dev/null; then
+          target_ref="refs/remotes/origin/$branch"
+        fi
+      fi
+
+      if [ -n "$target_ref" ]; then
+        before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+        rc=0
+        git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          ok=1
+          after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+          if [ -n "$remote_head" ] && [ "$after_head" = "$remote_head" ] && [ "$after_head" != "$before_head" ]; then
+            BRAIN_ADVANCE_ARMED=1
+          fi
+        else
+          phase="merge"
+        fi
+      else
+        local fetch_covers_branch=0 ls_rc=0
+        if [ -n "$fetch_refspecs" ] && ! printf '%s\n' "$fetch_refspecs" | grep -q '^\^'; then
+          while IFS= read -r spec; do
+            case "$spec" in
+              "+refs/heads/*:refs/remotes/origin/*"|"refs/heads/*:refs/remotes/origin/*"|"+refs/heads/${branch}:refs/remotes/origin/${branch}"|"refs/heads/${branch}:refs/remotes/origin/${branch}")
+                fetch_covers_branch=1
+                break
+                ;;
+            esac
+          done <<EOF
+$fetch_refspecs
+EOF
+        fi
+        if [ "$fetch_covers_branch" = 1 ] \
+          && [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ] \
+          && { [ -z "$fetch_head_path" ] || [ ! -s "$fetch_head_path" ]; }; then
+          # Verify via ls-remote that the remote advertises zero refs of any
+          # kind (a remote whose last branch was deleted leaving only tags is
+          # NOT an empty remote).
+          ls_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-ls-remote.XXXXXX" 2>/dev/null || echo "")
+          if [ -n "$ls_file" ]; then
+            if [ -n "$ssh_cmd_default" ]; then
+              GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+                GIT_SSH_COMMAND="$ssh_cmd_default" \
+                _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+                _pull_run_with_timeout "$pull_timeout" git -C "$GSTACK_HOME" ls-remote origin >"$ls_file" 2>/dev/null || ls_rc=$?
+            else
+              GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+                _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+                _pull_run_with_timeout "$pull_timeout" git -C "$GSTACK_HOME" ls-remote origin >"$ls_file" 2>/dev/null || ls_rc=$?
+            fi
+            if [ "$ls_rc" -eq 0 ] && [ ! -s "$ls_file" ]; then
+              ok=1
+            fi
+          fi
+        fi
+        if [ "$ok" != 1 ]; then
+          phase="merge"
+          rc=1
+          category="missing_remote_branch"
+          summary="no matching remote tracking branch on origin"
+        fi
+      fi
+    fi
+  fi
+
+  if [ "$ok" = 1 ]; then
+    date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
+    rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
+    if [ "$quiet" != 1 ]; then
+      if [ -n "$target_ref" ]; then
+        echo "BRAIN_SYNC: pulled ${target_ref#refs/remotes/}"
+      else
+        echo "BRAIN_SYNC: remote has no commits yet"
+      fi
+    fi
+    exit 0
+  fi
+
+  BRAIN_ADVANCE_ARMED=0
+  if [ -z "$category" ]; then
+    local classified
+    classified=$(classify_pull_error "$err_file" "$phase" "$rc")
+    category="${classified%%|*}"
+    summary="${classified#*|}"
+  fi
+  write_pull_status "$phase" "$category" "$rc" "$summary"
+  [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pull failed ($phase/$category): $summary" >&2
+  exit 1
 }
 
 subcmd_status() {
@@ -1583,7 +2036,36 @@ subcmd_status() {
   [ -f "$LAST_PUSH_FILE" ] && last_push=$(cat "$LAST_PUSH_FILE" 2>/dev/null || echo never)
   local mode
   mode=$("$CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off)
-  printf '{"queue_depth":%s,"last_push":"%s","mode":"%s"}\n' "$queue_depth" "$last_push" "$mode"
+  if [ -f "$PULL_STATUS_FILE" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$queue_depth" "$last_push" "$mode" "$PULL_STATUS_FILE" <<'PYEOF' 2>/dev/null && return 0
+import json, sys
+q, last_push, mode, pull_path = sys.argv[1:5]
+out = {"queue_depth": int(q) if q.isdigit() else 0, "last_push": last_push.strip(), "mode": mode.strip()}
+try:
+    with open(pull_path) as f:
+        p = json.load(f)
+    if isinstance(p, dict):
+        out["pull_status"] = "pull_failed"
+        phase = p.get("phase")
+        out["pull_phase"] = phase if phase in ("fetch", "merge") else "unknown"
+        cat = p.get("category")
+        if isinstance(cat, str) and cat:
+            out["pull_category"] = cat
+        if isinstance(p.get("ts"), str) and p["ts"]:
+            out["pull_failed_at"] = p["ts"]
+        if isinstance(p.get("message"), str) and p["message"]:
+            out["pull_error"] = p["message"]
+except Exception:
+    out["pull_status"] = "pull_failed"
+    out["pull_phase"] = "unknown"
+print(json.dumps(out, separators=(",", ":")))
+PYEOF
+  fi
+  if [ -f "$PULL_STATUS_FILE" ]; then
+    printf '{"queue_depth":%s,"last_push":"%s","mode":"%s","pull_status":"pull_failed"}\n' "$queue_depth" "$last_push" "$mode"
+  else
+    printf '{"queue_depth":%s,"last_push":"%s","mode":"%s"}\n' "$queue_depth" "$last_push" "$mode"
+  fi
 }
 
 subcmd_skip_file() {
@@ -1682,6 +2164,9 @@ subcmd_attention() {
     if [ -z "$last_drain" ] || [[ "$last_drain" < "$cutoff" ]]; then
       echo "ARTIFACTS_SYNC: attention: stale-drain. The sync has not run for over 24 hours while files wait in the queue. See why: $bin --status"
     fi
+  fi
+  if [ -f "$PULL_STATUS_FILE" ]; then
+    echo "ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: $bin --status (retry: $bin --pull)"
   fi
   return 0
 }
@@ -1827,6 +2312,7 @@ PYEOF
 # -------- dispatch --------
 case "${1:-}" in
   --once|"") subcmd_once ;;
+  --pull) shift; subcmd_pull "${1:-}" ;;
   --status) subcmd_status ;;
   --skip-file) shift; subcmd_skip_file "${1:-}" ;;
   --unskip-file) shift; subcmd_unskip_file "${1:-}" ;;
