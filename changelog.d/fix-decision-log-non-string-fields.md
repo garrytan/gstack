@@ -1,0 +1,1 @@
+- `gstack-decision-log` now refuses a decision whose rationale, date or other text field is a list, number or object, and names the field. Such a record used to be saved, then made `gstack-decision-search` fail, so active decisions disappeared from session start. Contributed by @Barack-zero-to-one
