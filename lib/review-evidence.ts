@@ -397,12 +397,14 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string)
   });
   const rev = (spec: string) => { const r = run(['rev-parse', '--verify', '--quiet', spec]); return r.status === 0 ? r.stdout.trim() : undefined; };
   const head = rev('HEAD^{commit}');
-  const branch = base.replace(/^origin\//, '');
+  const branch = base.trim().replace(/^origin\//, '');
+  if (!head || !branch || branch === 'HEAD') return undefined;
   const baseRef = rev(`refs/remotes/origin/${branch}^{commit}`) ? `refs/remotes/origin/${branch}` : rev(`${branch}^{commit}`) ? branch : undefined;
-  if (!head || !baseRef) return undefined;
+  const baseSha = baseRef ? rev(`${baseRef}^{commit}`) : undefined;
+  if (!baseRef || !baseSha || baseSha === head) return undefined;
   const mbRes = run(['merge-base', baseRef, head]);
   const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim() : '';
-  if (!mergeBase) return undefined;
+  if (!mergeBase || mergeBase === head) return undefined;
   const touched = new Set<string>();
   const collect = (args: string[]) => {
     const r = run(args);
@@ -416,9 +418,10 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string)
       !collect(['ls-files', '--others', '--exclude-standard', '-z'])) return undefined;
   let recMb: string | undefined;
   if (commit && HASH.test(commit) && commit !== head) {
+    if (baseSha === commit) return undefined;
     const rmb = run(['merge-base', baseRef, commit]);
     recMb = rmb.status === 0 ? rmb.stdout.trim() : '';
-    if (!recMb || !collect(['diff', '--name-only', '-z', '--no-renames', recMb, commit])) return undefined;
+    if (!recMb || recMb === commit || !collect(['diff', '--name-only', '-z', '--no-renames', recMb, commit])) return undefined;
   }
   const baseFiles = new Map<string, boolean>();
   const isRegularFileAt = (ref: string, p: string) => {

@@ -244,6 +244,9 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       expect(checker!('src/alias.ts')).toBe(false);
       expect(prOutsideDiffChecker(repo.work, 'main')!('src/backport-only.ts')).toBe(true);
       expect(prOutsideDiffChecker(repo.work, 'release/1.0')!('src/backport-only.ts')).toBe(false);
+      // A base resolving to HEAD or the PR branch itself fails closed
+      expect(prOutsideDiffChecker(repo.work, 'HEAD')).toBeUndefined();
+      expect(prOutsideDiffChecker(repo.work, 'backport')).toBeUndefined();
 
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rr-base-'));
       dirs.push(home);
@@ -308,13 +311,26 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
 
       logPass(outsideFinding({ path: 'src/untouched.ts', fingerprint: 'src/untouched.ts:1:preexisting' }));
       logPass(outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:1:spoofed' }));
+      // A row carrying a caller-supplied base/review_base pointing at the PR branch or HEAD cannot spoof CURRENT
+      const startSpoof = spawnSync(logBin, ['--start', 'review'], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
+      expect(startSpoof.status, startSpoof.stderr).toBe(0);
+      const branchName = repo.git('branch', '--show-current').trim();
+      const spoofPayload = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
+        status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        completed: true, converged: true, review_scope: 'frozen',
+        base: branchName, review_base: 'HEAD',
+        findings: [outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:1:base-spoof' })],
+      });
+      expect(spawnSync(logBin, [spoofPayload, '--finish', startSpoof.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
 
       const read = spawnSync(readBin, [], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
       expect(read.status, read.stderr).toBe(0);
       const rows = read.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows[0].review_freshness?.status).toBe('CURRENT');
       expect(rows[1].review_freshness?.status).toBe('UNVERIFIED');
+      expect(rows[2].review_freshness?.status).toBe('UNVERIFIED');
     },
     60_000,
   );

@@ -274,12 +274,13 @@ function closesFenceLine(fence: string, line: string): boolean {
 
 /**
  * Sync any plain-text `SHIP_RECEIPT: ... head=<old> ...` line outside fenced or 4-space indented code blocks
- * with a carried receipt's new head (and version, base, depth, carried_from when present),
- * leaving all other fields and unrelated receipt lines untouched.
+ * with the carried receipt's canonical `receiptSummaryLine(receipt)` (keeping tree, version, base, depth,
+ * and carried_from in lockstep with the fenced receipt), leaving unrelated receipt lines untouched.
  */
 export function syncPlainShipReceiptLine(body: string, receipt: ShipReceipt, priorHeads: readonly string[]): string {
   const heads = priorHeads.map(h => h.toLowerCase()).filter(h => /^[0-9a-f]{7,64}$/.test(h));
   if (!heads.length) return body;
+  const summary = receiptSummaryLine(receipt);
   const rawLines = body.split(/(?<=\r\n|\n|\r)/);
   let fence: string | null = null;
   let changed = false;
@@ -303,16 +304,7 @@ export function syncPlainShipReceiptLine(body: string, receipt: ShipReceipt, pri
     if (!headMatch) continue;
     const oldHead = headMatch[1]!.toLowerCase();
     if (!heads.some(h => h === oldHead || h.startsWith(oldHead) || oldHead.startsWith(h))) continue;
-    const newHead = receipt.head.slice(0, Math.min(receipt.head.length, headMatch[1]!.length));
-    let updated = rest!.replace(/(^|[ \t])head=[0-9a-f]{7,64}(?=[ \t]|$)/i, `$1head=${newHead}`);
-    if (receipt.version !== undefined) updated = updated.replace(/(^|[ \t])version=[^\s]+(?=[ \t]|$)/, `$1version=${oneLine(receipt.version)}`);
-    if (receipt.base) updated = updated.replace(/(^|[ \t])base=[^\s]+(?=[ \t]|$)/, `$1base=${oneLine(receipt.base)}`);
-    if (receipt.review_depth?.depth) updated = updated.replace(/(^|[ \t])depth=[^\s]+(?=[ \t]|$)/, `$1depth=${oneLine(receipt.review_depth.depth)}`);
-    if (receipt.carry?.from) {
-      updated = updated.replace(/(^|[ \t])carried_from=([0-9a-f]{7,64})(?=[ \t]|$)/i, (_all, sp: string, prev: string) =>
-        `${sp}carried_from=${receipt.carry!.from.slice(0, Math.min(receipt.carry!.from.length, prev.length))}`);
-    }
-    const nextLine = `${prefix}${tick}SHIP_RECEIPT: ${updated}${tick}${suffix}${eol}`;
+    const nextLine = `${prefix}${tick}${summary}${tick}${suffix}${eol}`;
     if (nextLine !== raw) { rawLines[i] = nextLine; changed = true; }
   }
   return changed ? rawLines.join('') : body;

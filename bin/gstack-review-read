@@ -75,15 +75,11 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
       try {
         const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
         const checkers = new Map();
-        const explicitBase = (process.env.GSTACK_REVIEW_BASE || "").trim();
-        let defaultBase;
+        const targetBase = (process.env.GSTACK_REVIEW_BASE || "").trim() || resolveBaseBranch(process.cwd());
         outsideChecker = rec => {
-          const rowBase = typeof rec.base === "string" && rec.base.trim() ? rec.base.trim() : typeof rec.review_base === "string" && rec.review_base.trim() ? rec.review_base.trim() : "";
-          const targetBase = rowBase || explicitBase || (defaultBase ??= resolveBaseBranch(process.cwd()));
           const commit = typeof rec.commit_full === "string" ? rec.commit_full : "";
-          const key = targetBase + "\0" + commit;
-          if (!checkers.has(key)) checkers.set(key, prOutsideDiffChecker(process.cwd(), targetBase, commit || undefined));
-          return checkers.get(key);
+          if (!checkers.has(commit)) checkers.set(commit, prOutsideDiffChecker(process.cwd(), targetBase, commit || undefined));
+          return checkers.get(commit);
         };
       } catch (e) { console.error("gstack-review-read: outside-diff check unavailable, deferred outside findings stay UNVERIFIED: " + e.message); }
     }

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, type ShipReceipt } from '../lib/headless-artifacts';
-import { extractReceipt, placeReceipt, syncPlainShipReceiptLine } from '../lib/ship-receipt';
+import { extractReceipt, placeReceipt, receiptSummaryLine, syncPlainShipReceiptLine } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -36,16 +36,19 @@ const makeReceipt = (overrides: Partial<ShipReceipt> = {}): ShipReceipt => ({
 });
 
 describe('syncPlainShipReceiptLine', () => {
-  test('updates short and full head, version, base, depth, and carried_from while preserving all other fields', () => {
+  test('rewrites matched plain SHIP_RECEIPT lines via canonical receiptSummaryLine including tree= and first-carry carried_from=', () => {
+    const oldTree = '1'.repeat(40);
+    const newTree = '2'.repeat(40);
     const body = [
       '## Summary',
       '',
-      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.2.3.0 base=parent depth=light passes=2 blocking_found=1 deferred=0 calls=42 carried_from=0123456789ab`,
-      `- SHIP_RECEIPT: pr=7 head=${OLD_HEAD} custom=keep`,
+      `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.2.3.0 base=parent tree=${oldTree} depth=light passes=2 blocking_found=1 deferred=0`,
+      `- SHIP_RECEIPT: pr=7 head=${OLD_HEAD} version=1.2.3.0 base=parent`,
       `\`SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.2.3.0\``,
     ].join('\n') + '\n';
 
     const receipt = makeReceipt({
+      tree: newTree,
       review_depth: {
         depth: 'standard',
         class: 'code',
@@ -57,12 +60,17 @@ describe('syncPlainShipReceiptLine', () => {
         reasons: [],
       },
     });
+    const canonical = receiptSummaryLine(receipt);
+    expect(canonical).toContain(`head=${NEW_HEAD.slice(0, 12)}`);
+    expect(canonical).toContain(`tree=${newTree}`);
+    expect(canonical).toContain(`carried_from=${OLD_HEAD.slice(0, 12)}`);
+    expect(canonical).not.toContain(oldTree);
+
     const out = syncPlainShipReceiptLine(body, receipt, [OLD_HEAD]);
-    expect(out).toContain(
-      `SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0 base=main depth=standard passes=2 blocking_found=1 deferred=0 calls=42 carried_from=${OLD_HEAD.slice(0, 12)}`,
-    );
-    expect(out).toContain(`- SHIP_RECEIPT: pr=7 head=${NEW_HEAD} custom=keep`);
-    expect(out).toContain(`\`SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0\``);
+    expect(out).toContain(`\n${canonical}\n`);
+    expect(out).toContain(`- ${canonical}\n`);
+    expect(out).toContain(`\`${canonical}\`\n`);
+    expect(out).not.toContain(oldTree);
   });
 
   test('does not touch SHIP_RECEIPT lines inside fenced code blocks or naming another PR or unrelated head', () => {
@@ -78,13 +86,14 @@ describe('syncPlainShipReceiptLine', () => {
       `SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`,
     ].join('\n') + '\n';
 
-    const out = syncPlainShipReceiptLine(body, makeReceipt(), [OLD_HEAD]);
+    const receipt = makeReceipt();
+    const out = syncPlainShipReceiptLine(body, receipt, [OLD_HEAD]);
     const lines = out.trim().split('\n');
     expect(lines[1]).toBe(`SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
     expect(lines[4]).toBe(`SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
     expect(lines[6]).toBe(`SHIP_RECEIPT: pr=99 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
     expect(lines[7]).toBe('SHIP_RECEIPT: pr=7 head=deadbeef1234 version=1.0.0 base=main');
-    expect(lines[8]).toBe(`SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0 base=main`);
+    expect(lines[8]).toBe(receiptSummaryLine(receipt));
   });
 
   test('handles lone carriage returns and skips 4-space indented code blocks and list-nested fences', () => {
@@ -102,7 +111,7 @@ describe('syncPlainShipReceiptLine', () => {
     expect(lines[0]).toBe('job 1\rjob 2');
     expect(lines[1]).toBe(`    SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
     expect(lines[4]).toBe(`  SHIP_RECEIPT: pr=7 head=${OLD_HEAD.slice(0, 12)} version=1.0.0 base=main`);
-    expect(lines[6]).toBe(`SHIP_RECEIPT: pr=7 head=${NEW_HEAD.slice(0, 12)} version=1.2.4.0 base=main`);
+    expect(lines[6]).toBe(receiptSummaryLine(makeReceipt()));
   });
 });
 
@@ -141,10 +150,10 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
     const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);
     expect(carried.status, carried.err).toBe(EXIT.ok);
     const finalBody = fs.readFileSync(body, 'utf8');
-    expect(extractReceipt(finalBody).receipt!.head).toBe(head);
-    expect(finalBody).toContain(
-      `SHIP_RECEIPT: pr=7 head=${head.slice(0, 12)} version=1.0.0 base=main passes=1 blocking_found=0 deferred=0`,
-    );
+    const carriedReceipt = extractReceipt(finalBody).receipt!;
+    expect(carriedReceipt.head).toBe(head);
+    expect(finalBody).toContain(receiptSummaryLine(carriedReceipt));
+    expect(finalBody).toContain(`carried_from=${reviewed.slice(0, 12)}`);
     // Code fence example stays unchanged
     expect(finalBody).toContain(`\`\`\`text\nSHIP_RECEIPT: pr=7 head=${reviewed.slice(0, 12)} version=1.0.0 base=main\n\`\`\``);
 
@@ -218,7 +227,7 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
       expect(fs.readFileSync(apiArgsLog, 'utf8').split('\n')).toContain('PATCH');
       const patched = JSON.parse(fs.readFileSync(apiBodyLog, 'utf8'));
       expect(extractReceipt(patched.body).receipt!.head).toBe(head);
-      expect(patched.body).toContain(`SHIP_RECEIPT: pr=8 head=${head.slice(0, 12)} version=1.0.0 base=main`);
+      expect(patched.body).toContain(receiptSummaryLine(extractReceipt(patched.body).receipt!));
       expect(fs.existsSync(path.join(runDir, 'ship-run.json'))).toBe(true);
 
       // When REST PATCH fallback also fails, carry reports status=incomplete with both errors and writes no run record
