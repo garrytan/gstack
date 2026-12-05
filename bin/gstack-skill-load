@@ -72,7 +72,7 @@ _preamble_cache_dir() {
   if [ -r "$_BIN/gstack-state-root.sh" ] && . "$_BIN/gstack-state-root.sh" 2>/dev/null; then
     gstack_state_root_select
     if [ -n "${_gstack_sr_root:-}" ]; then
-      printf '%s/sessions/preamble-seen' "$_gstack_sr_root"
+      printf '%s/preamble-seen' "$_gstack_sr_root"
       return 0
     fi
   fi

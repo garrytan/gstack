@@ -195,11 +195,12 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
         stderr: '',
       });
 
-      // Marker lives privately under state root (0600)
-      const cacheDir = path.join(stateRoot, 'sessions', 'preamble-seen');
+      // Marker lives privately under state root outside sessions/ (0600) so active-session scanners never count or reap it
+      const cacheDir = path.join(stateRoot, 'preamble-seen');
       const markers = fs.readdirSync(cacheDir).filter(f => f.endsWith('.sha256'));
       expect(markers).toHaveLength(1);
       expect(fs.statSync(path.join(cacheDir, markers[0]!)).mode & 0o777).toBe(0o600);
+      expect(fs.existsSync(path.join(stateRoot, 'sessions'))).toBe(false);
 
       // (c1) A DIFFERENT session ID emits the full preamble (also verify CODEX_SESSION_ID and GSTACK_SESSION_ID)
       expect(load(bin, ['preamble', p1], { ...baseEnv, CLAUDE_SESSION_ID: 'sess-beta' }))
