@@ -734,4 +734,37 @@ describe('gstack-diff-scope template UI (GST-1718)', () => {
     writeFileSync(join(dir, 'plugins', 'web-ui', 'src', 'row.ts'), "import { html } from 'lit';\nexport const row = html `<p>Hi</p>`;\n");
     expect(runScope(dir).SCOPE_FRONTEND).toBe('true');
   });
+
+  // Value: protects=markup-only lines outside a tagged template (e.g. '<div>', '<br/>', '</span>')
+  //   in a template-candidate file still trigger SCOPE_FRONTEND=true on working tree and --head;
+  //   fails_when=MARKUP_LINE_RE puts '/' or '>' inside a negated character class; seam=none
+  test('markup-only lines outside a tagged template in a template-candidate file trigger frontend on working tree and --head', () => {
+    const { dir, git } = templateRepo();
+    git('checkout', '-q', 'main');
+    const panel = join(dir, 'plugins', 'web-ui', 'src', 'panel.ts');
+    writeFileSync(panel, [
+      "import { html } from 'lit';",
+      'export const view = () => html`<section>ok</section>`;',
+      "export const openTag = () => 'plain';",
+      "export const selfClose = () => 'plain';",
+      "export const closeTag = () => 'plain';",
+      '',
+    ].join('\n'));
+    git('add', '.'); git('commit', '-qm', 'panel');
+
+    for (const [marker, snippet] of [
+      ['openTag', "export const openTag = () => '<div>';"],
+      ['selfClose', "export const selfClose = () => '<br/>';"],
+      ['closeTag', "export const closeTag = () => '</span>';"],
+    ] as const) {
+      git('checkout', '-q', '-B', 'topic', 'main');
+      const next = readFileSync(panel, 'utf8').replace(`export const ${marker} = () => 'plain';`, snippet);
+      writeFileSync(panel, next);
+      expect(runScope(dir).SCOPE_FRONTEND).toBe('true');
+      git('commit', '-qam', marker);
+      const head = git('rev-parse', 'HEAD').stdout.toString().trim();
+      const out = spawnSync('bash', [SCRIPT, 'main', '--head', head], { cwd: dir, stdio: 'pipe', timeout: 5000 }).stdout.toString();
+      expect(out).toContain('SCOPE_FRONTEND=true');
+    }
+  }, 15_000);
 });

@@ -69,7 +69,7 @@ const AUTH_SKIP_TOKENS = new Set([
 ]);
 
 const MARKUP_LINE_RE = new RegExp(
-  `${TEMPLATE_TAG_ERE.replace('[[:space:]]', '[^\\S\\n]')}|(^|[^A-Za-z0-9_$])</?[a-z][a-z0-9-]*([^\\S\\n/>]|$)|(^|[^A-Za-z0-9_-])(class|style)=`,
+  `${TEMPLATE_TAG_ERE.replace('[[:space:]]', '[^\\S\\n]')}|(^|[^A-Za-z0-9_$])</?[a-z][a-z0-9-]*([^\\S\\n]|[/>]|$)|(^|[^A-Za-z0-9_-])(class|style)=`,
 );
 const DIFF_HEADER_RE = /^(\+\+\+|---) (a\/|b\/|\/dev\/null)/;
 const DIFF_COMMENT_RE = /^[+-][ \t]*(?:\/\/|\/\*|\*)/;
