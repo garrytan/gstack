@@ -361,13 +361,18 @@ function buildAggregateSnapshot(p: {
   targetRepos: string[];
 }) {
   const totalRuns = p.collectedRepos.reduce((s, c) => s + c.runs.length, 0);
-  const csvMinutes = p.billing ? p.billing.totalUsageMinutes : 0;
+  const csvMinutes = p.billing
+    ? (p.targetRepos.length > 0 ? p.billing.matchedUsageMinutes : p.billing.totalUsageMinutes)
+    : 0;
   const totalMinutes = p.collectedRepos.length > 0
     ? Number(p.collectedRepos.reduce((s, c) => s + c.totalMinutes, 0).toFixed(2))
     : Number(csvMinutes.toFixed(2));
+  const offlineScopedUsd = p.billing && p.targetRepos.length > 0
+    ? p.billing.ledger.matched_repos_usd
+    : (p.billedTotalUsd ?? 0);
   const estimatedUsd = p.collectedRepos.length > 0
     ? Number(p.collectedRepos.reduce((s, c) => s + c.estimatedUsd, 0).toFixed(2))
-    : Number((p.billedTotalUsd ?? 0).toFixed(2));
+    : Number(offlineScopedUsd.toFixed(2));
   const ci95HalfWidth = Number(Math.sqrt(p.collectedRepos.reduce((s, c) => s + c.ci95HalfWidthMinutes ** 2, 0)).toFixed(2));
   const observedFailedMinutes = Number(p.collectedRepos.reduce((s, c) => s + c.observedFailedMinutes, 0).toFixed(2));
   const avoidableWasteMinutes = Number(p.collectedRepos.reduce((s, c) => s + c.avoidableWasteMinutes, 0).toFixed(2));
@@ -387,6 +392,7 @@ function buildAggregateSnapshot(p: {
     total_minutes: totalMinutes,
     estimated_usd: estimatedUsd,
     ...(p.billedTotalUsd !== undefined ? { billed_usd: p.billedTotalUsd } : {}),
+    ...(p.billing && (p.billing.formats.includes('github-actions') || p.billing.ledger.non_actions_usd !== 0) ? { billed_scope: 'actions_only' as const } : {}),
     cost_basis: costBasis,
     ci95_half_width_minutes: ci95HalfWidth,
     ...(sampleInsufficient ? { sample_insufficient: true } : {}),
@@ -492,7 +498,9 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   const allFindings: Finding[] = [...bundle.offlineFindings];
 
   const allJobMetrics = collectedRepos.flatMap((c) => c.jobMetrics);
-  const billedTotalUsd = billing ? billing.ledger.account_total_usd : undefined;
+  const billedTotalUsd = billing
+    ? Number((billing.ledger.account_total_usd - billing.ledger.non_actions_usd).toFixed(2))
+    : undefined;
   const attributor = new SavingsAttributor(allJobMetrics, billedTotalUsd);
 
   const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);

@@ -93,6 +93,7 @@ export function serializeSnapshotAllowlist(
     total_minutes: s.total_minutes,
     estimated_usd: s.estimated_usd,
     ...(typeof s.billed_usd === 'number' ? { billed_usd: s.billed_usd } : {}),
+    ...(s.billed_scope === 'actions_only' || s.billed_scope === 'account_total' ? { billed_scope: s.billed_scope } : {}),
     cost_basis: s.cost_basis,
     ci95_half_width_minutes: s.ci95_half_width_minutes,
     ...(s.sample_insufficient ? { sample_insufficient: true } : {}),
