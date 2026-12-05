@@ -2794,7 +2794,8 @@ defaults, or set models the picked provider and your key can use.
 
 **What is kept.** Nothing was sent or spent.
 
-**Fix.** Get a free Gemini key at https://aistudio.google.com/apikey, then
+**Fix.** Create a Gemini key at https://aistudio.google.com/apikey and turn on
+billing for its Google Cloud project (Gemini image models have no free tier), then
 `export GEMINI_API_KEY=<key>` or `printf %s "$KEY" | $D setup --provider gemini --key-stdin`.
 
 **Expected result.** The next design command prints `Using Gemini key from ...`.
@@ -2829,8 +2830,10 @@ key's project. To use OpenAI instead: `export GSTACK_DESIGN_PROVIDER=openai`.
 <a id="design-gemini-quota"></a>
 ### `Gemini API error (429 ...): ... no image quota left today`
 
-**Meaning.** The key's daily quota for the model is used up, or the key is on a
-free tier with no quota for image models. `$D` does not retry this; a
+**Meaning.** The key's daily quota for the model is used up, or the key has no
+billing. Google lists no free tier for any Gemini image model, so a key without
+billing gets a 429 with `limit: 0` on its first image request; `$D` then says
+`Gemini image models have no free tier`. `$D` does not retry this; a
 short-term 429 is retried after Google's suggested delay.
 
 **Fix.** Enable billing for the key in Google AI Studio, wait for the daily
