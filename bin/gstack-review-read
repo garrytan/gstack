@@ -59,16 +59,23 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     });
     withCollectedFindings(recs.filter(Boolean));
     const now = process.env.GSTACK_REVIEW_WTREE;
+    let resolvedBase;
+    const getTargetBase = async () => {
+      if (resolvedBase !== undefined) return resolvedBase;
+      const configured = (process.env.GSTACK_REVIEW_BASE || "").trim();
+      if (configured) return (resolvedBase = configured);
+      const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
+      return (resolvedBase = resolveBaseBranch(process.cwd()));
+    };
     let baseMerged;
     if (now && now !== "unknown" && recs.some(rec => rec && [rec.wtree, rec.review_binding?.end_wtree].some(w => typeof w === "string" && w !== now))) {
       try {
         const { baseMergeOnly } = await import(process.env.GSTACK_PATCH_LIB);
-        const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
+        const targetBase = await getTargetBase();
         const merges = new Map();
-        let base;
         baseMerged = (rec, wtree) => {
           const key = rec.commit_full + " " + wtree;
-          if (!merges.has(key)) merges.set(key, baseMergeOnly(process.cwd(), base ??= resolveBaseBranch(process.cwd()), rec.commit_full, wtree, now));
+          if (!merges.has(key)) merges.set(key, baseMergeOnly(process.cwd(), targetBase, rec.commit_full, wtree, now));
           return merges.get(key);
         };
       } catch (e) { console.error("gstack-review-read: base-merge check unavailable, rows read on other content stay STALE: " + e.message); }
@@ -76,9 +83,8 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     let outsideChecker;
     if (recs.some(rec => rec && Array.isArray(rec.findings) && rec.findings.some(f => f && f.action === "deferred" && f.locus === "outside" && !f.gate && !f.gate_id))) {
       try {
-        const { resolveBaseBranch } = await import(process.env.GSTACK_POLICY_LIB);
+        const targetBase = await getTargetBase();
         const checkers = new Map();
-        const targetBase = (process.env.GSTACK_REVIEW_BASE || "").trim() || resolveBaseBranch(process.cwd());
         outsideChecker = rec => {
           const commit = typeof rec.commit_full === "string" ? rec.commit_full : "";
           if (!checkers.has(commit)) checkers.set(commit, prOutsideDiffChecker(process.cwd(), targetBase, commit || undefined));

@@ -28,7 +28,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PregateFile } from './headless-artifacts';
-import { CHECKS, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
+import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import type { ResultCodeName } from './result-codes';
@@ -273,22 +273,6 @@ function gateEvidence(ctx: QueueContext, pr: string, head: string, attempt: Atte
   if (attempt?.result && attempt.branch_head === head) return { ok: attempt.result.exit === 0, line: `gate-evidence: exit ${attempt.result.exit} (gate-ahead attempt ${attempt.attempt})` };
   if (gateExit !== undefined && gateLog && fs.existsSync(gateLog)) return { ok: gateExit === 0, line: `gate-evidence: exit ${gateExit} log_sha256=${sha256(fs.readFileSync(gateLog))} (lane run on ${head.slice(0, 12)})` };
   return { ok: false, line: `gate-evidence: missing for ${head.slice(0, 12)} (gate-ahead --record, or --gate-exit 0 --gate-log <file>)` };
-}
-
-/**
- * Why a by-tree pregate mirror cannot stand in for this checkout's own
- * record, or null. The mirror is keyed by tree alone, so any pregate run
- * anywhere mints one; what the lane case needs from it is the test tier that
- * `gstack-pregate --stage tests --remote` ran in the clone, so the mirror
- * must hold every tests-stage check (a `--only timing` or preflight-only run
- * is not evidence), be recorded against the same base, and not come from
- * `--policy-from head`.
- */
-function mirrorGap(file: PregateFile, base: string): string | null {
-  if (!(file.base ?? '').startsWith(`origin/${base}@`)) return `recorded against ${file.base ?? 'no base'}, not origin/${base}`;
-  if (file.policy?.startsWith('head ')) return 'recorded under the unreviewed head policy';
-  const missing = CHECKS.filter(c => c.stage === 'tests' && !file.checks.some(k => k.id === c.id)).map(c => c.id);
-  return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;
 }
 
 function gateLine(policy: LoadedPolicy, attempt: AttemptRecord | null): string {

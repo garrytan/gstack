@@ -120,5 +120,11 @@ describe('pregate invalidation', () => {
     expect(JSON.parse(fs.readFileSync(outFile(repo), 'utf8')).tree).toBe(tree);
     expect(fs.existsSync(path.join(blocked, 'root'))).toBe(false);
     expect(fs.readFileSync(mirror, 'utf8')).toBe(cleared);
+
+    // --no-mirror writes pregate.json locally without touching the shared by-tree mirror
+    fs.rmSync(mirror, { force: true });
+    const noMirror = runBin(repo, 'gstack-pregate', ['run', '--base', 'main', '--allow-repo-commands', '--no-mirror']);
+    expect(noMirror.status, noMirror.out + noMirror.err).toBe(EXIT.ok);
+    expect(fs.existsSync(mirror)).toBe(false);
   }, 120_000);
 });

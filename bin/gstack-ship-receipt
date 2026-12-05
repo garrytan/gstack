@@ -41,12 +41,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
-import { EXIT, exitTableHelp, NO_STOP_CLASSES, type ShipReceipt } from '../lib/headless-artifacts';
+import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceipt } from '../lib/headless-artifacts';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
 import { runScriptSync } from '../lib/script-invocation';
-import { PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate } from '../lib/pregate/index';
+import { mirrorGap, mirrorPregateFile, parsePregateJson, PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate } from '../lib/pregate/index';
 import { exceptionConsumerProblem } from '../lib/pregate/flaky-exception';
 import { installedGstackVersion, isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, stampFilesInTree, validatePolicy, type ShipPolicy } from '../lib/ship-policy';
 import { approvalForReceipt } from '../lib/approval-citations';
@@ -710,17 +710,20 @@ function gitVersionBelow(repoRoot: string, minimum: string): string | null {
 }
 
 type PregateField = { pregate: string; requires_remote?: string[]; flaky_exception?: ShipReceipt['flaky_exception'] };
+function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
+  const v = verifyPregate(repoRoot, file, undefined, base);
+  if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
+  const foreign = exceptionConsumerProblem(file, head);
+  if (foreign) return { ok: false, errors: [{ code: 'PREGATE_REMOTE_UNCLEARED', message: foreign }] };
+  const remote = file.requires_remote ?? [];
+  const exceptions = file.exceptions ?? [];
+  return { ok: true, field: { pregate: `${file.verdict ?? 'pass'} @${file.tree.slice(0, 12)} (${file.checks.length} checks, current for ${head.slice(0, 12)})`, requires_remote: remote.length ? remote.map(r => `${r.lane}: ${sanitizePregateReceipt(String(r.receipt ?? ''))}`) : undefined, flaky_exception: exceptions.length ? exceptions.map(e => ({ lane: e.lane, runs: e.runs, cases: e.cases, grant: e.grant, by: e.by })) : undefined } };
+}
 /** A pregate result file → the receipt's pregate field, verified current for this checkout's tree (shared by write and carry). */
 function pregateFieldFor(repoRoot: string, file: string, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
   const read = readPregateFile(file);
   if (!read.file) return { ok: false, errors: read.errors.map(e => ({ code: e.code, message: `${e.message} at ${e.path}` })) };
-  const v = verifyPregate(repoRoot, read.file, undefined, base);
-  if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
-  const foreign = exceptionConsumerProblem(read.file, head);
-  if (foreign) return { ok: false, errors: [{ code: 'PREGATE_REMOTE_UNCLEARED', message: foreign }] };
-  const remote = read.file.requires_remote ?? [];
-  const exceptions = read.file.exceptions ?? [];
-  return { ok: true, field: { pregate: `${read.file.verdict ?? 'pass'} @${read.file.tree.slice(0, 12)} (${read.file.checks.length} checks, current for ${head.slice(0, 12)})`, requires_remote: remote.length ? remote.map(r => `${r.lane}: ${sanitizePregateReceipt(String(r.receipt ?? ''))}`) : undefined, flaky_exception: exceptions.length ? exceptions.map(e => ({ lane: e.lane, runs: e.runs, cases: e.cases, grant: e.grant, by: e.by })) : undefined } };
+  return pregateFieldFromRecord(repoRoot, read.file, head, base);
 }
 
 /**
@@ -806,7 +809,11 @@ function cmdCarry(rest: string[], json: boolean): number {
   try {
     if (earlyRefresh) {
       pregateResolved = resolveCarryPregate(repoRoot, rest, receipt, head, base);
-      if (!pregateResolved.ok) return refused('RECEIPT_CARRY_PREGATE_STALE', pregateResolved.message);
+      if (!pregateResolved.ok) return refused(pregateResolved.headMoved ? 'RECEIPT_CARRY_REFUSED' : 'RECEIPT_CARRY_PREGATE_STALE', pregateResolved.message);
+      const localAfter = git(['rev-parse', 'HEAD'], repoRoot)?.toLowerCase();
+      if (localAfter && localAfter !== head) {
+        return refused('RECEIPT_CARRY_REFUSED', `HEAD moved from ${head.slice(0, 12)} to ${localAfter.slice(0, 12)} while pregate ran; rerun carry at the new head`);
+      }
       if (pr !== undefined) {
         const fresh = gh(['pr', 'view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid,url']);
         if (!fresh.ok) return incomplete(`gh pr view failed after pregate: ${fresh.err}`);
@@ -821,6 +828,15 @@ function cmdCarry(rest: string[], json: boolean): number {
         }
         body = freshBody;
         prUrl = freshUrl;
+      } else if (bodyFile) {
+        let freshBody: string;
+        try { freshBody = fs.readFileSync(bodyFile, 'utf8'); }
+        catch (e) { return incomplete(`cannot re-read ${bodyFile} after pregate (${(e as Error).message.split('\n')[0]})`); }
+        const freshEx = extractReceipt(freshBody);
+        if (!freshEx.found || !freshEx.receipt || freshEx.errors.length || !sameJsonValue(freshEx.receipt, receipt)) {
+          return refused('RECEIPT_CARRY_REFUSED', `${source}'s ship receipt changed while pregate ran; rerun carry against the current body file`);
+        }
+        body = freshBody;
       }
     }
     const rules = productRules(repoRoot, base, verifiedOutputs(repoRoot, base, flag(rest, '--pregate') ?? pregateResolved?.file));
@@ -1158,18 +1174,10 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   return ka.length === kb.length && ka.every(k => Object.prototype.hasOwnProperty.call(bo, k) && sameJsonValue(ao[k], bo[k]));
 }
 
-function restoreMirror(mirrorPath: string | undefined, priorBytes: Buffer | null): void {
-  if (!mirrorPath || priorBytes === null) return;
-  try {
-    fs.mkdirSync(path.dirname(mirrorPath), { recursive: true });
-    const tmp = `${mirrorPath}.${process.pid}.restore`;
-    fs.writeFileSync(tmp, priorBytes);
-    fs.renameSync(tmp, mirrorPath);
-  } catch {}
-}
+const MIRROR_SHADOW_CODES = new Set(['PREGATE_LANE_FAILED', 'PREGATE_INCOMPLETE', 'PREGATE_ENVIRONMENT']);
 
 /** Resolve pregate for carry: verify --pregate when given, or reuse/refresh pregate only when --allow-repo-commands is explicitly passed. */
-function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipReceipt, head: string, base: string): { ok: true; field?: PregateField; file?: string; cleanupDir?: string } | { ok: false; message: string } {
+function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipReceipt, head: string, base: string): { ok: true; field?: PregateField; file?: string; cleanupDir?: string } | { ok: false; message: string; headMoved?: boolean } {
   const pregateFile = flag(rest, '--pregate');
   if (pregateFile) {
     const local = git(['rev-parse', 'HEAD'], repoRoot)?.trim();
@@ -1188,30 +1196,67 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
   const headTree = git(['rev-parse', `${head}^{tree}`], repoRoot)?.trim();
   const defaultOut = path.join(repoRoot, PREGATE_OUT_REL);
   const mirrorOut = headTree ? pregateMirrorPath(headTree) : undefined;
-  const candidates = [defaultOut, ...(mirrorOut && mirrorOut !== defaultOut ? [mirrorOut] : [])];
-  for (const candidate of candidates) {
-    if (!fs.existsSync(candidate)) continue;
-    const existing = pregateFieldFor(repoRoot, candidate, head, baseBranch);
-    if (existing.ok) return { ok: true, field: existing.field, file: candidate };
-  }
-  const priorMirrorBytes = mirrorOut && fs.existsSync(mirrorOut) ? fs.readFileSync(mirrorOut) : null;
   const tmpBase = path.join(repoRoot, '.gstack/tmp');
+  let useMirror = true;
+  let staleLocalBytes: Buffer | null = null;
+  let fallbackReplaceBytes: Buffer | null = null;
+  if (fs.existsSync(defaultOut)) {
+    let rawLocal: Buffer | null = null;
+    try { rawLocal = fs.readFileSync(defaultOut); } catch { rawLocal = null; }
+    const parsedLocal = rawLocal ? parsePregateJson(rawLocal.toString('utf8'), defaultOut) : null;
+    if (parsedLocal?.file) {
+      const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch);
+      if (existing.ok && (!headTree || parsedLocal.file.tree === headTree)) {
+        return { ok: true, field: existing.field, file: defaultOut };
+      }
+      const isLocalFailure = !existing.ok && existing.errors.some(e => MIRROR_SHADOW_CODES.has(e.code));
+      useMirror = !isLocalFailure;
+      if (isLocalFailure && headTree && parsedLocal.file.tree === headTree) {
+        staleLocalBytes = rawLocal;
+        fallbackReplaceBytes = rawLocal;
+      } else if (headTree && parsedLocal.file.tree !== headTree) {
+        fallbackReplaceBytes = rawLocal;
+      }
+    }
+  }
+  if (useMirror && mirrorOut && mirrorOut !== defaultOut && fs.existsSync(mirrorOut)) {
+    let rawMirror: Buffer | null = null;
+    try { rawMirror = fs.readFileSync(mirrorOut); } catch { rawMirror = null; }
+    const parsedMirror = rawMirror ? parsePregateJson(rawMirror.toString('utf8'), mirrorOut) : null;
+    if (parsedMirror?.file && (!headTree || parsedMirror.file.tree === headTree) && !mirrorGap(parsedMirror.file, baseBranch)) {
+      const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch);
+      if (existing.ok) {
+        fs.mkdirSync(tmpBase, { recursive: true });
+        const cleanupDir = fs.mkdtempSync(path.join(tmpBase, 'pregate-carry-'));
+        const snap = path.join(cleanupDir, 'pregate.json');
+        fs.writeFileSync(snap, rawMirror!);
+        return { ok: true, field: existing.field, file: snap, cleanupDir };
+      }
+    }
+  }
+  const candidates = [defaultOut, ...(mirrorOut && mirrorOut !== defaultOut ? [mirrorOut] : [])];
   fs.mkdirSync(tmpBase, { recursive: true });
   const cleanupDir = fs.mkdtempSync(path.join(tmpBase, 'pregate-carry-'));
   const out = path.join(cleanupDir, 'pregate.json');
-  let seedPath: string | undefined;
+  let seedBytes: Buffer | undefined;
   let seedClears = -1;
   for (const candidate of candidates) {
     if (!fs.existsSync(candidate)) continue;
-    const prev = readPregateFile(candidate).file;
+    let rawCand: Buffer;
+    try { rawCand = fs.readFileSync(candidate); } catch { continue; }
+    const prev = parsePregateJson(rawCand.toString('utf8'), candidate).file;
     if (!prev || !headTree || prev.tree !== headTree) continue;
+    if (candidate === mirrorOut && mirrorGap(prev, baseBranch)) continue;
     const clears = (prev.requires_remote ?? []).filter(r => !!r.receipt).length;
-    if (clears > seedClears) { seedClears = clears; seedPath = candidate; }
+    if (clears > seedClears) { seedClears = clears; seedBytes = rawCand; }
   }
-  if (seedPath) fs.copyFileSync(seedPath, out);
-  const ran = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-pregate'), ['run', '--base', baseBranch, '--allow-repo-commands', '--out', out], { cwd: repoRoot, encoding: 'utf8', timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
+  if (seedBytes) fs.writeFileSync(out, seedBytes);
+  const ran = runScriptSync(
+    path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-pregate'),
+    ['run', '--base', baseBranch, '--allow-repo-commands', '--no-mirror', '--out', out],
+    { cwd: repoRoot, encoding: 'utf8', timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 },
+  );
   if (ran.status !== 0) {
-    restoreMirror(mirrorOut, priorMirrorBytes);
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     const detail = (ran.stderr ?? ran.stdout ?? '').trim().split('\n').filter(Boolean).slice(-2).join('; ');
     if (ran.error || ran.signal || ran.status === null) {
@@ -1220,11 +1265,61 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     }
     return { ok: false, message: `gstack-pregate run --allow-repo-commands failed at HEAD ${head.slice(0, 12)} (${detail || `exit ${ran.status}`}); fix the failing check and rerun` };
   }
-  const read = pregateFieldFor(repoRoot, out, head, baseBranch);
+  const localAfter = git(['rev-parse', 'HEAD'], repoRoot)?.toLowerCase();
+  if (localAfter !== head) {
+    fs.rmSync(cleanupDir, { recursive: true, force: true });
+    return { ok: false, headMoved: true, message: `HEAD moved from ${head.slice(0, 12)} to ${(localAfter ?? 'unknown').slice(0, 12)} while pregate ran; rerun carry at the new head` };
+  }
+  const outRaw = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
+  const parsedOut = outRaw ? parsePregateJson(outRaw, out) : { file: null, errors: [{ code: 'PREGATE_STALE', message: 'pregate output missing', path: out }] };
+  if (!parsedOut.file) {
+    fs.rmSync(cleanupDir, { recursive: true, force: true });
+    return { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${parsedOut.errors[0]?.code ?? 'invalid'} ${parsedOut.errors[0]?.message ?? ''}`.trim() };
+  }
+  if (headTree && parsedOut.file.tree !== headTree) {
+    fs.rmSync(cleanupDir, { recursive: true, force: true });
+    return { ok: false, message: `gstack-pregate run --allow-repo-commands verified tree ${parsedOut.file.tree.slice(0, 12)}, not carried HEAD tree ${headTree.slice(0, 12)}; rerun carry` };
+  }
+  const read = pregateFieldFromRecord(repoRoot, parsedOut.file, head, baseBranch);
   if (!read.ok) {
-    restoreMirror(mirrorOut, priorMirrorBytes);
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     return { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
+  }
+  let mirrorPublished = false;
+  if (headTree && !mirrorGap(parsedOut.file, baseBranch)) {
+    let mirrorAlreadyGreen = false;
+    if (mirrorOut && fs.existsSync(mirrorOut)) {
+      try {
+        const parsedExisting = parsePregateJson(fs.readFileSync(mirrorOut, 'utf8'), mirrorOut).file;
+        mirrorAlreadyGreen = !!(parsedExisting && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch).ok);
+      } catch { mirrorAlreadyGreen = false; }
+    }
+    mirrorPublished = mirrorAlreadyGreen || mirrorPregateFile(headTree, outRaw);
+  }
+  if (mirrorPublished) {
+    if (staleLocalBytes !== null && fs.existsSync(defaultOut)) {
+      try {
+        if (fs.readFileSync(defaultOut).equals(staleLocalBytes)) {
+          fs.rmSync(defaultOut, { force: true });
+        }
+      } catch {}
+    }
+  } else {
+    let persistedLocally = false;
+    try {
+      const canWriteLocal = !fs.existsSync(defaultOut) || (fallbackReplaceBytes !== null && fs.readFileSync(defaultOut).equals(fallbackReplaceBytes));
+      if (canWriteLocal) {
+        fs.mkdirSync(path.dirname(defaultOut), { recursive: true });
+        const tmpLocal = `${defaultOut}.${process.pid}.tmp`;
+        fs.writeFileSync(tmpLocal, outRaw);
+        fs.renameSync(tmpLocal, defaultOut);
+        persistedLocally = true;
+      }
+    } catch { persistedLocally = false; }
+    if (!persistedLocally) {
+      fs.rmSync(cleanupDir, { recursive: true, force: true });
+      return { ok: false, message: `gstack-pregate passed at HEAD ${head.slice(0, 12)}, but neither the shared mirror nor ${PREGATE_OUT_REL} could be updated durably; run gstack-pregate run --allow-repo-commands directly and pass --pregate <pregate.json>` };
+    }
   }
   return { ok: true, field: read.field, file: out, cleanupDir };
 }

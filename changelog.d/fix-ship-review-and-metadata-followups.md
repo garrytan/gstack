@@ -1,0 +1,5 @@
+- Fixed follow-up edge cases in `/gstack-ship` review freshness, shared check-cache validation, and PR body prose checks:
+  - Stopped review passes logged with `--findings` now clear once blocking findings are approved without stalling on informational `skipped` or `noted` entries, and unruled derived clearance aligns with `isOpenFinding`.
+  - `gstack-review-read` now passes the resolved target base (`--base` or `gh-merge-base`) into clean base-merge checks.
+  - `gstack-ship-receipt carry --allow-repo-commands` now rejects unreviewed head-policy or wrong-base mirrors up front, clears stale failing local check files at the same tree after a green refresh, avoids overwriting concurrent green mirrors when a refresh fails, and guards `--body` files against concurrent edits across refreshes.
+  - PR body number checks now recognize single-column Markdown table separators (`| --- |`), and troubleshooting docs include the `--allow-repo-commands` shorthand.
