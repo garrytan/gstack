@@ -211,6 +211,8 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
     expect(checkReceiptProse(lanes, `Gate: 1181 passed.\n\n${evidence}\nUnit: 1181 pass.\n`)).toEqual({ checked: 2, mismatches: [] });
     expect(checkReceiptProse(lanes, `${evidence}\nUnit: 113 pass.\n`).mismatches).toEqual([{ field: 'gate.unit.pass', prose: 113, receipt: 1181 }]);
     expect(checkReceiptProse(lanes, evidence.replace(/```/g, '~~~~').replace(/~~~~\n$/, '~~~~~\n'))).toEqual({ checked: 0, mismatches: [] });
+
+
   });
 
   test('a fence closes only on its own run, an unclosed fence stays prose, and the fence still separates the text around it', () => {
@@ -226,6 +228,50 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
     const wrong = [{ field: 'gate.unit.pass', prose: 113, receipt: 1181 }];
     expect(checkReceiptProse(lanes, '```npm test``` ran.\nUnit: 113 pass.\n\n```text\nlog\n```\n').mismatches).toEqual(wrong);
     expect(checkReceiptProse(lanes, '````\n```\nUnit: 113 pass.\n```\n').mismatches).toEqual(wrong);
+  });
+});
+
+describe('Markdown table cells starting with FAIL: are not receipt counters', () => {
+  const lanes = { ...receipt, gate: { status: 'green', passed: 41, failed: 0, unit: { pass: 41, fail: 0, skip: 0 } } };
+
+  test('fail-first table cells starting with uppercase FAIL: produce zero false positives while sibling cells and real mismatches stay caught', () => {
+    const table = [
+      '| Case | Before fix | After fix |',
+      '| --- | --- | --- |',
+      '| retry backoff | FAIL: 3 attempts exhausted | PASS |',
+      '| auth token | FAIL: 401 Unauthorized | PASS |',
+      '| sync assertions | FAIL: 2 failed assertions | PASS |',
+      '| bold status | **FAIL: 500 Internal Server Error** | PASS |',
+      '| code status | `FAIL: 1` | PASS |',
+    ].join('\n') + '\n';
+    expect(checkReceiptProse(lanes, table)).toEqual({ checked: 0, mismatches: [] });
+
+    // Unframed GFM table also ignores uppercase FAIL: cells
+    const unframed = 'Case | Before | After\n--- | --- | ---\nretry | FAIL: 3 retries | PASS\n';
+    expect(checkReceiptProse(lanes, unframed)).toEqual({ checked: 0, mismatches: [] });
+
+    // A real counter mismatch in a sibling cell on the same row is still caught
+    const siblingMismatch = '| Case | Before | Review |\n| --- | --- | --- |\n| retry | FAIL: 3 attempts | passes=9 |\n';
+    expect(checkReceiptProse(lanes, siblingMismatch).mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+
+    // Lowercase fail:, fail=, FAIL=, and prose FAIL: outside a table are still checked as counter claims
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail: 2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | FAIL=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, 'Gate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    // Other receipt counters inside the same FAIL: cell still get checked
+    const sameCellCounters = checkReceiptProse(
+      lanes,
+      '| Case | Result |\n| --- | --- |\n| c1 | FAIL: timeout; passes=9 |\n| c2 | FAIL: 0, pass: 12 |\n',
+    );
+    expect(sameCellCounters.mismatches.map(m => m.field)).toEqual(['review_loop.passes', 'gate.unit.pass']);
+
+    // Lone carriage returns in body never crash checkReceiptProse
+    const loneCr = checkReceiptProse(lanes, 'progress 1\rprogress 2\n| Case | Result |\n| --- | --- |\n| c1 | FAIL: 1 error |\n');
+    expect(loneCr.mismatches).toEqual([]);
+
+    // Standalone pipe-framed prose with no GFM table separator row stays checked as a counter claim
+    expect(checkReceiptProse(lanes, '| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
   });
 });
 

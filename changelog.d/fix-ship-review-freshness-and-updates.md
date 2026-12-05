@@ -1,0 +1,4 @@
+- Fixed `/gstack-ship` review freshness and PR update handling:
+  - Deferred critical findings in untouched base files are verified against the git diff instead of forcing an extra review pass, while modified-file, unplaced, and gate findings still fail closed.
+  - Targeted review checks now accept a combination of plain documentation edits and owner-approved file edits made after the targeted read.
+  - Stale check refusals now point to `gstack-pregate run --allow-repo-commands`, passing `--allow-repo-commands` refreshes the check at HEAD automatically, PR updates fall back to REST `gh api` PATCH when `gh pr edit` lacks `read:org` scope, plain-text `SHIP_RECEIPT:` summary lines stay in sync outside code fences, and `FAIL:` cells in Markdown tables no longer trigger false prose mismatches.
