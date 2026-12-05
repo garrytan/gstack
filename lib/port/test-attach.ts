@@ -9,7 +9,7 @@ import {
   stripCodeComments,
   type RustCrateRoot,
 } from './name-deps';
-import type { TreeEntry } from './types';
+import type { SliceFilePart, TreeEntry } from './types';
 
 const TS_JS_EXT_RE = /\.(?:[cm]?[tj]s|[tj]sx)$/i;
 const RUST_EXT_RE = /\.rs$/i;
@@ -341,12 +341,14 @@ export function associateTestsToTargets(opts: {
     }
   }
 
-  const sourceToTargetIdx = new Map<string, number>();
-  for (let i = 0; i < targets.length; i++) {
-    for (const sf of targets[i]!.sourceFiles) {
-      if (!sourceToTargetIdx.has(sf)) sourceToTargetIdx.set(sf, i);
+  const sourceToTargetIndices = new Map<string, number[]>();
+  targets.forEach((t, i) => {
+    for (const sf of t.sourceFiles) {
+      const list = sourceToTargetIndices.get(sf) ?? [];
+      list.push(i);
+      sourceToTargetIndices.set(sf, list);
     }
-  }
+  });
 
   const allCandidates = [...new Set([...opts.candidateTestFiles, ...floatingSet])].sort();
   const oids: string[] = [];
@@ -366,20 +368,14 @@ export function associateTestsToTargets(opts: {
     if (body === undefined) continue;
     const imported = extractResolvedImportsFromFile(tf, body, treePaths, crateRoots);
     if (imported.length > 0) resolvedImportsByTest.set(tf, imported);
-    const matchedIndices = [
-      ...new Set(
-        imported
-          .map((src) => sourceToTargetIdx.get(src))
-          .filter((idx): idx is number => idx !== undefined),
-      ),
-    ].sort((a, b) => a - b);
+    const matchedIndices = [...new Set(imported.flatMap((src) => sourceToTargetIndices.get(src) ?? []))].sort((a, b) => a - b);
     if (matchedIndices.length === 0) continue;
 
     const markImportCovered = (targetIdx: number) => {
       const target = targets[targetIdx]!;
       const cov = coveredSourcesByTarget.get(target.id)!;
       for (const src of imported) {
-        if (sourceToTargetIdx.get(src) === targetIdx) cov.add(src);
+        if (sourceToTargetIndices.get(src)?.includes(targetIdx)) cov.add(src);
       }
     };
     if (floatingSet.has(tf)) {
@@ -510,23 +506,151 @@ function buildUnattachedTestChunks(
   });
 }
 
+interface MutableSliceLike {
+  index: number;
+  id: string;
+  members: string[];
+  files: string[];
+  file_parts?: SliceFilePart[];
+  deleted_files: string[];
+  source_lines: number;
+  excluded_lines: number;
+  strict: boolean;
+  strict_reasons: string[];
+  depends_on_slices: string[];
+  parity_files: string[];
+  cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
+  cut_commands: string[];
+}
+
+function pullImportedTestHelpers(opts: {
+  repoRoot: string;
+  slices: MutableSliceLike[];
+  floatingTests: ReadonlyMap<string, FloatingTestMeta>;
+  floatingPresent: ReadonlySet<string>;
+  ownerIdxByFloating: Map<string, number>;
+  unattachedSet: Set<string>;
+  resolvedImportsByTest: Map<string, string[]>;
+  testGlobs?: readonly string[];
+  ciGlobs: readonly string[];
+  trunkTree: ReadonlyMap<string, TreeEntry>;
+  buildCut: (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => string[];
+}): void {
+  const { repoRoot, slices, floatingTests, floatingPresent, ownerIdxByFloating, unattachedSet, resolvedImportsByTest, testGlobs, ciGlobs, trunkTree, buildCut } = opts;
+  if (floatingPresent.size === 0 || slices.length === 0) return;
+
+  const treePaths = new Set(trunkTree.keys());
+  const crateRoots = findRustCrateRoots(treePaths);
+  const scanned = new Set<string>(resolvedImportsByTest.keys());
+  const isHelperOrTest = (p: string) =>
+    floatingPresent.has(p) || matchesAnyGlob(p, testGlobs) || matchesAnyGlob(p, ciGlobs);
+
+  const ensureScanned = (files: readonly string[]) => {
+    const missing: string[] = [];
+    const oids: string[] = [];
+    for (const f of files) {
+      if (scanned.has(f)) continue;
+      scanned.add(f);
+      const entry = trunkTree.get(f);
+      if (entry && entry.type === 'blob') {
+        missing.push(f);
+        oids.push(entry.oid);
+      }
+    }
+    if (oids.length === 0) return;
+    const blobs = readTextBlobsBounded(repoRoot, oids);
+    for (const f of missing) {
+      const entry = trunkTree.get(f);
+      const body = entry ? blobs.get(entry.oid) : undefined;
+      if (body === undefined) continue;
+      const imps = extractResolvedImportsFromFile(f, body, treePaths, crateRoots);
+      if (imps.length > 0) resolvedImportsByTest.set(f, imps);
+    }
+  };
+
+  const dirtySlices = new Set<number>();
+  for (let i = 0; i < slices.length; i++) {
+    const s = slices[i]!;
+    let frontier = [...new Set([...s.files.filter((f) => isHelperOrTest(f)), ...s.parity_files])];
+    const visited = new Set<string>(frontier);
+    while (frontier.length > 0) {
+      ensureScanned(frontier);
+      const nextFrontier: string[] = [];
+      for (const cur of frontier) {
+        for (const dep of resolvedImportsByTest.get(cur) ?? []) {
+          if (!isHelperOrTest(dep) || visited.has(dep)) continue;
+          visited.add(dep);
+          nextFrontier.push(dep);
+          if (!floatingPresent.has(dep)) continue;
+          const curOwner = ownerIdxByFloating.get(dep);
+          if (curOwner === undefined || curOwner > i) {
+            const meta = floatingTests.get(dep);
+            if (curOwner === undefined) {
+              unattachedSet.delete(dep);
+            } else {
+              const prev = slices[curOwner]!;
+              prev.files = prev.files.filter((f) => f !== dep);
+              if (meta) {
+                prev.excluded_lines = Math.max(0, prev.excluded_lines - meta.lines);
+                if (meta.status.startsWith('R') && meta.oldPath && meta.oldPath !== meta.path) {
+                  prev.deleted_files = prev.deleted_files.filter((d) => d !== meta.oldPath);
+                }
+              }
+              if (!prev.depends_on_slices.includes(s.id)) {
+                prev.depends_on_slices = [...prev.depends_on_slices, s.id].sort();
+              }
+              dirtySlices.add(curOwner);
+            }
+            if (!s.files.includes(dep)) {
+              s.files = [...s.files, dep].sort();
+              if (meta) {
+                s.excluded_lines += meta.lines;
+                if (meta.status.startsWith('R') && meta.oldPath && meta.oldPath !== meta.path && !s.deleted_files.includes(meta.oldPath)) {
+                  s.deleted_files = [...s.deleted_files, meta.oldPath].sort();
+                }
+              }
+              dirtySlices.add(i);
+            }
+            ownerIdxByFloating.set(dep, i);
+          } else if (curOwner < i) {
+            const ownerId = slices[curOwner]!.id;
+            if (!s.depends_on_slices.includes(ownerId)) {
+              s.depends_on_slices = [...s.depends_on_slices, ownerId].sort();
+            }
+          }
+        }
+      }
+      frontier = nextFrontier;
+    }
+  }
+  for (const idx of dirtySlices) {
+    const s = slices[idx]!;
+    s.cut_commands = buildCut(s.files, s.deleted_files, s.file_parts);
+  }
+}
+
+function orderHelpersBeforeImporters(
+  files: readonly string[],
+  resolvedImportsByTest: ReadonlyMap<string, string[]>,
+): string[] {
+  const fileSet = new Set(files);
+  const visited = new Set<string>();
+  const ordered: string[] = [];
+  const visit = (f: string) => {
+    if (visited.has(f)) return;
+    visited.add(f);
+    for (const dep of resolvedImportsByTest.get(f) ?? []) {
+      if (fileSet.has(dep)) visit(dep);
+    }
+    ordered.push(f);
+  };
+  for (const f of [...files].sort()) visit(f);
+  return ordered;
+}
+
 export function attachTestsToPlannedSlices(opts: {
   repoRoot: string;
-  slices: Array<{
-    index: number;
-    id: string;
-    members: string[];
-    files: string[];
-    deleted_files: string[];
-    source_lines: number;
-    excluded_lines: number;
-    strict: boolean;
-    strict_reasons: string[];
-    depends_on_slices: string[];
-    parity_files: string[];
-    cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
-    cut_commands: string[];
-  }>;
+  slices: MutableSliceLike[];
   memberMap: ReadonlyArray<{ id: string; paths?: string[]; parity_files?: string[] }>;
   testGlobs?: readonly string[];
   ciGlobs: readonly string[];
@@ -536,7 +660,7 @@ export function attachTestsToPlannedSlices(opts: {
   changedParityFiles: ReadonlySet<string>;
   cap: number;
   cutMode: 'base_ancestor_of_trunk' | 'diverged_3way';
-  buildCut: (present: string[], deleted: string[]) => string[];
+  buildCut: (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => string[];
 }): void {
   const { repoRoot, slices, memberMap, testGlobs, ciGlobs, floatingTests, trunkTree, allCiParityFiles, changedParityFiles, cap, cutMode, buildCut } = opts;
   const memberById = new Map(memberMap.map((m) => [m.id, m]));
@@ -555,7 +679,8 @@ export function attachTestsToPlannedSlices(opts: {
         if (member?.paths) explicitGlobs.push(...member.paths);
       }
     }
-    const sourceFiles = s.files.filter((f) => !matchesAnyGlob(f, testGlobs));
+    const partPaths = (s.file_parts ?? []).map((p) => p.path);
+    const sourceFiles = [...new Set([...s.files, ...partPaths])].filter((f) => !matchesAnyGlob(f, testGlobs));
     const explicitCoveredSources =
       explicitGlobs.length > 0
         ? sourceFiles.filter((sf) => matchesAnyGlob(sf, explicitGlobs))
@@ -593,12 +718,15 @@ export function attachTestsToPlannedSlices(opts: {
     existingInBaseFiles,
   });
 
-  for (const s of slices) {
+  const ownerIdxByFloating = new Map<string, number>();
+  for (let i = 0; i < slices.length; i++) {
+    const s = slices[i]!;
     const attached = assoc.targetAttachedFiles.get(s.id) ?? [];
     if (attached.length > 0) {
       const fileSet = new Set(s.files);
       const delSet = new Set(s.deleted_files);
       for (const tf of attached) {
+        ownerIdxByFloating.set(tf, i);
         fileSet.add(tf);
         const meta = floatingTests.get(tf);
         if (meta) {
@@ -610,18 +738,29 @@ export function attachTestsToPlannedSlices(opts: {
       }
       s.files = [...fileSet].sort();
       s.deleted_files = [...delSet].sort();
-      s.cut_commands = buildCut(s.files, s.deleted_files);
+      s.cut_commands = buildCut(s.files, s.deleted_files, s.file_parts);
     }
     s.parity_files = assoc.targetParityFiles.get(s.id) ?? [];
   }
 
-  // If a later slice references a newly added explicit parity file attached to an earlier slice,
-  // record the slice dependency so cutting slices in order always has the file present on base.
+  const unattachedSet = new Set<string>(assoc.unattachedFiles);
+  pullImportedTestHelpers({
+    repoRoot,
+    slices,
+    floatingTests,
+    floatingPresent,
+    ownerIdxByFloating,
+    unattachedSet,
+    resolvedImportsByTest: assoc.resolvedImportsByTest,
+    testGlobs,
+    ciGlobs,
+    trunkTree,
+    buildCut,
+  });
+
   const ownerByNewAttached = new Map<string, string>();
-  for (const s of slices) {
-    for (const tf of assoc.targetAttachedFiles.get(s.id) ?? []) {
-      if (!existingInBaseFiles.has(tf)) ownerByNewAttached.set(tf, s.id);
-    }
+  for (const [tf, ownerIdx] of ownerIdxByFloating) {
+    if (!existingInBaseFiles.has(tf)) ownerByNewAttached.set(tf, slices[ownerIdx]!.id);
   }
   for (const s of slices) {
     for (const pf of s.parity_files) {
@@ -632,7 +771,8 @@ export function attachTestsToPlannedSlices(opts: {
     }
   }
 
-  const remaining = [...assoc.unattachedFiles, ...floatingDeleted.sort()];
+  const orderedUnattached = orderHelpersBeforeImporters([...unattachedSet], assoc.resolvedImportsByTest);
+  const remaining = [...orderedUnattached, ...floatingDeleted.sort()];
   if (remaining.length === 0) return;
   slices.push(...buildUnattachedTestChunks(remaining, floatingTests, cap, ciGlobs, cutMode, buildCut, slices.length));
 }

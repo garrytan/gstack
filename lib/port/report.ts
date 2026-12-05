@@ -214,6 +214,17 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     lines.push('', 'Warnings:');
     for (const w of res.warnings) lines.push(`- ${w}`);
   }
+  const splitSlices = res.slices.filter((s) => (s.file_parts?.length ?? 0) > 0);
+  if (splitSlices.length > 0) {
+    lines.push('', 'Sub-file Parts (apply patches from plan JSON file_parts in slice order):');
+    for (const s of splitSlices) {
+      for (const fp of s.file_parts ?? []) {
+        const rangeStr = fp.ranges.map((r) => `L${r.start_line}-L${r.end_line}`).join(', ');
+        const memStr = fp.members.length > 0 ? ` members=[${fp.members.join(', ')}]` : '';
+        lines.push(`- ${s.id}: ${fp.part_id} (${fp.part_index}/${fp.total_parts}, ${fp.lines} lines${rangeStr ? `, ${rangeStr}` : ''})${memStr}`);
+      }
+    }
+  }
   if (res.slices.length > 0) {
     lines.push('', `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}):`);
     for (const s of res.slices) {

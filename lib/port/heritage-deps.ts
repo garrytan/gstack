@@ -8,8 +8,9 @@ import {
   type StreamBlobsFn,
   type StripCommentsFn,
 } from './heritage-rust';
-import { extractTsNamedImports } from './name-deps-match';
-import { findMatchingClose, skipQuoted, splitParamList } from './name-deps-symbols';
+import { resolveTsInheritedMemberCallerEdges } from './heritage-members';
+import { extractTsNamedImports, type TsNamedImport } from './name-deps-match';
+import { findMatchingClose, skipQuoted, splitParamList, type ChangedSymbolInfo } from './name-deps-symbols';
 import type { TreeEntry } from './types';
 
 export { extractRustFileHeritage, type RustFileHeritage };
@@ -536,6 +537,28 @@ function addReverseEdge(graph: Map<string, Set<string>>, baseKey: string, derive
   set.add(derivedKey);
 }
 
+function hasChangedTsContainerMembers(
+  changedExportsByFile: ReadonlyMap<string, Map<string, ChangedSymbolInfo>> | undefined,
+  tsHeritageByFile: ReadonlyMap<string, TsFileHeritage>,
+): boolean {
+  if (!changedExportsByFile) return false;
+  for (const [f, syms] of changedExportsByFile) {
+    if (!tsHeritageByFile.has(f)) continue;
+    for (const info of syms.values()) {
+      if (info.kind !== 'interface' && info.kind !== 'class' && info.kind !== 'type') continue;
+      if (
+        info.addedMembers.size > 0 ||
+        info.changedMembers.size > 0 ||
+        info.unionHardMembers.size > 0 ||
+        (info.optionalParamMembers?.size ?? 0) > 0
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function resolveTsHeritageEdges(opts: {
   repoRoot: string;
   trunkSha?: string;
@@ -544,6 +567,9 @@ function resolveTsHeritageEdges(opts: {
   maxBlobBytes: number;
   changedTsFiles: readonly string[];
   gainedRequiredTs: ReadonlyMap<string, ReadonlySet<string>>;
+  changedExportsByFile?: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
+  tsImportsByFile?: ReadonlyMap<string, TsNamedImport[]>;
+  fileHardEdges?: ReadonlyMap<string, Set<string>>;
   tsHeritageByFile: Map<string, TsFileHeritage>;
   streamBlobs: StreamBlobsFn;
   stripComments: StripCommentsFn;
@@ -558,6 +584,9 @@ function resolveTsHeritageEdges(opts: {
     maxBlobBytes,
     changedTsFiles,
     gainedRequiredTs,
+    changedExportsByFile,
+    tsImportsByFile,
+    fileHardEdges,
     tsHeritageByFile,
     streamBlobs,
     stripComments,
@@ -578,48 +607,96 @@ function resolveTsHeritageEdges(opts: {
     );
 
   if (trunkSha) loadFiles(findTsHeritageCandidates(repoRoot, trunkSha, trunkTree));
+  if (tsImportsByFile) {
+    const directTargets = new Set<string>();
+    for (const f of changedTsFiles) {
+      for (const imp of tsImportsByFile.get(f) ?? []) {
+        const t = resolveTs(f, imp.specifier, treePaths);
+        if (t && !tsHeritageByFile.has(t)) directTargets.add(t);
+      }
+    }
+    if (directTargets.size > 0) loadFiles([...directTargets]);
+    for (const f of changedTsFiles) {
+      for (const imp of tsImportsByFile.get(f) ?? []) {
+        if (imp.isReExport) continue;
+        const t = resolveTs(f, imp.specifier, treePaths);
+        if (!t) continue;
+        for (const b of imp.bindings) resolveTsTargetWithBarrels(t, b.imported, tsHeritageByFile, loadFiles);
+        if (imp.isDefault) resolveTsTargetWithBarrels(t, 'default', tsHeritageByFile, loadFiles);
+      }
+    }
+  }
 
-  const reverseGraph = new Map<string, Set<string>>();
+  const requiredReverseGraph = new Map<string, Set<string>>();
+  const memberReverseGraph = new Map<string, Set<string>>();
   const processedFiles = new Set<string>();
   while (processedFiles.size < tsHeritageByFile.size) {
     for (const [file, h] of [...tsHeritageByFile.entries()]) {
       if (processedFiles.has(file)) continue;
       processedFiles.add(file);
       for (const [exported, local] of h.localExportAliases) {
-        addReverseEdge(reverseGraph, file + '\0' + exported, file + '\0' + local);
-        addReverseEdge(reverseGraph, file + '\0' + local, file + '\0' + exported);
+        addReverseEdge(requiredReverseGraph, file + '\0' + exported, file + '\0' + local);
+        addReverseEdge(requiredReverseGraph, file + '\0' + local, file + '\0' + exported);
+        addReverseEdge(memberReverseGraph, file + '\0' + exported, file + '\0' + local);
+        addReverseEdge(memberReverseGraph, file + '\0' + local, file + '\0' + exported);
       }
       for (const decl of h.declarations) {
-        if (decl.kind === 'class' || !decl.declName) continue;
+        if (!decl.declName) continue;
         const derivedKeys = [file + '\0' + decl.declName];
         if (decl.isDefault && decl.declName !== 'default') derivedKeys.push(file + '\0default');
         const baseRefs =
           decl.kind === 'abstract_class' ? [...decl.extendsRefs, ...decl.implementsRefs] : decl.extendsRefs;
         for (const ref of baseRefs) {
           for (const baseKey of resolveTsHeritageRef(file, ref, tsHeritageByFile, loadFiles)) {
-            for (const dk of derivedKeys) addReverseEdge(reverseGraph, baseKey, dk);
+            for (const dk of derivedKeys) {
+              addReverseEdge(memberReverseGraph, baseKey, dk);
+              if (decl.kind !== 'class') addReverseEdge(requiredReverseGraph, baseKey, dk);
+            }
           }
         }
       }
     }
   }
 
-  const originFiles = propagateHeritageClosure(gainedRequiredTs, reverseGraph);
-  for (const implFile of changedTsFiles) {
-    const h = tsHeritageByFile.get(implFile);
-    if (!h) continue;
-    for (const decl of h.declarations) {
-      if (decl.kind !== 'class' && decl.kind !== 'abstract_class') continue;
-      for (const ref of [...decl.implementsRefs, ...decl.extendsRefs]) {
-        for (const baseKey of resolveTsHeritageRef(implFile, ref, tsHeritageByFile, loadFiles)) {
-          const origins = originFiles.get(baseKey);
-          if (!origins) continue;
-          for (const membersFile of origins) {
-            if (membersFile !== implFile) addHardFileEdge(membersFile, implFile);
+  if (gainedRequiredTs.size > 0) {
+    const originFiles = propagateHeritageClosure(gainedRequiredTs, requiredReverseGraph);
+    for (const implFile of changedTsFiles) {
+      const h = tsHeritageByFile.get(implFile);
+      if (!h) continue;
+      for (const decl of h.declarations) {
+        if (decl.kind !== 'class' && decl.kind !== 'abstract_class') continue;
+        for (const ref of [...decl.implementsRefs, ...decl.extendsRefs]) {
+          for (const baseKey of resolveTsHeritageRef(implFile, ref, tsHeritageByFile, loadFiles)) {
+            const origins = originFiles.get(baseKey);
+            if (!origins) continue;
+            for (const membersFile of origins) {
+              if (membersFile !== implFile) addHardFileEdge(membersFile, implFile);
+            }
           }
         }
       }
     }
+  }
+
+  if (changedExportsByFile && tsImportsByFile) {
+    resolveTsInheritedMemberCallerEdges({
+      repoRoot,
+      trunkTree,
+      treePaths,
+      maxBlobBytes,
+      changedTsFiles,
+      changedExportsByFile,
+      tsImportsByFile,
+      tsHeritageByFile,
+      memberReverseGraph,
+      resolveWithBarrels: (startFile, startExport) =>
+        resolveTsTargetWithBarrels(startFile, startExport, tsHeritageByFile, loadFiles),
+      resolveTs,
+      streamBlobs,
+      stripComments,
+      fileHardEdges: fileHardEdges ?? new Map(),
+      addHardFileEdge,
+    });
   }
 }
 
@@ -633,6 +710,9 @@ export function extractRequiredMemberHeritageEdges(opts: {
   changedRustFiles: readonly string[];
   gainedRequiredTs: ReadonlyMap<string, ReadonlySet<string>>;
   gainedRequiredRust: ReadonlyMap<string, ReadonlySet<string>>;
+  changedExportsByFile?: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
+  tsImportsByFile?: ReadonlyMap<string, TsNamedImport[]>;
+  fileHardEdges?: ReadonlyMap<string, Set<string>>;
   tsHeritageByFile: Map<string, TsFileHeritage>;
   rustHeritageByFile: Map<string, RustFileHeritage>;
   streamBlobs: StreamBlobsFn;
@@ -642,7 +722,12 @@ export function extractRequiredMemberHeritageEdges(opts: {
   resolveRustUse: ResolveRustUseFn;
   addHardFileEdge: (fromFile: string, toFile: string) => void;
 }): void {
-  if (opts.gainedRequiredTs.size > 0) resolveTsHeritageEdges(opts);
+  if (
+    opts.gainedRequiredTs.size > 0 ||
+    hasChangedTsContainerMembers(opts.changedExportsByFile, opts.tsHeritageByFile)
+  ) {
+    resolveTsHeritageEdges(opts);
+  }
   if (opts.gainedRequiredRust.size > 0) {
     resolveRustHeritageEdges({ ...opts, propagateClosure: propagateHeritageClosure });
   }

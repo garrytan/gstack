@@ -246,7 +246,8 @@ function computeSliceLandingProgress(
 
   const out: StatusSliceProgress[] = [];
   for (const slice of outcome.slices) {
-    const paths = [...new Set([...slice.files, ...slice.deleted_files])].sort();
+    const partPaths = (slice.file_parts ?? []).map((fp) => fp.path);
+    const paths = [...new Set([...slice.files, ...partPaths, ...slice.deleted_files])].sort();
     const unlanded: string[] = [];
     for (const p of paths) {
       if (!treeEntriesEqual(baseTree.get(p), trunkTree.get(p))) {

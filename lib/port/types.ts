@@ -191,9 +191,21 @@ export interface TreeEntry {
   oid: string;
 }
 
+export interface SliceFilePart {
+  path: string;
+  part_id: string;
+  part_index: number;
+  total_parts: number;
+  lines: number;
+  members: string[];
+  ranges: Array<{ start_line: number; end_line: number }>;
+  patch: string;
+}
+
 export interface SliceUnit {
   id: string;
   files: string[];
+  file_parts?: SliceFilePart[];
   deleted_files: string[];
   source_lines: number;
   excluded_lines: number;
@@ -208,6 +220,7 @@ export interface SliceSpec {
   id: string;
   members: string[];
   files: string[];
+  file_parts?: SliceFilePart[];
   deleted_files: string[];
   source_lines: number;
   excluded_lines: number;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { applyPatch } from 'diff';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -4069,6 +4070,519 @@ test('parses valid json', () => {
     const minIdx = absRes.slices.findIndex((s) => s.files.includes('src/min.ts'));
     expect(subIdx).toBeLessThan(baseIdx);
     expect(baseIdx).toBeLessThan(minIdx);
+  }, 45_000);
+
+  test('inherited interface members propagate down extends chains to callers across unchanged bridges', () => {
+    // 1. Exact 3-file repro: zext.ts adds b(), engine.ts (unchanged) extends Ext, auser.ts calls e.b()
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/zext.ts', 'export interface Ext {\n  c(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/engine.ts',
+      "import type { Ext } from './zext';\nexport interface Engine extends Ext {\n  a(): void;\n}\n",
+    );
+    writeFileRel(
+      repo.repo,
+      'src/auser.ts',
+      "import type { Engine } from './engine';\nexport function u(e: Engine): void {\n  e.a();\n}\n",
+    );
+    commitAll(repo.repo, 'base inherited interface chain');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/zext.ts', 'export interface Ext {\n  c(): void;\n  b(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/auser.ts',
+      "import type { Engine } from './engine';\nexport function u(e: Engine): void {\n  e.a();\n  e.b();\n}\n",
+    );
+    commitAll(repo.repo, 'trunk adds b() to Ext and calls e.b() via Engine');
+
+    const planText = runPort(['plan', '--trust', 'worktree', '--cap', '1'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planText.status).toBe(0);
+    expect(planText.stdout).toContain('PORT: cmd=plan status=ok');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const res = JSON.parse(planJson.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(res.dep_order).toBe('static');
+    expect(res.oversized_sccs).toEqual([]);
+    const zextIdx = res.slices.findIndex((s) => s.files.includes('src/zext.ts'));
+    const auserIdx = res.slices.findIndex((s) => s.files.includes('src/auser.ts'));
+    expect(zextIdx).toBe(0);
+    expect(auserIdx).toBe(1);
+    expect(res.slices[auserIdx]!.depends_on_slices).toContain(res.slices[zextIdx]!.id);
+
+    // 2. Negative control: if auser.ts does NOT call e.b(), no hard edge to zext.ts is emitted
+    writeFileRel(
+      repo.repo,
+      'src/auser.ts',
+      "import type { Engine } from './engine';\nexport function u(e: Engine): void {\n  e.a();\n  e.c();\n}\n",
+    );
+    commitAll(repo.repo, 'negative control: auser only uses existing members');
+    const negJson = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(negJson.status).toBe(0);
+    const negRes = JSON.parse(negJson.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(negRes.dep_order).toBe('none');
+    expect(negRes.slices[0]!.files).toEqual(['src/auser.ts']);
+    expect(negRes.slices[1]!.files).toEqual(['src/zext.ts']);
+  }, 30_000);
+
+  test('exported object literal gaining keys couples spreaders moving keys out and orders key consumers', () => {
+    // 1. Exact 2-file repro: members.ts adds k1 to OBJ while consumer.ts spreads ...OBJ and moves k1 out of base
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/members.ts', 'export const OBJ = {\n  a: 1,\n};\n');
+    writeFileRel(
+      repo.repo,
+      'src/consumer.ts',
+      "import { OBJ } from './members';\nexport const combined = {\n  ...OBJ,\n  k1: 2,\n};\n",
+    );
+    writeFileRel(repo.repo, 'src/other.ts', 'export const OTHER = 1;\n');
+    commitAll(repo.repo, 'base object literal and spreader');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/members.ts', 'export const OBJ = {\n  a: 1,\n  k1: 2,\n};\n');
+    writeFileRel(
+      repo.repo,
+      'src/consumer.ts',
+      "import { OBJ } from './members';\nexport const combined = {\n  ...OBJ,\n};\n",
+    );
+    writeFileRel(repo.repo, 'src/other.ts', 'export const OTHER = 1;\nexport const EXTRA = 2;\nexport const EXTRA2 = 3;\n');
+    commitAll(repo.repo, 'trunk moves k1 from consumer into OBJ');
+
+    const sameSlicePlan = runPort(['plan', '--trust', 'worktree', '--cap', '2', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(sameSlicePlan.status).toBe(0);
+    const sameRes = JSON.parse(sameSlicePlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(sameRes.dep_order).toBe('static');
+    const paired = sameRes.slices.find(
+      (s) => s.files.includes('src/members.ts') && s.files.includes('src/consumer.ts'),
+    );
+    expect(paired).toBeDefined();
+
+    // Tight cap prevents members.ts landing alone before consumer.ts (surfaces mutual hard SCC)
+    const tightPlan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(tightPlan.status).toBe(1);
+    expect(JSON.parse(tightPlan.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+
+    // 2. Otherwise: spreader accessing newly added key orders members.ts BEFORE consumer.ts
+    const accRepo = initBaseRepo();
+    writeFileRel(accRepo.repo, 'src/zmembers.ts', 'export const OBJ = {\n  a: 1,\n};\n');
+    writeFileRel(
+      accRepo.repo,
+      'src/aconsumer.ts',
+      "import { OBJ } from './zmembers';\nexport const merged = { ...OBJ };\nexport function readA(): number {\n  return merged.a;\n}\n",
+    );
+    commitAll(accRepo.repo, 'base spreader reader');
+    git(accRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      accRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(accRepo.repo, 'src/zmembers.ts', 'export const OBJ = {\n  a: 1,\n  k1: 2,\n};\n');
+    writeFileRel(
+      accRepo.repo,
+      'src/aconsumer.ts',
+      "import { OBJ } from './zmembers';\nexport const merged = { ...OBJ };\nexport function readA(): number {\n  return merged.a + merged.k1;\n}\n",
+    );
+    commitAll(accRepo.repo, 'trunk spreads OBJ and reads newly added k1');
+
+    const accPlan = runPort(['plan', '--trust', 'worktree', '--cap', '2', '--json'], {
+      cwd: accRepo.repo,
+      stateRoot: accRepo.stateRoot,
+    });
+    expect(accPlan.status).toBe(0);
+    const accRes = JSON.parse(accPlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(accRes.dep_order).toBe('static');
+    const zmIdx = accRes.slices.findIndex((s) => s.files.includes('src/zmembers.ts'));
+    const acIdx = accRes.slices.findIndex((s) => s.files.includes('src/aconsumer.ts'));
+    expect(zmIdx).toBe(0);
+    expect(acIdx).toBe(1);
+    expect(accRes.slices[acIdx]!.depends_on_slices).toContain(accRes.slices[zmIdx]!.id);
+  }, 30_000);
+
+  test('attached changed tests pull imported changed test helpers transitively into the earliest slice', () => {
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/a.ts', 'export function alpha(): number { return 1; }\n');
+    writeFileRel(repo.repo, 'src/z.ts', 'export function zeta(): number { return 2; }\n');
+    writeFileRel(repo.repo, 'test/helpers/chain.ts', 'export const BASE_ENV = {};\n');
+    writeFileRel(
+      repo.repo,
+      'test/helpers/cli-spawn.ts',
+      "import { BASE_ENV } from './chain';\nexport function baseEnv() { return BASE_ENV; }\n",
+    );
+    writeFileRel(
+      repo.repo,
+      'test/a.test.ts',
+      "import { alpha } from '../src/a';\nimport { baseEnv } from './helpers/cli-spawn';\nvoid alpha;\nvoid baseEnv;\n",
+    );
+    commitAll(repo.repo, 'base sources and test helpers');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/a.ts', 'export function alpha(): number { return 10; }\n');
+    writeFileRel(repo.repo, 'src/z.ts', 'export function zeta(): number { return 20; }\n');
+    writeFileRel(repo.repo, 'test/helpers/chain.ts', 'export const BASE_ENV = {};\nexport const CLEAN_KEYS = ["DB_URL"];\n');
+    writeFileRel(
+      repo.repo,
+      'test/helpers/cli-spawn.ts',
+      "import { BASE_ENV, CLEAN_KEYS } from './chain';\nexport function baseEnv() { return BASE_ENV; }\nexport function envWithoutDatabaseUrl() { return CLEAN_KEYS; }\n",
+    );
+    writeFileRel(
+      repo.repo,
+      'test/a.test.ts',
+      "import { alpha } from '../src/a';\nimport { envWithoutDatabaseUrl } from './helpers/cli-spawn';\nvoid alpha;\nvoid envWithoutDatabaseUrl;\n",
+    );
+    writeFileRel(repo.repo, 'test/unattached.test.ts', 'export const UNATTACHED = true;\n');
+    commitAll(repo.repo, 'trunk updates a.test to import new helper from cli-spawn');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '2', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const res = JSON.parse(planJson.stdout).result as {
+      slices: Array<{ id: string; files: string[]; source_lines: number }>;
+    };
+    const aTestIdx = res.slices.findIndex((s) => s.files.includes('test/a.test.ts'));
+    const spawnIdx = res.slices.findIndex((s) => s.files.includes('test/helpers/cli-spawn.ts'));
+    const chainIdx = res.slices.findIndex((s) => s.files.includes('test/helpers/chain.ts'));
+    const unattachedIdx = res.slices.findIndex((s) => s.files.includes('test/unattached.test.ts'));
+    expect(aTestIdx).toBeGreaterThanOrEqual(0);
+    expect(spawnIdx).toBe(aTestIdx);
+    expect(chainIdx).toBe(aTestIdx);
+    expect(unattachedIdx).toBeGreaterThan(aTestIdx);
+    expect(res.slices.filter((s) => s.files.includes('test/helpers/cli-spawn.ts')).length).toBe(1);
+    expect(res.slices.filter((s) => s.files.includes('test/helpers/chain.ts')).length).toBe(1);
+    expect(res.slices[aTestIdx]!.source_lines).toBeLessThanOrEqual(2);
+  }, 30_000);
+
+  test('implementing class re-declaring an optional-param interface method avoids false reverse hard edge', () => {
+    // 1. Single-line repro with --cap 1 (line_count_mode=added: 1 line each, 2 combined > cap 1)
+    const oneLineRepo = initBaseRepo();
+    writeFileRel(oneLineRepo.repo, 'src/engine.ts', 'export interface Engine { a(): void; }\n');
+    writeFileRel(
+      oneLineRepo.repo,
+      'src/impl.ts',
+      "import type { Engine } from './engine'; export class Impl implements Engine { a(): void {} }\n",
+    );
+    commitAll(oneLineRepo.repo, 'base single-line engine and impl');
+    git(oneLineRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      oneLineRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+        limits: { line_count_mode: 'added' },
+      }),
+    );
+    writeFileRel(oneLineRepo.repo, 'src/engine.ts', 'export interface Engine { a(x?: number): void; b(): void; }\n');
+    writeFileRel(
+      oneLineRepo.repo,
+      'src/impl.ts',
+      "import type { Engine } from './engine'; export class Impl implements Engine { a(x?: number): void { void x; } b(): void {} }\n",
+    );
+    commitAll(oneLineRepo.repo, 'trunk single-line optional param + required b()');
+
+    const cap1Plan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: oneLineRepo.repo,
+      stateRoot: oneLineRepo.stateRoot,
+    });
+    expect(cap1Plan.status).toBe(0);
+    const cap1Res = JSON.parse(cap1Plan.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(cap1Res.dep_order).toBe('static');
+    expect(cap1Res.oversized_sccs).toEqual([]);
+    expect(cap1Res.slices.length).toBe(2);
+    expect(cap1Res.slices[0]!.files).toEqual(['src/impl.ts']);
+    expect(cap1Res.slices[1]!.files).toEqual(['src/engine.ts']);
+    expect(cap1Res.slices[1]!.depends_on_slices).toContain(cap1Res.slices[0]!.id);
+
+    // 2. Multi-line repro (default changed mode: 3 changed lines each, 6 combined > cap 3)
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/engine.ts', 'export interface Engine {\n  a(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/impl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  public async a(): Promise<void> {}\n}\n",
+    );
+    commitAll(repo.repo, 'base engine and impl');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/engine.ts', 'export interface Engine {\n  a(x?: number): void;\n  b(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/impl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  public async a(x?: number): Promise<void> { void x; }\n  b(): void {}\n}\n",
+    );
+    commitAll(repo.repo, 'trunk adds optional param to a() and required b()');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '3', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const res = JSON.parse(planJson.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(res.dep_order).toBe('static');
+    expect(res.oversized_sccs).toEqual([]);
+    expect(res.slices.length).toBe(2);
+    expect(res.slices[0]!.files).toEqual(['src/impl.ts']);
+    expect(res.slices[1]!.files).toEqual(['src/engine.ts']);
+    expect(res.slices[1]!.depends_on_slices).toContain(res.slices[0]!.id);
+
+    // Positive control: a caller passing the new optional argument e.a(42) DOES land after engine.ts
+    writeFileRel(
+      repo.repo,
+      'src/acaller.ts',
+      "import type { Engine } from './engine';\nexport function run(e: Engine): void {\n  e.a(42);\n}\n",
+    );
+    commitAll(repo.repo, 'caller passes new optional argument to e.a(42)');
+    const callerPlan = runPort(['plan', '--trust', 'worktree', '--cap', '4', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(callerPlan.status).toBe(0);
+    const cRes = JSON.parse(callerPlan.stdout).result as {
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    const implIdx = cRes.slices.findIndex((s) => s.files.includes('src/impl.ts'));
+    const engIdx = cRes.slices.findIndex((s) => s.files.includes('src/engine.ts'));
+    const callIdx = cRes.slices.findIndex((s) => s.files.includes('src/acaller.ts'));
+    expect(implIdx).toBeLessThan(engIdx);
+    expect(engIdx).toBeLessThan(callIdx);
+  }, 30_000);
+
+  test('member-hunk SCC peeling splits large files in a real oversized cycle with byte-exact git-apply patches', () => {
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/util.ts', 'export function norm(n: number): number {\n  return n;\n}\n');
+    writeFileRel(repo.repo, 'src/engine.ts', 'export interface Engine {\n  a(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/big-impl.ts',
+      "import type { Engine } from './engine';\n\nexport class BigImpl implements Engine {\n  a(): void {}\n}\n",
+    );
+    commitAll(repo.repo, 'base 4-file cycle setup');
+    const baseBigImpl = fs.readFileSync(path.join(repo.repo, 'src/big-impl.ts'), 'utf8');
+
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+
+    const methodSigs = Array.from({ length: 20 }, (_, i) => '  m' + (i + 1) + '(): number;').join('\n');
+    const methodImpls = Array.from({ length: 20 }, (_, i) => {
+      const idx = i + 1;
+      const expr = idx === 1 ? 'norm(1)' : String(idx);
+      return '  m' + idx + '(): number {\n    const base = ' + expr + ';\n    return base + ' + idx + ';\n  }';
+    }).join('\n');
+
+    writeFileRel(
+      repo.repo,
+      'src/util.ts',
+      'export function norm(n: number): number {\n  return n * 2;\n}\nexport function tag(): string {\n  return "ok";\n}\n',
+    );
+    writeFileRel(
+      repo.repo,
+      'src/engine.ts',
+      'export interface Engine {\n  a(): void;\n' + methodSigs + '\n  helperTarget(): void;\n}\n',
+    );
+    writeFileRel(
+      repo.repo,
+      'src/helper.ts',
+      "import type { Engine } from './engine';\nexport function helperFn(e?: Engine): void {\n  if (e) e.helperTarget();\n}\n",
+    );
+    const trunkBigImpl = [
+      "import type { Engine } from './engine';",
+      "import { helperFn } from './helper';",
+      "import { norm } from './util';",
+      '',
+      'export class BigImpl implements Engine {',
+      '  a(): void {}',
+      methodImpls,
+      '  helperTarget(): void {',
+      '    const ready = true;',
+      '    if (ready) {',
+      '      helperFn(this);',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    writeFileRel(repo.repo, 'src/big-impl.ts', trunkBigImpl);
+    commitAll(repo.repo, 'trunk creates real >90-line cycle across big-impl, helper, and engine');
+
+    const planText = runPort(['plan', '--trust', 'worktree', '--cap', '60'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planText.status).toBe(0);
+    expect(planText.stdout).toContain('PORT: cmd=plan status=ok');
+    expect(planText.stdout).toContain('Sub-file Parts');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '60', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const res = JSON.parse(planJson.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      slices: Array<{
+        id: string;
+        members: string[];
+        files: string[];
+        file_parts?: Array<{
+          path: string;
+          part_id: string;
+          part_index: number;
+          total_parts: number;
+          lines: number;
+          members: string[];
+          ranges: Array<{ start_line: number; end_line: number }>;
+          patch: string;
+        }>;
+        source_lines: number;
+        depends_on_slices: string[];
+      }>;
+    };
+    expect(res.dep_order).toBe('static');
+    expect(res.oversized_sccs).toEqual([]);
+    for (const s of res.slices) {
+      expect(s.source_lines).toBeLessThanOrEqual(60);
+    }
+
+    const partSlices = res.slices
+      .map((s, idx) => ({ idx, slice: s, part: s.file_parts?.find((fp) => fp.path === 'src/big-impl.ts') }))
+      .filter((x): x is { idx: number; slice: typeof res.slices[number]; part: NonNullable<typeof res.slices[number]['file_parts']>[number] } => Boolean(x.part));
+    expect(partSlices.length).toBeGreaterThanOrEqual(2);
+    expect(partSlices[0]!.part.part_id).toBe('src/big-impl.ts#part-1');
+    expect(partSlices[partSlices.length - 1]!.part.part_id).toBe('src/big-impl.ts#part-final');
+
+    const engIdx = res.slices.findIndex((s) => s.files.includes('src/engine.ts'));
+    const helperIdx = res.slices.findIndex((s) => s.files.includes('src/helper.ts'));
+    expect(partSlices[0]!.idx).toBeLessThan(engIdx);
+    expect(partSlices[partSlices.length - 1]!.idx).toBe(engIdx);
+    expect(helperIdx).toBe(engIdx);
+    for (const ps of partSlices) {
+      expect(ps.slice.files).not.toContain('src/big-impl.ts');
+      expect(ps.part.members.length).toBeGreaterThan(0);
+      expect(ps.part.ranges.length).toBeGreaterThan(0);
+    }
+
+    // 1. Verify sequential patch application via diff.applyPatch reproduces exact byte-identical trunk
+    let reconstructed = baseBigImpl;
+    for (const ps of partSlices) {
+      const next = applyPatch(reconstructed, ps.part.patch);
+      expect(typeof next).toBe('string');
+      reconstructed = next as string;
+    }
+    expect(reconstructed).toBe(trunkBigImpl);
+
+    // 2. Verify sequential patch application via real `git apply` on a clean base checkout matches trunk byte-for-byte
+    const applyDir = makeTempDir('gstack-port-apply-');
+    const wt = path.join(applyDir, 'wt');
+    git(applyDir, ['clone', '-q', '-c', 'core.autocrlf=false', repo.repo, wt]);
+    git(wt, ['checkout', '-q', 'main']);
+    for (const ps of partSlices) {
+      const patchFile = path.join(applyDir, 'p' + ps.part.part_index + '.patch');
+      fs.writeFileSync(patchFile, ps.part.patch, 'utf8');
+      git(wt, ['apply', patchFile]);
+    }
+    expect(fs.readFileSync(path.join(wt, 'src/big-impl.ts'), 'utf8')).toBe(trunkBigImpl);
+
+    // 3. status remains backward-compatible and succeeds cleanly with split plans
+    const stJson = runPort(['status', '--trust', 'worktree', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(stJson.status).toBe(0);
+    const st = JSON.parse(stJson.stdout).result as { slices_planned: number | null; plan_error?: string };
+    expect(st.plan_error).toBeUndefined();
+    expect(st.slices_planned).toBeGreaterThan(0);
   }, 45_000);
 });
 

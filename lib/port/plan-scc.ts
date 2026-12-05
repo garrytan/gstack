@@ -1,4 +1,39 @@
-import type { GitDiffEntry, MemberMapEntry, SliceUnit } from './types';
+import type { GitDiffEntry, MemberMapEntry, SliceFilePart, SliceUnit } from './types';
+
+function shellQuote(arg: string): string {
+  if (/^[a-zA-Z0-9._/@:-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildCutRecipe(
+  cutMode: 'base_ancestor_of_trunk' | 'diverged_3way',
+  mergeBase: string,
+  trunkRef: string,
+  presentFiles: string[],
+  deletedFiles: string[],
+  fileParts?: readonly SliceFilePart[],
+): string[] {
+  const cmds: string[] = [];
+  if (cutMode === 'base_ancestor_of_trunk') {
+    if (presentFiles.length > 0) {
+      cmds.push(`git --literal-pathspecs restore --source=${shellQuote(trunkRef)} --staged --worktree -- ${presentFiles.map(shellQuote).join(' ')}`);
+    }
+    if (deletedFiles.length > 0) {
+      cmds.push(`git --literal-pathspecs rm -- ${deletedFiles.map(shellQuote).join(' ')}`);
+    }
+  } else {
+    const allPaths = [...new Set([...presentFiles, ...deletedFiles])].sort();
+    if (allPaths.length > 0) {
+      cmds.push(
+        `git --literal-pathspecs diff --binary ${mergeBase.slice(0, 12)} ${shellQuote(trunkRef)} -- ${allPaths.map(shellQuote).join(' ')} | git apply --3way`,
+      );
+    }
+  }
+  for (const part of fileParts ?? []) {
+    cmds.push(`# apply file_part ${part.part_id} (${part.lines} lines) via git apply from plan.json file_parts`);
+  }
+  return cmds;
+}
 
 export interface ClassifiedFileLike {
   entry: GitDiffEntry;
@@ -258,12 +293,17 @@ export function orderUnitsWithFolderSplitting(opts: {
   fileHardEdges?: ReadonlyMap<string, Set<string>>;
   fileSoftEdges?: ReadonlyMap<string, Set<string>>;
   cap: number;
-}): { sccs: string[][]; effectiveEdges: Map<string, Set<string>> } {
+}): {
+  sccs: string[][];
+  effectiveEdges: Map<string, Set<string>>;
+  hardEdges: Map<string, Set<string>>;
+  softEdges: Map<string, Set<string>>;
+} {
   const { units, autoUnitItems, memberMap, fileHardEdges, fileSoftEdges, cap } = opts;
   let curHard = opts.hardEdges;
   let curSoft = opts.softEdges;
   let ordered = orderUnitsWithSoftEdgeBreaking(units, curHard, curSoft, cap);
-  if (!fileHardEdges || !fileSoftEdges) return ordered;
+  if (!fileHardEdges || !fileSoftEdges) return { ...ordered, hardEdges: curHard, softEdges: curSoft };
 
   while (true) {
     const dirsToSplit: string[] = [];
@@ -304,5 +344,5 @@ export function orderUnitsWithFolderSplitting(opts: {
     curSoft = projected.softEdges;
     ordered = orderUnitsWithSoftEdgeBreaking(units, curHard, curSoft, cap);
   }
-  return ordered;
+  return { ...ordered, hardEdges: curHard, softEdges: curSoft };
 }

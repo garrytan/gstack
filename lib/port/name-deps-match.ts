@@ -94,7 +94,7 @@ export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
   return out;
 }
 
-function collectReceiversForSymbol(
+export function collectReceiversForSymbol(
   cleanSource: string,
   localName: string,
 ): { typeNames: Set<string>; receivers: Set<string>; returningFns: Set<string> } {
@@ -110,13 +110,13 @@ function collectReceiversForSymbol(
   const returningFns = new Set<string>();
   const typeAlt = [...typeNames].map(escapeRegExp).join('|');
 
-  const typedBindRe = /([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*((?:[^=;,){}<\n]|<[^>\n]{0,160}>)+)/g;
+  const typedBindRe = /(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*((?:[^=;,){}<\n]|<[^>\n]{0,160}>){1,240})/g;
   const typeHitRe = new RegExp(`(?<![A-Za-z0-9_$'"])(?:${typeAlt})(?![A-Za-z0-9_$'"])`);
   for (const m of cleanSource.matchAll(typedBindRe)) {
     if (typeHitRe.test(m[2]!)) receivers.add(m[1]!);
   }
   const newBindRe = new RegExp(
-    `([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:await\\s+)?new\\s+(?:${typeAlt})(?![A-Za-z0-9_$])`,
+    `(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:await\\s+)?new\\s+(?:${typeAlt})(?![A-Za-z0-9_$])`,
     'g',
   );
   for (const m of cleanSource.matchAll(newBindRe)) receivers.add(m[1]!);
@@ -130,12 +130,12 @@ function collectReceiversForSymbol(
       before.lastIndexOf('{'),
       before.lastIndexOf('}'),
     );
-    const lhs = /([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)/.exec(before.slice(stmtStart + 1));
+    const lhs = /(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)/.exec(before.slice(stmtStart + 1));
     if (lhs) receivers.add(lhs[1]!);
   }
 
   const retFnRe = new RegExp(
-    `([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:<[^>]*>)?\\s*\\([^)]*\\)\\s*:\\s*(?:Promise\\s*<\\s*)?(?:${typeAlt})(?![A-Za-z0-9_$])`,
+    `(?<![A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:<[^>]{0,160}>)?\\s*\\([^)]{0,400}\\)\\s*:\\s*(?:Promise\\s*<\\s*)?(?:${typeAlt})(?![A-Za-z0-9_$])`,
     'g',
   );
   for (const m of cleanSource.matchAll(retFnRe)) returningFns.add(m[1]!);
@@ -186,11 +186,11 @@ function findPrecedingObjectBody(source: string, idx: number): string | null {
   return null;
 }
 
-function importerReferencesAnyMember(
+export function importerReferencesAnyMember(
   cleanSource: string,
   localName: string,
   hardMembers: ReadonlySet<string>,
-  changedMembers: ReadonlySet<string>,
+  _changedMembers: ReadonlySet<string>,
   unionHardMembers: ReadonlySet<string>,
 ): boolean {
   if (hardMembers.size === 0) return false;
@@ -244,22 +244,17 @@ function importerReferencesAnyMember(
     if (ctorRe.test(cleanSource)) return true;
   }
 
-  const changedDeclRe =
-    changedMembers.size > 0
-      ? new RegExp(
-          `(?:^|[;{\\n])\\s*(?:(?:public|protected|readonly|static|override|async|get|set)\\s+)*(?:${[...changedMembers].map(escapeRegExp).join('|')})\\s*\\??\\s*[:(]`,
-          'm',
-        )
-      : null;
+  // Class method/property declarations inside `class ... implements ...` are not member accesses on an imported value;
+  // only `extends` subclasses using `override` or `super.<member>` require the base class member to exist first.
   const overrideOrSuperRe = new RegExp(
     `(?:\\boverride\\s+(?:(?:public|protected|readonly|static|async|get|set)\\s+)*(?:${memberAlt})\\s*\\??\\s*[:(]|\\bsuper\\s*\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$]))`,
   );
-  const implRe = new RegExp(`\\b(?:implements|extends)\\s+[^{;]{0,300}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
-  for (const m of cleanSource.matchAll(implRe)) {
+  const extendsRe = new RegExp(`\\bextends\\s+[^{;]{0,300}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
+  for (const m of cleanSource.matchAll(extendsRe)) {
     const b = findBodyBraces(cleanSource, m.index! + m[0]!.length);
     if (!b) continue;
     const body = cleanSource.slice(b.open + 1, b.close);
-    if ((changedDeclRe && changedDeclRe.test(body)) || overrideOrSuperRe.test(body)) return true;
+    if (overrideOrSuperRe.test(body)) return true;
   }
 
   const litKeyRe = new RegExp(`(?:^|[{,\\n])\\s*(?:${memberAlt})\\s*(?:[:(,}\\n]|$)`, 'm');
@@ -295,6 +290,42 @@ function callExceedsArity(cleanSource: string, fnName: string, oldMaxArity: numb
   return false;
 }
 
+export function importerCallsOptionalMemberPastArity(
+  cleanSource: string,
+  localName: string,
+  optionalParamMembers: ReadonlyMap<string, number> | undefined,
+): boolean {
+  if (!optionalParamMembers || optionalParamMembers.size === 0) return false;
+  const { typeNames, receivers, returningFns } = collectReceiversForSymbol(cleanSource, localName);
+  const recvAlt = [...receivers].map(escapeRegExp).join('|');
+  const typeAlt = [...typeNames].map(escapeRegExp).join('|');
+  const fnAlt = returningFns.size > 0 ? [...returningFns].map(escapeRegExp).join('|') : '';
+  for (const [mName, oldMaxArity] of optionalParamMembers) {
+    const escM = escapeRegExp(mName);
+    const patterns = [
+      new RegExp(`(?<![A-Za-z0-9_$])(?:${recvAlt})\\s*\\??\\.\\s*${escM}\\s*(?:<[^>;\\n]*>)?\\s*\\(`, 'g'),
+      new RegExp(`(?:\\bas\\s+(?:${typeAlt})|\\bnew\\s+(?:${typeAlt})\\s*\\([^)]{0,160}\\))\\s*\\)?\\s*\\??\\.\\s*${escM}\\s*(?:<[^>;\\n]*>)?\\s*\\(`, 'g'),
+    ];
+    if (fnAlt) {
+      patterns.push(
+        new RegExp(`(?<![A-Za-z0-9_$])(?:${fnAlt})\\s*\\([^)]{0,160}\\)\\s*\\??\\.\\s*${escM}\\s*(?:<[^>;\\n]*>)?\\s*\\(`, 'g'),
+      );
+    }
+    for (const re of patterns) {
+      for (const m of cleanSource.matchAll(re)) {
+        const openIdx = m.index! + m[0]!.length - 1;
+        const closeIdx = findMatchingClose(cleanSource, openIdx, '(', ')');
+        if (closeIdx < 0) continue;
+        const inner = cleanSource.slice(openIdx + 1, closeIdx).trim();
+        if (!inner) continue;
+        const args = splitParamList(inner);
+        if (args.some((a) => a.startsWith('...')) || args.length > oldMaxArity) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function classifyTsSymbolImportEdge(
   cleanSource: string,
   localName: string,
@@ -305,9 +336,11 @@ export function classifyTsSymbolImportEdge(
   if (isReExport) return 'soft';
   if (info.kind === 'interface' || info.kind === 'class' || info.kind === 'type' || info.kind === 'enum' || info.kind === 'object') {
     const hardMembers = new Set<string>([...info.addedMembers, ...info.changedMembers]);
-    return importerReferencesAnyMember(cleanSource, localName, hardMembers, info.changedMembers, info.unionHardMembers)
-      ? 'hard'
-      : 'soft';
+    if (importerReferencesAnyMember(cleanSource, localName, hardMembers, info.changedMembers, info.unionHardMembers)) {
+      return 'hard';
+    }
+    if (importerCallsOptionalMemberPastArity(cleanSource, localName, info.optionalParamMembers)) return 'hard';
+    return 'soft';
   }
   if (info.kind === 'function') {
     if (info.signatureBroken) return 'hard';

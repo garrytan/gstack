@@ -22,6 +22,7 @@ import {
   type RustResolvedUse,
   type TsNamedImport,
 } from './name-deps-match';
+import { resolveObjectSpreadEdges } from './name-deps-spread';
 import {
   diffExportMaps,
   extractRustPubItemMap,
@@ -248,6 +249,8 @@ export interface NameLevelDiffEdgesResult {
   softEdges: Map<string, Set<string>>;
   fileHardEdges: Map<string, Set<string>>;
   fileSoftEdges: Map<string, Set<string>>;
+  changedExportsByFile?: Map<string, Map<string, ChangedSymbolInfo>>;
+  newFiles?: Set<string>;
   warnings: string[];
 }
 
@@ -703,6 +706,9 @@ export function extractNameLevelDiffEdges(opts: {
     changedRustFiles: meta.changedRustFiles,
     gainedRequiredTs: meta.gainedRequiredTs,
     gainedRequiredRust: meta.gainedRequiredRust,
+    changedExportsByFile: meta.changedExportsByFile,
+    tsImportsByFile: meta.tsImportsByFile,
+    fileHardEdges,
     tsHeritageByFile: meta.tsHeritageByFile,
     rustHeritageByFile: meta.rustHeritageByFile,
     streamBlobs: forEachTextBlobBounded,
@@ -713,6 +719,38 @@ export function extractNameLevelDiffEdges(opts: {
     addHardFileEdge: (fromFile, toFile) => addFileEdge(fromFile, toFile, 'hard'),
   });
 
+  resolveObjectSpreadEdges({
+    repoRoot,
+    codeEntries,
+    treePaths,
+    maxBlobBytes,
+    changedExportsByFile: meta.changedExportsByFile,
+    tsImportsByFile: meta.tsImportsByFile,
+    resolveTs: resolveTsSpecifier,
+    streamBlobs: forEachTextBlobBounded,
+    stripComments: stripCodeComments,
+    addHardFileEdge: (fromFile, toFile) => addFileEdge(fromFile, toFile, 'hard'),
+  });
+
+  projectFileToUnitMaps(fileHardEdges, fileSoftEdges, fileToUnit, hardEdges, softEdges);
+  return {
+    hardEdges,
+    softEdges,
+    fileHardEdges,
+    fileSoftEdges,
+    changedExportsByFile: meta.changedExportsByFile,
+    newFiles: meta.newFiles,
+    warnings,
+  };
+}
+
+function projectFileToUnitMaps(
+  fileHardEdges: ReadonlyMap<string, Set<string>>,
+  fileSoftEdges: ReadonlyMap<string, Set<string>>,
+  fileToUnit: ReadonlyMap<string, string>,
+  hardEdges: Map<string, Set<string>>,
+  softEdges: Map<string, Set<string>>,
+): void {
   for (const [fromFile, tos] of fileHardEdges) {
     const fromUnit = fileToUnit.get(fromFile);
     if (!fromUnit) continue;
@@ -734,7 +772,6 @@ export function extractNameLevelDiffEdges(opts: {
       }
     }
   }
-  return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings };
 }
 
 export { orderUnitsWithSoftEdgeBreaking, tarjanScc, topoOrderSccs } from './plan-scc';
