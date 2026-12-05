@@ -1,11 +1,26 @@
 import * as path from 'node:path';
 import { runGitBuffer } from './git';
 import {
+  extractRequiredMemberHeritageEdges,
+  extractRustFileHeritage,
+  extractTsFileHeritage,
+  type RustFileHeritage,
+  type TsFileHeritage,
+} from './heritage-deps';
+import {
+  expandRustUseTree,
+  extractRustUsePaths,
+  findRustCrateRoots,
+  resolveRustUseTarget,
+  type RustUseTarget,
+} from './heritage-rust';
+import {
   classifyRustUseEdge,
   classifyTsNamespaceImportEdge,
   classifyTsSymbolImportEdge,
   extractTsNamedImports,
   type RustResolvedUse,
+  type TsNamedImport,
 } from './name-deps-match';
 import {
   diffExportMaps,
@@ -13,12 +28,13 @@ import {
   extractTsExportMap,
   markAllExportsAs,
   type ChangedSymbolInfo,
+  type ExportedSymbol,
 } from './name-deps-symbols';
 import type { GitDiffEntry, SliceUnit, TreeEntry } from './types';
 
-export const DEFAULT_MAX_BLOB_BYTES = 512 * 1024;
+export const DEFAULT_MAX_BLOB_BYTES = 4 * 1024 * 1024;
 const BATCH_CHUNK_SIZE = 256;
-const MAX_BATCH_PAYLOAD_BYTES = 24 * 1024 * 1024;
+const MAX_BATCH_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const NUL_SCAN_BYTES = 8000;
 const TS_JS_EXT_RE = /\.(?:[cm]?[tj]s|[tj]sx)$/i;
 const RUST_EXT_RE = /\.rs$/i;
@@ -28,15 +44,15 @@ function isZeroOid(oid: string): boolean {
   return !oid || /^0+$/.test(oid);
 }
 
-export function readTextBlobsBounded(
+export function forEachTextBlobBounded(
   repoRoot: string,
   oids: readonly string[],
   maxBlobBytes = DEFAULT_MAX_BLOB_BYTES,
+  onBlob: (oid: string, text: string) => void = () => {},
   onOversized?: (oid: string, size: number) => void,
-): Map<string, string> {
+): void {
   const unique = [...new Set(oids.filter((o) => !isZeroOid(o)))];
-  const out = new Map<string, string>();
-  if (unique.length === 0) return out;
+  if (unique.length === 0) return;
 
   for (let start = 0; start < unique.length; start += BATCH_CHUNK_SIZE) {
     const chunk = unique.slice(start, start + BATCH_CHUNK_SIZE);
@@ -46,8 +62,8 @@ export function readTextBlobsBounded(
       { input: chunk.join('\n') + '\n', timeout: 30_000 },
     );
     if (!checkRes.ok || !checkRes.stdoutBuf) continue;
-    const subBatches: string[][] = [];
-    let curBatch: string[] = [];
+    const subBatches: Array<{ oids: string[]; bytes: number }> = [];
+    let curOids: string[] = [];
     let curBytes = 0;
     for (const line of checkRes.stdoutBuf.toString('utf8').split(/\r?\n/)) {
       const parts = line.trim().split(' ');
@@ -59,20 +75,21 @@ export function readTextBlobsBounded(
         continue;
       }
       const est = size + 128;
-      if (curBatch.length > 0 && curBytes + est > MAX_BATCH_PAYLOAD_BYTES) {
-        subBatches.push(curBatch);
-        curBatch = [];
+      if (curOids.length > 0 && curBytes + est > MAX_BATCH_PAYLOAD_BYTES) {
+        subBatches.push({ oids: curOids, bytes: curBytes });
+        curOids = [];
         curBytes = 0;
       }
-      curBatch.push(parts[0]!);
+      curOids.push(parts[0]!);
       curBytes += est;
     }
-    if (curBatch.length > 0) subBatches.push(curBatch);
+    if (curOids.length > 0) subBatches.push({ oids: curOids, bytes: curBytes });
 
     for (const sub of subBatches) {
       const batchRes = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
-        input: sub.join('\n') + '\n',
+        input: sub.oids.join('\n') + '\n',
         timeout: 60_000,
+        maxBuffer: Math.max(64 * 1024 * 1024, sub.bytes + 65_536),
       });
       if (!batchRes.ok || !batchRes.stdoutBuf) continue;
       const buf = batchRes.stdoutBuf;
@@ -90,15 +107,26 @@ export function readTextBlobsBounded(
         const body = buf.subarray(offset, offset + size);
         offset += size + 1;
         const scan = body.subarray(0, Math.min(body.length, NUL_SCAN_BYTES));
-        if (!scan.includes(0)) out.set(oid, body.toString('utf8'));
+        if (!scan.includes(0)) onBlob(oid, body.toString('utf8'));
       }
     }
   }
+}
+
+export function readTextBlobsBounded(
+  repoRoot: string,
+  oids: readonly string[],
+  maxBlobBytes = DEFAULT_MAX_BLOB_BYTES,
+  onOversized?: (oid: string, size: number) => void,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  forEachTextBlobBounded(repoRoot, oids, maxBlobBytes, (oid, text) => out.set(oid, text), onOversized);
   return out;
 }
 
 export function stripCodeComments(source: string, lang: 'ts' | 'rust' | 'python'): string {
   const out: string[] = [];
+  let segStart = 0;
   let i = 0;
   const n = source.length;
   while (i < n) {
@@ -106,84 +134,71 @@ export function stripCodeComments(source: string, lang: 'ts' | 'rust' | 'python'
     const next = source[i + 1];
     if (lang === 'python') {
       if (ch === '#') {
+        if (i > segStart) out.push(source.slice(segStart, i));
         while (i < n && source[i] !== '\n') i++;
+        segStart = i;
         continue;
       }
       if ((ch === '"' || ch === "'") && source[i + 1] === ch && source[i + 2] === ch) {
         const quote = ch + ch + ch;
-        out.push(quote);
         i += 3;
         while (i < n) {
-          if (source[i] === '\\' && i + 1 < n) {
-            out.push(source[i]!, source[i + 1]!);
-            i += 2;
-          } else if (source.slice(i, i + 3) === quote) {
-            out.push(quote);
+          if (source[i] === '\\' && i + 1 < n) i += 2;
+          else if (source.slice(i, i + 3) === quote) {
             i += 3;
             break;
-          } else {
-            out.push(source[i]!);
-            i++;
-          }
+          } else i++;
         }
         continue;
       }
       if (ch === '"' || ch === "'") {
-        out.push(ch);
         i++;
         while (i < n && source[i] !== '\n') {
-          if (source[i] === '\\' && i + 1 < n) {
-            out.push(source[i]!, source[i + 1]!);
-            i += 2;
-          } else if (source[i] === ch) {
-            out.push(ch);
+          if (source[i] === '\\' && i + 1 < n) i += 2;
+          else if (source[i] === ch) {
             i++;
             break;
-          } else {
-            out.push(source[i]!);
-            i++;
-          }
+          } else i++;
         }
         continue;
       }
-      out.push(ch);
       i++;
       continue;
     }
     if (ch === '/' && next === '/') {
+      if (i > segStart) out.push(source.slice(segStart, i));
       while (i < n && source[i] !== '\n') i++;
+      segStart = i;
       continue;
     }
     if (ch === '/' && next === '*') {
+      if (i > segStart) out.push(source.slice(segStart, i));
       i += 2;
+      let newlines = 0;
       while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
-        if (source[i] === '\n') out.push('\n');
+        if (source[i] === '\n') newlines++;
         i++;
       }
+      if (newlines > 0) out.push('\n'.repeat(newlines));
       i = Math.min(n, i + 2);
+      segStart = i;
       continue;
     }
     if (ch === '"' || (lang === 'ts' && (ch === "'" || ch === '`'))) {
-      out.push(ch);
       i++;
       while (i < n) {
-        if (source[i] === '\\' && i + 1 < n) {
-          out.push(source[i]!, source[i + 1]!);
-          i += 2;
-        } else if (source[i] === ch) {
-          out.push(ch);
+        if (source[i] === '\\' && i + 1 < n) i += 2;
+        else if (source[i] === ch) {
           i++;
           break;
-        } else {
-          out.push(source[i]!);
-          i++;
-        }
+        } else i++;
       }
       continue;
     }
-    out.push(ch);
     i++;
   }
+  if (segStart === 0) return source;
+  if (segStart < n) out.push(source.slice(segStart));
   return out.join('');
 }
 
@@ -226,219 +241,13 @@ export function resolveTsSpecifier(
   return null;
 }
 
-export interface RustCrateRoot {
-  prefix: string;
-  srcDir: string;
-  crateName: string;
-}
-
-export function findRustCrateRoots(treePaths: ReadonlySet<string>): RustCrateRoot[] {
-  const seen = new Set<string>();
-  const roots: RustCrateRoot[] = [];
-  for (const p of treePaths) {
-    const m = /^(?:(.+)\/)?src\/(?:lib|main)\.rs$/.exec(p);
-    if (!m) continue;
-    const prefix = m[1] ?? '';
-    if (seen.has(prefix)) continue;
-    seen.add(prefix);
-    const srcDir = prefix ? `${prefix}/src` : 'src';
-    const crateName = (prefix ? path.posix.basename(prefix) : '').replace(/-/g, '_');
-    roots.push({ prefix, srcDir, crateName });
-  }
-  roots.sort((a, b) => b.prefix.length - a.prefix.length);
-  return roots;
-}
-
-export interface RustUseTarget {
-  segments: string[];
-  wildcard: boolean;
-  isModDecl?: boolean;
-}
-
-function splitTopLevelCommas(body: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i]!;
-    if (ch === '{') depth++;
-    else if (ch === '}') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
-      parts.push(body.slice(start, i));
-      start = i + 1;
-    }
-  }
-  parts.push(body.slice(start));
-  return parts.map((s) => s.trim()).filter(Boolean);
-}
-
-function expandRustUseTree(expr: string, prefix: string[]): RustUseTarget[] {
-  const trimmed = expr.trim().replace(/^::/, '');
-  if (!trimmed) return [];
-  const braceIdx = trimmed.indexOf('{');
-  if (braceIdx >= 0) {
-    const closeIdx = trimmed.lastIndexOf('}');
-    if (closeIdx > braceIdx) {
-      const head = trimmed.slice(0, braceIdx).replace(/::\s*$/, '').trim();
-      const headSegs = head ? head.split('::').map((s) => s.trim()).filter(Boolean) : [];
-      const combined = [...prefix, ...headSegs];
-      const inner = trimmed.slice(braceIdx + 1, closeIdx);
-      const results: RustUseTarget[] = [];
-      for (const item of splitTopLevelCommas(inner)) {
-        results.push(...expandRustUseTree(item, combined));
-      }
-      return results;
-    }
-  }
-  const withoutAlias = trimmed.split(/\s+as\s+/)[0]!.trim();
-  const segs = withoutAlias.split('::').map((s) => s.trim()).filter(Boolean);
-  if (segs.length === 0) return [];
-  if (segs[segs.length - 1] === '*') {
-    return [{ segments: [...prefix, ...segs.slice(0, -1)], wildcard: true }];
-  }
-  if (segs.length === 1 && segs[0] === 'self') {
-    return prefix.length > 0 ? [{ segments: [...prefix], wildcard: false }] : [];
-  }
-  return [{ segments: [...prefix, ...segs], wildcard: false }];
-}
-
-export function extractRustUsePaths(cleanSource: string): RustUseTarget[] {
-  const out: RustUseTarget[] = [];
-  const useRe = /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);/gm;
-  for (const m of cleanSource.matchAll(useRe)) {
-    out.push(...expandRustUseTree(m[1]!, []));
-  }
-  const modRe = /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm;
-  for (const m of cleanSource.matchAll(modRe)) {
-    out.push({ segments: ['self', m[1]!], wildcard: false, isModDecl: true });
-  }
-  return out;
-}
-
-function findMatchingCrateRoot(fromFile: string, roots: readonly RustCrateRoot[]): RustCrateRoot | null {
-  for (const r of roots) {
-    if (!r.prefix || fromFile.startsWith(`${r.prefix}/`) || fromFile === r.prefix) return r;
-  }
-  return roots[0] ?? null;
-}
-
-export function resolveRustUseTarget(
-  fromFile: string,
-  target: RustUseTarget,
-  treePaths: ReadonlySet<string>,
-  crateRoots: readonly RustCrateRoot[],
-): RustResolvedUse[] {
-  const segs = target.segments;
-  if (segs.length === 0) return [];
-  const head = segs[0]!;
-  const matches: Array<{ file: string; symbol?: string; wildcard: boolean; isModDecl?: boolean }> = [];
-  const addIfExists = (file: string, symbol?: string) => {
-    if (treePaths.has(file) && file !== fromFile) {
-      matches.push({ file, symbol, wildcard: target.wildcard, isModDecl: target.isModDecl });
-    }
-  };
-
-  if (target.isModDecl && segs.length === 2) {
-    const modName = segs[1]!;
-    const dir = path.posix.dirname(fromFile);
-    const base = path.posix.basename(fromFile, '.rs');
-    const selfSub = base === 'lib' || base === 'main' || base === 'mod' ? dir : `${dir}/${base}`;
-    for (const baseDir of [...new Set([selfSub, dir])]) {
-      addIfExists(baseDir === '.' ? `${modName}.rs` : `${baseDir}/${modName}.rs`);
-      addIfExists(baseDir === '.' ? `${modName}/mod.rs` : `${baseDir}/${modName}/mod.rs`);
-    }
-    return matches;
-  }
-
-  let baseDir: string | null = null;
-  let rest = segs.slice(1);
-  if (head === 'crate') {
-    const root = findMatchingCrateRoot(fromFile, crateRoots);
-    baseDir = root?.srcDir ?? null;
-  } else if (head === 'self') {
-    const dir = path.posix.dirname(fromFile);
-    const base = path.posix.basename(fromFile, '.rs');
-    baseDir = base === 'lib' || base === 'main' || base === 'mod' ? dir : `${dir}/${base}`;
-  } else if (head === 'super') {
-    let dir = path.posix.dirname(fromFile);
-    const base = path.posix.basename(fromFile, '.rs');
-    let idx = 0;
-    if (base !== 'lib' && base !== 'main' && base !== 'mod') {
-      // One super from foo/bar.rs goes to foo (dir = foo).
-      idx = 1;
-    }
-    while (idx < segs.length && segs[idx] === 'super') {
-      dir = path.posix.dirname(dir);
-      idx++;
-    }
-    baseDir = dir === '.' ? '' : dir;
-    rest = segs.slice(idx);
-    if (rest.length >= 1 && baseDir) {
-      addIfExists(`${baseDir}.rs`, rest[0]);
-      addIfExists(`${baseDir}/mod.rs`, rest[0]);
-    }
-  } else {
-    if (head === 'std' || head === 'core' || head === 'alloc' || head === 'proc_macro' || head === 'test') {
-      return matches;
-    }
-    const byName = crateRoots.find((r) => r.crateName && r.crateName === head);
-    const ownRoot = findMatchingCrateRoot(fromFile, crateRoots);
-    const candidates = byName
-      ? [byName]
-      : ownRoot && (!ownRoot.crateName || /(?:^|\/)tests\//i.test(fromFile))
-        ? [ownRoot]
-        : [];
-    for (const root of candidates) {
-      const resolved = resolveRustSegmentsUnder(root.srcDir, rest, target.wildcard, fromFile, treePaths);
-      if (resolved.length > 0) {
-        matches.push(...resolved);
-        break;
-      }
-    }
-    return matches;
-  }
-
-  if (baseDir !== null) {
-    matches.push(...resolveRustSegmentsUnder(baseDir, rest, target.wildcard, fromFile, treePaths));
-  }
-  return matches;
-}
-
-function resolveRustSegmentsUnder(
-  baseDir: string,
-  rest: readonly string[],
-  wildcard: boolean,
-  fromFile: string,
-  treePaths: ReadonlySet<string>,
-): Array<{ file: string; symbol?: string; wildcard: boolean }> {
-  const out: Array<{ file: string; symbol?: string; wildcard: boolean }> = [];
-  const joinBase = (rel: string) => (baseDir ? `${baseDir}/${rel}` : rel);
-  for (let len = rest.length; len >= 1; len--) {
-    const modPath = rest.slice(0, len).join('/');
-    const sym = len < rest.length ? rest[len] : undefined;
-    const f1 = joinBase(`${modPath}.rs`);
-    const f2 = joinBase(`${modPath}/mod.rs`);
-    if (treePaths.has(f1) && f1 !== fromFile) {
-      out.push({ file: f1, symbol: sym, wildcard: wildcard || sym === undefined });
-      return out;
-    }
-    if (treePaths.has(f2) && f2 !== fromFile) {
-      out.push({ file: f2, symbol: sym, wildcard: wildcard || sym === undefined });
-      return out;
-    }
-  }
-  if (rest.length >= 1) {
-    const libFile = joinBase('lib.rs');
-    if (treePaths.has(libFile) && libFile !== fromFile) {
-      out.push({ file: libFile, symbol: rest[0], wildcard });
-    }
-  }
-  return out;
-}
+export { findRustCrateRoots, expandRustUseTree, extractRustUsePaths, resolveRustUseTarget, type RustCrateRoot, type RustUseTarget } from './heritage-rust';
 
 export interface NameLevelDiffEdgesResult {
   hardEdges: Map<string, Set<string>>;
   softEdges: Map<string, Set<string>>;
+  fileHardEdges: Map<string, Set<string>>;
+  fileSoftEdges: Map<string, Set<string>>;
   warnings: string[];
 }
 
@@ -471,37 +280,351 @@ function formatOversizedBlobWarning(
   );
 }
 
+interface PendingTsCheck {
+  target: string;
+  imp: TsNamedImport;
+}
+
+function recordRequiredAdditions(
+  filePath: string,
+  isRust: boolean,
+  changed: ReadonlyMap<string, ChangedSymbolInfo>,
+  gainedRequiredTs: Map<string, Set<string>>,
+  gainedRequiredRust: Map<string, Set<string>>,
+): void {
+  for (const [sym, info] of changed) {
+    if (info.change !== 'modified' || info.addedRequiredMembers.size === 0) continue;
+    if (isRust) {
+      if (info.kind !== 'trait') continue;
+      let set = gainedRequiredRust.get(filePath);
+      if (!set) {
+        set = new Set();
+        gainedRequiredRust.set(filePath, set);
+      }
+      set.add(sym);
+    } else if (info.kind === 'interface' || info.kind === 'type' || (info.kind === 'class' && info.isAbstract)) {
+      let set = gainedRequiredTs.get(filePath);
+      if (!set) {
+        set = new Set();
+        gainedRequiredTs.set(filePath, set);
+      }
+      set.add(sym);
+    }
+  }
+}
+
+function resolvePendingBodyMatchEdges(opts: {
+  repoRoot: string;
+  maxBlobBytes: number;
+  codeEntries: readonly GitDiffEntry[];
+  changedExportsByFile: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
+  newFiles: ReadonlySet<string>;
+  pendingTsByFile: ReadonlyMap<string, PendingTsCheck[]>;
+  pendingRustByFile: ReadonlyMap<string, RustResolvedUse[]>;
+  addFileEdge: (fromFile: string, toFile: string, strength: 'hard' | 'soft') => void;
+}): void {
+  const {
+    repoRoot,
+    maxBlobBytes,
+    codeEntries,
+    changedExportsByFile,
+    newFiles,
+    pendingTsByFile,
+    pendingRustByFile,
+    addFileEdge,
+  } = opts;
+  const oidToEntries = new Map<string, GitDiffEntry[]>();
+  const oids: string[] = [];
+  for (const e of codeEntries) {
+    if (!pendingTsByFile.has(e.path) && !pendingRustByFile.has(e.path)) continue;
+    let list = oidToEntries.get(e.newOid);
+    if (!list) {
+      list = [];
+      oidToEntries.set(e.newOid, list);
+      oids.push(e.newOid);
+    }
+    list.push(e);
+  }
+  if (oids.length === 0) return;
+
+  forEachTextBlobBounded(repoRoot, oids, maxBlobBytes, (oid, raw) => {
+    for (const e of oidToEntries.get(oid) ?? []) {
+      const tsChecks = pendingTsByFile.get(e.path);
+      if (tsChecks) {
+        const clean = stripCodeComments(raw, 'ts');
+        for (const { target, imp } of tsChecks) {
+          const changedSyms = changedExportsByFile.get(target);
+          if (!changedSyms || changedSyms.size === 0) continue;
+          for (const binding of imp.bindings) {
+            const info = changedSyms.get(binding.imported);
+            if (info) addFileEdge(e.path, target, classifyTsSymbolImportEdge(clean, binding.localName, info, imp.isReExport));
+          }
+          if (imp.isDefault) {
+            const info = changedSyms.get('default');
+            if (info) {
+              addFileEdge(
+                e.path,
+                target,
+                classifyTsSymbolImportEdge(clean, imp.defaultLocal ?? 'default', info, imp.isReExport),
+              );
+            }
+          }
+          if (imp.isNamespace) {
+            const nsStrength = classifyTsNamespaceImportEdge(clean, imp, changedSyms, false);
+            if (nsStrength) addFileEdge(e.path, target, nsStrength);
+          }
+        }
+      }
+      const rustChecks = pendingRustByFile.get(e.path);
+      if (rustChecks) {
+        const clean = stripCodeComments(raw, 'rust');
+        for (const resolved of rustChecks) {
+          const strength = classifyRustUseEdge(
+            clean,
+            resolved,
+            changedExportsByFile.get(resolved.file),
+            newFiles.has(resolved.file),
+          );
+          if (strength) addFileEdge(e.path, resolved.file, strength);
+        }
+      }
+    }
+  });
+}
+
+interface ChangedMetadata {
+  changedExportsByFile: Map<string, Map<string, ChangedSymbolInfo>>;
+  newFiles: Set<string>;
+  tsImportsByFile: Map<string, TsNamedImport[]>;
+  rustUsesByFile: Map<string, RustUseTarget[]>;
+  tsHeritageByFile: Map<string, TsFileHeritage>;
+  rustHeritageByFile: Map<string, RustFileHeritage>;
+  gainedRequiredTs: Map<string, Set<string>>;
+  gainedRequiredRust: Map<string, Set<string>>;
+  changedTsFiles: string[];
+  changedRustFiles: string[];
+  oversizedOids: Map<string, number>;
+}
+
+function collectChangedFileMetadata(opts: {
+  repoRoot: string;
+  codeEntries: readonly GitDiffEntry[];
+  treePaths: ReadonlySet<string>;
+  maxBlobBytes: number;
+  expandRust: (expr: string) => RustUseTarget[];
+  resolveRustUse: (fromFile: string, target: RustUseTarget) => RustResolvedUse[];
+}): ChangedMetadata {
+  const { repoRoot, codeEntries, treePaths, maxBlobBytes, expandRust, resolveRustUse } = opts;
+  const oversizedOids = new Map<string, number>();
+  const onOversized = (oid: string, size: number) => oversizedOids.set(oid, size);
+  const oldOidToEntries = new Map<string, GitDiffEntry[]>();
+  const oldOids: string[] = [];
+  const newOidToEntries = new Map<string, GitDiffEntry[]>();
+  const newOids: string[] = [];
+  for (const e of codeEntries) {
+    let nList = newOidToEntries.get(e.newOid);
+    if (!nList) {
+      nList = [];
+      newOidToEntries.set(e.newOid, nList);
+      newOids.push(e.newOid);
+    }
+    nList.push(e);
+    if (e.status !== 'A' && !isZeroOid(e.oldOid)) {
+      let oList = oldOidToEntries.get(e.oldOid);
+      if (!oList) {
+        oList = [];
+        oldOidToEntries.set(e.oldOid, oList);
+        oldOids.push(e.oldOid);
+      }
+      oList.push(e);
+    }
+  }
+
+  const oldExportsByFile = new Map<string, Map<string, ExportedSymbol>>();
+  forEachTextBlobBounded(
+    repoRoot,
+    oldOids,
+    maxBlobBytes,
+    (oid, raw) => {
+      for (const e of oldOidToEntries.get(oid) ?? []) {
+        const isRust = RUST_EXT_RE.test(e.path);
+        const cleanOld = stripCodeComments(raw, isRust ? 'rust' : 'ts');
+        oldExportsByFile.set(e.path, isRust ? extractRustPubItemMap(cleanOld, expandRust) : extractTsExportMap(cleanOld));
+      }
+    },
+    onOversized,
+  );
+
+  const changedExportsByFile = new Map<string, Map<string, ChangedSymbolInfo>>();
+  const newFiles = new Set<string>();
+  const tsImportsByFile = new Map<string, TsNamedImport[]>();
+  const rustUsesByFile = new Map<string, RustUseTarget[]>();
+  const tsHeritageByFile = new Map<string, TsFileHeritage>();
+  const rustHeritageByFile = new Map<string, RustFileHeritage>();
+  const gainedRequiredTs = new Map<string, Set<string>>();
+  const gainedRequiredRust = new Map<string, Set<string>>();
+  const changedTsFiles: string[] = [];
+  const changedRustFiles: string[] = [];
+
+  forEachTextBlobBounded(
+    repoRoot,
+    newOids,
+    maxBlobBytes,
+    (oid, raw) => {
+      for (const e of newOidToEntries.get(oid) ?? []) {
+        const isRust = RUST_EXT_RE.test(e.path);
+        const cleanNew = stripCodeComments(raw, isRust ? 'rust' : 'ts');
+        const newMap = isRust ? extractRustPubItemMap(cleanNew, expandRust) : extractTsExportMap(cleanNew);
+        if (e.status === 'A' || isZeroOid(e.oldOid)) {
+          newFiles.add(e.path);
+          changedExportsByFile.set(e.path, markAllExportsAs(newMap, 'added'));
+        } else {
+          const oldMap = oldExportsByFile.get(e.path);
+          oldExportsByFile.delete(e.path);
+          if (!oldMap) {
+            changedExportsByFile.set(
+              e.path,
+              markAllExportsAs(newMap, oversizedOids.has(e.oldOid) ? 'modified' : 'added'),
+            );
+          } else {
+            const changed = diffExportMaps(oldMap, newMap);
+            if (changed.size > 0) {
+              changedExportsByFile.set(e.path, changed);
+              recordRequiredAdditions(e.path, isRust, changed, gainedRequiredTs, gainedRequiredRust);
+            }
+          }
+        }
+        if (isRust) {
+          changedRustFiles.push(e.path);
+          rustUsesByFile.set(e.path, extractRustUsePaths(cleanNew));
+          rustHeritageByFile.set(e.path, extractRustFileHeritage(cleanNew, e.path, extractRustUsePaths, resolveRustUse));
+        } else {
+          changedTsFiles.push(e.path);
+          tsImportsByFile.set(e.path, extractTsNamedImports(cleanNew));
+          tsHeritageByFile.set(e.path, extractTsFileHeritage(cleanNew, e.path, treePaths, resolveTsSpecifier));
+        }
+      }
+    },
+    onOversized,
+  );
+  oldExportsByFile.clear();
+
+  return {
+    changedExportsByFile,
+    newFiles,
+    tsImportsByFile,
+    rustUsesByFile,
+    tsHeritageByFile,
+    rustHeritageByFile,
+    gainedRequiredTs,
+    gainedRequiredRust,
+    changedTsFiles,
+    changedRustFiles,
+    oversizedOids,
+  };
+}
+
+function classifyDirectAndQueuePending(opts: {
+  codeEntries: readonly GitDiffEntry[];
+  fileToUnit: ReadonlyMap<string, string>;
+  treePaths: ReadonlySet<string>;
+  meta: ChangedMetadata;
+  resolveRustUse: (fromFile: string, target: RustUseTarget) => RustResolvedUse[];
+  fileHardEdges: ReadonlyMap<string, Set<string>>;
+  addFileEdge: (fromFile: string, toFile: string, strength: 'hard' | 'soft') => void;
+}): { pendingTsByFile: Map<string, PendingTsCheck[]>; pendingRustByFile: Map<string, RustResolvedUse[]> } {
+  const { codeEntries, fileToUnit, treePaths, meta, resolveRustUse, fileHardEdges, addFileEdge } = opts;
+  const pendingTsByFile = new Map<string, PendingTsCheck[]>();
+  const pendingRustByFile = new Map<string, RustResolvedUse[]>();
+
+  for (const e of codeEntries) {
+    for (const imp of meta.tsImportsByFile.get(e.path) ?? []) {
+      const target = resolveTsSpecifier(e.path, imp.specifier, treePaths);
+      if (!target || target === e.path || !fileToUnit.has(target)) continue;
+      if (meta.newFiles.has(target)) {
+        addFileEdge(e.path, target, 'hard');
+        continue;
+      }
+      const changedSyms = meta.changedExportsByFile.get(target);
+      if (!changedSyms || changedSyms.size === 0) continue;
+      let needsBody = false;
+      for (const binding of imp.bindings) {
+        const info = changedSyms.get(binding.imported);
+        if (!info) continue;
+        if (info.change === 'added') addFileEdge(e.path, target, 'hard');
+        else needsBody = true;
+      }
+      if (imp.isDefault) {
+        const info = changedSyms.get('default');
+        if (info) {
+          if (info.change === 'added') addFileEdge(e.path, target, 'hard');
+          else needsBody = true;
+        }
+      }
+      if (imp.isNamespace) needsBody = true;
+      if (needsBody && !fileHardEdges.get(e.path)?.has(target)) {
+        let list = pendingTsByFile.get(e.path);
+        if (!list) {
+          list = [];
+          pendingTsByFile.set(e.path, list);
+        }
+        list.push({ target, imp });
+      }
+    }
+    for (const useTarget of meta.rustUsesByFile.get(e.path) ?? []) {
+      for (const resolved of resolveRustUse(e.path, useTarget)) {
+        if (resolved.file === e.path || !fileToUnit.has(resolved.file)) continue;
+        if (resolved.isModDecl || meta.newFiles.has(resolved.file)) {
+          addFileEdge(e.path, resolved.file, 'hard');
+          continue;
+        }
+        const changedSyms = meta.changedExportsByFile.get(resolved.file);
+        if (!changedSyms || changedSyms.size === 0) continue;
+        if (resolved.symbol) {
+          const info = changedSyms.get(resolved.symbol);
+          if (!info) continue;
+          if (info.change === 'added') {
+            addFileEdge(e.path, resolved.file, 'hard');
+            continue;
+          }
+        }
+        if (!fileHardEdges.get(e.path)?.has(resolved.file)) {
+          let list = pendingRustByFile.get(e.path);
+          if (!list) {
+            list = [];
+            pendingRustByFile.set(e.path, list);
+          }
+          list.push(resolved);
+        }
+      }
+    }
+  }
+  return { pendingTsByFile, pendingRustByFile };
+}
+
 export function extractNameLevelDiffEdges(opts: {
   repoRoot: string;
   diffEntries: readonly GitDiffEntry[];
   trunkTree: ReadonlyMap<string, TreeEntry>;
   units: ReadonlyMap<string, SliceUnit>;
+  trunkSha?: string;
   maxBlobBytes?: number;
 }): NameLevelDiffEdgesResult {
-  const { repoRoot, diffEntries, trunkTree, units, maxBlobBytes = DEFAULT_MAX_BLOB_BYTES } = opts;
+  const { repoRoot, diffEntries, trunkTree, units, trunkSha, maxBlobBytes = DEFAULT_MAX_BLOB_BYTES } = opts;
   const hardEdges = new Map<string, Set<string>>();
   const softEdges = new Map<string, Set<string>>();
+  const fileHardEdges = new Map<string, Set<string>>();
+  const fileSoftEdges = new Map<string, Set<string>>();
   const warnings: string[] = [];
   for (const id of units.keys()) {
     hardEdges.set(id, new Set());
     softEdges.set(id, new Set());
   }
 
-  const addEdge = (fromUnit: string, toUnit: string, strength: 'hard' | 'soft') => {
-    if (fromUnit === toUnit) return;
-    if (strength === 'hard') {
-      hardEdges.get(fromUnit)!.add(toUnit);
-      softEdges.get(fromUnit)!.delete(toUnit);
-    } else if (!hardEdges.get(fromUnit)!.has(toUnit)) {
-      softEdges.get(fromUnit)!.add(toUnit);
-    }
-  };
-
   const fileToUnit = new Map<string, string>();
   for (const [unitId, unit] of units) {
     for (const f of unit.files) fileToUnit.set(f, unitId);
   }
-
   const codeEntries = diffEntries.filter(
     (e) =>
       e.status !== 'D' &&
@@ -510,227 +633,108 @@ export function extractNameLevelDiffEdges(opts: {
       fileToUnit.has(e.path) &&
       (TS_JS_EXT_RE.test(e.path) || RUST_EXT_RE.test(e.path)),
   );
-  if (codeEntries.length < 2) return { hardEdges, softEdges, warnings };
+  if (codeEntries.length < 2) return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings };
 
-  const oids: string[] = [];
-  for (const e of codeEntries) {
-    oids.push(e.newOid);
-    if (e.status !== 'A' && !isZeroOid(e.oldOid)) oids.push(e.oldOid);
-  }
-  const oversizedOids = new Map<string, number>();
-  const blobs = readTextBlobsBounded(repoRoot, oids, maxBlobBytes, (oid, size) => {
-    oversizedOids.set(oid, size);
-  });
-  const oversizedWarning = formatOversizedBlobWarning(codeEntries, oversizedOids, maxBlobBytes);
-  if (oversizedWarning) warnings.push(oversizedWarning);
-
-  const cleanNewByFile = new Map<string, string>();
-  const changedExportsByFile = new Map<string, Map<string, ChangedSymbolInfo>>();
-  const newFiles = new Set<string>();
-  const expandRust = (expr: string) => expandRustUseTree(expr, []);
-
-  for (const e of codeEntries) {
-    const newRaw = blobs.get(e.newOid);
-    if (newRaw === undefined) continue;
-    const isRust = RUST_EXT_RE.test(e.path);
-    const cleanNew = stripCodeComments(newRaw, isRust ? 'rust' : 'ts');
-    cleanNewByFile.set(e.path, cleanNew);
-    const newMap = isRust ? extractRustPubItemMap(cleanNew, expandRust) : extractTsExportMap(cleanNew);
-    if (e.status === 'A' || isZeroOid(e.oldOid)) {
-      newFiles.add(e.path);
-      changedExportsByFile.set(e.path, markAllExportsAs(newMap, 'added'));
-    } else {
-      const oldRaw = blobs.get(e.oldOid);
-      if (oldRaw === undefined) {
-        changedExportsByFile.set(
-          e.path,
-          markAllExportsAs(newMap, oversizedOids.has(e.oldOid) ? 'modified' : 'added'),
-        );
-      } else {
-        const cleanOld = stripCodeComments(oldRaw, isRust ? 'rust' : 'ts');
-        const oldMap = isRust ? extractRustPubItemMap(cleanOld, expandRust) : extractTsExportMap(cleanOld);
-        const changed = diffExportMaps(oldMap, newMap);
-        if (changed.size > 0) changedExportsByFile.set(e.path, changed);
-      }
+  const addFileEdge = (fromFile: string, toFile: string, strength: 'hard' | 'soft') => {
+    if (fromFile === toFile) return;
+    let h = fileHardEdges.get(fromFile);
+    if (!h) {
+      h = new Set();
+      fileHardEdges.set(fromFile, h);
     }
-  }
-
-  const treePaths = new Set(trunkTree.keys());
-  const crateRoots = findRustCrateRoots(treePaths);
-
-  for (const e of codeEntries) {
-    const clean = cleanNewByFile.get(e.path);
-    if (!clean) continue;
-    const fromUnit = fileToUnit.get(e.path)!;
-    if (TS_JS_EXT_RE.test(e.path)) {
-      for (const imp of extractTsNamedImports(clean)) {
-        const target = resolveTsSpecifier(e.path, imp.specifier, treePaths);
-        if (!target) continue;
-        const toUnit = fileToUnit.get(target);
-        if (!toUnit || toUnit === fromUnit) continue;
-        if (newFiles.has(target)) {
-          addEdge(fromUnit, toUnit, 'hard');
-          continue;
-        }
-        const changedSyms = changedExportsByFile.get(target);
-        if (!changedSyms || changedSyms.size === 0) continue;
-        for (const binding of imp.bindings) {
-          const info = changedSyms.get(binding.imported);
-          if (info) addEdge(fromUnit, toUnit, classifyTsSymbolImportEdge(clean, binding.localName, info, imp.isReExport));
-        }
-        if (imp.isDefault) {
-          const info = changedSyms.get('default');
-          if (info) {
-            addEdge(
-              fromUnit,
-              toUnit,
-              classifyTsSymbolImportEdge(clean, imp.defaultLocal ?? 'default', info, imp.isReExport),
-            );
-          }
-        }
-        if (imp.isNamespace) {
-          const nsStrength = classifyTsNamespaceImportEdge(clean, imp, changedSyms, false);
-          if (nsStrength) addEdge(fromUnit, toUnit, nsStrength);
-        }
-      }
-    } else if (RUST_EXT_RE.test(e.path)) {
-      for (const useTarget of extractRustUsePaths(clean)) {
-        for (const resolved of resolveRustUseTarget(e.path, useTarget, treePaths, crateRoots)) {
-          const toUnit = fileToUnit.get(resolved.file);
-          if (!toUnit || toUnit === fromUnit) continue;
-          const strength = classifyRustUseEdge(
-            clean,
-            resolved,
-            changedExportsByFile.get(resolved.file),
-            newFiles.has(resolved.file),
-          );
-          if (strength) addEdge(fromUnit, toUnit, strength);
-        }
-      }
+    let s = fileSoftEdges.get(fromFile);
+    if (!s) {
+      s = new Set();
+      fileSoftEdges.set(fromFile, s);
     }
-  }
-  return { hardEdges, softEdges, warnings };
-}
-
-export function orderUnitsWithSoftEdgeBreaking(
-  units: ReadonlyMap<string, SliceUnit>,
-  hardEdges: ReadonlyMap<string, Set<string>>,
-  softEdges: ReadonlyMap<string, Set<string>>,
-  cap: number,
-): { sccs: string[][]; effectiveEdges: Map<string, Set<string>> } {
-  const nodes = [...units.keys()];
-  const effectiveEdges = new Map<string, Set<string>>();
-  for (const id of nodes) {
-    const merged = new Set<string>(hardEdges.get(id) ?? []);
-    for (const s of softEdges.get(id) ?? []) merged.add(s);
-    effectiveEdges.set(id, merged);
-  }
-  let rawSccs = tarjanScc(nodes, effectiveEdges);
-  let droppedAny = false;
-  for (const comp of rawSccs) {
-    if (comp.length <= 1) continue;
-    const compLines = comp.reduce((sum, id) => sum + (units.get(id)?.source_lines ?? 0), 0);
-    const hasStrict = comp.some((id) => Boolean(units.get(id)?.strict));
-    const hasNonStrict = comp.some((id) => !units.get(id)?.strict);
-    if (compLines <= cap && !(hasStrict && hasNonStrict)) continue;
-    const compSet = new Set(comp);
-    for (const u of comp) {
-      const uHard = hardEdges.get(u);
-      const uSoft = softEdges.get(u);
-      const uEff = effectiveEdges.get(u);
-      if (!uSoft || !uEff) continue;
-      for (const v of uSoft) {
-        if (compSet.has(v) && !uHard?.has(v) && uEff.delete(v)) {
-          droppedAny = true;
-        }
-      }
-    }
-  }
-  if (droppedAny) rawSccs = tarjanScc(nodes, effectiveEdges);
-  return { sccs: topoOrderSccs(rawSccs, effectiveEdges), effectiveEdges };
-}
-
-export function tarjanScc(nodes: string[], deps: Map<string, Set<string>>): string[][] {
-  let index = 0;
-  const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
-  const stack: string[] = [];
-  const onStack = new Set<string>();
-  const sccs: string[][] = [];
-
-  const strongConnect = (v: string) => {
-    indices.set(v, index);
-    lowlink.set(v, index);
-    index++;
-    stack.push(v);
-    onStack.add(v);
-
-    const neighbors = [...(deps.get(v) ?? [])].sort();
-    for (const w of neighbors) {
-      if (!indices.has(w)) {
-        strongConnect(w);
-        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
-      } else if (onStack.has(w)) {
-        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
-      }
-    }
-
-    if (lowlink.get(v) === indices.get(v)) {
-      const comp: string[] = [];
-      while (true) {
-        const w = stack.pop()!;
-        onStack.delete(w);
-        comp.push(w);
-        if (w === v) break;
-      }
-      comp.sort();
-      sccs.push(comp);
+    if (strength === 'hard') {
+      h.add(toFile);
+      s.delete(toFile);
+    } else if (!h.has(toFile)) {
+      s.add(toFile);
     }
   };
 
-  for (const n of [...nodes].sort()) {
-    if (!indices.has(n)) strongConnect(n);
-  }
-  return sccs;
-}
+  const treePaths = new Set(trunkTree.keys());
+  const crateRoots = findRustCrateRoots(treePaths);
+  const expandRust = (expr: string) => expandRustUseTree(expr, []);
+  const resolveRustUse = (fromFile: string, target: RustUseTarget) =>
+    resolveRustUseTarget(fromFile, target, treePaths, crateRoots);
 
-export function topoOrderSccs(sccs: string[][], deps: Map<string, Set<string>>): string[][] {
-  const nodeToScc = new Map<string, number>();
-  sccs.forEach((comp, idx) => comp.forEach((n) => nodeToScc.set(n, idx)));
-  const sccDeps = sccs.map(() => new Set<number>());
-  const reverse = sccs.map(() => new Set<number>());
-  const inDegree = sccs.map(() => 0);
+  const meta = collectChangedFileMetadata({
+    repoRoot,
+    codeEntries,
+    treePaths,
+    maxBlobBytes,
+    expandRust,
+    resolveRustUse,
+  });
+  const oversizedWarning = formatOversizedBlobWarning(codeEntries, meta.oversizedOids, maxBlobBytes);
+  if (oversizedWarning) warnings.push(oversizedWarning);
 
-  for (let i = 0; i < sccs.length; i++) {
-    for (const u of sccs[i]!) {
-      for (const dep of deps.get(u) ?? []) {
-        const j = nodeToScc.get(dep);
-        if (j !== undefined && j !== i && !sccDeps[i]!.has(j)) {
-          sccDeps[i]!.add(j);
-          reverse[j]!.add(i);
-          inDegree[i]!++;
-        }
+  const { pendingTsByFile, pendingRustByFile } = classifyDirectAndQueuePending({
+    codeEntries,
+    fileToUnit,
+    treePaths,
+    meta,
+    resolveRustUse,
+    fileHardEdges,
+    addFileEdge,
+  });
+
+  resolvePendingBodyMatchEdges({
+    repoRoot,
+    maxBlobBytes,
+    codeEntries,
+    changedExportsByFile: meta.changedExportsByFile,
+    newFiles: meta.newFiles,
+    pendingTsByFile,
+    pendingRustByFile,
+    addFileEdge,
+  });
+
+  extractRequiredMemberHeritageEdges({
+    repoRoot,
+    trunkSha,
+    trunkTree,
+    treePaths,
+    maxBlobBytes,
+    changedTsFiles: meta.changedTsFiles,
+    changedRustFiles: meta.changedRustFiles,
+    gainedRequiredTs: meta.gainedRequiredTs,
+    gainedRequiredRust: meta.gainedRequiredRust,
+    tsHeritageByFile: meta.tsHeritageByFile,
+    rustHeritageByFile: meta.rustHeritageByFile,
+    streamBlobs: forEachTextBlobBounded,
+    stripComments: stripCodeComments,
+    resolveTs: resolveTsSpecifier,
+    extractRustUses: extractRustUsePaths,
+    resolveRustUse,
+    addHardFileEdge: (fromFile, toFile) => addFileEdge(fromFile, toFile, 'hard'),
+  });
+
+  for (const [fromFile, tos] of fileHardEdges) {
+    const fromUnit = fileToUnit.get(fromFile);
+    if (!fromUnit) continue;
+    for (const toFile of tos) {
+      const toUnit = fileToUnit.get(toFile);
+      if (toUnit && toUnit !== fromUnit) {
+        hardEdges.get(fromUnit)!.add(toUnit);
+        softEdges.get(fromUnit)!.delete(toUnit);
       }
     }
   }
-
-  const ready = sccs
-    .map((_, idx) => idx)
-    .filter((idx) => inDegree[idx] === 0)
-    .sort((a, b) => sccs[a]![0]!.localeCompare(sccs[b]![0]!));
-
-  const ordered: string[][] = [];
-  while (ready.length > 0) {
-    const cur = ready.shift()!;
-    ordered.push(sccs[cur]!);
-    for (const dependent of reverse[cur]!) {
-      inDegree[dependent]!--;
-      if (inDegree[dependent] === 0) {
-        ready.push(dependent);
-        ready.sort((a, b) => sccs[a]![0]!.localeCompare(sccs[b]![0]!));
+  for (const [fromFile, tos] of fileSoftEdges) {
+    const fromUnit = fileToUnit.get(fromFile);
+    if (!fromUnit) continue;
+    for (const toFile of tos) {
+      const toUnit = fileToUnit.get(toFile);
+      if (toUnit && toUnit !== fromUnit && !hardEdges.get(fromUnit)!.has(toUnit)) {
+        softEdges.get(fromUnit)!.add(toUnit);
       }
     }
   }
-  return ordered;
+  return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings };
 }
 
+export { orderUnitsWithSoftEdgeBreaking, tarjanScc, topoOrderSccs } from './plan-scc';

@@ -68,7 +68,7 @@ export function runGitBuffer(
   return {
     ok: res.status === 0 && !res.error,
     status: res.status,
-    stdout: stdoutBuf.toString('utf8'),
+    stdout: '',
     stderr: stderr + (res.error ? `\n${res.error.message}` : ''),
     stdoutBuf,
   };

@@ -101,7 +101,7 @@ function collectReceiversForSymbol(
   const typeNames = new Set<string>([localName]);
   const escLocal = escapeRegExp(localName);
   const aliasRe = new RegExp(
-    `(?:^|[;}\\n])\\s*(?:export\\s+)?type\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:<[^>]*>)?\\s*=\\s*[^;\\n]*(?<![A-Za-z0-9_$])${escLocal}(?![A-Za-z0-9_$])`,
+    `(?:^|[;}\\n])\\s*(?:export\\s+)?type\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:<[^>]{0,120}>)?\\s*=\\s*[^;\\n]{0,200}(?<![A-Za-z0-9_$])${escLocal}(?![A-Za-z0-9_$])`,
     'gm',
   );
   for (const m of cleanSource.matchAll(aliasRe)) typeNames.add(m[1]!);
@@ -110,16 +110,29 @@ function collectReceiversForSymbol(
   const returningFns = new Set<string>();
   const typeAlt = [...typeNames].map(escapeRegExp).join('|');
 
-  const typedBindRe = /([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*((?:[^=;,){}<\n]|<[^>\n]*>)+)/g;
+  const typedBindRe = /([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*((?:[^=;,){}<\n]|<[^>\n]{0,160}>)+)/g;
   const typeHitRe = new RegExp(`(?<![A-Za-z0-9_$'"])(?:${typeAlt})(?![A-Za-z0-9_$'"])`);
   for (const m of cleanSource.matchAll(typedBindRe)) {
     if (typeHitRe.test(m[2]!)) receivers.add(m[1]!);
   }
-  const newOrAsRe = new RegExp(
-    `([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:(?:await\\s+)?new\\s+(?:${typeAlt})(?![A-Za-z0-9_$])|[^;\\n]+\\bas\\s+(?:readonly\\s+)?(?:${typeAlt})(?![A-Za-z0-9_$]))`,
+  const newBindRe = new RegExp(
+    `([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:await\\s+)?new\\s+(?:${typeAlt})(?![A-Za-z0-9_$])`,
     'g',
   );
-  for (const m of cleanSource.matchAll(newOrAsRe)) receivers.add(m[1]!);
+  for (const m of cleanSource.matchAll(newBindRe)) receivers.add(m[1]!);
+  const asCastRe = new RegExp(`\\bas\\s+(?:readonly\\s+)?(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
+  for (const m of cleanSource.matchAll(asCastRe)) {
+    const idx = m.index!;
+    const before = cleanSource.slice(Math.max(0, idx - 256), idx);
+    const stmtStart = Math.max(
+      before.lastIndexOf(';'),
+      before.lastIndexOf('\n'),
+      before.lastIndexOf('{'),
+      before.lastIndexOf('}'),
+    );
+    const lhs = /([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)/.exec(before.slice(stmtStart + 1));
+    if (lhs) receivers.add(lhs[1]!);
+  }
 
   const retFnRe = new RegExp(
     `([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:<[^>]*>)?\\s*\\([^)]*\\)\\s*:\\s*(?:Promise\\s*<\\s*)?(?:${typeAlt})(?![A-Za-z0-9_$])`,
@@ -177,6 +190,7 @@ function importerReferencesAnyMember(
   cleanSource: string,
   localName: string,
   hardMembers: ReadonlySet<string>,
+  changedMembers: ReadonlySet<string>,
   unionHardMembers: ReadonlySet<string>,
 ): boolean {
   if (hardMembers.size === 0) return false;
@@ -191,28 +205,37 @@ function importerReferencesAnyMember(
   if (dotOrBracketRe.test(cleanSource)) return true;
 
   const inlineCastOrNewRe = new RegExp(
-    `(?:\\bas\\s+(?:${typeAlt})|\\bnew\\s+(?:${typeAlt})\\s*\\([^)]*\\)|<[^>;\\n]*\\b(?:${typeAlt})\\b[^>;\\n]*>\\s*\\([^)]*\\))\\s*\\)?\\s*\\??\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$])`,
+    `(?:\\bas\\s+(?:${typeAlt})|\\bnew\\s+(?:${typeAlt})\\s*\\([^)]{0,160}\\)|<[^>;\\n]{0,120}\\b(?:${typeAlt})\\b[^>;\\n]{0,120}>\\s*\\([^)]{0,160}\\))\\s*\\)?\\s*\\??\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$])`,
   );
   if (inlineCastOrNewRe.test(cleanSource)) return true;
 
   if (returningFns.size > 0) {
     const fnAlt = [...returningFns].map(escapeRegExp).join('|');
-    const fnDotRe = new RegExp(`(?<![A-Za-z0-9_$])(?:${fnAlt})\\s*\\([^)]*\\)\\s*\\??\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$])`);
+    const fnDotRe = new RegExp(`(?<![A-Za-z0-9_$])(?:${fnAlt})\\s*\\([^)]{0,160}\\)\\s*\\??\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$])`);
     if (fnDotRe.test(cleanSource)) return true;
   }
 
-  const destrRecvRe = new RegExp(
-    `\\{[^};]*(?<![A-Za-z0-9_$])(?:${memberAlt})(?![A-Za-z0-9_$])[^};]*\\}\\s*=\\s*(?:await\\s+)?(?:this\\.)?(?:${recvAlt})(?![A-Za-z0-9_$])`,
+  const memberTokenRe = new RegExp(`(?<![A-Za-z0-9_$])(?:${memberAlt})(?![A-Za-z0-9_$])`);
+  const destrRecvTailRe = new RegExp(
+    `\\}\\s*=\\s*(?:await\\s+)?(?:this\\.)?(?:${recvAlt})(?![A-Za-z0-9_$])`,
+    'g',
   );
-  if (destrRecvRe.test(cleanSource)) return true;
+  for (const m of cleanSource.matchAll(destrRecvTailRe)) {
+    const body = findPrecedingObjectBody(cleanSource, m.index! + 1);
+    if (body && memberTokenRe.test(body)) return true;
+  }
 
-  const destrTypeRe = new RegExp(
-    `\\{[^};]*(?<![A-Za-z0-9_$])(?:${memberAlt})(?![A-Za-z0-9_$])[^};]*\\}\\s*:\\s*[^=;,){}\\n]*(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`,
+  const destrTypeTailRe = new RegExp(
+    `\\}\\s*:\\s*[^=;,){}\\n]{0,200}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`,
+    'g',
   );
-  if (destrTypeRe.test(cleanSource)) return true;
+  for (const m of cleanSource.matchAll(destrTypeTailRe)) {
+    const body = findPrecedingObjectBody(cleanSource, m.index! + 1);
+    if (body && memberTokenRe.test(body)) return true;
+  }
 
   const utilRe = new RegExp(
-    `(?:Pick|Omit|Extract|Exclude)\\s*<[^>;\\n]*(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])[^>;\\n]*['"](?:${memberAlt})['"]`,
+    `(?:Pick|Omit|Extract|Exclude)\\s*<[^>;\\n]{0,200}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])[^>;\\n]{0,200}['"](?:${memberAlt})['"]`,
   );
   if (utilRe.test(cleanSource)) return true;
 
@@ -221,14 +244,22 @@ function importerReferencesAnyMember(
     if (ctorRe.test(cleanSource)) return true;
   }
 
-  const declMemRe = new RegExp(
-    `(?:^|[;{\\n])\\s*(?:(?:public|protected|readonly|static|override|async|get|set)\\s+)*(?:${memberAlt})\\s*\\??\\s*[:(]`,
-    'm',
+  const changedDeclRe =
+    changedMembers.size > 0
+      ? new RegExp(
+          `(?:^|[;{\\n])\\s*(?:(?:public|protected|readonly|static|override|async|get|set)\\s+)*(?:${[...changedMembers].map(escapeRegExp).join('|')})\\s*\\??\\s*[:(]`,
+          'm',
+        )
+      : null;
+  const overrideOrSuperRe = new RegExp(
+    `(?:\\boverride\\s+(?:(?:public|protected|readonly|static|async|get|set)\\s+)*(?:${memberAlt})\\s*\\??\\s*[:(]|\\bsuper\\s*\\.\\s*(?:${memberAlt})(?![A-Za-z0-9_$]))`,
   );
-  const implRe = new RegExp(`\\b(?:implements|extends)\\s+[^{;]*(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
+  const implRe = new RegExp(`\\b(?:implements|extends)\\s+[^{;]{0,300}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
   for (const m of cleanSource.matchAll(implRe)) {
     const b = findBodyBraces(cleanSource, m.index! + m[0]!.length);
-    if (b && declMemRe.test(cleanSource.slice(b.open + 1, b.close))) return true;
+    if (!b) continue;
+    const body = cleanSource.slice(b.open + 1, b.close);
+    if ((changedDeclRe && changedDeclRe.test(body)) || overrideOrSuperRe.test(body)) return true;
   }
 
   const litKeyRe = new RegExp(`(?:^|[{,\\n])\\s*(?:${memberAlt})\\s*(?:[:(,}\\n]|$)`, 'm');
@@ -274,7 +305,9 @@ export function classifyTsSymbolImportEdge(
   if (isReExport) return 'soft';
   if (info.kind === 'interface' || info.kind === 'class' || info.kind === 'type' || info.kind === 'enum' || info.kind === 'object') {
     const hardMembers = new Set<string>([...info.addedMembers, ...info.changedMembers]);
-    return importerReferencesAnyMember(cleanSource, localName, hardMembers, info.unionHardMembers) ? 'hard' : 'soft';
+    return importerReferencesAnyMember(cleanSource, localName, hardMembers, info.changedMembers, info.unionHardMembers)
+      ? 'hard'
+      : 'soft';
   }
   if (info.kind === 'function') {
     if (info.signatureBroken) return 'hard';

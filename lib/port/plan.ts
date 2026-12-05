@@ -14,7 +14,13 @@ import {
   matchesAnyGlob,
   revParse,
 } from './git';
-import { extractNameLevelDiffEdges, orderUnitsWithSoftEdgeBreaking } from './name-deps';
+import { extractNameLevelDiffEdges } from './name-deps';
+import {
+  buildUnitFromClassified,
+  collectStaticMemberEdges,
+  expandUnitIds,
+  orderUnitsWithFolderSplitting,
+} from './plan-scc';
 import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
 import {
   PortError,
@@ -170,52 +176,27 @@ function buildCutRecipe(
   ];
 }
 
-function expandUnitIds(baseId: string, unitIds: ReadonlySet<string>): string[] {
-  const out: string[] = [];
-  if (unitIds.has(baseId)) out.push(baseId);
-  const strictId = baseId + ':strict';
-  if (unitIds.has(strictId)) out.push(strictId);
-  return out;
-}
-
-function collectStaticMemberEdges(
-  memberMap: readonly MemberMapEntry[],
-  unitIds: ReadonlySet<string>,
-): { edges: Map<string, Set<string>>; count: number } {
-  const edges = new Map<string, Set<string>>();
-  for (const id of unitIds) edges.set(id, new Set());
-  let count = 0;
-  for (const m of memberMap) {
-    const fromIds = expandUnitIds(m.id, unitIds);
-    if (fromIds.length === 0) continue;
-    for (const dep of m.depends_on ?? []) {
-      if (dep === m.id) continue;
-      for (const t of expandUnitIds(dep, unitIds)) {
-        for (const f of fromIds) {
-          if (f !== t && !edges.get(f)!.has(t)) {
-            edges.get(f)!.add(t);
-            count++;
-          }
-        }
-      }
-    }
-  }
-  return { edges, count };
-}
-
 function mergeStaticAndNameDeps(
   loaded: LoadedPortConfig,
   repoRoot: string,
+  trunkSha: string,
   diffEntries: readonly GitDiffEntry[],
   trunkTree: ReadonlyMap<string, TreeEntry>,
   units: ReadonlyMap<string, SliceUnit>,
-): { hardEdges: Map<string, Set<string>>; softEdges: Map<string, Set<string>>; edgeCount: number; warnings: string[] } {
+): {
+  hardEdges: Map<string, Set<string>>;
+  softEdges: Map<string, Set<string>>;
+  fileHardEdges: Map<string, Set<string>>;
+  fileSoftEdges: Map<string, Set<string>>;
+  edgeCount: number;
+  warnings: string[];
+} {
   const unitIds = new Set(units.keys());
   const { edges: hardEdges, count: memberCount } = collectStaticMemberEdges(loaded.memberMap, unitIds);
   const softEdges = new Map<string, Set<string>>();
   for (const id of unitIds) softEdges.set(id, new Set());
   let edgeCount = memberCount;
-  const nameRes = extractNameLevelDiffEdges({ repoRoot, diffEntries, trunkTree, units });
+  const nameRes = extractNameLevelDiffEdges({ repoRoot, diffEntries, trunkTree, units, trunkSha });
   const mergeInto = (src: ReadonlyMap<string, Set<string>>, dst: Map<string, Set<string>>, skip?: ReadonlyMap<string, Set<string>>) => {
     for (const [from, tos] of src) {
       const b = dst.get(from);
@@ -227,7 +208,14 @@ function mergeStaticAndNameDeps(
   };
   mergeInto(nameRes.hardEdges, hardEdges);
   mergeInto(nameRes.softEdges, softEdges, hardEdges);
-  return { hardEdges, softEdges, edgeCount, warnings: nameRes.warnings };
+  return {
+    hardEdges,
+    softEdges,
+    fileHardEdges: nameRes.fileHardEdges,
+    fileSoftEdges: nameRes.fileSoftEdges,
+    edgeCount,
+    warnings: nameRes.warnings,
+  };
 }
 
 async function resolveAdapterDeps(
@@ -238,12 +226,26 @@ async function resolveAdapterDeps(
   trunkTree: ReadonlyMap<string, TreeEntry>,
   units: ReadonlyMap<string, SliceUnit>,
   opts: { allowRepoCommands: boolean; maxOutputBytes: number },
-): Promise<{ hardEdges: Map<string, Set<string>>; softEdges: Map<string, Set<string>>; mode: PlanResult['dep_order']; warnings: string[] }> {
+): Promise<{
+  hardEdges: Map<string, Set<string>>;
+  softEdges: Map<string, Set<string>>;
+  fileHardEdges?: Map<string, Set<string>>;
+  fileSoftEdges?: Map<string, Set<string>>;
+  mode: PlanResult['dep_order'];
+  warnings: string[];
+}> {
   const unitIds = new Set(units.keys());
   const depsCmd = loaded.config.commands?.deps_cmd;
   if (!depsCmd) {
-    const { hardEdges, softEdges, edgeCount, warnings } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
-    return { hardEdges, softEdges, mode: edgeCount > 0 ? 'static' : 'none', warnings };
+    const { hardEdges, softEdges, fileHardEdges, fileSoftEdges, edgeCount, warnings } = mergeStaticAndNameDeps(
+      loaded,
+      repoRoot,
+      trunkSha,
+      diffEntries,
+      trunkTree,
+      units,
+    );
+    return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, mode: edgeCount > 0 ? 'static' : 'none', warnings };
   }
   const { edges } = collectStaticMemberEdges(loaded.memberMap, unitIds);
   const emptySoft = new Map<string, Set<string>>();
@@ -320,48 +322,13 @@ async function resolveAdapterDeps(
   return { hardEdges: edges, softEdges: emptySoft, mode: 'full', warnings: [] };
 }
 
-function buildUnitFromClassified(unitId: string, items: readonly ClassifiedFile[], strict: boolean): SliceUnit {
-  const unit: SliceUnit = {
-    id: unitId,
-    files: [],
-    deleted_files: [],
-    source_lines: 0,
-    excluded_lines: 0,
-    strict,
-    strict_reasons: [],
-    depends_on: [],
-    parity_files: [],
-  };
-  for (const cls of items) {
-    const entry = cls.entry;
-    if (entry.status === 'D') {
-      unit.deleted_files.push(entry.path);
-    } else {
-      unit.files.push(entry.path);
-      if (entry.status.startsWith('R') && entry.oldPath && entry.oldPath !== entry.path) {
-        unit.deleted_files.push(entry.oldPath);
-      }
-    }
-    if (cls.countedSource) unit.source_lines += cls.lines;
-    else if (cls.excluded) unit.excluded_lines += cls.lines;
-    if (cls.strict) {
-      unit.strict = true;
-      for (const r of cls.strictReasons) {
-        if (!unit.strict_reasons.includes(r)) unit.strict_reasons.push(r);
-      }
-    }
-  }
-  unit.files.sort();
-  unit.deleted_files.sort();
-  return unit;
-}
-
 function subdivideAutoBucket(
   items: readonly ClassifiedFile[],
   depth: number,
   cap: number,
   strictSuffix: string,
   out: Map<string, SliceUnit>,
+  autoUnitItems: Map<string, ClassifiedFile[]>,
 ): void {
   const buckets = new Map<string, ClassifiedFile[]>();
   for (const cls of items) {
@@ -386,10 +353,11 @@ function subdivideAutoBucket(
           out.set(fk, buildUnitFromClassified(fk, [c], strictSuffix.length > 0));
         }
       } else {
-        subdivideAutoBucket(bucket, depth + 1, cap, strictSuffix, out);
+        subdivideAutoBucket(bucket, depth + 1, cap, strictSuffix, out, autoUnitItems);
       }
     } else {
       out.set(key, buildUnitFromClassified(key, bucket, strictSuffix.length > 0));
+      if (key.startsWith('dir:')) autoUnitItems.set(key, bucket);
     }
   }
 }
@@ -403,6 +371,7 @@ function collectSliceUnits(
   cap: number,
 ): {
   units: Map<string, SliceUnit>;
+  autoUnitItems: Map<string, ClassifiedFile[]>;
   floatingTests: Map<string, ClassifiedFile>;
   uncountableSources: string[];
   totalSourceLines: number;
@@ -484,14 +453,19 @@ function collectSliceUnits(
     }
   }
 
+  const autoUnitItems = new Map<string, ClassifiedFile[]>();
   // Recursively subdivide oversized auto-grouped directory units into subdirs and individual files.
   for (const [unitId, items] of autoEntries) {
     const unit = units.get(unitId);
-    if (!unit || unit.source_lines <= cap || items.length <= 1) continue;
+    if (!unit) continue;
+    if (unit.source_lines <= cap || items.length <= 1) {
+      if (unitId.startsWith('dir:')) autoUnitItems.set(unitId, items);
+      continue;
+    }
     units.delete(unitId);
     const strictSuffix = unitId.endsWith(':strict') ? ':strict' : '';
     const subUnits = new Map<string, SliceUnit>();
-    subdivideAutoBucket(items, 3, cap, strictSuffix, subUnits);
+    subdivideAutoBucket(items, 3, cap, strictSuffix, subUnits, autoUnitItems);
     for (const [subId, subUnit] of subUnits) units.set(subId, subUnit);
   }
 
@@ -499,7 +473,7 @@ function collectSliceUnits(
     u.files.sort();
     u.deleted_files.sort();
   }
-  return { units, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines };
+  return { units, autoUnitItems, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines };
 }
 
 function toFloatingMeta(floatingTests: ReadonlyMap<string, ClassifiedFile>): Map<string, FloatingTestMeta> {
@@ -640,11 +614,27 @@ export function computeStaticPlannedSlices(opts: {
     ? [...trunkTree.keys()].filter((p) => matchesAnyGlob(p, ciParityGlobs)).sort()
     : [];
   const changedParityFiles = new Set(diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)));
-  const { units, floatingTests, uncountableSources } = collectSliceUnits(
+  const { units, autoUnitItems, floatingTests, uncountableSources } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const { hardEdges, softEdges, warnings } = mergeStaticAndNameDeps(loaded, repoRoot, diffEntries, trunkTree, units);
-  const { sccs, effectiveEdges } = orderUnitsWithSoftEdgeBreaking(units, hardEdges, softEdges, cap);
+  const { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings } = mergeStaticAndNameDeps(
+    loaded,
+    repoRoot,
+    trunkSha,
+    diffEntries,
+    trunkTree,
+    units,
+  );
+  const { sccs, effectiveEdges } = orderUnitsWithFolderSplitting({
+    units,
+    autoUnitItems,
+    memberMap: loaded.memberMap,
+    hardEdges,
+    softEdges,
+    fileHardEdges,
+    fileSoftEdges,
+    cap,
+  });
   const cutMode: SliceSpec['cut_mode'] = isAncestor(repoRoot, loaded.baseSha, trunkSha)
     ? 'base_ancestor_of_trunk'
     : 'diverged_3way';
@@ -703,7 +693,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     diffEntries.map((d) => d.path).filter((p) => matchesAnyGlob(p, ciParityGlobs)),
   );
 
-  const { units, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
+  const { units, autoUnitItems, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
   const depRes = await resolveAdapterDeps(loaded, repoRoot, trunkSha, diffEntries, trunkTree, units, {
@@ -712,7 +702,16 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   });
   for (const w of depRes.warnings) loaded.warnings.push(w);
 
-  const { sccs, effectiveEdges } = orderUnitsWithSoftEdgeBreaking(units, depRes.hardEdges, depRes.softEdges, cap);
+  const { sccs, effectiveEdges } = orderUnitsWithFolderSplitting({
+    units,
+    autoUnitItems,
+    memberMap: loaded.memberMap,
+    hardEdges: depRes.hardEdges,
+    softEdges: depRes.softEdges,
+    fileHardEdges: depRes.fileHardEdges,
+    fileSoftEdges: depRes.fileSoftEdges,
+    cap,
+  });
   const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
     sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha,
   );

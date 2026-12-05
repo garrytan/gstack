@@ -1,4 +1,10 @@
+import * as crypto from 'node:crypto';
+
 export const TS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+export function hashSnippet(snippet: string): string {
+  return crypto.createHash('sha256').update(snippet).digest('hex');
+}
 
 export function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -27,8 +33,10 @@ export interface ParsedFunctionSig {
 export interface ExportedSymbol {
   name: string;
   kind: SymbolKind;
-  snippet: string;
+  snippetHash: string;
+  isAbstract?: boolean;
   members?: Map<string, string>;
+  requiredMembers?: Set<string>;
   unionMembers?: Set<string>;
   fnSigs?: ParsedFunctionSig[];
 }
@@ -37,7 +45,9 @@ export interface ChangedSymbolInfo {
   name: string;
   change: 'added' | 'modified';
   kind: SymbolKind;
+  isAbstract?: boolean;
   addedMembers: Set<string>;
+  addedRequiredMembers: Set<string>;
   changedMembers: Set<string>;
   unionHardMembers: Set<string>;
   signatureBroken: boolean;
@@ -201,21 +211,30 @@ function splitTopLevelBody(body: string, splitAfterMethodBrace: boolean): string
   return merged;
 }
 
-function parseTsMemberChunk(chunk: string, kind: SymbolKind): { name: string; sig: string } | null {
+function parseTsMemberChunk(
+  chunk: string,
+  kind: SymbolKind,
+): { name: string; sig: string; optional: boolean; isAbstractMember: boolean } | null {
   let s = chunk.replace(/^(?:@[A-Za-z_$][A-Za-z0-9_$.]*(?:\([^)]*\))?\s*)+/, '').trim();
   if (!s || s.startsWith('...')) return null;
   if (kind === 'class' && /^(?:private\b|#)/.test(s)) return null;
+  let isAbstractMember = false;
   if (kind === 'class') {
-    s = s.replace(/^(?:(?:public|protected|readonly|static|abstract|override|declare|async|accessor)\s+)+/, '').trim();
+    const modMatch = /^(?:(?:public|protected|readonly|static|abstract|override|declare|async|accessor)\s+)+/.exec(s);
+    if (modMatch) {
+      isAbstractMember = /\babstract\b/.test(modMatch[0]!);
+      s = s.slice(modMatch[0]!.length).trim();
+    }
     if (s.startsWith('#')) return null;
   } else if (kind === 'interface' || kind === 'type') {
     s = s.replace(/^readonly\s+/, '').trim();
   }
   const withoutAcc = s.replace(/^(?:(?:async|get|set)\s+)+/, '').replace(/^\*\s*/, '').trim();
-  const identMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*(?:\??\s*[:(<={]|$))/.exec(withoutAcc);
-  const quotedMatch = !identMatch ? /^['"]([A-Za-z_$][A-Za-z0-9_$-]*)['"]\s*\??\s*[:(]/.exec(withoutAcc) : null;
+  const identMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*(\??)\s*(?:[:(<={]|$)/.exec(withoutAcc);
+  const quotedMatch = !identMatch ? /^['"]([A-Za-z_$][A-Za-z0-9_$-]*)['"]\s*(\??)\s*[:(]/.exec(withoutAcc) : null;
   const name = identMatch?.[1] ?? quotedMatch?.[1];
   if (!name) return null;
+  const optional = (identMatch?.[2] ?? quotedMatch?.[2] ?? '') === '?';
 
   let sig: string;
   if (kind === 'class') {
@@ -236,14 +255,21 @@ function parseTsMemberChunk(chunk: string, kind: SymbolKind): { name: string; si
   } else {
     sig = normWs(chunk);
   }
-  return { name, sig };
+  return { name, sig, optional, isAbstractMember };
 }
 
-function extractTsContainerMembers(kind: SymbolKind, snippet: string): { members: Map<string, string>; unionMembers?: Set<string> } {
+function extractTsContainerMembers(
+  kind: SymbolKind,
+  snippet: string,
+  isAbstract = false,
+): { members: Map<string, string>; requiredMembers?: Set<string>; unionMembers?: Set<string> } {
   const members = new Map<string, string>();
-  const addMember = (name: string, sig: string) => {
+  const trackRequired = kind === 'interface' || kind === 'type' || (kind === 'class' && isAbstract);
+  const requiredMembers = trackRequired ? new Set<string>() : undefined;
+  const addMember = (name: string, sig: string, required: boolean) => {
     const prev = members.get(name);
     members.set(name, prev ? prev + '\n' + sig : sig);
+    if (required && requiredMembers) requiredMembers.add(name);
   };
 
   if (kind === 'type') {
@@ -258,7 +284,7 @@ function extractTsContainerMembers(kind: SymbolKind, snippet: string): { members
       foundBlock = true;
       for (const ch of splitTopLevelBody(rhs.slice(braces.open + 1, braces.close), false)) {
         const parsed = parseTsMemberChunk(ch, 'type');
-        if (parsed) addMember(parsed.name, parsed.sig);
+        if (parsed) addMember(parsed.name, parsed.sig, !parsed.optional);
       }
       idx = braces.close + 1;
     }
@@ -270,28 +296,46 @@ function extractTsContainerMembers(kind: SymbolKind, snippet: string): { members
         if (lit) unionSet.add(lit[1]!);
       }
       if (unionSet.size > 0 && unionSet.size === parts.length) {
-        for (const u of unionSet) addMember(u, u);
+        for (const u of unionSet) addMember(u, u, false);
         return { members, unionMembers: unionSet };
       }
     }
-    return { members };
+    return { members, requiredMembers: foundBlock ? requiredMembers : undefined };
   }
 
   const searchFrom = kind === 'object' ? Math.max(0, snippet.indexOf('=')) : 0;
   const braces = findBodyBraces(snippet, searchFrom);
-  if (!braces) return { members };
+  if (!braces) return { members, requiredMembers };
   const body = snippet.slice(braces.open + 1, braces.close);
   for (const ch of splitTopLevelBody(body, kind === 'class')) {
     const parsed = parseTsMemberChunk(ch, kind);
-    if (parsed) addMember(parsed.name, parsed.sig);
+    if (parsed) {
+      const req = kind === 'class' ? parsed.isAbstractMember && !parsed.optional : !parsed.optional;
+      addMember(parsed.name, parsed.sig, req);
+    }
   }
-  return { members };
+  return { members, requiredMembers };
 }
 
-function extractRustContainerMembers(kind: SymbolKind, snippet: string): Map<string, string> {
+function hasTopLevelEquals(s: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === '<' || ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === '>' || ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === '=' && depth === 0) return true;
+  }
+  return false;
+}
+
+function extractRustContainerMembers(
+  kind: SymbolKind,
+  snippet: string,
+): { members: Map<string, string>; requiredMembers?: Set<string> } {
   const members = new Map<string, string>();
+  const requiredMembers = kind === 'trait' ? new Set<string>() : undefined;
   const braces = findBodyBraces(snippet, 0);
-  if (!braces) return members;
+  if (!braces) return { members, requiredMembers };
   const body = snippet.slice(braces.open + 1, braces.close);
   for (const raw of splitTopLevelBody(body, kind === 'trait')) {
     const s = raw.replace(/^(?:#\[[^\]]*\]\s*)+/, '').trim();
@@ -301,10 +345,14 @@ function extractRustContainerMembers(kind: SymbolKind, snippet: string): Map<str
       if (fnM) {
         const b = findBodyBraces(s, 0);
         members.set(fnM[1]!, normWs(b ? s.slice(0, b.open) : s));
+        if (!b) requiredMembers!.add(fnM[1]!);
         continue;
       }
       const tyM = /^(?:type|const)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(s);
-      if (tyM) members.set(tyM[1]!, normWs(s));
+      if (tyM) {
+        members.set(tyM[1]!, normWs(s));
+        if (!hasTopLevelEquals(s)) requiredMembers!.add(tyM[1]!);
+      }
     } else if (kind === 'struct') {
       const fM = /^(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:(.*)$/s.exec(s);
       if (fM) members.set(fM[1]!, normWs(fM[2]!));
@@ -313,7 +361,7 @@ function extractRustContainerMembers(kind: SymbolKind, snippet: string): Map<str
       if (vM) members.set(vM[1]!, normWs(s));
     }
   }
-  return members;
+  return { members, requiredMembers };
 }
 
 export function splitParamList(raw: string): string[] {
@@ -475,10 +523,12 @@ function classifyTsSnippet(name: string, snippet: string): ExportedSymbol {
     kind = 'object';
   }
 
-  const sym: ExportedSymbol = { name, kind, snippet };
+  const isAbstract = kind === 'class' && /^abstract\s+class\b/.test(head);
+  const sym: ExportedSymbol = { name, kind, snippetHash: hashSnippet(snippet), ...(isAbstract ? { isAbstract: true } : {}) };
   if (kind === 'interface' || kind === 'class' || kind === 'type' || kind === 'enum' || kind === 'object') {
-    const { members, unionMembers } = extractTsContainerMembers(kind, snippet);
+    const { members, requiredMembers, unionMembers } = extractTsContainerMembers(kind, snippet, isAbstract);
     sym.members = members;
+    if (requiredMembers) sym.requiredMembers = requiredMembers;
     if (unionMembers) sym.unionMembers = unionMembers;
   } else if (kind === 'function') {
     const sig = parseFunctionSignature(snippet, false);
@@ -493,13 +543,18 @@ function mergeExportedSymbol(map: Map<string, ExportedSymbol>, next: ExportedSym
     map.set(next.name, next);
     return;
   }
-  prev.snippet = prev.snippet + '\n' + next.snippet;
+  prev.snippetHash = hashSnippet(prev.snippetHash + '\n' + next.snippetHash);
+  if (next.isAbstract) prev.isAbstract = true;
   if (next.members) {
     if (!prev.members) prev.members = new Map();
     for (const [k, v] of next.members) {
       const existing = prev.members.get(k);
       prev.members.set(k, existing ? existing + '\n' + v : v);
     }
+  }
+  if (next.requiredMembers) {
+    if (!prev.requiredMembers) prev.requiredMembers = new Set();
+    for (const r of next.requiredMembers) prev.requiredMembers.add(r);
   }
   if (next.unionMembers) {
     if (!prev.unionMembers) prev.unionMembers = new Set();
@@ -588,9 +643,11 @@ export function extractRustPubItemMap(
     const snippet = extractBalancedSnippet(cleanSource, m.index!);
     const kind: SymbolKind =
       kw === 'fn' ? 'function' : kw === 'struct' ? 'struct' : kw === 'trait' ? 'trait' : kw === 'enum' ? 'enum' : kw === 'type' ? 'type' : 'value';
-    const sym: ExportedSymbol = { name, kind, snippet };
+    const sym: ExportedSymbol = { name, kind, snippetHash: hashSnippet(snippet) };
     if (kind === 'struct' || kind === 'trait' || kind === 'enum') {
-      sym.members = extractRustContainerMembers(kind, snippet);
+      const extracted = extractRustContainerMembers(kind, snippet);
+      sym.members = extracted.members;
+      if (extracted.requiredMembers) sym.requiredMembers = extracted.requiredMembers;
     } else if (kind === 'function') {
       const sig = parseFunctionSignature(snippet, true);
       if (sig) sym.fnSigs = [sig];
@@ -601,12 +658,16 @@ export function extractRustPubItemMap(
   for (const m of cleanSource.matchAll(pubUseRe)) {
     for (const t of expandUse(m[1]!)) {
       const leaf = t.segments[t.segments.length - 1];
-      if (leaf && !t.wildcard) mergeExportedSymbol(items, { name: leaf, kind: 'reexport', snippet: m[0]! });
+      if (leaf && !t.wildcard) mergeExportedSymbol(items, { name: leaf, kind: 'reexport', snippetHash: hashSnippet(m[0]!) });
     }
   }
   const macroRe = /#\[macro_export\]\s*macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
   for (const m of cleanSource.matchAll(macroRe)) {
-    mergeExportedSymbol(items, { name: m[1]!, kind: 'other', snippet: extractBalancedSnippet(cleanSource, m.index!) });
+    mergeExportedSymbol(items, {
+      name: m[1]!,
+      kind: 'other',
+      snippetHash: hashSnippet(extractBalancedSnippet(cleanSource, m.index!)),
+    });
   }
   return items;
 }
@@ -654,15 +715,18 @@ export function diffExportMaps(
         name: sym,
         change: 'added',
         kind: newInfo.kind,
+        ...(newInfo.isAbstract ? { isAbstract: true } : {}),
         addedMembers: new Set(),
+        addedRequiredMembers: new Set(),
         changedMembers: new Set(),
         unionHardMembers: new Set(),
         signatureBroken: false,
       });
       continue;
     }
-    if (oldInfo.snippet === newInfo.snippet) continue;
+    if (oldInfo.snippetHash === newInfo.snippetHash) continue;
     const addedMembers = new Set<string>();
+    const addedRequiredMembers = new Set<string>();
     const changedMembers = new Set<string>();
     const unionHardMembers = new Set<string>();
     if (newInfo.members && oldInfo.members) {
@@ -676,6 +740,11 @@ export function diffExportMaps(
         }
       }
     }
+    if (newInfo.requiredMembers) {
+      for (const req of newInfo.requiredMembers) {
+        if (!oldInfo.requiredMembers?.has(req)) addedRequiredMembers.add(req);
+      }
+    }
     let signatureBroken = false;
     let oldMaxArity: number | undefined;
     if (newInfo.kind === 'function' && oldInfo.kind === 'function' && oldInfo.fnSigs && newInfo.fnSigs) {
@@ -687,7 +756,9 @@ export function diffExportMaps(
       name: sym,
       change: 'modified',
       kind: newInfo.kind,
+      ...(newInfo.isAbstract ? { isAbstract: true } : {}),
       addedMembers,
+      addedRequiredMembers,
       changedMembers,
       unionHardMembers,
       signatureBroken,
@@ -707,7 +778,9 @@ export function markAllExportsAs(
       name: sym,
       change,
       kind: info.kind,
+      ...(info.isAbstract ? { isAbstract: true } : {}),
       addedMembers: new Set(),
+      addedRequiredMembers: new Set(),
       changedMembers: new Set(),
       unionHardMembers: new Set(),
       signatureBroken: false,

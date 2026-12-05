@@ -3520,7 +3520,7 @@ test('parses valid json', () => {
   }, 45_000);
 
   test('companion polish: oversized blob warning in plan, status plan_error without partial ratio, and --detect excluding scripts/**', () => {
-    // 1. Oversized blob (> 512 KiB) skipped by name-deps records a visible warning in plan output
+    // 1. Oversized blob (> 4 MiB) skipped by name-deps records a visible warning in plan output
     const bigBlob = initBaseRepo();
     writeFileRel(
       bigBlob.repo,
@@ -3535,15 +3535,15 @@ test('parses valid json', () => {
     );
     commitAll(bigBlob.repo, 'base big blob');
     git(bigBlob.repo, ['checkout', '-q', '-b', 'port/main']);
-    writeFileRel(bigBlob.repo, 'src/huge.ts', 'export const PAYLOAD = "' + 'x'.repeat(540 * 1024) + '";\n');
+    writeFileRel(bigBlob.repo, 'src/huge.ts', 'export const PAYLOAD = "' + 'x'.repeat(4150 * 1024) + '";\n');
     writeFileRel(bigBlob.repo, 'src/small.ts', 'export const SMALL = 1;\n');
-    commitAll(bigBlob.repo, 'add >512 KiB ts file and small file');
+    commitAll(bigBlob.repo, 'add >4 MiB ts file and small file');
 
     const bigPlanJson = runPort(['plan', '--json'], { cwd: bigBlob.repo, stateRoot: bigBlob.stateRoot });
     expect(bigPlanJson.status).toBe(0);
     const bigEnv = JSON.parse(bigPlanJson.stdout) as { warnings?: string[]; result: { warnings?: string[] } };
-    expect(bigEnv.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('512 KiB'))).toBe(true);
-    expect(bigEnv.result.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('512 KiB'))).toBe(true);
+    expect(bigEnv.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('4096 KiB'))).toBe(true);
+    expect(bigEnv.result.warnings?.some((w) => w.includes('src/huge.ts') && w.includes('4096 KiB'))).toBe(true);
     expect(bigPlanJson.stderr).toContain('src/huge.ts');
 
     const bigPlanText = runPort(['plan'], { cwd: bigBlob.repo, stateRoot: bigBlob.stateRoot });
@@ -3627,6 +3627,450 @@ test('parses valid json', () => {
     expect(detOnlyRes.status).toBe(0);
     expect(JSON.parse(detOnlyRes.stdout).result.config.paths.port_paths).toEqual(['scripts/**']);
   }, 45_000);
+  test('oversized SCC folder splitting breaks false directory cycles while keeping non-oversized folders grouped', () => {
+    // 1. Exact 4-file repro: dir:src/core/a and dir:src/core/b form a fake 2-folder cycle (12 lines > cap 8)
+    //    even though the file graph is acyclic (w.ts, y.ts -> x.ts, z.ts).
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/core/base.ts', 'export const BASE = 1;\n');
+    commitAll(repo.repo, 'base core file');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/core/a/w.ts', 'export function w(): number {\n  return 1;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/core/a/x.ts',
+      "import { y } from '../b/y';\nexport const x = y() + 1;\nexport const xTag = x;\n",
+    );
+    writeFileRel(repo.repo, 'src/core/b/y.ts', 'export function y(): number {\n  return 2;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/core/b/z.ts',
+      "import { w } from '../a/w';\nexport const z = w() + 2;\nexport const zTag = z;\n",
+    );
+    commitAll(repo.repo, 'trunk adds cross-folder acyclic providers and consumers');
+
+    const planText = runPort(['plan', '--trust', 'worktree', '--cap', '8'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planText.status).toBe(0);
+    expect(planText.stdout).toContain('PORT: cmd=plan status=ok');
+    expect(planText.stderr).not.toContain('PORT_SLICE_SCC_OVERSIZED');
+
+    const planJson = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planJson.status).toBe(0);
+    const plan = JSON.parse(planJson.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      slices: Array<{ id: string; members: string[]; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(plan.dep_order).toBe('static');
+    expect(plan.oversized_sccs).toEqual([]);
+    const idxOf = (f: string) => plan.slices.findIndex((s) => s.files.includes(f));
+    expect(idxOf('src/core/a/w.ts')).toBeGreaterThanOrEqual(0);
+    expect(idxOf('src/core/b/y.ts')).toBeGreaterThanOrEqual(0);
+    expect(idxOf('src/core/a/w.ts')).toBeLessThan(idxOf('src/core/b/z.ts'));
+    expect(idxOf('src/core/b/y.ts')).toBeLessThan(idxOf('src/core/a/x.ts'));
+    expect(idxOf('src/core/a/w.ts')).toBeLessThan(idxOf('src/core/a/x.ts'));
+    expect(idxOf('src/core/b/y.ts')).toBeLessThan(idxOf('src/core/b/z.ts'));
+
+    // 2. Non-oversized sibling directory stays grouped as dir:src/util, intra-dir edge x->w is preserved, and status succeeds
+    writeFileRel(repo.repo, 'src/util/u1.ts', 'export const U1 = 1;\n');
+    writeFileRel(repo.repo, 'src/util/u2.ts', 'export const U2 = 2;\n');
+    writeFileRel(
+      repo.repo,
+      'src/core/a/x.ts',
+      "import { y } from '../b/y';\nimport { w } from './w';\nexport const x = y() + w();\n",
+    );
+    commitAll(repo.repo, 'add sibling util folder and intra-dir import');
+
+    const planWithUtil = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(planWithUtil.status).toBe(0);
+    const utilRes = JSON.parse(planWithUtil.stdout).result as {
+      oversized_sccs: unknown[];
+      slices: Array<{ members: string[]; files: string[] }>;
+    };
+    expect(utilRes.oversized_sccs).toEqual([]);
+    expect(utilRes.slices.some((s) => s.members.includes('dir:src/util'))).toBe(true);
+    const idx2 = (f: string) => utilRes.slices.findIndex((s) => s.files.includes(f));
+    expect(idx2('src/core/a/w.ts')).toBeLessThan(idx2('src/core/a/x.ts'));
+    expect(idx2('src/core/b/y.ts')).toBeLessThan(idx2('src/core/a/x.ts'));
+
+    const stJson = runPort(['status', '--trust', 'worktree', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(stJson.status).toBe(0);
+    const st = JSON.parse(stJson.stdout).result as { slices_planned: number | null; plan_error?: string };
+    expect(st.plan_error).toBeUndefined();
+    expect(st.slices_planned).toBeGreaterThan(0);
+  }, 45_000);
+
+  test('required-member heritage coupling across unchanged bridges, positive/optional controls, >600 KiB blobs, and Rust traits', () => {
+    // 1. Exact 3-file repro: src/members.ts gains required b(): void, src/engine.ts is UNCHANGED, src/zimpl.ts implements Engine
+    const repo = initBaseRepo();
+    writeFileRel(repo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/engine.ts',
+      "import type { M } from './members';\nexport interface Engine extends M {}\n",
+    );
+    writeFileRel(
+      repo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n}\n",
+    );
+    commitAll(repo.repo, 'base interface, unchanged bridge, and impl');
+    git(repo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      repo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(repo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n  b(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n  b(): void {}\n}\n",
+    );
+    commitAll(repo.repo, 'trunk adds required member b() to M and Impl');
+
+    const reqPlan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(reqPlan.status).toBe(0);
+    const reqRes = JSON.parse(reqPlan.stdout).result as {
+      dep_order: string;
+      oversized_sccs: unknown[];
+      warnings?: string[];
+      slices: Array<{ id: string; files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(reqRes.dep_order).toBe('static');
+    expect(reqRes.oversized_sccs).toEqual([]);
+    const zIdx = reqRes.slices.findIndex((s) => s.files.includes('src/zimpl.ts'));
+    const mIdx = reqRes.slices.findIndex((s) => s.files.includes('src/members.ts'));
+    expect(zIdx).toBeGreaterThanOrEqual(0);
+    expect(mIdx).toBeGreaterThanOrEqual(0);
+    expect(zIdx).toBeLessThanOrEqual(mIdx);
+    expect(zIdx).toBe(0);
+    expect(mIdx).toBe(1);
+    expect(reqRes.slices[mIdx]!.depends_on_slices).toContain(reqRes.slices[zIdx]!.id);
+
+    // 2. Positive control: zimpl.ts ALSO imports a newly added exported type from members.ts -> both land in the same slice
+    writeFileRel(
+      repo.repo,
+      'src/members.ts',
+      'export interface BSpec {\n  ok: boolean;\n}\nexport interface M {\n  a(): void;\n  b(spec: BSpec): void;\n}\n',
+    );
+    writeFileRel(
+      repo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nimport type { BSpec } from './members';\nexport class Impl implements Engine {\n  a(): void {}\n  b(spec: BSpec): void { void spec; }\n}\n",
+    );
+    writeFileRel(repo.repo, 'src/other.ts', 'export const O1 = 1;\nexport const O2 = 2;\nexport const O3 = 3;\n');
+    commitAll(repo.repo, 'positive control: zimpl uses new BSpec type from members');
+
+    // Total 9 lines > cap 6 subdivides dir:src into 3 file units; mutual hard edges couple members.ts + zimpl.ts (6 lines) into one slice
+    const togetherPlan = runPort(['plan', '--trust', 'worktree', '--cap', '6', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(togetherPlan.status).toBe(0);
+    const togetherRes = JSON.parse(togetherPlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(togetherRes.dep_order).toBe('static');
+    expect(togetherRes.slices.length).toBe(2);
+    const sameSlice = togetherRes.slices.find(
+      (s) => s.files.includes('src/members.ts') && s.files.includes('src/zimpl.ts'),
+    );
+    expect(sameSlice).toBeDefined();
+
+    // And at cap 4 (< combined 6 lines), the mutual hard cycle surfaces explicitly as PORT_SLICE_SCC_OVERSIZED
+    const tightTogether = runPort(['plan', '--trust', 'worktree', '--cap', '4', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(tightTogether.status).toBe(1);
+    const tightErr = JSON.parse(tightTogether.stdout) as {
+      error: { code: string };
+      result: { oversized_sccs: Array<{ members: string[] }> };
+    };
+    expect(tightErr.error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(tightErr.result.oversized_sccs[0]!.members).toEqual(['file:src/members.ts', 'file:src/zimpl.ts']);
+
+    // 3. Optional-member negative control: b?(): void does NOT force members.ts -> zimpl.ts
+    fs.rmSync(path.join(repo.repo, 'src/other.ts'));
+    writeFileRel(repo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n  b?(): void;\n}\n');
+    writeFileRel(
+      repo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n  b(): void {}\n}\n",
+    );
+    commitAll(repo.repo, 'optional member negative control');
+
+    const optPlan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: repo.repo,
+      stateRoot: repo.stateRoot,
+    });
+    expect(optPlan.status).toBe(0);
+    const optRes = JSON.parse(optPlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[]; depends_on_slices: string[] }>;
+    };
+    expect(optRes.dep_order).toBe('none');
+    expect(optRes.slices[0]!.files).toEqual(['src/members.ts']);
+    expect(optRes.slices[1]!.files).toEqual(['src/zimpl.ts']);
+    expect(optRes.slices[1]!.depends_on_slices).toEqual([]);
+
+    // 4. Large-blob control: >600 KiB TypeScript file containing implements Engine is NOT skipped (zero skip warning!)
+    const bigRepo = initBaseRepo();
+    const bigPad = 'export const PAD = "' + 'p'.repeat(650 * 1024) + '";\n';
+    writeFileRel(bigRepo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n}\n');
+    writeFileRel(
+      bigRepo.repo,
+      'src/engine.ts',
+      "import type { M } from './members';\nexport interface Engine extends M {}\n",
+    );
+    writeFileRel(
+      bigRepo.repo,
+      'src/zimpl.ts',
+      bigPad + "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n}\n",
+    );
+    commitAll(bigRepo.repo, 'base >600 KiB impl');
+    git(bigRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      bigRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(bigRepo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n  b(): void;\n}\n');
+    writeFileRel(
+      bigRepo.repo,
+      'src/zimpl.ts',
+      bigPad +
+        "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n  b(): void {}\n}\n",
+    );
+    commitAll(bigRepo.repo, 'trunk adds required b() with >600 KiB impl');
+
+    const bigImplPlan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: bigRepo.repo,
+      stateRoot: bigRepo.stateRoot,
+    });
+    expect(bigImplPlan.status).toBe(0);
+    const bigImplEnv = JSON.parse(bigImplPlan.stdout) as {
+      warnings?: string[];
+      result: {
+        dep_order: string;
+        warnings?: string[];
+        slices: Array<{ files: string[]; depends_on_slices: string[] }>;
+      };
+    };
+    expect(bigImplEnv.warnings ?? []).toEqual([]);
+    expect(bigImplEnv.result.warnings ?? []).toEqual([]);
+    expect(bigImplEnv.result.dep_order).toBe('static');
+    expect(bigImplEnv.result.slices[0]!.files).toEqual(['src/zimpl.ts']);
+    expect(bigImplEnv.result.slices[1]!.files).toEqual(['src/members.ts']);
+
+    // 5. Barrel re-export + Rust required vs defaulted trait method controls
+    const barrelRepo = initBaseRepo();
+    writeFileRel(barrelRepo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n}\n');
+    writeFileRel(barrelRepo.repo, 'src/index.ts', "export * from './members';\n");
+    writeFileRel(
+      barrelRepo.repo,
+      'src/engine.ts',
+      "import type { M } from './index';\nexport interface Engine extends M {}\n",
+    );
+    writeFileRel(
+      barrelRepo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n}\n",
+    );
+    commitAll(barrelRepo.repo, 'base barrel re-export');
+    git(barrelRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      barrelRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(barrelRepo.repo, 'src/members.ts', 'export interface M {\n  a(): void;\n  b(): void;\n}\n');
+    writeFileRel(
+      barrelRepo.repo,
+      'src/zimpl.ts',
+      "import type { Engine } from './engine';\nexport class Impl implements Engine {\n  a(): void {}\n  b(): void {}\n}\n",
+    );
+    commitAll(barrelRepo.repo, 'trunk adds required b() through unchanged barrel + bridge');
+
+    const barrelPlan = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: barrelRepo.repo,
+      stateRoot: barrelRepo.stateRoot,
+    });
+    expect(barrelPlan.status).toBe(0);
+    const barrelRes = JSON.parse(barrelPlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(barrelRes.dep_order).toBe('static');
+    expect(barrelRes.slices[0]!.files).toEqual(['src/zimpl.ts']);
+    expect(barrelRes.slices[1]!.files).toEqual(['src/members.ts']);
+
+    const rustRepo = initBaseRepo();
+    writeFileRel(rustRepo.repo, 'src/lib.rs', 'pub mod traits;\npub mod zimpl;\n');
+    writeFileRel(rustRepo.repo, 'src/traits.rs', 'pub trait Engine {\n  fn a(&self);\n}\n');
+    writeFileRel(
+      rustRepo.repo,
+      'src/zimpl.rs',
+      'use crate::traits::Engine;\npub struct Impl;\nimpl Engine for Impl {\n  fn a(&self) {}\n}\n',
+    );
+    commitAll(rustRepo.repo, 'base rust trait');
+    git(rustRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      rustRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(rustRepo.repo, 'src/traits.rs', 'pub trait Engine {\n  fn a(&self);\n  fn b(&self);\n}\n');
+    writeFileRel(
+      rustRepo.repo,
+      'src/zimpl.rs',
+      'use crate::traits::Engine;\npub struct Impl;\nimpl Engine for Impl {\n  fn a(&self) {}\n  fn b(&self) {}\n}\n',
+    );
+    commitAll(rustRepo.repo, 'trunk adds required rust trait method');
+
+    const rustReq = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: rustRepo.repo,
+      stateRoot: rustRepo.stateRoot,
+    });
+    expect(rustReq.status).toBe(0);
+    const rustReqRes = JSON.parse(rustReq.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(rustReqRes.dep_order).toBe('static');
+    expect(rustReqRes.slices[0]!.files).toEqual(['src/zimpl.rs']);
+    expect(rustReqRes.slices[1]!.files).toEqual(['src/traits.rs']);
+
+    // Defaulted Rust trait method does NOT force traits.rs -> zimpl.rs
+    writeFileRel(
+      rustRepo.repo,
+      'src/traits.rs',
+      'pub trait Engine {\n  fn a(&self);\n  fn opt(&self) {}\n}\n',
+    );
+    writeFileRel(
+      rustRepo.repo,
+      'src/zimpl.rs',
+      'use crate::traits::Engine;\npub struct Impl;\nimpl Engine for Impl {\n  fn a(&self) {}\n  fn opt(&self) {}\n}\n',
+    );
+    commitAll(rustRepo.repo, 'trunk adds defaulted rust trait method');
+
+    const rustOpt = runPort(['plan', '--trust', 'worktree', '--cap', '1', '--json'], {
+      cwd: rustRepo.repo,
+      stateRoot: rustRepo.stateRoot,
+    });
+    expect(rustOpt.status).toBe(0);
+    const rustOptRes = JSON.parse(rustOpt.stdout).result as {
+      slices: Array<{ files: string[] }>;
+    };
+    expect(rustOptRes.slices[0]!.files).toEqual(['src/traits.rs']);
+    expect(rustOptRes.slices[1]!.files).toEqual(['src/zimpl.rs']);
+
+    // 6. Abstract class gaining required abstract member through unchanged abstract bridge + single-line assignment-heavy consumer
+    const absRepo = initBaseRepo();
+    writeFileRel(absRepo.repo, 'src/base.ts', 'export abstract class Base {\n  abstract a(): void;\n}\n');
+    writeFileRel(
+      absRepo.repo,
+      'src/mid.ts',
+      "import { Base } from './base';\nexport abstract class Mid extends Base {}\n",
+    );
+    writeFileRel(
+      absRepo.repo,
+      'src/zsub.ts',
+      "import { Mid } from './mid';\nexport class Sub extends Mid {\n  a(): void {}\n}\n",
+    );
+    commitAll(absRepo.repo, 'base abstract class');
+    git(absRepo.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(
+      absRepo.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+      }),
+    );
+    writeFileRel(
+      absRepo.repo,
+      'src/base.ts',
+      'export abstract class Base {\n  abstract a(): void;\n  abstract b(): void;\n  abstract c(): void;\n}\n',
+    );
+    const longAssignLine = Array.from({ length: 2000 }, (_, i) => `v${i}=1`).join(',');
+    writeFileRel(
+      absRepo.repo,
+      'src/zsub.ts',
+      `import { Mid } from './mid';\nexport class Sub extends Mid {\n  a(): void {}\n  b(): void {}\n  c(): void {}\n}\n`,
+    );
+    writeFileRel(
+      absRepo.repo,
+      'src/min.ts',
+      `import type { Base } from './base';\nexport function touch(raw: unknown): void { const ${longAssignLine}; const inst = raw as Base; inst.b(); void v0; }\n`,
+    );
+    commitAll(absRepo.repo, 'trunk adds abstract b() and assignment-heavy consumer');
+
+    const absPlan = runPort(['plan', '--trust', 'worktree', '--cap', '2', '--json'], {
+      cwd: absRepo.repo,
+      stateRoot: absRepo.stateRoot,
+    });
+    expect(absPlan.status).toBe(0);
+    const absRes = JSON.parse(absPlan.stdout).result as {
+      dep_order: string;
+      slices: Array<{ files: string[] }>;
+    };
+    expect(absRes.dep_order).toBe('static');
+    const subIdx = absRes.slices.findIndex((s) => s.files.includes('src/zsub.ts'));
+    const baseIdx = absRes.slices.findIndex((s) => s.files.includes('src/base.ts'));
+    const minIdx = absRes.slices.findIndex((s) => s.files.includes('src/min.ts'));
+    expect(subIdx).toBeLessThan(baseIdx);
+    expect(baseIdx).toBeLessThan(minIdx);
+  }, 45_000);
 });
+
 
 
