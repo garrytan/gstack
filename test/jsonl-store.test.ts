@@ -210,7 +210,8 @@ describe("appendJsonl tail-newline boundary and concurrency", () => {
       const mk = spawnSync("mkfifo", [fifo], { timeout: 5_000 });
       expect(mk.status).toBe(0);
 
-      // Without any reader attached, appendJsonl must NOT return success and discard bytes.
+      // Without any reader attached, appendJsonl must block waiting for a reader
+      // (timed out by spawnSync) rather than throwing immediately or returning 0.
       const blocked = spawnSync(
         process.execPath,
         [
@@ -221,9 +222,12 @@ describe("appendJsonl tail-newline boundary and concurrency", () => {
         ],
         { timeout: 300, encoding: "utf-8" },
       );
-      expect(blocked.status).not.toBe(0);
+      expect(blocked.status).toBeNull();
+      expect(blocked.stderr).toBe("");
+      const errCode = (blocked.error as NodeJS.ErrnoException | undefined)?.code;
+      expect(blocked.signal === "SIGTERM" || errCode === "ETIMEDOUT").toBe(true);
 
-      // With a reader attached, the record is delivered cleanly.
+      // With a reader attached, the record is delivered cleanly and both children are reaped.
       const reader = Bun.spawn(["cat", fifo], { stdout: "pipe", stderr: "pipe" });
       const writer = Bun.spawn(
         [
@@ -235,14 +239,23 @@ describe("appendJsonl tail-newline boundary and concurrency", () => {
         ],
         { stdout: "pipe", stderr: "pipe" },
       );
-      const [wCode, rCode, delivered] = await Promise.all([
-        writer.exited,
-        reader.exited,
-        new Response(reader.stdout).text(),
-      ]);
-      expect(wCode).toBe(0);
-      expect(rCode).toBe(0);
-      expect(delivered).toBe(JSON.stringify({ id: 42 }) + "\n");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("FIFO delivery timed out")), 5_000);
+        });
+        const [wCode, rCode, delivered] = await Promise.race([
+          Promise.all([writer.exited, reader.exited, new Response(reader.stdout).text()]),
+          timeout,
+        ]);
+        expect(wCode).toBe(0);
+        expect(rCode).toBe(0);
+        expect(delivered).toBe(JSON.stringify({ id: 42 }) + "\n");
+      } finally {
+        if (timer) clearTimeout(timer);
+        try { reader.kill(); } catch {}
+        try { writer.kill(); } catch {}
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

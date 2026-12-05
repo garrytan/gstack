@@ -110,6 +110,7 @@ recorded_remote_url() {
 # Lowercased host from a git remote URL (https://, ssh://, or SCP-style user@host:path).
 remote_url_host() {
   local u="$1" rest host=""
+  u="${u%%[?#]*}"
   case "$u" in
     *://*)
       rest="${u#*://}"
@@ -125,13 +126,16 @@ remote_url_host() {
   printf '%s' "$host" | tr '[:upper:]' '[:lower:]'
 }
 
-# Normalized "<owner>/<repo>" from an exact github.com remote URL, or empty if
-# the URL targets another host/alias or does not carry both segments.
+# Normalized "<owner>/<repo>" from a github.com (or ssh.github.com) remote URL,
+# or empty if the URL targets another host/alias or does not carry both segments.
 recorded_github_owner_repo() {
   local url path_part
   url=$(recorded_remote_url)
   [ -n "$url" ] || return 0
-  [ "$(remote_url_host "$url")" = "github.com" ] || return 0
+  case "$(remote_url_host "$url")" in
+    github.com|ssh.github.com) ;;
+    *) return 0 ;;
+  esac
   url="${url%%[?#]*}"
   while [ "${url%/}" != "$url" ]; do
     url="${url%/}"
@@ -310,7 +314,7 @@ detect_host() {
   url=$(recorded_remote_url)
   host=$(remote_url_host "$url")
   case "$host" in
-    github.com)
+    github.com|ssh.github.com)
       echo "github"
       ;;
     *gitlab*)
@@ -351,11 +355,13 @@ if ! journal_done "gh_repo_renamed"; then
   case "$HOST" in
     github)
       RECORDED_NAME=$(recorded_repo_name)
-      # A repo with a user-chosen name is not the default gstack-brain-$USER
-      # target. Attempting to rename the guessed default name can never succeed
-      # and would leave this migration exiting 1 on every future ./setup run.
-      if [ -n "$RECORDED_NAME" ] \
-          && [ "$(printf '%s' "$RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
+      # Require a parsed owner/repo from the validated GitHub URL before calling
+      # gh so malformed URLs never guess and rename an unrelated repository, and
+      # skip the rename when the user chose a custom name instead of the default.
+      if [ -z "$RECORDED_NAME" ]; then
+        printf '    could not determine repo name from remote URL: skipping rename\n' >&2
+        mark_done "gh_repo_renamed"
+      elif [ "$(printf '%s' "$RECORDED_NAME" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$OLD_REPO_NAME" | tr '[:upper:]' '[:lower:]')" ]; then
         printf '    remote names %s, not %s: nothing to rename\n' "$RECORDED_NAME" "$OLD_REPO_NAME" >&2
         mark_done "gh_repo_renamed"
       elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then

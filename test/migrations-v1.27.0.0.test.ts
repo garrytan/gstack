@@ -387,6 +387,7 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
     'https://github.com/testuser/my-notes.git/',
     'git@github.com:testuser/my-notes.git',
     'ssh://git@github.com:22/testuser/my-notes.git',
+    'ssh://git@ssh.github.com:443/testuser/my-notes.git',
     'https://github.com/testuser/gstack-brain-testuser-v2',
   ]) {
     test(`${url}: skips impossible rename, completes migration, keeps remote URL`, () => {
@@ -459,6 +460,10 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
       'ssh://git@github.com:22/testuser/gstack-brain-testuser.git',
       'ssh://git@github.com:22/testuser/gstack-artifacts-testuser.git',
     ],
+    [
+      'ssh://git@ssh.github.com:443/testuser/gstack-brain-testuser.git',
+      'ssh://git@ssh.github.com:443/testuser/gstack-artifacts-testuser.git',
+    ],
   ] as const) {
     test(`default repo name (${url}) still renames and rewrites remote URL`, () => {
       makeFakeGh({});
@@ -474,6 +479,8 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
   for (const url of [
     'https://github.com.enterprise.example/testuser/gstack-brain-testuser',
     'https://evil.example/github.com/testuser/gstack-brain-testuser',
+    'https://mirror.example?upstream=git@github.com:testuser/gstack-brain-testuser',
+    'https://mirror.example#git@github.com:testuser/gstack-brain-testuser',
     'git@github.com-work:testuser/gstack-brain-testuser.git',
     'git@github.com-work:testuser/my-notes.git',
   ]) {
@@ -488,6 +495,16 @@ describe('v1.27.0.0 migration — custom brain repo names', () => {
       expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
     });
   }
+
+  test('malformed github.com URL without repo segment skips rename and never invokes gh', () => {
+    makeFakeGh({});
+    fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), 'https://github.com/testuser\n');
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('could not determine repo name');
+    expect(ghCalls()).toBe('');
+    expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+  });
 
   test('interrupted run between step 1 and step 2 still rewrites mixed-case default remote URL', () => {
     fs.mkdirSync(migrations(), { recursive: true });
