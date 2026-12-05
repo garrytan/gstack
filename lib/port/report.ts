@@ -191,6 +191,9 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
   const lines: string[] = [
     `Port Plan (${res.slices.length} slice${res.slices.length === 1 ? '' : 's'}, ${res.total_source_lines} source lines, ${res.total_excluded_lines} excluded, cap=${res.cap_source_lines}, mode=${res.line_count_mode}, dep_order=${res.dep_order})`,
     `Merge-base: ${res.merge_base.slice(0, 12)} | Base ancestor of trunk: ${res.base_is_ancestor_of_trunk ? 'yes' : 'no'}`,
+    ...(res.base_is_ancestor_of_trunk
+      ? []
+      : ['WARNING: base is not an ancestor of trunk. This plan covers merge-base..trunk only; run `gstack-port sync` so trunk contains base before landing slices.']),
     '',
     '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On |',
     '|---:|---|---|---:|---|---|---|',

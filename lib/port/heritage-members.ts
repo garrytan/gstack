@@ -128,6 +128,45 @@ function propagateInheritedMembers(
   return state;
 }
 
+function propNameMatchesType(prop: string, typeName: string): boolean {
+  const p = prop.replace(/^_+/, '').toLowerCase();
+  const t = typeName.toLowerCase();
+  return p.length >= 3 && (t === p || t.endsWith(p) || t.startsWith(p) || (t.length >= 3 && p.endsWith(t)));
+}
+
+/** `ctx.engine.b()`: the caller never imports the type that declares `b`, so match the property to the type by its declared type or name. */
+function resolveChainedMemberEdges(
+  inheritedBySymKey: ReadonlyMap<string, Map<string, InheritedMemberBundle>>,
+  memberChains: { byFile: ReadonlyMap<string, ReadonlySet<string>>; propTypes: ReadonlyMap<string, ReadonlySet<string>> },
+  fileHardEdges: ReadonlyMap<string, Set<string>>,
+  addHardFileEdge: (fromFile: string, toFile: string) => void,
+): void {
+  const origins = new Map<string, Array<{ sym: string; originFile: string }>>();
+  for (const [key, byOrigin] of inheritedBySymKey) {
+    const sym = key.slice(key.indexOf('\0') + 1);
+    for (const [originFile, bundle] of byOrigin) {
+      for (const member of [...bundle.addedMembers, ...bundle.changedMembers]) {
+        const list = origins.get(member);
+        if (list) list.push({ sym, originFile });
+        else origins.set(member, [{ sym, originFile }]);
+      }
+    }
+  }
+  if (origins.size === 0) return;
+  for (const [caller, chains] of memberChains.byFile) {
+    for (const chain of chains) {
+      const sep = chain.indexOf('\0');
+      const hits = origins.get(chain.slice(sep + 1));
+      if (!hits) continue;
+      const prop = chain.slice(0, sep);
+      for (const { sym, originFile } of hits) {
+        if (originFile === caller || fileHardEdges.get(caller)?.has(originFile)) continue;
+        if (memberChains.propTypes.get(prop)?.has(sym) || propNameMatchesType(prop, sym)) addHardFileEdge(caller, originFile);
+      }
+    }
+  }
+}
+
 interface PendingInheritedCheck {
   localName: string;
   originFile: string;
@@ -142,6 +181,7 @@ export function resolveTsInheritedMemberCallerEdges(opts: {
   changedTsFiles: readonly string[];
   changedExportsByFile: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
   tsImportsByFile: ReadonlyMap<string, TsNamedImport[]>;
+  memberChains?: { byFile: ReadonlyMap<string, ReadonlySet<string>>; propTypes: ReadonlyMap<string, ReadonlySet<string>> };
   tsHeritageByFile: Map<string, TsFileHeritage>;
   memberReverseGraph: ReadonlyMap<string, ReadonlySet<string>>;
   resolveWithBarrels: (startFile: string, startExport: string) => string[];
@@ -172,6 +212,7 @@ export function resolveTsInheritedMemberCallerEdges(opts: {
   const seeds = collectMemberSeeds(changedExportsByFile, tsHeritageByFile);
   if (seeds.size === 0) return;
   const inheritedBySymKey = propagateInheritedMembers(seeds, memberReverseGraph);
+  if (opts.memberChains) resolveChainedMemberEdges(inheritedBySymKey, opts.memberChains, fileHardEdges, addHardFileEdge);
 
   const symsByFile = new Map<string, Set<string>>();
   for (const key of inheritedBySymKey.keys()) {

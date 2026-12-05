@@ -26,6 +26,7 @@ export interface TsNamedImport {
   isNamespace: boolean;
   namespaceAlias?: string;
   isReExport: boolean;
+  isInline?: boolean;
 }
 
 function parseNamedBindings(clause: string): TsImportedBinding[] {
@@ -91,13 +92,48 @@ export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
     }
     out.push({ specifier: m[2]!, bindings, isDefault: false, isNamespace: false, isReExport: false });
   }
+  const inlineRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*))?/g;
+  for (const m of cleanSource.matchAll(inlineRe)) {
+    const member = m[2] && m[2] !== 'then' && m[2] !== 'catch' ? m[2] : undefined;
+    out.push({
+      specifier: m[1]!,
+      bindings: member ? [{ imported: member, localName: member }] : [],
+      isDefault: false,
+      isNamespace: !member,
+      isReExport: false,
+      isInline: true,
+    });
+  }
   return out;
 }
 
-export function collectReceiversForSymbol(
-  cleanSource: string,
-  localName: string,
-): { typeNames: Set<string>; receivers: Set<string>; returningFns: Set<string> } {
+type ReceiverInfo = { typeNames: Set<string>; receivers: Set<string>; returningFns: Set<string> };
+const sourceScanCache: { source: string | null; tokens: Set<string>; receivers: Map<string, ReceiverInfo> } = {
+  source: null,
+  tokens: new Set(),
+  receivers: new Map(),
+};
+
+function scanCacheFor(cleanSource: string): typeof sourceScanCache {
+  if (sourceScanCache.source !== cleanSource) {
+    sourceScanCache.source = cleanSource;
+    sourceScanCache.tokens = new Set(cleanSource.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []);
+    sourceScanCache.receivers = new Map();
+  }
+  return sourceScanCache;
+}
+
+export function collectReceiversForSymbol(cleanSource: string, localName: string): ReceiverInfo {
+  const cache = scanCacheFor(cleanSource).receivers;
+  let hit = cache.get(localName);
+  if (!hit) {
+    hit = scanReceiversForSymbol(cleanSource, localName);
+    cache.set(localName, hit);
+  }
+  return hit;
+}
+
+function scanReceiversForSymbol(cleanSource: string, localName: string): ReceiverInfo {
   const typeNames = new Set<string>([localName]);
   const escLocal = escapeRegExp(localName);
   const aliasRe = new RegExp(
@@ -189,11 +225,20 @@ function findPrecedingObjectBody(source: string, idx: number): string | null {
 export function importerReferencesAnyMember(
   cleanSource: string,
   localName: string,
-  hardMembers: ReadonlySet<string>,
+  allHardMembers: ReadonlySet<string>,
   _changedMembers: ReadonlySet<string>,
   unionHardMembers: ReadonlySet<string>,
 ): boolean {
-  if (hardMembers.size === 0) return false;
+  if (allHardMembers.size === 0) return false;
+  const tokens = scanCacheFor(cleanSource).tokens;
+  const hardMembers = new Set<string>();
+  for (const m of allHardMembers) if (m === 'constructor' || tokens.has(m)) hardMembers.add(m);
+  if (hardMembers.size === 0) {
+    let unionHit = false;
+    for (const u of unionHardMembers) if (cleanSource.includes(u)) { unionHit = true; break; }
+    if (!unionHit) return false;
+    hardMembers.add('\u0000');
+  }
   const { typeNames, receivers, returningFns } = collectReceiversForSymbol(cleanSource, localName);
   const memberAlt = [...hardMembers].map(escapeRegExp).join('|');
   const recvAlt = [...receivers].map(escapeRegExp).join('|');
@@ -235,7 +280,7 @@ export function importerReferencesAnyMember(
   }
 
   const utilRe = new RegExp(
-    `(?:Pick|Omit|Extract|Exclude)\\s*<[^>;\\n]{0,200}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])[^>;\\n]{0,200}['"](?:${memberAlt})['"]`,
+    `(?:Pick|Omit|Extract|Exclude)\\s*<[^>;]{0,200}(?<![A-Za-z0-9_$])(?:${typeAlt})(?![A-Za-z0-9_$])[^>;]{0,200}['"](?:${memberAlt})['"]`,
   );
   if (utilRe.test(cleanSource)) return true;
 
@@ -267,6 +312,19 @@ export function importerReferencesAnyMember(
   for (const m of cleanSource.matchAll(asLitRe)) {
     const body = findPrecedingObjectBody(cleanSource, m.index!);
     if (body && litKeyRe.test(body)) return true;
+  }
+
+  const keyofRe = new RegExp(`\\bkeyof\\s+(?:${typeAlt})(?![A-Za-z0-9_$])`, 'g');
+  for (const m of cleanSource.matchAll(keyofRe)) {
+    const before = cleanSource.slice(Math.max(0, m.index! - 160), m.index!);
+    if (/\b(?:as|satisfies)\s+[^;{}=]*$/.test(before)) {
+      const body = findPrecedingObjectBody(cleanSource, m.index! - (/\b(?:as|satisfies)\s+[^;{}=]*$/.exec(before)![0].length));
+      if (body && litKeyRe.test(body)) return true;
+    }
+    const assign = /^[^;{}=]{0,200}=\s*\{/.exec(cleanSource.slice(m.index!, m.index! + 260));
+    if (!assign) continue;
+    const b = findBodyBraces(cleanSource, m.index! + assign[0].length - 1);
+    if (b && litKeyRe.test(cleanSource.slice(b.open + 1, b.close))) return true;
   }
 
   if (unionHardMembers.size > 0) {

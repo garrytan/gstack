@@ -166,7 +166,19 @@ function extractTestStem(testFile: string): string {
   return normalizeTokenStem(stripped);
 }
 
+const sourceStemCache = new Map<string, string[]>();
+
 function extractSourceStems(sourceFile: string): string[] {
+  let hit = sourceStemCache.get(sourceFile);
+  if (!hit) {
+    if (sourceStemCache.size > 50_000) sourceStemCache.clear();
+    hit = computeSourceStems(sourceFile);
+    sourceStemCache.set(sourceFile, hit);
+  }
+  return hit;
+}
+
+function computeSourceStems(sourceFile: string): string[] {
   const norm = sourceFile.replace(/\\/g, '/');
   const ext = path.posix.extname(norm);
   const base = path.posix.basename(norm, ext).toLowerCase();
@@ -433,6 +445,7 @@ export function associateTestsToTargets(opts: {
 export interface FloatingTestMeta {
   path: string;
   oldPath?: string;
+  oldOid?: string;
   status: string;
   lines: number;
 }

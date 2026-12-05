@@ -22,6 +22,7 @@ import {
   type RustResolvedUse,
   type TsNamedImport,
 } from './name-deps-match';
+import { collectRemovedExportEdges, recordMemberChains, summarizeBaseImports, type BaseImportUse } from './name-deps-removed';
 import { resolveObjectSpreadEdges } from './name-deps-spread';
 import {
   diffExportMaps,
@@ -31,6 +32,7 @@ import {
   type ChangedSymbolInfo,
   type ExportedSymbol,
 } from './name-deps-symbols';
+import { mapFilesToUnits, projectFileToUnitMaps } from './plan-scc';
 import { PortError, type GitDiffEntry, type SliceUnit, type TreeEntry } from './types';
 
 export const DEFAULT_MAX_BLOB_BYTES = 4 * 1024 * 1024;
@@ -267,6 +269,8 @@ export interface NameLevelDiffEdgesResult {
   fileSoftEdges: Map<string, Set<string>>;
   changedExportsByFile?: Map<string, Map<string, ChangedSymbolInfo>>;
   newFiles?: Set<string>;
+  removedExportsByFile?: Map<string, Map<string, Set<string>>>;
+  removedNamesByFile?: Map<string, Set<string>>;
   warnings: string[];
 }
 
@@ -423,6 +427,9 @@ interface ChangedMetadata {
   changedTsFiles: string[];
   changedRustFiles: string[];
   oversizedOids: Map<string, number>;
+  baseImportsByFile: Map<string, BaseImportUse[]>;
+  removedNamesByFile: Map<string, Set<string>>;
+  memberChains: { byFile: Map<string, Set<string>>; propTypes: Map<string, Set<string>> };
 }
 
 function collectChangedFileMetadata(opts: {
@@ -460,6 +467,9 @@ function collectChangedFileMetadata(opts: {
   }
 
   const oldExportsByFile = new Map<string, Map<string, ExportedSymbol>>();
+  const baseImportsByFile = new Map<string, BaseImportUse[]>();
+  const removedNamesByFile = new Map<string, Set<string>>();
+  const memberChains = { byFile: new Map<string, Set<string>>(), propTypes: new Map<string, Set<string>>() };
   forEachTextBlobBounded(
     repoRoot,
     oldOids,
@@ -469,6 +479,7 @@ function collectChangedFileMetadata(opts: {
         const isRust = RUST_EXT_RE.test(e.path);
         const cleanOld = stripCodeComments(raw, isRust ? 'rust' : 'ts');
         oldExportsByFile.set(e.path, isRust ? extractRustPubItemMap(cleanOld, expandRust) : extractTsExportMap(cleanOld));
+        if (!isRust) baseImportsByFile.set(e.path, summarizeBaseImports(cleanOld));
       }
     },
     onOversized,
@@ -507,6 +518,8 @@ function collectChangedFileMetadata(opts: {
             );
           } else {
             const changed = diffExportMaps(oldMap, newMap);
+            const removed = isRust ? [] : [...oldMap.keys()].filter((k) => !newMap.has(k));
+            if (removed.length > 0) removedNamesByFile.set(e.path, new Set(removed));
             if (changed.size > 0) {
               changedExportsByFile.set(e.path, changed);
               recordRequiredAdditions(e.path, isRust, changed, gainedRequiredTs, gainedRequiredRust);
@@ -520,6 +533,7 @@ function collectChangedFileMetadata(opts: {
         } else {
           changedTsFiles.push(e.path);
           tsImportsByFile.set(e.path, extractTsNamedImports(cleanNew));
+          recordMemberChains(cleanNew, e.path, memberChains.byFile, memberChains.propTypes);
           tsHeritageByFile.set(e.path, extractTsFileHeritage(cleanNew, e.path, treePaths, resolveTsSpecifier));
         }
       }
@@ -540,6 +554,9 @@ function collectChangedFileMetadata(opts: {
     changedTsFiles,
     changedRustFiles,
     oversizedOids,
+    baseImportsByFile,
+    removedNamesByFile,
+    memberChains,
   };
 }
 
@@ -640,10 +657,8 @@ export function extractNameLevelDiffEdges(opts: {
     softEdges.set(id, new Set());
   }
 
-  const fileToUnit = new Map<string, string>();
-  for (const [unitId, unit] of units) {
-    for (const f of unit.files) fileToUnit.set(f, unitId);
-  }
+  const fileToUnit = mapFilesToUnits(units);
+  const deletedTs = diffEntries.filter((e) => e.status === 'D' && !e.binary && !e.symlink && fileToUnit.has(e.path) && TS_JS_EXT_RE.test(e.path));
   const codeEntries = diffEntries.filter(
     (e) =>
       e.status !== 'D' &&
@@ -652,20 +667,12 @@ export function extractNameLevelDiffEdges(opts: {
       fileToUnit.has(e.path) &&
       (TS_JS_EXT_RE.test(e.path) || RUST_EXT_RE.test(e.path)),
   );
-  if (codeEntries.length < 2) return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings };
+  if (codeEntries.length + deletedTs.length < 2) return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, warnings };
 
   const addFileEdge = (fromFile: string, toFile: string, strength: 'hard' | 'soft') => {
     if (fromFile === toFile) return;
-    let h = fileHardEdges.get(fromFile);
-    if (!h) {
-      h = new Set();
-      fileHardEdges.set(fromFile, h);
-    }
-    let s = fileSoftEdges.get(fromFile);
-    if (!s) {
-      s = new Set();
-      fileSoftEdges.set(fromFile, s);
-    }
+    const h = fileHardEdges.get(fromFile) ?? fileHardEdges.set(fromFile, new Set()).get(fromFile)!;
+    const s = fileSoftEdges.get(fromFile) ?? fileSoftEdges.set(fromFile, new Set()).get(fromFile)!;
     if (strength === 'hard') {
       h.add(toFile);
       s.delete(toFile);
@@ -724,6 +731,7 @@ export function extractNameLevelDiffEdges(opts: {
     gainedRequiredRust: meta.gainedRequiredRust,
     changedExportsByFile: meta.changedExportsByFile,
     tsImportsByFile: meta.tsImportsByFile,
+    memberChains: meta.memberChains,
     fileHardEdges,
     tsHeritageByFile: meta.tsHeritageByFile,
     rustHeritageByFile: meta.rustHeritageByFile,
@@ -748,8 +756,25 @@ export function extractNameLevelDiffEdges(opts: {
     addHardFileEdge: (fromFile, toFile) => addFileEdge(fromFile, toFile, 'hard'),
   });
 
+  const deletedByOid = new Map(deletedTs.map((e) => [e.oldOid, e.path] as const));
+  forEachTextBlobBounded(repoRoot, [...deletedByOid.keys()], maxBlobBytes, (oid, raw) => {
+    meta.baseImportsByFile.set(deletedByOid.get(oid)!, summarizeBaseImports(stripCodeComments(raw, 'ts')));
+  });
+  const removedExportsByFile = collectRemovedExportEdges({
+    diffEntries,
+    baseImportsByFile: meta.baseImportsByFile,
+    trunkImportsByFile: meta.tsImportsByFile,
+    removedNamesByFile: meta.removedNamesByFile,
+    treePaths,
+    resolveTs: resolveTsSpecifier,
+    hasUnit: (f) => fileToUnit.has(f),
+    addHardFileEdge: (fromFile, toFile) => addFileEdge(fromFile, toFile, 'hard'),
+  });
+
   projectFileToUnitMaps(fileHardEdges, fileSoftEdges, fileToUnit, hardEdges, softEdges);
   return {
+    removedExportsByFile,
+    removedNamesByFile: meta.removedNamesByFile,
     hardEdges,
     softEdges,
     fileHardEdges,
@@ -758,36 +783,6 @@ export function extractNameLevelDiffEdges(opts: {
     newFiles: meta.newFiles,
     warnings,
   };
-}
-
-function projectFileToUnitMaps(
-  fileHardEdges: ReadonlyMap<string, Set<string>>,
-  fileSoftEdges: ReadonlyMap<string, Set<string>>,
-  fileToUnit: ReadonlyMap<string, string>,
-  hardEdges: Map<string, Set<string>>,
-  softEdges: Map<string, Set<string>>,
-): void {
-  for (const [fromFile, tos] of fileHardEdges) {
-    const fromUnit = fileToUnit.get(fromFile);
-    if (!fromUnit) continue;
-    for (const toFile of tos) {
-      const toUnit = fileToUnit.get(toFile);
-      if (toUnit && toUnit !== fromUnit) {
-        hardEdges.get(fromUnit)!.add(toUnit);
-        softEdges.get(fromUnit)!.delete(toUnit);
-      }
-    }
-  }
-  for (const [fromFile, tos] of fileSoftEdges) {
-    const fromUnit = fileToUnit.get(fromFile);
-    if (!fromUnit) continue;
-    for (const toFile of tos) {
-      const toUnit = fileToUnit.get(toFile);
-      if (toUnit && toUnit !== fromUnit && !hardEdges.get(fromUnit)!.has(toUnit)) {
-        softEdges.get(fromUnit)!.add(toUnit);
-      }
-    }
-  }
 }
 
 export { orderUnitsWithSoftEdgeBreaking, tarjanScc, topoOrderSccs } from './plan-scc';

@@ -14,9 +14,9 @@ import {
   matchesAnyGlob,
   revParse,
 } from './git';
-import { extractNameLevelDiffEdges } from './name-deps';
-import type { ChangedSymbolInfo } from './name-deps-symbols';
-import { splitOversizedSccFileHunks } from './plan-hunk-split';
+import { extractNameLevelDiffEdges, type NameLevelDiffEdgesResult } from './name-deps';
+import { packSccsIntoSlices } from './plan-pack';
+import { splitOversizedSccFileHunks } from './plan-split';
 import {
   buildCutRecipe,
   buildUnitFromClassified,
@@ -25,6 +25,7 @@ import {
   orderUnitsWithFolderSplitting,
 } from './plan-scc';
 import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
+import { enforceTestImportOrder } from './test-order';
 import {
   PortError,
   type GitDiffEntry,
@@ -161,10 +162,7 @@ function mergeStaticAndNameDeps(
 ): {
   hardEdges: Map<string, Set<string>>;
   softEdges: Map<string, Set<string>>;
-  fileHardEdges: Map<string, Set<string>>;
-  fileSoftEdges: Map<string, Set<string>>;
-  changedExportsByFile?: Map<string, Map<string, ChangedSymbolInfo>>;
-  newFiles?: Set<string>;
+  name: NameLevelDiffEdgesResult;
   edgeCount: number;
   warnings: string[];
 } {
@@ -185,16 +183,7 @@ function mergeStaticAndNameDeps(
   };
   mergeInto(nameRes.hardEdges, hardEdges);
   mergeInto(nameRes.softEdges, softEdges, hardEdges);
-  return {
-    hardEdges,
-    softEdges,
-    fileHardEdges: nameRes.fileHardEdges,
-    fileSoftEdges: nameRes.fileSoftEdges,
-    changedExportsByFile: nameRes.changedExportsByFile,
-    newFiles: nameRes.newFiles,
-    edgeCount,
-    warnings: nameRes.warnings,
-  };
+  return { hardEdges, softEdges, name: nameRes, edgeCount, warnings: nameRes.warnings };
 }
 
 async function resolveAdapterDeps(
@@ -208,17 +197,14 @@ async function resolveAdapterDeps(
 ): Promise<{
   hardEdges: Map<string, Set<string>>;
   softEdges: Map<string, Set<string>>;
-  fileHardEdges?: Map<string, Set<string>>;
-  fileSoftEdges?: Map<string, Set<string>>;
-  changedExportsByFile?: Map<string, Map<string, ChangedSymbolInfo>>;
-  newFiles?: Set<string>;
+  name?: NameLevelDiffEdgesResult;
   mode: PlanResult['dep_order'];
   warnings: string[];
 }> {
   const unitIds = new Set(units.keys());
   const depsCmd = loaded.config.commands?.deps_cmd;
   if (!depsCmd) {
-    const { hardEdges, softEdges, fileHardEdges, fileSoftEdges, changedExportsByFile, newFiles, edgeCount, warnings } = mergeStaticAndNameDeps(
+    const { hardEdges, softEdges, name, edgeCount, warnings } = mergeStaticAndNameDeps(
       loaded,
       repoRoot,
       trunkSha,
@@ -226,7 +212,7 @@ async function resolveAdapterDeps(
       trunkTree,
       units,
     );
-    return { hardEdges, softEdges, fileHardEdges, fileSoftEdges, changedExportsByFile, newFiles, mode: edgeCount > 0 ? 'static' : 'none', warnings };
+    return { hardEdges, softEdges, name, mode: edgeCount > 0 ? 'static' : 'none', warnings };
   }
   const { edges } = collectStaticMemberEdges(loaded.memberMap, unitIds);
   const emptySoft = new Map<string, Set<string>>();
@@ -461,123 +447,9 @@ function collectSliceUnits(
 function toFloatingMeta(floatingTests: ReadonlyMap<string, ClassifiedFile>): Map<string, FloatingTestMeta> {
   const out = new Map<string, FloatingTestMeta>();
   for (const [p, cls] of floatingTests) {
-    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, status: cls.entry.status, lines: cls.lines });
+    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, oldOid: cls.entry.oldOid, status: cls.entry.status, lines: cls.lines });
   }
   return out;
-}
-
-function packSccsIntoSlices(
-  sccs: readonly string[][],
-  units: ReadonlyMap<string, SliceUnit>,
-  edges: ReadonlyMap<string, Set<string>>,
-  cap: number,
-  cutMode: SliceSpec['cut_mode'],
-  mergeBase: string,
-  trunkRef: string,
-): {
-  slices: SliceSpec[];
-  oversizedUnits: PlanResult['oversized_units'];
-  oversizedSccs: OversizedScc[];
-  mixedStrictSccs: OversizedScc[];
-} {
-  const oversizedUnits: PlanResult['oversized_units'] = [];
-  const oversizedSccs: OversizedScc[] = [];
-  const mixedStrictSccs: OversizedScc[] = [];
-  for (const comp of sccs) {
-    const compLines = comp.reduce((s, id) => s + (units.get(id)?.source_lines ?? 0), 0);
-    if (comp.length > 1) {
-      const compSet = new Set(comp);
-      const hasStrict = comp.some((id) => Boolean(units.get(id)?.strict));
-      const hasNonStrict = comp.some((id) => !units.get(id)?.strict);
-      if (hasStrict && hasNonStrict) {
-        let from = comp[0]!;
-        let to = comp[1]!;
-        for (const u of comp) {
-          const uStrict = Boolean(units.get(u)?.strict);
-          const cross = [...(edges.get(u) ?? [])].find((d) => compSet.has(d) && Boolean(units.get(d)?.strict) !== uStrict);
-          if (cross) { from = u; to = cross; break; }
-        }
-        mixedStrictSccs.push({
-          members: comp,
-          source_lines: compLines,
-          cap_source_lines: cap,
-          cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the strict/non-strict dependency cycle before slicing' },
-        });
-      }
-      if (compLines > cap) {
-        const sortedByLines = [...comp].sort((a, b) => (units.get(a)?.source_lines ?? 0) - (units.get(b)?.source_lines ?? 0));
-        const from = sortedByLines[0]!;
-        const to = [...(edges.get(from) ?? [])].find((d) => compSet.has(d)) ?? sortedByLines[1]!;
-        oversizedSccs.push({
-          members: comp,
-          source_lines: compLines,
-          cap_source_lines: cap,
-          cycle_break: { from, to, suggestion: 'extract a thin shared interface between "' + from + '" and "' + to + '" to break the cycle before slicing' },
-        });
-      }
-    } else if (comp.length === 1 && compLines > cap) {
-      oversizedUnits.push({ id: comp[0]!, source_lines: compLines, cap_source_lines: cap });
-    }
-  }
-
-  const slices: SliceSpec[] = [];
-  const memberToSlice = new Map<string, string>();
-  let curMembers: string[] = [];
-  let curFiles: string[] = [];
-  let curFileParts: SliceFilePart[] = [];
-  let curPartPaths = new Set<string>();
-  let curDeleted: string[] = [];
-  let curLines = 0;
-  let curExcluded = 0;
-  let curStrict = false;
-  let curStrictReasons = new Set<string>();
-  let curParity = new Set<string>();
-
-  const flushSlice = () => {
-    if (curMembers.length === 0) return;
-    const idx = slices.length + 1;
-    const id = 'slice-' + String(idx).padStart(2, '0');
-    const depSliceSet = new Set<string>();
-    for (const m of curMembers) {
-      for (const dep of edges.get(m) ?? []) {
-        const depSlice = memberToSlice.get(dep);
-        if (depSlice && depSlice !== id) depSliceSet.add(depSlice);
-      }
-    }
-    const present = [...new Set(curFiles)].sort();
-    const deleted = [...new Set(curDeleted)].sort();
-    const parts = curFileParts.length > 0 ? [...curFileParts] : undefined;
-    slices.push({
-      index: idx, id, members: [...curMembers], files: present, ...(parts ? { file_parts: parts } : {}), deleted_files: deleted,
-      source_lines: curLines, excluded_lines: curExcluded, strict: curStrict,
-      strict_reasons: [...curStrictReasons].sort(), depends_on_slices: [...depSliceSet].sort(),
-      parity_files: [...curParity].sort(), cut_mode: cutMode,
-      cut_commands: buildCutRecipe(cutMode, mergeBase, trunkRef, present, deleted, parts),
-    });
-    for (const m of curMembers) memberToSlice.set(m, id);
-    curMembers = []; curFiles = []; curFileParts = []; curPartPaths = new Set(); curDeleted = []; curLines = 0; curExcluded = 0;
-    curStrict = false; curStrictReasons = new Set(); curParity = new Set();
-  };
-
-  for (const comp of sccs) {
-    const compLines = comp.reduce((s, id) => s + (units.get(id)?.source_lines ?? 0), 0);
-    const compStrict = comp.some((id) => units.get(id)?.strict);
-    const compConflictsPart = comp.some((id) =>
-      (units.get(id)?.file_parts ?? []).some((fp) => curPartPaths.has(fp.path) || curFiles.includes(fp.path)),
-    );
-    if (curMembers.length > 0 && (curLines + compLines > cap || curStrict || compStrict || compConflictsPart)) flushSlice();
-    for (const id of comp) {
-      const u = units.get(id)!;
-      curMembers.push(id); curFiles.push(...u.files); curDeleted.push(...u.deleted_files);
-      for (const fp of u.file_parts ?? []) { curFileParts.push(fp); curPartPaths.add(fp.path); }
-      curLines += u.source_lines; curExcluded += u.excluded_lines;
-      if (u.strict) { curStrict = true; u.strict_reasons.forEach((r) => curStrictReasons.add(r)); }
-      u.parity_files.forEach((pf) => curParity.add(pf));
-    }
-    if (curStrict || curLines >= cap) flushSlice();
-  }
-  flushSlice();
-  return { slices, oversizedUnits, oversizedSccs, mixedStrictSccs };
 }
 
 export interface StaticPlanOutcome {
@@ -606,7 +478,7 @@ export function computeStaticPlannedSlices(opts: {
   const { units, autoUnitItems, floatingTests, uncountableSources } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const { hardEdges, softEdges, fileHardEdges, fileSoftEdges, changedExportsByFile, newFiles, warnings } = mergeStaticAndNameDeps(
+  const { hardEdges, softEdges, name, warnings } = mergeStaticAndNameDeps(
     loaded,
     repoRoot,
     trunkSha,
@@ -620,8 +492,8 @@ export function computeStaticPlannedSlices(opts: {
     memberMap: loaded.memberMap,
     hardEdges,
     softEdges,
-    fileHardEdges,
-    fileSoftEdges,
+    fileHardEdges: name.fileHardEdges,
+    fileSoftEdges: name.fileSoftEdges,
     cap,
   });
   const { sccs, effectiveEdges } = splitOversizedSccFileHunks({
@@ -632,9 +504,7 @@ export function computeStaticPlannedSlices(opts: {
     memberMap: loaded.memberMap,
     hardEdges: folderOrdered.hardEdges,
     softEdges: folderOrdered.softEdges,
-    fileHardEdges,
-    changedExportsByFile,
-    newFiles,
+    name,
     cap,
     lineMode,
     initialOrdered: folderOrdered,
@@ -651,12 +521,14 @@ export function computeStaticPlannedSlices(opts: {
   if (oversizedSccs.length > 0) planErrors.push(oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines');
   if (oversizedUnits.length > 0) planErrors.push(oversizedUnits.length + ' unit(s) exceed cap ' + cap + ' source lines');
   if (planErrors.length > 0) return { ok: false, slices: [], planError: planErrors.join('; '), warnings };
+  const floatingMeta = toFloatingMeta(floatingTests);
+  const buildCut = (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts);
   attachTestsToPlannedSlices({
     repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
-    ciGlobs: ciParityGlobs, floatingTests: toFloatingMeta(floatingTests), trunkTree, allCiParityFiles,
-    changedParityFiles, cap, cutMode,
-    buildCut: (present, deleted, parts) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts),
+    ciGlobs: ciParityGlobs, floatingTests: floatingMeta, trunkTree, allCiParityFiles,
+    changedParityFiles, cap, cutMode, buildCut,
   });
+  enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: name.removedNamesByFile, buildCut });
   return { ok: true, slices, warnings };
 }
 
@@ -713,8 +585,8 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     memberMap: loaded.memberMap,
     hardEdges: depRes.hardEdges,
     softEdges: depRes.softEdges,
-    fileHardEdges: depRes.fileHardEdges,
-    fileSoftEdges: depRes.fileSoftEdges,
+    fileHardEdges: depRes.name?.fileHardEdges,
+    fileSoftEdges: depRes.name?.fileSoftEdges,
     cap,
   });
   const { sccs, effectiveEdges } = splitOversizedSccFileHunks({
@@ -725,9 +597,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     memberMap: loaded.memberMap,
     hardEdges: folderOrdered.hardEdges,
     softEdges: folderOrdered.softEdges,
-    fileHardEdges: depRes.fileHardEdges,
-    changedExportsByFile: depRes.changedExportsByFile,
-    newFiles: depRes.newFiles,
+    name: depRes.name,
     cap,
     lineMode,
     initialOrdered: folderOrdered,
@@ -735,12 +605,14 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
     sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha,
   );
+  const floatingMeta = toFloatingMeta(floatingTests);
+  const buildCut = (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts);
   attachTestsToPlannedSlices({
     repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
-    ciGlobs: ciParityGlobs, floatingTests: toFloatingMeta(floatingTests), trunkTree, allCiParityFiles,
-    changedParityFiles, cap, cutMode,
-    buildCut: (present, deleted, parts) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts),
+    ciGlobs: ciParityGlobs, floatingTests: floatingMeta, trunkTree, allCiParityFiles,
+    changedParityFiles, cap, cutMode, buildCut,
   });
+  enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: depRes.name?.removedNamesByFile, buildCut });
 
   const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
   const sliceTouchesSource = (s: SliceSpec) =>

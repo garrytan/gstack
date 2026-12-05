@@ -105,6 +105,19 @@ function runPort(
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
+interface JointSliceView {
+  index: number;
+  source_lines: number;
+  files: string[];
+  file_parts?: Array<{ path: string; part_index: number; total_parts: number; lines: number; patch: string }>;
+}
+
+/** Index of the first slice that adds a line matching `pattern` to `file`, as a whole file or as one of its parts. */
+function sliceAdding(slices: readonly JointSliceView[], file: string, pattern: RegExp): number {
+  const added = new RegExp('^\\+.*(?:' + pattern.source + ')', 'm');
+  return slices.findIndex((s) => s.files.includes(file) || (s.file_parts ?? []).some((p) => p.path === file && added.test(p.patch)));
+}
+
 function initBaseRepo(): { repo: string; stateRoot: string } {
   const repo = makeTempDir('gstack-port-repo-');
   const stateRoot = makeTempDir('gstack-port-state-');
@@ -3362,19 +3375,33 @@ test('parses valid json', () => {
     expect(plan.slices[1]!.files).toEqual(['src/engine.ts']);
     expect(plan.slices[1]!.depends_on_slices).toEqual([plan.slices[0]!.id]);
 
-    // 2. Positive control: if helper.ts actually accesses NEW member e.b(), it keeps a hard edge -> oversized SCC!
+    // 2. Positive control: if helper.ts actually accesses NEW member e.b(), it keeps a hard edge. The cycle
+    //    (engine.ts imports the new helper.ts, helper.ts calls the new Engine.b) no longer fails the plan:
+    //    engine.ts is split so the part adding b() lands no later than helper.ts, and helper.ts lands no later
+    //    than the part of engine.ts that imports it.
     writeFileRel(
       repro.repo,
       'src/helper.ts',
       "import type { Engine } from './engine';\nexport function helper(e: Engine): void {\n  e.b();\n}\nexport const HELPER_V = 1;\n",
     );
     commitAll(repro.repo, 'helper now accesses new member e.b()');
-    const hardCycle = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+    const expectCoordinatedEngineSplit = (res: ReturnType<typeof runPort>) => {
+      expect(res.status).toBe(0);
+      const out = JSON.parse(res.stdout).result as { oversized_sccs: unknown[]; slices: JointSliceView[] };
+      expect(out.oversized_sccs).toEqual([]);
+      for (const s of out.slices) expect(s.source_lines).toBeLessThanOrEqual(8);
+      const memberAt = sliceAdding(out.slices, 'src/engine.ts', /b\(\): void/);
+      const helperAt = sliceAdding(out.slices, 'src/helper.ts', /export function helper/);
+      const importAt = sliceAdding(out.slices, 'src/engine.ts', /import \{ helper \}/);
+      expect(memberAt).toBeGreaterThanOrEqual(0);
+      expect(memberAt).toBeLessThanOrEqual(helperAt);
+      expect(helperAt).toBeLessThanOrEqual(importAt);
+      expect(memberAt).toBeLessThan(importAt);
+    };
+    expectCoordinatedEngineSplit(runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
       cwd: repro.repo,
       stateRoot: repro.stateRoot,
-    });
-    expect(hardCycle.status).toBe(1);
-    expect(JSON.parse(hardCycle.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    }));
 
     // Destructuring { b } = e also keeps a hard edge
     writeFileRel(
@@ -3383,12 +3410,10 @@ test('parses valid json', () => {
       "import type { Engine } from './engine';\nexport function helper(e: Engine): void {\n  const { b } = e;\n  b();\n}\n",
     );
     commitAll(repro.repo, 'helper destructures new member b');
-    const destrCycle = runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
+    expectCoordinatedEngineSplit(runPort(['plan', '--trust', 'worktree', '--cap', '8', '--json'], {
       cwd: repro.repo,
       stateRoot: repro.stateRoot,
-    });
-    expect(destrCycle.status).toBe(1);
-    expect(JSON.parse(destrCycle.stdout).error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    }));
 
     // Unrelated object other.b() does NOT trigger a false hard edge when e only calls e.a()
     writeFileRel(
@@ -3812,18 +3837,23 @@ test('parses valid json', () => {
     );
     expect(sameSlice).toBeDefined();
 
-    // And at cap 4 (< combined 6 lines), the mutual hard cycle surfaces explicitly as PORT_SLICE_SCC_OVERSIZED
+    // And at cap 4 (< combined 6 lines), the mutual hard cycle is peeled member by member instead of failing:
+    // the new BSpec type lands first, the implementation of b() lands no later than the required member M.b.
     const tightTogether = runPort(['plan', '--trust', 'worktree', '--cap', '4', '--json'], {
       cwd: repo.repo,
       stateRoot: repo.stateRoot,
     });
-    expect(tightTogether.status).toBe(1);
-    const tightErr = JSON.parse(tightTogether.stdout) as {
-      error: { code: string };
-      result: { oversized_sccs: Array<{ members: string[] }> };
-    };
-    expect(tightErr.error.code).toBe('PORT_SLICE_SCC_OVERSIZED');
-    expect(tightErr.result.oversized_sccs[0]!.members).toEqual(['file:src/members.ts', 'file:src/zimpl.ts']);
+    expect(tightTogether.status).toBe(0);
+    const tightRes = JSON.parse(tightTogether.stdout).result as { oversized_sccs: unknown[]; slices: JointSliceView[] };
+    expect(tightRes.oversized_sccs).toEqual([]);
+    for (const s of tightRes.slices) expect(s.source_lines).toBeLessThanOrEqual(4);
+    const specAt = sliceAdding(tightRes.slices, 'src/members.ts', /export interface BSpec/);
+    const implAt = sliceAdding(tightRes.slices, 'src/zimpl.ts', /b\(spec: BSpec\): void \{/);
+    const requiredAt = sliceAdding(tightRes.slices, 'src/members.ts', /b\(spec: BSpec\): void;/);
+    expect(specAt).toBeGreaterThanOrEqual(0);
+    expect(specAt).toBeLessThanOrEqual(implAt);
+    expect(implAt).toBeLessThanOrEqual(requiredAt);
+    expect(specAt).toBeLessThan(requiredAt);
 
     // 3. Optional-member negative control: b?(): void does NOT force members.ts -> zimpl.ts
     fs.rmSync(path.join(repo.repo, 'src/other.ts'));
@@ -4882,5 +4912,179 @@ test('parses valid json', () => {
   });
 });
 
+interface OrderedPlanEnvelope {
+  refs: { trunk_sha: string };
+  result: {
+    merge_base: string;
+    oversized_sccs: unknown[];
+    slices: Array<JointSliceView & { deleted_files: string[] }>;
+  };
+}
 
+const TSC_JS = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+const TSC_FLAGS = ['--noEmit', '--strict', '--target', 'esnext', '--module', 'esnext', '--moduleResolution', 'bundler', '--skipLibCheck', '--pretty', 'false'];
 
+/** Base files on `main`, then trunk files (null deletes) on `port/main` with a committed worktree config. */
+function initOrderedRepo(base: Record<string, string>, trunk: Record<string, string | null>, testGlobs?: string[]): { repo: string; stateRoot: string } {
+  const made = initBaseRepo();
+  for (const [rel, content] of Object.entries(base)) writeFileRel(made.repo, rel, content);
+  commitAll(made.repo, 'base files');
+  git(made.repo, ['checkout', '-q', '-b', 'port/main']);
+  const paths = { port_paths: ['src/**'], ...(testGlobs ? { test_globs: testGlobs } : {}) };
+  writeFileRel(made.repo, '.gstack/port.json', JSON.stringify({ schema_version: 1, base_branch: 'main', trunk_branch: 'port/main', paths }));
+  for (const [rel, content] of Object.entries(trunk)) {
+    if (content === null) fs.rmSync(path.join(made.repo, rel));
+    else writeFileRel(made.repo, rel, content);
+  }
+  commitAll(made.repo, 'trunk files');
+  return made;
+}
+
+function tscErrors(cwd: string): string[] {
+  const files = git(cwd, ['ls-files', '*.ts']).split('\n').filter(Boolean);
+  const r = spawnSync(process.execPath, [...bunIsolationArgs(), TSC_JS, ...TSC_FLAGS, ...files], { cwd, encoding: 'utf8', timeout: 120_000 });
+  const out = (r.stdout ?? '') + (r.stderr ?? '');
+  if (r.status !== 0 && !/error TS\d+/.test(out)) throw new Error(`tsc did not run (${r.status}): ${out}`);
+  return out.split('\n').filter((l) => /error TS\d+/.test(l));
+}
+
+/**
+ * Plans at `cap`, then lands the slices one at a time on a clean clone of the merge base. Every slice must fit the
+ * cap, every intermediate tree must type-check, and the final tree must equal trunk.
+ */
+function planAndLandTypeClean(made: { repo: string; stateRoot: string }, cap: number): OrderedPlanEnvelope['result']['slices'] {
+  const res = runPort(['plan', '--trust', 'worktree', '--cap', String(cap), '--json'], { cwd: made.repo, stateRoot: made.stateRoot });
+  expect(res.stderr).not.toContain('PORT_SLICE_SCC_OVERSIZED');
+  expect(res.status).toBe(0);
+  const env = JSON.parse(res.stdout) as OrderedPlanEnvelope;
+  expect(env.result.oversized_sccs).toEqual([]);
+  const holder = makeTempDir('gstack-port-land-');
+  const wt = path.join(holder, 'wt');
+  git(holder, ['clone', '-q', '-c', 'core.autocrlf=false', made.repo, wt]);
+  git(wt, ['checkout', '-q', '--detach', env.result.merge_base]);
+  expect(tscErrors(wt)).toEqual([]);
+  for (const slice of env.result.slices) {
+    expect(slice.source_lines).toBeLessThanOrEqual(cap);
+    for (const f of slice.files) git(wt, ['checkout', env.refs.trunk_sha, '--', f]);
+    for (const f of slice.deleted_files) git(wt, ['rm', '-q', '-f', '--ignore-unmatch', '--', f]);
+    for (const part of slice.file_parts ?? []) {
+      const patchFile = path.join(holder, `s${slice.index}-p${part.part_index}-${path.basename(part.path)}.patch`);
+      fs.writeFileSync(patchFile, part.patch, 'utf8');
+      git(wt, ['apply', '--index', patchFile]);
+    }
+    expect({ slice: slice.index, errors: tscErrors(wt) }).toEqual({ slice: slice.index, errors: [] });
+  }
+  git(wt, ['add', '-A']);
+  expect(git(wt, ['diff', '--cached', '--name-only', env.refs.trunk_sha, '--', 'src', 'test'])).toBe('');
+  return env.result.slices;
+}
+
+const pad = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `export const ${prefix}${i} = ${i};\n`).join('');
+const ENGINE_BASE = 'export interface Engine {\n  a(): void;\n}\n';
+
+describe('bin/gstack-port plan keeps every intermediate slice type-clean', () => {
+  test('an interface and its implementer that exceed the cap together are split member by member', () => {
+    const made = initOrderedRepo(
+      {
+        'src/engine.ts': ENGINE_BASE,
+        'src/impl.ts': "import type { Engine } from './engine';\n\nexport class Impl implements Engine {\n  a(): void {}\n}\n",
+      },
+      {
+        'src/engine.ts': 'export interface Row {\n  id: number;\n}\n\nexport interface Engine {\n  a(): void;\n  m1(): Row;\n  m2(): Row;\n}\n',
+        'src/impl.ts':
+          "import type { Engine, Row } from './engine';\n\nexport class Impl implements Engine {\n  a(): void {}\n  m1(): Row {\n    return { id: 1 };\n  }\n  m2(): Row {\n    return { id: 2 };\n  }\n}\n",
+      },
+    );
+    for (const cap of [10, 8]) {
+      const slices = planAndLandTypeClean(made, cap);
+      expect(slices.length).toBeGreaterThan(1);
+      expect(slices.some((s) => (s.file_parts ?? []).length > 0)).toBe(true);
+    }
+  }, 120_000);
+
+  test('a removed export lands after its source and test-helper importers stop using it', () => {
+    const made = initOrderedRepo(
+      {
+        'src/a.ts': 'export function keep(): number {\n  return 1;\n}\nexport function gone(): number {\n  return 2;\n}\n',
+        'src/z.ts': "import { gone, keep } from './a';\nexport const total = gone() + keep();\n",
+        'test/helpers/zh.ts': "import { gone } from '../../src/a';\nexport const helperValue = gone();\n",
+      },
+      {
+        'src/a.ts': 'export function keep(): number {\n  return 1;\n}\n' + pad('A', 5),
+        'src/z.ts': "import { keep } from './a';\nexport const total = keep();\n" + pad('Z', 4),
+        'src/zc.ts': 'export function fresh(): number {\n  return 3;\n}\n' + pad('C', 3),
+        'test/helpers/zh.ts': "import { keep } from '../../src/a';\nexport const helperValue = keep();\n",
+        'test/helpers/zn.ts': "import { fresh } from '../../src/zc';\nexport const freshValue = fresh();\n",
+      },
+      ['test/**'],
+    );
+    const slices = planAndLandTypeClean(made, 8);
+    const at = (file: string) => slices.findIndex((s) => s.files.includes(file));
+    expect(at('src/z.ts')).toBeGreaterThanOrEqual(0);
+    expect(at('src/z.ts')).toBeLessThan(at('src/a.ts'));
+    expect(at('test/helpers/zh.ts')).toBeGreaterThanOrEqual(0);
+    expect(at('test/helpers/zh.ts')).toBeLessThanOrEqual(at('src/a.ts'));
+    expect(at('test/helpers/zn.ts')).toBeGreaterThanOrEqual(at('src/zc.ts'));
+
+    const clean = runPort(['plan', '--trust', 'worktree', '--cap', '8'], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(clean.stdout).toContain('Base ancestor of trunk: yes');
+    expect(clean.stdout).not.toContain('WARNING: base is not an ancestor of trunk');
+    git(made.repo, ['checkout', '-q', 'main']);
+    writeFileRel(made.repo, 'README.md', '# sample repo\n\nmoved on\n');
+    commitAll(made.repo, 'main moves on');
+    git(made.repo, ['checkout', '-q', 'port/main']);
+    const diverged = runPort(['plan', '--trust', 'worktree', '--cap', '8'], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(diverged.status).toBe(0);
+    expect(diverged.stdout).toContain('WARNING: base is not an ancestor of trunk');
+  }, 120_000);
+
+  test('new members reached through unchanged files, property chains, and inline import types land first', () => {
+    const made = initOrderedRepo(
+      {
+        'src/engine.ts': ENGINE_BASE,
+        'src/wide.ts': "import type { Engine } from './engine';\nexport interface Wide extends Engine {}\n",
+        'src/ctx.ts': "import type { Engine } from './engine';\nexport interface Ctx {\n  engine: Engine;\n}\n",
+        'src/x.ts': 'export interface T {\n  id: number;\n}\n',
+        'src/a-pick.ts': "import type { Wide } from './wide';\nexport type OnlyA = Pick<Wide, 'a'>;\n",
+        'src/a-rec.ts': "import type { Wide } from './wide';\nexport const LABELS: Partial<Record<keyof Wide, string>> = {\n  a: 'a',\n};\n",
+        'src/a-chain.ts': "import type { Ctx } from './ctx';\nexport function run(ctx: Ctx): void {\n  ctx.engine.a();\n}\n",
+        'src/a-inline.ts': "export function show(v: import('./x').T): number {\n  return v.id;\n}\n",
+      },
+      {
+        'src/engine.ts': 'export interface Engine {\n  a(): void;\n  b(): void;\n}\n' + pad('E', 4),
+        'src/x.ts': 'export interface T {\n  id: number;\n}\nexport interface NewT {\n  name: string;\n}\n' + pad('X', 2),
+        'src/a-pick.ts': "import type { Wide } from './wide';\nexport type OnlyA = Pick<Wide, 'a'>;\nexport type OnlyB = Pick<Wide, 'b'>;\n" + pad('P', 4),
+        'src/a-rec.ts':
+          "import type { Wide } from './wide';\nexport const LABELS: Partial<Record<keyof Wide, string>> = {\n  a: 'a',\n  b: 'b',\n};\n" + pad('R', 4),
+        'src/a-chain.ts': "import type { Ctx } from './ctx';\nexport function run(ctx: Ctx): void {\n  ctx.engine.a();\n  ctx.engine.b();\n}\n" + pad('H', 4),
+        'src/a-inline.ts':
+          "export function show(v: import('./x').T): number {\n  return v.id;\n}\nexport function showNew(v: import('./x').NewT): string {\n  return v.name;\n}\n" +
+          pad('I', 2),
+      },
+    );
+    const slices = planAndLandTypeClean(made, 6);
+    const at = (file: string) => slices.findIndex((s) => s.files.includes(file));
+    for (const user of ['src/a-pick.ts', 'src/a-rec.ts', 'src/a-chain.ts']) {
+      expect({ user, after: at(user) > at('src/engine.ts') }).toEqual({ user, after: true });
+    }
+    expect(at('src/a-inline.ts')).toBeGreaterThan(at('src/x.ts'));
+  }, 120_000);
+
+  test('init-config --detect adds a code directory that changed tests import and warns about the ones it leaves out', () => {
+    const made = initBaseRepo();
+    git(made.repo, ['checkout', '-q', '-b', 'port/main']);
+    writeFileRel(made.repo, 'src/core.ts', linesOf('core', 300));
+    writeFileRel(made.repo, 'scripts/helper.ts', linesOf('helper', 40));
+    writeFileRel(made.repo, 'tools/extra.ts', linesOf('extra', 5));
+    writeFileRel(made.repo, 'test/core.test.ts', "import { helper_0 } from '../scripts/helper';\nexport const seen = helper_0;\n");
+    commitAll(made.repo, 'add src, scripts, tools, and a test importing scripts');
+    const det = runPort(['init-config', '--detect', '--base', 'main', '--trunk', 'port/main', '--json'], { cwd: made.repo, stateRoot: made.stateRoot });
+    expect(det.status).toBe(0);
+    const result = JSON.parse(det.stdout).result as { config: { paths: { port_paths: string[] } }; evidence: Array<{ field: string; value: unknown; evidence: string }> };
+    expect(result.config.paths.port_paths).toEqual(['src/**', 'scripts/**']);
+    expect(result.evidence.find((e) => e.field === 'paths.port_paths (added)')?.evidence).toContain('scripts/** (1 test file)');
+    const leftOut = result.evidence.find((e) => e.field === 'paths.port_paths (left out)');
+    expect(leftOut?.value).toEqual(['tools/**']);
+    expect(leftOut?.evidence).toContain('WARNING: changed code directories outside the detected scope: tools/** (+5)');
+  }, 60_000);
+});

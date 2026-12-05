@@ -9,7 +9,8 @@ import {
   runGit,
   symbolicRefShort,
 } from './git';
-import { PORT_SCHEMA_VERSION, PortError, type PortConfig } from './types';
+import { forEachTextBlobBounded } from './name-deps';
+import { PORT_SCHEMA_VERSION, PortError, type GitDiffEntry, type PortConfig } from './types';
 
 export interface InitConfigResult {
   config_path: string;
@@ -93,6 +94,31 @@ function classifyTestPath(
   return true;
 }
 
+const TS_JS_TEST_EXT_RE = /\.(?:[cm]?[tj]s|[tj]sx)$/i;
+const RELATIVE_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"\n]+)['"]/g;
+
+/** Top-level directories (as `dir/**`) that changed tests import by relative path. */
+function topDirsImportedByTests(safeRoot: string, tests: readonly GitDiffEntry[], candidates: ReadonlySet<string>): Map<string, number> {
+  const hits = new Map<string, number>();
+  if (candidates.size === 0) return hits;
+  const pathsByOid = new Map<string, string[]>();
+  for (const t of tests) pathsByOid.set(t.newOid, [...(pathsByOid.get(t.newOid) ?? []), t.path]);
+  forEachTextBlobBounded(safeRoot, [...pathsByOid.keys()], undefined, (oid, text) => {
+    for (const testPath of pathsByOid.get(oid) ?? []) {
+      const seen = new Set<string>();
+      for (const m of text.matchAll(RELATIVE_IMPORT_RE)) {
+        const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(testPath), m[1]!));
+        const glob = resolved.split('/')[0]! + '/**';
+        if (candidates.has(glob) && !seen.has(glob)) {
+          seen.add(glob);
+          hits.set(glob, (hits.get(glob) ?? 0) + 1);
+        }
+      }
+    }
+  });
+  return hits;
+}
+
 function detectPathsFromDiff(
   safeRoot: string,
   baseBranch: string,
@@ -110,12 +136,16 @@ function detectPathsFromDiff(
   let totalAdded = 0;
   const testGlobs = new Set<string>();
   const ciTestHits = new Set<string>();
+  const changedTests: GitDiffEntry[] = [];
 
   for (const d of diff) {
     if (d.binary || d.added <= 0) continue;
     const segs = d.path.split('/');
     if (segs.length < 2) continue;
-    if (classifyTestPath(d.path, segs, testGlobs, ciTestHits)) continue;
+    if (classifyTestPath(d.path, segs, testGlobs, ciTestHits)) {
+      if (TS_JS_TEST_EXT_RE.test(d.path) && !d.symlink) changedTests.push(d);
+      continue;
+    }
     if (segs[0]!.startsWith('.') || isDocPath(d.path) || isFixtureOrLockPath(d.path)) continue;
     const key = segs[0]! + '/**';
     dirTotals.set(key, (dirTotals.get(key) ?? 0) + d.added);
@@ -136,7 +166,30 @@ function detectPathsFromDiff(
   const selected = ranked.filter(
     ([, lines], idx) => idx === 0 || lines >= 100 || (effectiveTotal > 0 && lines / effectiveTotal >= 0.03),
   );
+  const leftOut = new Map(rawRanked.filter((entry) => !selected.includes(entry)));
+  const importedByTests = topDirsImportedByTests(safeRoot, changedTests, new Set(leftOut.keys()));
+  for (const entry of rawRanked) if (importedByTests.has(entry[0])) selected.push(entry);
   const portPaths = selected.map(([glob]) => glob);
+  if (importedByTests.size > 0) {
+    evidence.push({
+      field: 'paths.port_paths (added)',
+      value: [...importedByTests.keys()].sort(),
+      evidence:
+        'changed tests import these directories: ' +
+        [...importedByTests.entries()].sort().map(([g, n]) => g + ' (' + n + ' test file' + (n === 1 ? '' : 's') + ')').join(', '),
+    });
+  }
+  const stillLeftOut = [...leftOut.entries()].filter(([glob]) => !importedByTests.has(glob));
+  if (stillLeftOut.length > 0) {
+    evidence.push({
+      field: 'paths.port_paths (left out)',
+      value: stillLeftOut.map(([glob]) => glob),
+      evidence:
+        'WARNING: changed code directories outside the detected scope: ' +
+        stillLeftOut.map(([g, n]) => g + ' (+' + n + ')').join(', ') +
+        '; add --port-path <glob> if slices need them',
+    });
+  }
   evidence.push({
     field: 'paths.port_paths',
     value: portPaths,

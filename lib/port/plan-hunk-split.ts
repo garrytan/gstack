@@ -1,4 +1,3 @@
-import * as crypto from 'node:crypto';
 import { applyPatch } from 'diff';
 import {
   DEFAULT_MAX_BLOB_BYTES,
@@ -30,6 +29,7 @@ import {
   buildGitUnifiedPatch,
   buildIntraFileDepsAndPropagate,
   collectImportLocalNamesForFiles,
+  computeGitBlobOid,
   decomposeFileEdits,
   isBalancedDelimiters,
   measureDiffPartLines,
@@ -379,13 +379,6 @@ interface VerifiedFileSplit {
   prefixOutgoing: Array<{ hard: Set<string>; soft: Set<string> }>;
 }
 
-function computeGitBlobOid(text: string, oidLength: number): string | undefined {
-  const alg = oidLength === 40 ? 'sha1' : oidLength === 64 ? 'sha256' : null;
-  if (!alg) return undefined;
-  const body = Buffer.from(text, 'utf8');
-  return crypto.createHash(alg).update(`blob ${body.length}\0`).update(body).digest('hex');
-}
-
 function buildAndVerifyFileSplit(opts: {
   filePath: string;
   isNewFile: boolean;
@@ -653,53 +646,44 @@ function applyFileSplitToGraph(opts: {
   }
 }
 
-export function splitOversizedSccFileHunks(opts: {
+export interface SplitPassState {
   repoRoot: string;
   units: Map<string, SliceUnit>;
-  diffEntries: readonly GitDiffEntry[];
-  trunkTree: ReadonlyMap<string, TreeEntry>;
-  memberMap: readonly MemberMapEntry[];
   hardEdges: Map<string, Set<string>>;
   softEdges: Map<string, Set<string>>;
   fileHardEdges?: ReadonlyMap<string, Set<string>>;
-  changedExportsByFile?: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
-  newFiles?: ReadonlySet<string>;
+  changedExportsByFile: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
+  newFiles: ReadonlySet<string>;
   cap: number;
   lineMode: LineCountMode;
-  initialOrdered: { sccs: string[][]; effectiveEdges: Map<string, Set<string>> };
-}): { sccs: string[][]; effectiveEdges: Map<string, Set<string>> } {
-  const { repoRoot, units, diffEntries, trunkTree, memberMap, hardEdges, softEdges, changedExportsByFile, newFiles, cap, lineMode } = opts;
-  let ordered = opts.initialOrdered;
-  if (!changedExportsByFile || !newFiles) return ordered;
+  entryByPath: Map<string, GitDiffEntry>;
+  memberIdsWithExplicitDeps: Set<string>;
+  treePaths: Set<string>;
+  crateRoots: readonly RustCrateRoot[];
+  fileToUnitId: Map<string, string>;
+}
 
-  const entryByPath = new Map<string, GitDiffEntry>();
-  for (const e of diffEntries) entryByPath.set(e.path, e);
+export type OrderedSccs = { sccs: string[][]; effectiveEdges: Map<string, Set<string>> };
 
-  const memberIdsWithExplicitDeps = new Set<string>();
-  for (const m of memberMap) {
-    if ((m.depends_on?.length ?? 0) > 0) {
-      memberIdsWithExplicitDeps.add(m.id);
-      for (const dep of m.depends_on ?? []) memberIdsWithExplicitDeps.add(dep);
-    }
-  }
+export function isOversizedSplittableScc(units: ReadonlyMap<string, SliceUnit>, comp: readonly string[], cap: number): boolean {
+  if (comp.length <= 1) return false;
+  const compLines = comp.reduce((s, id) => s + (units.get(id)?.source_lines ?? 0), 0);
+  const hasStrict = comp.some((id) => Boolean(units.get(id)?.strict));
+  const hasNonStrict = comp.some((id) => !units.get(id)?.strict);
+  return compLines > cap && !(hasStrict && hasNonStrict);
+}
 
-  const treePaths = new Set(trunkTree.keys());
-  const crateRoots = findRustCrateRoots(treePaths);
-  const fileToUnitId = new Map<string, string>();
-  for (const [uid, u] of units) {
-    for (const f of u.files) fileToUnitId.set(f, uid);
-  }
+export function runPerFilePass(st: SplitPassState, initial: OrderedSccs): OrderedSccs {
+  const { repoRoot, units, hardEdges, softEdges, changedExportsByFile, newFiles, cap, lineMode, entryByPath, memberIdsWithExplicitDeps, treePaths, crateRoots, fileToUnitId } = st;
+  let ordered = initial;
   const minSplitLines = Math.min(500, Math.max(10, Math.ceil(cap * 0.2)));
   const attemptedFiles = new Set<string>();
 
   while (true) {
     let splitAny = false;
     for (const comp of ordered.sccs) {
-      if (comp.length <= 1) continue;
+      if (!isOversizedSplittableScc(units, comp, cap)) continue;
       const compLines = comp.reduce((s, id) => s + (units.get(id)?.source_lines ?? 0), 0);
-      const hasStrict = comp.some((id) => Boolean(units.get(id)?.strict));
-      const hasNonStrict = comp.some((id) => !units.get(id)?.strict);
-      if (compLines <= cap || (hasStrict && hasNonStrict)) continue;
 
       const sccFiles = new Set<string>();
       for (const uid of comp) {
@@ -738,7 +722,7 @@ export function splitOversizedSccFileHunks(opts: {
             }
           }
         }
-        const directOut = opts.fileHardEdges?.get(filePath);
+        const directOut = st.fileHardEdges?.get(filePath);
         const indirectSccFiles = new Set<string>();
         if (directOut) {
           for (const target of directOut) {

@@ -345,7 +345,7 @@ export function extractTsFileHeritage(
   const localExportAliases = new Map<string, string>();
 
   for (const imp of extractTsNamedImports(cleanSource)) {
-    const target = resolveTs(filePath, imp.specifier, treePaths);
+    const target = imp.isInline ? null : resolveTs(filePath, imp.specifier, treePaths);
     if (!target) continue;
     if (imp.isReExport) {
       for (const b of imp.bindings) reExports.set(b.localName, { file: target, exported: b.imported });
@@ -569,6 +569,7 @@ function resolveTsHeritageEdges(opts: {
   gainedRequiredTs: ReadonlyMap<string, ReadonlySet<string>>;
   changedExportsByFile?: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
   tsImportsByFile?: ReadonlyMap<string, TsNamedImport[]>;
+  memberChains?: { byFile: ReadonlyMap<string, ReadonlySet<string>>; propTypes: ReadonlyMap<string, ReadonlySet<string>> };
   fileHardEdges?: ReadonlyMap<string, Set<string>>;
   tsHeritageByFile: Map<string, TsFileHeritage>;
   streamBlobs: StreamBlobsFn;
@@ -687,6 +688,7 @@ function resolveTsHeritageEdges(opts: {
       changedTsFiles,
       changedExportsByFile,
       tsImportsByFile,
+      memberChains: opts.memberChains,
       tsHeritageByFile,
       memberReverseGraph,
       resolveWithBarrels: (startFile, startExport) =>
@@ -712,6 +714,7 @@ export function extractRequiredMemberHeritageEdges(opts: {
   gainedRequiredRust: ReadonlyMap<string, ReadonlySet<string>>;
   changedExportsByFile?: ReadonlyMap<string, Map<string, ChangedSymbolInfo>>;
   tsImportsByFile?: ReadonlyMap<string, TsNamedImport[]>;
+  memberChains?: { byFile: ReadonlyMap<string, ReadonlySet<string>>; propTypes: ReadonlyMap<string, ReadonlySet<string>> };
   fileHardEdges?: ReadonlyMap<string, Set<string>>;
   tsHeritageByFile: Map<string, TsFileHeritage>;
   rustHeritageByFile: Map<string, RustFileHeritage>;

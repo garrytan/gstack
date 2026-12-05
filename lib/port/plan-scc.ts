@@ -130,10 +130,7 @@ export function projectFileEdgesToUnits(
   for (const id of unitIds) softEdges.set(id, new Set());
   let edgeCount = memberCount;
 
-  const fileToUnit = new Map<string, string>();
-  for (const [unitId, unit] of units) {
-    for (const f of unit.files) fileToUnit.set(f, unitId);
-  }
+  const fileToUnit = mapFilesToUnits(units);
   for (const [fromFile, tos] of fileHardEdges) {
     const fromUnit = fileToUnit.get(fromFile);
     if (!fromUnit) continue;
@@ -160,6 +157,14 @@ export function projectFileEdgesToUnits(
     }
   }
   return { hardEdges, softEdges, edgeCount };
+}
+
+/** Trunk files and, for exporters that trunk deletes or renames away, their base paths. */
+export function mapFilesToUnits(units: ReadonlyMap<string, SliceUnit>): Map<string, string> {
+  const fileToUnit = new Map<string, string>();
+  for (const [unitId, unit] of units) for (const f of unit.files) fileToUnit.set(f, unitId);
+  for (const [unitId, unit] of units) for (const f of unit.deleted_files) if (!fileToUnit.has(f)) fileToUnit.set(f, unitId);
+  return fileToUnit;
 }
 
 export function tarjanScc(nodes: string[], deps: Map<string, Set<string>>): string[][] {
@@ -345,4 +350,34 @@ export function orderUnitsWithFolderSplitting(opts: {
     ordered = orderUnitsWithSoftEdgeBreaking(units, curHard, curSoft, cap);
   }
   return { ...ordered, hardEdges: curHard, softEdges: curSoft };
+}
+
+export function projectFileToUnitMaps(
+  fileHardEdges: ReadonlyMap<string, Set<string>>,
+  fileSoftEdges: ReadonlyMap<string, Set<string>>,
+  fileToUnit: ReadonlyMap<string, string>,
+  hardEdges: Map<string, Set<string>>,
+  softEdges: Map<string, Set<string>>,
+): void {
+  for (const [fromFile, tos] of fileHardEdges) {
+    const fromUnit = fileToUnit.get(fromFile);
+    if (!fromUnit) continue;
+    for (const toFile of tos) {
+      const toUnit = fileToUnit.get(toFile);
+      if (toUnit && toUnit !== fromUnit) {
+        hardEdges.get(fromUnit)!.add(toUnit);
+        softEdges.get(fromUnit)!.delete(toUnit);
+      }
+    }
+  }
+  for (const [fromFile, tos] of fileSoftEdges) {
+    const fromUnit = fileToUnit.get(fromFile);
+    if (!fromUnit) continue;
+    for (const toFile of tos) {
+      const toUnit = fileToUnit.get(toFile);
+      if (toUnit && toUnit !== fromUnit && !hardEdges.get(fromUnit)!.has(toUnit)) {
+        softEdges.get(fromUnit)!.add(toUnit);
+      }
+    }
+  }
 }

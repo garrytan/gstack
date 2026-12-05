@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { resolveTsSpecifier, stripCodeComments } from './name-deps';
 import { extractTsNamedImports } from './name-deps-match';
@@ -10,6 +11,24 @@ export interface DelimiterState {
   inBlockComment: boolean;
   inString: string | null;
   inClassOrImpl: boolean;
+  tplStack?: number[];
+  underflow?: boolean;
+}
+
+const REGEX_PREFIX_WORD_RE = /(?:^|[^A-Za-z0-9_$.])(?:return|typeof|case|in|of|void|delete|throw|new|yield|await|else)\s*$/;
+
+function regexLiteralEnd(text: string, start: number, lastCodeChar: string): number {
+  if (lastCodeChar && !'(,=:[!&|?{};+-*%~^'.includes(lastCodeChar) && !REGEX_PREFIX_WORD_RE.test(text.slice(Math.max(0, start - 12), start))) return -1;
+  let inClass = false;
+  for (let j = start + 1; j < text.length; j++) {
+    const c = text[j]!;
+    if (c === '\n') return -1;
+    if (c === '\\') j++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) return j;
+  }
+  return -1;
 }
 
 export interface AtomicEditItem {
@@ -25,6 +44,9 @@ export interface AtomicEditItem {
   lines: number;
   peelableByStructure: boolean;
   isShell?: boolean;
+  atTopLevel: boolean;
+  startBrace: number;
+  startInClass: boolean;
 }
 
 export type FileSegment =
@@ -73,8 +95,9 @@ export function advanceDelimiterState(
   init?: DelimiterState,
 ): { state: DelimiterState; sawCode: boolean; lastCodeChar: string; inClassOrImpl: boolean } {
   const st: DelimiterState = init
-    ? { ...init }
-    : { brace: 0, paren: 0, bracket: 0, inBlockComment: false, inString: null, inClassOrImpl: false };
+    ? { ...init, tplStack: [...(init.tplStack ?? [])] }
+    : { brace: 0, paren: 0, bracket: 0, inBlockComment: false, inString: null, inClassOrImpl: false, tplStack: [] };
+  const tplStack = st.tplStack!;
   let sawCode = false;
   let lastCodeChar = '';
   let topHeaderBuf = '';
@@ -99,8 +122,30 @@ export function advanceDelimiterState(
         continue;
       }
       if (ch === st.inString) st.inString = null;
+      else if (st.inString === '`' && ch === '$' && next === '{') {
+        tplStack.push(st.brace);
+        st.brace++;
+        st.inString = null;
+        i++;
+      }
       i++;
       continue;
+    }
+    if (ch === '}' && tplStack.length > 0 && tplStack[tplStack.length - 1] === st.brace - 1) {
+      tplStack.pop();
+      st.brace--;
+      st.inString = '`';
+      i++;
+      continue;
+    }
+    if (lang === 'ts' && ch === '/' && next !== '/' && next !== '*') {
+      const end = regexLiteralEnd(text, i, lastCodeChar);
+      if (end > i) {
+        sawCode = true;
+        lastCodeChar = '/';
+        i = end + 1;
+        continue;
+      }
     }
     if (ch === '/' && next === '/') {
       while (i < n && text[i] !== '\n') i++;
@@ -139,12 +184,18 @@ export function advanceDelimiterState(
     }
     if (ch === '{') st.brace++;
     else if (ch === '}') {
+      if (st.brace === 0) st.underflow = true;
       st.brace = Math.max(0, st.brace - 1);
       if (st.brace === 0) st.inClassOrImpl = false;
     } else if (ch === '(') st.paren++;
-    else if (ch === ')') st.paren = Math.max(0, st.paren - 1);
-    else if (ch === '[') st.bracket++;
-    else if (ch === ']') st.bracket = Math.max(0, st.bracket - 1);
+    else if (ch === ')') {
+      if (st.paren === 0) st.underflow = true;
+      st.paren = Math.max(0, st.paren - 1);
+    } else if (ch === '[') st.bracket++;
+    else if (ch === ']') {
+      if (st.bracket === 0) st.underflow = true;
+      st.bracket = Math.max(0, st.bracket - 1);
+    }
     i++;
   }
   return { state: st, sawCode, lastCodeChar, inClassOrImpl: st.inClassOrImpl };
@@ -157,8 +208,16 @@ export function isBalancedDelimiters(text: string, lang: 'ts' | 'rust'): boolean
     state.paren === 0 &&
     state.bracket === 0 &&
     !state.inBlockComment &&
-    state.inString === null
+    state.inString === null &&
+    (state.tplStack?.length ?? 0) === 0 &&
+    !state.underflow
   );
+}
+
+/** A pure addition can move on its own only when it opens and closes its own delimiters and does not continue the line above. */
+function isSelfContainedAddition(text: string, lang: 'ts' | 'rust'): boolean {
+  if (!isBalancedDelimiters(text, lang)) return false;
+  return !/^[.|&?:)\]},=]/.test(stripCodeComments(text, lang).trimStart());
 }
 
 function stripStringsForIdents(cleanCode: string, lang: 'ts' | 'rust'): string {
@@ -356,6 +415,7 @@ function makeEditItem(
   treePaths: ReadonlySet<string>,
   peelableByStructure: boolean,
   isShell = false,
+  start?: { brace: number; inClass: boolean },
 ): AtomicEditItem {
   const imp = atTopLevel && oldText === '' ? classifyImportSnippet(newText, lang, filePath, treePaths) : {
     isImport: false,
@@ -372,9 +432,32 @@ function makeEditItem(
     declaredName,
     referencedIdents: imp.isImport ? new Set() : extractReferencedIdents(newText, lang),
     lines: Math.max(countTextLines(newText), countTextLines(oldText)),
-    peelableByStructure,
+    peelableByStructure: peelableByStructure && (isShell || oldText !== '' || isSelfContainedAddition(newText, lang)),
     ...(isShell ? { isShell: true } : {}),
+    atTopLevel,
+    startBrace: start?.brace ?? (atTopLevel ? 0 : 1),
+    startInClass: start?.inClass ?? !atTopLevel,
   };
+}
+
+export function collectDeclaredNames(
+  text: string,
+  lang: 'ts' | 'rust',
+  startBrace = 0,
+  startInClass = false,
+): string[] {
+  const names: string[] = [];
+  let st: DelimiterState = { brace: startBrace, paren: 0, bracket: 0, inBlockComment: false, inString: null, inClassOrImpl: startInClass };
+  for (const line of splitLinesPreserveEol(text)) {
+    const atTop = st.brace === 0;
+    const atMember = st.brace === 1 && st.inClassOrImpl;
+    if ((atTop || atMember) && st.paren === 0 && st.bracket === 0 && !st.inBlockComment && st.inString === null) {
+      const name = extractDeclaredName(line, lang, atTop);
+      if (name) names.push(name);
+    }
+    st = advanceDelimiterState(line, lang, st).state;
+  }
+  return names;
 }
 
 function decomposeNewFile(
@@ -474,6 +557,7 @@ export function decomposeFileEdits(
       i++;
     }
     const atTopLevel = baseState.brace === 0;
+    const startCtx = { brace: baseState.brace, inClass: inClassOrImpl };
     const canSplitHere =
       baseState.paren === 0 &&
       baseState.bracket === 0 &&
@@ -504,7 +588,7 @@ export function decomposeFileEdits(
         const firstName = extractDeclaredName(chunks[0]!, lang, atTopLevel);
         const lastName = extractDeclaredName(chunks[chunks.length - 1]!, lang, atTopLevel);
         if (oldName && firstName === oldName && lastName !== oldName) {
-          const rep = makeEditItem(nextId++, oldText, chunks[0]!, atTopLevel, lang, filePath, treePaths, false);
+          const rep = makeEditItem(nextId++, oldText, chunks[0]!, atTopLevel, lang, filePath, treePaths, false, false, startCtx);
           edits.push(rep);
           segments.push({ kind: 'edit', edit: rep });
           for (let k = 1; k < chunks.length; k++) {
@@ -520,14 +604,14 @@ export function decomposeFileEdits(
             edits.push(ed);
             segments.push({ kind: 'edit', edit: ed });
           }
-          const rep = makeEditItem(nextId++, oldText, chunks[chunks.length - 1]!, atTopLevel, lang, filePath, treePaths, false);
+          const rep = makeEditItem(nextId++, oldText, chunks[chunks.length - 1]!, atTopLevel, lang, filePath, treePaths, false, false, startCtx);
           edits.push(rep);
           segments.push({ kind: 'edit', edit: rep });
           continue;
         }
       }
     }
-    const ed = makeEditItem(nextId++, oldText, newText, atTopLevel, lang, filePath, treePaths, false);
+    const ed = makeEditItem(nextId++, oldText, newText, atTopLevel, lang, filePath, treePaths, false, false, startCtx);
     edits.push(ed);
     segments.push({ kind: 'edit', edit: ed });
   }
@@ -574,6 +658,13 @@ export function buildGitUnifiedPatch(
       ? `old mode ${oldMode}\nnew mode ${newMode}\n`
       : '';
   return `diff --git a/${filePath} b/${filePath}\n${modeLines}${body}`;
+}
+
+export function computeGitBlobOid(text: string, oidLength: number): string | undefined {
+  const alg = oidLength === 40 ? 'sha1' : oidLength === 64 ? 'sha256' : null;
+  if (!alg) return undefined;
+  const body = Buffer.from(text, 'utf8');
+  return crypto.createHash(alg).update(`blob ${body.length}\0`).update(body).digest('hex');
 }
 
 export function parsePatchRanges(patch: string): Array<{ start_line: number; end_line: number }> {
