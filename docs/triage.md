@@ -22,6 +22,21 @@ messages, DMs or social posts, and never reads the maintainer's inbox (Garry,
 2026-11-04: "never send emails or messages to human beings on my behalf ever";
 amended 2026-11-05: "Oh you can leave comments on GitHub").
 
+## Who runs triage and how often
+
+Outside issues get a first reply within 48 hours and a recorded verdict within
+7 days ([crew/docs/captain.md](../crew/docs/captain.md#contributions-from-outside-the-crew)),
+driven by a daily issue-intake sweep
+([captain/templates/automation-issue-intake.md](../captain/templates/automation-issue-intake.md))
+alongside any active lane or controller pass. On Capy, schedule that template
+once a day with the automation tool so comments go out under `capy-ai[bot]`
+where a bot-identity tool covers the target and fall back to maintainer drafts
+where none does (never `gh issue comment` as the maintainer's personal account).
+Without Capy, run the same prompt from a daily cron or scheduled runner under a
+GitHub `Bot` account (when `gh api user --jq .type` does not print `Bot`, the
+sweep writes comment drafts in its report for the maintainer instead of posting
+as their personal account).
+
 ## The three states
 
 | State | Meaning | How it looks on GitHub |

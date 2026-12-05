@@ -183,6 +183,17 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
   test('D2: sanitized body lands in the archive', () => {
     expect(SEC_GEN).toMatch(/sanitized body[\s\S]{0,200}\$REDACT_FILE/i);
   });
+  test('documents cross-repository filing via GH_REPO, exit 3 fallback, and Capy HOST_PUBLISH hand-off', () => {
+    for (const content of [SEC_TMPL, SEC_GEN]) {
+      const flat = content.replace(/\s+/g, ' ');
+      expect(flat).toContain('GH_REPO=<owner>/<repo>');
+      expect(flat).toContain('gh repo set-default');
+      expect(flat).toContain('--repo-visibility public');
+      expect(flat).toContain('exit `3`');
+      expect(flat).toContain('HOST_PUBLISH:');
+      expect(flat).toContain('GSTACK_CAPY=1');
+    }
+  });
 });
 
 describe('/spec quality gate secret-sink invariant (carved: gate-and-file section)', () => {
