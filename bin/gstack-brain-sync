@@ -3,6 +3,7 @@
 #
 # Usage:
 #   gstack-brain-sync --once           drain queue, commit, push (default)
+#   gstack-brain-sync --pull [--quiet] fetch and fast-forward from remote (receipted)
 #   gstack-brain-sync --status         print sync health as JSON
 #   gstack-brain-sync --skip-file <p>  permanently exclude <p> (and any coupled
 #                                      group it belongs to) from future syncs
@@ -62,6 +63,9 @@
 #   stale-drain  trigger: last_drain_at older than 24 hours while the queue directory holds records
 #                line:    ARTIFACTS_SYNC: attention: stale-drain. The sync has not run for over 24 hours while files wait in the queue. See why: <bin> --status
 #                fix:     if no gstack process is running, remove ~/.gstack/.brain-sync.lock.d, then run <bin> --once
+#   pull_failed  trigger: the daily artifacts pull could not complete its fetch or fast-forward merge
+#                line:    ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: <bin> --status (retry: <bin> --pull)
+#                fix:     see the cause with <bin> --status, fix remote access or branch divergence, then retry with <bin> --pull
 #
 # Env:
 #   GSTACK_HOME — override ~/.gstack (aligns with writers).
@@ -95,6 +99,8 @@ PRIVACY_MAP="$GSTACK_HOME/.brain-privacy-map.json"
 SKIP_FILE="$GSTACK_HOME/.brain-skip.txt"
 STATUS_FILE="$GSTACK_HOME/.brain-sync-status.json"
 LAST_PUSH_FILE="$GSTACK_HOME/.brain-last-push"
+LAST_PULL_FILE="$GSTACK_HOME/.brain-last-pull"
+PULL_STATUS_FILE="$GSTACK_HOME/.brain-pull-status.json"
 DISCOVER_CURSOR="$GSTACK_HOME/.brain-discover-cursor"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -191,6 +197,57 @@ with open(path, "w") as f:
     json.dump(data, f)
     f.write("\n")
 PYEOF
+}
+
+# Record a failed daily/manual pull diagnostic cleanly without leaking raw
+# credentials or breaking JSON. Never stamped into .brain-last-pull.
+sanitize_pull_message() {
+  local raw="$1"
+  printf '%s' "$raw" \
+    | tr '\r\n\t' '   ' \
+    | sed -E 's|([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]]+@|\1<redacted>@|g; s/  +/ /g; s/^ //; s/ $//' \
+    | tr -cd '[:print:]' \
+    | head -c 240
+}
+
+extract_pull_error() {
+  local err_file="$1" phase="$2" rc="$3" line=""
+  if [ -n "$err_file" ] && [ -s "$err_file" ]; then
+    line=$(grep -E '^(fatal:|error:|gstack:)' "$err_file" 2>/dev/null | head -1 || true)
+    [ -n "$line" ] || line=$(grep -v -E '^(hint:|From |[[:space:]]*$)' "$err_file" 2>/dev/null | head -1 || true)
+    [ -n "$line" ] || line=$(grep -v -E '^[[:space:]]*$' "$err_file" 2>/dev/null | head -1 || true)
+  fi
+  [ -n "$line" ] || line="$phase failed (exit $rc)"
+  sanitize_pull_message "$line"
+}
+
+write_pull_status() {
+  local phase="$1" rc="$2" msg="$3" ts tmp
+  case "$phase" in fetch|merge) ;; *) phase="unknown" ;; esac
+  case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
+  tmp="$PULL_STATUS_FILE.tmp.$$"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$tmp" "$phase" "$rc" "$ts" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
+import json, sys
+path, phase, rc, ts, msg = sys.argv[1:6]
+data = {
+    "status": "pull_failed",
+    "phase": phase,
+    "exit_code": int(rc) if rc.isdigit() else 1,
+    "ts": ts,
+    "message": msg[:240],
+}
+with open(path, "w") as f:
+    json.dump(data, f)
+    f.write("\n")
+PYEOF
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  local safe_msg
+  safe_msg=$(printf '%s' "$msg" | tr -d '"\\' | head -c 240)
+  printf '{"status":"pull_failed","phase":"%s","exit_code":%s,"ts":"%s","message":"%s"}\n' \
+    "$phase" "$rc" "$ts" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 # Status for a drain that pushed nothing. While local commits are still not on
@@ -1541,6 +1598,8 @@ subcmd_once() {
             bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME"; then
           finalize_queue "$snapshot_file" "$class_file" "$paths_file"
           date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
+          date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
+          rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
           write_status "$ok_code" "pushed $n file(s) after rebase"
           exit 0
         fi
@@ -1560,6 +1619,74 @@ subcmd_once() {
   date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
   write_status "$ok_code" "pushed $n file(s)"
   exit 0
+}
+
+# Receipted daily/manual pull: fetch origin (fail-closed receipt) and
+# fast-forward the current branch. Writes .brain-last-pull ONLY on success;
+# a failed fetch (network, auth, egress refusal) or fast-forward refusal leaves
+# .brain-last-pull untouched and records a sanitized diagnostic in
+# .brain-pull-status.json so --attention, --status, and doctor surface it.
+subcmd_pull() {
+  local quiet=0
+  [ "${1:-}" = "--quiet" ] && quiet=1
+  if ! sync_active; then
+    [ "$quiet" = 1 ] && exit 0
+    echo "BRAIN_SYNC: artifacts sync is off or not initialized." >&2
+    exit 1
+  fi
+
+  if ! gstack_brain_lock_acquire "$GSTACK_HOME" try; then
+    [ "$quiet" = 1 ] && exit 0
+    echo "BRAIN_SYNC: another sync is running; retry shortly." >&2
+    exit 1
+  fi
+
+  local err_file=""
+  err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
+  BRAIN_ADVANCE_ARMED=1
+  trap 'rm -f "${err_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'BRAIN_ADVANCE_ARMED=0; rm -f "${err_file:-}" 2>/dev/null || true; gstack_brain_lock_release' INT TERM
+
+  local pull_host rc=0 phase="" ok=0 summary="" branch=""
+  pull_host=$(remote_host)
+  GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
+    _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+    git -C "$GSTACK_HOME" fetch origin >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    phase="fetch"
+  else
+    branch=$(git -C "$GSTACK_HOME" symbolic-ref --short HEAD 2>/dev/null || echo "")
+    if [ -z "$branch" ]; then
+      phase="merge"
+      rc=1
+      summary="detached HEAD: cannot fast-forward"
+    elif git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+      rc=0
+      git -C "$GSTACK_HOME" merge --ff-only "refs/remotes/origin/$branch" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        ok=1
+      else
+        phase="merge"
+      fi
+    else
+      # Remote has no matching branch yet (for example, an empty bare remote
+      # before the first push): fetch succeeded and there is nothing to merge.
+      ok=1
+    fi
+  fi
+
+  if [ "$ok" = 1 ]; then
+    date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
+    rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
+    [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pulled origin${branch:+/$branch}"
+    exit 0
+  fi
+
+  BRAIN_ADVANCE_ARMED=0
+  [ -n "$summary" ] || summary=$(extract_pull_error "$err_file" "$phase" "$rc")
+  write_pull_status "$phase" "$rc" "$summary"
+  [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pull failed ($phase): $summary" >&2
+  exit 1
 }
 
 subcmd_status() {
@@ -1583,7 +1710,33 @@ subcmd_status() {
   [ -f "$LAST_PUSH_FILE" ] && last_push=$(cat "$LAST_PUSH_FILE" 2>/dev/null || echo never)
   local mode
   mode=$("$CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off)
-  printf '{"queue_depth":%s,"last_push":"%s","mode":"%s"}\n' "$queue_depth" "$last_push" "$mode"
+  if [ -f "$PULL_STATUS_FILE" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$queue_depth" "$last_push" "$mode" "$PULL_STATUS_FILE" <<'PYEOF' 2>/dev/null && return 0
+import json, sys
+q, last_push, mode, pull_path = sys.argv[1:5]
+out = {"queue_depth": int(q) if q.isdigit() else 0, "last_push": last_push.strip(), "mode": mode.strip()}
+try:
+    with open(pull_path) as f:
+        p = json.load(f)
+    if isinstance(p, dict):
+        out["pull_status"] = "pull_failed"
+        phase = p.get("phase")
+        out["pull_phase"] = phase if phase in ("fetch", "merge") else "unknown"
+        if isinstance(p.get("ts"), str) and p["ts"]:
+            out["pull_failed_at"] = p["ts"]
+        if isinstance(p.get("message"), str) and p["message"]:
+            out["pull_error"] = p["message"]
+except Exception:
+    out["pull_status"] = "pull_failed"
+    out["pull_phase"] = "unknown"
+print(json.dumps(out, separators=(",", ":")))
+PYEOF
+  fi
+  if [ -f "$PULL_STATUS_FILE" ]; then
+    printf '{"queue_depth":%s,"last_push":"%s","mode":"%s","pull_status":"pull_failed"}\n' "$queue_depth" "$last_push" "$mode"
+  else
+    printf '{"queue_depth":%s,"last_push":"%s","mode":"%s"}\n' "$queue_depth" "$last_push" "$mode"
+  fi
 }
 
 subcmd_skip_file() {
@@ -1682,6 +1835,9 @@ subcmd_attention() {
     if [ -z "$last_drain" ] || [[ "$last_drain" < "$cutoff" ]]; then
       echo "ARTIFACTS_SYNC: attention: stale-drain. The sync has not run for over 24 hours while files wait in the queue. See why: $bin --status"
     fi
+  fi
+  if [ -f "$PULL_STATUS_FILE" ]; then
+    echo "ARTIFACTS_SYNC: attention: pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: $bin --status (retry: $bin --pull)"
   fi
   return 0
 }
@@ -1827,6 +1983,7 @@ PYEOF
 # -------- dispatch --------
 case "${1:-}" in
   --once|"") subcmd_once ;;
+  --pull) shift; subcmd_pull "${1:-}" ;;
   --status) subcmd_status ;;
   --skip-file) shift; subcmd_skip_file "${1:-}" ;;
   --unskip-file) shift; subcmd_unskip_file "${1:-}" ;;
