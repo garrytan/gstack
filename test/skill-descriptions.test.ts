@@ -134,7 +134,7 @@ describe('contract blocks (frozen v1 schema)', () => {
       for (const item of contract.items) {
         const markers = item.kind === 'report_labels' ? [item.heading, ...item.labels.map(l => l + ':')]
           : item.kind === 'selected_specialists_dispatched' ? [item.marker]
-          : item.kind === 'agent_dispatch' ? [item.match.split('|')[0]]
+          : item.kind === 'agent_dispatch' ? [item.match]
           : [];
         for (const marker of markers) {
           expect(text.includes(marker), tmpl + ': contract item ' + item.id + ' needs "' + marker + '", which the skill text never prints. ' + fix(skill)).toBe(true);
@@ -150,7 +150,7 @@ describe('contract-done-means renderer', () => {
     items: [
       { id: 'debug-report', kind: 'report_labels', heading: 'DEBUG REPORT', labels: ['Symptom', 'Root cause', 'Status'] },
       { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:' },
-      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer|an \\w+ and a chaos' },
+      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer' },
     ],
   }, 'fixture/SKILL.md.tmpl');
   const out = renderDoneMeans(all, HOST_PATHS.claude.binDir, true);

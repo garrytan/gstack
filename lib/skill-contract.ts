@@ -921,8 +921,15 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
     }
     case 'agent_dispatch': {
       const re = new RegExp(item.match as string, 'i');
+      const legacy = (item.match as string).toLowerCase() === 'defensive-security and chaos engineer'
+        ? /Think like an attacker and a chaos engineer/i
+        : null;
+      const matches = (a: ToolUse) => {
+        const text = agentText(a);
+        return re.test(text) || (legacy !== null && legacy.test(text));
+      };
       if (codex) {
-        if (agents.some(a => re.test(agentText(a)))) return { met: true, detail: `a spawn_agent call matches /${item.match}/`, fix: '' };
+        if (agents.some(matches)) return { met: true, detail: `a spawn_agent call matches /${item.match}/`, fix: '' };
         if (item.task_name && agents.some(a => a.input.sealed === true && a.input.task_name === item.task_name)) {
           return { met: true, detail: `spawn_agent started ${item.task_name} with an encrypted message`, fix: '' };
         }
@@ -931,7 +938,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
           : `start the subagent pass matching /${item.match}/ with spawn_agent, then wait_agent for its result`;
         return { met: false, detail: `no spawn_agent call matches /${item.match}/`, fix: item.fix ?? fix };
       }
-      return agents.some(a => re.test(agentText(a)))
+      return agents.some(matches)
         ? { met: true, detail: `an Agent dispatch matches /${item.match}/`, fix: '' }
         : { met: false, detail: `no Agent dispatch matches /${item.match}/`, fix: item.fix ?? `dispatch the Agent pass matching /${item.match}/` };
     }

@@ -24,10 +24,10 @@ triggers:
 contract:
   version: 1
   items:
-    - {id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: {marker: "DIFF_LINES: N", over: 200, names: [red-team]}}
-    - {id: adversarial-pass, kind: agent_dispatch, match: 'defensive-security and chaos engineer|an \w+ and a chaos', task_name: adversarial}
-    - {id: outside-voice, kind: outside_voice, pass: adversarial}
-    - {id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true}
+    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
+    - { id: adversarial-pass, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: adversarial }
+    - { id: outside-voice, kind: outside_voice, pass: adversarial }
+    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
