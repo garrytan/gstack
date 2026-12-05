@@ -169,12 +169,24 @@ describe("docs/context-bill-measured.json counted-only ledger", () => {
     const review = ledger!.skills.review;
     expect(review?.status).toBe("counted");
     if (review?.status === "counted") {
-      expect(review.delta).toContain("+22.6pp");
-      expect(review.delta).toContain("8.9x");
-      expect(review.caveat).toContain("41/42");
-      expect(review.caveat).toContain("#458");
-      expect(review.caveat).toContain("Gemini 4 Neon");
+      expect(review.source_label).toBe("gstack-evals#535 @ fe84a7ba84aa");
+      expect(review.source_url).toContain("fe84a7ba84aa23536609fe30ac16c8a4c0ba2889");
+      expect(review.delta).toContain("+33.33pp");
+      expect(review.delta).toContain("p=0.00199");
+      expect(review.delta).toContain("+31.33pp");
+      expect(review.delta).toContain("-19.5%");
+      expect(review.delta).toContain("-70.7%");
+      expect(review.delta).toContain("-36.0%");
+      expect(review.caveat).toContain("0.63/PR");
+      expect(review.caveat).toContain("36.7%");
+      expect(review.caveat).toContain("30/30");
+      expect(review.caveat).toContain("19/30");
+      expect(review.caveat).toContain("11/30");
+      expect(review.caveat).toContain("4,815");
+      expect(review.caveat).toContain("36.36%");
+      expect(review.caveat).toContain("31.58%");
     }
+    expect(ledger!.skills["digital-twin"]).toBeUndefined();
 
     const ceo = ledger!.skills["plan-ceo-review"];
     expect(ceo?.status).toBe("counted");

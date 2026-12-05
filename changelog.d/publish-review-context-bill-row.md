@@ -1,0 +1,1 @@
+- Published the counted 30-PR sealed held-out confirmation results for `/review` in `docs/context-bill-measured.json` and regenerated `docs/context-bill.md` (`+33.33pp` `Recall@minP>=0.5` and `+31.33pp` `F1` over two-pass plain Claude Opus, `-19.5%` paired API cost per PR vs the prior baseline, alongside full false-blocker and self-host bundle-overlap caveats).
