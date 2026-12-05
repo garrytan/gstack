@@ -4,10 +4,11 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "fs";
+import { chmodSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
 
+import { bunIsolationArgs } from "../lib/bun-isolation";
 import { hasInjection, firstInjectionMatch, appendJsonl, readJsonl } from "../lib/jsonl-store";
 
 function tmp(): string {
@@ -60,6 +61,168 @@ describe("appendJsonl", () => {
     appendJsonl(p, { text: "line one\nline two" });
     expect(readFileSync(p, "utf-8").trim().split("\n").length).toBe(1);
     rmSync(p, { force: true });
+  });
+  it("throws when obj is not JSON-serializable", () => {
+    const p = tmp();
+    try {
+      expect(() => appendJsonl(p, undefined)).toThrow("not JSON-serializable");
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+});
+
+describe("appendJsonl tail-newline boundary and concurrency", () => {
+  it("preserves both the prior record and new record when the last line lacks a trailing newline", () => {
+    const p = tmp();
+    try {
+      writeFileSync(p, JSON.stringify({ id: "a" }) + "\n" + JSON.stringify({ id: "b" }));
+      appendJsonl(p, { id: "c" });
+      expect(readJsonl<{ id: string }>(p).map((r) => r.id)).toEqual(["a", "b", "c"]);
+      expect(readFileSync(p, "utf-8").endsWith("\n")).toBe(true);
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the new record after a truncated tail while keeping the broken tail skipped", () => {
+    const p = tmp();
+    try {
+      writeFileSync(p, JSON.stringify({ id: 1 }) + "\n" + '{"id": 2, "partial":');
+      appendJsonl(p, { id: 3 });
+      expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 3]);
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("adds no blank line when the file already ends with LF", () => {
+    const p = tmp();
+    try {
+      const before = JSON.stringify({ id: 1 }) + "\n";
+      writeFileSync(p, before);
+      appendJsonl(p, { id: 2 });
+      expect(readFileSync(p, "utf-8")).toBe(before + JSON.stringify({ id: 2 }) + "\n");
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("adds no blank line when the file ends with CRLF", () => {
+    const p = tmp();
+    try {
+      const before = JSON.stringify({ id: 1 }) + "\r\n";
+      writeFileSync(p, before);
+      appendJsonl(p, { id: 2 });
+      expect(readFileSync(p, "utf-8")).toBe(before + JSON.stringify({ id: 2 }) + "\n");
+      expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 2]);
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("separates a lone-CR tail so both prior and appended records remain readable", () => {
+    const p = tmp();
+    try {
+      writeFileSync(p, JSON.stringify({ id: 1 }) + "\r");
+      appendJsonl(p, { id: 2 });
+      expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 2]);
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("writes no leading newline into an existing empty file", () => {
+    const p = tmp();
+    try {
+      writeFileSync(p, "");
+      appendJsonl(p, { id: 1 });
+      expect(readFileSync(p, "utf-8")).toBe(JSON.stringify({ id: 1 }) + "\n");
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("creates a missing file with exactly one line and no leading newline", () => {
+    const p = tmp();
+    try {
+      appendJsonl(p, { id: 1 });
+      expect(readFileSync(p, "utf-8")).toBe(JSON.stringify({ id: 1 }) + "\n");
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("handles a single-byte non-newline file and multibyte UTF-8 unterminated tails", () => {
+    const p1 = tmp();
+    const p2 = tmp();
+    try {
+      writeFileSync(p1, "{");
+      appendJsonl(p1, { id: 1 });
+      expect(readJsonl<{ id: number }>(p1).map((r) => r.id)).toEqual([1]);
+
+      writeFileSync(p2, JSON.stringify({ text: "日本語🎉" }));
+      appendJsonl(p2, { text: "next" });
+      expect(readJsonl<{ text: string }>(p2).map((r) => r.text)).toEqual(["日本語🎉", "next"]);
+    } finally {
+      rmSync(dirname(p1), { recursive: true, force: true });
+      rmSync(dirname(p2), { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to append-only open on an existing write-only file (0200)", () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const p = tmp();
+    try {
+      writeFileSync(p, JSON.stringify({ id: 1 }) + "\n");
+      chmodSync(p, 0o200);
+      appendJsonl(p, { id: 2 });
+      chmodSync(p, 0o600);
+      expect(readJsonl<{ id: number }>(p).map((r) => r.id)).toEqual([1, 2]);
+    } finally {
+      rmSync(dirname(p), { recursive: true, force: true });
+    }
+  });
+
+  it("preserves every record under concurrent multi-process appends to an unterminated file and a missing file", async () => {
+    const modulePath = resolve(import.meta.dir, "../lib/jsonl-store.ts");
+    const runConcurrent = async (file: string, count: number) => {
+      const procs = Array.from({ length: count }, (_, i) =>
+        Bun.spawn(
+          [
+            process.execPath,
+            ...bunIsolationArgs(),
+            "-e",
+            `import { appendJsonl } from ${JSON.stringify(modulePath)}; appendJsonl(process.argv[1], { worker: Number(process.argv[2]) });`,
+            file,
+            String(i),
+          ],
+          { stdout: "pipe", stderr: "pipe" },
+        ),
+      );
+      const codes = await Promise.all(procs.map((proc) => proc.exited));
+      expect(codes).toEqual(Array(count).fill(0));
+    };
+
+    const pUnterminated = tmp();
+    const pMissing = tmp();
+    try {
+      writeFileSync(pUnterminated, JSON.stringify({ worker: -1 }));
+      await runConcurrent(pUnterminated, 6);
+      const ids1 = readJsonl<{ worker: number }>(pUnterminated)
+        .map((r) => r.worker)
+        .sort((a, b) => a - b);
+      expect(ids1).toEqual([-1, 0, 1, 2, 3, 4, 5]);
+
+      await runConcurrent(pMissing, 6);
+      const ids2 = readJsonl<{ worker: number }>(pMissing)
+        .map((r) => r.worker)
+        .sort((a, b) => a - b);
+      expect(ids2).toEqual([0, 1, 2, 3, 4, 5]);
+    } finally {
+      rmSync(dirname(pUnterminated), { recursive: true, force: true });
+      rmSync(dirname(pMissing), { recursive: true, force: true });
+    }
   });
 });
 
