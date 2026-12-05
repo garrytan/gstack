@@ -327,6 +327,18 @@ function parseNumstatZ(raw: string): Map<string, { added: number; deleted: numbe
   return map;
 }
 
+export function countBlobLines(repoRoot: string, oid: string): number {
+  if (!oid || /^0+$/.test(oid)) return 0;
+  const r = runGitBuffer(repoRoot, ['cat-file', 'blob', oid], { timeout: 15_000 });
+  if (!r.ok || !r.stdoutBuf || r.stdoutBuf.length === 0) return 0;
+  if (bufferHasNul(r.stdoutBuf)) return 0;
+  let lines = 0;
+  for (let i = 0; i < r.stdoutBuf.length; i++) {
+    if (r.stdoutBuf[i] === 10) lines++;
+  }
+  return r.stdoutBuf[r.stdoutBuf.length - 1] === 10 ? lines : lines + 1;
+}
+
 function isZeroOid(oid: string): boolean {
   return !oid || /^0+$/.test(oid);
 }

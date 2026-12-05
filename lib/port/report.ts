@@ -256,10 +256,10 @@ export function renderSyncText(res: SyncResult, opts: { publicSafe?: boolean; re
   if (res.gap_diff && (res.gap_diff.added.length > 0 || res.gap_diff.increased.length > 0)) {
     lines.push('', 'New / Increased Refused Calls:');
     for (const row of res.gap_diff.added) {
-      lines.push(`- [ADDED] ${row.path} ${row.symbol} ${row.member} ${row.callee} (count=${row.count})`);
+      lines.push(sanitizeText(`- [ADDED] ${row.path} ${row.symbol} ${row.member} ${row.callee} (count=${row.count})`, opts));
     }
     for (const inc of res.gap_diff.increased) {
-      lines.push(`- [INCREASED +${inc.delta}] ${inc.row.path} ${inc.row.symbol} ${inc.row.member} ${inc.row.callee} (${inc.before} -> ${inc.after})`);
+      lines.push(sanitizeText(`- [INCREASED +${inc.delta}] ${inc.row.path} ${inc.row.symbol} ${inc.row.member} ${inc.row.callee} (${inc.before} -> ${inc.after})`, opts));
     }
   }
   return lines.join('\n');

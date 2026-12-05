@@ -200,6 +200,17 @@ function applyMutantToFile(
     return { ok: true, mutatedMtimeMs: fs.statSync(targetPath).mtimeMs };
   }
   if (typeof mutant.patch === 'string') {
+    const stat = runGit(worktreeDir, ['apply', '--numstat', '-'], { input: mutant.patch, timeout: 15_000 });
+    if (!stat.ok) return { ok: false, detail: `patch numstat failed: ${stat.stderr.trim().slice(0, 300)}` };
+    const touched = stat.stdout
+      .split(/\r?\n/)
+      .map((l) => l.split('\t')[2]?.trim())
+      .filter((p): p is string => Boolean(p));
+    const expectedPath = mutant.file.replace(/\\/g, '/');
+    const bad = touched.filter((p) => p !== expectedPath);
+    if (touched.length === 0 || bad.length > 0) {
+      return { ok: false, detail: `patch must touch only "${expectedPath}" (got: ${touched.join(', ') || 'none'})` };
+    }
     const chk = runGit(worktreeDir, ['apply', '--check', '-'], { input: mutant.patch, timeout: 15_000 });
     if (!chk.ok) return { ok: false, detail: `patch failed to apply cleanly: ${chk.stderr.trim().slice(0, 300)}` };
     const app = runGit(worktreeDir, ['apply', '-'], { input: mutant.patch, timeout: 15_000 });
@@ -208,6 +219,70 @@ function applyMutantToFile(
     return { ok: true, mutatedMtimeMs: fs.statSync(targetPath).mtimeMs };
   }
   return { ok: false, detail: 'mutant declares neither find nor patch' };
+}
+
+function classifyMutantParityResult(
+  mutant: MutantSpec,
+  pRes: Awaited<ReturnType<typeof runAdapterCommand>>,
+  loaded: LoadedPortConfig,
+  parityFiles: readonly string[],
+  startedAt: number,
+  maxOutputBytes: number,
+): MutantVerdict {
+  if (pRes.outputCapExceeded) {
+    throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
+  }
+  if (pRes.timedOut) {
+    return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
+  }
+  const sigKind = classifySignalExit(pRes.exitCode, pRes.signalCode);
+  if (sigKind === 'infra') {
+    return {
+      id: mutant.id,
+      file: mutant.file,
+      status: 'unbuildable',
+      duration_ms: Date.now() - startedAt,
+      exit_code: pRes.exitCode,
+      detail: `parity command terminated by signal ${pRes.signalCode ?? `exit ${pRes.exitCode}`}`,
+    };
+  }
+  if (sigKind === 'fault') {
+    const sigLabel = pRes.signalCode ?? `exit-${pRes.exitCode}`;
+    return {
+      id: mutant.id,
+      file: mutant.file,
+      status: 'caught',
+      duration_ms: Date.now() - startedAt,
+      exit_code: pRes.exitCode,
+      caught_by: `signal:${sigLabel}`,
+      detail: `parity process crashed with signal ${sigLabel}`,
+    };
+  }
+  if (pRes.exitCode !== 0) {
+    const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
+    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
+    const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
+    if (!loaded.config.commands?.build_cmd && !summary.structured && !ranAnyTest && isCompileFailureOutput(combined)) {
+      return {
+        id: mutant.id,
+        file: mutant.file,
+        status: 'unbuildable',
+        duration_ms: Date.now() - startedAt,
+        exit_code: pRes.exitCode,
+        detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
+      };
+    }
+    return {
+      id: mutant.id,
+      file: mutant.file,
+      status: 'caught',
+      duration_ms: Date.now() - startedAt,
+      exit_code: pRes.exitCode,
+      caught_by: extractCaughtBy(combined),
+      detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
+    };
+  }
+  return { id: mutant.id, file: mutant.file, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
 }
 
 async function evaluateSingleMutant(opts: {
@@ -299,61 +374,12 @@ async function evaluateSingleMutant(opts: {
       timeoutMs,
       maxOutputBytes,
     });
-    if (pRes.outputCapExceeded) {
-      throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
-    }
-    if (pRes.timedOut) {
-      return { id: mutant.id, file: mutant.file, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
-    }
-    const sigKind = classifySignalExit(pRes.exitCode, pRes.signalCode);
-    if (sigKind === 'infra') {
-      return {
-        id: mutant.id,
-        file: mutant.file,
-        status: 'unbuildable',
-        duration_ms: Date.now() - startedAt,
-        exit_code: pRes.exitCode,
-        detail: `parity command terminated by signal ${pRes.signalCode ?? `exit ${pRes.exitCode}`}`,
-      };
-    }
-    if (sigKind === 'fault') {
-      const sigLabel = pRes.signalCode ?? `exit-${pRes.exitCode}`;
-      return {
-        id: mutant.id,
-        file: mutant.file,
-        status: 'caught',
-        duration_ms: Date.now() - startedAt,
-        exit_code: pRes.exitCode,
-        caught_by: `signal:${sigLabel}`,
-        detail: `parity process crashed with signal ${sigLabel}`,
-      };
-    }
-    if (pRes.exitCode !== 0) {
-      const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw);
-      const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
-      if (!loaded.config.commands?.build_cmd && !summary.structured && !ranAnyTest && isCompileFailureOutput(combined)) {
-        return {
-          id: mutant.id,
-          file: mutant.file,
-          status: 'unbuildable',
-          duration_ms: Date.now() - startedAt,
-          exit_code: pRes.exitCode,
-          detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
-        };
-      }
-      return {
-        id: mutant.id,
-        file: mutant.file,
-        status: 'caught',
-        duration_ms: Date.now() - startedAt,
-        exit_code: pRes.exitCode,
-        caught_by: extractCaughtBy(combined),
-        detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
-      };
-    }
-    return { id: mutant.id, file: mutant.file, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
+    return classifyMutantParityResult(mutant, pRes, loaded, parityFiles, startedAt, maxOutputBytes);
   } finally {
+    if (typeof mutant.patch === 'string') {
+      runGit(worktreeDir, ['checkout', '--', '.'], { timeout: 15_000 });
+      runGit(worktreeDir, ['clean', '-fdq'], { timeout: 15_000 });
+    }
     fs.writeFileSync(targetPath, origBytes);
     bumpMtimeForward(targetPath, mutatedMtimeMs + 2000);
   }

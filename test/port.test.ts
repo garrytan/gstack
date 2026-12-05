@@ -1103,6 +1103,33 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     const jestPass = parseParityTestSummary(Buffer.from(''), 0, ['src/a.test.ts'], Buffer.from('PASS src/a.test.ts\n'));
     expect(jestPass.executedCases).toBe(1);
     expect(jestPass.passedCases).toBe(1);
+    // Windows backslash + CRLF file header normalization
+    const winBun = parseParityTestSummary(
+      Buffer.from('bun test v1.4.4\r\n'),
+      0,
+      ['tests/parser.test.ts'],
+      Buffer.from('tests\\parser.test.ts:\r\n(pass) parses [1ms]\r\n\r\n 1 pass\r\n 0 fail\r\n'),
+    );
+    expect(winBun.filesExecuted).toEqual(['tests/parser.test.ts']);
+    expect(winBun.passedCases).toBe(1);
+    // Multi-binary cargo test sums ignored/skipped across all test result lines
+    const multiCargo = parseParityTestSummary(
+      Buffer.from('test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured\ntest result: ok. 2 passed; 0 failed; 4 ignored; 0 measured\n'),
+      0,
+      ['tests/parity.rs'],
+    );
+    expect(multiCargo.passedCases).toBe(6);
+    expect(multiCargo.skippedCases).toBe(4);
+    expect(multiCargo.executedCases).toBe(10);
+    // Bun test name containing "0 skipped" does not shadow the real summary counts
+    const bunNameShadow = parseParityTestSummary(
+      Buffer.from(''),
+      0,
+      ['tests/a.test.ts'],
+      Buffer.from('(pass) handles 0 skipped frames [1ms]\n 1 pass\n 3 skip\n 0 fail\n'),
+    );
+    expect(bunNameShadow.passedCases).toBe(1);
+    expect(bunNameShadow.skippedCases).toBe(3);
   });
 
   test('status scheduled-workflow smoke test resolves origin/<trunk> without a local trunk branch', () => {
@@ -1235,7 +1262,28 @@ console.log(JSON.stringify({ files_executed: ['tests/p.test.ts'], executed_cases
     const migMixed = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: dbRepo.repo, stateRoot: dbRepo.stateRoot });
     expect(migMixed.status).toBe(1);
     expect(JSON.parse(migMixed.stdout).error.code).toBe('PORT_SLICE_STRICT_MIXED');
-  });
+
+    // Rename from excluded fixture path into port_paths counts full blob lines against cap (no 0-line bypass)
+    const renRepo = initBaseRepo();
+    writeFileRel(renRepo.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'], fixture_globs: ['fixtures/**'] },
+      limits: { cap_source_lines: 10 },
+    }));
+    writeFileRel(renRepo.repo, 'fixtures/big.rs', linesOf('fn x() {}', 25));
+    commitAll(renRepo.repo, 'base with big fixture');
+    git(renRepo.repo, ['checkout', '-q', '-b', 'slice/rename-bypass']);
+    fs.mkdirSync(path.join(renRepo.repo, 'crates'), { recursive: true });
+    git(renRepo.repo, ['mv', 'fixtures/big.rs', 'crates/big.rs']);
+    commitAll(renRepo.repo, 'move fixture into port_paths');
+    const renChk = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: renRepo.repo, stateRoot: renRepo.stateRoot });
+    expect(renChk.status).toBe(1);
+    const renJ = JSON.parse(renChk.stdout);
+    expect(renJ.error.code).toBe('PORT_SLICE_OVERSIZED');
+    expect(renJ.result.source_lines).toBe(25);
+  }, 30_000);
 
   test('audit classifies compile failures (without build_cmd) and signal kills as unbuildable, not caught', () => {
     const { repo, stateRoot } = initBaseRepo();
@@ -1327,5 +1375,40 @@ test('parses valid json', () => {
     const realAudJ = JSON.parse(realAud.stdout).result;
     expect(realAudJ.caught).toBe(realMutants.length);
     expect(realAudJ.unbuildable).toBe(0);
-  });
+
+    // 3. status --open-source local_branches excludes port/main trunk itself
+    git(realRepo.repo, ['branch', 'port/main']);
+    const stLocal = runPort(['status', '--base', 'main', '--trunk', 'port/main', '--open-source', 'local_branches', '--json'], {
+      cwd: realRepo.repo,
+      stateRoot: realRepo.stateRoot,
+    });
+    expect(stLocal.status).toBe(0);
+    // Only slice/parser counts (not port/main!)
+    expect(JSON.parse(stLocal.stdout).result.open_slices).toBe(1);
+
+    // 4. audit rejects a patch mutant touching another file outside mutant.file without polluting worktree
+    writeFileRel(realRepo.repo, 'crates/other.ts', 'export const y = 1;\n');
+    const badPatch = [
+      '--- a/crates/parser.ts',
+      '+++ b/crates/parser.ts',
+      '@@ -1 +1 @@',
+      '-export function parseVal(): number { return JSON.parse(\'{"v":42}\').v; }',
+      '+export function parseVal(): number { return 0; }',
+      '--- a/crates/other.ts',
+      '+++ b/crates/other.ts',
+      '@@ -1 +1 @@',
+      '-export const y = 1;',
+      '+export const y = 2;',
+      '',
+    ].join('\n');
+    writeFileRel(realRepo.repo, '.gstack/bad-patch.json', JSON.stringify({
+      mutants: [{ id: 'multi-file-patch', file: 'crates/parser.ts', patch: badPatch }],
+    }));
+    const badPatchRes = runPort(['audit', '--trust', 'worktree', '--mutants-file', '.gstack/bad-patch.json', '--allow-repo-commands', '--json'], {
+      cwd: realRepo.repo,
+      stateRoot: realRepo.stateRoot,
+    });
+    expect(badPatchRes.status).toBe(4);
+    expect(JSON.parse(badPatchRes.stdout).result.stale).toBe(1);
+  }, 30_000);
 });

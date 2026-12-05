@@ -218,8 +218,8 @@ async function runSyncGapDiff(opts: {
     });
     assertAdapterSucceeded('commands.gap_cmd[after]', afterRes, maxOutputBytes);
     const gapDiff = diffGapRows(
-      parseGapRows(beforeRes.stdoutRaw.toString('utf8')),
-      parseGapRows(afterRes.stdoutRaw.toString('utf8')),
+      parseGapRows(beforeRes.stdoutRedacted),
+      parseGapRows(afterRes.stdoutRedacted),
     );
     return { newGaps: gapDiff.added.length + gapDiff.increased.length, gapDiff };
   } finally {

@@ -4,6 +4,7 @@ import { atomicWriteSync } from '../fs-atomic';
 import { assertNoUserSymlinks } from '../safe-report-root';
 import { assertAdapterSucceeded, resolveMaxOutputBytes, runAdapterCommand } from './exec';
 import {
+  countBlobLines,
   diffNumstatAndRaw,
   isAncestor,
   listMergeBases,
@@ -53,10 +54,24 @@ export interface ClassifiedFile {
   strictReasons: string[];
 }
 
+function isCountedSourcePath(p: string, pathsCfg: PortPathsConfig): boolean {
+  const isTest = matchesAnyGlob(p, pathsCfg.test_globs);
+  const isFixture = matchesAnyGlob(p, pathsCfg.fixture_globs);
+  const lockGlobs = pathsCfg.lockfile_globs ?? DEFAULT_LOCKFILE_GLOBS;
+  const isLockfile = matchesAnyGlob(p, lockGlobs);
+  if (isTest || isFixture || isLockfile) return false;
+  return (
+    matchesAnyGlob(p, pathsCfg.port_paths) ||
+    matchesAnyGlob(p, pathsCfg.shared_paths) ||
+    matchesAnyGlob(p, pathsCfg.port_named_globs)
+  );
+}
+
 export function classifyDiffEntry(
   entry: GitDiffEntry,
   pathsCfg: PortPathsConfig,
   mode: LineCountMode,
+  blobLineCounter?: (oid: string) => number,
 ): ClassifiedFile {
   const p = entry.path;
   const isTest = matchesAnyGlob(p, pathsCfg.test_globs);
@@ -82,7 +97,18 @@ export function classifyDiffEntry(
   const countedSource = inSourceScope && !excluded;
   const uncountableBinarySource =
     (isPort || isShared) && !excluded && !isBinaryAllowed && entry.binary && !entry.symlink;
-  const lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
+  let lines = entry.binary ? 0 : mode === 'added' ? entry.added : entry.added + entry.deleted;
+  if (
+    countedSource &&
+    !entry.binary &&
+    !entry.symlink &&
+    entry.oldPath &&
+    entry.status.startsWith('R') &&
+    !isCountedSourcePath(entry.oldPath, pathsCfg) &&
+    blobLineCounter
+  ) {
+    lines = Math.max(lines, blobLineCounter(entry.newOid));
+  }
 
   return {
     entry,
@@ -327,6 +353,7 @@ function findParityFilesForUnit(
 }
 
 function collectSliceUnits(
+  repoRoot: string,
   diffEntries: readonly GitDiffEntry[],
   loaded: LoadedPortConfig,
   lineMode: LineCountMode,
@@ -337,9 +364,10 @@ function collectSliceUnits(
   const uncountableSources: string[] = [];
   let totalSourceLines = 0;
   let totalExcludedLines = 0;
+  const countLines = (oid: string) => countBlobLines(repoRoot, oid);
 
   for (const entry of diffEntries) {
-    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode);
+    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
     if (cls.countedSource) totalSourceLines += cls.lines;
     else if (cls.excluded) totalExcludedLines += cls.lines;
@@ -496,7 +524,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   );
 
   const { units, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
-    diffEntries, loaded, lineMode, allCiParityFiles, changedParityFiles,
+    repoRoot, diffEntries, loaded, lineMode, allCiParityFiles, changedParityFiles,
   );
   const unitIds = new Set(units.keys());
   const depRes = await resolveAdapterDeps(loaded, repoRoot, unitIds, {

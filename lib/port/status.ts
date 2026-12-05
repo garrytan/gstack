@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
 import {
+  countBlobLines,
   diffNumstatAndRaw,
   getGitCommonDir,
   listMergeBases,
@@ -57,8 +58,16 @@ function measureRefFreshness(
   return ageHours <= staleHours ? 'ok' : 'stale';
 }
 
+function stripBranchPrefix(ref: string): string {
+  return ref
+    .replace(/^refs\/remotes\/[^/]+\//, '')
+    .replace(/^refs\/heads\//, '')
+    .replace(/^origin\//, '');
+}
+
 function resolveOpenSlices(
   repoRoot: string,
+  loaded: LoadedPortConfig,
   opts: { openPrsFile?: string; openSourceMode?: 'auto' | 'local_branches' | 'none' },
 ): { count: number | null; source: StatusResult['open_source'] } {
   if (opts.openPrsFile) {
@@ -93,7 +102,18 @@ function resolveOpenSlices(
       ['for-each-ref', '--format=%(refname:short)', 'refs/heads/port/*', 'refs/heads/slice/*'],
       { timeout: 10_000 },
     );
-    const branches = r.ok ? r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+    const excludedBranches = new Set([
+      stripBranchPrefix(loaded.trunkRef),
+      stripBranchPrefix(loaded.baseRef),
+      stripBranchPrefix(loaded.config.trunk_branch),
+      stripBranchPrefix(loaded.config.base_branch),
+    ]);
+    const branches = r.ok
+      ? r.stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter((b) => Boolean(b) && !excludedBranches.has(b))
+      : [];
     return { count: branches.length, source: 'local_branches' };
   }
 
@@ -191,8 +211,9 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   };
 
   const lineMode = loaded.limits.line_count_mode;
+  const countLines = (oid: string) => countBlobLines(repoRoot, oid);
   for (const entry of diffEntries) {
-    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode);
+    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
     const totalL = entry.binary ? 0 : lineMode === 'added' ? entry.added : entry.added + entry.deleted;
     const isPort = matchesAnyGlob(entry.path, loaded.config.paths.port_paths);
     const isPortNamed = !isPort && matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs);
@@ -249,7 +270,7 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const syncOverdue = baseAhead > 0 && syncLagHours > loaded.limits.sync_hours;
 
   const refFreshness = measureRefFreshness(repoRoot, loaded.baseRef, nowMs, loaded.limits.ref_stale_hours);
-  const openInfo = resolveOpenSlices(repoRoot, {
+  const openInfo = resolveOpenSlices(repoRoot, loaded, {
     openPrsFile: opts.openPrsFile,
     openSourceMode: opts.openSourceMode,
   });

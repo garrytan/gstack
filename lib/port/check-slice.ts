@@ -20,6 +20,7 @@ import {
 } from './exec';
 import {
   assertFullHistory,
+  countBlobLines,
   createPrivateWorktree,
   diffNumstatAndRaw,
   listMergeBases,
@@ -98,6 +99,48 @@ function extractStructuredReport(text: string): Record<string, unknown> | null {
   return null;
 }
 
+function parsePlainTextCounts(
+  text: string,
+  resolvedFiles: string[],
+): {
+  filesExecuted: string[];
+  executedCases: number;
+  passedCases: number;
+  skippedCases: number;
+  failedCases: number;
+  structured: false;
+} | null {
+  const cargoMatches = [...text.matchAll(/^test result:\s+\S+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored/gim)];
+  if (cargoMatches.length > 0) {
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const m of cargoMatches) {
+      passed += Number.parseInt(m[1]!, 10);
+      failed += Number.parseInt(m[2]!, 10);
+      skipped += Number.parseInt(m[3]!, 10);
+    }
+    return { filesExecuted: resolvedFiles, executedCases: passed + skipped + failed, passedCases: passed, skippedCases: skipped, failedCases: failed, structured: false };
+  }
+  const summaryLines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        !/^(?:\((?:pass|fail|skip)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(l) &&
+        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|fail(?:ed|ing)?)|tests?:\s+|=+\s+.*\d+\s+(?:passed|failed|skipped))/i.test(l)),
+    );
+  const countScope = summaryLines.length > 0 ? summaryLines.join('\n') : text;
+  const passMatches = [...countScope.matchAll(/\b(\d+)\s+pass(?:ed|ing)?\b/gi)];
+  const skipMatches = [...countScope.matchAll(/\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending)\b/gi)];
+  const failMatches = [...countScope.matchAll(/\b(\d+)\s+fail(?:ed|ing)?\b/gi)];
+  if (passMatches.length === 0 && skipMatches.length === 0 && failMatches.length === 0) return null;
+  const passed = passMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
+  const skipped = skipMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
+  const failed = failMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
+  return { filesExecuted: resolvedFiles, executedCases: passed + skipped + failed, passedCases: passed, skippedCases: skipped, failedCases: failed, structured: false };
+}
+
 export function parseParityTestSummary(
   stdoutRaw: Buffer,
   exitCode: number | null,
@@ -133,25 +176,13 @@ export function parseParityTestSummary(
   }
 
   const text = stderrText ? `${stdoutText}\n${stderrText}`.trim() : stdoutText;
-  const fileHeaders = [...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/gim)].map((m) => m[1]!);
+  const fileHeaders = [...text.matchAll(/^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):\r?$/gim)].map((m) =>
+    m[1]!.replace(/\\/g, '/').replace(/^\.\//, ''),
+  );
   const resolvedFiles = fileHeaders.length > 0 ? [...new Set(fileHeaders)] : [...requestedFiles];
 
-  const passMatch = /\b(\d+)\s+pass(?:ed|ing)?\b/i.exec(text);
-  const skipMatch = /\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending)\b/i.exec(text);
-  const failMatch = /\b(\d+)\s+fail(?:ed|ing)?\b/i.exec(text);
-  if (passMatch || skipMatch || failMatch) {
-    const passed = passMatch ? Number.parseInt(passMatch[1]!, 10) : 0;
-    const skipped = skipMatch ? Number.parseInt(skipMatch[1]!, 10) : 0;
-    const failed = failMatch ? Number.parseInt(failMatch[1]!, 10) : 0;
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: passed + skipped + failed,
-      passedCases: passed,
-      skippedCases: skipped,
-      failedCases: failed,
-      structured: false,
-    };
-  }
+  const counted = parsePlainTextCounts(text, resolvedFiles);
+  if (counted) return counted;
 
   const goVerbosePass = [...text.matchAll(/^---\s+PASS:\s+\S+/gm)].length;
   const goVerboseSkip = [...text.matchAll(/^---\s+SKIP:\s+\S+/gm)].length;
@@ -493,8 +524,9 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   const changedFiles = diffEntries.map((d) => d.path);
 
   const strictMemberGlobs = loaded.memberMap.filter((m) => m.strict).flatMap((m) => m.paths);
+  const countLines = (oid: string) => countBlobLines(repoRoot, oid);
   for (const entry of diffEntries) {
-    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode);
+    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
     if (cls.uncountableBinarySource) uncountableSources.push(entry.path);
     if (cls.countedSource) {
       sourceLines += cls.lines;
