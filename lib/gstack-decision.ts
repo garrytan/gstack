@@ -95,6 +95,8 @@ export type ValidateResult =
   | { ok: true; event: DecisionEvent }
   | { ok: false; error: string };
 
+const TEXT_FIELDS = ["rationale", "alternatives_considered", "branch", "issue", "id", "date", "session"] as const;
+
 /**
  * Validate + stamp a `decide` event. Rejects (no silent persist) on:
  *  - missing/empty decision text or invalid scope/source,
@@ -104,6 +106,11 @@ export type ValidateResult =
 export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
   if (!input.decision || typeof input.decision !== "string" || !input.decision.trim()) {
     return { ok: false, error: "decision text is required" };
+  }
+  // A non-string here would be stored, skip the scans below and crash search later.
+  for (const k of TEXT_FIELDS) {
+    const v = input[k];
+    if (v != null && typeof v !== "string") return { ok: false, error: `${k} must be a string, got ${Array.isArray(v) ? "array" : typeof v}` };
   }
   const scope = input.scope ?? "repo";
   if (!DECISION_SCOPES.includes(scope)) {

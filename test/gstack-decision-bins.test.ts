@@ -161,6 +161,15 @@ describe("gstack-decision-log", () => {
     const r = log("not json", true);
     expect(r.code).toBe(1);
   });
+  test("rejects a non-string field (exit 1, nothing persisted) so search keeps working", () => {
+    log('{"decision":"kept","scope":"repo","source":"user"}');
+    const r = log('{"decision":"dropped","rationale":["a","b"]}', true);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("gstack-decision-log: rationale must be a string, got array");
+    const out = search();
+    expect(out).toContain("kept");
+    expect(out).not.toContain("dropped");
+  });
   test("--supersede with a replacement body records the replacement, linked to the old id", () => {
     const id = log('{"decision":"old-call","scope":"repo","source":"user"}').out;
     const out = logFlag(
