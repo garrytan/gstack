@@ -199,41 +199,67 @@ with open(path, "w") as f:
 PYEOF
 }
 
-# Record a failed daily/manual pull diagnostic cleanly without leaking raw
-# credentials or breaking JSON. Never stamped into .brain-last-pull.
-sanitize_pull_message() {
-  local raw="$1"
-  printf '%s' "$raw" \
-    | tr '\r\n\t' '   ' \
-    | sed -E 's|([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]]+@|\1<redacted>@|g; s/  +/ /g; s/^ //; s/ $//' \
-    | tr -cd '[:print:]' \
-    | head -c 240
-}
-
-extract_pull_error() {
-  local err_file="$1" phase="$2" rc="$3" line=""
+# Classify raw git/receipt stderr into a closed set of safe diagnostic
+# categories and fixed messages. Raw stderr and remote URLs are never persisted
+# to .brain-pull-status.json or echoed by --status, so signed query strings or
+# path tokens in a remote URL can never leak into status files.
+classify_pull_error() {
+  local err_file="$1" phase="$2" rc="$3" text="" stripped=""
   if [ -n "$err_file" ] && [ -s "$err_file" ]; then
-    line=$(grep -E '^(fatal:|error:|gstack:)' "$err_file" 2>/dev/null | head -1 || true)
-    [ -n "$line" ] || line=$(grep -v -E '^(hint:|From |[[:space:]]*$)' "$err_file" 2>/dev/null | head -1 || true)
-    [ -n "$line" ] || line=$(grep -v -E '^[[:space:]]*$' "$err_file" 2>/dev/null | head -1 || true)
+    text=$(head -c 8192 "$err_file" 2>/dev/null || echo "")
+    # Strip single-quoted URLs/paths so words like "403" or "auth" inside a
+    # repo path do not misclassify the failure category.
+    stripped=$(printf '%s\n' "$text" | grep -v '^To ' | sed "s/'[^']*'//g")
   fi
-  [ -n "$line" ] || line="$phase failed (exit $rc)"
-  sanitize_pull_message "$line"
+  if [ "$phase" = "fetch" ]; then
+    if [ "$rc" -eq 3 ] || printf '%s' "$stripped" | grep -qiE 'egress receipt'; then
+      echo "receipt_refused|egress receipt refused before fetching"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'authentication failed|permission denied|could not read username|publickey|access denied|forbidden|unauthorized|(^|[^0-9])(401|403)([^0-9]|$)'; then
+      echo "auth|remote authentication or permission failed"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'could not resolve|failed to connect|timed out|operation too slow|connection refused|network is unreachable|unable to access|ssl|tls'; then
+      echo "network|network or connection error reaching remote"
+      return 0
+    fi
+    if printf '%s' "$stripped" | grep -qiE 'not found|does not appear to be a git repository|could not read from remote|not a git repository'; then
+      echo "not_found|remote repository unreachable or not found"
+      return 0
+    fi
+    echo "fetch_failed|git fetch failed"
+    return 0
+  fi
+  if printf '%s' "$stripped" | grep -qiE 'not possible to fast-forward|diverging branches'; then
+    echo "non_fast_forward|local branch diverged from origin; cannot fast-forward"
+    return 0
+  fi
+  if printf '%s' "$stripped" | grep -qiE 'would be overwritten by merge|unmerged files|needs merge|local changes'; then
+    echo "local_changes|local uncommitted changes conflict with incoming merge"
+    return 0
+  fi
+  echo "merge_failed|git fast-forward merge failed"
 }
 
 write_pull_status() {
-  local phase="$1" rc="$2" msg="$3" ts tmp
+  local phase="$1" category="$2" rc="$3" msg="$4" ts tmp
   case "$phase" in fetch|merge) ;; *) phase="unknown" ;; esac
+  case "$category" in
+    receipt_refused|auth|network|not_found|fetch_failed|detached_head|missing_remote_branch|non_fast_forward|local_changes|merge_failed) ;;
+    *) category="unknown" ;;
+  esac
   case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
   tmp="$PULL_STATUS_FILE.tmp.$$"
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$tmp" "$phase" "$rc" "$ts" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
+    python3 - "$tmp" "$phase" "$category" "$rc" "$ts" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
 import json, sys
-path, phase, rc, ts, msg = sys.argv[1:6]
+path, phase, category, rc, ts, msg = sys.argv[1:7]
 data = {
     "status": "pull_failed",
     "phase": phase,
+    "category": category,
     "exit_code": int(rc) if rc.isdigit() else 1,
     "ts": ts,
     "message": msg[:240],
@@ -246,8 +272,8 @@ PYEOF
   fi
   local safe_msg
   safe_msg=$(printf '%s' "$msg" | tr -d '"\\' | head -c 240)
-  printf '{"status":"pull_failed","phase":"%s","exit_code":%s,"ts":"%s","message":"%s"}\n' \
-    "$phase" "$rc" "$ts" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  printf '{"status":"pull_failed","phase":"%s","category":"%s","exit_code":%s,"ts":"%s","message":"%s"}\n' \
+    "$phase" "$category" "$rc" "$ts" "$safe_msg" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 # Status for a drain that pushed nothing. While local commits are still not on
@@ -1643,11 +1669,16 @@ subcmd_pull() {
 
   local err_file=""
   err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
-  BRAIN_ADVANCE_ARMED=1
+  # Never advance the brain worktree unless this pull moved HEAD to a verified
+  # fetched remote commit (zero unpublished local commits; unpublished commits
+  # stay gated by the drain). Signal traps exit nonzero so the EXIT
+  # trap cleans up and releases the lock exactly once.
+  BRAIN_ADVANCE_ARMED=0
   trap 'rm -f "${err_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
-  trap 'BRAIN_ADVANCE_ARMED=0; rm -f "${err_file:-}" 2>/dev/null || true; gstack_brain_lock_release' INT TERM
+  trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
+  trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
 
-  local pull_host rc=0 phase="" ok=0 summary="" branch=""
+  local pull_host rc=0 phase="" category="" ok=0 summary="" branch="" target_ref="" upstream="" before_head="" remote_head="" after_head=""
   pull_host=$(remote_host)
   GSTACK_HOME="$GSTACK_HOME" GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
     _receipted_git closed brain-sync "$pull_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
@@ -1659,33 +1690,71 @@ subcmd_pull() {
     if [ -z "$branch" ]; then
       phase="merge"
       rc=1
+      category="detached_head"
       summary="detached HEAD: cannot fast-forward"
-    elif git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
-      rc=0
-      git -C "$GSTACK_HOME" merge --ff-only "refs/remotes/origin/$branch" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
-      if [ "$rc" -eq 0 ]; then
+    else
+      # Prefer the configured upstream on origin when present; else origin/<branch>.
+      upstream=$(git -C "$GSTACK_HOME" rev-parse --symbolic-full-name '@{u}' 2>/dev/null || echo "")
+      case "$upstream" in
+        refs/remotes/origin/*)
+          if git -C "$GSTACK_HOME" show-ref --verify --quiet "$upstream" 2>/dev/null; then
+            target_ref="$upstream"
+          fi
+          ;;
+      esac
+      if [ -z "$target_ref" ] && git -C "$GSTACK_HOME" show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+        target_ref="refs/remotes/origin/$branch"
+      fi
+
+      if [ -n "$target_ref" ]; then
+        before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+        remote_head=$(git -C "$GSTACK_HOME" rev-parse "$target_ref" 2>/dev/null || echo "")
+        rc=0
+        git -C "$GSTACK_HOME" merge --ff-only "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          ok=1
+          after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+          if [ -n "$remote_head" ] && [ "$after_head" = "$remote_head" ] && [ "$after_head" != "$before_head" ]; then
+            BRAIN_ADVANCE_ARMED=1
+          fi
+        else
+          phase="merge"
+        fi
+      elif [ -z "$(git -C "$GSTACK_HOME" for-each-ref --count=1 refs/remotes/origin/ 2>/dev/null || echo "")" ]; then
+        # Truly empty bare remote (no remote-tracking refs on origin yet):
+        # fetch succeeded and there is nothing to merge.
         ok=1
       else
         phase="merge"
+        rc=1
+        category="missing_remote_branch"
+        summary="no matching remote tracking branch on origin"
       fi
-    else
-      # Remote has no matching branch yet (for example, an empty bare remote
-      # before the first push): fetch succeeded and there is nothing to merge.
-      ok=1
     fi
   fi
 
   if [ "$ok" = 1 ]; then
     date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
     rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
-    [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pulled origin${branch:+/$branch}"
+    if [ "$quiet" != 1 ]; then
+      if [ -n "$target_ref" ]; then
+        echo "BRAIN_SYNC: pulled ${target_ref#refs/remotes/}"
+      else
+        echo "BRAIN_SYNC: remote has no commits yet"
+      fi
+    fi
     exit 0
   fi
 
   BRAIN_ADVANCE_ARMED=0
-  [ -n "$summary" ] || summary=$(extract_pull_error "$err_file" "$phase" "$rc")
-  write_pull_status "$phase" "$rc" "$summary"
-  [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pull failed ($phase): $summary" >&2
+  if [ -z "$category" ]; then
+    local classified
+    classified=$(classify_pull_error "$err_file" "$phase" "$rc")
+    category="${classified%%|*}"
+    summary="${classified#*|}"
+  fi
+  write_pull_status "$phase" "$category" "$rc" "$summary"
+  [ "$quiet" = 1 ] || echo "BRAIN_SYNC: pull failed ($phase/$category): $summary" >&2
   exit 1
 }
 
@@ -1722,6 +1791,9 @@ try:
         out["pull_status"] = "pull_failed"
         phase = p.get("phase")
         out["pull_phase"] = phase if phase in ("fetch", "merge") else "unknown"
+        cat = p.get("category")
+        if isinstance(cat, str) and cat:
+            out["pull_category"] = cat
         if isinstance(p.get("ts"), str) and p["ts"]:
             out["pull_failed_at"] = p["ts"]
         if isinstance(p.get("message"), str) and p["message"]:

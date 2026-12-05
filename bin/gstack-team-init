@@ -60,6 +60,55 @@ if [ -d "$REPO_ROOT/.claude/skills/gstack" ] && [ ! -L "$REPO_ROOT/.claude/skill
   fi
 fi
 
+# ── Optional mode: clean up required-mode enforcement hook first ─
+# Run before mutating CLAUDE.md so a downgrade that cannot update
+# .claude/settings.json never leaves instructions claiming optional while the
+# blocking PreToolUse hook still rejects skills.
+if [ "$MODE" = "optional" ]; then
+  OPT_HOOKS_DIR="$REPO_ROOT/.claude/hooks"
+  OPT_SETTINGS="$REPO_ROOT/.claude/settings.json"
+  if [ -f "$OPT_SETTINGS" ] && grep -q 'check-gstack' "$OPT_SETTINGS" 2>/dev/null; then
+    if ! command -v bun >/dev/null 2>&1; then
+      echo "Error: cannot switch from required to optional mode without bun to remove the check-gstack hook from .claude/settings.json." >&2
+      echo "  Install bun or remove the check-gstack PreToolUse entry from .claude/settings.json, then re-run." >&2
+      exit 1
+    fi
+    if GSTACK_SETTINGS_PATH="$OPT_SETTINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+      const fs = require('fs');
+      const settingsPath = process.env.GSTACK_SETTINGS_PATH;
+      const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      const isOurs = h => h && typeof h.command === 'string' && h.command.includes('check-gstack');
+      if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
+        settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(entry => {
+          if (entry.matcher !== 'Skill' && entry.matcher !== 'Skill|skill') return true;
+          if (!Array.isArray(entry.hooks) || !entry.hooks.some(isOurs)) return true;
+          entry.hooks = entry.hooks.filter(h => !isOurs(h));
+          return entry.hooks.length > 0;
+        });
+        if (settings.hooks.PreToolUse.length === 0) delete settings.hooks.PreToolUse;
+        if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
+      }
+      const tmp = settingsPath + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
+      fs.renameSync(tmp, settingsPath);
+    "; then
+      GENERATED+=(".claude/settings.json")
+      echo "  - .claude/settings.json — removed check-gstack PreToolUse hook"
+    else
+      echo "Error: could not update .claude/settings.json to remove the check-gstack hook; aborting before updating CLAUDE.md." >&2
+      exit 1
+    fi
+  fi
+  for _LEGACY_HOOK in check-gstack.cjs check-gstack.sh; do
+    if [ -e "$OPT_HOOKS_DIR/$_LEGACY_HOOK" ]; then
+      git -C "$REPO_ROOT" ls-files --error-unmatch -- ".claude/hooks/$_LEGACY_HOOK" >/dev/null 2>&1 \
+        && GENERATED+=(".claude/hooks/$_LEGACY_HOOK")
+      rm -f "$OPT_HOOKS_DIR/$_LEGACY_HOOK"
+      echo "  - .claude/hooks/$_LEGACY_HOOK — removed required-mode enforcement hook"
+    fi
+  done
+fi
+
 # ── CLAUDE.md snippet ──────────────────────────────────────────
 
 if [ "$MODE" = "optional" ]; then
@@ -136,6 +185,10 @@ ENDED_WITH_NL=1
 CR=$'\r'
 TAB=$'\t'
 
+if [ -L "$CLAUDE_MD" ]; then
+  echo "CLAUDE.md is a symlink. Skipping CLAUDE.md update to preserve the link."
+  echo "  Update its target file manually if you want a gstack section there."
+else
 if [ -f "$CLAUDE_MD" ]; then
   IDX=0
   while true; do
@@ -250,6 +303,7 @@ else
   } >> "$CLAUDE_MD"
   GENERATED+=("CLAUDE.md")
   echo "  + CLAUDE.md — added gstack $MODE section"
+fi
 fi
 
 # ── Required mode: enforcement hook ────────────────────────────

@@ -408,14 +408,62 @@ describe('gstack-team-init', () => {
     expect(afterRequired).toContain('/gstack-ship');
     expect(afterRequired).not.toContain('Old release text');
 
-    // Switching modes (required -> optional) also refreshes cleanly in place.
+    // Switching modes (required -> optional) refreshes CLAUDE.md AND removes the managed enforcement hook
+    // while preserving unrelated hooks in .claude/settings.json.
+    const settingsPath = path.join(tmpDir, '.claude', 'settings.json');
+    const s = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    s.hooks.PreToolUse.push({ matcher: 'Bash', hooks: [{ type: 'command', command: 'keep-me' }] });
+    s.hooks.PreToolUse[0].hooks.unshift({ type: 'command', command: 'team-audit' });
+    fs.writeFileSync(settingsPath, JSON.stringify(s, null, 2) + '\n');
+
     const switched = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
     expect(switched.exitCode).toBe(0);
     expect(switched.stdout).toContain('updated gstack optional section');
+    expect(switched.stdout).toContain('removed check-gstack PreToolUse hook');
     const afterOptional = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
     expect(afterOptional).toContain('## gstack (recommended)');
     expect(afterOptional).toContain('Footer after block.');
     expect(afterOptional.match(/<!-- gstack:begin team-init/g)).toHaveLength(1);
+    expect(fs.existsSync(path.join(tmpDir, '.claude', 'hooks', 'check-gstack.cjs'))).toBe(false);
+    const afterSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    expect(afterSettings.hooks.PreToolUse).toEqual([
+      { matcher: 'Skill|skill', hooks: [{ type: 'command', command: 'team-audit' }] },
+      { matcher: 'Bash', hooks: [{ type: 'command', command: 'keep-me' }] },
+    ]);
+  });
+
+  test('required -> optional refuses without bun before mutating CLAUDE.md or deleting check-gstack.cjs (#5071)', () => {
+    run(`${TEAM_INIT} required`, { cwd: tmpDir });
+    const claudeBefore = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
+    const hookPath = path.join(tmpDir, '.claude', 'hooks', 'check-gstack.cjs');
+    const bin = mkTmpDir();
+    try {
+      for (const tool of ['git', 'bash', 'cat', 'mkdir', 'chmod', 'grep', 'dirname', 'rm']) {
+        const real = execSync(`command -v ${tool}`, { encoding: 'utf-8', shell: '/bin/bash', timeout: 10_000 }).trim();
+        fs.symlinkSync(real, path.join(bin, tool));
+      }
+      const r = run(`${bin}/bash ${TEAM_INIT} optional`, { cwd: tmpDir, env: { PATH: bin } });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr).toContain('without bun');
+      expect(fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8')).toBe(claudeBefore);
+      expect(fs.existsSync(hookPath)).toBe(true);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  test('leaves symlinked CLAUDE.md intact without replacing the symlink (#5071)', () => {
+    const agentsPath = path.join(tmpDir, 'AGENTS.md');
+    const claudePath = path.join(tmpDir, 'CLAUDE.md');
+    fs.writeFileSync(agentsPath, '# Shared instructions\n');
+    fs.symlinkSync('AGENTS.md', claudePath);
+
+    const r = run(`${TEAM_INIT} optional`, { cwd: tmpDir });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain('CLAUDE.md is a symlink');
+    expect(fs.lstatSync(claudePath).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(claudePath)).toBe('AGENTS.md');
+    expect(fs.readFileSync(agentsPath, 'utf-8')).toBe('# Shared instructions\n');
   });
 
   test('leaves hand-edited marked blocks, malformed markers, and unmarked ## gstack sections untouched (#5071)', () => {

@@ -1057,14 +1057,16 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       expect(pullDiag.phase).toBe('merge');
       expect(pullDiag.message).toMatch(/fast-forward/i);
 
-      // Manual --pull redacts URL userinfo even when git stderr prints credentials verbatim.
-      const secret = 'tok_supersecret_999';
+      // Manual --pull persists only closed-set failure categories/messages, never raw stderr or URL tokens (userinfo, path, or query).
+      const userSecret = 'tok_user_secret_111';
+      const pathSecret = 'tok_path_secret_222';
+      const querySecret = 'tok_query_secret_333';
       const fakeBin = path.join(root, 'fake-git-bin');
       fs.mkdirSync(fakeBin, { recursive: true });
       const realGit = Bun.which('git')!;
       fs.writeFileSync(
         path.join(fakeBin, 'git'),
-        `#!/bin/sh\nfor a in "$@"; do [ "$a" = "fetch" ] && { echo "fatal: unable to access 'https://user:${secret}@example.com/repo.git/': Failed" >&2; exit 128; }; done\nexec "${realGit}" "$@"\n`,
+        `#!/bin/sh\nfor a in "$@"; do [ "$a" = "fetch" ] && { echo "fatal: unable to access 'https://user:${userSecret}@example.com/${pathSecret}/repo.git/?access_token=${querySecret}': Failed to connect" >&2; exit 128; }; done\nexec "${realGit}" "$@"\n`,
         { mode: 0o755 },
       );
       const pullRes = Bun.spawnSync([SYNC, '--pull'], {
@@ -1073,11 +1075,114 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
         timeout: 30_000,
       });
       expect(pullRes.exitCode).not.toBe(0);
-      expect(pullRes.stderr.toString()).not.toContain(secret);
-      expect(pullRes.stderr.toString()).toContain('https://<redacted>@example.com/repo.git/');
       const redDiag = fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8');
-      expect(redDiag).not.toContain(secret);
-      expect(redDiag).toContain('https://<redacted>@example.com/repo.git/');
+      const statusOut = execFileSync(SYNC, ['--status'], { cwd: home, env, encoding: 'utf-8', timeout: 30_000 });
+      for (const secret of [userSecret, pathSecret, querySecret]) {
+        expect(pullRes.stderr.toString()).not.toContain(secret);
+        expect(redDiag).not.toContain(secret);
+        expect(statusOut).not.toContain(secret);
+      }
+      const parsedRed = JSON.parse(redDiag);
+      expect(parsedRed.phase).toBe('fetch');
+      expect(parsedRed.category).toBe('network');
+
+      // Detached HEAD fails merge, withholds .brain-last-pull, and records detached_head.
+      git(['checkout', '-q', '--detach', 'HEAD'], gh);
+      const detRes = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(detRes.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const detDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(detDiag.phase).toBe('merge');
+      expect(detDiag.category).toBe('detached_head');
+      expect(detDiag.message).toContain('detached HEAD');
+
+      // Populated remote with no matching branch or upstream fails instead of falsely stamping success.
+      git(['checkout', '-q', '-b', 'local-only-branch'], gh);
+      const missRes = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(missRes.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(false);
+      const missDiag = JSON.parse(fs.readFileSync(path.join(gh, '.brain-pull-status.json'), 'utf-8'));
+      expect(missDiag.phase).toBe('merge');
+      expect(missDiag.category).toBe('missing_remote_branch');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('daily pull: retries outstanding pull failure even with fresh stamp, and never advances brain worktree to unpublished local commits (#5081)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-pull-edge-'));
+    const remote = path.join(root, 'remote.git');
+    const remoteMoved = path.join(root, 'remote-gone.git');
+    const other = path.join(root, 'other');
+    const gh = path.join(root, 'state');
+    const wt = path.join(root, 'brain-wt');
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home, { recursive: true });
+
+    const git = (args: string[], cwd: string) =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        timeout: 30_000,
+        stdio: 'pipe',
+        env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@example.com' },
+      }).trim();
+    const env = {
+      PATH: process.env.PATH!,
+      HOME: home,
+      GSTACK_HOME: gh,
+      GSTACK_BRAIN_WORKTREE: wt,
+      GSTACK_LEASE_DIR: path.join(gh, 'leases'),
+    };
+
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', remote], root);
+      git(['clone', '-q', remote, other], root);
+      git(['checkout', '-q', '-B', 'main'], other);
+      fs.writeFileSync(path.join(other, 'base.txt'), 'base\n');
+      git(['add', 'base.txt'], other);
+      git(['commit', '-q', '-m', 'base'], other);
+      git(['push', '-q', '-u', 'origin', 'main'], other);
+
+      git(['clone', '-q', remote, gh], root);
+      fs.writeFileSync(
+        path.join(gh, 'config.yaml'),
+        'update_check: false\nartifacts_sync_mode: full\nartifacts_sync_mode_prompted: true\n',
+      );
+      const baseSha = git(['rev-parse', 'HEAD'], gh);
+      // Create a detached brain worktree at baseSha.
+      git(['worktree', 'add', '--detach', wt, baseSha], gh);
+
+      // 1. Local unpushed commit ahead of origin: --pull succeeds ("Already up to date")
+      //    but MUST NOT advance the brain worktree to the unpublished local commit.
+      fs.writeFileSync(path.join(gh, 'unpublished.txt'), 'local only\n');
+      git(['add', 'unpublished.txt'], gh);
+      git(['commit', '-q', '-m', 'unpublished local'], gh);
+      const pullAhead = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(pullAhead.exitCode).toBe(0);
+      expect(git(['rev-parse', 'HEAD'], wt)).toBe(baseSha);
+
+      // Reset gh back to baseSha to test manual failure after fresh stamp.
+      git(['reset', '-q', '--hard', baseSha], gh);
+      // .brain-last-pull is fresh (just written above). Now push from other, break remote, fail manual --pull.
+      fs.writeFileSync(path.join(other, 'next.txt'), 'next\n');
+      git(['add', 'next.txt'], other);
+      git(['commit', '-q', '-m', 'next'], other);
+      git(['push', '-q', 'origin', 'main'], other);
+      const nextSha = git(['rev-parse', 'HEAD'], other);
+
+      fs.renameSync(remote, remoteMoved);
+      const manualFail = Bun.spawnSync([SYNC, '--pull'], { cwd: home, env, timeout: 30_000 });
+      expect(manualFail.exitCode).not.toBe(0);
+      expect(fs.existsSync(path.join(gh, '.brain-last-pull'))).toBe(true);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(true);
+
+      // Restore remote: skill-start MUST retry despite fresh .brain-last-pull because .brain-pull-status.json exists.
+      fs.renameSync(remoteMoved, remote);
+      const out = runStart([], env);
+      expect(attention(out)).toEqual([]);
+      expect(git(['rev-parse', 'HEAD'], gh)).toBe(nextSha);
+      expect(fs.existsSync(path.join(gh, '.brain-pull-status.json'))).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
