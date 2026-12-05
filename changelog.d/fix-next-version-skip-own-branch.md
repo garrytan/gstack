@@ -1,0 +1,1 @@
+- `/ship` rerun on a branch it already bumped no longer proposes the next version up when the version queue falls back to git (GitHub unreachable or offline, or a Bitbucket, Gitea or self-hosted remote). The branch's own pushed VERSION was counted as another branch's claim. Contributed by @Barack-zero-to-one
