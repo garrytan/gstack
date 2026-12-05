@@ -434,6 +434,15 @@ describe.skipIf(process.platform === 'win32')('runBoundedChromiumReinstall', () 
     expect(result.reason).toContain('download failed: mirror unreachable');
   });
 
+  it('waits for stderr to drain before resolving on nonzero exit', async () => {
+    installStubBunx('(sleep 0.05; echo "late stderr flush" >&2) &\nexit 7');
+    const result = await runBoundedChromiumReinstall(stubDir, 10_000);
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(7);
+    expect(result.reason).toStartWith('install-exit-7');
+    expect(result.reason).toContain('late stderr flush');
+  });
+
   it('group-kills a hung install at timeoutMs and reports timeout', async () => {
     // The stub spawns its own child (like bunx → playwright CLI → download
     // workers) and sleeps well past the bound; the detached process group
