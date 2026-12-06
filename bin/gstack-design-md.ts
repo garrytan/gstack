@@ -13,12 +13,13 @@
  * check    DESIGN_MD_FORMAT: spec | legacy | unknown | missing (+ DESIGN_MD_REASON for unknown),
  *          DESIGN_MD_MARKER: spec | legacy-keep | none. Exit 0.
  * lint     Strict open-format schema validation (rejects scalar typography, non-flat/dotted keys,
- *          placeholders/empty values, and broken {path} references). Exit 0 valid, 1 invalid.
+ *          duplicate YAML keys, placeholders/empty values, broken CSS values, and broken {path} refs).
+ *          Exit 0 valid, 1 invalid.
  * export   Deterministic exporter to Tailwind v4 CSS @theme (css-tailwind), Tailwind v3
- *          theme.extend JSON (json-tailwind), or W3C DTCG JSON (dtcg). Warns on stderr for
- *          unmapped top-level categories. Exit 0 ok, 1 invalid/missing, 2 bad usage.
- * diff     Compares two DESIGN.md files across tokens, sections, and Decisions Log entries,
- *          highlighting removed/dropped items. Exit 0 (or 1 with --fail-on-drop if items dropped).
+ *          theme.extend JSON (json-tailwind), or W3C DTCG 2025.10 JSON (dtcg). Warns on stderr for
+ *          unmapped top-level categories and refuses to overwrite its source file.
+ * diff     Compares two DESIGN.md files across tokens (raw + resolved), sections, and Decisions Log
+ *          entries, highlighting removed/dropped items. Exit 0 (or 1 with --fail-on-drop if dropped).
  * convert  Legacy → spec (lib/design-md.ts convertLegacy). Prints the result; with --write,
  *          backs the original up to DESIGN.md.legacy.bak and writes temp+rename. Refuses an
  *          ambiguous file (DESIGN_MD_CONVERT_REFUSED, exit 2) and a non-legacy one (exit 1).
@@ -49,8 +50,29 @@ function resolveFile(arg?: string): string {
   try { return fs.realpathSync(p); } catch { return p; }
 }
 
+type LoadOutcome =
+  | { kind: 'ok'; text: string; doc: DesignMdDoc }
+  | { kind: 'missing' }
+  | { kind: 'error'; message: string };
+
+function loadOutcome(file: string): LoadOutcome {
+  try {
+    const text = fs.readFileSync(file, 'utf-8');
+    return { kind: 'ok', text, doc: parseDesignMd(text) };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException;
+    if (e?.code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'error', message: e?.message ?? String(err) };
+  }
+}
+
 function load(file: string): { text: string; doc: DesignMdDoc } | null {
-  try { const text = fs.readFileSync(file, 'utf-8'); return { text, doc: parseDesignMd(text) }; } catch { return null; }
+  const res = loadOutcome(file);
+  return res.kind === 'ok' ? { text: res.text, doc: res.doc } : null;
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 interface ParsedCliArgs {
@@ -101,7 +123,18 @@ function runLint(args: string[]): number {
     return 2;
   }
   const file = resolveFile(parsed.positional[0]);
-  const loaded = load(file);
+  const outcome = loadOutcome(file);
+  if (outcome.kind === 'error') {
+    const diag = { severity: 'error' as const, code: 'file-unreadable', path: '', message: `cannot read ${file}: ${outcome.message}` };
+    if (parsed.bools.has('--json')) {
+      process.stdout.write(JSON.stringify({ file, valid: false, format: 'unknown', tokenCount: 0, errorCount: 1, warningCount: 0, errors: [diag], warnings: [] }, null, 2) + '\n');
+    } else {
+      process.stdout.write(`ERROR [file-unreadable] (file): ${diag.message}\nFAIL: ${file} (1 error, 0 warnings)\n`);
+    }
+    return 1;
+  }
+
+  const loaded = outcome.kind === 'ok' ? outcome : null;
   const result = lintDesignMd(loaded?.doc ?? null);
   const tokenCount = Object.keys(tokensFlat(loaded?.doc.frontmatter ?? null).tokens).length;
 
@@ -144,8 +177,19 @@ function runExport(args: string[]): number {
     return 2;
   }
   const file = resolveFile(parsed.positional[0]);
-  const loaded = load(file);
-  const result = exportDesignMd(loaded?.doc ?? null, format);
+  const outArg = parsed.values.get('--out');
+  const outPath = outArg ? resolveFile(outArg) : null;
+  if (outPath && sameResolvedPath(file, outPath)) {
+    process.stderr.write(`ERROR: --out resolves to the input file (${file}); refusing to overwrite source DESIGN.md\n`);
+    return 2;
+  }
+
+  const outcome = loadOutcome(file);
+  if (outcome.kind === 'error') {
+    process.stderr.write(`ERROR [file-unreadable] (file): cannot read ${file}: ${outcome.message}\n`);
+    return 1;
+  }
+  const result = exportDesignMd(outcome.kind === 'ok' ? outcome.doc : null, format);
   if (!result.ok) {
     for (const d of result.errors) {
       process.stderr.write(`ERROR [${d.code}] ${d.path || '(file)'}: ${d.message}\n`);
@@ -154,9 +198,7 @@ function runExport(args: string[]): number {
   }
   for (const w of result.warnings) process.stderr.write(`WARN: ${w}\n`);
 
-  const outArg = parsed.values.get('--out');
-  if (outArg) {
-    const outPath = resolveFile(outArg);
+  if (outPath) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     atomicWriteSync(outPath, result.output);
     process.stdout.write(`WROTE: ${outPath} (${format}, ${result.exportedCount} token${result.exportedCount === 1 ? '' : 's'})\n`);
@@ -174,7 +216,13 @@ function formatDiffText(diff: DesignMdDiffResult): string {
   if (tokens.added.length || tokens.changed.length || tokens.removed.length) {
     lines.push(`TOKENS: +${tokens.added.length} added, ~${tokens.changed.length} changed, -${tokens.removed.length} removed${tokens.removed.length ? ' (DROPPED)' : ''}`);
     for (const t of tokens.added) lines.push(`  + ${t.key}: ${t.value}`);
-    for (const t of tokens.changed) lines.push(`  ~ ${t.key}: ${t.previousValue} -> ${t.value}`);
+    for (const t of tokens.changed) {
+      if (t.previousRaw !== undefined && t.raw !== undefined && t.previousValue === t.value) {
+        lines.push(`  ~ ${t.key}: ${t.previousRaw} -> ${t.raw} (resolved ${t.value})`);
+      } else {
+        lines.push(`  ~ ${t.key}: ${t.previousValue} -> ${t.value}`);
+      }
+    }
     for (const t of tokens.removed) lines.push(`  - ${t.key}: ${t.previousValue}  [DROPPED]`);
   }
   if (sections.added.length || sections.changed.length || sections.removed.length) {
@@ -208,12 +256,22 @@ function runDiff(args: string[]): number {
   }
   const prevFile = resolveFile(parsed.positional[0]);
   const nextFile = resolveFile(parsed.positional[1]);
-  const prevLoaded = load(prevFile);
-  if (!prevLoaded) { process.stderr.write(`ERROR: file not found: ${prevFile}\n`); return 1; }
-  const nextLoaded = load(nextFile);
-  if (!nextLoaded) { process.stderr.write(`ERROR: file not found: ${nextFile}\n`); return 1; }
+  const prevOut = loadOutcome(prevFile);
+  if (prevOut.kind !== 'ok') {
+    process.stderr.write(`ERROR: ${prevOut.kind === 'missing' ? `file not found: ${prevFile}` : `cannot read ${prevFile}: ${prevOut.message}`}\n`);
+    return 1;
+  }
+  const nextOut = loadOutcome(nextFile);
+  if (nextOut.kind !== 'ok') {
+    process.stderr.write(`ERROR: ${nextOut.kind === 'missing' ? `file not found: ${nextFile}` : `cannot read ${nextFile}: ${nextOut.message}`}\n`);
+    return 1;
+  }
 
-  const diff = diffDesignMd(prevLoaded.doc, nextLoaded.doc);
+  const diff = diffDesignMd(prevOut.doc, nextOut.doc);
+  if (diff.errors.length > 0) {
+    for (const e of diff.errors) process.stderr.write(`ERROR: cannot diff: ${e}\n`);
+    return 1;
+  }
   if (parsed.bools.has('--json')) {
     process.stdout.write(JSON.stringify({ prev: prevFile, next: nextFile, ...diff }, null, 2) + '\n');
   } else {

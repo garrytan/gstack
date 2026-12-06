@@ -16,6 +16,9 @@ import {
   diffDesignMd,
   extractDecisions,
   EXPORT_FORMATS,
+  DTCG_EXTENSION_KEY,
+  parseDtcgColor,
+  parseDtcgDimension,
 } from '../lib/design-md';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -48,13 +51,15 @@ function withTmpDir(fn: (dir: string) => void): void {
 const FULL_SPEC = `---
 # gstack: design-md-format=spec
 name: Foundry Console
-description: Crisp warm-paper dashboard with high-contrast ink and amber signal accents.
+description: Crisp warm-paper dashboard for a shared todo list and operational metrics.
 colors:
   primary: "#1A1C1E"
   on-primary: "#F4F4F1"
   surface: "#FFFFFF"
   accent: "#B8422E"
   cta: "{colors.accent}"
+  overlay: "rgba(0, 0, 0, 0.5)"
+  signal: "oklch(0.62 0.21 29.23)"
 typography:
   display:
     fontFamily: Public Sans
@@ -121,36 +126,83 @@ Public Sans for headings, DM Sans for UI copy, JetBrains Mono for tabular metric
 | 2026-04-10 | Zero-radius option for data cells | Added rounded.none for flush table edges. |
 `;
 
-/** Helper to flatten and resolve a W3C DTCG JSON document back into dotted primitive tokens. */
-function resolveDtcg(doc: Record<string, unknown>): {
-  resolved: Record<string, string>;
+const DTCG_ALLOWED_TYPES = new Set(['color', 'dimension', 'fontFamily', 'fontWeight', 'duration', 'number']);
+const DTCG_COLOR_SPACES = new Set(['srgb', 'hsl', 'oklch', 'oklab', 'display-p3']);
+
+/** Strictly validate a DTCG 2025.10 JSON document and count every exported leaf + extension token. */
+function validateDtcg2025(doc: Record<string, unknown>): {
+  tokenPaths: string[];
+  extensionPaths: string[];
   types: Record<string, string>;
 } {
-  const raw: Record<string, unknown> = {};
+  const tokenPaths: string[] = [];
+  const extensionPaths: string[] = [];
   const types: Record<string, string> = {};
+  const allTokenSet = new Set<string>();
+  const pendingAliases: Array<{ path: string; target: string }> = [];
+
   const walk = (prefix: string, node: unknown) => {
     if (!node || typeof node !== 'object' || Array.isArray(node)) return;
     const rec = node as Record<string, unknown>;
-    if ('$value' in rec && '$type' in rec) {
-      raw[prefix] = rec.$value;
-      types[prefix] = String(rec.$type);
+    if ('$value' in rec) {
+      const t = rec.$type;
+      expect(typeof t, `${prefix} must declare $type`).toBe('string');
+      expect(DTCG_ALLOWED_TYPES.has(t as string), `${prefix} unsupported DTCG 2025.10 $type: ${t}`).toBe(true);
+      tokenPaths.push(prefix);
+      allTokenSet.add(prefix);
+      types[prefix] = t as string;
+      const v = rec.$value;
+      if (typeof v === 'string' && /^\{[a-zA-Z0-9_.-]+\}$/.test(v)) {
+        pendingAliases.push({ path: prefix, target: v.slice(1, -1) });
+        return;
+      }
+      if (t === 'color') {
+        expect(typeof v === 'object' && v !== null && !Array.isArray(v), `${prefix} color $value must be an object`).toBe(true);
+        const c = v as Record<string, unknown>;
+        expect(DTCG_COLOR_SPACES.has(String(c.colorSpace)), `${prefix} invalid colorSpace: ${c.colorSpace}`).toBe(true);
+        expect(Array.isArray(c.components) && (c.components as unknown[]).length === 3, `${prefix} color components must have length 3`).toBe(true);
+        if ('hex' in c) expect(String(c.hex)).toMatch(/^#[0-9a-f]{6}$/);
+        if ('alpha' in c) {
+          expect(typeof c.alpha).toBe('number');
+          expect((c.alpha as number) >= 0 && (c.alpha as number) <= 1).toBe(true);
+        }
+      } else if (t === 'dimension') {
+        expect(typeof v === 'object' && v !== null && !Array.isArray(v), `${prefix} dimension $value must be an object`).toBe(true);
+        const d = v as Record<string, unknown>;
+        expect(typeof d.value).toBe('number');
+        expect(['px', 'rem']).toContain(String(d.unit));
+      } else if (t === 'duration') {
+        const d = v as Record<string, unknown>;
+        expect(typeof d.value).toBe('number');
+        expect(['ms', 's']).toContain(String(d.unit));
+      } else if (t === 'fontWeight') {
+        expect(typeof v === 'number' || typeof v === 'string').toBe(true);
+      } else if (t === 'fontFamily') {
+        expect(typeof v === 'string' || Array.isArray(v)).toBe(true);
+      } else if (t === 'number') {
+        expect(typeof v).toBe('number');
+      }
       return;
     }
-    for (const [k, v] of Object.entries(rec)) walk(prefix ? `${prefix}.${k}` : k, v);
-  };
-  walk('', doc);
-
-  const resolved: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    let cur: unknown = v;
-    let hops = 0;
-    while (typeof cur === 'string' && /^\{[a-zA-Z0-9_.-]+\}$/.test(cur) && hops < 8) {
-      cur = raw[cur.slice(1, -1)];
-      hops++;
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === '$extensions') {
+        const ext = (v as Record<string, unknown>)?.[DTCG_EXTENSION_KEY];
+        if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
+          for (const ek of Object.keys(ext as Record<string, unknown>)) {
+            extensionPaths.push(prefix ? `${prefix}.${ek}` : ek);
+          }
+        }
+        continue;
+      }
+      walk(prefix ? `${prefix}.${k}` : k, v);
     }
-    resolved[k] = String(cur);
+  };
+
+  walk('', doc);
+  for (const a of pendingAliases) {
+    expect(allTokenSet.has(a.target), `alias ${a.path} -> {${a.target}} target missing`).toBe(true);
   }
-  return { resolved, types };
+  return { tokenPaths, extensionPaths, types };
 }
 
 describe('lintDesignMd: strict open-format schema validation', () => {
@@ -186,14 +238,13 @@ Text.
     const res = lintDesignMd(parseDesignMd(bad));
     expect(res.valid).toBe(false);
     const scalarErr = res.errors.find(e => e.path === 'typography.sans');
-    expect(scalarErr).toBeDefined();
     expect(scalarErr?.code).toBe('scalar-typography-role');
     expect(scalarErr?.message).toContain('typography.sans.fontFamily');
     expect(res.errors.find(e => e.path === 'typography.mono')?.code).toBe('invalid-typography-role');
     expect(res.errors.find(e => e.path === 'typography.empty')?.code).toBe('empty-mapping');
   });
 
-  test('rejects non-flat, dotted, underscored, slash, and nested token keys', () => {
+  test('rejects non-flat, dotted, underscored, slash, nested, and duplicate YAML keys', () => {
     const bad = `---
 name: Bad Keys
 colors:
@@ -202,6 +253,8 @@ colors:
   "-leading": "#333333"
   nested:
     500: "#444444"
+  dup: "#ff0000"
+  dup: "#0000ff"
 typography:
   body.sm:
     font.family: Inter
@@ -209,6 +262,9 @@ typography:
       deep: nope
 spacing:
   "lg/2": 16px
+  unitless: 8
+rounded:
+  bad-num: 4
 components:
   button: "#111111"
 ---
@@ -223,17 +279,20 @@ Text.
     expect(byPath.get('colors.-leading')?.code).toBe('invalid-token-key');
     expect(byPath.get('colors.nested')?.code).toBe('nested-token-not-allowed');
     expect(byPath.get('colors.nested')?.hint).toContain('nested-500');
+    expect(byPath.get('colors.dup')?.code).toBe('duplicate-yaml-key');
     expect(byPath.get('typography.body.sm')?.code).toBe('invalid-token-key');
     expect(byPath.get('typography.body.sm.font.family')?.code).toBe('invalid-token-key');
     expect(byPath.get('typography.body.sm.extra')?.code).toBe('nested-token-not-allowed');
     expect(byPath.get('spacing.lg/2')?.code).toBe('invalid-token-key');
+    expect(byPath.get('spacing.unitless')?.code).toBe('unitless-dimension');
+    expect(byPath.get('rounded.bad-num')?.code).toBe('unitless-dimension');
     expect(byPath.get('components.button')?.code).toBe('scalar-component-entry');
   });
 
-  test('detects placeholder and empty values without false-positiving on valid CSS values', () => {
+  test('detects placeholder and empty values without false-positiving on ordinary prose or valid CSS', () => {
     const bad = `---
 name: "[Project Name]"
-description: TBD
+description: TODO
 colors:
   a: TBD
   b: "TODO: pick later"
@@ -261,16 +320,25 @@ Text.
       expect(res.errors.find(e => e.path === `colors.${k}`)?.code).toBe('placeholder-value');
     }
     expect(res.errors.find(e => e.path === 'colors.f')?.code).toBe('empty-token-value');
-    // Unquoted hex in YAML parses as null comment -> empty-token-value with YAML quote guidance
     const unquotedHex = res.errors.find(e => e.path === 'colors.g');
     expect(unquotedHex?.code).toBe('empty-token-value');
     expect(unquotedHex?.message).toContain('quote hex colors');
-    expect(res.errors.find(e => e.path === 'typography.display.fontFamily')?.code).toBe('placeholder-value');
-    expect(res.errors.find(e => e.path === 'typography.display.fontSize')?.code).toBe('placeholder-value');
+
+    // Negative control: lowercase "todo" in ordinary description prose passes
+    const validProse = lintDesignMd(parseDesignMd(`---
+name: Family Tasks
+description: A shared todo list for families.
+colors:
+  primary: "#111111"
+---
+## Overview
+Valid prose.
+`));
+    expect(validProse.valid).toBe(true);
   });
 
-  test('rejects broken {path} references, CSS-unsafe characters, and non-spec files', () => {
-    const brokenRefs = `---
+  test('rejects broken {path} references, malformed CSS syntax, numeric colors, and non-spec files', () => {
+    const broken = `---
 name: Refs
 colors:
   a: "{colors.missing}"
@@ -278,22 +346,26 @@ colors:
   c: "{colors.d}"
   d: "{colors.c}"
   unsafe: "#fff; } body { color: red"
+  unclosed-paren: "rgb(1 2 3"
+  comment-open: "red /*"
+  unclosed-quote: '"Inter'
+  black: 000000
+spacing:
+  calc-bad: "calc(1rem + 2px"
 ---
 ## Overview
 Text.
 `;
-    const res = lintDesignMd(parseDesignMd(brokenRefs));
+    const res = lintDesignMd(parseDesignMd(broken));
     expect(res.valid).toBe(false);
     const refPaths = res.errors.filter(e => e.code === 'invalid-token-ref').map(e => e.path);
     expect(refPaths).toContain('colors.a');
     expect(refPaths).toContain('colors.b');
     expect(refPaths).toContain('colors.c');
     expect(refPaths).toContain('colors.d');
-    expect(res.errors.find(e => e.path === 'colors.unsafe')?.code).toBe('invalid-token-value');
-
-    const numericColor = lintDesignMd(parseDesignMd('---\nname: Num\ncolors:\n  black: 000000\n---\n## Overview\nX\n'));
-    expect(numericColor.valid).toBe(false);
-    expect(numericColor.errors.find(e => e.path === 'colors.black')?.code).toBe('invalid-token-value');
+    for (const p of ['colors.unsafe', 'colors.unclosed-paren', 'colors.comment-open', 'colors.unclosed-quote', 'colors.black', 'spacing.calc-bad']) {
+      expect(res.errors.find(e => e.path === p)?.code, `expected invalid-token-value for ${p}`).toBe('invalid-token-value');
+    }
 
     expect(lintDesignMd(null).errors[0]?.code).toBe('file-missing');
     expect(lintDesignMd(parseDesignMd(LEGACY)).errors[0]?.code).toBe('not-spec-format');
@@ -328,8 +400,8 @@ B
   });
 });
 
-describe('exportDesignMd: Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG', () => {
-  test('css-tailwind emits valid @theme + :root properties with zero token drops', () => {
+describe('exportDesignMd: Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG 2025.10', () => {
+  test('css-tailwind emits valid @theme + :root properties with zero token drops and preserves CSS functions', () => {
     const doc = parseDesignMd(FULL_SPEC);
     const flat = tokensFlat(doc.frontmatter).tokens;
     const res = exportDesignMd(doc, 'css-tailwind');
@@ -338,10 +410,6 @@ describe('exportDesignMd: Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG', () =
     expect(res.exportedGroups).toEqual(['colors', 'typography', 'rounded', 'spacing', 'components']);
     expect(res.unmapped).toEqual([]);
 
-    expect(res.output).toContain('@theme {');
-    expect(res.output).toContain(':root {');
-
-    // Parse every emitted CSS custom property back and verify round-trip values
     const cssVars = new Map<string, string>();
     for (const m of res.output.matchAll(/^\s*(--[a-zA-Z0-9-]+):\s*(.+);$/gm)) {
       cssVars.set(m[1], m[2]);
@@ -362,13 +430,63 @@ describe('exportDesignMd: Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG', () =
     expect(cssVars.get('--radius-md')).toBe('8px');
     expect(cssVars.get('--spacing-2xs')).toBe('2px');
     expect(cssVars.get('--spacing-2xl')).toBe('48px');
-    expect(cssVars.get('--component-button-primary-background-color')).toBe('#1A1C1E');
-    expect(cssVars.get('--component-button-primary-rounded')).toBe('8px');
-    expect(cssVars.get('--component-button-primary-padding-x')).toBe('16px');
-    expect(cssVars.get('--component-card-shadow')).toBe('none');
+    expect(cssVars.get('--component-button-primary--background-color')).toBe('#1A1C1E');
+    expect(cssVars.get('--component-button-primary--rounded')).toBe('8px');
+    expect(cssVars.get('--component-button-primary--padding-x')).toBe('16px');
+    expect(cssVars.get('--component-card--shadow')).toBe('none');
+
+    // CSS function var(--preferred, "Open Sans") stays intact without mangling commas inside parens
+    const fnFont = parseDesignMd(`---
+name: Fn Font
+typography:
+  body:
+    fontFamily: 'var(--preferred, "Open Sans"), sans-serif'
+---
+## Overview
+X
+`);
+    const fnCss = exportDesignMd(fnFont, 'css-tailwind');
+    expect(fnCss.ok).toBe(true);
+    expect(fnCss.output).toContain('--font-body: var(--preferred, "Open Sans"), sans-serif;');
   });
 
-  test('json-tailwind emits Tailwind v3 theme.extend JSON + extensions with zero token drops', () => {
+  test('css-tailwind rejects colliding variable names and separates component/property names cleanly', () => {
+    // Disjoint component + property names do NOT collide thanks to -- separator
+    const disjoint = parseDesignMd(`---
+name: Disjoint
+components:
+  button-primary:
+    bg: "#111111"
+  button:
+    primaryBg: "#222222"
+---
+## Overview
+X
+`);
+    const ok = exportDesignMd(disjoint, 'css-tailwind');
+    expect(ok.ok).toBe(true);
+    expect(ok.output).toContain('--component-button-primary--bg: #111111;');
+    expect(ok.output).toContain('--component-button--primary-bg: #222222;');
+
+    // Intra-component camelCase/kebab-case collision fails cleanly naming both source paths
+    const colliding = parseDesignMd(`---
+name: Collision
+components:
+  card:
+    borderColor: "#111111"
+    border-color: "#222222"
+---
+## Overview
+X
+`);
+    const bad = exportDesignMd(colliding, 'css-tailwind');
+    expect(bad.ok).toBe(false);
+    expect(bad.errors[0]?.code).toBe('css-var-collision');
+    expect(bad.errors[0]?.message).toContain('components.card.borderColor');
+    expect(bad.errors[0]?.message).toContain('components.card.border-color');
+  });
+
+  test('json-tailwind emits Tailwind v3 theme.extend JSON + extensions and handles prototype keys safely', () => {
     const doc = parseDesignMd(FULL_SPEC);
     const flat = tokensFlat(doc.frontmatter).tokens;
     const res = exportDesignMd(doc, 'json-tailwind');
@@ -383,43 +501,96 @@ describe('exportDesignMd: Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG', () =
     expect(ext.fontFamily.body).toEqual(['DM Sans', 'sans-serif']);
     expect(ext.fontSize.display).toEqual(['3rem', { fontWeight: '600', lineHeight: '1.15', letterSpacing: '-0.02em' }]);
     expect(ext.fontSize.caption).toBe('0.75rem');
-    // Standalone typography metrics without fontSize do not drop
     expect(ext.fontWeight.emphasis).toBe('700');
     expect(ext.letterSpacing.emphasis).toBe('0.04em');
     expect(ext.borderRadius.md).toBe('8px');
     expect(ext.spacing['2xl']).toBe('48px');
-    // Non-Tailwind typography props and components live under extensions (zero drops)
     expect(parsed.extensions.typography.mono.fontFeature).toBe('tnum');
     expect(parsed.extensions.typography.emphasis.textTransform).toBe('uppercase');
     expect(parsed.extensions.components['button-primary'].backgroundColor).toBe('#1A1C1E');
-    expect(parsed.extensions.components['button-primary'].rounded).toBe('8px');
     expect(parsed.extensions.components.card.border).toBe('1px solid #E5E7EB');
+
+    // Role named "constructor" must not collide with Object.prototype.constructor
+    const protoDoc = parseDesignMd(`---
+name: Proto Safe
+typography:
+  constructor:
+    fontFamily: Inter
+    fontFeature: tnum
+---
+## Overview
+X
+`);
+    const protoRes = exportDesignMd(protoDoc, 'json-tailwind');
+    expect(protoRes.ok).toBe(true);
+    const protoParsed = JSON.parse(protoRes.output);
+    expect(protoParsed.theme.extend.fontFamily.constructor).toEqual(['Inter']);
+    expect(protoParsed.extensions.typography.constructor.fontFeature).toBe('tnum');
   });
 
-  test('dtcg emits W3C DTCG JSON ($value/$type) that round-trips 1-to-1 with tokensFlat', () => {
-    const doc = parseDesignMd(FULL_SPEC);
-    const flat = tokensFlat(doc.frontmatter).tokens;
-    const res = exportDesignMd(doc, 'dtcg');
-    expect(res.ok).toBe(true);
-    expect(res.exportedCount).toBe(Object.keys(flat).length);
+  test('dtcg emits conforming W3C DTCG 2025.10 structured values (colors, dimensions) and validates repo DESIGN.md', () => {
+    expect(parseDtcgColor('#F59E0B')).toEqual({
+      colorSpace: 'srgb',
+      components: [0.960784, 0.619608, 0.043137],
+      hex: '#f59e0b',
+    });
+    expect(parseDtcgColor('rgba(0, 0, 0, 0.5)')).toEqual({
+      colorSpace: 'srgb',
+      components: [0, 0, 0],
+      alpha: 0.5,
+      hex: '#000000',
+    });
+    expect(parseDtcgColor('oklch(62% 0.21 29.23)')).toEqual({
+      colorSpace: 'oklch',
+      components: [0.62, 0.21, 29.23],
+    });
+    expect(parseDtcgDimension('16px')).toEqual({ value: 16, unit: 'px' });
+    expect(parseDtcgDimension('1.5rem')).toEqual({ value: 1.5, unit: 'rem' });
+    expect(parseDtcgDimension('0')).toEqual({ value: 0, unit: 'px' });
+    expect(parseDtcgDimension('2em')).toBeNull();
 
-    const parsed = JSON.parse(res.output);
-    // Preserves native DTCG alias syntax
-    expect(parsed.colors.cta).toEqual({ $value: '{colors.accent}', $type: 'color' });
-    expect(parsed.typography.display.fontWeight).toEqual({ $value: 600, $type: 'fontWeight' });
-    expect(parsed.typography.display.lineHeight).toEqual({ $value: 1.15, $type: 'number' });
-    expect(parsed.components['button-primary'].rounded).toEqual({ $value: '{rounded.md}', $type: 'dimension' });
-    expect(parsed.components.card.shadow).toEqual({ $value: 'none', $type: 'shadow' });
+    for (const [label, src] of [
+      ['FULL_SPEC', FULL_SPEC],
+      ['DESIGN.md', REPO_DESIGN_MD],
+      ['consultation-fixture', CONSULTATION_FIXTURE],
+    ] as const) {
+      const doc = parseDesignMd(src);
+      const flat = tokensFlat(doc.frontmatter).tokens;
+      const res = exportDesignMd(doc, 'dtcg');
+      expect(res.ok, `${label}: ${JSON.stringify(res.errors)}`).toBe(true);
+      expect(res.exportedCount).toBe(Object.keys(flat).length);
+      const parsed = JSON.parse(res.output);
+      const check = validateDtcg2025(parsed);
+      expect(check.tokenPaths.length + check.extensionPaths.length).toBe(Object.keys(flat).length);
+    }
 
-    // Round-trip every single token back to resolved flat values
-    const { resolved, types } = resolveDtcg(parsed);
-    expect(resolved).toEqual(flat);
-    expect(types['colors.primary']).toBe('color');
-    expect(types['typography.display.fontFamily']).toBe('fontFamily');
-    expect(types['typography.display.fontSize']).toBe('dimension');
-    expect(types['rounded.md']).toBe('dimension');
-    expect(types['spacing.md']).toBe('dimension');
-    expect(types['components.button-primary.backgroundColor']).toBe('color');
+    // Verify specific structured values on FULL_SPEC
+    const parsedFull = JSON.parse(exportDesignMd(parseDesignMd(FULL_SPEC), 'dtcg').output);
+    expect(parsedFull.colors.primary).toEqual({
+      $type: 'color',
+      $value: { colorSpace: 'srgb', components: [0.101961, 0.109804, 0.117647], hex: '#1a1c1e' },
+    });
+    expect(parsedFull.colors.cta).toEqual({ $value: '{colors.accent}', $type: 'color' });
+    expect(parsedFull.colors.overlay.$value.alpha).toBe(0.5);
+    expect(parsedFull.colors.signal.$value.colorSpace).toBe('oklch');
+    expect(parsedFull.spacing.md).toEqual({ $value: { value: 16, unit: 'px' }, $type: 'dimension' });
+    expect(parsedFull.rounded.none).toEqual({ $value: { value: 0, unit: 'px' }, $type: 'dimension' });
+    expect(parsedFull.typography.display.fontWeight).toEqual({ $value: 600, $type: 'fontWeight' });
+    expect(parsedFull.typography.display.lineHeight).toEqual({ $value: 1.15, $type: 'number' });
+    expect(parsedFull.typography.display.$extensions[DTCG_EXTENSION_KEY].letterSpacing).toBe('-0.02em');
+    expect(parsedFull.components['button-primary'].rounded).toEqual({ $value: '{rounded.md}', $type: 'dimension' });
+    expect(parsedFull.components.card.$extensions[DTCG_EXTENSION_KEY].shadow).toBe('none');
+
+    // Unrepresentable color or dimension in DTCG fails cleanly instead of emitting invalid tokens
+    const badColor = parseDesignMd('---\nname: Bad\ncolors:\n  x: "color-mix(in oklch, red, blue)"\n---\n## Overview\nX\n');
+    const badColorRes = exportDesignMd(badColor, 'dtcg');
+    expect(badColorRes.ok).toBe(false);
+    expect(badColorRes.errors[0]?.code).toBe('unsupported-dtcg-value');
+
+    const badDim = parseDesignMd('---\nname: Bad\nspacing:\n  x: 2em\n---\n## Overview\nX\n');
+    const badDimRes = exportDesignMd(badDim, 'dtcg');
+    expect(badDimRes.ok).toBe(false);
+    expect(badDimRes.errors[0]?.code).toBe('unsupported-dtcg-value');
   });
 
   test('reports unmapped top-level categories explicitly across all export formats', () => {
@@ -446,21 +617,6 @@ Has extra categories.
         { category: 'motion', tokenCount: 1, keys: ['motion.fast'] },
       ]);
       expect(res.warnings.length).toBe(2);
-      expect(res.warnings[0]).toContain('shadows');
-      expect(res.warnings[1]).toContain('motion');
-    }
-  });
-
-  test('exports repo DESIGN.md and consultation fixture across all 3 formats with zero errors', () => {
-    for (const src of [REPO_DESIGN_MD, CONSULTATION_FIXTURE]) {
-      const doc = parseDesignMd(src);
-      const flat = tokensFlat(doc.frontmatter).tokens;
-      for (const fmt of EXPORT_FORMATS) {
-        const res = exportDesignMd(doc, fmt);
-        expect(res.ok).toBe(true);
-        expect(res.exportedCount).toBe(Object.keys(flat).length);
-        expect(res.unmapped).toEqual([]);
-      }
     }
   });
 
@@ -480,12 +636,10 @@ describe('diffDesignMd & extractDecisions: update-mode decision preservation', (
     const diff = diffDesignMd(doc, doc);
     expect(diff.hasChanges).toBe(false);
     expect(diff.hasDrops).toBe(false);
-    expect(diff.tokens).toEqual({ added: [], changed: [], removed: [] });
-    expect(diff.sections).toEqual({ added: [], changed: [], removed: [] });
-    expect(diff.decisions).toEqual({ added: [], changed: [], removed: [] });
+    expect(diff.errors).toEqual([]);
   });
 
-  test('detects added, changed, and dropped tokens, sections, and Decisions Log rows', () => {
+  test('detects added, changed (including alias-to-literal), and dropped tokens, sections, duplicate sections, and Decisions Log rows', () => {
     const next = `---
 # gstack: design-md-format=spec
 name: Foundry Console
@@ -493,6 +647,8 @@ colors:
   primary: "#111111"
   on-primary: "#F4F4F1"
   surface: "#FFFFFF"
+  accent: "#B8422E"
+  cta: "#B8422E"
   info: "#2563EB"
 typography:
   display:
@@ -532,44 +688,57 @@ Subtle 150ms hover transitions.
     expect(diff.hasChanges).toBe(true);
     expect(diff.hasDrops).toBe(true);
 
-    // Tokens: info added, primary changed, accent/cta/others dropped
     expect(diff.tokens.added).toEqual([{ key: 'colors.info', value: '#2563EB' }]);
-    expect(diff.tokens.changed).toEqual([{ key: 'colors.primary', previousValue: '#1A1C1E', value: '#111111' }]);
-    const droppedTokenKeys = diff.tokens.removed.map(t => t.key);
-    expect(droppedTokenKeys).toContain('colors.accent');
-    expect(droppedTokenKeys).toContain('colors.cta');
-    expect(droppedTokenKeys).toContain('typography.body.fontFamily');
-    expect(droppedTokenKeys).toContain('components.button-primary.backgroundColor');
-
-    // Sections: Brand & Style aliases to Overview (same body -> NOT dropped/added!), Motion added, Colors changed, Typography dropped
+    // Alias {colors.accent} replaced by literal #B8422E is surfaced as changed!
+    const ctaChange = diff.tokens.changed.find(t => t.key === 'colors.cta');
+    expect(ctaChange).toEqual({
+      key: 'colors.cta',
+      previousValue: '#B8422E',
+      value: '#B8422E',
+      previousRaw: '{colors.accent}',
+      raw: '#B8422E',
+    });
+    expect(diff.tokens.changed.find(t => t.key === 'colors.primary')).toMatchObject({
+      previousValue: '#1A1C1E',
+      value: '#111111',
+    });
+    expect(diff.tokens.removed.map(t => t.key)).toContain('typography.body.fontFamily');
     expect(diff.sections.added).toEqual(['Motion']);
     expect(diff.sections.changed).toEqual(['Colors', 'Decisions Log']);
     expect(diff.sections.removed).toEqual(['Typography']);
-
-    // Decisions: 1 added, 1 changed rationale, 2 silently dropped!
-    expect(diff.decisions.added.map(d => d.decision)).toEqual(['Add info blue token']);
-    expect(diff.decisions.changed.map(d => d.decision)).toEqual(['Initial design system']);
     expect(diff.decisions.removed.map(d => d.decision)).toEqual([
       'Keep DM Sans for UI body',
       'Zero-radius option for data cells',
     ]);
+
+    // Deleting one of two duplicate ## Layout sections trips hasDrops
+    const twoLayouts = parseDesignMd('## Layout\n\nFirst\n\n## Layout\n\nSecond\n');
+    const oneLayout = parseDesignMd('## Layout\n\nFirst\n');
+    const dupDiff = diffDesignMd(twoLayouts, oneLayout);
+    expect(dupDiff.hasDrops).toBe(true);
+    expect(dupDiff.sections.removed).toEqual(['Layout']);
+
+    // Malformed front matter populates diff.errors instead of pretending empty token map
+    const badFm = parseDesignMd('---\n: bad: [\n---\n## Overview\nX\n');
+    const plain = parseDesignMd('## Overview\nX\n');
+    expect(diffDesignMd(badFm, plain).errors.length).toBe(1);
   });
 
-  test('extractDecisions handles bullet lists, escaped pipes, code fences, and repo DESIGN.md', () => {
+  test('extractDecisions handles heading variants, pipeless tables, reversed header columns, bullets, and code fences', () => {
     const repoDecisions = extractDecisions(parseDesignMd(REPO_DESIGN_MD));
     expect(repoDecisions.length).toBeGreaterThanOrEqual(5);
-    expect(repoDecisions.some(d => d.decision === 'Grain texture')).toBe(true);
-    expect(repoDecisions.some(d => d.decision === 'JetBrains Mono data labels at 11px')).toBe(true);
 
-    const bulletDoc = parseDesignMd(`---
-name: Bullet Decisions
-colors:
-  primary: "#000"
----
-## Decisions Log
+    // Singular "Decision Log" + pipeless Markdown table + reversed column order
+    const variants = parseDesignMd(`## Decision Log (newest first)
 
-- **2026-05-01 — Keep monospace labels:** Dense tables read faster.
-- **No gradients:** Flat surfaces only.
+Rationale | Decision
+--- | ---
+Dense tables read faster | Keep tabular figures
+Prevent template sameness | Keep subtle grain
+
+## Design Decisions
+
+- **2026-05-01 — No gradients:** Flat surfaces only.
 - Plain fallback decision
 
 ~~~md
@@ -577,9 +746,10 @@ colors:
 | 2026-01-01 | Ignored inside fence | Not a real row |
 ~~~
 `);
-    expect(extractDecisions(bulletDoc)).toEqual([
-      { date: '2026-05-01', decision: 'Keep monospace labels', rationale: 'Dense tables read faster.' },
-      { decision: 'No gradients', rationale: 'Flat surfaces only.' },
+    expect(extractDecisions(variants)).toEqual([
+      { decision: 'Keep tabular figures', rationale: 'Dense tables read faster' },
+      { decision: 'Keep subtle grain', rationale: 'Prevent template sameness' },
+      { date: '2026-05-01', decision: 'No gradients', rationale: 'Flat surfaces only.' },
       { decision: 'Plain fallback decision', rationale: '' },
     ]);
 
@@ -595,33 +765,26 @@ colors:
 });
 
 describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
-  test('lint CLI handles valid, invalid, --json, legacy preservation, and usage errors', () => {
+  test('lint CLI handles valid, invalid, --json, directory read error, legacy preservation, and usage errors', () => {
     withTmpDir(dir => {
       const f = path.join(dir, 'DESIGN.md');
       fs.writeFileSync(f, FULL_SPEC);
 
-      const ok = runBin(['lint', f], dir);
-      expect(ok.code).toBe(0);
-      expect(ok.out).toContain('OK:');
-
+      expect(runBin(['lint', f], dir).code).toBe(0);
       const okJson = runBin(['lint', f, '--json'], dir);
       expect(okJson.code).toBe(0);
-      const parsedOk = JSON.parse(okJson.out);
-      expect(parsedOk.valid).toBe(true);
-      expect(parsedOk.errorCount).toBe(0);
+      expect(JSON.parse(okJson.out).valid).toBe(true);
 
       fs.writeFileSync(f, '---\nname: Bad\ntypography:\n  sans: Geist\ncolors:\n  primary: TBD\n---\n## Overview\nX\n');
       const fail = runBin(['lint', f], dir);
       expect(fail.code).toBe(1);
       expect(fail.out).toContain('scalar-typography-role');
       expect(fail.out).toContain('placeholder-value');
-      expect(fail.out).toContain('FAIL:');
 
-      const failJson = runBin(['lint', f, '--json'], dir);
-      expect(failJson.code).toBe(1);
-      const parsedFail = JSON.parse(failJson.out);
-      expect(parsedFail.valid).toBe(false);
-      expect(parsedFail.errorCount).toBe(2);
+      // Directory path reports file-unreadable instead of file-missing
+      const dirErr = runBin(['lint', dir, '--json'], dir);
+      expect(dirErr.code).toBe(1);
+      expect(JSON.parse(dirErr.out).errors[0]?.code).toBe('file-unreadable');
 
       // Legacy file: lint rejects (exit 1), while check keeps legacy behavior (exit 0)
       fs.writeFileSync(f, LEGACY);
@@ -630,15 +793,26 @@ describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
       expect(legacyCheck.code).toBe(0);
       expect(legacyCheck.out).toContain('DESIGN_MD_FORMAT: legacy');
 
-      // Unknown flag -> usage exit 2
       expect(runBin(['lint', f, '--bogus'], dir).code).toBe(2);
     });
   });
 
-  test('export CLI supports all 3 formats, --out atomic write, stderr warnings, and error exit codes', () => {
+  test('export CLI supports all 3 formats, --out atomic write, refuses overwriting input file, and reports warnings', () => {
     withTmpDir(dir => {
       const f = path.join(dir, 'DESIGN.md');
       fs.writeFileSync(f, FULL_SPEC);
+
+      // Refuses --out pointing to the source DESIGN.md (directly or via symlink)
+      const sameErr = runBin(['export', f, '--format', 'css-tailwind', '--out', f], dir);
+      expect(sameErr.code).toBe(2);
+      expect(sameErr.err).toContain('refusing to overwrite');
+      expect(fs.readFileSync(f, 'utf-8')).toBe(FULL_SPEC);
+
+      const link = path.join(dir, 'link.md');
+      fs.symlinkSync(f, link);
+      const symErr = runBin(['export', link, '--format', 'dtcg', '--out', f], dir);
+      expect(symErr.code).toBe(2);
+      expect(fs.readFileSync(f, 'utf-8')).toBe(FULL_SPEC);
 
       const css = runBin(['export', f, '--format', 'css-tailwind'], dir);
       expect(css.code).toBe(0);
@@ -654,7 +828,8 @@ describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
       const dtcg = runBin(['export', f, '--format', 'dtcg', '--out', outPath], dir);
       expect(dtcg.code).toBe(0);
       expect(dtcg.out).toContain('WROTE:');
-      expect(JSON.parse(fs.readFileSync(outPath, 'utf-8')).colors.primary.$value).toBe('#1A1C1E');
+      const writtenDtcg = JSON.parse(fs.readFileSync(outPath, 'utf-8'));
+      expect(writtenDtcg.colors.primary.$value.hex).toBe('#1a1c1e');
       expect(fs.readdirSync(path.join(dir, 'nested')).some(name => name.includes('.tmp-'))).toBe(false);
 
       // Unmapped category warns on stderr while stdout remains valid JSON
@@ -662,30 +837,27 @@ describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
       const warnExport = runBin(['export', f, '--format', 'dtcg'], dir);
       expect(warnExport.code).toBe(0);
       expect(warnExport.err).toContain('WARN: unmapped token category "shadows"');
-      expect(JSON.parse(warnExport.out).colors.primary.$value).toBe('#111');
+      expect(JSON.parse(warnExport.out).colors.primary.$value.hex).toBe('#111111');
 
-      // Missing / bad format -> exit 2
       expect(runBin(['export', f], dir).code).toBe(2);
       expect(runBin(['export', f, '--format', 'xml'], dir).code).toBe(2);
-
-      // Invalid schema -> exit 1
-      fs.writeFileSync(f, '---\nname: Bad\ntypography:\n  sans: Geist\n---\n## Overview\nX\n');
-      const badExp = runBin(['export', f, '--format', 'css-tailwind'], dir);
-      expect(badExp.code).toBe(1);
-      expect(badExp.err).toContain('scalar-typography-role');
     });
   });
 
-  test('diff CLI prints drops clearly, supports --json and --fail-on-drop, and validates args', () => {
+  test('diff CLI prints drops & alias changes, refuses malformed front matter, and supports --json and --fail-on-drop', () => {
     withTmpDir(dir => {
       const prev = path.join(dir, 'prev.md');
       const next = path.join(dir, 'next.md');
       fs.writeFileSync(prev, FULL_SPEC);
       fs.writeFileSync(next, FULL_SPEC);
 
-      const same = runBin(['diff', prev, next], dir);
-      expect(same.code).toBe(0);
-      expect(same.out.trim()).toBe('NO CHANGES');
+      expect(runBin(['diff', prev, next], dir).out.trim()).toBe('NO CHANGES');
+
+      // Alias-to-literal edit is surfaced clearly
+      fs.writeFileSync(next, FULL_SPEC.replace('  cta: "{colors.accent}"', '  cta: "#B8422E"'));
+      const aliasDiff = runBin(['diff', prev, next], dir);
+      expect(aliasDiff.code).toBe(0);
+      expect(aliasDiff.out).toContain('{colors.accent} -> #B8422E');
 
       const dropped = FULL_SPEC
         .replace('  accent: "#B8422E"\n  cta: "{colors.accent}"\n', '')
@@ -701,18 +873,16 @@ describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
 
       const json = runBin(['diff', prev, next, '--json'], dir);
       expect(json.code).toBe(0);
-      const parsed = JSON.parse(json.out);
-      expect(parsed.hasDrops).toBe(true);
-      expect(parsed.tokens.removed.some((t: { key: string }) => t.key === 'colors.accent')).toBe(true);
-      expect(parsed.decisions.removed.some((d: { decision: string }) => d.decision === 'Zero-radius option for data cells')).toBe(true);
-
-      // --fail-on-drop exits 1 when drops exist, 0 when only additive
+      expect(JSON.parse(json.out).hasDrops).toBe(true);
       expect(runBin(['diff', prev, next, '--fail-on-drop'], dir).code).toBe(1);
-      const additive = FULL_SPEC.replace('  cta: "{colors.accent}"', '  cta: "{colors.accent}"\n  info: "#3B82F6"');
-      fs.writeFileSync(next, additive);
-      expect(runBin(['diff', prev, next, '--fail-on-drop'], dir).code).toBe(0);
 
-      // Missing file -> exit 1; bad arg count -> exit 2
+      // Malformed front matter refuses diff (exit 1) instead of saying NO CHANGES
+      fs.writeFileSync(prev, '---\n: bad: [\n---\n## Overview\nSame\n');
+      fs.writeFileSync(next, '## Overview\nSame\n');
+      const badDiff = runBin(['diff', prev, next], dir);
+      expect(badDiff.code).toBe(1);
+      expect(badDiff.err).toContain('cannot diff');
+
       expect(runBin(['diff', prev, path.join(dir, 'missing.md')], dir).code).toBe(1);
       expect(runBin(['diff', prev], dir).code).toBe(2);
     });

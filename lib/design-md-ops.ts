@@ -30,7 +30,8 @@ const GROUP_TYPO_HINTS: Record<string, TokenGroup> = {
 const FLAT_SCALAR_GROUPS: readonly TokenGroup[] = ['colors', 'rounded', 'spacing'];
 const NESTED_MAPPING_GROUPS: readonly TokenGroup[] = ['typography', 'components'];
 const STANDALONE_PLACEHOLDER_RE = /^(?:tbd|todo|fixme|xxx|wip|pending|placeholder|n\/a|none\s+yet|unknown|\?{1,3})$/i;
-const WORD_PLACEHOLDER_RE = /\b(?:TBD|TODO|FIXME)\b/i;
+const WORD_PLACEHOLDER_TOKEN_RE = /\b(?:TBD|TODO|FIXME)\b/i;
+const WORD_PLACEHOLDER_META_RE = /\b(?:TBD|TODO|FIXME)\b/;
 const HEX_PLACEHOLDER_RE = /^#(?:\.{2,}|x{3,8}|\?{3,8})$/i;
 const TEMPLATE_PLACEHOLDER_RE = /^(?:\[[^\]]+\]|<[^>]+>)$|\{\{[^}]*\}\}/;
 
@@ -54,7 +55,8 @@ function detectPlaceholder(
   const trimmed = value.trim();
   if (trimmed === '') return { code: 'empty-token-value', reason: 'value is empty' };
   if (STANDALONE_PLACEHOLDER_RE.test(trimmed)) return { code: 'placeholder-value', reason: `placeholder value "${trimmed}"` };
-  if (WORD_PLACEHOLDER_RE.test(trimmed)) return { code: 'placeholder-value', reason: `contains placeholder marker in "${trimmed}"` };
+  const wordRe = isMetadata ? WORD_PLACEHOLDER_META_RE : WORD_PLACEHOLDER_TOKEN_RE;
+  if (wordRe.test(trimmed)) return { code: 'placeholder-value', reason: `contains placeholder marker in "${trimmed}"` };
   if (HEX_PLACEHOLDER_RE.test(trimmed)) return { code: 'placeholder-value', reason: `placeholder color "${trimmed}"` };
   if (TEMPLATE_PLACEHOLDER_RE.test(trimmed)) return { code: 'placeholder-value', reason: `template placeholder "${trimmed}"` };
   if (isMetadata ? /^(?:\.{3,}|…)$/.test(trimmed) : /\.{3,}|…/.test(trimmed)) {
@@ -63,8 +65,35 @@ function detectPlaceholder(
   return null;
 }
 
-function hasUnsafeCssChars(value: unknown): boolean {
-  return typeof value === 'string' && !TOKEN_REF_RE.test(value) && /[\r\n;{}]/.test(value);
+/** Validate that a non-reference CSS token value cannot break an exported CSS declaration. */
+export function findCssSyntaxIssue(value: unknown): string | null {
+  if (typeof value !== 'string' || TOKEN_REF_RE.test(value)) return null;
+  if (/[\r\n\x00]/.test(value)) return 'contains control or newline characters';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  const stack: string[] = [];
+
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote !== null) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === ';' || ch === '{' || ch === '}') return `contains disallowed CSS delimiter "${ch}"`;
+    if (ch === '/' && value[i + 1] === '*') return 'contains CSS comment opener "/*"';
+    if (ch === '*' && value[i + 1] === '/') return 'contains CSS comment closer "*/"';
+    if (ch === '(' || ch === '[') { stack.push(ch); continue; }
+    if (ch === ')' || ch === ']') {
+      const expected = ch === ')' ? '(' : '[';
+      if (stack.pop() !== expected) return `unbalanced "${ch}"`;
+    }
+  }
+  if (quote !== null) return `unclosed ${quote} quote`;
+  if (stack.length > 0) return `unclosed "${stack[stack.length - 1]}"`;
+  return null;
 }
 
 // ── Strict Schema Linting ────────────────────────────────────────────────────
@@ -98,6 +127,57 @@ function pushDiag(
   list.push(hint ? { severity, code, path, message, hint } : { severity, code, path, message });
 }
 
+function unescapeYamlKey(raw: string, quote: '"' | "'" | null): string {
+  if (quote === '"') return raw.replace(/\\(["\\])/g, '$1');
+  if (quote === "'") return raw.replace(/''/g, "'");
+  return raw.trim();
+}
+
+/** Detect duplicate YAML mapping keys from raw front matter before Bun.YAML collapses them. */
+function lintDuplicateYamlKeys(frontmatterText: string, errors: LintDiagnostic[]): void {
+  const lines = frontmatterText.replace(/\r\n/g, '\n').split('\n');
+  const frames: Array<{ indent: number; prefix: string; seen: Set<string> }> = [];
+  let lastKey: { indent: number; fullPath: string } | null = null;
+  let blockScalarIndent: number | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+    if (blockScalarIndent !== null) {
+      if (trimmed === '' || indent > blockScalarIndent) continue;
+      blockScalarIndent = null;
+    }
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    if (/^-(?:\s|$)/.test(trimmed)) {
+      while (frames.length > 0 && frames[frames.length - 1].indent >= indent) frames.pop();
+      lastKey = null;
+      continue;
+    }
+
+    const m = line.match(/^([ ]*)(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^:\s#][^:#]*?))\s*:(?:\s(.*)|$)/);
+    if (!m) continue;
+    const keyIndent = m[1].length;
+    const key = m[2] !== undefined ? unescapeYamlKey(m[2], '"') : m[3] !== undefined ? unescapeYamlKey(m[3], "'") : unescapeYamlKey(m[4], null);
+    const rest = (m[5] ?? '').trim();
+
+    while (frames.length > 0 && frames[frames.length - 1].indent > keyIndent) frames.pop();
+    if (frames.length === 0 || frames[frames.length - 1].indent < keyIndent) {
+      const prefix = lastKey && lastKey.indent < keyIndent ? lastKey.fullPath : '';
+      frames.push({ indent: keyIndent, prefix, seen: new Set() });
+    }
+    const frame = frames[frames.length - 1];
+    const fullPath = frame.prefix ? `${frame.prefix}.${key}` : key;
+    if (frame.seen.has(key)) {
+      pushDiag(errors, 'error', 'duplicate-yaml-key', fullPath,
+        `duplicate YAML key "${fullPath}" (later declaration silently overwrites earlier one)`);
+    } else {
+      frame.seen.add(key);
+    }
+    lastKey = { indent: keyIndent, fullPath };
+    if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(rest)) blockScalarIndent = keyIndent;
+  }
+}
+
 function lintScalarValue(path: string, value: unknown, group: TokenGroup, errors: LintDiagnostic[]): void {
   if (isPlainObject(value)) {
     const stem = path.split('.').slice(1).join('-');
@@ -114,14 +194,19 @@ function lintScalarValue(path: string, value: unknown, group: TokenGroup, errors
     pushDiag(errors, 'error', 'invalid-token-value', path, `${path} must be a color string (e.g. "#000000"), not a number`);
     return;
   }
+  if ((group === 'spacing' || group === 'rounded') && typeof value === 'number' && value !== 0) {
+    pushDiag(errors, 'error', 'unitless-dimension', path,
+      `${path} must include a CSS length unit such as "${value}px" or "${value}rem" (only 0 may be unitless)`);
+    return;
+  }
   const ph = detectPlaceholder(value, false, group);
   if (ph) {
     pushDiag(errors, 'error', ph.code, path, `${path}: ${ph.reason}`);
     return;
   }
-  if (hasUnsafeCssChars(value)) {
-    pushDiag(errors, 'error', 'invalid-token-value', path,
-      `${path} contains characters (newline, semicolon, or braces) that cannot export cleanly to CSS`);
+  const cssIssue = findCssSyntaxIssue(value);
+  if (cssIssue) {
+    pushDiag(errors, 'error', 'invalid-token-value', path, `${path} ${cssIssue}; cannot export cleanly to CSS`);
   }
 }
 
@@ -279,6 +364,7 @@ export function lintDesignMd(doc: DesignMdDoc | null): LintResult {
     pushDiag(errors, 'error', 'ambiguous-format', '', detected.reason ?? 'legacy headings and front matter are both present');
   }
 
+  lintDuplicateYamlKeys(doc.frontmatterText, errors);
   const fm = doc.frontmatter;
   if (!TOKEN_GROUPS.some(g => g in fm)) {
     pushDiag(errors, 'error', 'no-token-groups', '',
@@ -302,12 +388,21 @@ export interface DecisionEntry {
   rationale: string;
 }
 
+export interface TokenDiffChange {
+  key: string;
+  previousValue: string;
+  value: string;
+  previousRaw?: string;
+  raw?: string;
+}
+
 export interface DesignMdDiffResult {
   hasChanges: boolean;
   hasDrops: boolean;
+  errors: string[];
   tokens: {
     added: Array<{ key: string; value: string }>;
-    changed: Array<{ key: string; previousValue: string; value: string }>;
+    changed: TokenDiffChange[];
     removed: Array<{ key: string; previousValue: string }>;
   };
   sections: {
@@ -322,7 +417,7 @@ export interface DesignMdDiffResult {
   };
 }
 
-const DECISIONS_HEADING_RE = /^(?:decisions(?:\s+log)?|design\s+decisions)$/i;
+const DECISIONS_HEADING_RE = /^(?:design\s+)?decisions?(?:\s+log)?(?:\s*[:(—–-].*)?$/i;
 const DATE_LIKE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function splitMarkdownRow(line: string): string[] {
@@ -331,58 +426,92 @@ function splitMarkdownRow(line: string): string[] {
 }
 
 function isTableSeparatorRow(line: string): boolean {
+  if (!line.includes('|')) return false;
   const cols = splitMarkdownRow(line);
-  return cols.length > 0 && cols.every(c => /^:?-{1,}:?$/.test(c));
+  return cols.length >= 2 && cols.every(c => /^:?-{1,}:?$/.test(c));
 }
 
-/** Extract recorded design decisions from "## Decisions Log" (Markdown table or bullet list). */
+function parseTableHeader(cols: string[]): { dateCol: number; decisionCol: number; rationaleCol: number } {
+  const lower = cols.map(c => c.toLowerCase());
+  const dateCol = lower.indexOf('date');
+  let decisionCol = lower.indexOf('decision');
+  let rationaleCol = lower.indexOf('rationale');
+  if (decisionCol === -1) decisionCol = dateCol === 0 ? 1 : 0;
+  if (rationaleCol === -1) {
+    rationaleCol = cols.findIndex((_, idx) => idx !== dateCol && idx !== decisionCol);
+    if (rationaleCol === -1) rationaleCol = decisionCol + 1;
+  }
+  return { dateCol, decisionCol, rationaleCol };
+}
+
+function rowToDecision(cols: string[], dateCol: number, decisionCol: number, rationaleCol: number): DecisionEntry | null {
+  if (cols.length === 0 || cols.every(c => !c)) return null;
+  if (dateCol >= 0 || (decisionCol === 0 && rationaleCol === 1 && cols.length >= 3 && DATE_LIKE_RE.test(cols[0]))) {
+    const dIdx = dateCol >= 0 ? dateCol : 0;
+    const decIdx = dateCol >= 0 ? decisionCol : 1;
+    const ratIdx = dateCol >= 0 ? rationaleCol : 2;
+    const decision = (cols[decIdx] ?? '').trim();
+    if (!decision) return null;
+    const date = (cols[dIdx] ?? '').trim();
+    const rationale = (cols[ratIdx] ?? '').trim();
+    return { ...(date ? { date } : {}), decision, rationale };
+  }
+  const decision = (cols[decisionCol] ?? '').trim();
+  if (!decision) return null;
+  const rationale = (cols[rationaleCol] ?? '').trim();
+  return { decision, rationale };
+}
+
+/** Extract recorded design decisions from Decisions Log sections (piped/pipeless tables or bullet lists). */
 export function extractDecisions(doc: DesignMdDoc): DecisionEntry[] {
   const entries: DecisionEntry[] = [];
   for (const s of doc.sections) {
     if (!DECISIONS_HEADING_RE.test(s.heading.trim())) continue;
     const lines = s.body.replace(/\r\n/g, '\n').split('\n');
     let fence: string | null = null;
-    let tableHeaderSeen = false;
+    let inTable = false;
     let dateCol = -1;
     let decisionCol = 0;
     let rationaleCol = 1;
 
-    for (const rawLine of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = lines[i];
       const f = rawLine.match(/^(```|~~~)/);
       if (f && fence === null) { fence = f[1]; continue; }
       if (fence !== null) { if (rawLine.startsWith(fence)) fence = null; continue; }
       const line = rawLine.trim();
-      if (!line) { tableHeaderSeen = false; continue; }
+      if (!line) { inTable = false; dateCol = -1; decisionCol = 0; rationaleCol = 1; continue; }
 
-      if (line.startsWith('|')) {
-        if (isTableSeparatorRow(line)) { tableHeaderSeen = true; continue; }
-        const cols = splitMarkdownRow(line);
-        if (cols.length === 0 || cols.every(c => !c)) continue;
-        const lower = cols.map(c => c.toLowerCase());
-        if (!tableHeaderSeen && (lower.includes('decision') || lower.includes('rationale') || lower[0] === 'date')) {
-          dateCol = lower.indexOf('date');
-          decisionCol = lower.indexOf('decision');
-          rationaleCol = lower.indexOf('rationale');
-          if (decisionCol === -1) decisionCol = dateCol === 0 ? 1 : 0;
-          if (rationaleCol === -1) rationaleCol = decisionCol + 1;
-          continue;
-        }
-        if (dateCol >= 0 || (cols.length >= 3 && DATE_LIKE_RE.test(cols[0]))) {
-          const dIdx = dateCol >= 0 ? dateCol : 0;
-          const decIdx = dateCol >= 0 ? decisionCol : 1;
-          const ratIdx = dateCol >= 0 ? rationaleCol : 2;
-          const decision = (cols[decIdx] ?? '').trim();
-          if (!decision) continue;
-          const date = (cols[dIdx] ?? '').trim();
-          entries.push({ ...(date ? { date } : {}), decision, rationale: cols.slice(ratIdx).join(' | ').trim() });
-        } else {
-          const decision = (cols[0] ?? '').trim();
-          if (decision) entries.push({ decision, rationale: cols.slice(1).join(' | ').trim() });
-        }
+      const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trim() : '';
+      if (!inTable && line.includes('|') && isTableSeparatorRow(nextTrimmed)) {
+        ({ dateCol, decisionCol, rationaleCol } = parseTableHeader(splitMarkdownRow(line)));
+        inTable = true;
+        i++;
         continue;
       }
 
-      tableHeaderSeen = false;
+      if (inTable && line.includes('|')) {
+        if (isTableSeparatorRow(line)) continue;
+        const entry = rowToDecision(splitMarkdownRow(line), dateCol, decisionCol, rationaleCol);
+        if (entry) entries.push(entry);
+        continue;
+      }
+
+      if (line.startsWith('|')) {
+        if (isTableSeparatorRow(line)) { inTable = true; continue; }
+        const cols = splitMarkdownRow(line);
+        const lower = cols.map(c => c.toLowerCase());
+        if (!inTable && (lower.includes('decision') || lower.includes('rationale') || lower[0] === 'date')) {
+          ({ dateCol, decisionCol, rationaleCol } = parseTableHeader(cols));
+          continue;
+        }
+        const entry = rowToDecision(cols, dateCol, decisionCol, rationaleCol);
+        if (entry) entries.push(entry);
+        continue;
+      }
+
+      inTable = false;
+      dateCol = -1; decisionCol = 0; rationaleCol = 1;
       const bullet = line.match(/^[-*]\s+(.+)$/);
       if (!bullet) continue;
       const body = bullet[1].trim();
@@ -401,6 +530,20 @@ export function extractDecisions(doc: DesignMdDoc): DecisionEntry[] {
   return entries;
 }
 
+function extractRawTokens(fm: Record<string, unknown> | null): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  if (!fm) return out;
+  const walk = (prefix: string, v: unknown) => {
+    if (isPlainObject(v)) {
+      for (const [k, x] of Object.entries(v)) walk(prefix ? `${prefix}.${k}` : k, x);
+    } else if (v !== null && v !== undefined && !Array.isArray(v)) {
+      out[prefix] = String(v);
+    }
+  };
+  for (const g of TOKEN_GROUPS) if (g in fm) walk(g, fm[g]);
+  return out;
+}
+
 function indexDecisions(entries: DecisionEntry[]): Map<string, DecisionEntry> {
   const map = new Map<string, DecisionEntry>();
   const counts = new Map<string, number>();
@@ -413,39 +556,66 @@ function indexDecisions(entries: DecisionEntry[]): Map<string, DecisionEntry> {
   return map;
 }
 
-/** Compare two DESIGN.md documents across tokens, sections, and Decisions Log entries. */
+function indexSections(doc: DesignMdDoc): Map<string, { heading: string; body: string }> {
+  const map = new Map<string, { heading: string; body: string }>();
+  const counts = new Map<string, number>();
+  for (const s of doc.sections) {
+    const display = s.canonical ?? s.heading.trim();
+    const base = display.toLowerCase();
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    map.set(n === 1 ? base : `${base}#${n}`, { heading: display, body: s.body.replace(/\r\n/g, '\n').trim() });
+  }
+  return map;
+}
+
+/** Compare two DESIGN.md documents across tokens (raw + resolved), sections, and Decisions Log entries. */
 export function diffDesignMd(prev: DesignMdDoc, next: DesignMdDoc): DesignMdDiffResult {
-  const prevTokens = tokensFlat(prev.frontmatter).tokens;
-  const nextTokens = tokensFlat(next.frontmatter).tokens;
-  const allTokenKeys = [...new Set([...Object.keys(prevTokens), ...Object.keys(nextTokens)])].sort();
+  const errors: string[] = [];
+  if (prev.frontmatterText !== null && prev.frontmatter === null) {
+    errors.push(`previous front matter does not parse: ${prev.frontmatterError ?? 'unknown error'}`);
+  }
+  if (next.frontmatterText !== null && next.frontmatter === null) {
+    errors.push(`next front matter does not parse: ${next.frontmatterError ?? 'unknown error'}`);
+  }
+
+  const prevResolved = tokensFlat(prev.frontmatter).tokens;
+  const nextResolved = tokensFlat(next.frontmatter).tokens;
+  const prevRaw = extractRawTokens(prev.frontmatter);
+  const nextRaw = extractRawTokens(next.frontmatter);
+  const allTokenKeys = [...new Set([
+    ...Object.keys(prevRaw), ...Object.keys(nextRaw),
+    ...Object.keys(prevResolved), ...Object.keys(nextResolved),
+  ])].sort();
 
   const tokensAdded: Array<{ key: string; value: string }> = [];
-  const tokensChanged: Array<{ key: string; previousValue: string; value: string }> = [];
+  const tokensChanged: TokenDiffChange[] = [];
   const tokensRemoved: Array<{ key: string; previousValue: string }> = [];
 
   for (const key of allTokenKeys) {
-    const inPrev = Object.prototype.hasOwnProperty.call(prevTokens, key);
-    const inNext = Object.prototype.hasOwnProperty.call(nextTokens, key);
-    if (!inPrev && inNext) tokensAdded.push({ key, value: nextTokens[key] });
-    else if (inPrev && !inNext) tokensRemoved.push({ key, previousValue: prevTokens[key] });
-    else if (prevTokens[key] !== nextTokens[key]) tokensChanged.push({ key, previousValue: prevTokens[key], value: nextTokens[key] });
+    const hasPrev = key in prevRaw || key in prevResolved;
+    const hasNext = key in nextRaw || key in nextResolved;
+    const pVal = key in prevResolved ? prevResolved[key] : prevRaw[key];
+    const nVal = key in nextResolved ? nextResolved[key] : nextRaw[key];
+    if (!hasPrev && hasNext) {
+      tokensAdded.push({ key, value: nVal });
+    } else if (hasPrev && !hasNext) {
+      tokensRemoved.push({ key, previousValue: pVal });
+    } else if (key in prevResolved && !(key in nextResolved)) {
+      tokensRemoved.push({ key, previousValue: prevResolved[key] });
+    } else if (pVal !== nVal || prevRaw[key] !== nextRaw[key]) {
+      const rawChanged = prevRaw[key] !== nextRaw[key];
+      tokensChanged.push({
+        key,
+        previousValue: pVal,
+        value: nVal,
+        ...(rawChanged ? { previousRaw: prevRaw[key], raw: nextRaw[key] } : {}),
+      });
+    }
   }
 
-  const mapSections = (doc: DesignMdDoc) => {
-    const m = new Map<string, { heading: string; body: string }>();
-    for (const s of doc.sections) {
-      const display = s.canonical ?? s.heading.trim();
-      const norm = display.toLowerCase();
-      const normBody = s.body.replace(/\r\n/g, '\n').trim();
-      const existing = m.get(norm);
-      if (existing) existing.body += '\n\n' + normBody;
-      else m.set(norm, { heading: display, body: normBody });
-    }
-    return m;
-  };
-
-  const prevSections = mapSections(prev);
-  const nextSections = mapSections(next);
+  const prevSections = indexSections(prev);
+  const nextSections = indexSections(next);
   const sectionsAdded: string[] = [];
   const sectionsChanged: string[] = [];
   const sectionsRemoved: string[] = [];
@@ -485,10 +655,9 @@ export function diffDesignMd(prev: DesignMdDoc, next: DesignMdDoc): DesignMdDiff
   return {
     hasChanges,
     hasDrops,
+    errors,
     tokens: { added: tokensAdded, changed: tokensChanged, removed: tokensRemoved },
     sections: { added: sectionsAdded, changed: sectionsChanged, removed: sectionsRemoved },
     decisions: { added: decisionsAdded, changed: decisionsChanged, removed: decisionsRemoved },
   };
 }
-
-

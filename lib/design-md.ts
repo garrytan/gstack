@@ -365,10 +365,10 @@ export interface FlatTokens {
 
 /** Flatten the five token groups to dotted paths; resolve `{path}` references to primitives. */
 export function tokensFlat(frontmatter: Record<string, unknown> | null): FlatTokens {
-  const tokens: Record<string, string> = {};
+  const tokens: Record<string, string> = Object.create(null);
   const errors: string[] = [];
   if (!frontmatter) return { tokens, errors };
-  const raw: Record<string, unknown> = {};
+  const raw: Record<string, unknown> = Object.create(null);
   const walk = (prefix: string, v: unknown) => {
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(prefix ? `${prefix}.${k}` : k, x);
@@ -543,6 +543,7 @@ export function specSkeleton(name: string, frontmatter: Record<string, unknown>,
 export {
   FLAT_TOKEN_KEY_RE,
   METADATA_KEYS,
+  findCssSyntaxIssue,
   lintDesignMd,
   extractDecisions,
   diffDesignMd,
@@ -550,10 +551,14 @@ export {
   type LintDiagnostic,
   type LintResult,
   type DecisionEntry,
+  type TokenDiffChange,
   type DesignMdDiffResult,
 } from './design-md-ops';
 export {
   EXPORT_FORMATS,
+  DTCG_EXTENSION_KEY,
+  parseDtcgColor,
+  parseDtcgDimension,
   exportDesignMd,
   type ExportFormat,
   type ExportResult,

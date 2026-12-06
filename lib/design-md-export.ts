@@ -1,6 +1,6 @@
-// lib/design-md-export.ts — deterministic Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG exporters for DESIGN.md.
+// lib/design-md-export.ts — deterministic Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG 2025.10 exporters for DESIGN.md.
 //
-// Pure module: no I/O, no imports from scripts/. Re-exported from lib/design-md-ops.ts and lib/design-md.ts.
+// Pure module: no I/O, no imports from scripts/. Re-exported from lib/design-md.ts.
 
 import {
   TOKEN_GROUPS,
@@ -36,10 +36,20 @@ export interface ExportResult {
   warnings: string[];
 }
 
+export const DTCG_EXTENSION_KEY = 'ai.gstack.design-md';
+
 const CSS_GENERIC_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
   'system-ui', 'ui-sans-serif', 'ui-serif', 'ui-monospace', 'ui-rounded',
 ]);
+
+const DTCG_FONT_WEIGHT_KEYWORDS = new Set([
+  'thin', 'hairline', 'extra-light', 'ultra-light', 'light', 'normal', 'regular', 'book',
+  'medium', 'semi-bold', 'demi-bold', 'bold', 'extra-bold', 'ultra-bold', 'black', 'heavy',
+  'extra-black', 'ultra-black',
+]);
+
+const dict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 
 function toKebab(s: string): string {
   return s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
@@ -67,35 +77,89 @@ function findUnmappedCategories(fm: Record<string, unknown>): UnmappedCategory[]
   return unmapped;
 }
 
+/** Split comma-separated CSS lists while preserving quoted strings and parenthesized functions (e.g. var(--f, "Open Sans")). */
+function splitTopLevelCommas(raw: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let depth = 0;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote !== null) {
+      cur += ch;
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '(') { depth++; cur += ch; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); cur += ch; continue; }
+    if (ch === ',' && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
 function splitFontFamilies(raw: string): string[] {
-  return raw.split(',').map(part => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  return splitTopLevelCommas(raw).map(part => {
+    if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+      return part.slice(1, -1);
+    }
+    return part;
+  }).filter(Boolean);
 }
 
 function formatCssFontFamily(raw: string): string {
-  return raw.split(',').map(part => {
-    const t = part.trim();
-    if (!t) return '';
+  return splitTopLevelCommas(raw).map(t => {
     if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t;
-    if (CSS_GENERIC_FAMILIES.has(t.toLowerCase()) || !/\s/.test(t)) return t;
+    if (t.includes('(') || CSS_GENERIC_FAMILIES.has(t.toLowerCase()) || !/\s/.test(t)) return t;
     return JSON.stringify(t);
-  }).filter(Boolean).join(', ');
+  }).join(', ');
 }
+
+// ── Tailwind v4 CSS @theme ───────────────────────────────────────────────────
 
 function formatCssTailwind(
   fm: Record<string, unknown>,
   resolved: Record<string, string>,
-): { output: string; count: number; groups: TokenGroup[] } {
+): { output: string; count: number; groups: TokenGroup[]; errors: LintDiagnostic[] } {
   const themeLines: string[] = [];
   const rootLines: string[] = [];
   const groups: TokenGroup[] = [];
+  const seenVars = new Map<string, string>();
+  const errors: LintDiagnostic[] = [];
   let count = 0;
+
+  const emitVar = (target: string[], varName: string, val: string, sourcePath: string) => {
+    const prev = seenVars.get(varName);
+    if (prev !== undefined) {
+      errors.push({
+        severity: 'error',
+        code: 'css-var-collision',
+        path: sourcePath,
+        message: `CSS variable "${varName}" collides between "${prev}" and "${sourcePath}"`,
+      });
+      return;
+    }
+    seenVars.set(varName, sourcePath);
+    target.push(`  ${varName}: ${val};`);
+    count++;
+  };
 
   if (isPlainObject(fm.colors) && Object.keys(fm.colors).length > 0) {
     groups.push('colors');
     themeLines.push('  /* colors */');
     for (const key of Object.keys(fm.colors)) {
       const val = resolved[`colors.${key}`];
-      if (val !== undefined) { themeLines.push(`  --color-${key}: ${val};`); count++; }
+      if (val !== undefined) emitVar(themeLines, `--color-${key}`, val, `colors.${key}`);
     }
   }
 
@@ -105,12 +169,12 @@ function formatCssTailwind(
     for (const [role, roleObj] of Object.entries(fm.typography)) {
       if (!isPlainObject(roleObj)) continue;
       for (const prop of Object.keys(roleObj)) {
-        const val = resolved[`typography.${role}.${prop}`];
+        const p = `typography.${role}.${prop}`;
+        const val = resolved[p];
         if (val === undefined) continue;
-        if (prop === 'fontFamily') themeLines.push(`  --font-${role}: ${formatCssFontFamily(val)};`);
-        else if (prop === 'fontSize') themeLines.push(`  --text-${role}: ${val};`);
-        else themeLines.push(`  --text-${role}--${toKebab(prop)}: ${val};`);
-        count++;
+        if (prop === 'fontFamily') emitVar(themeLines, `--font-${role}`, formatCssFontFamily(val), p);
+        else if (prop === 'fontSize') emitVar(themeLines, `--text-${role}`, val, p);
+        else emitVar(themeLines, `--text-${role}--${toKebab(prop)}`, val, p);
       }
     }
   }
@@ -122,7 +186,7 @@ function formatCssTailwind(
     themeLines.push(`  /* ${group} */`);
     for (const key of Object.keys(map)) {
       const val = resolved[`${group}.${key}`];
-      if (val !== undefined) { themeLines.push(`  ${cssPrefix}-${key}: ${val};`); count++; }
+      if (val !== undefined) emitVar(themeLines, `${cssPrefix}-${key}`, val, `${group}.${key}`);
     }
   }
 
@@ -132,8 +196,9 @@ function formatCssTailwind(
     for (const [comp, compObj] of Object.entries(fm.components)) {
       if (!isPlainObject(compObj)) continue;
       for (const prop of Object.keys(compObj)) {
-        const val = resolved[`components.${comp}.${prop}`];
-        if (val !== undefined) { rootLines.push(`  --component-${comp}-${toKebab(prop)}: ${val};`); count++; }
+        const p = `components.${comp}.${prop}`;
+        const val = resolved[p];
+        if (val !== undefined) emitVar(rootLines, `--component-${comp}--${toKebab(prop)}`, val, p);
       }
     }
   }
@@ -141,15 +206,17 @@ function formatCssTailwind(
   const blocks = ['/* Generated by gstack-design-md export --format css-tailwind */'];
   if (themeLines.length > 0) blocks.push(`@theme {\n${themeLines.join('\n')}\n}`);
   if (rootLines.length > 0) blocks.push(`:root {\n${rootLines.join('\n')}\n}`);
-  return { output: blocks.join('\n\n') + '\n', count, groups };
+  return { output: blocks.join('\n\n') + '\n', count, groups, errors };
 }
+
+// ── Tailwind v3 theme.extend JSON ────────────────────────────────────────────
 
 function formatJsonTailwind(
   fm: Record<string, unknown>,
   resolved: Record<string, string>,
-): { output: string; count: number; groups: TokenGroup[] } {
-  const extend: Record<string, Record<string, unknown>> = {};
-  const extensions: Record<string, Record<string, Record<string, string>>> = {};
+): { output: string; count: number; groups: TokenGroup[]; errors: LintDiagnostic[] } {
+  const extend = dict<Record<string, unknown>>();
+  const extensions = dict<Record<string, Record<string, string>>>();
   const groups: TokenGroup[] = [];
   let count = 0;
 
@@ -157,7 +224,7 @@ function formatJsonTailwind(
     const map = fm[group];
     if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
     groups.push(group);
-    const out: Record<string, string> = {};
+    const out = dict<string>();
     for (const key of Object.keys(map)) {
       const val = resolved[`${group}.${key}`];
       if (val !== undefined) { out[key] = val; count++; }
@@ -171,29 +238,29 @@ function formatJsonTailwind(
       if (!isPlainObject(roleObj)) continue;
       const roleVal = (prop: string) => resolved[`typography.${role}.${prop}`];
       const hasFontSize = roleVal('fontSize') !== undefined;
-      const sizeOpts: Record<string, string> = {};
+      const sizeOpts = dict<string>();
       for (const prop of Object.keys(roleObj)) {
         const val = roleVal(prop);
         if (val === undefined) continue;
         if (prop === 'fontFamily') {
-          extend.fontFamily ??= {};
+          if (!( 'fontFamily' in extend)) extend.fontFamily = dict<unknown>();
           extend.fontFamily[role] = splitFontFamilies(val);
         } else if (prop !== 'fontSize') {
           if (hasFontSize && (prop === 'lineHeight' || prop === 'letterSpacing' || prop === 'fontWeight')) {
             sizeOpts[prop] = val;
           } else if (prop === 'fontWeight' || prop === 'lineHeight' || prop === 'letterSpacing') {
-            extend[prop] ??= {};
+            if (!(prop in extend)) extend[prop] = dict<unknown>();
             extend[prop][role] = val;
           } else {
-            extensions.typography ??= {};
-            extensions.typography[role] ??= {};
+            if (!('typography' in extensions)) extensions.typography = dict<Record<string, string>>();
+            if (!(role in extensions.typography)) extensions.typography[role] = dict<string>();
             extensions.typography[role][prop] = val;
           }
         }
         count++;
       }
       if (hasFontSize) {
-        extend.fontSize ??= {};
+        if (!('fontSize' in extend)) extend.fontSize = dict<unknown>();
         const sz = roleVal('fontSize')!;
         extend.fontSize[role] = Object.keys(sizeOpts).length > 0 ? [sz, sizeOpts] : sz;
       }
@@ -202,10 +269,10 @@ function formatJsonTailwind(
 
   if (isPlainObject(fm.components) && Object.keys(fm.components).length > 0) {
     groups.push('components');
-    const comps: Record<string, Record<string, string>> = {};
+    const comps = dict<Record<string, string>>();
     for (const [comp, compObj] of Object.entries(fm.components)) {
       if (!isPlainObject(compObj)) continue;
-      const outComp: Record<string, string> = {};
+      const outComp = dict<string>();
       for (const prop of Object.keys(compObj)) {
         const val = resolved[`components.${comp}.${prop}`];
         if (val !== undefined) { outComp[prop] = val; count++; }
@@ -215,57 +282,303 @@ function formatJsonTailwind(
     if (Object.keys(comps).length > 0) extensions.components = comps;
   }
 
-  const payload: Record<string, unknown> = { theme: { extend } };
+  const payload = dict<unknown>();
+  const theme = dict<unknown>();
+  theme.extend = extend;
+  payload.theme = theme;
   if (Object.keys(extensions).length > 0) payload.extensions = extensions;
-  return { output: JSON.stringify(payload, null, 2) + '\n', count, groups };
+  return { output: JSON.stringify(payload, null, 2) + '\n', count, groups, errors: [] };
 }
 
-function dtcgTypographyType(prop: string, resolvedVal: string): string {
-  if (prop === 'fontFamily') return 'fontFamily';
-  if (prop === 'fontWeight') return 'fontWeight';
-  if (prop === 'fontSize' || prop === 'letterSpacing') return 'dimension';
-  if (prop === 'lineHeight') {
-    return /^\d+(?:\.\d+)?$/.test(resolvedVal.trim()) ? 'number' : 'dimension';
+// ── W3C DTCG 2025.10 Converters ──────────────────────────────────────────────
+
+interface DtcgColorValue {
+  colorSpace: 'srgb' | 'hsl' | 'oklch' | 'oklab' | 'display-p3';
+  components: Array<number | 'none'>;
+  alpha?: number;
+  hex?: string;
+}
+
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+const toHex2 = (n: number) => Math.max(0, Math.min(255, Math.round(n * 255))).toString(16).padStart(2, '0');
+
+function parseAlpha(raw: string): number | null {
+  const t = raw.trim();
+  if (t.endsWith('%')) {
+    const n = Number(t.slice(0, -1));
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? round6(n / 100) : null;
   }
-  return 'string';
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? round6(n) : null;
 }
 
-function dtcgComponentType(prop: string, rawVal: unknown, resolvedVal: string): string {
-  if (typeof rawVal === 'string') {
-    const ref = rawVal.match(TOKEN_REF_RE);
-    if (ref) {
-      const targetGroup = ref[1].split('.')[0];
-      if (targetGroup === 'colors') return 'color';
-      if (targetGroup === 'rounded' || targetGroup === 'spacing') return 'dimension';
-      if (targetGroup === 'typography') return dtcgTypographyType(ref[1].split('.')[2] ?? '', resolvedVal);
+function parseAngleDeg(raw: string): number | 'none' | null {
+  const t = raw.trim().toLowerCase();
+  if (t === 'none') return 'none';
+  const m = t.match(/^([-+]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = m[2] ?? 'deg';
+  if (unit === 'rad') return round6((n * 180) / Math.PI);
+  if (unit === 'grad') return round6(n * 0.9);
+  if (unit === 'turn') return round6(n * 360);
+  return round6(n);
+}
+
+/** Parse a CSS color string into a conforming DTCG 2025.10 Color object. */
+export function parseDtcgColor(raw: string): DtcgColorValue | null {
+  const s = raw.trim();
+  const lower = s.toLowerCase();
+  if (lower === 'transparent') return { colorSpace: 'srgb', components: [0, 0, 0], alpha: 0, hex: '#000000' };
+  if (lower === 'white') return { colorSpace: 'srgb', components: [1, 1, 1], hex: '#ffffff' };
+  if (lower === 'black') return { colorSpace: 'srgb', components: [0, 0, 0], hex: '#000000' };
+
+  const hex = s.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+  if (hex) {
+    let h = hex[1];
+    if (h.length === 3 || h.length === 4) h = [...h].map(c => c + c).join('');
+    const r = parseInt(h.slice(0, 2), 16) / 255;
+    const g = parseInt(h.slice(2, 4), 16) / 255;
+    const b = parseInt(h.slice(4, 6), 16) / 255;
+    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+    const out: DtcgColorValue = { colorSpace: 'srgb', components: [round6(r), round6(g), round6(b)], hex: `#${h.slice(0, 6).toLowerCase()}` };
+    if (a < 1) out.alpha = round6(a);
+    return out;
+  }
+
+  const fn = s.match(/^(rgba?|hsla?|oklch|oklab|color)\(([^()]+)\)$/i);
+  if (!fn) return null;
+  const name = fn[1].toLowerCase();
+  const body = fn[2].trim();
+  const [mainPart, alphaPart] = body.includes('/') ? body.split('/').map(p => p.trim()) : [body, undefined];
+  let parts = mainPart.includes(',') ? mainPart.split(',').map(p => p.trim()) : mainPart.split(/\s+/);
+  let alpha: number | undefined;
+  if (alphaPart !== undefined) {
+    const a = parseAlpha(alphaPart);
+    if (a === null) return null;
+    if (a < 1) alpha = a;
+  } else if ((name === 'rgba' || name === 'hsla' || name === 'rgb' || name === 'hsl') && parts.length === 4) {
+    const a = parseAlpha(parts[3]);
+    if (a === null) return null;
+    if (a < 1) alpha = a;
+    parts = parts.slice(0, 3);
+  }
+
+  if (name === 'rgb' || name === 'rgba') {
+    if (parts.length !== 3) return null;
+    const comps: Array<number | 'none'> = [];
+    for (const p of parts) {
+      if (p.toLowerCase() === 'none') { comps.push('none'); continue; }
+      const pct = p.endsWith('%');
+      const n = Number(pct ? p.slice(0, -1) : p);
+      if (!Number.isFinite(n)) return null;
+      comps.push(round6(pct ? n / 100 : n / 255));
     }
+    const allNum = comps.every((c): c is number => typeof c === 'number' && c >= 0 && c <= 1);
+    const out: DtcgColorValue = { colorSpace: 'srgb', components: comps };
+    if (alpha !== undefined) out.alpha = alpha;
+    if (allNum) out.hex = `#${toHex2(comps[0] as number)}${toHex2(comps[1] as number)}${toHex2(comps[2] as number)}`;
+    return out;
+  }
+
+  if (name === 'hsl' || name === 'hsla') {
+    if (parts.length !== 3) return null;
+    const h = parseAngleDeg(parts[0]);
+    const sVal = parts[1].toLowerCase() === 'none' ? 'none' : Number(parts[1].replace(/%$/, ''));
+    const lVal = parts[2].toLowerCase() === 'none' ? 'none' : Number(parts[2].replace(/%$/, ''));
+    if (h === null || (typeof sVal === 'number' && !Number.isFinite(sVal)) || (typeof lVal === 'number' && !Number.isFinite(lVal))) return null;
+    const out: DtcgColorValue = { colorSpace: 'hsl', components: [h, sVal, lVal] };
+    if (alpha !== undefined) out.alpha = alpha;
+    return out;
+  }
+
+  if (name === 'oklch' || name === 'oklab') {
+    if (parts.length !== 3) return null;
+    const parseL = (p: string): number | 'none' | null => {
+      if (p.toLowerCase() === 'none') return 'none';
+      const pct = p.endsWith('%');
+      const n = Number(pct ? p.slice(0, -1) : p);
+      return Number.isFinite(n) ? round6(pct ? n / 100 : n) : null;
+    };
+    const c0 = parseL(parts[0]);
+    const c1 = parts[1].toLowerCase() === 'none' ? 'none' : Number(parts[1]);
+    const c2 = name === 'oklch' ? parseAngleDeg(parts[2]) : (parts[2].toLowerCase() === 'none' ? 'none' : Number(parts[2]));
+    if (c0 === null || c2 === null || (typeof c1 === 'number' && !Number.isFinite(c1)) || (typeof c2 === 'number' && !Number.isFinite(c2))) return null;
+    const out: DtcgColorValue = { colorSpace: name, components: [c0, c1, c2] };
+    if (alpha !== undefined) out.alpha = alpha;
+    return out;
+  }
+
+  if (name === 'color' && parts.length === 4) {
+    const space = parts[0].toLowerCase();
+    if (space !== 'srgb' && space !== 'display-p3') return null;
+    const comps: Array<number | 'none'> = [];
+    for (const p of parts.slice(1)) {
+      if (p.toLowerCase() === 'none') { comps.push('none'); continue; }
+      const n = Number(p);
+      if (!Number.isFinite(n)) return null;
+      comps.push(round6(n));
+    }
+    const out: DtcgColorValue = { colorSpace: space, components: comps };
+    if (alpha !== undefined) out.alpha = alpha;
+    return out;
+  }
+  return null;
+}
+
+/** Parse a CSS dimension into a DTCG 2025.10 Dimension object ({ value, unit: "px" | "rem" }). */
+export function parseDtcgDimension(raw: string): { value: number; unit: 'px' | 'rem' } | null {
+  const s = raw.trim();
+  if (s === '0') return { value: 0, unit: 'px' };
+  const m = s.match(/^([-+]?(?:\d+\.?\d*|\.\d+))(px|rem)$/i);
+  if (!m) return null;
+  const value = Number(m[1]);
+  return Number.isFinite(value) ? { value, unit: m[2].toLowerCase() as 'px' | 'rem' } : null;
+}
+
+function parseDtcgDuration(raw: string): { value: number; unit: 'ms' | 's' } | null {
+  const m = raw.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+))(ms|s)$/i);
+  if (!m) return null;
+  const value = Number(m[1]);
+  return Number.isFinite(value) ? { value, unit: m[2].toLowerCase() as 'ms' | 's' } : null;
+}
+
+function parseDtcgFontWeight(raw: string): number | string | null {
+  const s = raw.trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return n >= 1 && n <= 1000 ? n : null;
+  }
+  const lower = s.toLowerCase();
+  return DTCG_FONT_WEIGHT_KEYWORDS.has(lower) ? lower : null;
+}
+
+type DtcgConverted =
+  | { kind: 'token'; token: { $value: unknown; $type: string } }
+  | { kind: 'extension'; raw: unknown }
+  | { kind: 'error'; message: string };
+
+function convertTypographyDtcg(prop: string, rawVal: unknown, resolvedVal: string, tokenTypes: Map<string, string>): DtcgConverted {
+  const ref = typeof rawVal === 'string' ? rawVal.match(TOKEN_REF_RE) : null;
+  if (ref) {
+    const t = tokenTypes.get(ref[1]);
+    if (t) return { kind: 'token', token: { $value: rawVal, $type: t } };
+  }
+  if (prop === 'fontFamily') {
+    const list = splitFontFamilies(resolvedVal);
+    return { kind: 'token', token: { $value: list.length === 1 ? list[0] : list, $type: 'fontFamily' } };
+  }
+  if (prop === 'fontWeight') {
+    const w = parseDtcgFontWeight(resolvedVal);
+    return w !== null
+      ? { kind: 'token', token: { $value: w, $type: 'fontWeight' } }
+      : { kind: 'error', message: `cannot represent fontWeight "${resolvedVal}" in DTCG 2025.10 (use 1-1000 or a standard weight keyword)` };
+  }
+  if (prop === 'fontSize' || prop === 'letterSpacing') {
+    const dim = parseDtcgDimension(resolvedVal);
+    return dim ? { kind: 'token', token: { $value: dim, $type: 'dimension' } } : { kind: 'extension', raw: rawVal };
+  }
+  if (prop === 'lineHeight') {
+    if (/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(resolvedVal.trim())) {
+      return { kind: 'token', token: { $value: Number(resolvedVal.trim()), $type: 'number' } };
+    }
+    const dim = parseDtcgDimension(resolvedVal);
+    return dim ? { kind: 'token', token: { $value: dim, $type: 'dimension' } } : { kind: 'extension', raw: rawVal };
+  }
+  return { kind: 'extension', raw: rawVal };
+}
+
+function convertComponentDtcg(prop: string, rawVal: unknown, resolvedVal: string, tokenTypes: Map<string, string>): DtcgConverted {
+  const ref = typeof rawVal === 'string' ? rawVal.match(TOKEN_REF_RE) : null;
+  if (ref) {
+    const t = tokenTypes.get(ref[1]);
+    if (t) return { kind: 'token', token: { $value: rawVal, $type: t } };
   }
   const lower = prop.toLowerCase();
-  if (lower.includes('color') || lower === 'fill' || lower === 'stroke') return 'color';
-  if (lower === 'rounded' || /radius|padding|margin|width|height|offset|fontsize|^gap$/.test(lower)) return 'dimension';
-  if (lower === 'fontfamily') return 'fontFamily';
-  if (lower === 'fontweight') return 'fontWeight';
-  if (lower.includes('shadow')) return 'shadow';
-  if (lower.includes('duration')) return 'duration';
-  return 'string';
+  if (lower.includes('color') || lower === 'fill' || lower === 'stroke') {
+    const col = parseDtcgColor(resolvedVal);
+    return col
+      ? { kind: 'token', token: { $value: col, $type: 'color' } }
+      : { kind: 'error', message: `cannot represent color "${resolvedVal}" in DTCG 2025.10 color format` };
+  }
+  if (lower === 'rounded' || /radius|padding|margin|width|height|offset|fontsize|^gap$/.test(lower)) {
+    const dim = parseDtcgDimension(resolvedVal);
+    return dim ? { kind: 'token', token: { $value: dim, $type: 'dimension' } } : { kind: 'extension', raw: rawVal };
+  }
+  if (lower === 'fontfamily') {
+    const list = splitFontFamilies(resolvedVal);
+    return { kind: 'token', token: { $value: list.length === 1 ? list[0] : list, $type: 'fontFamily' } };
+  }
+  if (lower === 'fontweight') {
+    const w = parseDtcgFontWeight(resolvedVal);
+    return w !== null
+      ? { kind: 'token', token: { $value: w, $type: 'fontWeight' } }
+      : { kind: 'extension', raw: rawVal };
+  }
+  if (lower.includes('duration')) {
+    const dur = parseDtcgDuration(resolvedVal);
+    return dur ? { kind: 'token', token: { $value: dur, $type: 'duration' } } : { kind: 'extension', raw: rawVal };
+  }
+  return { kind: 'extension', raw: rawVal };
 }
 
 function formatDtcg(
   fm: Record<string, unknown>,
   resolved: Record<string, string>,
-): { output: string; count: number; groups: TokenGroup[] } {
-  const root: Record<string, unknown> = {};
+): { output: string; count: number; groups: TokenGroup[]; errors: LintDiagnostic[] } {
+  const root = dict<unknown>();
   const groups: TokenGroup[] = [];
+  const errors: LintDiagnostic[] = [];
+  const tokenTypes = new Map<string, string>();
   let count = 0;
 
-  for (const [group, type] of [['colors', 'color'], ['rounded', 'dimension'], ['spacing', 'dimension']] as const) {
+  if (isPlainObject(fm.colors) && Object.keys(fm.colors).length > 0) {
+    groups.push('colors');
+    const out = dict<unknown>();
+    for (const [key, rawVal] of Object.entries(fm.colors)) {
+      const p = `colors.${key}`;
+      const resVal = resolved[p];
+      if (resVal === undefined) continue;
+      if (typeof rawVal === 'string' && TOKEN_REF_RE.test(rawVal)) {
+        out[key] = { $value: rawVal, $type: 'color' };
+        tokenTypes.set(p, 'color');
+        count++;
+        continue;
+      }
+      const col = parseDtcgColor(resVal);
+      if (!col) {
+        errors.push({ severity: 'error', code: 'unsupported-dtcg-value', path: p, message: `cannot represent ${p} ("${resVal}") as a DTCG 2025.10 color` });
+        continue;
+      }
+      out[key] = { $value: col, $type: 'color' };
+      tokenTypes.set(p, 'color');
+      count++;
+    }
+    root.colors = out;
+  }
+
+  for (const group of ['rounded', 'spacing'] as const) {
     const map = fm[group];
     if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
     groups.push(group);
-    const out: Record<string, { $value: unknown; $type: string }> = {};
+    const out = dict<unknown>();
     for (const [key, rawVal] of Object.entries(map)) {
-      if (resolved[`${group}.${key}`] === undefined) continue;
-      out[key] = { $value: rawVal, $type: type };
+      const p = `${group}.${key}`;
+      const resVal = resolved[p];
+      if (resVal === undefined) continue;
+      if (typeof rawVal === 'string' && TOKEN_REF_RE.test(rawVal)) {
+        out[key] = { $value: rawVal, $type: 'dimension' };
+        tokenTypes.set(p, 'dimension');
+        count++;
+        continue;
+      }
+      const dim = parseDtcgDimension(resVal);
+      if (!dim) {
+        errors.push({ severity: 'error', code: 'unsupported-dtcg-value', path: p, message: `cannot represent ${p} ("${resVal}") as a DTCG 2025.10 dimension (only px and rem units are supported)` });
+        continue;
+      }
+      out[key] = { $value: dim, $type: 'dimension' };
+      tokenTypes.set(p, 'dimension');
       count++;
     }
     root[group] = out;
@@ -275,26 +588,43 @@ function formatDtcg(
     const map = fm[group];
     if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
     groups.push(group);
-    const out: Record<string, Record<string, { $value: unknown; $type: string }>> = {};
+    const out = dict<Record<string, unknown>>();
     for (const [entryKey, entryObj] of Object.entries(map)) {
       if (!isPlainObject(entryObj)) continue;
-      const entryOut: Record<string, { $value: unknown; $type: string }> = {};
+      const entryOut = dict<unknown>();
+      const extOut = dict<unknown>();
       for (const [prop, rawVal] of Object.entries(entryObj)) {
-        const resVal = resolved[`${group}.${entryKey}.${prop}`];
+        const p = `${group}.${entryKey}.${prop}`;
+        const resVal = resolved[p];
         if (resVal === undefined) continue;
-        const type = group === 'typography' ? dtcgTypographyType(prop, resVal) : dtcgComponentType(prop, rawVal, resVal);
-        entryOut[prop] = { $value: rawVal, $type: type };
-        count++;
+        const conv = group === 'typography'
+          ? convertTypographyDtcg(prop, rawVal, resVal, tokenTypes)
+          : convertComponentDtcg(prop, rawVal, resVal, tokenTypes);
+        if (conv.kind === 'error') {
+          errors.push({ severity: 'error', code: 'unsupported-dtcg-value', path: p, message: conv.message });
+        } else if (conv.kind === 'token') {
+          entryOut[prop] = conv.token;
+          tokenTypes.set(p, conv.token.$type);
+          count++;
+        } else {
+          extOut[prop] = conv.raw;
+          count++;
+        }
+      }
+      if (Object.keys(extOut).length > 0) {
+        const extRoot = dict<unknown>();
+        extRoot[DTCG_EXTENSION_KEY] = extOut;
+        entryOut.$extensions = extRoot;
       }
       out[entryKey] = entryOut;
     }
     root[group] = out;
   }
 
-  return { output: JSON.stringify(root, null, 2) + '\n', count, groups };
+  return { output: JSON.stringify(root, null, 2) + '\n', count, groups, errors };
 }
 
-/** Export a valid open-format DESIGN.md to Tailwind v4 CSS, Tailwind v3 JSON, or W3C DTCG JSON. */
+/** Export a valid open-format DESIGN.md to Tailwind v4 CSS, Tailwind v3 JSON, or W3C DTCG 2025.10 JSON. */
 export function exportDesignMd(doc: DesignMdDoc | null, format: ExportFormat): ExportResult {
   const lint = lintDesignMd(doc);
   if (!lint.valid || !doc?.frontmatter) {
@@ -312,6 +642,10 @@ export function exportDesignMd(doc: DesignMdDoc | null, format: ExportFormat): E
     : format === 'json-tailwind'
       ? formatJsonTailwind(fm, flat.tokens)
       : formatDtcg(fm, flat.tokens);
+
+  if (built.errors.length > 0) {
+    return { ok: false, format, output: '', exportedCount: 0, exportedGroups: [], unmapped, errors: built.errors, warnings };
+  }
 
   const expectedCount = Object.keys(flat.tokens).length;
   if (built.count !== expectedCount) {
