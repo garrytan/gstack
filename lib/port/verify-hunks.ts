@@ -93,6 +93,7 @@ export function hunkAtLine(hf: HunkFile, ids: ReadonlySet<number>, line: number)
 }
 
 function blobAt(repoDir: string, ref: string, filePath: string): { mode: string; oid: string; text: string } | null {
+  if (filePath.includes('\0')) return null;
   const ls = runGit(repoDir, ['--literal-pathspecs', 'ls-tree', ref, '--', filePath], { timeout: 60_000 });
   const m = ls.ok ? /^(100644|100755) blob ([0-9a-f]{40,64})\t/.exec(ls.stdout) : null;
   if (!m) return null;

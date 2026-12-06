@@ -303,7 +303,7 @@ console.log('ok');
     expect(r.json().result!.matched).toBe(1);
   });
 
-  test('JSON parity rejects invalid UTF-8 bytes and byte-identical malformed JSON instead of passing', () => {
+  test('JSON parity rejects invalid UTF-8, UTF-8 BOM, and malformed JSON while accepting deep byte-identical valid JSON', () => {
     const { repo, state, tools } = newRepo();
     fs.writeFileSync(path.join(tools, 'bad-json-arm.mjs'), String.raw`
 const [arm, id] = process.argv.slice(2);
@@ -311,6 +311,9 @@ const port = arm !== 'reference';
 if (id === 'diff-bad-utf8') process.stdout.write(Buffer.concat([Buffer.from('{"s":"'), Buffer.from([port ? 0x81 : 0x80]), Buffer.from('"}\n')]));
 else if (id === 'same-bad-utf8') process.stdout.write(Buffer.concat([Buffer.from('{"s":"'), Buffer.from([0xff]), Buffer.from('"}\n')]));
 else if (id === 'same-malformed') process.stdout.write('not json\n');
+else if (id === 'port-bom') process.stdout.write(port ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{}\n')]) : Buffer.from('{}\n'));
+else if (id === 'same-bom') process.stdout.write(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{}\n')]));
+else if (id === 'deep-valid') process.stdout.write('['.repeat(513) + '0' + ']'.repeat(513) + '\n');
 else process.stdout.write('{"ok":true}\n');
 `);
     write(repo, 'parity-cases.json', JSON.stringify({
@@ -319,6 +322,9 @@ else process.stdout.write('{"ok":true}\n');
         { id: 'diff-bad-utf8', format: 'json' },
         { id: 'same-bad-utf8', format: 'json' },
         { id: 'same-malformed', format: 'json' },
+        { id: 'port-bom', format: 'json' },
+        { id: 'same-bom', format: 'json' },
+        { id: 'deep-valid', format: 'json' },
         { id: 'valid-json', format: 'json' },
       ],
     }));
@@ -336,6 +342,9 @@ else process.stdout.write('{"ok":true}\n');
     expect(byId.get('same-bad-utf8').detail).toContain('not valid UTF-8 JSON');
     expect(byId.get('same-malformed').status).toBe('mismatch');
     expect(byId.get('same-malformed').detail).toContain('not valid JSON');
+    expect(byId.get('port-bom').status).toBe('mismatch');
+    expect(byId.get('same-bom').status).toBe('mismatch');
+    expect(byId.get('deep-valid').status).toBe('match');
     expect(byId.get('valid-json').status).toBe('match');
   });
 });
@@ -706,6 +715,23 @@ describe('gstack-port gaps', () => {
       write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded in src/extra.ts:1 and also references src/missing.ts:1\n');
     });
     expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-second-bad']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    // Quoted path with spaces resolves as one complete path; extensionless explicit cite is validated
+    branchCommit(repo, 'cite-spaced-ok', 'main', () => {
+      addFiles();
+      write(repo, 'docs/my file.md', '# guide\nline two\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded in src/extra.ts:1 and documented in `docs/my file.md:1`\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-spaced-ok']).status).toBe(0);
+
+    branchCommit(repo, 'cite-extensionless-bad', 'main', () => {
+      addFiles();
+      write(repo, 'Makefile', 'all:\n\techo ok\n');
+      const hdr = 'path\tsymbol\tcallee\tcount\tstatus\tcite\treason\n';
+      const baseRow = 'src/store.ts\treadAll\trawCall\t1\tsafe-read\t\tread-only probe guarded in src/store.ts:1 by the caller\n';
+      write(repo, 'gaps.tsv', hdr + baseRow + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tMakefile:999\tguarded by the engine-kind test in the caller before call\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-extensionless-bad']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
   });
 
   test('unreviewed --init-baseline placeholder and reused known-gap reasons cannot pass codeowners on reclassification to safe', () => {

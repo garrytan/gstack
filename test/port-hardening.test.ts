@@ -15,6 +15,7 @@ import {
 } from '../lib/port/exec';
 import {
   decodeGitPathBytes,
+  encodeGitPathBytes,
   diffNumstatAndRaw,
   globMatch,
   listTreeEntries,
@@ -706,6 +707,14 @@ describe('port CLI hardening', () => {
     expect(pRawFf).not.toBe(pLitPctFf);
     expect(pRawPctFf).not.toBe(pLitPct25Ff);
     expect(decodeGitPathBytes(Buffer.from([0x61, 0x00, 0x66, 0x66]))).not.toBe(decodeGitPathBytes(Buffer.from([0x61, 0xff])));
+    for (const sample of [
+      Buffer.from([0x61, 0x2f, 0xff]),
+      Buffer.from('a/%ff', 'utf8'),
+      Buffer.from([0x61, 0x2f, 0x25, 0xff]),
+      Buffer.from([0x61, 0x00, 0x66, 0x66]),
+    ]) {
+      expect(encodeGitPathBytes(decodeGitPathBytes(sample)).equals(sample)).toBe(true);
+    }
 
     const { repo } = initRepo();
     const baseSha = git(repo, ['rev-parse', 'HEAD']);
@@ -735,6 +744,37 @@ describe('port CLI hardening', () => {
     expect([...entries.keys()].every((k) => !k.includes('\uFFFD'))).toBe(true);
     const diff = diffNumstatAndRaw(repo, baseSha, nonUtfCommit, { forceLegacyBinaryFallback: true });
     expect(diff.filter((d) => d.status === 'A').length).toBe(3);
+
+    // End-to-end plan --verify on Linux materializes both raw non-UTF-8 bytes and literal %80.txt identically to trunk
+    if (process.platform === 'linux') {
+      const { repo: vRepo, stateRoot: vState } = initRepo();
+      const vBase = git(vRepo, ['rev-parse', 'HEAD']);
+      const vBlob = git(vRepo, ['hash-object', '-w', '--stdin'], undefined);
+      const vSub = Buffer.concat([
+        Buffer.from('100644 blob ' + vBlob + '\t'),
+        Buffer.from([0x80, 0x2e, 0x74, 0x78, 0x74, 0x00]),
+        Buffer.from('100644 blob ' + vBlob + '\t%80.txt\0'),
+      ]);
+      const vSubOid = spawnSync('git', ['mktree', '-z'], { cwd: vRepo, input: vSub, timeout: 15_000 }).stdout.toString('utf8').trim();
+      const vBaseEntries = spawnSync('git', ['ls-tree', '-z', vBase], { cwd: vRepo, timeout: 15_000 }).stdout;
+      const vRootInput = Buffer.concat([vBaseEntries, Buffer.from(`040000 tree ${vSubOid}\tsrc\0`)]);
+      const vRootOid = spawnSync('git', ['mktree', '-z'], { cwd: vRepo, input: vRootInput, timeout: 15_000 }).stdout.toString('utf8').trim();
+      const vTrunkCommit = git(vRepo, ['commit-tree', vRootOid, '-p', vBase, '-m', 'add raw and percent paths']);
+      git(vRepo, ['branch', '-f', 'port/main', vTrunkCommit]);
+      fs.mkdirSync(path.join(vRepo, '.gstack'), { recursive: true });
+      fs.writeFileSync(path.join(vRepo, '.gstack', 'port.json'), JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        paths: { port_paths: ['src/**'] },
+        commands: { verify_cmd: { argv: [process.execPath, '-e', 'process.exit(0)'] } },
+      }, null, 2));
+      const vr = runPort(['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json'], { cwd: vRepo, stateRoot: vState });
+      expect(vr.status).toBe(0);
+      const vJson = JSON.parse(vr.stdout);
+      expect(vJson.result.plan_status).toBe('verified');
+      expect(vJson.result.slices.at(-1).verified_tree).toBe(vRootOid);
+    }
 
     // 14b: mode 160000 gitlink entry skipped in legacy fallback + chunked cat-file --batch
     git(repo, ['update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},vendor/submod`]);

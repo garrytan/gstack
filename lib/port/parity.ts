@@ -266,7 +266,7 @@ function describeByteDiff(label: string, ref: Buffer, port: Buffer): string {
   return label + ' differs at byte ' + offset + ' (line ' + line + '): reference=' + excerpt(ref) + ' port=' + excerpt(port);
 }
 
-const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeStrictUtf8(buf: Buffer): { ok: true; text: string } | { ok: false } {
   try {
@@ -292,12 +292,19 @@ function compareStream(
     const suffix = ref.equals(port) ? '' : '; ' + describeByteDiff(label, ref, port);
     return label + ' is not valid UTF-8 JSON on ' + which + suffix;
   }
+  if (ref.equals(port)) {
+    try {
+      JSON.parse(refDec.text);
+      return null;
+    } catch (err) {
+      return label + ' is not valid JSON (' + (err as Error).message + ')';
+    }
+  }
   let cmp: ReturnType<typeof compareJsonLexical>;
   try {
     cmp = compareJsonLexical(refDec.text, portDec.text, tolerances);
   } catch (err) {
-    const suffix = ref.equals(port) ? '' : '; ' + describeByteDiff(label, ref, port);
-    return label + ' is not valid JSON (' + (err as Error).message + ')' + suffix;
+    return label + ' is not valid JSON (' + (err as Error).message + '); ' + describeByteDiff(label, ref, port);
   }
   for (const name of cmp.applied) applied.add(name);
   if (cmp.equal) return null;

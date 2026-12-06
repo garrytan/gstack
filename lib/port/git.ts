@@ -8,6 +8,8 @@ import { assertNoUserSymlinks, ensurePrivateDirectory } from '../safe-report-roo
 import { spawnSync } from '../spawn-sync';
 import {
   decodeGitPathBytes,
+  encodeGitPathBytes,
+  encodeGitPathspecsZ,
   globMatch,
   matchesAnyGlob,
   parseNumstatZBuffer,
@@ -18,7 +20,7 @@ import {
 } from './hard-git';
 import { PortError, type GitDiffEntry, type TreeEntry } from './types';
 
-export { decodeGitPathBytes, globMatch, matchesAnyGlob, validateGlobPattern };
+export { decodeGitPathBytes, encodeGitPathBytes, encodeGitPathspecsZ, globMatch, matchesAnyGlob, validateGlobPattern };
 
 export const OFFLINE_GIT_FLAGS = ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false'] as const;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -45,7 +47,7 @@ function gitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
 export function runGit(
   cwd: string,
   args: readonly string[],
-  opts: { timeout?: number; input?: string; maxBuffer?: number; env?: Record<string, string> } = {},
+  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number; env?: Record<string, string> } = {},
 ): GitRunResult {
   const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, ...args], {
     cwd,
@@ -66,7 +68,7 @@ export function runGit(
 export function runGitBuffer(
   cwd: string,
   args: readonly string[],
-  opts: { timeout?: number; input?: string; maxBuffer?: number } = {},
+  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number } = {},
 ): GitRunResult {
   const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, ...args], {
     cwd,

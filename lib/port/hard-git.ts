@@ -69,6 +69,31 @@ export function decodeGitPathBytes(buf: Buffer): string {
   return out;
 }
 
+export function encodeGitPathBytes(decoded: string): Buffer {
+  if (!decoded.includes('\0')) return Buffer.from(decoded, 'utf8');
+  const chunks: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < decoded.length; ) {
+    if (decoded.charCodeAt(i) === 0 && i + 2 < decoded.length) {
+      const hex = decoded.slice(i + 1, i + 3);
+      if (/^[0-9a-f]{2}$/.test(hex)) {
+        if (i > start) chunks.push(Buffer.from(decoded.slice(start, i), 'utf8'));
+        chunks.push(Buffer.from([Number.parseInt(hex, 16)]));
+        i += 3;
+        start = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (start < decoded.length) chunks.push(Buffer.from(decoded.slice(start), 'utf8'));
+  return Buffer.concat(chunks);
+}
+
+export function encodeGitPathspecsZ(paths: readonly string[]): Buffer {
+  return Buffer.concat(paths.flatMap((p) => [encodeGitPathBytes(p), Buffer.from([0])]));
+}
+
 export function splitBufferOnNul(buf: Buffer): Buffer[] {
   const parts: Buffer[] = [];
   let start = 0;

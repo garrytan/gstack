@@ -239,7 +239,8 @@ function finding(kind: GapFinding['kind'], row: GapRow, before: number, after: n
 
 const UNREVIEWED_BASELINE_REASON = 'unreviewed: mark safe with a cited reason, or replace the call';
 const UNREVIEWED_REASON_RE = /^unreviewed\b/i;
-const CITE_RE = /([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)/g;
+const QUOTED_CITE_RE = /`([^`\r\n]+?):(\d+)`|"([^"\r\n]+?):(\d+)"|'([^'\r\n]+?):(\d+)'/g;
+const UNQUOTED_CITE_RE = /(?:^|[\s([,])([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)(?=$|[\s,.;:)\]}])/g;
 
 function countBlobLines(text: string): number {
   if (text.length === 0) return 0;
@@ -252,14 +253,35 @@ function countBlobLines(text: string): number {
   return lines;
 }
 
+function extractCitations(row: GapRow): Array<{ file: string; line: number }> {
+  const out: Array<{ file: string; line: number }> = [];
+  const citeRaw = (row.cite ?? '').trim();
+  if (citeRaw) {
+    const m = /^(.+):(\d+)$/.exec(citeRaw);
+    if (m && m[1]!.trim()) out.push({ file: m[1]!.trim(), line: Number(m[2]!) });
+  }
+  const reason = row.reason ?? '';
+  const stripped = reason.replace(QUOTED_CITE_RE, (full, b1, b2, d1, d2, s1, s2) => {
+    const file = (b1 ?? d1 ?? s1 ?? '').trim();
+    const line = Number(b2 ?? d2 ?? s2);
+    if (file && !file.includes('://') && (file.includes('/') || /\.[A-Za-z0-9]+$/.test(file) || b1 !== undefined)) {
+      out.push({ file, line });
+      return ' ';
+    }
+    return full;
+  });
+  for (const m of stripped.matchAll(UNQUOTED_CITE_RE)) {
+    out.push({ file: m[1]!, line: Number(m[2]!) });
+  }
+  return out;
+}
+
 function citeResolves(repoRoot: string, headSha: string, row: GapRow): boolean | null {
-  const text = (row.cite ?? '') + ' ' + (row.reason ?? '');
-  const matches = [...text.matchAll(CITE_RE)];
-  if (matches.length === 0) return null;
+  const citations = extractCitations(row);
+  if (citations.length === 0) return null;
   const lineCounts = new Map<string, number | null>();
-  for (const m of matches) {
-    const file = m[1]!;
-    const line = Number(m[2]!);
+  for (const { file, line } of citations) {
+    if (file.startsWith('/') || file.includes('\0')) return false;
     let total = lineCounts.get(file);
     if (total === undefined) {
       const blob = runGit(repoRoot, ['show', headSha + ':' + file], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });

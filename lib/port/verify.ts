@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { expandSpecEnv } from './cmd-vars';
 import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
-import { countBlobLines, createPrivateWorktree, matchesAnyGlob, runGit } from './git';
+import { countBlobLines, createPrivateWorktree, encodeGitPathBytes, encodeGitPathspecsZ, matchesAnyGlob, runGit } from './git';
 import { classifyDiffEntry, computeVerifyConfigSha, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
 import {
   PortError,
@@ -144,7 +144,7 @@ export function referencedPaths(failingPath: string, lines: readonly string[], c
   return [...out];
 }
 
-function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string): string {
+function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string | Buffer): string {
   const res = runGit(ctx.wt, args, { timeout: 300_000, input });
   if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not build the slice checkout (git ' + args.slice(0, 3).join(' ') + '): ' + res.stderr.trim().slice(0, 400));
   return res.stdout.trim();
@@ -153,9 +153,13 @@ function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string): string {
 function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): string {
   git(ctx, ['read-tree', '--reset', '-u', prevTree]);
   const files = items.filter((it) => it.kind === 'file').map((it) => it.path);
-  for (let i = 0; i < files.length; i += 200) git(ctx, ['--literal-pathspecs', 'checkout', ctx.post.trunkSha, '--', ...files.slice(i, i + 200)]);
+  for (let i = 0; i < files.length; i += 200) {
+    git(ctx, ['--literal-pathspecs', 'checkout', ctx.post.trunkSha, '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(files.slice(i, i + 200)));
+  }
   const deletes = items.flatMap((it) => (it.kind === 'delete' ? [it.path] : it.renamedFrom !== undefined ? [it.renamedFrom] : []));
-  for (let i = 0; i < deletes.length; i += 200) git(ctx, ['--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--', ...deletes.slice(i, i + 200)]);
+  for (let i = 0; i < deletes.length; i += 200) {
+    git(ctx, ['--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(deletes.slice(i, i + 200)));
+  }
   const parts = items.filter((it) => it.kind === 'part').sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index);
   for (const it of parts) {
     const res = runGit(ctx.wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
@@ -169,8 +173,9 @@ function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): 
   }
   for (const [hf, ids] of byFile) {
     const oid = git(ctx, ['hash-object', '-w', '--stdin'], renderHunkFile(hf, ids));
-    git(ctx, ['update-index', '--add', '--cacheinfo', hf.newMode + ',' + oid + ',' + hf.path]);
-    git(ctx, ['--literal-pathspecs', 'checkout-index', '-f', '--', hf.path]);
+    const rawPath = encodeGitPathBytes(hf.path);
+    git(ctx, ['update-index', '-z', '--index-info'], Buffer.concat([Buffer.from(hf.newMode + ' ' + oid + '\t'), rawPath, Buffer.from([0])]));
+    git(ctx, ['checkout-index', '-f', '-z', '--stdin'], Buffer.concat([rawPath, Buffer.from([0])]));
   }
   return git(ctx, ['write-tree']);
 }
