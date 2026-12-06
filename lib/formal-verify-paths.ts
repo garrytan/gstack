@@ -168,6 +168,7 @@ export function resolveConfinedOutputPath(
   outPath: string,
   workspaceRoot: string,
   stateRoot: string,
+  forbiddenPaths: readonly string[] = [],
 ): string {
   assertNoNullBytes(outPath, '--out');
   if (!outPath.trim()) throw new FormalVerifyUsageError('EMPTY_OUT', '--out cannot be empty');
@@ -183,6 +184,19 @@ export function resolveConfinedOutputPath(
       'OUT_PATH_TRAVERSAL',
       `--out must stay within workspace root (${realRoot}) or state root (${resolvedState}): ${outPath}`,
     );
+  }
+
+  const { ancestor, tail } = nearestExistingRealPath(candidate);
+  const canonicalCandidate = path.join(ancestor, ...tail);
+  for (const forbidden of forbiddenPaths) {
+    if (!forbidden) continue;
+    const realForbidden = fs.existsSync(forbidden) ? fs.realpathSync(forbidden) : path.resolve(forbidden);
+    if (canonicalCandidate === realForbidden) {
+      throw new FormalVerifyUsageError(
+        'OUT_COLLIDES_INPUT',
+        `--out refuses to overwrite an input spec, mutant, or config file: ${outPath}`,
+      );
+    }
   }
 
   try {

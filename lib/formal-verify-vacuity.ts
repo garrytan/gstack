@@ -260,6 +260,12 @@ function normalizeSexprText(s: string): string {
   return s.replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim();
 }
 
+export function countZ3CheckSats(src: string): number {
+  const stripped = stripSmtCommentsAndStrings(src);
+  const sexprs = parseTopLevelSexprs(src, stripped);
+  return sexprs.filter((s) => s.head === 'check-sat' || s.head === 'check-sat-assuming').length;
+}
+
 export function checkZ3StaticVacuity(src: string): VacuityViolation[] {
   const stripped = stripSmtCommentsAndStrings(src);
   const sexprs = parseTopLevelSexprs(src, stripped);

@@ -17,6 +17,7 @@ import {
   checkKaniStaticVacuity,
   checkLeanStaticVacuity,
   checkZ3StaticVacuity,
+  countZ3CheckSats,
 } from './formal-verify-vacuity';
 
 export interface ClassificationResult {
@@ -254,9 +255,8 @@ export function classifyZ3(
   }
 
   const statusTokens = lines.filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
-  const lastStatus = statusTokens[statusTokens.length - 1];
 
-  if (lastStatus === 'sat') {
+  if (statusTokens.includes('sat')) {
     return {
       verdict: 'COUNTEREXAMPLE',
       reasonCode: 'Z3_SAT_COUNTEREXAMPLE',
@@ -266,8 +266,29 @@ export function classifyZ3(
       outputExcerpt: excerpt,
     };
   }
-  if (lastStatus === 'unsat' && exec.exitCode === 0) {
+  if (statusTokens.includes('unknown')) {
+    return {
+      verdict: 'TOOL_ERROR',
+      reasonCode: 'Z3_UNKNOWN',
+      vacuity: { passed: false, violations: [], assumption_consistency: 'skipped' },
+      stats: null,
+      counterexample: noCounterexample(),
+      outputExcerpt: excerpt,
+    };
+  }
+  const expectedChecks = countZ3CheckSats(specSrc);
+  if (statusTokens.length > 0 && statusTokens.every((t) => t === 'unsat') && exec.exitCode === 0 && !exec.spawnError) {
     const violations = checkZ3StaticVacuity(specSrc);
+    if (expectedChecks > 0 && statusTokens.length !== expectedChecks) {
+      return {
+        verdict: 'TOOL_ERROR',
+        reasonCode: 'Z3_RESULT_COUNT_MISMATCH',
+        vacuity: { passed: false, violations, assumption_consistency: 'skipped' },
+        stats: null,
+        counterexample: noCounterexample(),
+        outputExcerpt: excerpt,
+      };
+    }
     if (assumptionProbe?.ran && assumptionProbe.status === 'contradictory') {
       violations.push({
         code: 'Z3_CONTRADICTORY_ASSUMPTIONS',
@@ -296,7 +317,7 @@ export function classifyZ3(
   }
   return {
     verdict: 'TOOL_ERROR',
-    reasonCode: lastStatus === 'unknown' ? 'Z3_UNKNOWN' : exec.spawnError ? 'SPAWN_ERROR' : 'Z3_ERROR',
+    reasonCode: exec.spawnError ? 'SPAWN_ERROR' : 'Z3_ERROR',
     vacuity: { passed: false, violations: [], assumption_consistency: 'skipped' },
     stats: null,
     counterexample: noCounterexample(),
@@ -386,6 +407,17 @@ export function classifyCustom(exec: ExecOutcome): ClassificationResult {
           : [];
         const customToolVersion = typeof parsed.tool_version === 'string' ? parsed.tool_version : null;
         const ceText = typeof parsed.counterexample === 'string' && parsed.counterexample.trim() ? parsed.counterexample : null;
+        if (rawVerdict === 'PROVED' && (exec.exitCode !== 0 || exec.spawnError !== null)) {
+          return {
+            verdict: 'TOOL_ERROR',
+            reasonCode: 'CUSTOM_EXIT_MISMATCH',
+            vacuity: { passed: false, violations: rawViolations },
+            stats: null,
+            counterexample: noCounterexample(),
+            outputExcerpt: excerpt,
+            customToolVersion,
+          };
+        }
         if (rawVerdict === 'PROVED' && rawViolations.length > 0) {
           return {
             verdict: 'TOOL_ERROR',

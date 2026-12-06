@@ -11,9 +11,10 @@ Formal proofs and model checks frequently pass vacuously: an unsatisfiable TLA+ 
 - **Zero third-party dependencies:** Uses only Node/Bun standard libraries and existing internal helpers (`lib/spawn-sync.ts`, `lib/state-root.ts`, `lib/bin-context.ts`). Runs cleanly in an isolated directory with no `node_modules` installed.
 - **No bundled heavy toolchains:** Probes locally installed tools without downloading multi-gigabyte provers, and prints clear install hints or property-based testing guidance when optional verifiers are absent.
 - **Strict safety boundaries:**
-  - Zero shell execution (`spawnSync` with direct argv arrays; shell metacharacters in `--cmd` are rejected).
-  - Strict workspace path confinement (`--root`) rejecting `..` traversal, absolute escapes, and symlink escapes for `--spec`, `--mutant`, `--config`, and `--out`.
-  - Bounded integer timeouts (`1..3600` seconds, default `30`).
+  - Zero shell execution (`spawn` / `spawnSync` with direct argv arrays; shell metacharacters in `--cmd` are rejected).
+  - Strict workspace path confinement (`--root`) rejecting `..` traversal, absolute escapes, symlink escapes, and `--out` collisions with `--spec`, `--mutant`, or `--config`.
+  - Bounded integer timeouts (`1..3600` seconds, default `30`) with POSIX process-group termination (`SIGTERM` then `SIGKILL`) so nested verifier workers are not orphaned on timeout.
+  - `GSTACK_FORMAL_SIGNING_KEY` is stripped from all verifier child environments before spawn while remaining available to sign the output record.
   - Atomic `0600` JSON record writes under `--out` or `$GSTACK_STATE_ROOT/projects/<slug>/formal-receipts/`.
 
 ## Subcommands
@@ -62,8 +63,8 @@ Before `run` can emit `PROVED`, backend-specific vacuity guards must pass:
 
 - **Lean 4:** Masks comments (`--`, nested `/- ... -/`) and string literals, then rejects any `sorry` / `admit` token (`LEAN_SORRY`), compiler warnings reporting `uses 'sorry'` (`LEAN_SORRY_WARNING`), and any `axiom` declaration or printed custom axiom dependency not explicitly passed via `--allow-axiom <name>` (`LEAN_UNALLOWLISTED_AXIOM`).
 - **TLA+ / TLC:** Parses TLC's generated and distinct state counts and rejects `Model checking completed. No error has been found.` whenever `states_generated === 0` or `distinct_states === 0` (`TLC_ZERO_STATES_GENERATED`, `TLC_ZERO_DISTINCT_STATES`).
-- **Z3 (SMT-LIB2):** Masks comments and strings, rejects specs missing `(check-sat)` (`Z3_MISSING_CHECK_SAT`), having zero assertions (`Z3_NO_ASSERTIONS`), or asserting `false` / `(not true)` directly (`Z3_ASSERT_FALSE`). When Z3 returns `unsat` on a spec with a `(push)` scope or multiple assertions ending in a negated property (or tagged `; @property`), automatically runs an assumption-only consistency probe and rejects contradictory base assumptions (`Z3_CONTRADICTORY_ASSUMPTIONS`).
-- **Kani (Rust):** Rejects `kani::assume(false)` (`KANI_ASSUME_FALSE`), zero checks/harnesses (`KANI_ZERO_CHECKS`), or runs where every assertion is `UNREACHABLE` (`KANI_UNREACHABLE_ASSERTIONS`).
+- **Z3 (SMT-LIB2):** Masks comments and strings, rejects specs missing `(check-sat)` (`Z3_MISSING_CHECK_SAT`), having zero assertions (`Z3_NO_ASSERTIONS`), or asserting `false` / `(not true)` directly (`Z3_ASSERT_FALSE`). Across multi-`(check-sat)` specs, any `sat` returns `COUNTEREXAMPLE`, any `unknown` returns `TOOL_ERROR`, and `PROVED` requires every check to return `unsat` matching the spec's `(check-sat)` count (`Z3_RESULT_COUNT_MISMATCH` otherwise). When all checks return `unsat` on a spec with a `(push)` scope or multiple assertions ending in a negated property (or tagged `; @property`), automatically runs an assumption-only consistency probe and rejects contradictory base assumptions (`Z3_CONTRADICTORY_ASSUMPTIONS`).
+- **Kani (Rust):** Rejects `kani::assume(false)` (`KANI_ASSUME_FALSE`), zero checks/harnesses (`KANI_ZERO_CHECKS`), or runs where every assertion is `UNREACHABLE` (`KANI_UNREACHABLE_ASSERTIONS`). When `cargo-kani` runs inside a Cargo crate, requires `--spec path/to/Cargo.toml` or `--bounds harness=<name>` so an unlinked `.rs` file is never pinned to a crate-wide pass.
 
 ### 3. `vacuity-check`
 

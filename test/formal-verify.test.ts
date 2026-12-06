@@ -14,6 +14,8 @@ import {
   checkKaniStaticVacuity,
   checkLeanStaticVacuity,
   checkZ3StaticVacuity,
+  classifyCustom,
+  classifyZ3,
   extractZ3AssumptionOnlySpec,
   parseBounds,
   parseCustomCommand,
@@ -170,6 +172,61 @@ describe('formal-verify static vacuity and helper units', () => {
     const hits = checkKaniStaticVacuity('fn bad() {\n  kani::assume(false);\n}');
     expect(hits.map((v) => v.code)).toEqual(['KANI_ASSUME_FALSE']);
     expect(hits[0]?.line).toBe(2);
+  });
+
+  test('classifyZ3 rejects earlier sat, unknown, or mismatched check-sat counts across multiple check-sat blocks', () => {
+    const twoChecks = [
+      '(declare-const x Int)',
+      '(push 1)',
+      '(assert (not (> x 0)))',
+      '(check-sat)',
+      '(pop 1)',
+      '(push 1)',
+      '(assert (not (= x x)))',
+      '(check-sat)',
+      '(pop 1)',
+    ].join('\n');
+    const rEarlierSat = classifyZ3(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: 'sat\nunsat\n', stderr: '', elapsedMs: 5 },
+      twoChecks,
+      { ran: true, status: 'consistent' },
+    );
+    expect(rEarlierSat.verdict).toBe('COUNTEREXAMPLE');
+
+    const rUnknown = classifyZ3(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: 'unknown\nunsat\n', stderr: '', elapsedMs: 5 },
+      twoChecks,
+    );
+    expect(rUnknown.verdict).toBe('TOOL_ERROR');
+    expect(rUnknown.reasonCode).toBe('Z3_UNKNOWN');
+
+    const rMismatch = classifyZ3(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: 'unsat\n', stderr: '', elapsedMs: 5 },
+      twoChecks,
+    );
+    expect(rMismatch.verdict).toBe('TOOL_ERROR');
+    expect(rMismatch.reasonCode).toBe('Z3_RESULT_COUNT_MISMATCH');
+
+    const rAllUnsat = classifyZ3(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: 'unsat\nunsat\n', stderr: '', elapsedMs: 5 },
+      twoChecks,
+      { ran: true, status: 'consistent' },
+    );
+    expect(rAllUnsat.verdict).toBe('PROVED');
+  });
+
+  test('classifyCustom refuses JSON PROVED when exitCode is non-zero or spawnError is set', () => {
+    const r = classifyCustom({
+      exitCode: 3,
+      signal: null,
+      timedOut: false,
+      spawnError: null,
+      stdout: '{"verdict":"PROVED"}',
+      stderr: 'crash after print',
+      elapsedMs: 5,
+    });
+    expect(r.verdict).toBe('TOOL_ERROR');
+    expect(r.reasonCode).toBe('CUSTOM_EXIT_MISMATCH');
   });
 
   test('parseCustomCommand rejects shell metacharacters and parseBounds validates key=value', () => {
@@ -780,6 +837,81 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
     const rTimeout = runCli(['run', '--spec', 'Good.tla', '--timeout', '0', '--no-receipt']);
     expect(rTimeout.status).toBe(EXIT_CODES.USAGE);
     expect(rTimeout.stderr).toContain('INVALID_TIMEOUT');
+
+    const rOutCollide = runCli(['run', '--tool', 'cmd', '--cmd', 'true', '--spec', 'Good.tla', '--out', 'Good.tla']);
+    expect(rOutCollide.status).toBe(EXIT_CODES.USAGE);
+    expect(rOutCollide.stderr).toContain('OUT_COLLIDES_INPUT');
+
+    const envLeakAdapter = writeMockJs(
+      'env-leak-check.js',
+      "if (process.env.GSTACK_FORMAL_SIGNING_KEY) { console.error('KEY_LEAKED'); process.exit(1); } process.exit(0);\n",
+    );
+    const rEnvClean = runCli(
+      ['run', '--spec', 'Good.tla', '--cmd', cmdJsonForScript(envLeakAdapter), '--no-receipt', '--json'],
+      { GSTACK_FORMAL_SIGNING_KEY: 'super-secret-hmac-key' },
+    );
+    expect(rEnvClean.status).toBe(EXIT_CODES.OK);
+    const envData = JSON.parse(rEnvClean.stdout);
+    expect(envData.verdict).toBe('PROVED');
+    expect(envData.hmac_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(verifyReceiptIntegrity(envData, 'super-secret-hmac-key')).toEqual({ valid: true });
+
+    if (process.platform !== 'win32') {
+      const crateDir = path.join(workspace, 'kani-crate');
+      fs.mkdirSync(path.join(crateDir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(crateDir, 'Cargo.toml'), '[package]\nname = "demo"\n', 'utf8');
+      fs.writeFileSync(path.join(crateDir, 'src', 'unlinked.rs'), 'fn check() { assert!(true); }\n', 'utf8');
+      const kaniShimDir = path.join(tmpRoot, 'kani-crate-shim');
+      fs.mkdirSync(kaniShimDir, { recursive: true, mode: 0o700 });
+      const fakeCargoKani = writePosixShim(
+        kaniShimDir,
+        'cargo-kani',
+        'if [ "$1" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\necho "** 0 of 1 failed"\necho "VERIFICATION:- SUCCESSFUL"\nexit 0',
+      );
+      const rUnlinked = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/unlinked.rs', '--no-receipt'],
+        { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
+      );
+      expect(rUnlinked.status).toBe(EXIT_CODES.USAGE);
+      expect(rUnlinked.stderr).toContain('KANI_CRATE_SPEC');
+
+      const rWithHarness = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/unlinked.rs', '--bounds', 'harness=check', '--no-receipt', '--json'],
+        { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
+      );
+      expect(rWithHarness.status).toBe(EXIT_CODES.OK);
+      expect(JSON.parse(rWithHarness.stdout).verdict).toBe('PROVED');
+
+      const childPidFile = path.join(tmpRoot, 'grandchild.pid');
+      const spawner = writePosixShim(
+        kaniShimDir,
+        'spawn-grandchild',
+        `"${process.execPath}" --no-env-file --config=/dev/null -e "setTimeout(() => {}, 15000)" &\necho $! > "${childPidFile}"\nwait`,
+      );
+      const rTreeTimeout = runCli([
+        'run',
+        '--spec',
+        'Good.tla',
+        '--timeout',
+        '1',
+        '--cmd',
+        spawner,
+        '--no-receipt',
+        '--json',
+      ]);
+      expect(rTreeTimeout.status).toBe(EXIT_CODES.ERROR);
+      expect(JSON.parse(rTreeTimeout.stdout).verdict).toBe('TIMEOUT');
+      const gpid = Number(fs.readFileSync(childPidFile, 'utf8').trim());
+      expect(gpid).toBeGreaterThan(0);
+      let alive = false;
+      try {
+        process.kill(gpid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }
 
     if (process.platform !== 'win32') {
       const symSpec = path.join(workspace, 'escape-link.tla');
