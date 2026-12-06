@@ -7,7 +7,8 @@
  * runner-owned selection manifest `.gstack/pregate.json` declares for a
  * planner-computed matrix. Every uncertainty widens the selection.
  */
-import { stripDocLinkLineSuffix, unfenced } from '../doc-links';
+import { Lexer, type Tokens } from 'marked';
+import { stripDocLinkLineSuffix } from '../doc-links';
 import { spawnSync } from '../spawn-sync';
 import { GENERATED_PATH } from '../regen';
 import { runBashSync } from '../script-invocation';
@@ -246,161 +247,84 @@ const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
-const HTML_LINK_ATTR = /(?<![\w-])(?:href|src)\s*=\s*/gi;
 const MARKDOWN_SCAN_CAP = 10 * 1024 * 1024;
-const UNQUOTED_ATTR_STOP = /[\s>"'=`<]/;
+const EMPTY_TARGETS: ReadonlySet<string> = new Set();
+const isWs = (ch: string | undefined) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+const isTagNameChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9:-]/.test(ch);
 
-function skipLinkWs(s: string, i: number): number {
-  let seenNl = false;
-  while (i < s.length) {
-    const ch = s[i];
-    if (ch === ' ' || ch === '\t') { i++; continue; }
-    if (ch === '\n' && !seenNl) { seenNl = true; i++; continue; }
-    break;
-  }
-  return i;
+interface MarkdownLinkCache {
+  pctDocs?: string[] | null;
+  parsed: Map<string, ReadonlySet<string> | null>;
 }
 
-function stripCodeSpans(chunk: string): string {
-  if (!chunk.includes('`')) return chunk;
-  const runs: Array<{ start: number; len: number }> = [];
-  const byLen = new Map<number, number[]>();
-  for (let i = 0; i < chunk.length; ) {
-    if (chunk[i] !== '`') { i++; continue; }
-    let j = i;
-    while (j < chunk.length && chunk[j] === '`') j++;
-    const idx = runs.length;
-    runs.push({ start: i, len: j - i });
-    let list = byLen.get(j - i);
-    if (!list) { list = []; byLen.set(j - i, list); }
-    list.push(idx);
-    i = j;
-  }
-  const ptr = new Map<number, number>();
-  const parts: string[] = [];
-  let cursor = 0;
-  for (let r = 0; r < runs.length; r++) {
-    const { start, len } = runs[r];
-    if (start < cursor) continue;
-    const list = byLen.get(len)!;
-    let p = ptr.get(len) ?? 0;
-    while (p < list.length && list[p] <= r) p++;
-    ptr.set(len, p);
-    if (p < list.length) {
-      const close = runs[list[p]];
-      parts.push(chunk.slice(cursor, start), '_');
-      for (let k = start; k < close.start + close.len; k++) if (chunk[k] === '\n') parts.push('\n');
-      cursor = close.start + close.len;
-      r = list[p];
-    }
-  }
-  parts.push(chunk.slice(cursor));
-  return parts.join('');
-}
-
-function stripMarkdownCode(text: string): string {
-  const withoutFences = unfenced(text.replace(/\r\n?/g, '\n')).join('\n');
-  return withoutFences.split(/(\n[ \t]*\n)/).map((part, i) => (i % 2 === 1 ? part : stripCodeSpans(part))).join('');
-}
-
-function closesInlineLink(s: string, start: number): number {
-  const j = skipLinkWs(s, start);
-  if (s[j] === ')') return j;
-  if (j === start) return -1;
-  const q = s[j];
-  let k = j + 1;
-  if (q === '"' || q === "'") {
-    while (k < s.length && s[k] !== q && !(s[k] === '\n' && s[k + 1] === '\n')) k += s[k] === '\\' ? 2 : 1;
-    if (s[k] !== q) return -1;
-  } else if (q === '(') {
-    while (k < s.length && s[k] !== ')' && s[k] !== '(' && !(s[k] === ']' && s[k + 1] === '(') && !(s[k] === '\n' && s[k + 1] === '\n')) k += s[k] === '\\' ? 2 : 1;
-    if (s[k] !== ')') return -1;
-  } else {
-    return -1;
-  }
-  const c = skipLinkWs(s, k + 1);
-  return s[c] === ')' ? c : -1;
-}
-
-function extractInlineTargets(s: string, out: string[]): void {
-  const lastClose = s.lastIndexOf(')');
-  if (lastClose === -1) return;
-  let pos = 0;
-  while ((pos = s.indexOf('](', pos)) !== -1 && pos + 2 <= lastClose) {
-    const i = skipLinkWs(s, pos + 2);
-    if (s[i] === '<') {
-      let end = i + 1;
-      while (end < s.length && s[end] !== '>' && s[end] !== '<' && s[end] !== '\n' && !(s[end] === ']' && s[end + 1] === '(')) end++;
-      const close = s[end] === '>' ? closesInlineLink(s, end + 1) : -1;
-      if (close !== -1) { if (end > i + 1) out.push(s.slice(i + 1, end)); pos = close + 1; continue; }
-      pos = Math.max(pos + 2, end);
+function extractHtmlTagTargets(html: string, out: Set<string>): void {
+  const lower = html.toLowerCase();
+  let i = 0;
+  while ((i = html.indexOf('<', i)) !== -1) {
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      if (end === -1) return;
+      i = end + 3;
       continue;
     }
-    let end = i, depth = 0;
-    while (end < s.length) {
-      const ch = s[end];
-      if (ch === ' ' || ch === '\t' || ch === '\n' || (ch === ']' && s[end + 1] === '(')) break;
-      if (ch === '(') depth++;
-      else if (ch === ')') { if (depth === 0) break; depth--; }
-      end++;
+    if (!/[A-Za-z]/.test(html[i + 1] ?? '')) { i++; continue; }
+    let p = i + 1;
+    while (isTagNameChar(html[p])) p++;
+    const tag = lower.slice(i + 1, p);
+    let selfClosing = false;
+    while (p < html.length) {
+      while (isWs(html[p])) p++;
+      if (p >= html.length) break;
+      if (html[p] === '>') { p++; break; }
+      if (html[p] === '/') { if (html[p + 1] === '>') { selfClosing = true; p += 2; break; } p++; continue; }
+      const nameStart = p;
+      while (p < html.length && !isWs(html[p]) && html[p] !== '=' && html[p] !== '>' && html[p] !== '/') p++;
+      const attr = lower.slice(nameStart, p);
+      while (isWs(html[p])) p++;
+      if (html[p] !== '=') continue;
+      p++;
+      while (isWs(html[p])) p++;
+      let val = '';
+      if (html[p] === '"' || html[p] === "'") {
+        const q = html[p], end = html.indexOf(q, p + 1);
+        if (end === -1) { p = html.length; break; }
+        val = html.slice(p + 1, end);
+        p = end + 1;
+      } else {
+        const valStart = p;
+        while (p < html.length && !isWs(html[p]) && html[p] !== '>' && !(html[p] === '/' && html[p + 1] === '>')) p++;
+        val = html.slice(valStart, p);
+      }
+      if ((attr === 'href' || attr === 'src') && val) out.add(val);
     }
-    const close = end > i && depth === 0 ? closesInlineLink(s, end) : -1;
-    if (close !== -1) { out.push(s.slice(i, end)); pos = close + 1; continue; }
-    pos = Math.max(pos + 2, end);
-  }
-}
-
-function extractHtmlTargets(s: string, out: string[]): void {
-  HTML_LINK_ATTR.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = HTML_LINK_ATTR.exec(s)) !== null) {
-    const start = m.index + m[0].length;
-    const ch = s[start];
-    if (ch === '"' || ch === "'") {
-      const end = s.indexOf(ch, start + 1);
-      if (end > start + 1) out.push(s.slice(start + 1, end));
-    } else if (ch && !UNQUOTED_ATTR_STOP.test(ch)) {
-      let end = start;
-      while (end < s.length && !UNQUOTED_ATTR_STOP.test(s[end])) end++;
-      let value = s.slice(start, end);
-      if (s[end] === '>' && value.endsWith('/') && value.length > 1) value = value.slice(0, -1);
-      if (value) out.push(value);
+    i = p;
+    if (!selfClosing && (tag === 'script' || tag === 'style')) {
+      const close = lower.indexOf(`</${tag}`, i);
+      if (close === -1) return;
+      const closeEnd = html.indexOf('>', close + tag.length + 2);
+      if (closeEnd === -1) return;
+      i = closeEnd + 1;
     }
   }
 }
 
-function extractRefTarget(line: string, nextLine: string | undefined): string | null {
-  let i = 0;
-  while (i < 3 && line[i] === ' ') i++;
-  if (line[i] !== '[') return null;
-  const close = line.indexOf(']', i + 1);
-  if (close <= i + 1 || line[close + 1] !== ':') return null;
-  let rest = line.slice(close + 2).trim();
-  if (!rest && nextLine !== undefined) {
-    const next = nextLine.trim();
-    if (next && !next.startsWith('[')) rest = next;
-  }
-  if (!rest) return null;
-  if (rest.startsWith('<')) {
-    const end = rest.indexOf('>', 1);
-    return end > 1 ? rest.slice(1, end) : null;
-  }
-  const ws = rest.search(/[ \t]/);
-  return ws === -1 ? rest : rest.slice(0, ws);
-}
-
-/** Extract raw link targets from Markdown inline links/images, reference definitions, and HTML href/src attributes in linear time, ignoring fenced code blocks and inline code spans. */
+/** Extract raw link targets from rendered Markdown links, images, reference definitions, and HTML tag href/src attributes via marked's lexer, ignoring code blocks, code spans, HTML comments, and plain prose. */
 export function extractMarkdownLinkTargets(text: string): string[] {
-  const cleaned = stripMarkdownCode(text);
-  const targets: string[] = [];
-  const lines = cleaned.split('\n');
-  for (let idx = 0; idx < lines.length; idx++) {
-    const ref = extractRefTarget(lines[idx], lines[idx + 1]);
-    if (ref) targets.push(ref);
+  const targets = new Set<string>();
+  const tokens = new Lexer().lex(text);
+  for (const def of Object.values(tokens.links)) if (def?.href) targets.add(def.href);
+  const work: Array<readonly Tokens.Generic[]> = [tokens];
+  while (work.length) {
+    for (const t of work.pop()!) {
+      if ((t.type === 'link' || t.type === 'image') && typeof t.href === 'string') targets.add(t.href);
+      else if (t.type === 'html' && typeof t.raw === 'string') extractHtmlTagTargets(t.raw, targets);
+      if (Array.isArray(t.tokens)) work.push(t.tokens);
+      if (Array.isArray(t.items)) for (const it of t.items) if (Array.isArray(it.tokens)) work.push(it.tokens);
+      if (Array.isArray(t.header)) for (const c of t.header) if (Array.isArray(c.tokens)) work.push(c.tokens);
+      if (Array.isArray(t.rows)) for (const r of t.rows) for (const c of r) if (Array.isArray(c.tokens)) work.push(c.tokens);
+    }
   }
-  extractInlineTargets(cleaned, targets);
-  extractHtmlTargets(cleaned, targets);
-  return targets;
+  return [...targets];
 }
 
 /** Resolve a Markdown link target relative to `doc` (or repo root for leading `/`), stripping source-line suffixes (`:42`, `:10-20`) and returning null for external URLs or paths escaping the repository. */
@@ -427,30 +351,81 @@ export function resolveMarkdownTarget(doc: string, rawTarget: string): string | 
   return stack.length ? stack.join('/') : null;
 }
 
+function gitGrepMarkdown(ctx: PregateContext, patternArgs: readonly string[]): string[] | null {
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', ...patternArgs, '--', '*.md', '*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  if (r.status === 1) return [];
+  if (r.status !== 0) return null;
+  return (r.stdout ?? '').split('\0').filter(Boolean);
+}
+
+function resolveDocTargets(doc: string, text: string): ReadonlySet<string> {
+  const resolved = new Set<string>();
+  for (const target of extractMarkdownLinkTargets(text)) {
+    const p = resolveMarkdownTarget(doc, target);
+    if (p) resolved.add(p);
+  }
+  return resolved;
+}
+
+function docLinkTargets(ctx: PregateContext, doc: string, cache: MarkdownLinkCache): ReadonlySet<string> | null {
+  if (cache.parsed.has(doc)) return cache.parsed.get(doc)!;
+  const abs = path.join(ctx.repoRoot, doc);
+  let text: string;
+  try {
+    const st = fs.lstatSync(abs);
+    if (!st.isFile()) { cache.parsed.set(doc, EMPTY_TARGETS); return EMPTY_TARGETS; }
+    if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); return null; }
+    text = fs.readFileSync(abs, 'utf8');
+  } catch {
+    cache.parsed.set(doc, null);
+    return null;
+  }
+  const resolved = resolveDocTargets(doc, text);
+  cache.parsed.set(doc, resolved);
+  return resolved;
+}
+
+function encodedMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): string[] | null {
+  if (cache.pctDocs !== undefined) return cache.pctDocs;
+  const raw = gitGrepMarkdown(ctx, ['-e', '%']);
+  if (raw === null) { cache.pctDocs = null; return null; }
+  const kept: string[] = [];
+  for (const doc of raw) {
+    const abs = path.join(ctx.repoRoot, doc);
+    try {
+      const st = fs.lstatSync(abs);
+      if (!st.isFile()) continue;
+      if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); kept.push(doc); continue; }
+      const text = fs.readFileSync(abs, 'utf8');
+      if (!/%[0-9a-f]{2}/i.test(text)) continue;
+      cache.parsed.set(doc, resolveDocTargets(doc, text));
+      kept.push(doc);
+    } catch {
+      cache.parsed.set(doc, null);
+      kept.push(doc);
+    }
+  }
+  cache.pctDocs = kept;
+  return kept;
+}
+
 /**
- * Markdown files whose links resolve to `file` (#3538). Only an explicit rendered link counts (inline link, reference definition,
- * or HTML `href`/`src`), never a bare mention, code span/fence, or external URL, so CHANGELOG-style mentions stay free. Targets
- * resolve relative to the doc's directory (or the repository root for a leading `/`), strip source-line suffixes like
- * `lib/doc-links.ts`, and reject paths that escape the repository root.
+ * Markdown files whose rendered links resolve to `file` (#3538). Only an explicit rendered link counts (inline link, reference
+ * definition, or HTML tag `href`/`src`), never a bare mention, code span/block, HTML comment, or external URL, so CHANGELOG-style
+ * mentions stay free. Targets resolve relative to the doc's directory (or the repository root for a leading `/`), strip
+ * source-line suffixes like `lib/doc-links.ts`, and reject paths that escape the repository root.
  */
-function markdownLinkers(ctx: PregateContext, file: string): string[] {
+function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkCache): string[] {
   const base = path.posix.basename(file);
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 ? base.slice(0, dot) : base;
-  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', '-e', stem, '-e', '%', '--', '*.md', '*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
-  if (r.status === 1) return [];
-  if (r.status !== 0) return ['(git grep failed)'];
-  return (r.stdout ?? '').split('\0').filter(Boolean).filter(doc => {
-    const abs = path.join(ctx.repoRoot, doc);
-    let text: string;
-    try {
-      const st = fs.lstatSync(abs);
-      if (!st.isFile()) return false;
-      if (st.size > MARKDOWN_SCAN_CAP) return true;
-      text = fs.readFileSync(abs, 'utf8');
-    } catch { return true; }
-    if (!text.includes(stem) && !/%[0-9a-f]{2}/i.test(text)) return false;
-    return extractMarkdownLinkTargets(text).some(target => resolveMarkdownTarget(doc, target) === file);
+  const byStem = gitGrepMarkdown(ctx, ['-e', stem]);
+  if (byStem === null) return ['(git grep failed)'];
+  const encoded = encodedMarkdownDocs(ctx, cache);
+  if (encoded === null) return ['(git grep failed)'];
+  return [...new Set([...byStem, ...encoded])].filter(doc => {
+    const targets = docLinkTargets(ctx, doc, cache);
+    return targets === null || targets.has(file);
   });
 }
 
@@ -459,14 +434,14 @@ function markdownLinkers(ctx: PregateContext, file: string): string[] {
  * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
  * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
  */
-function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { suite: string[]; refused?: string } {
+function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
   const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
     const m = testsFor(graph, n, ctx.config.dependencies);
     for (const t of m.tests) suite.add(t);
     return !m.tests.length && !m.declaredNone;
   });
-  for (const doc of markdownLinkers(ctx, file).filter(f => !gone.has(f))) {
+  for (const doc of markdownLinkers(ctx, file, mdCache).filter(f => !gone.has(f))) {
     if (doc === '(git grep failed)') {
       if (!uncovered.includes(doc)) uncovered.push(doc);
       continue;
@@ -486,7 +461,7 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
  * deleted test, or one renamed to a non-test path, also runs the tests that directly exercise the files it exercised and names
  * those left with no test.
  */
-function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { removed: Removed; suite: string[] } | { refused: string } {
+function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { removed: Removed; suite: string[] } | { refused: string } {
   if (!isTestFile(file)) return { refused: 'removed, but only a removed test is waived; any other removal owes what an edit owes' };
   if (!RESOLVED_IMPORTS.test(file) && !file.endsWith('.bats')) return { refused: 'removed, but a Go or Ruby test may define helpers its package still uses, which the graph cannot see' };
   const edges = [...graph.reverse].filter(([k]) => k === file || (k.endsWith('/**') && file.startsWith(k.slice(0, -2)))).flatMap(([, list]) => list);
@@ -494,7 +469,7 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   if (importers.length) return { refused: `removed, but still imported by ${shown(importers)}` };
   const links = linkedBy(ctx, gone, file);
   if (links.length) return { refused: `removed, but a symlink still points at it: ${shown(links)}` };
-  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file);
+  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file, mdCache);
   if (refused) return { refused };
   const namerNote = namerSuite.length ? `files naming it run: ${shown(namerSuite)}` : '';
   const renamedTo = ctx.touched.find(t => t.renamedFrom === file)?.path;
@@ -529,6 +504,7 @@ export function selectLanes(ctx: PregateContext): Selection {
   }
   const graph: Graph = buildGraph(ctx.repoRoot, { declarations: ctx.config.dependencies, extraFiles: gone, goneSources });
   const goneSet = new Set(gone);
+  const mdCache: MarkdownLinkCache = { parsed: new Map() };
   const all = listRepoFiles(ctx.repoRoot);
   const provenance: string[] = [];
   const tests = new Set<string>();
@@ -554,7 +530,7 @@ export function selectLanes(ctx: PregateContext): Selection {
     for (const t of m.tests) tests.add(t);
     provenance.push(...m.provenance.map(p => `${p} [${why}]`));
     if (m.tests.length && goneSet.has(file) && isTestFile(file)) {
-      const namers = namerCoverage(ctx, graph, goneSet, file);
+      const namers = namerCoverage(ctx, graph, goneSet, file, mdCache);
       for (const t of namers.suite) tests.add(t);
       const links = linkedBy(ctx, goneSet, file);
       if (links.length) { noLane.push(file); provenance.push(`${file}: removed, but a symlink still points at it: ${shown(links)}; no lane until declared`); }
@@ -564,7 +540,7 @@ export function selectLanes(ctx: PregateContext): Selection {
     if (m.tests.length || why.startsWith('generated')) continue;
     // An explicit `[]` already cleared the file. A removed test still runs its owning suite; label the rest docs/no-tests only when it is that class.
     if (m.declaredNone) {
-      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file) : null;
+      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file, mdCache) : null;
       if (r && 'removed' in r) { waive(file, r); continue; }
       if (r) provenance.push(`${file}: ${r.refused}; cleared by its [] declaration`);
       if (isDocsEmptyLane(file, ctx.config.empty_lanes ?? [])) emptyLane.push(file);
@@ -602,7 +578,7 @@ export function selectLanes(ctx: PregateContext): Selection {
       provenance.push(`${file}: not version-stamp-only (${verdict.reason})`);
     }
     if (gone.includes(file)) {
-      const r = removedPath(ctx, graph, goneSet, file);
+      const r = removedPath(ctx, graph, goneSet, file, mdCache);
       if ('removed' in r) { waive(file, r); continue; }
       provenance.push(`${file}: ${r.refused}; no lane until declared`);
     }

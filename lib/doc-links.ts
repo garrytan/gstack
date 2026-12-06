@@ -24,7 +24,7 @@ export function githubSlug(heading: string): string {
  * line opening with an inline code span such as ````x```` is text), and only a bare run of the same character, at
  * least as long as the opening one, closes the block.
  */
-export function unfenced(text: string): string[] {
+function unfenced(text: string): string[] {
   let fence: string | null = null;
   return text.split('\n').map(line => {
     const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
