@@ -185,7 +185,7 @@ export const PORT_RESULT_CODES = {
     recovery: 'rerun_upgrade',
     max_retries: 0,
     summary: 'this gstack-port subcommand is not shipped in this release yet',
-    fix: 'use the available PR 1 commands (init-config, schema, plan, check-slice, status, sync, audit) or run /gstack-upgrade once available',
+    fix: 'run gstack-port --help for the commands this release ships, or run /gstack-upgrade',
   },
   PORT_CONFIG_INVALID: {
     anchor: 'port-config-invalid',

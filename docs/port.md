@@ -124,7 +124,7 @@ Rules that never bend:
 - **`verified` means the commands passed.** Without `--verify` the plan is `draft` and every slice is `unverified`. With `verify_scope: "port_paths"` a failure counts only when a counted port source file is named; a non-zero exit that names no file at all always fails, so a checker that crashes or runs out of memory can never look like a pass.
 - **Strict slices stay strict.** A strict path (lockfile, shared path, migration, workflow) is never moved into a non-strict slice or the reverse.
 
-After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices: run `sync` first.
+After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices: run `sync` first. `status` still recomputes the static plan, so after a repair its per-slice landing list and `slices_planned` follow the static order rather than the repaired one; its line totals and gap split are unaffected. Carve pull requests from the written plan file.
 
 ### `parity`
 Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm is also in `GSTACK_PORT_ARM`) and compares the product output of each port arm with the reference arm. Cases live in `parity.cases_file`:

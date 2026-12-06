@@ -3989,7 +3989,7 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Meaning.** This gstack-port subcommand is not shipped in this release yet. (Side effects: `none`, recovery: `rerun_upgrade`, max retries: 0.)
 
-**Fix.** Use the available PR 1 commands (init-config, schema, plan, check-slice, status, sync, audit) or run /gstack-upgrade once available.
+**Fix.** Run gstack-port --help for the commands this release ships, or run /gstack-upgrade.
 
 <a id="port-config-invalid"></a>
 ### `PORT_CONFIG_INVALID` (exit 2)
