@@ -136,19 +136,41 @@ _effective_uid() {
   printf '%s' "${EUID:-$(id -u 2>/dev/null || echo 0)}"
 }
 
+_dir_perm_octal() {
+  local _dir="$1" _mode=""
+  _mode=$(stat -c '%a' "$_dir" 2>/dev/null || stat -f '%Lp' "$_dir" 2>/dev/null || true)
+  case "$_mode" in
+    [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+      printf '%s' "$_mode"
+      return 0 ;;
+  esac
+  return 1
+}
+
 _is_usable_cache_dir() {
-  local _dir="$1"
-  [ -n "$_dir" ] && [ -d "$_dir" ] && [ -O "$_dir" ] && [ ! -L "$_dir" ] && [ -w "$_dir" ]
+  local _dir="$1" _strict="${2:-0}" _mode="" _bits=0
+  [ -n "$_dir" ] && [ -d "$_dir" ] && [ -O "$_dir" ] && [ ! -L "$_dir" ] \
+    && [ -r "$_dir" ] && [ -w "$_dir" ] && [ -x "$_dir" ] || return 1
+  _mode=$(_dir_perm_octal "$_dir") || return 1
+  _bits=$(( 8#$_mode ))
+  # Reject directories missing owner rwx (0700) or allowing group/world write (0022).
+  [ $(( _bits & 0700 )) -eq $(( 0700 )) ] || return 1
+  [ $(( _bits & 0022 )) -eq 0 ] || return 1
+  # Shared TMPDIR fallback must be strictly owner-only (no group/other bits at all).
+  if [ "$_strict" -eq 1 ]; then
+    [ $(( _bits & 0077 )) -eq 0 ] || return 1
+  fi
+  return 0
 }
 
 _ensure_usable_cache_dir() {
-  local _dir="$1"
+  local _dir="$1" _strict="${2:-0}"
   [ -n "$_dir" ] || return 1
   [ ! -L "$_dir" ] || return 1
   if [ ! -e "$_dir" ]; then
     mkdir -p -m 700 "$_dir" 2>/dev/null || return 1
   fi
-  _is_usable_cache_dir "$_dir"
+  _is_usable_cache_dir "$_dir" "$_strict"
 }
 
 _preamble_cache_dir() {
@@ -157,14 +179,14 @@ _preamble_cache_dir() {
     gstack_state_root_select
     if [ -n "${_gstack_sr_root:-}" ]; then
       _primary="${_gstack_sr_root}/preamble-seen"
-      if _ensure_usable_cache_dir "$_primary"; then
+      if _ensure_usable_cache_dir "$_primary" 0; then
         printf '%s' "$_primary"
         return 0
       fi
     fi
   fi
   _fallback="${TMPDIR:-/tmp}/gstack-preamble-seen-$(_effective_uid)"
-  if _ensure_usable_cache_dir "$_fallback"; then
+  if _ensure_usable_cache_dir "$_fallback" 1; then
     printf '%s' "$_fallback"
     return 0
   fi

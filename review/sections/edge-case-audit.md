@@ -10,11 +10,11 @@ Every diff gets the Claude edge-case audit pass and, whenever its preflight is r
 [ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true
 source <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true
 DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)
-if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
-  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)
+if [ -n "$DIFF_BASE" ] && _TOP=$(git rev-parse --show-toplevel 2>/dev/null) && _DIFF_NAMES=$(git -C "$_TOP" -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git -C "$_TOP" diff "$DIFF_BASE" --numstat); then
+  _UNTRACKED=$(git -C "$_TOP" -c core.quotePath=false ls-files --others --exclude-standard)
   CHANGED_PATHS=$(printf '%s\n%s\n' "$_DIFF_NAMES" "$_UNTRACKED" | awk 'NF && !seen[$0]++' | paste -sd, -)
   _TRACKED_LINES=$(printf '%s\n' "$_DIFF_STAT" | awk '{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}')
-  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk 'END{print NR}' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)
+  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do _FP="$_TOP/$f"; if [ -L "$_FP" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$_FP" ]; then _L=$(awk 'END{print NR}' "$_FP" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git -C "$_TOP" ls-files -z --others --exclude-standard)
   DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))
   echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"
   if [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && _SEL=$(~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}"); then

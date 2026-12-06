@@ -546,22 +546,26 @@ function requiredScopeSpecialists(
   const effectiveProd = prodSize !== null && changedPaths !== null && changedPaths.length > 0 && !changedPaths.some(isTestPath)
     ? (size !== null ? Math.max(prodSize, size) : prodSize)
     : (prodSize ?? size);
-  const isLarge = (effectiveProd !== null && effectiveProd > 300) || (size !== null && size >= SINGLE_PASS_TOTAL_LINE_LIMIT);
+  const exceedsSinglePass = effectiveProd === null || effectiveProd >= SINGLE_PASS_LINE_LIMIT || (size !== null && size >= SINGLE_PASS_TOTAL_LINE_LIMIT);
+  const hasAuthScope = bashScopeValue(run, 'SCOPE_AUTH')?.toLowerCase() === 'true';
+  const hasMigScope = bashScopeValue(run, 'SCOPE_MIGRATIONS')?.toLowerCase() === 'true';
+  const hasApiScope = bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true';
+  const pathHighRisk = changedPaths !== null && detectHighRiskTriggers({
+    changedPaths,
+    diffLines: size ?? 0,
+    ...(effectiveProd !== null ? { prodDiffLines: effectiveProd } : {}),
+    deep: deepOverride,
+  }).highRiskTriggers.length > 0;
+  const isLarge = size !== null && size > 300 && (exceedsSinglePass || hasAuthScope || hasMigScope || hasApiScope || pathHighRisk || deepOverride);
   const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
   if (size !== null && size < 50) {
     if (smRequired) add('state-machines');
     return req;
   }
-  if (bashScopeValue(run, 'SCOPE_AUTH')?.toLowerCase() === 'true') add('security');
-  if (bashScopeValue(run, 'SCOPE_MIGRATIONS')?.toLowerCase() === 'true') add('data-migration');
+  if (hasAuthScope) add('security');
+  if (hasMigScope) add('data-migration');
   if (smRequired) add('state-machines');
-  if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
-  const pathHighRisk = changedPaths !== null && detectHighRiskTriggers({
-    changedPaths,
-    diffLines: size ?? 0,
-    ...(effectiveProd !== null ? { prodDiffLines: effectiveProd } : {}),
-  }).highRiskTriggers.length > 0;
-  const exceedsSinglePass = effectiveProd === null || effectiveProd >= SINGLE_PASS_LINE_LIMIT || (size !== null && size >= SINGLE_PASS_TOTAL_LINE_LIMIT);
+  if (hasApiScope) add('api-contract');
   if ((exceedsSinglePass || req.length > 0 || pathHighRisk || deepOverride) && bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
   return req;
 }
@@ -1027,7 +1031,13 @@ export const CODEX_SKIPPED_KINDS: readonly ItemKind[] = ['selected_specialists_d
 /** Kinds that check the Codex outside voice: a Codex-hosted run's outside voice is Claude Code, so a Codex rollout skips them. */
 export const CODEX_HOST_SKIPPED_KINDS: readonly ItemKind[] = ['outside_voice'];
 
-function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, deepOverride = false): ItemCheck {
+function checkItem(
+  item: ContractItem,
+  run: TranscriptEvent[],
+  codex: boolean,
+  deepOverride = false,
+  contractInlineSpec: { marker: string; under: number; total_marker?: string; total_under?: number } | null = null,
+): ItemCheck {
   const texts = run.filter(e => e.kind === 'text').map(e => (e as { text: string }).text);
   const agents = run.filter((e): e is ToolUse => isToolUse(e) && AGENT_TOOLS.test(e.name));
   switch (item.kind) {
@@ -1105,14 +1115,12 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, d
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
       const size = bashCount(run, sizeMarker);
       const prodSize = bashCountNonDiff(run, 'PROD_DIFF_LINES: N');
-      const smallLowRiskInline = evaluateSmallLowRiskInline(run, deepOverride, {
-        marker: 'PROD_DIFF_LINES: N',
-        under: SINGLE_PASS_LINE_LIMIT,
-        total_marker: sizeMarker,
-        total_under: SINGLE_PASS_TOTAL_LINE_LIMIT,
-      });
+      const smallLowRiskInline = contractInlineSpec
+        ? evaluateSmallLowRiskInline(run, deepOverride, contractInlineSpec)
+        : { qualified: false, label: '', prodSize: null, totalSize: null };
+      const effectiveProdSize = smallLowRiskInline.prodSize ?? prodSize;
       const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
-      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size, deepOverride, prodSize) : [];
+      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size, deepOverride, effectiveProdSize) : [];
       const large = item.large_diff && size !== null && size > item.large_diff.over && !smallLowRiskInline.qualified ? item.large_diff : null;
       let explicitSkipKind: 'canonical' | 'variant' | null = null;
       if (explicitSelection === null && !invalidSelection) {
@@ -1121,8 +1129,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, d
           if (kind !== null) { explicitSkipKind = kind; break; }
         }
       }
-      const effectiveProdForSm = smallLowRiskInline.prodSize ?? prodSize ?? size;
-      const isLarge = (effectiveProdForSm !== null && effectiveProdForSm > 300) || (size !== null && size >= SINGLE_PASS_TOTAL_LINE_LIMIT);
+      const isLarge = size !== null && size > 300 && !smallLowRiskInline.qualified;
       const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
       let names: string[] | null = explicitSelection;
       if (names === null && explicitSkipKind === 'canonical') {
@@ -1380,10 +1387,11 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const earlyExit = !load ? null : statusLine === 'BLOCKED' ? 'STATUS: BLOCKED' : endedEarly ? DEFAULT_MATCHERS.earlyExit : null;
   const codex = t.format === 'codex';
   const deepOverride = load ? promptRequestsDeepReview(events, load) : false;
+  const contractInlineSpec = contract.items.find(it => it.kind === 'agent_dispatch' && it.inline_under)?.inline_under ?? null;
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run, codex, deepOverride);
+    const r = checkItem(item, run, codex, deepOverride, contractInlineSpec);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
     const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);

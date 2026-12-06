@@ -1380,5 +1380,24 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
     ]);
     expect(xmlDeepOverride.missing).toContain('edge-case-audit');
+
+    // 19. Custom skill without inline_under preserves its own large_diff threshold (no /review exemption leak)
+    const customContractRes = parseContract(
+      'contract:\n  version: 1\n  items: [{ id: specs, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 50, names: [testing] } }]',
+    );
+    if (!customContractRes || !('contract' in customContractRes)) throw new Error('custom contract parse failed');
+    const customCheck = checkContract(
+      parseTranscript([
+        user('run custom'),
+        tool('s1', 'Skill', { skill: 'custom' }),
+        tool('b1', 'Bash', { command: 'echo "DIFF_LINES: 60"; echo "PROD_DIFF_LINES: 60"; echo "CHANGED_PATHS: src/a.ts"' }),
+        result('b1', 'DIFF_LINES: 60\nPROD_DIFF_LINES: 60\nCHANGED_PATHS: src/a.ts'),
+        say('Dispatching 0 specialists: none.'),
+      ].join('\n')),
+      'custom',
+      customContractRes.contract,
+    );
+    expect(customCheck.met).toBe(false);
+    expect(customCheck.missing).toContain('specs');
   });
 });

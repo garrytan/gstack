@@ -1121,9 +1121,46 @@ describe('diff-triggered focused specialist selection', () => {
       'src/Contest.java',
       'src/Latest.cs',
       'src/auth/token.ts',
+      'spec/SKILL.md',
+      'spec/SKILL.md.tmpl',
+      'spec/sections/plan.md',
+      'docs/spec/overview.md',
+      'test/helpers/touchfiles.ts',
+      'test/helpers/paid-test-set.ts',
     ]) {
       expect(isTestPath(pp), pp).toBe(false);
     }
+
+    // Shipped /spec skill prose and test/helpers runtime modules count as prod lines (never single-pass on large diffs)
+    const specSkillEdit = selectDiffTriggeredSpecialists({
+      changedPaths: ['spec/SKILL.md.tmpl', 'spec/SKILL.md'],
+      diffLines: 240,
+    });
+    expect(specSkillEdit.smallLowRisk).toBe(false);
+    expect(specSkillEdit.reviewMode).toBe('multi-agent');
+    expect(specSkillEdit.prodDiffLines).toBe(240);
+
+    const helperEdit = selectDiffTriggeredSpecialists({
+      changedPaths: ['test/helpers/touchfiles.ts'],
+      diffLines: 390,
+    });
+    expect(helperEdit.smallLowRisk).toBe(false);
+    expect(helperEdit.prodDiffLines).toBe(390);
+
+    // Multi-agent diff (>300 total, >=100 prod) keeps all >300 rules (security/backend, state-machines/unknown, simplification)
+    const multiOver300 = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/worker.ts', 'test/worker.test.ts'],
+      diffLines: 400,
+      prodDiffLines: 140,
+      testDiffLines: 260,
+      scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'unknown' },
+    });
+    expect(multiOver300.smallLowRisk).toBe(false);
+    expect(multiOver300.selected.map((s) => s.name)).toContain('security');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('state-machines');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('simplification');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('testing');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('cross-cutting');
 
     const boundary100 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],
@@ -2102,6 +2139,23 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(splitDirect.prodDiffLines).toBeLessThan(15);
     expect(splitDirect.testDiffLines).toBe(184);
     expect(splitDirect.totalDiffLines).toBe(splitDirect.prodDiffLines + 184);
+    // Running measureDiffLineSplit from a subdirectory still includes sibling untracked files at repo root
+    const subDir = path.join(gitRepo, 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    const splitFromSub = measureDiffLineSplit(subDir, baseSha);
+    expect(splitFromSub).toEqual(splitDirect);
+    // Unreadable untracked file fails closed (>= 500 lines) rather than counting as 0
+    if (process.platform !== 'win32' && (typeof process.geteuid !== 'function' || process.geteuid() !== 0)) {
+      const secretFile = path.join(gitRepo, 'pkg/unreadable.go');
+      fs.writeFileSync(secretFile, 'package pkg\n', { mode: 0o000 });
+      try {
+        const splitUnreadable = measureDiffLineSplit(gitRepo, baseSha);
+        expect(splitUnreadable.prodDiffLines).toBeGreaterThanOrEqual(500);
+      } finally {
+        fs.chmodSync(secretFile, 0o600);
+        fs.rmSync(secretFile, { force: true });
+      }
+    }
     const cliDiffBase = spawnSync(
       'bun',
       [...bunIsolationArgs(), 'bin/gstack-review-precision', 'select', '--diff-base', baseSha, '--repo', gitRepo],

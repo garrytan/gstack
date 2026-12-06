@@ -513,14 +513,59 @@ exec "${realPs}" "$@"
         }
       }
 
-      // Case 4: when ps is unavailable on Linux, _is_known_single_session_harness falls back to /proc/<pid>/comm without weakening allowlist checks
+      // Case 3b: group/world-writable (0777) or non-searchable (0600) primary dir is rejected and falls back to strict 0700 TMPDIR cache; world-writable fallback is also refused
+      if (euid !== 0) {
+        for (const [label, mode] of [['world-writable', 0o777], ['no-search-bit', 0o600]] as const) {
+          const badState = path.join(root, `state-${label}`);
+          const badTmp = path.join(root, `tmp-${label}`);
+          fs.mkdirSync(path.join(badState, 'preamble-seen'), { recursive: true });
+          fs.mkdirSync(badTmp, { recursive: true });
+          fs.chmodSync(path.join(badState, 'preamble-seen'), mode);
+          try {
+            const badEnv = { GSTACK_STATE_ROOT: badState, TMPDIR: badTmp, CLAUDE_SESSION_ID: `sess-${label}` };
+            expect(load(bin, ['preamble', p1], badEnv), `${label} #1`).toEqual({ status: 0, stdout: body, stderr: '' });
+            expect(load(bin, ['preamble', p2], badEnv), `${label} #2`).toEqual({
+              status: 0,
+              stdout: `<!-- preamble already loaded in this session (${short}); if not in your context, Read ${p2} -->\n`,
+              stderr: '',
+            });
+            const fbDir = path.join(badTmp, `gstack-preamble-seen-${euid}`);
+            expect(fs.statSync(fbDir).mode & 0o777, label).toBe(0o700);
+            expect(fs.readdirSync(fbDir).filter(f => f.endsWith('.sha256')), label).toHaveLength(1);
+          } finally {
+            fs.chmodSync(path.join(badState, 'preamble-seen'), 0o700);
+          }
+        }
+        // Pre-existing 0755 or 0777 shared TMPDIR fallback is rejected (dedup safely degrades to full cat)
+        const sharedState = path.join(root, 'state-shared-fb');
+        const sharedTmp = path.join(root, 'tmp-shared-fb');
+        fs.mkdirSync(sharedState, { recursive: true });
+        fs.writeFileSync(path.join(sharedState, 'preamble-seen'), 'not-a-dir');
+        const badFb = path.join(sharedTmp, `gstack-preamble-seen-${euid}`);
+        fs.mkdirSync(badFb, { recursive: true });
+        fs.chmodSync(badFb, 0o755);
+        const sharedEnv = { GSTACK_STATE_ROOT: sharedState, TMPDIR: sharedTmp, CLAUDE_SESSION_ID: 'sess-shared-fb' };
+        expect(load(bin, ['preamble', p1], sharedEnv)).toEqual({ status: 0, stdout: body, stderr: '' });
+        expect(load(bin, ['preamble', p2], sharedEnv)).toEqual({ status: 0, stdout: body, stderr: '' });
+        expect(fs.readdirSync(badFb)).toEqual([]);
+      }
+
+      // Case 4: when ps is unavailable on Linux, gstack_harness_pid walks past bash via /proc/<pid>/stat and _is_known_single_session_harness falls back to /proc/<pid>/comm without weakening allowlist checks
       if (process.platform === 'linux') {
         const noPsBin = path.join(root, 'bin-no-ps');
         const noPsState = path.join(root, 'state-no-ps');
         fs.mkdirSync(noPsBin, { recursive: true });
         fs.copyFileSync(LOADER, path.join(noPsBin, 'gstack-skill-load'));
         fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(noPsBin, 'gstack-state-root.sh'));
-        fs.writeFileSync(path.join(noPsBin, 'gstack-harness-pid.sh'), 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }\n');
+        fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-harness-pid.sh'), path.join(noPsBin, 'gstack-harness-pid.sh'));
+        // Verify gstack_harness_pid walks past a bash -c wrapper via /proc when ps fails
+        const walkRes = spawnSync(
+          'bash',
+          ['-c', `PATH=${JSON.stringify(noPsBin)}:"$PATH" bash -c '. ${JSON.stringify(path.join(noPsBin, 'gstack-harness-pid.sh'))}; gstack_harness_pid "$PPID"'`],
+          { encoding: 'utf-8', timeout: 10_000 },
+        );
+        expect(walkRes.status).toBe(0);
+        expect(walkRes.stdout.trim()).toBe(String(process.pid));
         fs.writeFileSync(path.join(noPsBin, 'ps'), '#!/usr/bin/env bash\nexit 127\n', { mode: 0o755 });
         fs.chmodSync(path.join(noPsBin, 'gstack-skill-load'), 0o755);
         // Under bun test runner, /proc/<ppid>/comm is bun/bash (not in allowlist), so it MUST still reject fallback cleanly

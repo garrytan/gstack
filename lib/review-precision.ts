@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -848,27 +848,54 @@ const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|sve
 const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|\/sections\/|\/specialists\/|checklist\.md|\.tmpl$)/;
 const TEST_CODE_EXT =
   '(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|dart|php|cs|exs?|c|cc|cpp|h|hpp|sh|bash|zsh|vue|svelte|gd|scala|lua)';
-const TEST_FILE_PATH_CI = new RegExp(
-  `(?:^|/)(?:tests?|__tests__|specs?|e2e|cypress|testdata)/|(?:^|/)(?:test_[^/]+\\.py|tests?\\.py)$|(?:_test|_spec|\\.(?:test|spec))\\.${TEST_CODE_EXT}$`,
+const TEST_FILENAME_CI = new RegExp(
+  `(?:^|/)(?:test_[^/]+\\.py|tests?\\.py)$|(?:_test|_spec|\\.(?:test|spec))\\.${TEST_CODE_EXT}$`,
   'i',
 );
+const TEST_DIR_CI = /(?:^|\/)(?:tests?|__tests__|e2e|cypress|testdata)\//i;
+const SPEC_DIR_CODE_CI = new RegExp(`(?:^|/)specs?/[^\\0]*\\.${TEST_CODE_EXT}$`, 'i');
+const TEST_HELPERS_DIR_CI = /(?:^|\/)tests?\/helpers\//i;
 const TEST_FILE_PATH_CS = /(?:^|\/)[^/]+Tests\/|(?:Test|Tests)\.(?:swift|java|kt|cs)$/;
+const MAX_UNTRACKED_COUNT_BYTES = 4 * 1024 * 1024;
+const UNTRACKED_READ_CHUNK_BYTES = 64 * 1024;
 
 export function isTestPath(rawPath: string): boolean {
   const p = rawPath.trim().replace(/^\.\//, '').replace(/\\/g, '/');
   if (!p) return false;
-  return TEST_FILE_PATH_CI.test(p) || TEST_FILE_PATH_CS.test(p);
+  if (SKILL_OR_PROMPT_PATH.test(p)) return false;
+  if (TEST_FILENAME_CI.test(p) || TEST_FILE_PATH_CS.test(p)) return true;
+  if (TEST_HELPERS_DIR_CI.test(p)) return false;
+  return TEST_DIR_CI.test(p) || SPEC_DIR_CODE_CI.test(p);
 }
 
-function countFileLines(filePath: string): number {
-  const buf = fs.readFileSync(filePath);
-  if (buf.length === 0) return 0;
-  let lines = 0;
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] === 0x0a) lines++;
+function countFileLines(filePath: string, sizeHint?: number): number {
+  if (sizeHint !== undefined && sizeHint > MAX_UNTRACKED_COUNT_BYTES) {
+    return SINGLE_PASS_TOTAL_LINE_LIMIT;
   }
-  if (buf[buf.length - 1] !== 0x0a) lines++;
-  return lines;
+  const chunk = Buffer.allocUnsafe(UNTRACKED_READ_CHUNK_BYTES);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    let totalBytes = 0;
+    let lines = 0;
+    let lastByte = -1;
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (n <= 0) break;
+      totalBytes += n;
+      if (totalBytes > MAX_UNTRACKED_COUNT_BYTES) {
+        return SINGLE_PASS_TOTAL_LINE_LIMIT;
+      }
+      for (let i = 0; i < n; i++) {
+        if (chunk[i] === 0x0a) lines++;
+      }
+      lastByte = chunk[n - 1]!;
+    }
+    if (totalBytes === 0) return 0;
+    if (lastByte !== 0x0a) lines++;
+    return lines;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
@@ -876,7 +903,13 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
   if (!rev || rev.startsWith('-')) {
     throw new Error(`Invalid diff base ref: ${JSON.stringify(diffBase)}`);
   }
-  const gitOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
   const verified = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`], gitOpts);
   if (verified.error || verified.status !== 0 || !verified.stdout.trim()) {
     throw new Error(`Unresolvable diff base ref: ${rev}`);
@@ -932,14 +965,15 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
   for (const rel of untracked.stdout.split('\0')) {
     if (!rel) continue;
     addPath(rel);
-    const full = path.join(repoRoot, rel);
+    const full = path.join(topLevel, rel);
     let lines = 0;
     try {
       const st = fs.lstatSync(full);
       if (st.isSymbolicLink()) lines = 1;
-      else if (st.isFile()) lines = countFileLines(full);
+      else if (st.isFile()) lines = countFileLines(full, st.size);
+      else lines = SINGLE_PASS_TOTAL_LINE_LIMIT;
     } catch {
-      lines = 0;
+      lines = SINGLE_PASS_TOTAL_LINE_LIMIT;
     }
     if (isTestPath(rel)) testDiffLines += lines;
     else prodDiffLines += lines;
@@ -1062,25 +1096,27 @@ function resolveDiffLineSplit(
 }
 
 export function detectHighRiskTriggers(
-  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'prodDiffLines' | 'testDiffLines' | 'scope'>,
+  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'prodDiffLines' | 'testDiffLines' | 'scope' | 'deep'>,
 ): HighRiskSignals {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
   const pureDocs = isPureDocsDiff(paths);
   const { totalDiffLines, prodDiffLines } = resolveDiffLineSplit(paths, input.diffLines, input.prodDiffLines, input.testDiffLines);
-  const isLargeDiff = prodDiffLines > 300 || totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
 
   const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || (!pureDocs && paths.some((p) => AUTH_SECURITY_PATH.test(p)));
-  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
   const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || (!pureDocs && paths.some((p) => MIGRATION_PATH.test(p)));
   const hasApi = scopeTrue(input.scope, 'SCOPE_API') || (!pureDocs && paths.some((p) => API_CONTRACT_PATH.test(p)));
   const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || (!pureDocs && paths.some((p) => FRONTEND_DESIGN_PATH.test(p)));
   const hasPerf = !pureDocs && paths.some((p) => PERFORMANCE_PATH.test(p));
-  const hasStateMachine =
+  const hasDirectStateMachine =
     scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
-    (isLargeDiff && input.scope?.SCOPE_STATE_MACHINE === 'unknown') ||
     (!pureDocs && paths.some((p) => STATE_MACHINE_PATH.test(p)));
   const hasMoneyGateConcurrency =
     !pureDocs && paths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
+  const hasIntrinsicHighRisk = hasAuth || hasMigrations || hasApi || hasPerf || hasDirectStateMachine || hasMoneyGateConcurrency;
+  const exceedsSinglePass = prodDiffLines >= SINGLE_PASS_LINE_LIMIT || totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
+  const isLargeDiff = totalDiffLines > 300 && (exceedsSinglePass || hasIntrinsicHighRisk || Boolean(input.deep));
+  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
+  const hasStateMachine = hasDirectStateMachine || (isLargeDiff && input.scope?.SCOPE_STATE_MACHINE === 'unknown');
 
   const highRiskTriggers: string[] = [];
   if (hasAuth) highRiskTriggers.push('auth/security');
@@ -1129,12 +1165,14 @@ export function selectDiffTriggeredSpecialists(
     input.testDiffLines,
   );
   const smallDiff = totalDiffLines < 50;
+  const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
   const risk = detectHighRiskTriggers({
     changedPaths: paths,
     diffLines: totalDiffLines,
     prodDiffLines,
     testDiffLines,
     scope: input.scope,
+    deep: hasOverride,
   });
   const {
     pureDocs,
@@ -1150,7 +1188,6 @@ export function selectDiffTriggeredSpecialists(
   } = risk;
 
   const hasHighRisk = highRiskTriggers.length > 0;
-  const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
   const exceedsProdLimit = prodDiffLines >= SINGLE_PASS_LINE_LIMIT;
   const exceedsTotalLimit = totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
   const smallLowRisk = paths.length > 0 && !exceedsProdLimit && !exceedsTotalLimit && !hasHighRisk && !hasOverride;

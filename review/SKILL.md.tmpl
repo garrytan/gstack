@@ -68,7 +68,7 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** fails tests, breaks prod, or loses data/secrets — on-disk `path:line` + trigger + mechanism (bad state, crash, race, leak). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** would fail a test, break production, or lose data or secrets — disk `path:line` + trigger + trace. **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
 - **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactors, docs, tests, speculative notes. `NO FINDINGS` is fine.
