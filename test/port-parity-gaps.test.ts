@@ -503,7 +503,7 @@ describe('gstack-port plan --verify', () => {
     const { repo, state } = verifyRepo({ trunkExtra: (r) => write(r, 'src/e.mod', 'need ./a.mod neverDefined\n' + defs('e', 2)) });
     const r = runPort(repo, state, VERIFY_ARGS);
     expect(r.status).toBe(1);
-    const body = r.json();
+    const body = r.json() as any;
     expect(body.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
     expect(body.result!.cap_source_lines).toBe(12);
     expect(body.result!.verify.unrepaired.items).toEqual(['src/e.mod']);
@@ -550,6 +550,40 @@ describe('gstack-port plan --verify', () => {
         expect(row.endsWith(held.some((id) => row.includes('| ' + id + ' |')) ? '| unverified |' : '| verified |')).toBe(true);
       }
     }
+  });
+
+  test('status --plan reports against a saved plan: its slice ids, what is verified, and an unverified next slice', () => {
+    const { repo, state } = verifyRepo({ commands: { deps_cmd: { argv: [BUN, '-e', 'console.log(JSON.stringify({schema_version:1,edges:[]}))'] } } });
+    const out = path.join(repo, '..', path.basename(repo) + '-status-plan.json');
+    tempDirs.push(out);
+    expect(runPort(repo, state, [...VERIFY_ARGS, '--max-verify-runs', '4', '--write', out]).status).toBe(1);
+    const saved = JSON.parse(fs.readFileSync(out, 'utf8'));
+    const status = (extra: string[] = []) => runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--json', ...extra]);
+    const staticRes = status().json().result as any;
+    expect([staticRes.plan_source, staticRes.plan_file, typeof staticRes.plan_note, staticRes.slice_progress[0].verification]).toEqual(['static', undefined, 'string', undefined]);
+    const first = status(['--plan', out]).json().result as any;
+    expect(first.plan_source).toBe('plan_file');
+    expect(first.plan_file).toEqual({ plan_status: 'partial', merge_base: saved.merge_base, trunk_sha: saved.trunk_sha, current: true, verified_slices: 1, total_slices: 3, first_unverified_slice: 'slice-02' });
+    expect(first.slice_progress.map((s: any) => [s.id, s.landed, s.verification, s.ready_to_cut])).toEqual([
+      ['slice-01', false, 'verified', true], ['slice-02', false, 'unverified', false], ['slice-03', false, 'unverified', false],
+    ]);
+    expect([first.next_slice, first.warnings.filter((w: string) => w.includes('is unverified'))]).toEqual(['slice-01', []]);
+    git(repo, ['checkout', '-q', 'trunk', '--', ...saved.slices[0].files]);
+    commitAll(repo, 'land the first slice');
+    const landed = status(['--plan', out]).json().result as any;
+    expect([landed.slices_landed, landed.slices_planned, landed.next_slice, landed.plan_file.current]).toEqual([1, 3, 'slice-02', true]);
+    expect(landed.warnings.join('\n')).toContain('the next slice to land (slice-02) is unverified in the plan given with --plan (verified up to slice 1 of 3)');
+    const text = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', out]);
+    expect(text.stdout).toContain('Plan: source=plan_file status=partial verified=1/3 first_unverified=slice-02 current=yes next=slice-02');
+    expect(text.stdout).toMatch(/PORT: cmd=status status=warn .*plan_source=plan_file/);
+    fs.writeFileSync(out, JSON.stringify({ ...saved, slices: [saved.slices[0], saved.slices[1], { ...saved.slices[2], verification: 'verified' }] }));
+    const forged = status(['--plan', out]).json().result as any;
+    expect(forged.slice_progress.map((s: any) => [s.verification, s.ready_to_cut])).toEqual([['verified', true], ['unverified', false], ['unverified', false]]);
+    fs.writeFileSync(out, JSON.stringify({ ...saved, cap_source_lines: 5000 }));
+    expect(status(['--plan', out]).status).toBe(2);
+    fs.writeFileSync(out, JSON.stringify({ ...saved, merge_base: 'f'.repeat(40) }));
+    const moved = status(['--plan', out]).json().result as any;
+    expect([moved.plan_file.current, moved.warnings.some((w: string) => w.includes('which have moved'))]).toEqual([false, true]);
   });
 
   test('readiness is a verified prefix: a slice after an unverified one is never ready and loses its verified mark', () => {

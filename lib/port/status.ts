@@ -13,6 +13,7 @@ import {
   runGit,
 } from './git';
 import { classifyDiffEntry, computeStaticPlannedSlices } from './plan';
+import { loadSavedPlan, type SavedPlan } from './status-plan';
 import {
   PortError,
   type GitDiffEntry,
@@ -280,6 +281,7 @@ function computeSliceLandingProgress(
   diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
+  saved?: SavedPlan,
 ): {
   ok: boolean;
   progress: StatusSliceProgress[];
@@ -288,14 +290,9 @@ function computeSliceLandingProgress(
   warnings: string[];
 } {
   const landedPartLinesByPath = new Map<string, number>();
-  const outcome = computeStaticPlannedSlices({
-    repoRoot,
-    loaded,
-    mergeBase,
-    trunkSha,
-    diffEntries,
-    trunkTree,
-  });
+  const outcome = saved
+    ? { ok: true, slices: saved.slices, warnings: [] as string[], planError: undefined }
+    : computeStaticPlannedSlices({ repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree });
   if (!outcome.ok) {
     return { ok: false, progress: [], landedPartLinesByPath, planError: outcome.planError, warnings: outcome.warnings };
   }
@@ -347,11 +344,13 @@ function computeSliceLandingProgress(
       }
     }
     const unlanded = [...unlandedSet].sort();
+    const ready = saved !== undefined && slice.verification === 'verified' && out.length < saved.info.verified_slices;
     out.push({
       id: slice.id,
       paths_checked: checkedPaths.size,
       landed: unlanded.length === 0,
       unlanded_paths: unlanded,
+      ...(saved ? { verification: ready ? 'verified' as const : 'unverified' as const, ready_to_cut: ready } : {}),
     });
   }
   return { ok: true, progress: out, landedPartLinesByPath, warnings: outcome.warnings };
@@ -364,6 +363,7 @@ export interface RunStatusOpts {
   openPrsFile?: string;
   openSourceMode?: 'auto' | 'local_branches' | 'none';
   strictWarnings?: boolean;
+  planPath?: string;
 }
 
 function computeRemainingGap(
@@ -440,7 +440,8 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
+  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap: loaded.limits.cap_source_lines }) : undefined;
+  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree, saved);
   const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree, slicePlan.landedPartLinesByPath);
   const sliceProgress = slicePlan.progress;
   const slicesPlanned = slicePlan.ok ? sliceProgress.length : null;
@@ -493,6 +494,16 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     openInfo.count <= loaded.limits.max_open_slices;
 
   const warnings: string[] = [...slicePlan.warnings];
+  const nextSlice = sliceProgress.find((s) => !s.landed) ?? null;
+  if (saved && !saved.info.current) {
+    warnings.push('the plan given with --plan was made at merge base ' + saved.info.merge_base.slice(0, 12) + ' and trunk ' + saved.info.trunk_sha.slice(0, 12) + ', which have moved; its slices may miss later changes, so make the plan again');
+  }
+  if (saved && nextSlice && nextSlice.ready_to_cut !== true) {
+    warnings.push('the next slice to land (' + nextSlice.id + ') is unverified in the plan given with --plan (verified up to slice ' + saved.info.verified_slices + ' of ' + saved.info.total_slices + '); do not cut it until plan --verify passes it');
+  }
+  const planNote = !saved && loaded.config.commands?.deps_cmd
+    ? 'commands.deps_cmd is configured, so a plan made with --allow-repo-commands can order and name slices differently from this static count; pass --plan <file written by plan --write> to report against that plan'
+    : undefined;
   if (!slicePlan.ok && slicePlan.planError) {
     warnings.push(`slice planning failed (${slicePlan.planError}); run gstack-port plan to inspect blockers`);
   }
@@ -527,6 +538,10 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     slices_landed: slicesLanded,
     unlanded_slices: unlandedSlices,
     slice_progress: sliceProgress,
+    plan_source: saved ? 'plan_file' : 'static',
+    ...(saved ? { plan_file: saved.info } : {}),
+    ...(planNote ? { plan_note: planNote } : {}),
+    next_slice: nextSlice ? nextSlice.id : null,
     ...(slicePlan.planError ? { plan_error: slicePlan.planError } : {}),
     open_slices: openInfo.count,
     max_open_slices: loaded.limits.max_open_slices,

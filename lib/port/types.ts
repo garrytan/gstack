@@ -360,6 +360,20 @@ export interface StatusSliceProgress {
   paths_checked: number;
   landed: boolean;
   unlanded_paths: string[];
+  /** present only when status read a saved plan (--plan). */
+  verification?: 'unverified' | 'verified';
+  ready_to_cut?: boolean;
+}
+
+export interface StatusPlanFile {
+  plan_status: 'draft' | 'partial' | 'verified';
+  merge_base: string;
+  trunk_sha: string;
+  /** false when the merge base or trunk commit moved after the plan was written. */
+  current: boolean;
+  verified_slices: number;
+  total_slices: number;
+  first_unverified_slice: string | null;
 }
 
 export interface StatusResult {
@@ -375,6 +389,12 @@ export interface StatusResult {
   slices_landed: number | null;
   unlanded_slices: number;
   slice_progress: StatusSliceProgress[];
+  /** 'static' recomputes the plan without repository commands; 'plan_file' uses the slices of the plan given with --plan. */
+  plan_source: 'static' | 'plan_file';
+  plan_file?: StatusPlanFile;
+  plan_note?: string;
+  /** first slice that has not landed, or null when all have. */
+  next_slice: string | null;
   plan_error?: string;
   open_slices: number | null;
   max_open_slices: number;

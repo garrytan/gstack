@@ -369,6 +369,10 @@ export function renderStatusText(res: StatusResult, opts: { publicSafe?: boolean
     `Gap split: port_paths=${res.gap.port_paths.source_lines} src lines (${res.gap.port_paths.files} files) | port_named=${res.gap.port_named_globs.source_lines} (${res.gap.port_named_globs.files}) | shared=${res.gap.shared_paths.source_lines} (${res.gap.shared_paths.files})`,
     `Slices: ${res.slices_planned === null ? `plan=failed (estimated_unlanded=${res.unlanded_slices})` : `landed=${res.slices_landed}/${res.slices_planned} (unlanded=${res.unlanded_slices})`} | open=${res.open_slices ?? 'unknown'}/${res.max_open_slices} (source=${res.open_source}, cap_cleared=${res.open_cap_cleared ? 'yes' : 'no'}) | ref_freshness=${res.ref_freshness}`,
   ];
+  const pf = res.plan_file;
+  lines.push(pf
+    ? `Plan: source=plan_file status=${pf.plan_status} verified=${pf.verified_slices}/${pf.total_slices} first_unverified=${pf.first_unverified_slice ?? 'none'} current=${pf.current ? 'yes' : 'no'} next=${res.next_slice ?? 'none'}`
+    : `Plan: source=static (unverified draft order) next=${res.next_slice ?? 'none'}${res.plan_note ? ` | note: ${res.plan_note}` : ''}`);
   if (res.warnings.length > 0) {
     lines.push('', 'Warnings:');
     for (const w of res.warnings) lines.push(`- ${w}`);

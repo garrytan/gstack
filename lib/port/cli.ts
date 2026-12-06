@@ -72,6 +72,7 @@ interface ParsedArgs {
   kind?: string;
   now?: string;
   openPrsFile?: string;
+  planPath?: string;
   openSource?: 'auto' | 'local_branches' | 'none';
   strictWarnings: boolean;
   mutantsFile?: string;
@@ -99,7 +100,7 @@ Commands:
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
        [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
   check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
-  status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--strict-warnings]
+  status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
   parity [--today <YYYY-MM-DD>] --allow-repo-commands
@@ -214,6 +215,7 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--kind': out.kind = next(); break;
       case '--now': out.now = next(); break;
       case '--open-prs-file': out.openPrsFile = next(); break;
+      case '--plan': out.planPath = next(); break;
       case '--open-source': {
         const v = next();
         if (v !== 'auto' && v !== 'local_branches' && v !== 'none') {
@@ -452,12 +454,12 @@ async function dispatchLoadedCommand(
   }
   if (command === 'status') {
     const res = runStatus({
-      repoRoot, loaded, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings,
+      repoRoot, loaded, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings, planPath: args.planPath,
     });
     return emitSuccess({
       args, command, status: res.overall_status, configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderStatusText(res, sanOpts),
-      footerExtras: { base_ahead: res.base_ahead, lag_h: res.sync_lag_hours, unlanded: res.unlanded_slices, open_source: res.open_source, ref_freshness: res.ref_freshness }, repoRoot,
+      footerExtras: { base_ahead: res.base_ahead, lag_h: res.sync_lag_hours, unlanded: res.unlanded_slices, open_source: res.open_source, ref_freshness: res.ref_freshness, plan_source: res.plan_source }, repoRoot,
     });
   }
   if (command === 'sync') {
