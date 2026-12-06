@@ -138,7 +138,7 @@ if (repoMode) {
   }
   const active = computeActive(repoRes.events);
   const activeIds = new Set(active.map((d) => d.id));
-  const rows = showAll ? computeNonRedacted(repoRes.events) : active;
+  const rows = (showAll ? computeNonRedacted(repoRes.events) : active).map((d) => ({ ...d, origin: "repo" as const }));
   if (asJson) {
     console.log(JSON.stringify(rows));
     process.exit(0);
@@ -150,11 +150,11 @@ if (repoMode) {
     const branchTag = typeof d.branch === "string" && d.branch ? `:${datamark(d.branch)}` : "";
     const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
     const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
-    const scopeTag = d.scope === "repo" ? "repo" : `${scopeStr}${branchTag}${issueTag}`;
+    const scopeTag = d.scope === "repo" ? "" : ` [${scopeStr}${branchTag}${issueTag}]`;
     const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
     const idStr = typeof d.id === "string" ? datamark(d.id) : "";
     const statusTag = showAll ? ` [${activeIds.has(d.id) ? "active" : "superseded"}]` : "";
-    console.log(`${ts}${statusTag} ${datamark(decisionText)} [${scopeTag}] (${sourceStr}, ${idStr})`);
+    console.log(`${ts}${statusTag} ${datamark(decisionText)}${scopeTag} [repo] (${sourceStr}, ${idStr})`);
     if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
   }
   process.exit(0);

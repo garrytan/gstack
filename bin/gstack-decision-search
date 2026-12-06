@@ -68,7 +68,9 @@ const asJson = args.includes("--json");
 const repoOnly = args.includes("--repo");
 const semantic = args.includes("--semantic");
 
-let rows: ActiveDecision[];
+type TaggedDecision = ActiveDecision & { origin?: "repo" };
+
+let rows: TaggedDecision[];
 if (repoOnly) {
   const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: true });
   if (!repoRes.ok) {
@@ -80,13 +82,14 @@ if (repoOnly) {
       `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
     );
   }
-  rows = showAll ? computeNonRedacted(repoRes.events) : computeActive(repoRes.events);
+  const baseRows = showAll ? computeNonRedacted(repoRes.events) : computeActive(repoRes.events);
+  rows = baseRows.map((d) => ({ ...d, origin: "repo" as const }));
 } else {
   const slug = resolveSlug(`${HERE}/gstack-slug`);
   const paths = decisionPaths(slug);
   const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: false });
   if (!repoRes.ok) {
-    process.stderr.write(`gstack-decision-search: skipping unsafe repo decision log: ${repoRes.error}\n`);
+    process.stderr.write(`gstack-decision-search: skipping unsafe or unreadable repo decision log: ${repoRes.error}\n`);
   } else if (repoRes.skippedCount > 0) {
     process.stderr.write(
       `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
@@ -100,8 +103,19 @@ if (repoOnly) {
       : existsSync(paths.snapshot)
         ? readSnapshot(paths)
         : [];
-    const merged = mergeDecisionEvents(repoEvents, localEvents);
-    rows = showAll ? computeNonRedacted(merged) : computeActive(merged);
+    const localDecideIds = new Set(localEvents.filter((e) => e.kind === "decide").map((e) => e.id));
+    // Repo-committed redact/supersede events may never hide or retire the user's own
+    // local state-root decisions, while local redactions/tombstones always take precedence
+    // over repo rows (and survive local compact()).
+    const safeRepoEvents = repoEvents.filter(
+      (e) => !((e.kind === "redact" || e.kind === "supersede") && typeof e.supersedes === "string" && localDecideIds.has(e.supersedes)),
+    );
+    const repoDecideIds = new Set(safeRepoEvents.filter((e) => e.kind === "decide").map((e) => e.id));
+    const merged = mergeDecisionEvents(localEvents, safeRepoEvents);
+    const computed = showAll ? computeNonRedacted(merged) : computeActive(merged);
+    rows = computed.map((d) =>
+      !localDecideIds.has(d.id) && repoDecideIds.has(d.id) ? { ...d, origin: "repo" as const } : d,
+    );
   } else if (showAll) {
     // --all includes SUPERSEDED decisions (history), but NEVER redacted ones — a redact
     // is an expunge, so it must remove the text from every read path, not just active.
@@ -114,7 +128,7 @@ if (repoOnly) {
   }
 }
 
-rows = filterByScope(rows, { branch, issue });
+rows = filterByScope(rows, { branch, issue }) as TaggedDecision[];
 if (scope) rows = rows.filter((d) => d.scope === scope);
 if (query) {
   rows = rows.filter((d) =>
@@ -124,8 +138,8 @@ if (query) {
   );
 }
 rows.sort((a, b) => {
-  const ka = a.date || a.ts || "";
-  const kb = b.date || b.ts || "";
+  const ka = a.ts || a.date || "";
+  const kb = b.ts || b.date || "";
   return ka < kb ? 1 : ka > kb ? -1 : 0;
 }); // newest first
 if (recent && recent > 0) rows = rows.slice(0, recent);
@@ -143,10 +157,11 @@ for (const d of rows) {
   const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
   const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
   const scopeTag = d.scope === "repo" ? "" : ` [${scopeStr}${branchTag}${issueTag}]`;
+  const originTag = d.origin === "repo" ? " [repo]" : "";
   const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
   const rawDate = typeof d.date === "string" ? d.date : typeof d.ts === "string" ? d.ts : "";
   const day = datamark(rawDate.slice(0, 10));
-  console.log(`- ${datamark(decisionText)}${scopeTag} (${sourceStr}, ${day})`);
+  console.log(`- ${datamark(decisionText)}${scopeTag}${originTag} (${sourceStr}, ${day})`);
   if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
 }
 

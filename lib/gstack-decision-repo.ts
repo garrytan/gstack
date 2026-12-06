@@ -1,7 +1,8 @@
 /**
  * gstack-decision-repo — optional repo-committed append-only decision log
  * (<repo-root>/.gstack/decisions.jsonl), local Git merge driver wiring
- * (bin/gstack-jsonl-merge), and git HEAD append-only diff guard.
+ * (bin/gstack-jsonl-merge), per-repo O_EXCL write serialization, and git HEAD
+ * append-only diff guard (re-exported from ./gstack-decision-repo-guard).
  *
  * Writes are strictly opt-in (--init-repo, --repo); committed repo decision logs
  * are validated through the same injection/secret/schema checks on read before
@@ -9,28 +10,54 @@
  */
 
 import { spawnSync } from "./spawn-sync";
-import { appendFileSync, closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync } from "fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { toMsysPath } from "./bin-context";
 import { mkdirpSync } from "./fs-utils";
 import {
-  DECISION_SCOPES,
-  DECISION_SOURCES,
   isValidIsoTimestamp,
-  validateDecide,
   type DecisionEvent,
   type DecisionScope,
   type DecisionSource,
 } from "./gstack-decision";
-import { appendJsonl, hasInjection, readJsonl } from "./jsonl-store";
-import { scan } from "./redact-engine";
+import { appendJsonl, readJsonl } from "./jsonl-store";
+import {
+  splitPhysicalLines,
+  validateAppendedDecisionLine,
+  validateRepoEventsForAppend,
+} from "./gstack-decision-repo-guard";
+
+export {
+  checkAppendOnly,
+  extractEventId,
+  splitPhysicalLines,
+  validateAppendedDecisionLine,
+  validateRepoEventsForAppend,
+  type AppendOnlyCheckResult,
+  type AppendOnlyViolation,
+  type AppendOnlyViolationCode,
+} from "./gstack-decision-repo-guard";
 
 export const REPO_DECISIONS_REL = ".gstack/decisions.jsonl";
 export const GITATTRIBUTES_RULE = ".gstack/decisions.jsonl merge=jsonl-append";
 export const MERGE_DRIVER_NAME = "gstack JSONL append-only merger";
 
 const GIT_TIMEOUT_MS = 15_000;
-const GIT_SHOW_MAX_BUFFER = 64 * 1024 * 1024;
+const MAX_VALID_TS_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 998);
+const LOCK_TIMEOUT_MS = 10_000;
+const LOCK_STALE_MS = 30_000;
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 export type RepoRootResult =
   | { ok: true; root: string; rootReal: string }
@@ -51,6 +78,86 @@ export function resolveGitRepoRoot(cwd: string = process.cwd()): RepoRootResult 
     return { ok: true, root: top, rootReal };
   } catch {
     return { ok: false, error: `cannot resolve repository root: ${top}` };
+  }
+}
+
+function resolveGitDir(repoRootReal: string): string {
+  const r = spawnSync("git", ["-C", repoRootReal, "rev-parse", "--git-dir"], {
+    encoding: "utf-8",
+    timeout: GIT_TIMEOUT_MS,
+  });
+  const dir = (r.stdout || "").trim();
+  if (r.status !== 0 || !dir) {
+    throw new Error("cannot resolve .git metadata directory for repository lock");
+  }
+  return isAbsolute(dir) ? dir : resolve(repoRootReal, dir);
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Serialize --repo read-max-ts + append operations using an atomic O_EXCL lock
+ * inside Git's metadata directory (never inside the working tree, never via mkdir).
+ */
+export function withRepoDecisionLock<T>(repoRootReal: string, fn: () => T): T {
+  const gitDir = resolveGitDir(repoRootReal);
+  const lockPath = join(gitDir, "gstack-decisions.lock");
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let lockFd: number | undefined;
+
+  while (lockFd === undefined) {
+    try {
+      lockFd = openSync(lockPath, "wx");
+      try {
+        writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+      } catch {
+        // best-effort PID stamp
+      }
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw err;
+      }
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          const holderPid = parseInt(readFileSync(lockPath, "utf-8").trim(), 10);
+          if (!isPidAlive(holderPid)) {
+            unlinkSync(lockPath);
+            continue;
+          }
+        }
+      } catch {
+        // holder released or unreadable — retry
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`timed out waiting for repository decision log lock (${lockPath})`);
+      }
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 15);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(lockFd);
+    } catch {
+      // already closed
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // best-effort lock cleanup
+    }
   }
 }
 
@@ -203,6 +310,20 @@ export function ensureGitattributesRule(
   return { ok: true, changed: true };
 }
 
+/** True when .gstack/decisions.jsonl is both untracked by Git and matched by an ignore rule. */
+export function isRepoLogUntrackedAndIgnored(repoRootReal: string): boolean {
+  const tracked = spawnSync("git", ["-C", repoRootReal, "ls-files", "--error-unmatch", "--", REPO_DECISIONS_REL], {
+    encoding: "utf-8",
+    timeout: GIT_TIMEOUT_MS,
+  });
+  if (tracked.status === 0) return false;
+  const ignored = spawnSync("git", ["-C", repoRootReal, "check-ignore", "-q", "--", REPO_DECISIONS_REL], {
+    encoding: "utf-8",
+    timeout: GIT_TIMEOUT_MS,
+  });
+  return ignored.status === 0;
+}
+
 export type InitRepoResult =
   | {
       ok: true;
@@ -280,11 +401,6 @@ export function initRepoDecisionStore(
     }
   }
 
-  const ignoredCheck = spawnSync("git", ["-C", rootReal, "check-ignore", "-q", REPO_DECISIONS_REL], {
-    encoding: "utf-8",
-    timeout: GIT_TIMEOUT_MS,
-  });
-
   return {
     ok: true,
     repoRoot: rootReal,
@@ -292,24 +408,40 @@ export function initRepoDecisionStore(
     createdLog,
     gitattributesChanged: attrRes.changed,
     driverConfigured,
-    gitignored: ignoredCheck.status === 0,
+    gitignored: isRepoLogUntrackedAndIgnored(rootReal),
   };
 }
 
-export function readMaxEventTsMs(logPath: string): number {
-  if (!existsSync(logPath)) return 0;
-  let maxMs = 0;
-  for (const event of readJsonl<Partial<DecisionEvent>>(logPath)) {
-    const raw = typeof event.ts === "string" ? event.ts : typeof event.date === "string" ? event.date : "";
-    if (!raw) continue;
-    const ms = Date.parse(raw);
-    if (!Number.isNaN(ms) && ms > maxMs) maxMs = ms;
+export function readRepoLogState(logPath: string): { maxTsMs: number; existingIds: Set<string> } {
+  const existingIds = new Set<string>();
+  if (!existsSync(logPath)) return { maxTsMs: 0, existingIds };
+  let maxTsMs = 0;
+  for (const rawEvent of readJsonl<unknown>(logPath)) {
+    if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) continue;
+    const event = rawEvent as Partial<DecisionEvent>;
+    if (typeof event.id === "string" && event.id.trim()) {
+      existingIds.add(event.id);
+    }
+    const rawTs =
+      typeof event.ts === "string" && isValidIsoTimestamp(event.ts)
+        ? event.ts
+        : typeof event.date === "string" && isValidIsoTimestamp(event.date)
+          ? event.date
+          : "";
+    if (!rawTs) continue;
+    const ms = Date.parse(rawTs);
+    if (!Number.isNaN(ms) && ms > maxTsMs && ms <= MAX_VALID_TS_MS) maxTsMs = ms;
   }
-  return maxMs;
+  return { maxTsMs, existingIds };
+}
+
+export function readMaxEventTsMs(logPath: string): number {
+  return readRepoLogState(logPath).maxTsMs;
 }
 
 export function nextMonotonicIso(afterMs: number): string {
-  const ms = Math.max(Date.now(), afterMs + 1);
+  const boundedAfter = Math.min(Math.max(0, afterMs), MAX_VALID_TS_MS);
+  const ms = Math.min(Math.max(Date.now(), boundedAfter + 1), MAX_VALID_TS_MS + 1);
   return new Date(ms).toISOString();
 }
 
@@ -317,6 +449,11 @@ export function appendRepoEvents(repoRootReal: string, events: readonly Decision
   const safe = assertNoSymlinkEscape(repoRootReal, REPO_DECISIONS_REL, { expectKind: "file", allowMissing: true });
   if (!safe.ok) {
     throw new Error(safe.error);
+  }
+  const existingIds = safe.exists ? readRepoLogState(safe.absPath).existingIds : undefined;
+  const check = validateRepoEventsForAppend(events, existingIds);
+  if (!check.ok) {
+    throw new Error(check.error);
   }
   for (const event of events) {
     appendJsonl(safe.absPath, event);
@@ -344,11 +481,15 @@ export function readRepoDecisionEvents(
   let raw: string;
   try {
     raw = readFileSync(safe.absPath, "utf-8");
-  } catch {
-    return { ok: true, repoRoot: rootRes.rootReal, logPath: safe.absPath, events: [], skippedCount: 0 };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { ok: true, repoRoot: rootRes.rootReal, logPath: safe.absPath, events: [], skippedCount: 0 };
+    }
+    return { ok: false, error: `cannot read ${REPO_DECISIONS_REL}: ${(err as Error).message}` };
   }
 
   const events: DecisionEvent[] = [];
+  const seenIds = new Set<string>();
   let skippedCount = 0;
   const lines = splitPhysicalLines(raw);
   for (let i = 0; i < lines.length; i++) {
@@ -360,9 +501,15 @@ export function readRepoDecisionEvents(
       continue;
     }
     const obj = JSON.parse(line) as Partial<DecisionEvent>;
+    const id = obj.id as string;
+    if (seenIds.has(id)) {
+      skippedCount++;
+      continue;
+    }
+    seenIds.add(id);
     const normalizedDate = typeof obj.date === "string" && obj.date.trim() ? obj.date : (obj.ts as string);
     events.push({
-      id: obj.id as string,
+      id,
       kind: obj.kind as DecisionEvent["kind"],
       decision: typeof obj.decision === "string" ? obj.decision.trim() : undefined,
       rationale: typeof obj.rationale === "string" ? obj.rationale : undefined,
@@ -372,7 +519,7 @@ export function readRepoDecisionEvents(
       branch: typeof obj.branch === "string" && obj.branch ? obj.branch : undefined,
       issue: typeof obj.issue === "string" && obj.issue ? obj.issue : undefined,
       date: normalizedDate,
-      ...(typeof obj.ts === "string" ? { ts: obj.ts } : {}),
+      ts: obj.ts as string,
       session: typeof obj.session === "string" ? obj.session : undefined,
       source: (obj.source ?? "agent") as DecisionSource,
       confidence: obj.confidence === undefined ? undefined : Number(obj.confidence),
@@ -385,349 +532,5 @@ export function readRepoDecisionEvents(
     logPath: safe.absPath,
     events,
     skippedCount,
-  };
-}
-
-export type AppendOnlyViolationCode =
-  | "NOT_GIT_REPO"
-  | "INVALID_BASE"
-  | "INVALID_PATH"
-  | "FILE_DELETED"
-  | "HISTORICAL_LINE_MODIFIED_OR_DELETED"
-  | "HISTORICAL_LINE_REORDERED"
-  | "BLANK_LINE"
-  | "INVALID_JSON"
-  | "INVALID_SCHEMA"
-  | "SECRET_OR_INJECTION";
-
-export interface AppendOnlyViolation {
-  code: AppendOnlyViolationCode;
-  line?: number;
-  message: string;
-}
-
-export interface AppendOnlyCheckResult {
-  ok: boolean;
-  base: string;
-  baseCommit?: string;
-  file: string;
-  baseLines: number;
-  headLines: number;
-  appendedLines: number;
-  violations: AppendOnlyViolation[];
-}
-
-export function splitPhysicalLines(raw: string): string[] {
-  if (raw.length === 0) return [];
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (normalized === "\n") return [""];
-  const body = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
-  return body.split("\n");
-}
-
-function collectStrings(value: unknown, out: string[]): void {
-  if (typeof value === "string") {
-    out.push(value);
-  } else if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out);
-  } else if (value && typeof value === "object") {
-    for (const v of Object.values(value)) collectStrings(v, out);
-  }
-}
-
-export function validateAppendedDecisionLine(line: string, lineNumber: number): AppendOnlyViolation[] {
-  if (line.trim().length === 0) {
-    return [{ code: "BLANK_LINE", line: lineNumber, message: `line ${lineNumber}: blank line is not allowed` }];
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return [{ code: "INVALID_JSON", line: lineNumber, message: `line ${lineNumber}: malformed JSON` }];
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return [{ code: "INVALID_JSON", line: lineNumber, message: `line ${lineNumber}: expected a JSON object` }];
-  }
-
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.id !== "string" || !obj.id.trim()) {
-    return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: missing nonempty string id` }];
-  }
-  const hasDate = typeof obj.date === "string" && obj.date.trim().length > 0;
-  const hasTs = typeof obj.ts === "string" && obj.ts.trim().length > 0;
-  if (!hasDate && !hasTs) {
-    return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: missing date or ts timestamp` }];
-  }
-  if (obj.ts !== undefined && (typeof obj.ts !== "string" || !isValidIsoTimestamp(obj.ts))) {
-    return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: ts must be a valid ISO-8601 timestamp` }];
-  }
-  if (obj.date !== undefined && (typeof obj.date !== "string" || !obj.date.trim())) {
-    return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: date must be a nonempty string` }];
-  }
-
-  if (obj.kind === "decide") {
-    const res = validateDecide(obj as Partial<DecisionEvent>);
-    if (!res.ok) {
-      const isSecurity = /secret|sensitive|injection/i.test(res.error);
-      return [{
-        code: isSecurity ? "SECRET_OR_INJECTION" : "INVALID_SCHEMA",
-        line: lineNumber,
-        message: `line ${lineNumber}: ${res.error}`,
-      }];
-    }
-  } else if (obj.kind === "supersede" || obj.kind === "redact") {
-    if (typeof obj.supersedes !== "string" || !obj.supersedes.trim()) {
-      return [{
-        code: "INVALID_SCHEMA",
-        line: lineNumber,
-        message: `line ${lineNumber}: ${obj.kind} event requires nonempty string supersedes`,
-      }];
-    }
-    if (obj.scope !== undefined && !DECISION_SCOPES.includes(obj.scope as DecisionScope)) {
-      return [{
-        code: "INVALID_SCHEMA",
-        line: lineNumber,
-        message: `line ${lineNumber}: invalid scope "${String(obj.scope)}"`,
-      }];
-    }
-    if (obj.source !== undefined && !DECISION_SOURCES.includes(obj.source as DecisionSource)) {
-      return [{
-        code: "INVALID_SCHEMA",
-        line: lineNumber,
-        message: `line ${lineNumber}: invalid source "${String(obj.source)}"`,
-      }];
-    }
-  } else {
-    return [{
-      code: "INVALID_SCHEMA",
-      line: lineNumber,
-      message: `line ${lineNumber}: invalid or missing kind "${String(obj.kind)}"; expected decide, supersede, or redact`,
-    }];
-  }
-
-  const allStrings: string[] = [];
-  collectStrings(obj, allStrings);
-  const combined = allStrings.join("\n");
-  if (hasInjection(combined)) {
-    return [{
-      code: "SECRET_OR_INJECTION",
-      line: lineNumber,
-      message: `line ${lineNumber}: event contains instruction-like content (injection)`,
-    }];
-  }
-  const redacted = scan(combined);
-  if (redacted.counts.HIGH > 0 || redacted.counts.MEDIUM > 0) {
-    return [{
-      code: "SECRET_OR_INJECTION",
-      line: lineNumber,
-      message: `line ${lineNumber}: event contains sensitive/secret content (HIGH=${redacted.counts.HIGH}, MEDIUM=${redacted.counts.MEDIUM})`,
-    }];
-  }
-
-  return [];
-}
-
-function classifyHistoricalViolations(
-  baseNonEmpty: readonly string[],
-  headLines: readonly string[],
-  firstMissingBaseIdx: number,
-  base: string,
-): AppendOnlyViolation[] {
-  const headRemaining = new Map<string, number>();
-  for (const line of headLines) headRemaining.set(line, (headRemaining.get(line) ?? 0) + 1);
-
-  const violations: AppendOnlyViolation[] = [];
-  const survivingBase: string[] = [];
-  for (let i = 0; i < baseNonEmpty.length; i++) {
-    const line = baseNonEmpty[i]!;
-    const rem = headRemaining.get(line) ?? 0;
-    if (rem > 0) {
-      headRemaining.set(line, rem - 1);
-      survivingBase.push(line);
-    } else if (violations.length < 5) {
-      violations.push({
-        code: "HISTORICAL_LINE_MODIFIED_OR_DELETED",
-        line: i + 1,
-        message: `historical line ${i + 1} from ${base} was deleted or modified`,
-      });
-    }
-  }
-
-  let sIdx = 0;
-  for (let hIdx = 0; hIdx < headLines.length && sIdx < survivingBase.length; hIdx++) {
-    if (headLines[hIdx] === survivingBase[sIdx]) sIdx++;
-  }
-  if (sIdx < survivingBase.length && violations.length < 5) {
-    violations.push({
-      code: "HISTORICAL_LINE_REORDERED",
-      line: firstMissingBaseIdx + 1,
-      message: `historical lines from ${base} were reordered`,
-    });
-  }
-
-  if (violations.length === 0) {
-    violations.push({
-      code: "HISTORICAL_LINE_MODIFIED_OR_DELETED",
-      line: firstMissingBaseIdx + 1,
-      message: `historical line ${firstMissingBaseIdx + 1} from ${base} is missing or out of order`,
-    });
-  }
-  return violations;
-}
-
-function readBaseFileAtRef(
-  repoRootReal: string,
-  baseCommit: string,
-  relPosix: string,
-): { ok: true; exists: boolean; raw: string } | { ok: false; code: "INVALID_PATH" | "INVALID_BASE"; error: string } {
-  const lsTree = spawnSync("git", ["-C", repoRootReal, "ls-tree", "--full-tree", "-z", baseCommit, "--", relPosix], {
-    encoding: "utf-8",
-    timeout: GIT_TIMEOUT_MS,
-  });
-  if (lsTree.status !== 0) {
-    return { ok: false, code: "INVALID_BASE", error: `git ls-tree failed for ${baseCommit}:${relPosix}` };
-  }
-  const entry = (lsTree.stdout || "").split("\0").filter(Boolean)[0];
-  if (!entry) {
-    return { ok: true, exists: false, raw: "" };
-  }
-  const mode = entry.split(" ")[0] ?? "";
-  if (!mode.startsWith("100")) {
-    return { ok: false, code: "INVALID_PATH", error: `base path ${relPosix} is not a regular file (git mode ${mode})` };
-  }
-  const show = spawnSync("git", ["-C", repoRootReal, "show", `${baseCommit}:${relPosix}`], {
-    encoding: "utf-8",
-    maxBuffer: GIT_SHOW_MAX_BUFFER,
-    timeout: GIT_TIMEOUT_MS,
-  });
-  if (show.status !== 0) {
-    return { ok: false, code: "INVALID_BASE", error: `git show failed for ${baseCommit}:${relPosix}` };
-  }
-  return { ok: true, exists: true, raw: show.stdout || "" };
-}
-
-export function checkAppendOnly(
-  opts: { cwd?: string; base?: string; file?: string } = {},
-): AppendOnlyCheckResult {
-  const cwd = opts.cwd ?? process.cwd();
-  const base = opts.base ?? "HEAD";
-  const fallbackFile = opts.file ?? REPO_DECISIONS_REL;
-
-  const fail = (
-    code: AppendOnlyViolationCode,
-    message: string,
-    extra: Partial<AppendOnlyCheckResult> = {},
-  ): AppendOnlyCheckResult => ({
-    ok: false,
-    base,
-    file: extra.file ?? fallbackFile,
-    baseLines: extra.baseLines ?? 0,
-    headLines: extra.headLines ?? 0,
-    appendedLines: extra.appendedLines ?? 0,
-    ...extra,
-    violations: [{ code, message }],
-  });
-
-  if (!base.trim() || base.startsWith("-") || /[\0\r\n]/.test(base)) {
-    return fail("INVALID_BASE", `invalid base ref "${base}"`);
-  }
-
-  const rootRes = resolveGitRepoRoot(cwd);
-  if (!rootRes.ok) {
-    return fail("NOT_GIT_REPO", rootRes.error);
-  }
-
-  const fileRes = resolveRepoBoundedFile(rootRes.root, rootRes.rootReal, cwd, opts.file);
-  if (!fileRes.ok) {
-    return fail("INVALID_PATH", fileRes.error);
-  }
-
-  const rev = spawnSync("git", ["-C", rootRes.rootReal, "rev-parse", "--verify", "--quiet", `${base}^{commit}`], {
-    encoding: "utf-8",
-    timeout: GIT_TIMEOUT_MS,
-  });
-  const baseCommit = (rev.stdout || "").trim();
-  if (rev.status !== 0 || !baseCommit) {
-    return fail("INVALID_BASE", `base ref "${base}" does not resolve to a commit`, { file: fileRes.relPosix });
-  }
-
-  const baseFile = readBaseFileAtRef(rootRes.rootReal, baseCommit, fileRes.relPosix);
-  if (!baseFile.ok) {
-    return fail(baseFile.code, baseFile.error, { baseCommit, file: fileRes.relPosix });
-  }
-
-  if (!baseFile.exists && !fileRes.exists) {
-    return {
-      ok: true,
-      base,
-      baseCommit,
-      file: fileRes.relPosix,
-      baseLines: 0,
-      headLines: 0,
-      appendedLines: 0,
-      violations: [],
-    };
-  }
-
-  const basePhysical = splitPhysicalLines(baseFile.raw);
-  const baseNonEmpty = basePhysical.filter((l) => l.trim().length > 0);
-  const baseBlankCount = basePhysical.length - baseNonEmpty.length;
-  if (baseFile.exists && !fileRes.exists) {
-    if (baseNonEmpty.length === 0) {
-      return {
-        ok: true,
-        base,
-        baseCommit,
-        file: fileRes.relPosix,
-        baseLines: 0,
-        headLines: 0,
-        appendedLines: 0,
-        violations: [],
-      };
-    }
-    return fail(
-      "FILE_DELETED",
-      `${fileRes.relPosix} existed in ${base} with ${baseNonEmpty.length} line(s) and was deleted`,
-      { baseCommit, file: fileRes.relPosix, baseLines: baseNonEmpty.length },
-    );
-  }
-
-  const headRaw = readFileSync(fileRes.absPath, "utf-8");
-  const headLines = splitPhysicalLines(headRaw);
-
-  let bIdx = 0;
-  const matchedHead = new Set<number>();
-  for (let hIdx = 0; hIdx < headLines.length && bIdx < baseNonEmpty.length; hIdx++) {
-    if (headLines[hIdx] === baseNonEmpty[bIdx]) {
-      matchedHead.add(hIdx);
-      bIdx++;
-    }
-  }
-
-  const violations: AppendOnlyViolation[] = [];
-  if (bIdx < baseNonEmpty.length) {
-    violations.push(...classifyHistoricalViolations(baseNonEmpty, headLines, bIdx, base));
-  }
-
-  let preservedHistoricalBlanks = 0;
-  for (let hIdx = 0; hIdx < headLines.length; hIdx++) {
-    if (matchedHead.has(hIdx)) continue;
-    const line = headLines[hIdx]!;
-    if (line.trim().length === 0 && preservedHistoricalBlanks < baseBlankCount) {
-      preservedHistoricalBlanks++;
-      continue;
-    }
-    violations.push(...validateAppendedDecisionLine(line, hIdx + 1));
-  }
-
-  return {
-    ok: violations.length === 0,
-    base,
-    baseCommit,
-    file: fileRes.relPosix,
-    baseLines: baseNonEmpty.length,
-    headLines: headLines.length,
-    appendedLines: headLines.length - matchedHead.size - preservedHistoricalBlanks,
-    violations,
   };
 }

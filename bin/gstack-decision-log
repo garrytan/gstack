@@ -37,6 +37,8 @@ import {
   compact,
   type DecisionEvent,
 } from "../lib/gstack-decision";
+import { hasInjection } from "../lib/jsonl-store";
+import { scan } from "../lib/redact-engine";
 import {
   REPO_DECISIONS_REL,
   appendRepoEvents,
@@ -44,8 +46,10 @@ import {
   checkAppendOnly,
   initRepoDecisionStore,
   nextMonotonicIso,
-  readMaxEventTsMs,
+  readRepoLogState,
   resolveGitRepoRoot,
+  validateRepoEventsForAppend,
+  withRepoDecisionLock,
 } from "../lib/gstack-decision-repo";
 import { resolveSlug, gitBranch, flagValue } from "../lib/bin-context";
 
@@ -182,12 +186,15 @@ if (args.includes("--init-repo")) {
   }
   if (initRes.gitignored) {
     process.stderr.write(
-      "gstack-decision-log: note: .gstack/decisions.jsonl is matched by .gitignore; add '!.gstack/decisions.jsonl' to commit it\n",
+      "gstack-decision-log: note: .gstack/decisions.jsonl is currently untracked and ignored by Git; run 'git add -f -- .gstack/decisions.jsonl' once to track and commit it\n",
     );
   }
   console.log(`initialized: ${initRes.logPath}`);
   process.exit(0);
 }
+
+const GITIGNORED_NOTE =
+  "gstack-decision-log: note: .gstack/decisions.jsonl is currently untracked and ignored by Git; run 'git add -f -- .gstack/decisions.jsonl' once to track and commit it\n";
 
 /** Parse + validate a decision payload. Exits 1 (nothing persisted) when it's bad. */
 function validPayload(
@@ -219,30 +226,29 @@ function validPayload(
 function applyMonotonicRepoTs(
   parsed: { event: DecisionEvent; hasExplicitTs: boolean; hasExplicitDate: boolean },
   lastTsMs: number,
-): number {
+): { ok: true; tsMs: number } | { ok: false; error: string } {
   if (parsed.hasExplicitTs) {
     const explicitMs = Date.parse(parsed.event.ts ?? "");
     if (Number.isNaN(explicitMs)) {
-      process.stderr.write("gstack-decision-log: ts must be a valid ISO-8601 timestamp\n");
-      process.exit(1);
+      return { ok: false, error: "ts must be a valid ISO-8601 timestamp" };
     }
     if (lastTsMs > 0 && explicitMs <= lastTsMs) {
-      process.stderr.write(
-        "gstack-decision-log: explicit ts must be strictly later than the latest entry in .gstack/decisions.jsonl to preserve merge order\n",
-      );
-      process.exit(1);
+      return {
+        ok: false,
+        error: "explicit ts must be strictly later than the latest entry in .gstack/decisions.jsonl to preserve merge order",
+      };
     }
     // Canonicalize to fixed-width UTC milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ) so
     // gstack-jsonl-merge's raw string sort matches chronological instant order.
     const canonical = new Date(explicitMs).toISOString();
     parsed.event.ts = canonical;
     if (!parsed.hasExplicitDate) parsed.event.date = canonical;
-    return explicitMs;
+    return { ok: true, tsMs: explicitMs };
   }
   const iso = nextMonotonicIso(lastTsMs);
   parsed.event.ts = iso;
   if (!parsed.hasExplicitDate) parsed.event.date = iso;
-  return Date.parse(iso);
+  return { ok: true, tsMs: Date.parse(iso) };
 }
 
 function parseRefTarget(): { kind: "supersede" | "redact"; targetId: string } | undefined {
@@ -285,57 +291,93 @@ if (args.includes("--repo")) {
     process.exit(1);
   }
 
-  const existingLogCheck = assertNoSymlinkEscape(rootRes.rootReal, REPO_DECISIONS_REL, {
-    expectKind: "file",
-    allowMissing: true,
-  });
-  if (!existingLogCheck.ok) {
-    process.stderr.write(`gstack-decision-log: ${existingLogCheck.error}\n`);
-    process.exit(1);
-  }
-  let lastTsMs = existingLogCheck.exists ? readMaxEventTsMs(existingLogCheck.absPath) : 0;
-
   const ref = parseRefTarget();
   if (ref) {
-    // Validate replacement and ts ordering BEFORE initializing or writing anything.
-    const parsedReplacement = jsonArg ? validPayload(jsonArg, { stampTs: true }) : undefined;
-    if (parsedReplacement) {
-      lastTsMs = applyMonotonicRepoTs(parsedReplacement, lastTsMs);
-    }
-    const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
-    if (!initRes.ok) {
-      process.stderr.write(`gstack-decision-log: ${initRes.error}\n`);
+    if (hasInjection(ref.targetId)) {
+      process.stderr.write("gstack-decision-log: target decision id contains instruction-like content (injection), rejected\n");
       process.exit(1);
     }
-    const replacement = parsedReplacement ? { ...parsedReplacement.event, supersedes: ref.targetId } : undefined;
-    const refIso = nextMonotonicIso(lastTsMs);
-    const refEvent = makeRefEvent(ref.kind, ref.targetId, { source: "agent", date: refIso, ts: refIso });
-    appendRepoEvents(initRes.repoRoot, replacement ? [replacement, refEvent] : [refEvent]);
-    if (ref.kind === "redact") {
+    const targetScan = scan(ref.targetId);
+    if (targetScan.counts.HIGH > 0 || targetScan.counts.MEDIUM > 0) {
       process.stderr.write(
-        "gstack-decision-log: note: --repo --redact hides this decision from reads; the original line remains in .gstack/decisions.jsonl and Git history until history is rewritten\n",
+        `gstack-decision-log: target decision id contains sensitive/secret content (HIGH=${targetScan.counts.HIGH}, MEDIUM=${targetScan.counts.MEDIUM}), rejected\n`,
       );
+      process.exit(1);
     }
-    console.log(replacement ? `${ref.kind}: ${ref.targetId} -> ${replacement.id}` : `${ref.kind}: ${ref.targetId}`);
-    process.exit(0);
-  }
-
-  if (!jsonArg) {
+  } else if (!jsonArg) {
     process.stderr.write(
       "gstack-decision-log: provide a JSON decision, or --supersede/--redact <id>, with --repo\n",
     );
     process.exit(1);
   }
-  // Validate payload and ts ordering BEFORE initializing or creating any repo files.
-  const parsed = validPayload(jsonArg, { stampTs: true });
-  applyMonotonicRepoTs(parsed, lastTsMs);
-  const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
-  if (!initRes.ok) {
-    process.stderr.write(`gstack-decision-log: ${initRes.error}\n`);
+
+  // Validate JSON payload before acquiring the lock or creating any repo files.
+  const parsedPayload = jsonArg ? validPayload(jsonArg, { stampTs: true }) : undefined;
+
+  let writeResult:
+    | { ok: true; outputLine: string; gitignored: boolean; isRedact: boolean }
+    | { ok: false; error: string };
+  try {
+    writeResult = withRepoDecisionLock(rootRes.rootReal, () => {
+      const existingLogCheck = assertNoSymlinkEscape(rootRes.rootReal, REPO_DECISIONS_REL, {
+        expectKind: "file",
+        allowMissing: true,
+      });
+      if (!existingLogCheck.ok) return { ok: false, error: existingLogCheck.error };
+
+      const logState = existingLogCheck.exists
+        ? readRepoLogState(existingLogCheck.absPath)
+        : { maxTsMs: 0, existingIds: new Set<string>() };
+      let lastTsMs = logState.maxTsMs;
+
+      let eventsToWrite: DecisionEvent[];
+      let outputLine: string;
+      if (ref) {
+        if (parsedPayload) {
+          const tsRes = applyMonotonicRepoTs(parsedPayload, lastTsMs);
+          if (!tsRes.ok) return { ok: false, error: tsRes.error };
+          lastTsMs = tsRes.tsMs;
+        }
+        const replacement = parsedPayload ? { ...parsedPayload.event, supersedes: ref.targetId } : undefined;
+        const refIso = nextMonotonicIso(lastTsMs);
+        const refEvent = makeRefEvent(ref.kind, ref.targetId, { source: "agent", date: refIso, ts: refIso });
+        eventsToWrite = replacement ? [replacement, refEvent] : [refEvent];
+        outputLine = replacement ? `${ref.kind}: ${ref.targetId} -> ${replacement.id}` : `${ref.kind}: ${ref.targetId}`;
+      } else {
+        const tsRes = applyMonotonicRepoTs(parsedPayload!, lastTsMs);
+        if (!tsRes.ok) return { ok: false, error: tsRes.error };
+        eventsToWrite = [parsedPayload!.event];
+        outputLine = parsedPayload!.event.id;
+      }
+
+      // Screen EVERY completed serialized event (raw line, keys, values, duplicate id) BEFORE initializing or writing.
+      const batchCheck = validateRepoEventsForAppend(eventsToWrite, logState.existingIds);
+      if (!batchCheck.ok) return { ok: false, error: batchCheck.error };
+
+      const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
+      if (!initRes.ok) return { ok: false, error: initRes.error };
+
+      appendRepoEvents(initRes.repoRoot, eventsToWrite);
+      return { ok: true, outputLine, gitignored: initRes.gitignored, isRedact: ref?.kind === "redact" };
+    });
+  } catch (err) {
+    process.stderr.write(`gstack-decision-log: ${(err as Error).message}\n`);
     process.exit(1);
   }
-  appendRepoEvents(initRes.repoRoot, [parsed.event]);
-  console.log(parsed.event.id);
+
+  if (!writeResult.ok) {
+    process.stderr.write(`gstack-decision-log: ${writeResult.error}\n`);
+    process.exit(1);
+  }
+  if (writeResult.isRedact) {
+    process.stderr.write(
+      "gstack-decision-log: note: --repo --redact hides this decision from reads; the original line remains in .gstack/decisions.jsonl and Git history until history is rewritten\n",
+    );
+  }
+  if (writeResult.gitignored) {
+    process.stderr.write(GITIGNORED_NOTE);
+  }
+  console.log(writeResult.outputLine);
   process.exit(0);
 }
 

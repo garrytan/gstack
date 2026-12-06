@@ -133,15 +133,28 @@ export function validateDecide(input: Partial<DecisionEvent>, opts: { stampTs?: 
   if (input.date !== undefined && (typeof input.date !== "string" || !input.date.trim())) {
     return { ok: false, error: "date must be a nonempty string" };
   }
-  for (const field of ["rationale", "alternatives_considered", "branch", "issue", "session", "id"] as const) {
+  if (input.id !== undefined && (typeof input.id !== "string" || !input.id.trim())) {
+    return { ok: false, error: "id must be a nonempty string" };
+  }
+  for (const field of ["rationale", "alternatives_considered", "branch", "issue", "session"] as const) {
     if (input[field] !== undefined && typeof input[field] !== "string") {
       return { ok: false, error: `${field} must be a string` };
     }
   }
 
-  // Scan ALL stored free-text — incl. branch/issue/session, which are surfaced (and emitted raw
-  // via --json), so they must not carry secrets or injection either (Codex finding).
-  const freeText = [input.decision, input.rationale, input.alternatives_considered, input.branch, input.issue, input.session]
+  // Scan ALL stored string fields — incl. id/date/ts/branch/issue/session, which are
+  // persisted and emitted raw via --json, so they must not carry secrets or injection.
+  const freeText = [
+    input.id,
+    input.decision,
+    input.rationale,
+    input.alternatives_considered,
+    input.branch,
+    input.issue,
+    input.date,
+    input.ts,
+    input.session,
+  ]
     .filter((s): s is string => typeof s === "string")
     .join("\n");
 
@@ -208,7 +221,7 @@ export function makeRefEvent(
 }
 
 function eventOrderKey(e: DecisionEvent): string {
-  return e.date || e.ts || "";
+  return e.ts || e.date || "";
 }
 
 /**
@@ -363,9 +376,37 @@ export function compact(paths: DecisionPaths): CompactResult {
     const events = readEvents(paths);
     const active = computeActive(events);
     const activeIds = new Set(active.map((d) => d.id));
+    const localDecideIds = new Set(events.filter((e) => e.kind === "decide").map((e) => e.id));
     const redactedIds = new Set(
       events.filter((e) => e.kind === "redact" && e.supersedes).map((e) => e.supersedes as string),
     );
+    // Preserve minimal local redact/supersede tombstones targeting decisions outside the
+    // local log (e.g., repo-committed .gstack/decisions.jsonl) so compact() does not
+    // resurrect a locally redacted or superseded repo decision.
+    const externalRefs: DecisionEvent[] = [];
+    const seenExternalRefs = new Set<string>();
+    for (const e of events) {
+      if (
+        (e.kind === "redact" || e.kind === "supersede") &&
+        typeof e.supersedes === "string" &&
+        e.supersedes.length > 0 &&
+        !localDecideIds.has(e.supersedes)
+      ) {
+        const key = `${e.kind}:${e.supersedes}`;
+        if (seenExternalRefs.has(key)) continue;
+        seenExternalRefs.add(key);
+        externalRefs.push({
+          id: e.id,
+          kind: e.kind,
+          supersedes: e.supersedes,
+          scope: "repo",
+          date: e.date,
+          ...(e.ts !== undefined ? { ts: e.ts } : {}),
+          source: e.source,
+        });
+      }
+    }
+    const expungedLocalCount = [...redactedIds].filter((id) => localDecideIds.has(id)).length;
     // Superseded = a decide that's neither active nor redacted. Archive these for history.
     const superseded = events.filter(
       (e): e is DecisionEvent => e.kind === "decide" && !activeIds.has(e.id) && !redactedIds.has(e.id),
@@ -384,10 +425,11 @@ export function compact(paths: DecisionPaths): CompactResult {
       appendFileSync(paths.archive, superseded.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf-8");
     }
 
-    atomicWriteSync(paths.log, active.map((d) => JSON.stringify(d)).join("\n") + (active.length ? "\n" : ""));
+    const kept: DecisionEvent[] = [...active, ...externalRefs];
+    atomicWriteSync(paths.log, kept.map((d) => JSON.stringify(d)).join("\n") + (kept.length ? "\n" : ""));
     writeSnapshot(paths, active);
 
-    return { activeCount: active.length, archivedCount: superseded.length, expungedCount: redactedIds.size };
+    return { activeCount: active.length, archivedCount: superseded.length, expungedCount: expungedLocalCount };
   } finally {
     closeSync(lockFd);
     try {
