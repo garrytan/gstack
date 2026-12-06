@@ -1,0 +1,86 @@
+# Copy to .github/workflows/port-pr-gate.yml
+# Trusted half of the /port base-branch gate: the gap ratchet. It fails a change to the
+# base branch that adds a call the port refuses, weakens the reviewed baseline, or leaves
+# a stale baseline row. It runs on pull_request_target (read-only, no secrets), on push to
+# the base branch (compared with the commit before the push, which catches two pull
+# requests that each passed alone), and on merge_group.
+# The scanner (commands.gap_cmd) and its setup come from the BASE commit and run in a
+# checkout of the base commit; the candidate commit is passed to it as data only.
+# The candidate half (product parity) lives in port-pr-candidate.yml; require both check names.
+# Protect .github/workflows/port-*, .gstack/** and the baseline file with CODEOWNERS or a ruleset.
+name: Port Gap Gate
+
+on:
+  pull_request_target:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-gap-gate-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  port-gap-gate:
+    name: Port gap ratchet (base-trusted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the trusted commit only (never execute PR code here)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.base_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the candidate commit as data only
+        if: ${{ github.event.pull_request.number }}
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Run the gap ratchet
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request_target) set -- --base "origin/${PR_BASE_REF}" --head "${PR_HEAD_SHA}" ;;
+            merge_group) set -- --base "${QUEUE_BASE}" --override-base --head "${QUEUE_HEAD}" ;;
+            *) set -- --base "${PUSH_BEFORE}" --override-base --head "${THIS_SHA}" ;;
+          esac
+          if [ "$EVENT_NAME" = "push" ] && [ -z "$(printf '%s' "$PUSH_BEFORE" | tr -d 0)" ]; then
+            echo "New branch: there is no earlier commit to compare with."
+            exit 0
+          fi
+          if [ -n "$PR_LABELS" ]; then set -- "$@" --label "$PR_LABELS"; fi
+          "$RUNNER_TEMP/gstack/bin/gstack-port" gaps --ci "$@" --allow-repo-commands --public-safe

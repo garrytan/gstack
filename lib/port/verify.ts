@@ -1,0 +1,390 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { expandSpecEnv } from './cmd-vars';
+import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
+import { createPrivateWorktree, matchesAnyGlob, runGit } from './git';
+import { classifyDiffEntry, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
+import {
+  PortError,
+  type CommandSpec,
+  type GitDiffEntry,
+  type LoadedPortConfig,
+  type PlanResult,
+  type PlanVerifySummary,
+  type SliceSpec,
+} from './types';
+import {
+  applyPlanHints,
+  buildWorkSlices,
+  bundleOf,
+  dragLaterParts,
+  placeAtFront,
+  rebuildPlanSlices,
+  sliceLines,
+  spillOverflow,
+  type PathLineInfo,
+  type VerifyItem,
+  type WorkSlice,
+} from './verify-items';
+
+const MAX_PULL_ROUNDS = 4;
+const DEFAULT_MAX_RUNS = 400;
+const PATH_RE = /(?:[A-Za-z0-9_@.+~-]+\/)*[A-Za-z0-9_@.+~-]+\.[A-Za-z0-9_]+/g;
+const QUOTED_RE = /['"`]([^'"`\s]{2,200})['"`]/g;
+
+export interface PlanPostContext {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  mergeBase: string;
+  trunkSha: string;
+  diffEntries: readonly GitDiffEntry[];
+  cutMode: SliceSpec['cut_mode'];
+}
+
+export interface VerifyPlanOpts {
+  verify: boolean;
+  allowRepoCommands: boolean;
+  maxOutputBytes: number;
+  maxRuns?: number;
+  onProgress?: (plan: PlanResult) => void;
+  log?: (line: string) => void;
+}
+
+interface CheckOutcome {
+  ok: boolean;
+  stage: 'verify' | 'smoke';
+  output: string;
+  redactedTail: string;
+  tree: string;
+}
+
+interface Ctx {
+  post: PlanPostContext;
+  opts: VerifyPlanOpts;
+  wt: string;
+  cap: number;
+  work: WorkSlice[];
+  lastTree: string;
+  known: Set<string>;
+  summary: PlanVerifySummary;
+  unrepaired: VerifyItem[];
+  lastDiagnostics: string;
+  setupSig: string | null;
+  plan: PlanResult;
+}
+
+export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_count_mode']): Map<string, PathLineInfo> {
+  const info = new Map<string, PathLineInfo>();
+  for (const entry of post.diffEntries) {
+    const c = classifyDiffEntry(entry, post.loaded.config.paths, lineMode);
+    info.set(entry.path, { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: c.countedSource ? 0 : c.lines, strict: c.strict, strictReasons: c.strictReasons });
+  }
+  return info;
+}
+
+/** Finds repository paths named in tool output (`src/a.ts(3,1)`, `--> src/a.rs:3:1`, absolute stack frames). */
+export function parseDiagnosticPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  const text = output.split(worktreeDir + '/').join('');
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
+    for (const m of line.matchAll(PATH_RE)) {
+      const candidate = m[0].replace(/^\.\//, '');
+      if (!known.has(candidate) && !(candidate.includes('/') && fs.existsSync(path.join(worktreeDir, candidate)))) continue;
+      const lines = found.get(candidate) ?? [];
+      if (lines.length < 20) lines.push(line);
+      found.set(candidate, lines);
+    }
+  }
+  return found;
+}
+
+function stripExt(p: string): string {
+  return p.replace(/\.[A-Za-z0-9_]+$/, '');
+}
+
+/** Module-style specifiers quoted in a failing file's diagnostics, resolved against that file's directory. */
+export function referencedPaths(failingPath: string, lines: readonly string[], candidates: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const line of lines) {
+    for (const m of line.matchAll(QUOTED_RE)) {
+      const spec = m[1]!;
+      if (!spec.includes('/')) continue;
+      const resolved = spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(failingPath), spec)) : spec.replace(/^[@~]\//, '');
+      const want = stripExt(resolved);
+      for (const cand of candidates) {
+        const have = stripExt(cand);
+        if (cand !== failingPath && (have === want || have.endsWith('/' + want))) out.add(cand);
+      }
+    }
+  }
+  return [...out];
+}
+
+function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string): string {
+  const res = runGit(ctx.wt, args, { timeout: 300_000, input });
+  if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not build the slice checkout (git ' + args.slice(0, 3).join(' ') + '): ' + res.stderr.trim().slice(0, 400));
+  return res.stdout.trim();
+}
+
+function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): string {
+  git(ctx, ['read-tree', '--reset', '-u', prevTree]);
+  const files = items.filter((it) => it.kind === 'file').map((it) => it.path);
+  for (let i = 0; i < files.length; i += 200) git(ctx, ['--literal-pathspecs', 'checkout', ctx.post.trunkSha, '--', ...files.slice(i, i + 200)]);
+  const deletes = items.filter((it) => it.kind === 'delete').map((it) => it.path);
+  for (let i = 0; i < deletes.length; i += 200) git(ctx, ['--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--', ...deletes.slice(i, i + 200)]);
+  const parts = items.filter((it) => it.kind === 'part').sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index);
+  for (const it of parts) {
+    const res = runGit(ctx.wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
+    if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'file part ' + it.key + ' does not apply in this order: ' + res.stderr.trim().slice(0, 300));
+  }
+  return git(ctx, ['write-tree']);
+}
+
+async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string, tmp: string): Promise<AdapterRunResult> {
+  const vars = { worktree: ctx.wt, slice: label, tmp };
+  const res = await runAdapterCommand({
+    name,
+    spec,
+    cwd: ctx.wt,
+    allowRepoCommands: ctx.opts.allowRepoCommands,
+    configProvenance: ctx.post.loaded.trust === 'base' ? 'base' : 'candidate',
+    vars,
+    extraEnv: expandSpecEnv(spec, vars),
+    envPassthrough: ctx.post.loaded.config.commands?.env_passthrough,
+    timeoutMs: ctx.post.loaded.config.commands?.timeout_ms,
+    maxOutputBytes: ctx.opts.maxOutputBytes,
+  });
+  if (res.outputCapExceeded) throw new PortError('PORT_ADAPTER_OUTPUT_CAP', name + ' exceeded commands.max_output_bytes (' + ctx.opts.maxOutputBytes + ')');
+  if (res.timedOut) throw new PortError('PORT_ADAPTER_TIMEOUT', name + ' timed out after ' + res.durationMs + 'ms');
+  return res;
+}
+
+function failsInScope(ctx: Ctx, output: string): boolean {
+  if ((ctx.post.loaded.config.commands?.verify_scope ?? 'all') === 'all') return true;
+  const diag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
+  if (diag.size === 0) return true;
+  return [...diag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths));
+}
+
+async function check(ctx: Ctx, label: string, prevTree: string, items: readonly VerifyItem[]): Promise<CheckOutcome> {
+  const commands = ctx.post.loaded.config.commands!;
+  if (ctx.summary.runs >= (ctx.opts.maxRuns ?? DEFAULT_MAX_RUNS)) {
+    throw new PortError('PORT_SLICE_VERIFY_FAILED', 'stopped after ' + ctx.summary.runs + ' verify runs (--max-verify-runs); the slices verified so far are kept', { gateResult: snapshot(ctx) });
+  }
+  ctx.summary.runs += 1;
+  const tree = materialize(ctx, prevTree, items);
+  const lockGlobs = ctx.post.loaded.config.paths.lockfile_globs ?? DEFAULT_LOCKFILE_GLOBS;
+  const applied = [...ctx.work.filter((s) => s.tree).flatMap((s) => s.items), ...items];
+  const sig = applied.filter((it) => matchesAnyGlob(it.path, lockGlobs)).map((it) => it.key).sort().join('\n');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-')));
+  try {
+    if (commands.setup_cmd && sig !== ctx.setupSig) {
+      assertAdapterSucceeded('commands.setup_cmd', await runStage(ctx, 'commands.setup_cmd', commands.setup_cmd, label, tmp), ctx.opts.maxOutputBytes);
+      ctx.setupSig = sig;
+    }
+    const stages: Array<['verify' | 'smoke', CommandSpec | undefined]> = [['verify', commands.verify_cmd], ['smoke', commands.smoke_cmd]];
+    for (const [stage, spec] of stages) {
+      if (!spec) continue;
+      const res = await runStage(ctx, 'commands.' + stage + '_cmd', spec, label, tmp);
+      if (res.exitCode === 0 && !res.signalCode) continue;
+      const output = res.stdoutRaw.toString('utf8') + '\n' + res.stderrRaw.toString('utf8');
+      if (stage === 'verify' && !failsInScope(ctx, output)) continue;
+      const redactedTail = clipRedactedTail((res.stdoutRedacted + '\n' + res.stderrRedacted).trim(), 1500);
+      ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' ' + stage + '=fail exit=' + (res.exitCode ?? res.signalCode));
+      return { ok: false, stage, output, redactedTail, tree };
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' pass (' + items.length + ' items, ' + sliceLines(items) + ' lines)');
+  return { ok: true, stage: 'verify', output: '', redactedTail: '', tree };
+}
+
+function snapshot(ctx: Ctx): PlanResult {
+  const work = ctx.unrepaired.length > 0 ? [...ctx.work, { origin: null, strict: false, items: ctx.unrepaired }] : ctx.work;
+  const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha });
+  const verified = slices.filter((s) => s.verification === 'verified').length;
+  const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length };
+  if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
+  return { ...ctx.plan, slices, plan_status: verified === slices.length && slices.length > 0 ? 'verified' : 'draft', verify: summary };
+}
+
+interface PullPlan {
+  pulls: VerifyItem[];
+  rescued: Set<string>;
+  jumps: Map<string, number>;
+}
+
+function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<string, string[]>, banned: ReadonlySet<VerifyItem>, allowPulls: boolean): PullPlan {
+  const pending = new Map<string, { item: VerifyItem; at: number }>();
+  for (let i = index + 1; i < ctx.work.length; i += 1) {
+    for (const it of ctx.work[i]!.items) {
+      const prev = pending.get(it.path);
+      if (!prev || (it.kind === 'part' && prev.item.kind === 'part' && it.part!.part_index < prev.item.part!.part_index)) pending.set(it.path, { item: it, at: i });
+    }
+  }
+  const out: PullPlan = { pulls: [], rescued: new Set(), jumps: new Map() };
+  let room = ctx.cap - sliceLines(ws.items);
+  const tryPull = (failing: string, target: { item: VerifyItem; at: number } | undefined): void => {
+    if (!target) return;
+    const group = bundleOf(ctx.work[target.at]!, [target.item]).filter((it) => it === target.item || it.group === target.item.group);
+    const cost = sliceLines(group.filter((it) => !out.pulls.includes(it)));
+    const usable = allowPulls && group.every((it) => !banned.has(it) && it.strict === ws.strict) && cost <= room;
+    if (!usable) {
+      if (ws.items.some((it) => it.path === failing)) out.jumps.set(failing, target.at);
+      return;
+    }
+    for (const it of group) if (!out.pulls.includes(it)) out.pulls.push(it);
+    room -= cost;
+    out.rescued.add(failing);
+  };
+  const pendingPaths = [...pending.keys()];
+  for (const [failing, lines] of diag) {
+    if (pending.has(failing)) tryPull(failing, pending.get(failing));
+    else if (ws.items.some((it) => it.path === failing)) tryPull(failing, pending.get(referencedPaths(failing, lines, pendingPaths)[0] ?? ''));
+  }
+  return out;
+}
+
+async function bisectCulprit(ctx: Ctx, label: string, prevTree: string, ws: WorkSlice, knownPass: number): Promise<{ culprit: VerifyItem; knownPass: number }> {
+  let lo = Math.min(knownPass, ws.items.length - 1);
+  let hi = ws.items.length;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if ((await check(ctx, label + ' bisect ' + mid + '/' + ws.items.length, prevTree, ws.items.slice(0, mid))).ok) lo = mid;
+    else hi = mid;
+  }
+  return { culprit: ws.items[hi - 1]!, knownPass: lo };
+}
+
+function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly VerifyItem[], jumps: ReadonlyMap<string, number>, reason: string, action: 'defer' | 'bisect_defer'): void {
+  const moving = bundleOf(ws, seeds);
+  const pendingExists = ctx.work.slice(index + 1).some((s) => s.items.length > 0);
+  ws.items = ws.items.filter((it) => !moving.includes(it));
+  ctx.summary.repairs.push({ slice: 'slice-' + String(index + 1).padStart(2, '0'), action, items: moving.map((it) => it.key).slice(0, 40), reason });
+  if (!pendingExists) {
+    const dead = moving.filter((it) => it.terminal);
+    ctx.unrepaired.push(...dead);
+    const retry = moving.filter((it) => !it.terminal);
+    for (const it of retry) it.terminal = true;
+    placeAtFront(ctx.work, ctx.work.length, retry);
+    return;
+  }
+  let target = index + 1;
+  for (const it of moving) {
+    const backoff = index + 2 ** Math.min(it.deferrals, 5);
+    target = Math.max(target, jumps.get(it.path) ?? backoff);
+    it.deferrals += 1;
+  }
+  target = Math.min(target, ctx.work.length);
+  const dragged = dragLaterParts(ctx.work, moving, index + 1, target);
+  placeAtFront(ctx.work, target, [...moving, ...dragged]);
+}
+
+async function settleSlice(ctx: Ctx, index: number): Promise<void> {
+  const ws = ctx.work[index]!;
+  const label = 'slice-' + String(index + 1).padStart(2, '0');
+  const pulled = new Set<VerifyItem>();
+  const banned = new Set<VerifyItem>();
+  let knownPass = 0;
+  let pullRounds = 0;
+  while (ws.items.length > 0) {
+    const out = await check(ctx, label, ctx.lastTree, ws.items);
+    if (out.ok) {
+      ws.tree = out.tree;
+      ctx.lastTree = out.tree;
+      return;
+    }
+    ctx.lastDiagnostics = out.stage + '_cmd failed: ' + out.redactedTail;
+    const diag = parseDiagnosticPaths(out.output, ctx.wt, ctx.known);
+    const pullPlan = planPulls(ctx, index, ws, diag, banned, pullRounds < MAX_PULL_ROUNDS);
+    let drops = ws.items.filter((it) => diag.has(it.path) && !pullPlan.rescued.has(it.path));
+    let action: 'defer' | 'bisect_defer' = 'defer';
+    if (pullPlan.pulls.length === 0 && drops.length === 0) {
+      const found = await bisectCulprit(ctx, label, ctx.lastTree, ws, knownPass);
+      drops = [found.culprit];
+      knownPass = found.knownPass;
+      action = 'bisect_defer';
+    }
+    if (pullPlan.pulls.length > 0) {
+      pullRounds += 1;
+      for (const s of ctx.work.slice(index + 1)) s.items = s.items.filter((it) => !pullPlan.pulls.includes(it));
+      ws.items.push(...pullPlan.pulls);
+      for (const it of pullPlan.pulls) pulled.add(it);
+      ctx.summary.repairs.push({ slice: label, action: 'pull', items: pullPlan.pulls.map((it) => it.key).slice(0, 40), reason: out.stage + ' failed in ' + [...pullPlan.rescued].slice(0, 5).join(', ') });
+    }
+    if (drops.length > 0) {
+      const firstDrop = Math.min(...drops.map((it) => ws.items.indexOf(it)));
+      knownPass = Math.min(knownPass, Math.max(0, firstDrop));
+      for (const it of bundleOf(ws, drops)) if (pulled.has(it)) banned.add(it);
+      deferItems(ctx, index, ws, drops, pullPlan.jumps, out.stage + ' failed in ' + [...new Set(drops.map((it) => it.path))].slice(0, 5).join(', '), action);
+    }
+  }
+}
+
+async function runLoop(ctx: Ctx): Promise<void> {
+  let resumed = 0;
+  for (const ws of ctx.work) {
+    if (!ws.tree || materialize(ctx, ctx.lastTree, ws.items) !== ws.tree) break;
+    ctx.lastTree = ws.tree;
+    resumed += 1;
+  }
+  ctx.work.forEach((ws, i) => {
+    if (i >= resumed) delete ws.tree;
+  });
+  if (resumed === 0) {
+    const base = await check(ctx, 'merge-base', ctx.lastTree, []);
+    if (!base.ok) throw new PortError('PORT_ADAPTER_FAILED', 'commands.' + base.stage + '_cmd already fails on the merge base before any slice lands, so no slice can be judged: ' + base.redactedTail);
+  } else {
+    ctx.opts.log?.('verify: resumed ' + resumed + ' already verified slice(s)');
+  }
+  for (let i = resumed; i < ctx.work.length; i += 1) {
+    if (ctx.work[i]!.items.length === 0) continue;
+    await settleSlice(ctx, i);
+    spillOverflow(ctx.work, i + 1, ctx.cap);
+    ctx.opts.onProgress?.(snapshot(ctx));
+  }
+}
+
+/** Applies plan hints, then (with opts.verify) proves each slice in order and repairs the plan by moving work between slices. */
+export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, opts: VerifyPlanOpts): Promise<PlanResult> {
+  const commands = post.loaded.config.commands;
+  if (opts.verify && !commands?.verify_cmd) throw new PortError('PORT_CONFIG_INVALID', 'plan --verify needs commands.verify_cmd in .gstack/port.json');
+  const hints = post.loaded.config.plan_hints;
+  if (!opts.verify && !hints) return plan;
+  const cap = plan.cap_source_lines;
+  const work = buildWorkSlices(plan, pathLineInfo(post, plan.line_count_mode));
+  const hintNotes = applyPlanHints(work, hints, cap);
+  const rebuild = { cutMode: post.cutMode, mergeBase: post.mergeBase, trunkSha: post.trunkSha };
+  if (!opts.verify) {
+    const slices = rebuildPlanSlices(work, rebuild);
+    return { ...plan, slices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
+  }
+  const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-wt-')));
+  const handle = createPrivateWorktree(post.repoRoot, wtParent, post.mergeBase, 'verify');
+  const unhook = registerCleanupHook(handle.cleanup);
+  const ctx: Ctx = {
+    post, opts, wt: handle.worktreeDir, cap, work, plan,
+    lastTree: '',
+    known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
+    summary: { runs: 0, verified_slices: 0, total_slices: work.length, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', repairs: [], hint_notes: hintNotes },
+    unrepaired: [],
+    lastDiagnostics: '',
+    setupSig: null,
+  };
+  try {
+    ctx.lastTree = git(ctx, ['rev-parse', post.mergeBase + '^{tree}']);
+    await runLoop(ctx);
+  } finally {
+    unhook();
+    handle.cleanup();
+    fs.rmSync(wtParent, { recursive: true, force: true });
+  }
+  const result = snapshot(ctx);
+  if (ctx.unrepaired.length > 0) {
+    throw new PortError('PORT_SLICE_VERIFY_FAILED', ctx.unrepaired.length + ' item(s) pass verification in no order under cap ' + cap + ': ' + ctx.unrepaired.slice(0, 8).map((it) => it.key).join(', '), { gateResult: result });
+  }
+  return result;
+}

@@ -73,6 +73,47 @@ function configSchema(): Record<string, unknown> {
           max_output_bytes: { type: 'integer', minimum: 1024, maximum: HARD_MAX_OUTPUT_BYTES },
           timeout_ms: { type: 'integer', minimum: 1 },
           build_cache_env: { type: 'object', additionalProperties: { type: 'string' } },
+          verify_cmd: { $ref: '#/$defs/commandSpec' },
+          smoke_cmd: { $ref: '#/$defs/commandSpec' },
+          verify_scope: { enum: ['all', 'port_paths'] },
+        },
+      },
+      plan_hints: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          co_land: { type: 'array', items: { type: 'array', minItems: 2, items: { type: 'string', minLength: 1 } } },
+          land_after: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['path', 'after'],
+              properties: { path: { type: 'string', minLength: 1 }, after: { type: 'string', minLength: 1 } },
+            },
+          },
+        },
+      },
+      parity: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          arm_cmd: { $ref: '#/$defs/commandSpec' },
+          cases_file: { type: 'string', minLength: 1 },
+          line_endings: { enum: ['exact', 'lf'] },
+          expiry_warn_days: { type: 'integer', minimum: 1 },
+          refusal_pattern: { type: 'string', minLength: 1 },
+          tolerances: { type: 'array', items: { type: 'object' } },
+        },
+      },
+      gaps: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          baseline_file: { type: 'string', minLength: 1 },
+          accept_new_rows: { enum: ['never', 'label', 'codeowners'] },
+          accept_known_gap_rows: { enum: ['never', 'label', 'codeowners'] },
+          accept_label: { type: 'string', minLength: 1 },
         },
       },
       audit: {

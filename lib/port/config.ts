@@ -33,6 +33,7 @@ import {
   type PortCommandsConfig,
   type PortConfig,
   type PortGapsConfig,
+  type PortPlanHints,
   type PortLimitsConfig,
   type PortParityConfig,
   type PortPathsConfig,
@@ -46,7 +47,7 @@ export const DEFAULT_CONFIG_REL_PATH = '.gstack/port.json';
 
 const TOP_KEYS = new Set([
   'schema_version', 'base_branch', 'trunk_branch', 'paths', 'limits', 'arms',
-  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps',
+  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps', 'plan_hints',
 ]);
 const PATHS_KEYS = new Set([
   'port_paths', 'port_named_globs', 'shared_paths', 'test_globs',
@@ -61,6 +62,7 @@ const MEMBER_KEYS = new Set(['id', 'paths', 'depends_on', 'parity_files', 'stric
 const COMMANDS_KEYS = new Set([
   'setup_cmd', 'build_cmd', 'deps_cmd', 'parity_test_cmd', 'gap_cmd',
   'mutants_cmd', 'env_passthrough', 'max_output_bytes', 'timeout_ms', 'build_cache_env',
+  'verify_cmd', 'smoke_cmd', 'verify_scope',
 ]);
 const CMD_SPEC_KEYS = new Set(['argv', 'cwd', 'timeout_ms', 'env', 'bun_config']);
 const AUDIT_KEYS = new Set(['mutants_file', 'timeout_ms', 'build_cache_env', 'arm_env_var']);
@@ -262,10 +264,40 @@ function validateCommands(raw: unknown, source: string): PortCommandsConfig {
   if (obj.parity_test_cmd !== undefined) out.parity_test_cmd = validateCommandSpec(obj.parity_test_cmd, '/commands/parity_test_cmd', source);
   if (obj.gap_cmd !== undefined) out.gap_cmd = validateCommandSpec(obj.gap_cmd, '/commands/gap_cmd', source);
   if (obj.mutants_cmd !== undefined) out.mutants_cmd = validateCommandSpec(obj.mutants_cmd, '/commands/mutants_cmd', source);
+  if (obj.verify_cmd !== undefined) out.verify_cmd = validateCommandSpec(obj.verify_cmd, '/commands/verify_cmd', source);
+  if (obj.smoke_cmd !== undefined) out.smoke_cmd = validateCommandSpec(obj.smoke_cmd, '/commands/smoke_cmd', source);
+  if (obj.verify_scope !== undefined) {
+    if (obj.verify_scope !== 'all' && obj.verify_scope !== 'port_paths') cfgInvalid('/commands/verify_scope', 'must be "all" or "port_paths"', source);
+    out.verify_scope = obj.verify_scope;
+  }
   if (obj.env_passthrough !== undefined) out.env_passthrough = asStringArray(obj.env_passthrough, '/commands/env_passthrough', source);
   if (obj.max_output_bytes !== undefined) out.max_output_bytes = asPosInt(obj.max_output_bytes, '/commands/max_output_bytes', source, HARD_MAX_OUTPUT_BYTES);
   if (obj.timeout_ms !== undefined) out.timeout_ms = asPosInt(obj.timeout_ms, '/commands/timeout_ms', source, 86_400_000);
   if (obj.build_cache_env !== undefined) out.build_cache_env = asStringRecord(obj.build_cache_env, '/commands/build_cache_env', source);
+  return out;
+}
+
+function validatePlanHints(raw: unknown, source: string): PortPlanHints {
+  const obj = asObject(raw, '/plan_hints', source);
+  assertAllowedKeys(obj, new Set(['co_land', 'land_after']), '/plan_hints', source);
+  const out: PortPlanHints = {};
+  if (obj.co_land !== undefined) {
+    if (!Array.isArray(obj.co_land)) cfgInvalid('/plan_hints/co_land', 'must be an array of path groups', source);
+    out.co_land = (obj.co_land as unknown[]).map((group, i) => {
+      const paths = asGlobArray(group, '/plan_hints/co_land/' + i, source, true);
+      if (paths.length < 2) cfgInvalid('/plan_hints/co_land/' + i, 'needs at least two paths or globs that must land together', source);
+      return paths;
+    });
+  }
+  if (obj.land_after !== undefined) {
+    if (!Array.isArray(obj.land_after)) cfgInvalid('/plan_hints/land_after', 'must be an array of { path, after }', source);
+    out.land_after = (obj.land_after as unknown[]).map((rule, i) => {
+      const at = '/plan_hints/land_after/' + i;
+      const r = asObject(rule, at, source);
+      assertAllowedKeys(r, new Set(['path', 'after']), at, source);
+      return { path: asGlobArray([r.path], at + '/path', source, true)[0]!, after: asGlobArray([r.after], at + '/after', source, true)[0]! };
+    });
+  }
   return out;
 }
 
@@ -317,6 +349,7 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
     }
     out.parity = parsed;
   }
+  if (obj.plan_hints !== undefined) out.plan_hints = validatePlanHints(obj.plan_hints, source);
   if (obj.gaps !== undefined) {
     const ga = asObject(obj.gaps, '/gaps', source);
     assertAllowedKeys(ga, GAPS_KEYS, '/gaps', source);

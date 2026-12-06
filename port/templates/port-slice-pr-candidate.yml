@@ -1,0 +1,66 @@
+# Copy to .github/workflows/port-slice-pr-candidate.yml
+# Candidate half of the /port slice gate. It runs on pull_request only: unprivileged,
+# read-only, no secrets. It executes the slice's required parity tests in a clean detached
+# worktree at the exact submitted commit. gstack-port refuses these commands on
+# privileged events.
+# The trusted half lives in port-slice-pr.yml; require both check names.
+name: Port Slice Parity Gate
+
+on:
+  pull_request:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-slice-parity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  port-slice-parity:
+    name: Port slice parity tests (unprivileged candidate run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head (full history, no credentials persisted)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base branch
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Execute required slice parity tests
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
+            --ci \
+            --base "origin/${PR_BASE_REF}" \
+            --head "${PR_HEAD_SHA}" \
+            --run-parity \
+            --allow-repo-commands \
+            --public-safe

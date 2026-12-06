@@ -1,0 +1,64 @@
+# Copy to .github/workflows/port-pr-candidate.yml
+# Candidate half of the /port base-branch gate. It runs on pull_request only: unprivileged,
+# read-only, no secrets. It runs the reference arm and every port arm on the cases in
+# parity.cases_file and compares the product output byte for byte (named tolerances only).
+# Config and cases come from the base branch; gstack-port refuses this command on
+# privileged events.
+# The trusted half (gap ratchet) lives in port-pr-gate.yml; require both check names.
+name: Port Parity Gate
+
+on:
+  pull_request:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-parity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  port-parity:
+    name: Port product parity (unprivileged candidate run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head (full history, no credentials persisted)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base branch
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Compare reference and port output
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          "$RUNNER_TEMP/gstack/bin/gstack-port" parity \
+            --ci \
+            --base "origin/${PR_BASE_REF}" \
+            --allow-repo-commands \
+            --public-safe

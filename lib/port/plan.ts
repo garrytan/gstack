@@ -41,7 +41,7 @@ import {
   type TreeEntry,
 } from './types';
 
-const DEFAULT_LOCKFILE_GLOBS = [
+export const DEFAULT_LOCKFILE_GLOBS = [
   '**/Cargo.lock', '**/bun.lock', '**/bun.lockb', '**/package-lock.json', '**/pnpm-lock.yaml',
   '**/yarn.lock', '**/poetry.lock', '**/uv.lock', '**/go.sum',
   'Cargo.lock', 'bun.lock', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
@@ -541,6 +541,37 @@ export interface RunPlanOpts {
   maxOutputBytesOverride?: number;
   writePath?: string;
   publicSafe?: boolean;
+  resumePlanPath?: string;
+  postProcess?: (
+    plan: PlanResult,
+    ctx: { repoRoot: string; loaded: LoadedPortConfig; mergeBase: string; trunkSha: string; diffEntries: readonly GitDiffEntry[]; cutMode: SliceSpec['cut_mode'] },
+    writeCheckpoint: (plan: PlanResult) => void,
+  ) => Promise<PlanResult>;
+}
+
+function writePlanFile(writePath: string, result: PlanResult, opts: { publicSafe?: boolean; repoRoot: string }): string {
+  const resolved = path.resolve(writePath);
+  const parent = path.dirname(resolved);
+  if (!fs.existsSync(parent)) {
+    assertNoUserSymlinks(parent);
+    fs.mkdirSync(parent, { recursive: true });
+  }
+  const safeTarget = assertNoUserSymlinks(resolved);
+  atomicWriteSync(safeTarget, serializePlanForDisk(result, opts), { mode: 0o600 });
+  return safeTarget;
+}
+
+function loadResumeSlices(resumePath: string, expect: { mergeBase: string; trunkSha: string; cap: number }): SliceSpec[] {
+  let parsed: PlanResult;
+  try {
+    parsed = JSON.parse(fs.readFileSync(path.resolve(resumePath), 'utf8')) as PlanResult;
+  } catch (err) {
+    throw new PortError('PORT_USAGE', '--verify-resume could not read ' + resumePath + ': ' + (err as Error).message);
+  }
+  if (!parsed || !Array.isArray(parsed.slices) || parsed.merge_base !== expect.mergeBase || parsed.trunk_sha !== expect.trunkSha || parsed.cap_source_lines !== expect.cap) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan was made for a different merge base, trunk commit, or cap; run plan --verify without it');
+  }
+  return parsed.slices;
 }
 
 export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
@@ -560,7 +591,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const lineMode = opts.lineCountModeOverride ?? loaded.limits.line_count_mode;
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
 
-  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
+  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha, { minimal: true });
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
   const allCiParityFiles = ciParityGlobs.length > 0
@@ -624,9 +655,10 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     : [];
 
   for (const s of slices) s.verification = 'unverified';
-  const result: PlanResult = {
+  let result: PlanResult = {
     plan_status: 'draft',
     merge_base: mergeBase,
+    trunk_sha: trunkSha,
     base_is_ancestor_of_trunk: baseIsAnc,
     line_count_mode: lineMode,
     cap_source_lines: cap,
@@ -642,17 +674,20 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ...(depRes.warnings.length > 0 ? { warnings: depRes.warnings } : {}),
   };
 
-  if (opts.writePath) {
-    const resolved = path.resolve(opts.writePath);
-    const parent = path.dirname(resolved);
-    if (!fs.existsSync(parent)) {
-      assertNoUserSymlinks(parent);
-      fs.mkdirSync(parent, { recursive: true });
+  const staticOk = uncountableSources.length === 0 && mixedStrictSccs.length === 0 && oversizedSccs.length === 0 && oversizedUnits.length === 0;
+  const checkpoint = (p: PlanResult): void => {
+    if (opts.writePath) p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+  };
+  if (staticOk && opts.resumePlanPath) result.slices = loadResumeSlices(opts.resumePlanPath, { mergeBase, trunkSha, cap });
+  if (staticOk && opts.postProcess) {
+    try {
+      result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode }, checkpoint);
+    } catch (err) {
+      if (err instanceof PortError && err.gateResult && opts.writePath) checkpoint(err.gateResult as PlanResult);
+      throw err;
     }
-    const safeTarget = assertNoUserSymlinks(resolved);
-    atomicWriteSync(safeTarget, serializePlanForDisk(result, { publicSafe: opts.publicSafe, repoRoot }), { mode: 0o600 });
-    result.written_path = safeTarget;
   }
+  checkpoint(result);
 
   if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
   if (mixedStrictSccs.length > 0) {

@@ -100,6 +100,9 @@ export interface PortCommandsConfig {
   parity_test_cmd?: CommandSpec;
   gap_cmd?: CommandSpec;
   mutants_cmd?: CommandSpec;
+  verify_cmd?: CommandSpec;
+  smoke_cmd?: CommandSpec;
+  verify_scope?: 'all' | 'port_paths';
   env_passthrough?: string[];
   max_output_bytes?: number;
   timeout_ms?: number;
@@ -129,6 +132,11 @@ export interface PortGapsConfig {
   accept_label?: string;
 }
 
+export interface PortPlanHints {
+  co_land?: string[][];
+  land_after?: Array<{ path: string; after: string }>;
+}
+
 export interface PortConfig {
   schema_version: 1;
   base_branch: string;
@@ -143,6 +151,7 @@ export interface PortConfig {
   audit?: PortAuditConfig;
   parity?: PortParityConfig;
   gaps?: PortGapsConfig;
+  plan_hints?: PortPlanHints;
 }
 
 export interface LoadedPortConfig {
@@ -232,8 +241,27 @@ export interface SliceSpec {
   parity_files: string[];
   cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
   cut_commands: string[];
-  /** A planned slice is never verified: the plan is static and runs no typecheck, build, or smoke. */
-  verification?: 'unverified';
+  /** 'verified' only after the repository's verify_cmd (and smoke_cmd, when set) passed on this slice stacked on every earlier one. */
+  verification?: 'unverified' | 'verified';
+  verified_tree?: string;
+}
+
+export interface PlanVerifyRepair {
+  slice: string;
+  action: 'pull' | 'defer' | 'bisect_defer';
+  items: string[];
+  reason: string;
+}
+
+export interface PlanVerifySummary {
+  runs: number;
+  verified_slices: number;
+  total_slices: number;
+  smoke: boolean;
+  scope: 'all' | 'port_paths';
+  repairs: PlanVerifyRepair[];
+  hint_notes: string[];
+  unrepaired?: { items: string[]; diagnostics: string };
 }
 
 export interface OversizedScc {
@@ -248,9 +276,11 @@ export interface OversizedScc {
 }
 
 export interface PlanResult {
-  /** The static plan is a draft: no slice is landable until the repository's own checks pass on it. */
-  plan_status: 'draft';
+  /** 'draft' until plan --verify has passed the repository's own checks on every slice in order. */
+  plan_status: 'draft' | 'verified';
+  verify?: PlanVerifySummary;
   merge_base: string;
+  trunk_sha?: string;
   base_is_ancestor_of_trunk: boolean;
   line_count_mode: LineCountMode;
   cap_source_lines: number;

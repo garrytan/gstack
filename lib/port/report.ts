@@ -1,3 +1,5 @@
+import type { GapsResult } from './gaps';
+import type { ParityResult } from './parity';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -187,6 +189,48 @@ export function renderInitConfigText(res: InitConfigResult, opts: { publicSafe?:
   return sanitizeText(lines.join('\n'), opts);
 }
 
+export const PLAN_VERIFIED_NOTE =
+  'VERIFIED: every slice passed the configured verify_cmd (and smoke_cmd, when set) stacked on all earlier slices.';
+
+export function renderParityText(res: ParityResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
+  const lines = [
+    `Port Parity (${res.executed_cases}/${res.expected_cases} cases, reference=${res.reference_arm}, port arms=${res.arms.join(',')}, today=${res.today})`,
+    `Matched: ${res.matched} | Mismatched: ${res.mismatched} | Refused: ${res.refused} | Harness failed: ${res.harness_failed}`,
+  ];
+  for (const c of res.cases) {
+    if (c.status === 'match') continue;
+    lines.push(`- ${c.id} [${c.arm}] ${c.status}: ${c.detail ?? ''}`);
+  }
+  lines.push(`Named Losses Applied: ${res.named_losses_applied.length > 0 ? res.named_losses_applied.join(', ') : '(none)'}`);
+  if (res.unused_tolerances.length > 0) lines.push(`Unused Tolerances: ${res.unused_tolerances.join(', ')}`);
+  if (res.expired_tolerances.length > 0) lines.push(`Expired Tolerances: ${res.expired_tolerances.join(', ')}`);
+  if (res.expiring_tolerances.length > 0) lines.push(`Tolerances Expiring Soon: ${res.expiring_tolerances.join(', ')}`);
+  return sanitizeText(lines.join('\n'), opts);
+}
+
+export function renderGapsText(res: GapsResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
+  const lines = [
+    `Port Gaps (source=${res.source}, base=${res.base_sha.slice(0, 12)}, head=${res.head_sha.slice(0, 12)}, baseline=${res.baseline_file ?? '(none)'} [${res.baseline_state}])`,
+    `Detected calls: ${res.detected_calls} | Baseline rows: ${res.baseline_safe_rows} safe + ${res.baseline_known_gap_rows} known-gap`,
+    `Regressions: ${res.regressions.length} | Weakened: ${res.weakened.length} | Stale: ${res.stale.length} | Accepted: ${res.accepted.length}`,
+  ];
+  const show = (label: string, list: GapsResult['regressions']) => {
+    for (const f of list) {
+      const where = f.cite ?? f.path;
+      const site = f.site_id ? ` site=${f.site_id}` : '';
+      lines.push(`- [${label}:${f.kind}] ${where} symbol=${f.symbol || '-'} member=${f.member || '-'} callee=${f.callee || '-'}${site} count ${f.before} -> ${f.after}: ${f.detail}`);
+    }
+  };
+  show('regression', res.regressions);
+  show('weakened', res.weakened);
+  show('stale', res.stale);
+  for (const a of res.accepted.slice(0, 50)) lines.push(`- [accepted] ${a.path} symbol=${a.symbol || '-'} callee=${a.callee || '-'} status=${a.status} accepted_by=${a.accepted_by}`);
+  if (res.accepted.length > 50) lines.push(`- ... ${res.accepted.length - 50} more accepted row(s)`);
+  if (res.initialized_path) lines.push(`Initialized baseline: ${res.initialized_path} (every row starts as known-gap; review and commit it)`);
+  for (const w of res.warnings) lines.push(`WARNING: ${w}`);
+  return sanitizeText(lines.join('\n'), opts);
+}
+
 export const PLAN_DRAFT_NOTE =
   "DRAFT: this static plan is unverified. No slice is landable until it passes the repository's typecheck, build, and runtime smoke.";
 
@@ -197,7 +241,8 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     ...(res.base_is_ancestor_of_trunk
       ? []
       : ['WARNING: base is not an ancestor of trunk. This plan covers merge-base..trunk only; run `gstack-port sync` so trunk contains base before landing slices.']),
-    PLAN_DRAFT_NOTE,
+    res.plan_status === 'verified' ? PLAN_VERIFIED_NOTE : PLAN_DRAFT_NOTE,
+    ...(res.verify ? [`Verification: ${res.verify.verified_slices}/${res.verify.total_slices} slices verified in ${res.verify.runs} run(s), ${res.verify.repairs.length} repair move(s), scope=${res.verify.scope}, smoke=${res.verify.smoke ? 'yes' : 'no'}`] : []),
     '',
     '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On | Verification |',
     '|---:|---|---|---:|---|---|---|---|',
@@ -245,7 +290,17 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     }
   }
   if (res.slices.length > 0) {
-    lines.push('', `Draft Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; every slice is unverified):`);
+    if (res.verify && res.verify.repairs.length > 0) {
+      lines.push('', 'Repair Moves (work moved between slices; the cap never changed):');
+      for (const rp of res.verify.repairs.slice(0, 60)) lines.push(`- ${rp.slice} ${rp.action}: ${rp.items.slice(0, 6).join(', ')}${rp.items.length > 6 ? `, +${rp.items.length - 6} more` : ''} (${rp.reason})`);
+      if (res.verify.repairs.length > 60) lines.push(`- ... ${res.verify.repairs.length - 60} more`);
+    }
+    if (res.verify?.unrepaired) {
+      lines.push('', `Unrepaired Items: ${res.verify.unrepaired.items.join(', ')}`, res.verify.unrepaired.diagnostics);
+    }
+    lines.push('', res.plan_status === 'verified'
+      ? `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; every slice is verified):`
+      : `Draft Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; ${res.verify ? 'see the Verification column' : 'every slice is unverified'}):`);
     for (const s of res.slices) {
       lines.push(`- ${s.id}:`);
       for (const cmd of s.cut_commands) lines.push(`    ${cmd}`);

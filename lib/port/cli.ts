@@ -6,6 +6,10 @@ import {
 } from './config';
 import { runAudit } from './audit';
 import { runCheckSlice } from './check-slice';
+import { resolveMaxOutputBytes } from './exec';
+import { runGaps } from './gaps';
+import { runParity } from './parity';
+import { postProcessPlan } from './verify';
 import { resolveRepoRoot } from './git';
 import { runPlan } from './plan';
 import {
@@ -17,6 +21,8 @@ import {
   isPortError,
   renderAuditText,
   renderCheckSliceText,
+  renderGapsText,
+  renderParityText,
   renderInitConfigText,
   renderPlanText,
   renderStatusText,
@@ -73,23 +79,30 @@ interface ParsedArgs {
   cleanup: boolean;
   order?: 'forward' | 'reverse';
   resume?: string | true;
+  verify: boolean;
+  verifyResume?: string;
+  maxVerifyRuns?: number;
+  today?: string;
+  fromFile?: string;
+  initBaseline: boolean;
+  labels: string[];
   help: boolean;
   version: boolean;
 }
 
 const HELP_TEXT = `Usage: gstack-port <command> [options]
 
-PR 1 Commands:
+Commands:
   init-config [--detect] [--base <ref>] [--trunk <ref>] [--port-path <glob>] [--force]
   schema [--kind config|mutants|member-map|envelope|plan|status|check-slice|sync|audit]
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
+       [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
   check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
   status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
-
-PR 2 Commands (not shipped yet; exits 2 PORT_COMMAND_UNAVAILABLE):
-  parity, gaps
+  parity [--today <YYYY-MM-DD>] --allow-repo-commands
+  gaps [--base <ref>] [--head <ref>] [--label <name>] [--from-file <rows>] [--init-baseline] --allow-repo-commands
 
 Global options:
   --root <dir>             Target git repository root (default: cwd)
@@ -130,6 +143,9 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
     mutants: [],
     list: false,
     cleanup: false,
+    verify: false,
+    initBaseline: false,
+    labels: [],
     help: false,
     version: false,
   };
@@ -184,6 +200,13 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       }
       case '--max-output-bytes': out.maxOutputBytes = parseIntFlag(arg, next()); break;
       case '--write': out.writePath = next(); break;
+      case '--verify': out.verify = true; break;
+      case '--verify-resume': out.verifyResume = next(); out.verify = true; break;
+      case '--max-verify-runs': out.maxVerifyRuns = parseIntFlag(arg, next()); break;
+      case '--today': out.today = next(); break;
+      case '--from-file': out.fromFile = next(); break;
+      case '--init-baseline': out.initBaseline = true; break;
+      case '--label': out.labels.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
       case '--detect': out.detect = true; break;
       case '--force': out.force = true; break;
       case '--port-path': out.portPaths.push(next()); break;
@@ -349,6 +372,12 @@ function checkSkippedNotInBase(loaded: LoadedPortConfig, args: ParsedArgs, cmd: 
   if (cmd === 'audit' && !args.cleanup && !loaded.config.audit?.mutants_file && !loaded.config.commands?.mutants_cmd) {
     return 'audit.mutants_file / commands.mutants_cmd is not configured in base .gstack/port.json yet';
   }
+  if (cmd === 'parity' && (!loaded.config.parity?.arm_cmd || !loaded.config.parity.cases_file || !loaded.config.arms)) {
+    return 'parity.arm_cmd / parity.cases_file / arms is not configured in base .gstack/port.json yet';
+  }
+  if (cmd === 'gaps' && !loaded.config.commands?.gap_cmd) {
+    return 'commands.gap_cmd is not configured in base .gstack/port.json yet';
+  }
   if (cmd === 'sync' && !args.dryRun && (!loaded.config.arms || !loaded.config.commands?.parity_test_cmd)) {
     return 'arms / commands.parity_test_cmd is not configured in base .gstack/port.json yet';
   }
@@ -366,12 +395,20 @@ async function dispatchLoadedCommand(
     const res = await runPlan({
       repoRoot, loaded, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
       allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
-      writePath: args.writePath, publicSafe: args.publicSafe,
+      writePath: args.writePath, publicSafe: args.publicSafe, resumePlanPath: args.verifyResume,
+      postProcess: (plan, post, writeCheckpoint) => postProcessPlan(plan, post, {
+        verify: args.verify,
+        allowRepoCommands: args.allowRepoCommands,
+        maxOutputBytes: resolveMaxOutputBytes(args.maxOutputBytes, loaded.config.commands?.max_output_bytes),
+        maxRuns: args.maxVerifyRuns,
+        onProgress: writeCheckpoint,
+        log: (line) => process.stderr.write(sanitizeText(line, sanOpts) + '\n'),
+      }),
     });
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderPlanText(res, sanOpts),
-      footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order }, repoRoot,
+      footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order, plan: res.plan_status, verified: res.verify ? `${res.verify.verified_slices}/${res.verify.total_slices}` : undefined }, repoRoot,
     });
   }
   if (command === 'check-slice') {
@@ -384,6 +421,26 @@ async function dispatchLoadedCommand(
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderCheckSliceText(res, sanOpts),
       footerExtras: { lines: res.source_lines, cap: res.cap_source_lines, parity: res.parity_executed ? 'executed' : 'static' }, repoRoot,
+    });
+  }
+  if (command === 'parity') {
+    const res = await runParity({ repoRoot, loaded, allowRepoCommands: args.allowRepoCommands, today: args.today, maxOutputBytesOverride: args.maxOutputBytes });
+    return emitSuccess({
+      args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: [...loaded.warnings, ...res.unused_tolerances.map((t) => `parity tolerance "${t}" was not needed by any case`), ...res.expiring_tolerances.map((t) => `parity tolerance ${t} is close to expiry`)],
+      result: res, textBody: renderParityText(res, sanOpts),
+      footerExtras: { expected_cases: res.expected_cases, executed_cases: res.executed_cases, arms: res.arms.length + 1, losses: res.named_losses_applied.length }, repoRoot,
+    });
+  }
+  if (command === 'gaps') {
+    const res = await runGaps({
+      repoRoot, loaded, headRef: args.head, fromFile: args.fromFile, initBaseline: args.initBaseline, labels: args.labels,
+      allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+    });
+    return emitSuccess({
+      args, command, status: res.baseline_state === 'initialized' ? 'initialized' : 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: [...loaded.warnings, ...res.warnings], result: res, textBody: renderGapsText(res, sanOpts),
+      footerExtras: { source: res.source, detected: res.detected_calls, baseline: res.baseline_state, accepted: res.accepted.length }, repoRoot,
     });
   }
   if (command === 'status') {
@@ -421,15 +478,6 @@ async function dispatchLoadedCommand(
 }
 
 function handleStaticSubcommand(command: PortCommandName, args: ParsedArgs): number | null {
-  if (command === 'parity' || command === 'gaps') {
-    const hint = command === 'parity'
-      ? 'parity oracle ships in PR 2; in PR 1 use check-slice --run-parity or run /gstack-upgrade once available'
-      : 'base-branch gap ratchet ships in PR 2; in PR 1 use sync with commands.gap_cmd or run /gstack-upgrade once available';
-    return emitPortError({
-      args, command, err: new PortError('PORT_COMMAND_UNAVAILABLE', hint),
-      configSource: 'none', trust: 'base', refs: refsFromLoaded(), warnings: [],
-    });
-  }
   if (command === 'schema') {
     try {
       const schema = getPortJsonSchema(args.kind ?? 'config');
@@ -537,6 +585,8 @@ export async function portMain(argv: readonly string[]): Promise<number> {
     if (command === 'status') return renderStatusText(gate as Parameters<typeof renderStatusText>[0], sanOpts());
     if (command === 'sync') return renderSyncText(gate as Parameters<typeof renderSyncText>[0], sanOpts());
     if (command === 'audit') return renderAuditText(gate as Parameters<typeof renderAuditText>[0], sanOpts());
+    if (command === 'parity') return renderParityText(gate as Parameters<typeof renderParityText>[0], sanOpts());
+    if (command === 'gaps') return renderGapsText(gate as Parameters<typeof renderGapsText>[0], sanOpts());
     return '';
   };
 

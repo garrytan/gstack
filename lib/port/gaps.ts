@@ -1,0 +1,408 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { atomicWriteSync } from '../fs-atomic';
+import { assertOwnedPath, assertSafeReportRoot, readRegularFileBounded, SafeReportRootError } from '../safe-report-root';
+import {
+  assertAdapterSucceeded,
+  redactCompleteOutput,
+  REDACTED_WITHHELD,
+  registerCleanupHook,
+  resolveMaxOutputBytes,
+  runAdapterCommand,
+} from './exec';
+import { expandSpecEnv } from './cmd-vars';
+import { aggregateGapRows, diffGapRows, parseGapRows } from './gap-rows';
+import { assertFullHistory, createPrivateWorktree, readBaseBlob, revParse, runGit } from './git';
+import { PortError, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
+
+const MAX_BASELINE_BYTES = 4 * 1024 * 1024;
+const MIN_REASON_CHARS = 30;
+type AcceptPolicy = NonNullable<PortGapsConfig['accept_new_rows']>;
+
+export interface GapFinding {
+  kind: 'uncovered' | 'count_raised' | 'ambiguous_site' | 'new_gap' | 'weakened' | 'stale';
+  path: string;
+  symbol: string;
+  member: string;
+  callee: string;
+  site_id?: string;
+  cite?: string;
+  status?: GapRow['status'];
+  before: number;
+  after: number;
+  detail: string;
+}
+
+export interface GapsResult {
+  source: string;
+  base_sha: string;
+  head_sha: string;
+  baseline_file: string | null;
+  baseline_state: 'none' | 'adopted' | 'compared' | 'initialized';
+  detected_calls: number;
+  baseline_safe_rows: number;
+  baseline_known_gap_rows: number;
+  regressions: GapFinding[];
+  weakened: GapFinding[];
+  stale: GapFinding[];
+  accepted: Array<{ path: string; symbol: string; callee: string; status: GapRow['status']; accepted_by: string }>;
+  initialized_path?: string;
+  warnings: string[];
+}
+
+export interface RunGapsOpts {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  headRef?: string;
+  fromFile?: string;
+  initBaseline?: boolean;
+  labels?: readonly string[];
+  allowRepoCommands?: boolean;
+  maxOutputBytesOverride?: number;
+}
+
+/** Folds a lone member or callee into one slot so three-column and four-column emitters agree. */
+function canon(row: GapRow): GapRow {
+  if (row.member && !row.callee) return { ...row, member: '', callee: row.member };
+  return row;
+}
+
+function identity(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'>): string {
+  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? ''].join('\0');
+}
+
+function aggregateByIdentity(rows: readonly GapRow[]): Map<string, GapRow> {
+  const map = new Map<string, GapRow>();
+  for (const raw of rows) {
+    const row = canon(raw);
+    const key = identity(row);
+    const prev = map.get(key);
+    if (!prev) map.set(key, { ...row });
+    else {
+      prev.count += row.count;
+      if (!prev.cite && row.cite) prev.cite = row.cite;
+    }
+  }
+  return map;
+}
+
+function baselineInvalid(lineNo: number, message: string): never {
+  throw new PortError('PORT_CONFIG_INVALID', 'gaps.baseline_file line ' + lineNo + ': ' + message);
+}
+
+const COLUMN_ALIASES: Record<string, string> = { function: 'symbol', fn: 'symbol', kind: 'status', file: 'path', location: 'cite' };
+
+function baselineHeader(lines: readonly string[]): { header: string[]; skipFirstData: boolean } | null {
+  for (const line of lines) {
+    const m = /^#\s*columns:\s*(.+)$/i.exec(line.trim());
+    if (!m) continue;
+    const header: string[] = [];
+    for (const piece of m[1]!.split(/<TAB>|\t|,\s*/i)) {
+      const name = /^[a-z0-9_]+/.exec(piece.trim().toLowerCase());
+      if (!name) break;
+      header.push(name[0]);
+      if (name[0].length !== piece.trim().length) break;
+    }
+    if (header.length >= 2) return { header, skipFirstData: false };
+  }
+  const first = lines.find((l) => l.trim() && !l.trim().startsWith('#'));
+  if (!first) return null;
+  const cols = first.split('\t').map((c) => c.trim().toLowerCase());
+  if (cols.some((c) => ['path', 'file', 'symbol', 'function', 'callee'].includes(c))) return { header: cols, skipFirstData: true };
+  return null;
+}
+
+/** Baseline rows: any status other than known-gap or refused is a reviewed, named safe category. */
+export function parseBaselineRows(text: string): GapRow[] {
+  const lines = text.split(/\r?\n/);
+  const firstData = lines.find((l) => l.trim() && !l.trim().startsWith('#'))?.trim() ?? '';
+  if (firstData.startsWith('{') || firstData.startsWith('[')) return parseGapRows(text).map(canon);
+  const hdr = baselineHeader(lines);
+  if (!hdr) {
+    if (!firstData) return [];
+    throw new PortError('PORT_CONFIG_INVALID', 'gaps.baseline_file needs a header row or a "# Columns:" comment naming its columns');
+  }
+  const header = hdr.header.map((h) => COLUMN_ALIASES[h] ?? h);
+  const rows: GapRow[] = [];
+  let skipped = !hdr.skipFirstData;
+  lines.forEach((line, idx) => {
+    if (!line.trim() || line.trim().startsWith('#')) return;
+    if (!skipped) {
+      skipped = true;
+      return;
+    }
+    const cols = line.split('\t');
+    const by: Record<string, string> = {};
+    header.forEach((name, c) => {
+      by[name] = (cols[c] ?? '').trim();
+    });
+    if (!by.path) baselineInvalid(idx + 1, 'missing path');
+    const count = by.count ? Number(by.count) : 1;
+    if (!Number.isInteger(count) || count < 1) baselineInvalid(idx + 1, 'count must be a positive integer');
+    const rawStatus = (by.status ?? '').toLowerCase();
+    const status: GapRow['status'] = rawStatus === 'known-gap' ? 'known-gap' : rawStatus === 'refused' ? 'refused' : 'safe';
+    rows.push(canon({
+      path: by.path!,
+      symbol: by.symbol ?? '',
+      member: by.member ?? '',
+      callee: by.callee ?? '',
+      site_id: by.site_id || undefined,
+      count,
+      status,
+      cite: by.cite || undefined,
+      reason: by.reason || undefined,
+    }));
+  });
+  return rows;
+}
+
+function scrub(text: string): string {
+  return redactCompleteOutput(text, false);
+}
+
+function finding(kind: GapFinding['kind'], row: GapRow, before: number, after: number, detail: string): GapFinding {
+  return {
+    kind,
+    path: scrub(row.path),
+    symbol: scrub(row.symbol),
+    member: scrub(row.member),
+    callee: scrub(row.callee),
+    ...(row.site_id ? { site_id: scrub(row.site_id) } : {}),
+    ...(row.cite ? { cite: scrub(row.cite) } : {}),
+    status: row.status,
+    before,
+    after,
+    detail,
+  };
+}
+
+function citeResolves(repoRoot: string, headSha: string, row: GapRow): boolean | null {
+  const m = /([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)/.exec((row.cite ?? '') + ' ' + (row.reason ?? ''));
+  if (!m) return null;
+  const blob = runGit(repoRoot, ['show', headSha + ':' + m[1]], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
+  if (!blob.ok) return false;
+  return Number(m[2]) >= 1 && Number(m[2]) <= blob.stdout.split('\n').length;
+}
+
+function judgeNewRow(
+  row: GapRow,
+  cfg: { policy: AcceptPolicy; label: string | undefined; labels: readonly string[]; repoRoot: string; headSha: string },
+): { accepted_by: string } | { refused: string } {
+  if (cfg.policy === 'never') return { refused: 'policy "never": this baseline may only shrink for ' + row.status + ' rows' };
+  if (cfg.policy === 'label') {
+    if (cfg.label && cfg.labels.includes(cfg.label)) return { accepted_by: 'label:' + cfg.label };
+    return { refused: 'needs the "' + (cfg.label ?? 'gaps.accept_label') + '" label passed with --label' };
+  }
+  if ((row.reason ?? '').trim().length < MIN_REASON_CHARS) return { refused: 'needs a reason of at least ' + MIN_REASON_CHARS + ' characters' };
+  if (citeResolves(cfg.repoRoot, cfg.headSha, row) === false) return { refused: 'its cited file:line does not exist at the head commit' };
+  return { accepted_by: 'codeowners' };
+}
+
+async function detectRows(ctx: {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  headSha: string;
+  allowRepoCommands: boolean;
+  maxOutputBytes: number;
+}): Promise<{ baseRows: GapRow[]; headRows: GapRow[] }> {
+  const { repoRoot, loaded, headSha, allowRepoCommands, maxOutputBytes } = ctx;
+  const gapCmd = loaded.config.commands!.gap_cmd!;
+  assertFullHistory(repoRoot, 'gaps');
+  const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-gaps-')));
+  const baseWt = createPrivateWorktree(repoRoot, wtParent, loaded.baseSha, 'gaps');
+  const unhookBase = registerCleanupHook(baseWt.cleanup);
+  let headWt: ReturnType<typeof createPrivateWorktree> | null = null;
+  let unhookHead: (() => void) | null = null;
+  try {
+    headWt = createPrivateWorktree(repoRoot, wtParent, headSha, 'gaps');
+    unhookHead = registerCleanupHook(headWt.cleanup);
+    const trusted = loaded.trust === 'base';
+    const provider = trusted ? baseWt.worktreeDir : headWt.worktreeDir;
+    const common = {
+      cwd: provider,
+      allowRepoCommands,
+      configProvenance: trusted ? ('base' as const) : ('candidate' as const),
+      envPassthrough: loaded.config.commands?.env_passthrough,
+      timeoutMs: loaded.config.commands?.timeout_ms,
+      maxOutputBytes,
+      skipCiEventCheck: trusted,
+    };
+    if (loaded.config.commands?.setup_cmd) {
+      const sRes = await runAdapterCommand({ ...common, name: 'commands.setup_cmd', spec: loaded.config.commands.setup_cmd, vars: { worktree: provider } });
+      assertAdapterSucceeded('commands.setup_cmd', sRes, maxOutputBytes);
+    }
+    const run = async (label: string, target: string, sha: string): Promise<GapRow[]> => {
+      const vars = { worktree: provider, target, base: loaded.baseSha, head: sha, trunk: sha };
+      const res = await runAdapterCommand({ ...common, name: 'commands.gap_cmd[' + label + ']', spec: gapCmd, vars, extraEnv: expandSpecEnv(gapCmd, vars) });
+      assertAdapterSucceeded('commands.gap_cmd[' + label + ']', res, maxOutputBytes);
+      if (res.stdoutTruncated || res.stdoutRedacted === REDACTED_WITHHELD) {
+        throw new PortError('PORT_ADAPTER_OUTPUT_CAP', 'commands.gap_cmd output was truncated or withheld by redaction; cannot compare gap rows safely');
+      }
+      return parseGapRows(res.stdoutRaw.toString('utf8'));
+    };
+    const baseRows = await run('base', baseWt.worktreeDir, loaded.baseSha);
+    const headRows = await run('head', headWt.worktreeDir, headSha);
+    return { baseRows, headRows };
+  } finally {
+    unhookHead?.();
+    headWt?.cleanup();
+    unhookBase();
+    baseWt.cleanup();
+    fs.rmSync(wtParent, { recursive: true, force: true });
+  }
+}
+
+function readFromFile(repoRoot: string, loaded: LoadedPortConfig, fromFile: string): GapRow[] {
+  if (loaded.effectiveCi) throw new PortError('PORT_USAGE', '--from-file is refused in CI mode: an unbound local file does not prove what the candidate commit calls');
+  const target = path.resolve(repoRoot, fromFile);
+  if (!fs.existsSync(target)) throw new PortError('PORT_USAGE', '--from-file not found: ' + fromFile);
+  const bounded = readRegularFileBounded(target, MAX_BASELINE_BYTES);
+  if (bounded.oversize) throw new PortError('PORT_USAGE', '--from-file exceeds ' + MAX_BASELINE_BYTES + ' bytes');
+  return parseGapRows(bounded.data.toString('utf8'));
+}
+
+function checkAmbiguousSites(detected: ReadonlyMap<string, GapRow>, out: GapFinding[]): void {
+  const withSite = new Set<string>();
+  const withoutSite = new Map<string, GapRow>();
+  for (const row of detected.values()) {
+    const key = identity({ ...row, site_id: undefined });
+    if (row.site_id) withSite.add(key);
+    else withoutSite.set(key, row);
+  }
+  for (const [key, row] of withoutSite) {
+    if (withSite.has(key)) out.push(finding('ambiguous_site', row, row.count, row.count, 'some calls here carry a site_id and some do not; an equal-count swap could hide'));
+  }
+}
+
+function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: string, detected: ReadonlyMap<string, GapRow>): string {
+  if (loaded.effectiveCi) throw new PortError('PORT_USAGE', '--init-baseline is refused in CI mode');
+  let target: string;
+  try {
+    target = assertOwnedPath(assertSafeReportRoot(repoRoot), relPath);
+  } catch (err) {
+    throw new PortError('PORT_UNSAFE_PATH', err instanceof SafeReportRootError ? err.message : (err as Error).message);
+  }
+  const lines = ['path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason'];
+  const rows = [...detected.values()].sort((a, b) => identity(a).localeCompare(identity(b)));
+  for (const r of rows) {
+    lines.push([r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', 'unreviewed: mark safe with a cited reason, or replace the call'].join('\t'));
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  try {
+    atomicWriteSync(target, lines.join('\n') + '\n', { noReplace: true });
+  } catch (err) {
+    throw new PortError('PORT_USAGE', '--init-baseline will not overwrite ' + relPath + ': ' + (err as Error).message);
+  }
+  return relPath;
+}
+
+function compareBaselines(ctx: {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  headSha: string;
+  labels: readonly string[];
+  detected: ReadonlyMap<string, GapRow>;
+  headBaseline: readonly GapRow[];
+  baseBaseline: readonly GapRow[] | null;
+  result: GapsResult;
+}): void {
+  const { detected, result } = ctx;
+  const head = aggregateByIdentity(ctx.headBaseline);
+  for (const [key, row] of detected) {
+    const covered = head.get(key);
+    if (!covered) result.regressions.push(finding('uncovered', row, 0, row.count, 'call is not in the baseline: replace it or add a reviewed row'));
+    else if (row.count > covered.count) result.regressions.push(finding('count_raised', row, covered.count, row.count, 'more calls than the baseline row allows'));
+  }
+  for (const [key, row] of head) {
+    const seen = detected.get(key)?.count ?? 0;
+    if (seen < row.count) result.stale.push(finding('stale', row, row.count, seen, 'baseline allows more calls than exist: lower or delete the row'));
+  }
+  const gapsCfg = ctx.loaded.config.gaps ?? {};
+  if (!ctx.baseBaseline) {
+    result.baseline_state = 'adopted';
+    for (const row of head.values()) result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: 'baseline-adoption' });
+    return;
+  }
+  result.baseline_state = 'compared';
+  const base = aggregateByIdentity(ctx.baseBaseline);
+  for (const [key, row] of head) {
+    const prev = base.get(key);
+    const worse = prev && prev.status === 'safe' && row.status !== 'safe';
+    if (prev && row.count <= prev.count && !worse) continue;
+    const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
+    const verdict = judgeNewRow(row, { policy, label: gapsCfg.accept_label, labels: ctx.labels, repoRoot: ctx.repoRoot, headSha: ctx.headSha });
+    if ('accepted_by' in verdict) {
+      result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: verdict.accepted_by });
+    } else {
+      const what = !prev ? 'new ' + row.status + ' row' : worse ? 'row changed from safe to ' + row.status : 'count raised';
+      result.weakened.push(finding('weakened', row, prev?.count ?? 0, row.count, what + ': ' + verdict.refused));
+    }
+  }
+}
+
+export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
+  const { repoRoot, loaded } = opts;
+  const baselineFile = loaded.config.gaps?.baseline_file ?? null;
+  if (!opts.fromFile && !loaded.config.commands?.gap_cmd) throw new PortError('PORT_CONFIG_INVALID', 'gaps needs commands.gap_cmd in .gstack/port.json (or --from-file <rows> for a local look)');
+  if (baselineFile && (path.isAbsolute(baselineFile) || baselineFile.split(/[\\/]/).includes('..'))) {
+    throw new PortError('PORT_UNSAFE_PATH', 'gaps.baseline_file "' + baselineFile + '" escapes repository root');
+  }
+  const headSha = revParse(repoRoot, opts.headRef ?? 'HEAD');
+  const result: GapsResult = {
+    source: opts.fromFile ? 'file:' + opts.fromFile : 'gap_cmd',
+    base_sha: loaded.baseSha,
+    head_sha: headSha,
+    baseline_file: baselineFile,
+    baseline_state: 'none',
+    detected_calls: 0,
+    baseline_safe_rows: 0,
+    baseline_known_gap_rows: 0,
+    regressions: [],
+    weakened: [],
+    stale: [],
+    accepted: [],
+    warnings: [],
+  };
+  let baseRows: GapRow[] | null = null;
+  let headRows: GapRow[];
+  if (opts.fromFile) {
+    headRows = readFromFile(repoRoot, loaded, opts.fromFile);
+    result.warnings.push('rows came from ' + result.source + ', not from running gap_cmd on a commit; this does not satisfy a CI gate');
+  } else {
+    const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
+    ({ baseRows, headRows } = await detectRows({ repoRoot, loaded, headSha, allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes }));
+  }
+  const detected = aggregateByIdentity(headRows);
+  result.detected_calls = [...detected.values()].reduce((sum, r) => sum + r.count, 0);
+  checkAmbiguousSites(detected, result.regressions);
+
+  if (opts.initBaseline) {
+    if (!baselineFile) throw new PortError('PORT_CONFIG_INVALID', '--init-baseline needs gaps.baseline_file in .gstack/port.json');
+    result.initialized_path = initBaseline(repoRoot, loaded, baselineFile, detected);
+    result.baseline_state = 'initialized';
+    return result;
+  }
+  if (baselineFile) {
+    const headBlob = readBaseBlob(repoRoot, headSha, baselineFile, MAX_BASELINE_BYTES);
+    if (!headBlob.found) throw new PortError('PORT_CONFIG_INVALID', 'gaps.baseline_file "' + baselineFile + '" is missing at ' + headSha.slice(0, 12) + '; create it with gstack-port gaps --init-baseline and commit it');
+    const baseBlob = readBaseBlob(repoRoot, loaded.baseSha, baselineFile, MAX_BASELINE_BYTES);
+    const headBaseline = parseBaselineRows(headBlob.content);
+    result.baseline_safe_rows = headBaseline.filter((r) => r.status === 'safe').length;
+    result.baseline_known_gap_rows = headBaseline.length - result.baseline_safe_rows;
+    compareBaselines({
+      repoRoot, loaded, headSha, labels: opts.labels ?? [], detected, headBaseline,
+      baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content) : null, result,
+    });
+  } else if (baseRows) {
+    const diff = diffGapRows(baseRows.map(canon), headRows.map(canon));
+    for (const row of diff.added) result.regressions.push(finding('new_gap', row, 0, row.count, 'the base commit does not make this call'));
+    for (const inc of diff.increased) result.regressions.push(finding('count_raised', inc.row, inc.before, inc.after, 'more calls than at the base commit'));
+  } else {
+    result.warnings.push('no gaps.baseline_file and no base rows: nothing to compare ' + aggregateGapRows(headRows).size + ' row(s) against');
+  }
+  if (result.regressions.length > 0) throw new PortError('PORT_GAP_REGRESSION', result.regressions.length + ' new or uncovered call(s)', { gateResult: result });
+  if (result.weakened.length > 0) throw new PortError('PORT_GAP_BASELINE_WEAKENED', result.weakened.length + ' baseline row(s) added or raised without acceptance', { gateResult: result });
+  if (result.stale.length > 0) throw new PortError('PORT_GAP_BASELINE_STALE', result.stale.length + ' baseline row(s) allow more calls than exist', { gateResult: result });
+  return result;
+}

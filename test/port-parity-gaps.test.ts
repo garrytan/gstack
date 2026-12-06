@@ -1,0 +1,624 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { diffGapRows, parseGapRows } from '../lib/port/gap-rows';
+import { parseBaselineRows } from '../lib/port/gaps';
+import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/port/parity-json';
+import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
+import { spawnSync } from '../lib/spawn-sync';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const PORT_BIN = path.join(ROOT, 'bin', 'gstack-port');
+const BUN = process.execPath;
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = 'gstack-port-pg-'): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    try {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+});
+
+const GIT_ID = {
+  GIT_AUTHOR_NAME: 'Port Test',
+  GIT_AUTHOR_EMAIL: 'port-test@example.com',
+  GIT_COMMITTER_NAME: 'Port Test',
+  GIT_COMMITTER_EMAIL: 'port-test@example.com',
+  GIT_TERMINAL_PROMPT: '0',
+};
+
+function git(cwd: string, args: string[]): string {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...GIT_ID } });
+  if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+  return r.stdout.trim();
+}
+
+function write(repo: string, rel: string, content: string): void {
+  const full = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+
+function commitAll(repo: string, msg: string): string {
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '--allow-empty', '-m', msg]);
+  return git(repo, ['rev-parse', 'HEAD']);
+}
+
+interface PortRun {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  json: () => { ok: boolean; exit_code: number; result?: Record<string, any>; error?: { code: string; detail?: string } };
+}
+
+function runPort(repo: string, stateRoot: string, args: string[], extraEnv: Record<string, string> = {}): PortRun {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ID, GSTACK_STATE_ROOT: stateRoot, GSTACK_HOME: stateRoot, ...extraEnv };
+  for (const key of ['CI', 'GITHUB_ACTIONS', 'GITHUB_BASE_REF', 'GITHUB_EVENT_NAME']) if (!(key in extraEnv)) delete env[key];
+  const r = spawnSync(BUN, [...bunIsolationArgs(), PORT_BIN, ...args], { cwd: repo, encoding: 'utf8', timeout: 120_000, env });
+  const stdout = r.stdout ?? '';
+  return { status: r.status, stdout, stderr: r.stderr ?? '', json: () => JSON.parse(stdout) };
+}
+
+function newRepo(): { repo: string; state: string; tools: string } {
+  const repo = makeTempDir('gstack-port-pg-repo-');
+  git(repo, ['init', '-q', '-b', 'main']);
+  write(repo, 'README.md', '# sample\n');
+  return { repo, state: makeTempDir('gstack-port-pg-state-'), tools: makeTempDir('gstack-port-pg-tools-') };
+}
+
+function writeConfig(repo: string, extra: Record<string, unknown>): void {
+  write(repo, '.gstack/port.json', JSON.stringify({ schema_version: 1, base_branch: 'main', trunk_branch: 'trunk', paths: { port_paths: ['src/**'], test_globs: ['test/**'] }, ...extra }, null, 2));
+}
+
+describe('parity JSON comparator', () => {
+  const tol = validateTolerances([{ name: 'score-rounding', cases: ['rank'], path: '/rows/*/score', abs: 1e-5, reason: 'the port rounds scores in single precision' }], 'test');
+
+  test('64-bit ids stay exact next to a tolerated float', () => {
+    const ref = '{"rows":[{"id":18446744073709551615,"score":0.123451}]}';
+    expect(compareJsonLexical(ref, '{ "rows": [ { "id": 18446744073709551615, "score": 0.123452 } ] }', tol)).toEqual({ equal: true, applied: ['score-rounding'] });
+    const offByOne = compareJsonLexical(ref, '{"rows":[{"id":18446744073709551616,"score":0.123451}]}', tol);
+    expect(offByOne.equal).toBe(false);
+    expect(offByOne.first_diff?.path).toBe('/rows/0/id');
+    const tooFar = compareJsonLexical(ref, '{"rows":[{"id":18446744073709551615,"score":0.2}]}', tol);
+    expect(tooFar.first_diff?.reason).toContain('outside tolerance');
+  });
+
+  test('number spelling matters outside a tolerance and malformed JSON is rejected', () => {
+    expect(compareJsonLexical('{"n":1.0}', '{"n":1}', []).equal).toBe(false);
+    expect(compareJsonLexical('{"n":1,"s":"a b"}', '{ "n" : 1 , "s" : "a b" }', []).equal).toBe(true);
+    expect(compareJsonLexical('{"a":1,"b":2}', '{"b":2,"a":1}', []).equal).toBe(false);
+    for (const bad of ['{"a":1,}', '[1 2]', '{"a":01}', '"open', '{} trailing']) expect(() => tokenizeJson(bad)).toThrow();
+  });
+
+  test('wildcard case selectors and overlapping tolerances are refused', () => {
+    const reason = 'explained in ten or more characters';
+    expect(() => validateTolerances([{ name: 'a', cases: ['*'], path: '/x', abs: 1, reason }], 't')).toThrow(/PORT_TOLERANCE_WILDCARD|wildcard/);
+    expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x*', abs: 1, reason }], 't')).toThrow(/whole array index/);
+    expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x/*', abs: 1, reason }, { name: 'b', cases: ['c'], path: '/x/0', abs: 1, reason }], 't')).toThrow(/overlaps/);
+    expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x', reason }], 't')).toThrow(/abs/);
+  });
+});
+
+const ARM_SCRIPT = String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+const [arm, id, dir] = process.argv.slice(2);
+const port = arm !== 'reference';
+console.error('runner banner for ' + arm + ' took ' + (port ? 91 : 12) + 'ms');
+const envelope = (code, out) => { fs.writeFileSync(path.join(dir, 'stdout'), out); fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ harness: 'ok', exit_code: code })); };
+if (id === 'list') console.log('row 1\nrow 2');
+else if (id === 'one-byte') console.log(port ? 'abd' : 'abc');
+else if (id === 'rank') console.log(JSON.stringify({ rows: [{ id: '18446744073709551615', score: port ? 0.500001 : 0.5 }] }).replace('"18446744073709551615"', '18446744073709551615'));
+else if (id === 'intended-error') envelope(2, 'error: unknown flag\n');
+else if (id === 'crash') { console.error('startup crashed'); process.exit(1); }
+else if (id === 'refuse') console.log(port || process.env.BOTH_REFUSE ? 'not supported by this engine' : 'served');
+else if (id === 'artifact') { if (!port) fs.writeFileSync(path.join(dir, 'report.txt'), 'done\n'); console.log('ok'); }
+else if (id === 'secret') console.log(port ? 'token ' + 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8' : 'token none');
+`;
+
+function parityRepo(cases: Array<Record<string, unknown>>, parityExtra: Record<string, unknown> = {}): { repo: string; state: string } {
+  const { repo, state, tools } = newRepo();
+  fs.writeFileSync(path.join(tools, 'arm.mjs'), ARM_SCRIPT);
+  write(repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases }));
+  writeConfig(repo, {
+    arms: { reference_arm: 'reference', port_arms: ['port'] },
+    parity: { arm_cmd: { argv: [BUN, path.join(tools, 'arm.mjs'), '{arm}', '{case}', '{artifact_dir}'] }, cases_file: 'parity-cases.json', ...parityExtra },
+  });
+  commitAll(repo, 'base');
+  return { repo, state };
+}
+
+const PARITY_ARGS = ['parity', '--trust', 'worktree', '--allow-repo-commands', '--json'];
+
+describe('gstack-port parity', () => {
+  test('product bytes match regardless of runner banners; a named loss is reported when used', () => {
+    const tolerances = [{ name: 'score-rounding', cases: ['rank'], path: '/rows/*/score', abs: 1e-5, reason: 'the port rounds scores in single precision', expires: '2027-06-01' }];
+    const { repo, state } = parityRepo([{ id: 'list' }, { id: 'rank', format: 'json' }, { id: 'intended-error', expected_outcome: 'error' }], { tolerances });
+    const ok = runPort(repo, state, [...PARITY_ARGS, '--today', '2026-12-01']);
+    expect(ok.status).toBe(0);
+    const res = ok.json().result!;
+    expect([res.expected_cases, res.executed_cases, res.matched, res.mismatched]).toEqual([3, 3, 3, 0]);
+    expect(res.named_losses_applied).toEqual(['score-rounding']);
+    const text = runPort(repo, state, ['parity', '--trust', 'worktree', '--allow-repo-commands', '--today', '2026-12-01']);
+    expect(text.stdout).toContain('Named Losses Applied: score-rounding');
+    expect(text.stdout).toMatch(/PORT: cmd=parity status=ok expected_cases=3 executed_cases=3 arms=2 losses=1/);
+    const expired = runPort(repo, state, [...PARITY_ARGS, '--today', '2027-06-02']);
+    expect(expired.status).toBe(1);
+    expect(expired.json().error?.code).toBe('PORT_PARITY_FAILED');
+    expect(expired.json().result!.expired_tolerances).toEqual(['score-rounding (expired 2027-06-01)']);
+    const soon = runPort(repo, state, [...PARITY_ARGS, '--today', '2027-05-25']);
+    expect(soon.status).toBe(0);
+    expect(soon.stderr).toContain('close to expiry');
+  });
+
+  test('a one-byte difference with exit 0 fails and names the byte', () => {
+    const { repo, state } = parityRepo([{ id: 'list' }, { id: 'one-byte' }]);
+    const r = runPort(repo, state, PARITY_ARGS);
+    expect(r.status).toBe(1);
+    const body = r.json();
+    expect(body.error?.code).toBe('PORT_PARITY_FAILED');
+    const bad = body.result!.cases.find((c: any) => c.id === 'one-byte');
+    expect(bad.status).toBe('mismatch');
+    expect(bad.detail).toContain('stdout differs at byte 2 (line 1)');
+  });
+
+  test('a shared crash is a harness failure, never a matching intended error', () => {
+    const asError = parityRepo([{ id: 'crash', expected_outcome: 'error' }]);
+    const r1 = runPort(asError.repo, asError.state, PARITY_ARGS);
+    expect(r1.status).toBe(3);
+    expect(r1.json().error?.code).toBe('PORT_PARITY_HARNESS_FAILED');
+    expect(r1.json().error?.detail).toContain('status.json');
+    const asSuccess = parityRepo([{ id: 'crash' }]);
+    const r2 = runPort(asSuccess.repo, asSuccess.state, PARITY_ARGS);
+    expect(r2.status).toBe(3);
+    expect(r2.json().error?.detail).toContain('shared crash');
+  });
+
+  test('a refusal fails even when both arms refuse identically', () => {
+    const { repo, state } = parityRepo([{ id: 'refuse' }], { refusal_pattern: 'not supported by this engine' });
+    const one = runPort(repo, state, PARITY_ARGS);
+    expect(one.status).toBe(1);
+    expect(one.json().result!.cases[0].status).toBe('refused');
+    const passthrough = parityRepo([{ id: 'refuse' }], { refusal_pattern: 'not supported by this engine' });
+    write(passthrough.repo, '.gstack/port.json', fs.readFileSync(path.join(passthrough.repo, '.gstack/port.json'), 'utf8').replace('"arms"', '"commands": { "env_passthrough": ["BOTH_REFUSE"] }, "arms"'));
+    const equal = runPort(passthrough.repo, passthrough.state, PARITY_ARGS, { BOTH_REFUSE: '1' });
+    expect(equal.status).toBe(1);
+    expect(equal.json().result!.cases[0].detail).toContain('equal refusals are not parity');
+  });
+
+  test('a missing port artifact fails and secret-shaped output is withheld from the report', () => {
+    const { repo, state } = parityRepo([{ id: 'artifact', artifacts: ['report.txt'] }, { id: 'secret' }]);
+    const r = runPort(repo, state, PARITY_ARGS);
+    expect(r.status).toBe(1);
+    const cases = r.json().result!.cases;
+    expect(cases[0].detail).toContain('did not write artifact "report.txt"');
+    expect(cases[1].status).toBe('mismatch');
+    expect(r.stdout + r.stderr).not.toContain('ghp_A1b2');
+    expect(cases[1].detail).toContain('REDACTED');
+  });
+
+  test('refuses zero cases, missing consent, and privileged CI events', () => {
+    const empty = parityRepo([]);
+    const zero = runPort(empty.repo, empty.state, PARITY_ARGS);
+    expect(zero.status).toBe(2);
+    expect(zero.json().error?.detail).toContain('zero cases');
+    const { repo, state } = parityRepo([{ id: 'list' }]);
+    const noConsent = runPort(repo, state, ['parity', '--trust', 'worktree', '--json']);
+    expect(noConsent.status).toBe(3);
+    expect(noConsent.json().error?.code).toBe('PORT_COMMANDS_DISABLED');
+    const privileged = runPort(repo, state, PARITY_ARGS, { GITHUB_EVENT_NAME: 'pull_request_target' });
+    expect(privileged.status).toBe(2);
+    expect(privileged.json().error?.code).toBe('PORT_UNSAFE_CI_EVENT');
+  });
+});
+
+const GAP_SCANNER = String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+const target = process.argv[2];
+const dir = path.join(target, 'src');
+for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
+  let symbol = '';
+  fs.readFileSync(path.join(dir, name), 'utf8').split('\n').forEach((line, i) => {
+    const fn = /^export function (\w+)/.exec(line);
+    if (fn) symbol = fn[1];
+    const call = /\b(rawCall|otherCall)\(/.exec(line);
+    if (call) console.log('src/' + name + ':' + (i + 1) + '\t' + symbol + '\t' + call[1]);
+  });
+}
+`;
+
+const BASELINE_HEADER = '# Reviewed raw calls.\n# Columns: path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>reason. Kinds: safe-read, known-gap\n';
+
+function gapsRepo(opts: { baseline?: string; gaps?: Record<string, unknown> } = {}): { repo: string; state: string } {
+  const { repo, state } = newRepo();
+  write(repo, 'tools/scan.mjs', GAP_SCANNER);
+  write(repo, 'src/store.ts', 'export function readAll() {\n  return rawCall("select 1");\n}\n');
+  if (opts.baseline !== undefined) write(repo, 'gaps.tsv', BASELINE_HEADER + opts.baseline);
+  writeConfig(repo, {
+    commands: { gap_cmd: { argv: [BUN, 'tools/scan.mjs', '{target}'] } },
+    ...(opts.baseline !== undefined ? { gaps: { baseline_file: 'gaps.tsv', ...(opts.gaps ?? {}) } } : {}),
+  });
+  commitAll(repo, 'base');
+  return { repo, state };
+}
+
+function branchCommit(repo: string, branch: string, from: string, edit: () => void): string {
+  git(repo, ['checkout', '-q', '-B', branch, from]);
+  edit();
+  const sha = commitAll(repo, branch);
+  git(repo, ['checkout', '-q', 'main']);
+  return sha;
+}
+
+const GAPS_ARGS = ['gaps', '--trust', 'base', '--base', 'main', '--allow-repo-commands', '--json'];
+const STORE_ROW = 'src/store.ts\treadAll\trawCall\t1\tsafe-read\tread-only probe guarded in src/store.ts:2 by the caller\n';
+
+describe('gstack-port gaps', () => {
+  test('a new call fails with its file:line; a line shift above an old call stays green', () => {
+    const { repo, state } = gapsRepo();
+    branchCommit(repo, 'shift', 'main', () => write(repo, 'src/store.ts', '// note\n// note\nexport function readAll() {\n  return rawCall("select 1");\n}\n'));
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'shift']).status).toBe(0);
+    branchCommit(repo, 'adds', 'main', () => {
+      write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(repo, 'tools/scan.mjs', '// a pull request cannot silence the scanner\n');
+    });
+    const r = runPort(repo, state, [...GAPS_ARGS, '--head', 'adds']);
+    expect(r.status).toBe(1);
+    expect(r.json().error?.code).toBe('PORT_GAP_REGRESSION');
+    expect(r.json().result!.regressions).toEqual([expect.objectContaining({ kind: 'new_gap', cite: 'src/extra.ts:2', symbol: 'readMore', callee: 'rawCall', before: 0, after: 1 })]);
+    const text = runPort(repo, state, ['gaps', '--trust', 'base', '--base', 'main', '--allow-repo-commands', '--head', 'adds']);
+    expect(text.stdout).toContain('[regression:new_gap] src/extra.ts:2 symbol=readMore');
+    expect(text.stdout).toMatch(/PORT: cmd=gaps status=error code=PORT_GAP_REGRESSION exit=1/);
+  });
+
+  test('an equal-count swap inside one function is caught', () => {
+    const { repo, state } = gapsRepo();
+    branchCommit(repo, 'swap', 'main', () => write(repo, 'src/store.ts', 'export function readAll() {\n  return otherCall("select 1");\n}\n'));
+    const r = runPort(repo, state, [...GAPS_ARGS, '--head', 'swap']);
+    expect(r.status).toBe(1);
+    expect(r.json().result!.regressions[0]).toEqual(expect.objectContaining({ callee: 'otherCall', symbol: 'readAll' }));
+  });
+
+  test('baseline: uncovered calls, unaccepted new rows and stale rows each fail; reviewed safe rows are accepted', () => {
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'main']).status).toBe(0);
+    const addCall = () => write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+    branchCommit(repo, 'uncovered', 'main', addCall);
+    const uncovered = runPort(repo, state, [...GAPS_ARGS, '--head', 'uncovered']);
+    expect(uncovered.json().error?.code).toBe('PORT_GAP_REGRESSION');
+    expect(uncovered.json().result!.regressions[0].kind).toBe('uncovered');
+    branchCommit(repo, 'known-gap', 'main', () => {
+      addCall();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tknown-gap\tthe port refuses this path for now, tracked\n');
+    });
+    const weakened = runPort(repo, state, [...GAPS_ARGS, '--head', 'known-gap']);
+    expect(weakened.status).toBe(1);
+    expect(weakened.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    expect(weakened.json().result!.weakened[0].detail).toContain('new known-gap row');
+    branchCommit(repo, 'safe-row', 'main', () => {
+      addCall();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded by the engine-kind test in src/extra.ts:1 before the call\n');
+    });
+    const accepted = runPort(repo, state, [...GAPS_ARGS, '--head', 'safe-row']);
+    expect(accepted.status).toBe(0);
+    expect(accepted.json().result!.accepted).toEqual([expect.objectContaining({ path: 'src/extra.ts', accepted_by: 'codeowners' })]);
+    branchCommit(repo, 'bad-cite', 'main', () => {
+      addCall();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded by the engine-kind test in src/extra.ts:99 before the call\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'bad-cite']).json().result!.weakened[0].detail).toContain('does not exist');
+    branchCommit(repo, 'stale', 'main', () => write(repo, 'src/store.ts', 'export function readAll() {\n  return 1;\n}\n'));
+    const stale = runPort(repo, state, [...GAPS_ARGS, '--head', 'stale']);
+    expect(stale.status).toBe(1);
+    expect(stale.json().error?.code).toBe('PORT_GAP_BASELINE_STALE');
+  });
+
+  test('label policy needs the label, and a first baseline is accepted as adoption', () => {
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW, gaps: { accept_known_gap_rows: 'label', accept_label: 'port-gap-ok' } });
+    branchCommit(repo, 'labelled', 'main', () => {
+      write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tknown-gap\ttracked gap\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'labelled']).status).toBe(1);
+    const ok = runPort(repo, state, [...GAPS_ARGS, '--head', 'labelled', '--label', 'port-gap-ok']);
+    expect(ok.status).toBe(0);
+    expect(ok.json().result!.accepted[0].accepted_by).toBe('label:port-gap-ok');
+    const fresh = gapsRepo();
+    write(fresh.repo, '.gstack/port.json', fs.readFileSync(path.join(fresh.repo, '.gstack/port.json'), 'utf8').replace('"commands"', '"gaps": { "baseline_file": "gaps.tsv" }, "commands"'));
+    commitAll(fresh.repo, 'configure baseline');
+    branchCommit(fresh.repo, 'adopt', 'main', () => write(fresh.repo, 'gaps.tsv', BASELINE_HEADER + 'src/store.ts\treadAll\trawCall\t1\tknown-gap\tx\n'));
+    const adopt = runPort(fresh.repo, fresh.state, [...GAPS_ARGS, '--head', 'adopt']);
+    expect(adopt.status).toBe(0);
+    expect(adopt.json().result!.baseline_state).toBe('adopted');
+    expect(adopt.json().result!.accepted[0].accepted_by).toBe('baseline-adoption');
+  });
+
+  test('two pull requests that each pass are caught together on the push that lands both', () => {
+    const { repo, state } = gapsRepo({ baseline: 'src/store.ts\treadAll\trawCall\t2\tsafe-read\tread-only probes guarded in src/store.ts:1 by the caller\n' });
+    const body = (n: number) => 'export function readAll() {\n' + '  rawCall("probe");\n'.repeat(n) + '  return rawCall("select 1");\n}\n';
+    branchCommit(repo, 'stale-fix', 'main', () => write(repo, 'src/store.ts', body(1)));
+    git(repo, ['merge', '-q', '--ff-only', 'stale-fix']);
+    const before = git(repo, ['rev-parse', 'main']);
+    branchCommit(repo, 'pr-a', 'main', () => write(repo, 'src/store.ts', body(1).replace('export', '// a\nexport')));
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'pr-a']).status).toBe(0);
+    const landed = branchCommit(repo, 'landed', 'main', () => write(repo, 'src/store.ts', body(2)));
+    const push = runPort(repo, state, ['gaps', '--trust', 'base', '--base', before, '--override-base', '--head', landed, '--allow-repo-commands', '--json']);
+    expect(push.status).toBe(1);
+    expect(push.json().result!.regressions[0]).toEqual(expect.objectContaining({ kind: 'count_raised', before: 2, after: 3 }));
+  });
+
+  test('--from-file is labelled and refused in CI; --init-baseline writes once and never in CI', () => {
+    const { repo, state } = gapsRepo();
+    write(repo, 'rows.tsv', 'src/store.ts:2\treadAll\trawCall\n');
+    const local = runPort(repo, state, ['gaps', '--trust', 'worktree', '--from-file', 'rows.tsv', '--json']);
+    expect(local.status).toBe(0);
+    expect(local.json().result!.source).toBe('file:rows.tsv');
+    expect(local.stderr).toContain('does not satisfy a CI gate');
+    const ci = runPort(repo, state, ['gaps', '--ci', '--base', 'main', '--from-file', 'rows.tsv', '--json']);
+    expect(ci.status).toBe(2);
+    const cfg = path.join(repo, '.gstack/port.json');
+    fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace('"commands"', '"gaps": { "baseline_file": "gaps.tsv" }, "commands"'));
+    const init = runPort(repo, state, ['gaps', '--trust', 'worktree', '--from-file', 'rows.tsv', '--init-baseline', '--json']);
+    expect(init.status).toBe(0);
+    expect(parseBaselineRows(fs.readFileSync(path.join(repo, 'gaps.tsv'), 'utf8'))).toEqual([expect.objectContaining({ path: 'src/store.ts', symbol: 'readAll', callee: 'rawCall', count: 1, status: 'known-gap' })]);
+    expect(runPort(repo, state, ['gaps', '--trust', 'worktree', '--from-file', 'rows.tsv', '--init-baseline', '--json']).status).toBe(2);
+  });
+
+  test('row parsing: a status change is a new row, and comment headers name baseline columns', () => {
+    const before = parseGapRows('{"path":"src/a.ts","symbol":"f","callee":"rawCall","status":"safe"}');
+    const after = parseGapRows('{"path":"src/a.ts","symbol":"f","callee":"rawCall","status":"refused"}');
+    expect(diffGapRows(before, after).added).toHaveLength(1);
+    const rows = parseBaselineRows(BASELINE_HEADER + STORE_ROW + 'src/b.ts\tg\trawCall\t3\tknown-gap\twhy\n');
+    expect(rows.map((r) => [r.path, r.symbol, r.callee, r.count, r.status])).toEqual([['src/store.ts', 'readAll', 'rawCall', 1, 'safe'], ['src/b.ts', 'g', 'rawCall', 3, 'known-gap']]);
+    expect(() => parseBaselineRows('src/a.ts\tf\trawCall\n')).toThrow(/Columns/);
+  });
+});
+
+const CHECKER = String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+let bad = 0;
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(d + '/' + e.name) : [d + '/' + e.name])) : []);
+const files = [...walk('src'), ...walk('test')];
+const fail = (f, i, msg) => { console.log(f + '(' + (i + 1) + ',1): error: ' + msg); bad += 1; };
+for (const f of files) {
+  fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+    const need = /^need (\S+) (\w+)$/.exec(line);
+    const imp = /^import \{ ([\w, ]+) \} from '(\.[^']+)';$/.exec(line);
+    if (!need && !imp) return;
+    const target = path.posix.join(path.posix.dirname(f), need ? need[1] : imp[2] + '.ts');
+    if (!fs.existsSync(target)) return fail(f, i, "cannot find module '" + (need ? need[1] : imp[2]) + "'");
+    const text = fs.readFileSync(target, 'utf8');
+    for (const name of need ? [need[2]] : imp[1].split(', ')) {
+      if (!new RegExp('^(def|export const) ' + name + '\\b', 'm').test(text)) fail(f, i, 'no definition of ' + name + ' in that module');
+    }
+  });
+}
+if (process.env.CHECK_MODE === 'silent-crash' ) process.exit(134);
+process.exit(bad ? 2 : 0);
+`;
+
+const defs = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => 'def ' + prefix + '_' + (i + 1)).join('\n') + '\n';
+
+function verifyRepo(opts: { cap?: number; commands?: Record<string, unknown>; hints?: Record<string, unknown>; trunkExtra?: (repo: string) => void } = {}): { repo: string; state: string; tools: string } {
+  const { repo, state, tools } = newRepo();
+  fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+  write(repo, 'src/a.mod', 'def oldName\n' + defs('a', 3));
+  write(repo, 'src/b.mod', 'need ./a.mod oldName\n' + defs('b', 3));
+  writeConfig(repo, {
+    limits: { cap_source_lines: opts.cap ?? 12 },
+    member_map: [
+      { id: 'c', paths: ['src/c.mod'] },
+      { id: 'a', paths: ['src/a.mod'], depends_on: ['c'] },
+      { id: 'b', paths: ['src/b.mod'], depends_on: ['a'] },
+      { id: 'd', paths: ['src/d.mod'], depends_on: ['b'] },
+    ],
+    commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] }, ...(opts.commands ?? {}) },
+    ...(opts.hints ? { plan_hints: opts.hints } : {}),
+  });
+  commitAll(repo, 'base');
+  git(repo, ['checkout', '-q', '-b', 'trunk']);
+  write(repo, 'src/a.mod', 'def newName\n' + defs('a', 6));
+  write(repo, 'src/b.mod', 'need ./a.mod newName\n' + defs('b', 6));
+  write(repo, 'src/c.mod', 'need ./d.mod late\n' + defs('c', 5));
+  write(repo, 'src/d.mod', 'def late\n' + defs('d', 5));
+  write(repo, 'test/c.test.mod', 'need ../src/c.mod c_1\n');
+  opts.trunkExtra?.(repo);
+  commitAll(repo, 'trunk');
+  git(repo, ['checkout', '-q', 'main']);
+  return { repo, state, tools };
+}
+
+const VERIFY_ARGS = ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json'];
+
+describe('gstack-port plan --verify', () => {
+  test('a static plan is a draft; --verify repairs the order under the same cap and marks slices verified', () => {
+    const { repo, state } = verifyRepo();
+    const draft = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    expect(draft.plan_status).toBe('draft');
+    expect(draft.slices.every((s: any) => s.verification === 'unverified')).toBe(true);
+    expect(draft.slices[0].files).toEqual(['src/a.mod', 'src/c.mod']);
+    const out = path.join(repo, '..', path.basename(repo) + '-plan.json');
+    tempDirs.push(out);
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--write', out]);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.cap_source_lines).toBe(12);
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.source_lines <= 12 && /^[0-9a-f]{40,64}$/.test(s.verified_tree))).toBe(true);
+    expect(plan.slices.map((s: any) => s.files)).toEqual([['src/a.mod', 'src/b.mod'], ['src/c.mod', 'src/d.mod'], ['test/c.test.mod']]);
+    expect(plan.verify.repairs.map((x: any) => x.action).sort()).toEqual(['defer', 'pull']);
+    expect(git(repo, ['worktree', 'list']).split('\n')).toHaveLength(1);
+    expect(git(repo, ['status', '--porcelain', '--untracked-files=no'])).toBe('');
+    const resumed = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.stderr).toContain('resumed 3 already verified slice(s)');
+    expect(resumed.json().result!.verify.runs).toBe(0);
+    const otherCap = runPort(repo, state, [...VERIFY_ARGS, '--cap', '11', '--verify-resume', out]);
+    expect(otherCap.status).toBe(2);
+    const text = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands']);
+    expect(text.stdout).toContain('VERIFIED: every slice passed');
+    expect(text.stdout).toMatch(/PORT: cmd=plan status=ok .*plan=verified verified=3\/3/);
+  });
+
+  test('an item that passes in no order is reported, never forced in and never by raising the cap', () => {
+    const { repo, state } = verifyRepo({ trunkExtra: (r) => write(r, 'src/e.mod', 'need ./a.mod neverDefined\n' + defs('e', 2)) });
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(1);
+    const body = r.json();
+    expect(body.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+    expect(body.result!.cap_source_lines).toBe(12);
+    expect(body.result!.verify.unrepaired.items).toEqual(['src/e.mod']);
+    expect(body.result!.plan_status).toBe('draft');
+    const last = body.result!.slices[body.result!.slices.length - 1];
+    expect([last.files, last.verification]).toEqual([['src/e.mod'], 'unverified']);
+    expect(body.result!.slices.filter((s: any) => s.verification === 'verified').length).toBe(body.result!.slices.length - 1);
+  });
+
+  test('smoke_cmd failures are repaired the same way, and consent and config are required', () => {
+    const smoke = "const fs=require('fs');if(fs.existsSync('src/d.mod')&&!fs.readFileSync('src/b.mod','utf8').includes('b_6')){console.error('ReferenceError: before initialization\\n    at src/d.mod:1:1');process.exit(1)}";
+    const { repo, state } = verifyRepo({ cap: 30, commands: { smoke_cmd: { argv: [BUN, '-e', smoke] } }, hints: { land_after: [{ path: 'src/b.mod', after: 'src/d.mod' }] } });
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.verify.smoke).toBe(true);
+    const sliceOf = (f: string) => plan.slices.findIndex((s: any) => s.files.includes(f));
+    expect(sliceOf('src/b.mod')).toBeLessThanOrEqual(sliceOf('src/d.mod'));
+    expect(plan.plan_status).toBe('verified');
+    const noConsent = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--json']);
+    expect(noConsent.status).toBe(3);
+    expect(noConsent.json().error?.code).toBe('PORT_COMMANDS_DISABLED');
+    const bare = verifyRepo({ commands: { verify_cmd: undefined } });
+    const noCmd = runPort(bare.repo, bare.state, VERIFY_ARGS);
+    expect(noCmd.status).toBe(2);
+    expect(noCmd.json().error?.detail).toContain('commands.verify_cmd');
+  });
+
+  test('hints move work but never raise the cap', () => {
+    const together = verifyRepo({ cap: 30, hints: { co_land: [['src/a.mod', 'src/d.mod']] } });
+    const plan = runPort(together.repo, together.state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    const holder = plan.slices.find((s: any) => s.files.includes('src/a.mod'));
+    expect(holder.files).toContain('src/d.mod');
+    const tooBig = verifyRepo({ cap: 6, hints: { co_land: [['src/a.mod', 'src/d.mod']] } });
+    const refused = runPort(tooBig.repo, tooBig.state, ['plan', '--trust', 'worktree', '--json']);
+    expect(refused.status).toBe(1);
+    expect(refused.json().error?.code).toBe('PORT_SLICE_OVERSIZED');
+    expect(refused.json().error?.detail).toContain('hints never raise the cap');
+    const ordered = verifyRepo({ cap: 6, hints: { land_after: [{ path: 'src/a.mod', after: 'src/d.mod' }] } });
+    const op = runPort(ordered.repo, ordered.state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    const at = (f: string) => op.slices.findIndex((s: any) => s.files.includes(f));
+    expect(at('src/a.mod')).toBeGreaterThanOrEqual(at('src/d.mod'));
+    expect(op.slices.every((s: any) => s.source_lines <= 6)).toBe(true);
+    const bad = verifyRepo({ hints: { co_land: [['src/a.mod']] } });
+    expect(runPort(bad.repo, bad.state, ['plan', '--trust', 'worktree', '--json']).status).toBe(2);
+  });
+
+  test('port_paths scope ignores test-only diagnostics but a silent non-zero exit still fails', () => {
+    const broken = (r: string) => write(r, 'test/z.test.mod', 'need ../src/a.mod neverDefined\n');
+    const all = verifyRepo({ trunkExtra: broken });
+    expect(runPort(all.repo, all.state, VERIFY_ARGS).status).toBe(1);
+    const scoped = verifyRepo({ trunkExtra: broken, commands: { verify_scope: 'port_paths' } });
+    const ok = runPort(scoped.repo, scoped.state, VERIFY_ARGS);
+    expect(ok.status).toBe(0);
+    expect(ok.json().result!.verify.scope).toBe('port_paths');
+    const silent = verifyRepo({ commands: { verify_scope: 'port_paths', env_passthrough: ['CHECK_MODE'] } });
+    const crash = runPort(silent.repo, silent.state, VERIFY_ARGS, { CHECK_MODE: 'silent-crash' });
+    expect(crash.status).toBe(3);
+    expect(crash.json().error?.detail).toContain('already fails on the merge base');
+  });
+
+  test('a two-file cycle split into file parts verifies part by part at cap 6', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+    write(repo, 'src/seed.ts', 'export const seed = 0;\n');
+    writeConfig(repo, { commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] } } });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/alpha.ts', "import { betaOne, betaTwo } from './beta';\nexport const alphaOne = 1;\nexport const alphaTwo = betaOne + 1;\nexport const alphaThree = betaTwo + 1;\nexport const alphaFour = 4;\n");
+    write(repo, 'src/beta.ts', "import { alphaOne, alphaFour } from './alpha';\nexport const betaOne = alphaOne + 1;\nexport const betaTwo = 2;\nexport const betaThree = alphaFour + 1;\nexport const betaFour = 4;\n");
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--cap', '6']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices.length).toBeGreaterThanOrEqual(2);
+    expect(plan.slices.every((s: any) => s.source_lines <= 6 && s.verification === 'verified')).toBe(true);
+    expect(plan.slices.flatMap((s: any) => (s.file_parts ?? []).map((p: any) => p.path)).sort()).toEqual(['src/alpha.ts', 'src/alpha.ts', 'src/beta.ts', 'src/beta.ts']);
+    expect(git(repo, ['ls-tree', '-r', '--name-only', plan.slices[plan.slices.length - 1].verified_tree])).toBe(git(repo, ['ls-tree', '-r', '--name-only', 'trunk']));
+    expect(git(repo, ['rev-parse', plan.slices[plan.slices.length - 1].verified_tree])).toBe(git(repo, ['rev-parse', 'trunk^{tree}']));
+  });
+
+  test('plan and check-slice count a slice to the same line', () => {
+    const { repo, state } = newRepo();
+    const block = (n: number) => Array.from({ length: n }, (_, i) => (i % 3 === 0 ? '}' : i % 3 === 1 ? '' : 'export function f' + i + '() {')).join('\n') + '\n';
+    write(repo, 'src/big.ts', block(60));
+    write(repo, 'test/big.test.ts', block(45));
+    writeConfig(repo, {});
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/big.ts', block(9) + 'export const moved = 1;\n' + block(75));
+    write(repo, 'test/big.test.ts', block(12) + 'export const t = 1;\n' + block(60));
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const plan = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    const check = runPort(repo, state, ['check-slice', '--trust', 'worktree', '--head', 'trunk', '--json']).json().result!;
+    expect(plan.slices).toHaveLength(1);
+    expect([plan.slices[0].source_lines, plan.slices[0].excluded_lines]).toEqual([check.source_lines, check.excluded_lines]);
+  });
+
+  test('diagnostic parsing finds tool paths and quoted module references', () => {
+    const wt = makeTempDir();
+    const known = new Set(['src/a.ts', 'src/core/b.rs', 'src/x/y.ts']);
+    const out = ['src/a.ts(12,5): error TS2305: Module \'"./x/y"\' has no exported member', '  --> src/core/b.rs:10:5', '    at ' + wt + '/src/x/y.ts:3:1', 'unrelated node_modules/zz/index.js:1'].join('\n');
+    const diag = parseDiagnosticPaths(out, wt, known);
+    expect([...diag.keys()].sort()).toEqual(['src/a.ts', 'src/core/b.rs', 'src/x/y.ts']);
+    expect(referencedPaths('src/a.ts', diag.get('src/a.ts')!, ['src/x/y.ts', 'src/other.ts'])).toEqual(['src/x/y.ts']);
+  });
+});
+
+describe('port workflow templates', () => {
+  const read = (name: string) => fs.readFileSync(path.join(ROOT, 'port', 'templates', name), 'utf8');
+  const triggers = (text: string) => (/^on:\n((?:  .*\n|\n)+)/m.exec(text)?.[1] ?? '').split('\n').filter((l) => /^  \w/.test(l)).map((l) => l.trim().replace(':', ''));
+  const jobs = (text: string) => [...text.slice(text.indexOf('\njobs:')).matchAll(/^  ([a-z0-9-]+):$/gm)].map((m) => m[1]);
+
+  test('the trusted and candidate gates are separate files with separate triggers and job names', () => {
+    const trusted = ['port-pr-gate.yml', 'port-slice-pr.yml'];
+    const candidate = ['port-pr-candidate.yml', 'port-slice-pr-candidate.yml'];
+    for (const name of trusted) {
+      const text = read(name);
+      expect(triggers(text)).not.toContain('pull_request');
+      expect(triggers(text)).toContain('pull_request_target');
+      expect(text).not.toMatch(/--run-parity|gstack-port" parity|plan --verify|secrets\.\w/);
+      expect(text).not.toMatch(/ref: \$\{\{ github\.event\.pull_request\.head/);
+    }
+    for (const name of candidate) {
+      const text = read(name);
+      expect(triggers(text)).toEqual(['pull_request']);
+      expect(text).not.toMatch(/pull_request_target|workflow_run|secrets\.\w/);
+    }
+    for (const name of [...trusted, ...candidate]) {
+      const text = read(name);
+      expect(text).toContain('persist-credentials: false');
+      expect(text).toMatch(/^permissions:\n  contents: read$/m);
+      expect(text).not.toMatch(/^\s+if: github\.event_name/m);
+    }
+    const names = [...trusted, ...candidate].flatMap((n) => jobs(read(n)));
+    expect(new Set(names).size).toBe(names.length);
+    expect(triggers(read('port-pr-gate.yml')).sort()).toEqual(['merge_group', 'pull_request_target', 'push']);
+    expect(read('port-pr-gate.yml')).toContain('github.event.before');
+  });
+});
