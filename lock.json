@@ -1,5 +1,17 @@
 {
-  "released": true,
-  "by": "cox.local:13004",
-  "at": "2026-12-06T20:50:04.868Z"
+  "pr": "5139",
+  "holder": "cox.local:23831",
+  "started_at": "2026-12-06T20:51:30.025Z",
+  "phase": "merging",
+  "journal": "land-pin:9bea72c0511b3878f06e71c6d9ef0cd4e0d174a9",
+  "phase_at": "2026-12-06T20:51:30.025Z",
+  "proc": {
+    "boot": "2dce8fb2-3e14-4951-9618-c43d6d52e5e8",
+    "pidns": "pid:[4026531836]",
+    "pid": 23831,
+    "pgid": 23830,
+    "start": 315023,
+    "mark": "147a8c6f-e48b-4921-bb19-18f9c7d817cc"
+  },
+  "expires_at": "2026-12-06T22:21:30.025Z"
 }
