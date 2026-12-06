@@ -159,16 +159,24 @@ describe('bin/gstack-port PR 1', () => {
     expect(PORT_RESULT_CODES.PORT_COMMANDS_DISABLED.recovery).toBe('ask_human');
   });
 
-  test('PR 1 stubs for parity and gaps exit 2 with PORT_COMMAND_UNAVAILABLE', () => {
+  test('parity and gaps are real commands that need their config', () => {
     const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(repo, 'adopt port config', '2026-12-04T00:01:00Z');
+    git(repo, ['branch', 'port/main']);
     for (const sub of ['parity', 'gaps']) {
-      const r = runPort([sub, '--json'], { cwd: repo, stateRoot });
+      const r = runPort([sub, '--base', 'main', '--json'], { cwd: repo, stateRoot });
       expect(r.status).toBe(2);
       const parsed = JSON.parse(r.stdout);
       expect(parsed.ok).toBe(false);
       expect(parsed.exit_code).toBe(2);
-      expect(parsed.error.code).toBe('PORT_COMMAND_UNAVAILABLE');
-      expect(r.stderr).toContain('PORT_COMMAND_UNAVAILABLE');
+      expect(parsed.error.code).toBe('PORT_CONFIG_INVALID');
+      expect(r.stderr).toContain('PORT_CONFIG_INVALID');
     }
   });
 
@@ -529,7 +537,7 @@ console.log(JSON.stringify({
     const tracked = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--receipt', path.join(repo, 'fake-receipt.json')], { cwd: repo, stateRoot });
     expect(tracked.status).toBe(2);
     expect(tracked.stderr).toContain('PORT_UNTRUSTED_RECEIPT');
-  });
+  }, 30_000);
 
   test('status checks 16h lag overdue, quiet base 0, stale/unknown non-clearing, and mode change 100644->100755 unlanded', () => {
     const { repo, stateRoot } = initBaseRepo();

@@ -1,0 +1,160 @@
+# Copy to .github/workflows/port-pr-gate.yml
+# Trusted half of the /port base-branch gate: the gap ratchet. It fails a change to the
+# base branch that adds a call the port refuses, weakens the reviewed baseline, or leaves
+# a stale baseline row. It runs on pull_request_target (read-only, no secrets; including
+# label changes so revoking approval reevaluates the same PR head), on push to the base
+# branch (compared with the commit before the push, which catches two pull requests that
+# each passed alone), and on merge_group.
+# The scanner (commands.gap_cmd) and its setup come from the BASE commit and run in a
+# checkout of the base commit; the candidate commit is passed to it as data only.
+# On merge_group and push, trusted PR labels are resolved per commit via the GitHub API
+# and passed as commit-range-scoped approvals (--approved-label), so a label-approved PR
+# passes without approving unrelated baseline rows.
+# The candidate half (product parity) lives in port-pr-candidate.yml; require both check names.
+# Protect .github/workflows/port-*, .gstack/** and the baseline file with CODEOWNERS or a ruleset.
+# Note: GitHub keeps PR labels across synchronize pushes; pair accept_label with CODEOWNERS
+# or branch protection that dismisses stale approvals on new commits.
+name: Port Gap Gate
+
+on:
+  pull_request_target:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: port-gap-gate-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  port-gap-gate:
+    name: Port gap ratchet (base-trusted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the trusted commit only (never execute PR code here)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.base_ref || (github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.sha) }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the candidate commit as data only
+        if: ${{ github.event_name == 'pull_request_target' || github.event_name == 'merge_group' }}
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+          else
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "${QUEUE_HEAD}"
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Run the gap ratchet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_BRANCH: ${{ github.ref_name }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] && [ -z "$(printf '%s' "$PUSH_BEFORE" | tr -d 0)" ]; then
+            echo "New branch: there is no earlier commit to compare with."
+            exit 0
+          fi
+          case "$EVENT_NAME" in
+            pull_request_target) set -- --base "origin/${PR_BASE_REF}" --head "${PR_HEAD_SHA}" ;;
+            merge_group) set -- --base "${QUEUE_BASE}" --override-base --head "${QUEUE_HEAD}" ;;
+            *) set -- --base "${PUSH_BEFORE}" --override-base --head "${THIS_SHA}" ;;
+          esac
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            while IFS= read -r lbl; do
+              [ -n "$lbl" ] && set -- "$@" --label "$lbl"
+            done < <(printf '%s' "$PR_LABELS_JSON" | jq -r '.[]?')
+          else
+            if [ "$EVENT_NAME" = "merge_group" ]; then
+              RANGE_BASE="$QUEUE_BASE"
+              RANGE_HEAD="$QUEUE_HEAD"
+              TARGET_BRANCH="${QUEUE_BASE_REF#refs/heads/}"
+            else
+              RANGE_BASE="$PUSH_BEFORE"
+              RANGE_HEAD="$THIS_SHA"
+              TARGET_BRANCH="$PUSH_BRANCH"
+            fi
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+            while IFS= read -r sha; do
+              [ -n "$sha" ] || continue
+              parent="$(git rev-parse --verify "${sha}^1" 2>/dev/null || true)"
+              [ -n "$parent" ] || continue
+              second="$(git rev-parse --verify "${sha}^2" 2>/dev/null || true)"
+              lookup_sha="${second:-$sha}"
+              prs_json="$(gh api "repos/${GH_REPO}/commits/${lookup_sha}/pulls" 2>/dev/null || echo '[]')"
+              if [ "$EVENT_NAME" = "merge_group" ] && [ "$(printf '%s' "$prs_json" | jq 'if type == "array" then length else 0 end')" = "0" ]; then
+                pr_num="$(git show -s --format=%s "$sha" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')"
+                if [ -n "$pr_num" ]; then
+                  q_lines="$(gh api graphql \
+                    -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isInMergeQueue baseRefName baseRefOid headRefOid labels(first:100){nodes{name}}}}}' \
+                    -f o="${GH_REPO%%/*}" -f r="${GH_REPO#*/}" -F n="$pr_num" 2>/dev/null | \
+                    jq -r --arg br "$TARGET_BRANCH" '
+                      .data.repository.pullRequest |
+                      select(. != null and .isInMergeQueue == true and .baseRefName == $br) |
+                      .baseRefOid as $b | .headRefOid as $h |
+                      .labels.nodes[].name | "\($b)\t\($h)\t\(.)"
+                    ' || true)"
+                  fetched_q=""
+                  while IFS=$'\t' read -r q_base q_head q_lbl; do
+                    [ -n "$q_lbl" ] || continue
+                    if [ -z "$fetched_q" ]; then
+                      GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${pr_num}/head" "$q_base" >/dev/null 2>&1 || true
+                      fetched_q=1
+                    fi
+                    q_mb="$(git merge-base "$q_base" "$q_head" 2>/dev/null || printf '%s' "$q_base")"
+                    set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}@${sha}"
+                  done <<< "$q_lines"
+                fi
+                continue
+              fi
+              while IFS= read -r lbl; do
+                [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+              done < <(printf '%s' "$prs_json" | jq -r --arg br "$TARGET_BRANCH" --arg ev "$EVENT_NAME" --arg lsha "$lookup_sha" '
+                (if type == "array" then .[] else empty end) | select(.base.ref == $br) |
+                select(($ev == "push" and .merged_at != null) or ($ev == "merge_group" and .state == "open" and .head.sha == $lsha)) |
+                .labels[].name
+              ')
+            done < <(git rev-list --first-parent "${RANGE_BASE}..${RANGE_HEAD}")
+          fi
+          unset GH_TOKEN auth_header
+          "$RUNNER_TEMP/gstack/bin/gstack-port" gaps --ci "$@" --allow-repo-commands --public-safe

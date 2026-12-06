@@ -28,7 +28,7 @@ import {
   revParseTree,
   runGit,
 } from './git';
-import { parityCmdSelectsFiles, parseParityTestSummary } from './parity-summary';
+import { parityCmdSelectsFiles, parseParityTestSummary, relativizeBatchForCmdCwd } from './parity-summary';
 import { classifyDiffEntry, isCountedSourcePath } from './plan';
 import { getPortStateDir } from './report';
 import { associateTestsToTargets } from './test-attach';
@@ -163,6 +163,10 @@ function verifyExternalReceipt(
   } catch (err) {
     throw new PortError('PORT_UNTRUSTED_RECEIPT', `invalid receipt JSON: ${(err as Error).message}`);
   }
+  const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!receipt || typeof receipt !== 'object' || !isStrings(receipt.executed_files) || !isStrings(receipt.arms) || !Number.isInteger(receipt.executed_cases) || receipt.executed_cases < 1) {
+    throw new PortError('PORT_UNTRUSTED_RECEIPT', 'receipt needs executed_files and arms as string arrays and executed_cases as a positive integer');
+  }
   if (receipt.tree_oid !== treeOid || receipt.config_sha !== configSha || receipt.base_oid !== baseSha) {
     throw new PortError(
       'PORT_UNTRUSTED_RECEIPT',
@@ -209,13 +213,14 @@ export async function executeParityCommandForArm(opts: {
   let failureDetail = '';
 
   for (const batch of batches) {
+    const { cmdBatch, toRepoPath } = relativizeBatchForCmdCwd(batch, opts.parityCmd.cwd);
     const pRes = await runAdapterCommand({
       name: `commands.parity_test_cmd[${opts.arm}]`,
       spec: opts.parityCmd,
       cwd: opts.cwd,
       allowRepoCommands: opts.allowRepoCommands,
       configProvenance: opts.provenance,
-      vars: { ...opts.extraVars, arm: opts.arm, files: batch, file: batch[0] ?? '' },
+      vars: { ...opts.extraVars, arm: opts.arm, files: cmdBatch, file: cmdBatch[0] ?? '' },
       envPassthrough: opts.envPassthrough,
       extraEnv: opts.extraEnv,
       timeoutMs: opts.timeoutMs,
@@ -228,7 +233,7 @@ export async function executeParityCommandForArm(opts: {
       throw new PortError('PORT_ADAPTER_TIMEOUT', `parity_test_cmd[${opts.arm}] timed out after ${pRes.durationMs}ms`, opts.gateResult ? { gateResult: opts.gateResult } : undefined);
     }
     if (pRes.exitCode !== 0) anyNonZeroExit = true;
-    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw, {
+    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, cmdBatch, pRes.stderrRaw, {
       commandSelectsFiles: parityCmdSelectsFiles(opts.parityCmd),
     });
     executedCases += summary.executedCases;
@@ -243,7 +248,7 @@ export async function executeParityCommandForArm(opts: {
       summary.skippedCases === 0 &&
       summary.failedCases === 0;
     if (batchOk) {
-      for (const f of summary.filesExecuted) filesExecutedSet.add(redactCompleteOutput(f, false));
+      for (const f of summary.filesExecuted) filesExecutedSet.add(redactCompleteOutput(toRepoPath(f), false));
     } else {
       anyBatchFailed = true;
       if (!failureDetail) {
@@ -612,13 +617,13 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
         { gateResult: result },
       );
     }
-    if (opts.receiptPath && !result.receipt_verified) {
-      throw new PortError(
-        'PORT_SLICE_MISSING_PARITY',
-        `receipt did not cover all required parity files/arms (missing arms: ${result.missing_arms.join(', ') || 'none'})`,
-        { gateResult: result },
-      );
-    }
+  }
+  if (opts.receiptPath && !result.receipt_verified) {
+    throw new PortError(
+      'PORT_SLICE_MISSING_PARITY',
+      `receipt did not cover all required parity files/arms (missing arms: ${result.missing_arms.join(', ') || 'none'})`,
+      { gateResult: result },
+    );
   }
 
   return result;

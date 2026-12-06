@@ -521,6 +521,7 @@ gstack_result_anchor() {
     PORT_SLICE_OVERSIZED) printf '%s' 'port-slice-oversized' ;;
     PORT_SLICE_STRICT_MIXED) printf '%s' 'port-slice-strict-mixed' ;;
     PORT_SLICE_SCC_OVERSIZED) printf '%s' 'port-slice-scc-oversized' ;;
+    PORT_SLICE_VERIFY_FAILED) printf '%s' 'port-slice-verify-failed' ;;
     PORT_STATUS_WARN) printf '%s' 'port-status-warn' ;;
     PORT_SYNC_OVERDUE) printf '%s' 'port-sync-overdue' ;;
     PORT_SYNC_CONFLICTS) printf '%s' 'port-sync-conflicts' ;;
@@ -975,6 +976,7 @@ gstack_result_doc() {
     PORT_SLICE_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_STRICT_MIXED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_SCC_OVERSIZED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_VERIFY_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_STATUS_WARN) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SYNC_OVERDUE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SYNC_CONFLICTS) printf '%s' 'docs/troubleshooting.md' ;;
