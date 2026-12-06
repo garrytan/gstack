@@ -22,6 +22,7 @@ import path from "node:path";
 const ROOT = path.resolve(import.meta.dir, "..");
 const SRC_DIR = path.join(ROOT, "src");
 const ENTRY = path.join(SRC_DIR, "entry.ts");
+const VERIFY_ENTRY = path.join(SRC_DIR, "verify-entry.ts");
 const DIST_DIR = path.join(ROOT, "dist");
 const DIST_HTML = path.join(DIST_DIR, "diagram-render.html");
 const BUILD_INFO = path.join(DIST_DIR, "BUILD_INFO.json");
@@ -62,8 +63,24 @@ if (/AIza[0-9A-Za-z_-]{35}/.test(strippedJs)) {
   process.exit(1);
 }
 
+const verifyResult = await Bun.build({
+  entrypoints: [VERIFY_ENTRY],
+  target: "browser",
+  format: "iife",
+  minify: true,
+  define: {
+    "process.env.NODE_ENV": '"production"',
+  },
+});
+if (!verifyResult.success) {
+  for (const log of verifyResult.logs) console.error(log);
+  process.exit(1);
+}
+const verifyJs = await verifyResult.outputs[0].text();
+
 // Escape inline-script terminators (see header note).
 const inlineJs = strippedJs.replaceAll("</scri", "<\\/scri");
+const inlineVerifyJs = verifyJs.replaceAll("</scri", "<\\/scri");
 
 const head = `<!doctype html>
 <html>
@@ -94,7 +111,7 @@ const tail = `
 </html>
 `;
 
-const html = head + inlineJs + tail;
+const html = head + inlineJs + "\n;" + inlineVerifyJs + tail;
 await Bun.write(DIST_HTML, html);
 
 const sha256 = createHash("sha256").update(html).digest("hex");
