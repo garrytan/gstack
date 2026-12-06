@@ -223,11 +223,16 @@ const EXCERPT_MAX_SCAN_BYTES = 64 * 1024 * 1024;
 const EXCERPT_TAIL_SEEK_BYTES = 256 * 1024;
 const DEFAULT_MAX_LINE_CHARS = 400;
 
+const ALREADY_TRUNCATED = /^(.*)… \(\+(\d+) chars\)$/;
+
 function formatExcerptLine(raw: string, maxChars: number, extraDropped = 0): string {
   const clean = raw.replace(ANSI_ESCAPE, '').replace(CTRL_CHARS, '').trimEnd();
-  if (clean.length <= maxChars && extraDropped === 0) return clean;
-  const dropped = Math.max(0, clean.length - maxChars) + extraDropped;
-  return `${clean.slice(0, maxChars)}… (+${dropped} chars)`;
+  const prev = ALREADY_TRUNCATED.exec(clean);
+  const body = prev ? prev[1]! : clean;
+  const priorDropped = prev ? Number(prev[2]) : 0;
+  const dropped = Math.max(0, body.length - maxChars) + priorDropped + extraDropped;
+  if (dropped === 0) return body;
+  return `${body.slice(0, maxChars)}… (+${dropped} chars)`;
 }
 
 /** Whether a raw log line marks the start of a real failure (never a passing-test or zero-fail line). */
@@ -240,6 +245,7 @@ interface ExcerptState {
   total: number;
   firstFailIdx: number | null;
   firstStart: number;
+  firstAfterJump: boolean;
   firstWindow: string[];
   headWindow: string[];
   tailRing: Array<{ idx: number; text: string }>;
@@ -257,35 +263,38 @@ function assembleExcerpt(s: ExcerptState, maxLines: number, tailBudget: number, 
     return [s.headWindow[0] ?? end.text, end.text];
   }
   const tailSlice = s.tailRing.slice(-tailBudget);
-  const tailFirstIdx = tailSlice[0]?.idx ?? s.total;
-  const midSkip = (n: number) => s.jumpedBytes > 0
-    ? `... (middle truncated; ~${(s.jumpedBytes / (1024 * 1024)).toFixed(1)} MiB skipped) ...`
-    : `... ${n} lines skipped ...`;
+  const jumpNote = `... (middle truncated; ~${(s.jumpedBytes / (1024 * 1024)).toFixed(1)} MiB skipped) ...`;
+  const midSkip = (n: number) => (s.jumpedBytes > 0 && !s.firstAfterJump ? jumpNote : `... ${n} lines skipped ...`);
 
   if (s.firstFailIdx !== null) {
+    const contiguous = s.jumpedBytes === 0 || s.firstAfterJump;
+    const leadSkipLine = s.firstAfterJump
+      ? `... (earlier output truncated; ~${(s.jumpedBytes / (1024 * 1024)).toFixed(1)} MiB skipped) ...`
+      : `... ${s.firstStart} earlier lines skipped ...`;
     const tailOnlyStart = Math.max(0, s.total - (maxLines - 1));
-    if (s.jumpedBytes === 0 && s.firstStart >= tailOnlyStart) {
+    if (contiguous && s.firstStart >= tailOnlyStart) {
       const kept = s.tailRing.slice(-(maxLines - 1));
-      return [`... ${s.total - kept.length} earlier lines skipped ...`, ...kept.map(x => x.text)];
+      const note = s.firstAfterJump ? leadSkipLine : `... ${s.total - kept.length} earlier lines skipped ...`;
+      return [note, ...kept.map(x => x.text)];
     }
-    const showLeading = s.firstStart > 0 && maxLines > 12;
+    const showLeading = s.firstAfterJump || (s.firstStart > 0 && maxLines > 12);
     const availFirst = Math.max(1, maxLines - tailBudget - 1 - (showLeading ? 1 : 0));
     const firstSlice = s.firstWindow.slice(0, availFirst);
     const effectiveTail = Math.max(tailBudget, maxLines - firstSlice.length - 1 - (showLeading ? 1 : 0));
     const expandedTail = s.tailRing.slice(-effectiveTail);
     const expandedFirstIdx = expandedTail[0]?.idx ?? s.total;
     const firstEndIdx = s.firstStart + firstSlice.length - 1;
-    if (s.jumpedBytes === 0 && expandedFirstIdx <= firstEndIdx + 1) {
+    if (contiguous && expandedFirstIdx <= firstEndIdx + 1) {
       const overlap = firstEndIdx + 1 - expandedFirstIdx;
-      return [...(showLeading ? [`... ${s.firstStart} earlier lines skipped ...`] : []), ...firstSlice, ...expandedTail.slice(overlap).map(x => x.text)].slice(0, maxLines);
+      return [...(showLeading ? [leadSkipLine] : []), ...firstSlice, ...expandedTail.slice(overlap).map(x => x.text)].slice(0, maxLines);
     }
     const gap = Math.max(0, expandedFirstIdx - firstEndIdx - 1);
-    return [...(showLeading ? [`... ${s.firstStart} earlier lines skipped ...`] : []), ...firstSlice, midSkip(gap), ...expandedTail.map(x => x.text)];
+    return [...(showLeading ? [leadSkipLine] : []), ...firstSlice, midSkip(gap), ...expandedTail.map(x => x.text)];
   }
 
   const headSlice = s.headWindow.slice(0, headFallbackBudget);
   const gap = Math.max(0, s.total - headSlice.length - tailSlice.length);
-  return [...headSlice, midSkip(gap), ...tailSlice.map(x => x.text)];
+  return [...headSlice, s.jumpedBytes > 0 ? jumpNote : `... ${gap} lines skipped ...`, ...tailSlice.map(x => x.text)];
 }
 
 /**
@@ -298,7 +307,7 @@ function createExcerptCollector(maxLines: number, maxLineChars: number) {
   const headFallbackBudget = Math.max(1, maxLines - 1 - tailBudget);
   const maxFirstBudget = Math.max(1, maxLines - 1 - tailBudget);
   const preContext = maxLines >= 15 ? 2 : maxLines >= 6 ? 1 : 0;
-  const state: ExcerptState = { total: 0, firstFailIdx: null, firstStart: 0, firstWindow: [], headWindow: [], tailRing: [], jumpedBytes: 0 };
+  const state: ExcerptState = { total: 0, firstFailIdx: null, firstStart: 0, firstAfterJump: false, firstWindow: [], headWindow: [], tailRing: [], jumpedBytes: 0 };
   const preRing: Array<{ idx: number; text: string }> = [];
   let firstClosed = false;
 
@@ -313,6 +322,7 @@ function createExcerptCollector(maxLines: number, maxLineChars: number) {
     if (state.firstFailIdx === null) {
       if (isFirstFailureLine(raw)) {
         state.firstFailIdx = idx;
+        state.firstAfterJump = state.jumpedBytes > 0;
         state.firstStart = preRing.length ? preRing[0]!.idx : idx;
         for (const p of preRing) state.firstWindow.push(p.text);
         state.firstWindow.push(text);
@@ -331,13 +341,23 @@ function createExcerptCollector(maxLines: number, maxLineChars: number) {
   return {
     state,
     push,
+    clearPre: () => { preRing.length = 0; },
     firstDone: () => state.firstFailIdx !== null ? (firstClosed || state.firstWindow.length >= maxFirstBudget) : state.headWindow.length >= headFallbackBudget,
     finish: () => assembleExcerpt(state, maxLines, tailBudget, headFallbackBudget),
   };
 }
 
-export function readFailureExcerpt(log: string, start: number, end: number, maxLines: number, maxLineChars = DEFAULT_MAX_LINE_CHARS): string[] {
+export function readFailureExcerpt(
+  log: string,
+  start: number,
+  end: number,
+  maxLines: number,
+  maxLineChars = DEFAULT_MAX_LINE_CHARS,
+  limits?: { scanCapBytes?: number; tailSeekBytes?: number },
+): string[] {
   if (end <= start || maxLines <= 0) return [];
+  const scanCapBytes = limits?.scanCapBytes ?? EXCERPT_MAX_SCAN_BYTES;
+  const tailSeekBytes = limits?.tailSeekBytes ?? EXCERPT_TAIL_SEEK_BYTES;
   const col = createExcerptCollector(maxLines, maxLineChars);
   let fd: number;
   try { fd = fs.openSync(log, 'r'); } catch { return []; }
@@ -368,13 +388,14 @@ export function readFailureExcerpt(log: string, start: number, end: number, maxL
     };
 
     while (pos < end) {
-      if (scanned >= EXCERPT_MAX_SCAN_BYTES && col.firstDone() && end - pos > EXCERPT_TAIL_SEEK_BYTES) {
-        const jumpTo = end - EXCERPT_TAIL_SEEK_BYTES;
+      if (scanned >= scanCapBytes && col.firstDone() && end - pos > tailSeekBytes) {
+        const jumpTo = end - tailSeekBytes;
         col.state.jumpedBytes = jumpTo - pos;
         pos = jumpTo;
         decoder = new StringDecoder('utf8');
         lineBuf = ''; dropped = 0; pendingCR = false;
         col.state.tailRing.length = 0;
+        col.clearPre();
         const n = fs.readSync(fd, buf, 0, Math.min(EXCERPT_CHUNK_BYTES, end - pos), pos);
         if (n <= 0) break;
         pos += n; scanned += n;

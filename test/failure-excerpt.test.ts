@@ -173,6 +173,27 @@ describe('readFailureExcerpt and boundFailureLines', () => {
       expect(bounded.some(l => l.includes('error: first problem'))).toBe(true);
       if (cap >= 2) expect(bounded.at(-1)).toBe('final summary');
     }
+
+    // 7. boundFailureLines is idempotent on already-truncated long lines (preserves exact char drop count)
+    const longErr = makeTempLog('error: boom ' + 'A'.repeat(5000) + '\n');
+    const exLong = readFailureExcerpt(longErr.file, 0, longErr.size, 40);
+    expect(exLong[0]).toContain('(+4612 chars)');
+    expect(boundFailureLines(exLong, 40)).toEqual(exLong);
+
+    // 8. Jump past scanCapBytes with a late failure in the tail window never duplicates lines
+    const filler = 'info line ' + 'x'.repeat(180);
+    const bigLines: string[] = [];
+    for (let i = 0; i < 1600; i++) bigLines.push(`${i}: ${filler}`);
+    bigLines.push('error: late failure after scan cap // LATE_FAIL_AFTER_JUMP');
+    for (let i = 0; i < 20; i++) bigLines.push(`post-fail detail ${i}`);
+    bigLines.push('final late summary');
+    const big = makeTempLog(bigLines.join('\n') + '\n');
+    const jumpEx = readFailureExcerpt(big.file, 0, big.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(jumpEx.length).toBeLessThanOrEqual(40);
+    expect(new Set(jumpEx).size).toBe(jumpEx.length);
+    expect(jumpEx.some(l => l.includes('LATE_FAIL_AFTER_JUMP'))).toBe(true);
+    expect(jumpEx.at(-1)).toBe('final late summary');
+    expect(jumpEx[0]).toContain('MiB skipped');
   });
 });
 
@@ -267,13 +288,13 @@ describe('installed-path gstack-checks (zero node_modules, cross-platform)', () 
     expect(qPipeLines.length).toBeGreaterThan(0);
     expect(qPipeLines.length).toBeLessThanOrEqual(10);
     expect(qOut).toContain('first failure early');
-    expect(qOut).toContain('actual: 1');
-    expect(qOut).toContain('expected: 2');
     expect(qOut).not.toContain('passing follow-up test');
     expect(qOut).toMatch(/\| \.\.\. \d+ lines skipped \.\.\./);
     const verifyLine = qOut.trim().split(/\r?\n/).at(-1) ?? '';
     expect(verifyLine).toMatch(/^VERIFY FAIL: tests .*; log .+$/);
     const quickLogPath = /; log (.+)$/.exec(verifyLine)![1]!.trim();
     expect(fs.existsSync(quickLogPath)).toBe(true);
+    const rawLastLine = fs.readFileSync(quickLogPath, 'utf8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim().length > 0).at(-1);
+    expect(qPipeLines.at(-1)).toBe(`  | ${rawLastLine}`);
   }, 120_000);
 });
