@@ -55,8 +55,11 @@ export const DISPATCHES: Dispatch[] = [
 export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as const;
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
-/** R54: the frontier models under test (GPT-6.2 Sol for new plans; rows measured on 6.1 Sol keep it); a row may add at most one named low-cost primary, never Haiku or Sonnet. */
-export const FRONTIER_MODELS = [newestModel('opus'), newestModel('sol'), 'gpt-6.1-sol'];
+/** R54: current frontier models under test (Opus 5.5 and Gemini 4 Neon); historical rows measured on GPT-6.2 Sol or GPT-6.1 Sol stay accepted below. */
+export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
+/** Historical frontier models kept accepted for prior rows in docs/inventory/evidence.json. */
+export const HISTORICAL_FRONTIER_MODELS = [newestModel('sol'), 'gpt-6.1-sol'];
+const ACCEPTED_FRONTIER_MODELS = [...FRONTIER_MODELS, ...HISTORICAL_FRONTIER_MODELS];
 /** Why an earlier result does not count as fair evidence yet. */
 export const PRIOR_WHY: Record<string, string> = {
   stub: 'ran on the Agent SDK stub prompt, not the claude_code preset',
@@ -87,7 +90,7 @@ const validR48 = (v: unknown) => isObj(v) && (R48_VERDICTS as readonly string[])
 function frontierModels(v: unknown): boolean {
   if (!Array.isArray(v) || !v.length || !v.every(str)) return false;
   const ids = v.map(m => m.slice(m.lastIndexOf('/') + 1));
-  const other = ids.filter(m => !FRONTIER_MODELS.includes(m));
+  const other = ids.filter(m => !ACCEPTED_FRONTIER_MODELS.includes(m));
   return ids.length > other.length && other.length <= 1 && !other.some(m => /haiku|sonnet/i.test(m));
 }
 
@@ -356,7 +359,7 @@ function renderRanking(inv: Inventory): string[] {
 }
 
 function renderMeasureNext(inv: Inventory): string[] {
-  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and GPT-6.1 Sol, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
+  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
     '| Order | Part | Load per run (tokens) | Plan |', '|---|---|---|---|'];
   inv.parts.filter(p => p.status === 'untested').forEach((p, i) => out.push(`| ${i + 1} | ${p.key} | ${n(p.loadTokens)} | ${cell(p.ref.replace(/^plan: /, ''))} |`));
   return out;

@@ -99,8 +99,14 @@ describe('the per-status schema', () => {
     const { sources, ...noSources } = VERDICT;
     expect(codes('a', { status: 'helps', ...noSources })).toEqual(['LEDGER_SOURCES_MISSING']);
     expect(codes('a', { status: 'helps', ...VERDICT, sources: [] })).toEqual(['LEDGER_SOURCES_MISSING']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gemini-4-neon'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['google/gemini-4-neon', 'particle-1'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(validateEntry('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })[0]!.message).toContain('claude-opus-5-5 or gemini-4-neon');
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gemini-4-neon', 'claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'particle-1', 'deepseek-v4.1-flash'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, prompt: 'sdk-stub' })).toEqual(['LEDGER_PROMPT_NOT_PRESET']);
     expect(codes('a', { status: 'hurts', ...VERDICT, scope: '', r48: { verdict: 'KEEP', ref: 'x' } })).toEqual(['LEDGER_SCOPE_MISSING']);

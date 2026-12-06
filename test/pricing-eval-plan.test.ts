@@ -42,10 +42,12 @@ describe('lib/pricing', () => {
     for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra']) expect(hasPricing(model)).toBe(true);
   });
 
-  test('claude-haiku-5-5, gpt-6-luna and gemini-4-argon are priced (#3640)', () => {
-    for (const model of ['claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna', 'gemini-4-argon']) expect(hasPricing(model)).toBe(true);
+  test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon and gemini-4-neon are priced', () => {
+    for (const model of ['claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna', 'gemini-4-argon', 'gemini-4-neon', 'google/gemini-4-neon']) expect(hasPricing(model)).toBe(true);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'claude-haiku-5-5')).toBe(0.6);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'gemini-4-argon')).toBe(24);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'gemini-4-neon')).toBe(18.15);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'google/gemini-4-neon')).toBe(18.15);
   });
 });
 
@@ -143,7 +145,9 @@ describe('dry run', () => {
     expect(small.checks.frontier).toMatchObject({ ok: false, small_tier: ['claude-haiku-5-5', 'claude-sonnet-5-5#no-gstack'], tier_question: null });
     const avgIn = Math.ceil((estimateTokens('hello world') + estimateTokens('second row')) / 2);
     expect(small.checks.frontier.recost_usd['claude-opus-5-5']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'claude-opus-5-5'));
-    expect(small.checks.frontier.recost_usd['gpt-6.2-sol']).toBeGreaterThan(0);
+    expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'gemini-4-neon'));
+    expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBeGreaterThan(0);
+    expect(small.checks.frontier.recost_usd['gpt-6.2-sol']).toBeUndefined();
     expect(renderDryRun(small)).toContain('CHECK: frontier refused');
     const asked = dryRun({ input: rows, arms: ['claude-haiku-5-5'], retryPrompt: retry, tierQuestion: 'does the diet hold on Haiku' });
     expect(asked.pass).toBe(true);
@@ -151,10 +155,10 @@ describe('dry run', () => {
     const mixed = dryRun({ input: rows, arms: ['claude-opus-5-5', 'claude-sonnet-5-5'], retryPrompt: retry });
     expect(mixed.pass).toBe(true);
     expect(renderDryRun(mixed)).toContain('CHECK: frontier warn');
-    const frontier = dryRun({ input: rows, arms: ['claude-opus-5-5', 'gpt-6.1-sol#no-gstack'], retryPrompt: retry });
+    const frontier = dryRun({ input: rows, arms: ['claude-opus-5-5', 'gemini-4-neon#no-gstack'], retryPrompt: retry });
     expect(frontier.checks.frontier).toMatchObject({ ok: true, small_tier: [] });
     expect(renderDryRun(frontier)).not.toContain('CHECK: frontier');
-    expect(['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6-luna', 'gemini-3.8-flash'].some(isSmallTierModel)).toBe(false);
+    expect(['claude-opus-5-5', 'gemini-4-neon', 'gpt-6.2-sol', 'gpt-6-luna', 'gemini-3.8-flash'].some(isSmallTierModel)).toBe(false);
     const dryFile = (name: string, r: unknown) => { const f = path.join(d, name); fs.writeFileSync(f, JSON.stringify(r)); return f; };
     const swapped = startPilot({ out: path.join(d, 'swapped'), cap: 5, n: 1, arms: ['claude-haiku-5-5'], dryRun: dryFile('frontier.json', frontier) });
     expect(swapped.error?.code).toBe('EVAL_DRY_RUN_FAILED');

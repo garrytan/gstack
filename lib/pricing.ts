@@ -85,6 +85,8 @@ export const PRICING: Record<string, ModelPricing> = {
   'o4-mini':            { input_per_mtok: 1.10,  output_per_mtok: 4.40,  superseded_by: 'gpt-6-luna', as_of: '2026-04' },
 
   // Google
+  // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-12-06; standard tier; thinking tokens bill as output)
+  'gemini-4-neon':      { input_per_mtok: 3.00,  output_per_mtok: 15.00, cached_input_per_mtok: 0.15, as_of: '2026-12' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-31; the rates starting 2026-12-01, so estimates
   // never under-price; through 2026-11-30 the page lists $2.00 / $10.00 / $0.10 cached; thinking tokens bill as output)
   'gemini-4-argon':     { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-10' },
