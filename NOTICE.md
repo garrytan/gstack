@@ -195,3 +195,18 @@ Derived, modified:
   (Phase 2 research): invoke `gstack-design-measure.ts` instead of the inline 500-node DOM probe.
 - Sibling clean-room ports from `ibelick/skills` (`fixing-metadata`, `fixing-accessibility`,
   `fixing-motion-performance`, `create-design-md`) share `licenses/MIT-ibelick.txt`.
+
+## Agent prose billing inspiration — Lauren Tan & Dan McAteer — MIT License
+
+- https://github.com/cursor/plugins (`pstack/skills/no-prose/SKILL.md` and
+  `pstack/skills/poteto-mode/playbooks/eval.md` at `aa9d1dfec8a1`, Copyright (c) 2026
+  Lauren Tan, MIT License).
+- https://github.com/DannyMac180/skills (`earn-your-tokens` at `cde7c20d`,
+  Copyright (c) 2026 Dan McAteer, MIT License).
+
+Ideas, not text: `bin/gstack-prose-bill`, `lib/agent-prose-bill.ts`,
+`lib/agent-prose-bill-checks.ts`, and `lib/agent-prose-bill-diff.ts` are clean-room
+TypeScript implementations inspired by auditing unstructured agent-facing repo prose
+(including optional ADR/architecture docs) and protecting on-demand skills from
+single-task pruning. Zero prose or code is copied verbatim, so no license text is
+carried; this entry is a courtesy.
