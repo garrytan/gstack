@@ -11,10 +11,10 @@ import { assertSafeGitRef, resolveRepoRoot, runGit, runGitBuffer } from './bug-m
 import { inferTestRunnerForFile } from './bug-mine-pbt';
 import {
   cleanupScratchWorktree,
-  clearPythonBytecodeCaches,
   createScratchWorktree,
   executeTestCommandAsync,
   killActiveTestProcesses,
+  resetWorktreeBetweenRuns,
   syncCandidateTestsIntoWorktree,
   type ScratchWorktreeHandle,
 } from './bug-mine-worktree';
@@ -170,6 +170,13 @@ const COMPILE_OR_LOAD_ERROR_PATTERNS = [
   /\bImportError:/,
   /\bModuleNotFoundError:/,
   /\bCannot find module\b/i,
+  /\bCannot find package\b/i,
+  /\bERR_MODULE_NOT_FOUND\b/,
+  /\bERR_UNSUPPORTED_DIR_IMPORT\b/,
+  /\bERR_UNKNOWN_FILE_EXTENSION\b/,
+  /\bFailed to load url\b/i,
+  /\bFailed to resolve import\b/i,
+  /^\s*FAIL\s+\S+\s+\[\s*\S+\s*\]/m,
   /\bResolveMessage:/,
   /\bExport named ['"][^'"]+['"] not found\b/i,
   /\bdoes not provide an export named\b/i,
@@ -218,30 +225,44 @@ function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath:
   }
   const realFile = fs.realpathSync(candidate);
   const rel = path.relative(realRoot, realFile);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Test file must live inside repository root (${repoRoot}): ${inputPath}`);
   }
   if (!fs.statSync(realFile).isFile()) {
     throw new Error(`Test file is not a regular file: ${inputPath}`);
   }
-  return normalizePosixPath(rel);
+  return process.platform === 'win32' ? normalizePosixPath(rel) : rel;
+}
+
+function rebaseAbsolutePathIfInsideRepo(realRoot: string, candidate: string): string | null {
+  if (!path.isAbsolute(candidate) || !fs.existsSync(candidate)) return null;
+  try {
+    const realArg = fs.realpathSync(candidate);
+    const rel = path.relative(realRoot, realArg);
+    if (rel === '') return '.';
+    if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+      const formatted = process.platform === 'win32' ? normalizePosixPath(rel) : rel;
+      return `./${formatted}`;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function rebaseRepoAbsoluteArgs(repoRoot: string, argv: string[]): string[] {
   const realRoot = fs.realpathSync(repoRoot);
   return argv.map((arg, index) => {
-    if (index === 0 || !arg || arg.startsWith('-') || !path.isAbsolute(arg)) return arg;
-    try {
-      if (!fs.existsSync(arg)) return arg;
-      const realArg = fs.realpathSync(arg);
-      const rel = path.relative(realRoot, realArg);
-      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-        return `./${normalizePosixPath(rel)}`;
+    if (index === 0 || !arg) return arg;
+    if (arg.startsWith('-')) {
+      const eq = arg.indexOf('=');
+      if (eq > 0) {
+        const rebased = rebaseAbsolutePathIfInsideRepo(realRoot, arg.slice(eq + 1));
+        if (rebased !== null) return `${arg.slice(0, eq + 1)}${rebased}`;
       }
-    } catch {
       return arg;
     }
-    return arg;
+    return rebaseAbsolutePathIfInsideRepo(realRoot, arg) ?? arg;
   });
 }
 
@@ -316,8 +337,9 @@ function inspectCommit(
     const firstPath = tokens[++i];
     if (!firstPath) break;
     const secondPath = isRenameOrCopy ? tokens[++i] : undefined;
-    const targetPath = normalizePosixPath(secondPath ?? firstPath);
-    const oldNorm = secondPath ? normalizePosixPath(firstPath) : null;
+    const rawTarget = secondPath ?? firstPath;
+    const targetPath = process.platform === 'win32' ? normalizePosixPath(rawTarget) : rawTarget;
+    const oldNorm = secondPath ? (process.platform === 'win32' ? normalizePosixPath(firstPath) : firstPath) : null;
 
     const isExplicitTest =
       explicitTestFileRel !== null &&
@@ -452,6 +474,7 @@ async function runCommandClassified(
 async function runVerificationInWorktree(params: {
   handle: ScratchWorktreeHandle;
   shortSha: string;
+  explicitTestFileRel: string | null;
   command: readonly string[];
   patchBuf: Buffer;
   timeoutMs: number;
@@ -463,7 +486,7 @@ async function runVerificationInWorktree(params: {
   applyResult: ApplyResult | null;
   revertedRun: CommandRunResult | null;
 }> {
-  const { handle, shortSha, command, patchBuf, timeoutMs, timeoutIsFailure } = params;
+  const { handle, shortSha, explicitTestFileRel, command, patchBuf, timeoutMs, timeoutIsFailure } = params;
   const headRun = await runCommandClassified(handle.wtDir, command, timeoutMs, handle.headCacheDir);
 
   if (!headRun.passed) {
@@ -498,7 +521,8 @@ async function runVerificationInWorktree(params: {
     };
   }
 
-  clearPythonBytecodeCaches(handle.wtDir);
+  resetWorktreeBetweenRuns(handle);
+  syncCandidateTestsIntoWorktree(handle.repoRoot, handle.wtDir, explicitTestFileRel, command);
 
   const checkApply = runGitBuffer(handle.wtDir, ['apply', '--reverse', '--check', '--whitespace=nowarn'], {
     input: patchBuf,
@@ -628,10 +652,11 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
   const onSignal = (sig: NodeJS.Signals) => {
     killActiveTestProcesses();
     ensureClean();
-    process.exit(sig === 'SIGINT' ? 130 : 143);
+    process.exit(sig === 'SIGHUP' ? 129 : sig === 'SIGINT' ? 130 : 143);
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  process.once('SIGHUP', onSignal);
 
   let syncedTestFiles: string[] = [];
   let outcome: Awaited<ReturnType<typeof runVerificationInWorktree>>;
@@ -642,6 +667,7 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
     outcome = await runVerificationInWorktree({
       handle,
       shortSha: baseResult.shortSha,
+      explicitTestFileRel,
       command,
       patchBuf: patchRun.stdout,
       timeoutMs,
@@ -650,6 +676,7 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
   } finally {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
+    process.removeListener('SIGHUP', onSignal);
     worktreeCleaned = ensureClean();
   }
 

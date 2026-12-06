@@ -5,4 +5,4 @@
 
 import { bugMineMain } from '../lib/bug-mine';
 
-process.exit(await bugMineMain(process.argv.slice(2)));
+process.exitCode = await bugMineMain(process.argv.slice(2));

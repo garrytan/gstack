@@ -16,6 +16,7 @@ import {
   parseGitLogNumstatZ,
   verifyBugTest,
 } from '../lib/bug-mine';
+import { buildWorktreePythonPath } from '../lib/bug-mine-worktree';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-bug-mine');
@@ -281,6 +282,28 @@ describe('bug-mine pure classification and parsing', () => {
       stderr: '',
     });
     expect(midKind).toBe('compile_or_load_error');
+
+    // Node 24 ESM missing package and Vitest missing-module load errors classify as compile_or_load_error
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'missing-pkg' imported from /tmp/wt/src/a.mjs",
+      }),
+    ).toBe('compile_or_load_error');
+
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout:
+          ' FAIL  test/clamp.test.ts [ test/clamp.test.ts ]\nError: Failed to load url ../src/clamp (resolved id: ../src/clamp). Does the file exist?\n Test Files  1 failed (1)',
+        stderr: '',
+      }),
+    ).toBe('compile_or_load_error');
   });
 });
 
@@ -847,6 +870,159 @@ describe('gstack-bug-mine verify', () => {
     expect(badRef.status).toBe(2);
     expect(badRef.stderr).toContain('must not start with "-"');
   });
+
+  test('resets worktree state between HEAD and reverted runs so side-effecting tests report WEAK_TEST', async () => {
+    const repo = initFixtureRepo('gstack-bm-verify-reset-');
+    commitFiles(repo, { 'src/val.ts': 'export const val = () => 1;\n' }, 'feat: val');
+    const fixSha = commitFiles(
+      repo,
+      {
+        'src/val.ts': 'export const val = () => 2;\n',
+        'test/side-effect.test.ts':
+          'import { expect, test } from "bun:test";\nimport * as fs from "node:fs";\ntest("creates local dir once", () => { fs.mkdirSync("out"); expect(fs.existsSync("out")).toBe(true); });\n',
+      },
+      'fix: return 2 from val',
+    );
+
+    // Test creates local "out" dir and never imports src/val.ts; must NOT earn false VERIFIED.
+    const res = await verifyBugTest({ repo, commit: fixSha, testFile: 'test/side-effect.test.ts' });
+    expect(res.verdict).toBe('WEAK_TEST');
+    expect(res.verified).toBe(false);
+    expect(res.headRun?.passed).toBe(true);
+    expect(res.revertedRun?.passed).toBe(true);
+    expect(res.worktreeCleaned).toBe(true);
+  });
+
+  test('preserves POSIX literal backslash filenames without unlinking outside scratch worktree', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initFixtureRepo('gstack-bm-verify-bslash-');
+    // Plant a symlink sibling in os.tmpdir() matching what a buggy backslash->slash traversal would target.
+    const tmpTarget = path.join(os.tmpdir(), 'gstack-bm-bslash-victim.txt');
+    const tmpLink = path.join(os.tmpdir(), 'gstack-bm-bslash-link.test.cjs');
+    fs.writeFileSync(tmpTarget, 'DO_NOT_UNLINK\n');
+    try { fs.unlinkSync(tmpLink); } catch { /* ignore */ }
+    fs.symlinkSync(tmpTarget, tmpLink);
+
+    try {
+      commitFiles(repo, { 'src/calc.cjs': 'exports.add = (a, b) => a - b;\n' }, 'feat: calc');
+      const fixSha = commitFiles(
+        repo,
+        { 'src/calc.cjs': 'exports.add = (a, b) => a + b;\n' },
+        'fix: add instead of subtract',
+      );
+
+      const weirdName = 'test/a\\..\\..\\..\\..\\gstack-bm-bslash-link.test.cjs';
+      const weirdPath = path.join(repo, weirdName);
+      fs.mkdirSync(path.dirname(weirdPath), { recursive: true });
+      fs.writeFileSync(
+        weirdPath,
+        'const assert = require("node:assert/strict");\nconst { add } = require("../src/calc.cjs");\nassert.equal(add(2, 3), 5);\n',
+      );
+
+      const res = await verifyBugTest({
+        repo,
+        commit: fixSha,
+        testArgv: ['node', `./${weirdName}`],
+      });
+      expect(res.verdict).toBe('VERIFIED');
+      expect(res.syncedTestFiles).toEqual([weirdName]);
+      expect(fs.lstatSync(tmpLink).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(tmpTarget, 'utf8')).toBe('DO_NOT_UNLINK\n');
+
+      const rootDotDotName = '..\\..\\root-keep.test.cjs';
+      fs.writeFileSync(
+        path.join(repo, rootDotDotName),
+        'const assert = require("node:assert/strict");\nconst { add } = require("./src/calc.cjs");\nassert.equal(add(2, 3), 5);\n',
+      );
+      const res2 = await verifyBugTest({
+        repo,
+        commit: fixSha,
+        testArgv: ['node', `./${rootDotDotName}`],
+      });
+      expect(res2.verdict).toBe('VERIFIED');
+      expect(res2.syncedTestFiles).toEqual([rootDotDotName]);
+      expect(worktreeCount(repo)).toBe(1);
+    } finally {
+      try { fs.unlinkSync(tmpLink); } catch { /* ignore */ }
+      try { fs.unlinkSync(tmpTarget); } catch { /* ignore */ }
+    }
+  });
+
+  test('reaps detached worker children on normal exit and prepends worktree src/ to PYTHONPATH', async () => {
+    const wtFake = makeTempDir('gstack-bm-pypath-');
+    fs.mkdirSync(path.join(wtFake, 'src'), { recursive: true });
+    const pyPath = buildWorktreePythonPath(wtFake, '/existing/site-packages');
+    expect(pyPath.split(path.delimiter)).toEqual([path.join(wtFake, 'src'), wtFake, '/existing/site-packages']);
+
+    if (process.platform === 'win32') return;
+    const repo = initFixtureRepo('gstack-bm-verify-reap-');
+    const pidFile = path.join(makeTempDir('gstack-bm-pid-'), 'bg.pid');
+    commitFiles(repo, { 'src/x.ts': 'export const x = 1;\n' }, 'feat: x');
+    const fixSha = commitFiles(repo, { 'src/x.ts': 'export const x = 2;\n' }, 'fix: x=2');
+
+    // Command spawns a detached-stdio background sleep, writes its PID, and exits 0 immediately.
+    const res = await verifyBugTest({
+      repo,
+      commit: fixSha,
+      testArgv: ['sh', '-c', `(sleep 30 >/dev/null 2>&1 & echo $! > "${pidFile}"); exit 0`],
+      timeoutSeconds: 2,
+    });
+    expect(res.verdict).toBe('WEAK_TEST');
+    expect(res.headRun?.timedOut).toBe(false);
+    const bgPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    expect(Number.isInteger(bgPid) && bgPid > 0).toBe(true);
+    let alive = true;
+    try {
+      process.kill(bgPid, 0);
+    } catch {
+      alive = false;
+    }
+    expect(alive).toBe(false);
+  }, 15_000);
+
+  test('covers early-exit verdicts (NO_PARENT_COMMIT, MERGE_COMMIT, NO_PROD_CHANGES, RUNNER_ERROR) and large JSON stdout drain', async () => {
+    const repo = initFixtureRepo('gstack-bm-verify-early-');
+    const rootSha = commitFiles(repo, { 'src/a.ts': 'export const a = 1;\n' }, 'feat: root');
+
+    const noParent = await verifyBugTest({ repo, commit: rootSha, testArgv: ['bun', 'test'] });
+    expect(noParent.verdict).toBe('NO_PARENT_COMMIT');
+    expect(noParent.worktreeCleaned).toBe(true);
+
+    const docOnlySha = commitFiles(repo, { 'README.md': '# updated\n' }, 'docs: update readme');
+    const noProd = await verifyBugTest({ repo, commit: docOnlySha, testArgv: ['bun', 'test'] });
+    expect(noProd.verdict).toBe('NO_PROD_CHANGES');
+    expect(noProd.worktreeCleaned).toBe(true);
+
+    gitIn(repo, ['checkout', '-q', '-b', 'branch-a', rootSha]);
+    commitFiles(repo, { 'src/b.ts': 'export const b = 1;\n' }, 'feat: b');
+    gitIn(repo, ['checkout', '-q', 'main']);
+    gitIn(repo, ['merge', '-q', '--no-ff', 'branch-a', '-m', 'merge branch-a']);
+    const mergeSha = gitIn(repo, ['rev-parse', 'HEAD']);
+    const mergeRes = await verifyBugTest({ repo, commit: mergeSha, testArgv: ['bun', 'test'] });
+    expect(mergeRes.verdict).toBe('MERGE_COMMIT');
+    expect(mergeRes.worktreeCleaned).toBe(true);
+
+    const prodFixSha = commitFiles(repo, { 'src/a.ts': 'export const a = 2;\n' }, 'fix: set a to 2');
+    const runnerErr = await verifyBugTest({
+      repo,
+      commit: prodFixSha,
+      testArgv: ['definitely-nonexistent-binary-gstack-bm-xyz'],
+    });
+    expect(runnerErr.verdict).toBe('RUNNER_ERROR');
+    expect(runnerErr.worktreeCleaned).toBe(true);
+
+    // Large mine --json output (>100 KiB) must drain completely without truncation via process.exitCode.
+    const bigRepo = initFixtureRepo('gstack-bm-big-stdout-');
+    const longMsg = 'fix: handle edge case ' + 'detail-'.repeat(400);
+    for (let i = 0; i < 40; i++) {
+      commitFiles(bigRepo, { [`src/f${i}.ts`]: `export const v${i} = ${i};\n` }, `${longMsg} #${i}`);
+    }
+    const bigRun = runCli(['mine', '--repo', bigRepo, '--limit', '40', '--json']);
+    expect(bigRun.status).toBe(0);
+    expect(bigRun.stdout.length).toBeGreaterThan(100_000);
+    const parsed = JSON.parse(bigRun.stdout);
+    expect(parsed.candidates.length).toBe(40);
+  }, 30_000);
 });
 
 describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () => {

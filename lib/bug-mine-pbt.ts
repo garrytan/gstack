@@ -482,7 +482,7 @@ function extractGoTestFunctions(filePath: string): string[] {
 }
 
 export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): string[] {
-  const norm = relFilePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const norm = (process.platform === 'win32' ? relFilePath.replace(/\\/g, '/') : relFilePath).replace(/^\.\//, '');
   const ext = path.posix.extname(norm).toLowerCase();
   const detected = detectPbt(repoRoot);
 
