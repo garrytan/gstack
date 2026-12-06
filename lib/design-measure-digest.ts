@@ -416,8 +416,8 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     }
     if (cs.borderTopLeftRadius && cs.borderTopLeftRadius !== '0px') addTally(radius, sanitizePageText(cs.borderRadius, 60), 1, tag);
     if (cs.boxShadow && cs.boxShadow !== 'none') addTally(shadow, sanitizePageText(cs.boxShadow, 120), 1, tag);
-    if (cs.filter && cs.filter !== 'none') addTally(filters, 'filter: ' + sanitizePageText(cs.filter, 100), 1);
-    if (cs.backdropFilter && cs.backdropFilter !== 'none') addTally(filters, 'backdrop-filter: ' + sanitizePageText(cs.backdropFilter, 100), 1);
+    if (cs.filter && cs.filter !== 'none') addTally(filters, 'filter: ' + redactCssUrls(cs.filter, 100), 1);
+    if (cs.backdropFilter && cs.backdropFilter !== 'none') addTally(filters, 'backdrop-filter: ' + redactCssUrls(cs.backdropFilter, 100), 1);
     for (const val of [cs.paddingTop, cs.paddingBottom, cs.paddingLeft, cs.paddingRight, cs.rowGap, cs.columnGap, cs.marginTop, cs.marginBottom]) {
       const n = parseFloat(val);
       if (Number.isFinite(n) && n > 0) addTally(space, n + 'px', 1);
@@ -435,7 +435,7 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
   const unusedSet = new Set<string>();
   for (const kf of raw.keyframes) {
     if (usedAnims.has(kf.name)) {
-      if (keyframes.length < 20) keyframes.push(sanitizePageText(kf.cssText, 300));
+      if (keyframes.length < 20) keyframes.push(redactCssUrls(kf.cssText, 300));
     } else if (unusedSet.size < 30) {
       unusedSet.add(sanitizePageText(kf.name, 80));
     }
@@ -587,12 +587,12 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
     radius: sanitizeWeightedList(r.radius, 10, 60, 24),
     shadow: sanitizeWeightedList(r.shadow, 8, 120, 24),
     gradients: sanitizeWeightedList(r.gradients, 6, 160, 24).map((g) => ({ ...g, value: redactCssUrls(g.value, 160) })),
-    filters: sanitizeWeightedList(r.filters, 6, 120, 24),
+    filters: sanitizeWeightedList(r.filters, 6, 120, 24).map((f) => ({ ...f, value: redactCssUrls(f.value, 120) })),
     spacing: sanitizeWeightedList(r.spacing, 16, 30, 24),
     maxWidths: sanitizeWeightedList(r.maxWidths, 6, 40, 24),
     transitions: sanitizeWeightedList(r.transitions, 10, 120, 24),
     animations: sanitizeWeightedList(r.animations, 8, 120, 24),
-    keyframes: sanitizeStringList(r.keyframes, 20, 300),
+    keyframes: sanitizeStringList(r.keyframes, 20, 300).map((k) => redactCssUrls(k, 300)).filter(Boolean),
     unusedKeyframes: sanitizeStringList(r.unusedKeyframes, 30, 80),
     vars: sanitizeStringList(r.vars, 120, 160).map((v) => redactCssUrls(v, 160)).filter(Boolean),
     blindSpotPct,

@@ -86,8 +86,9 @@ function digestElementWalkChunk(): string[] {
     '    }',
     "    if (cs.borderTopLeftRadius && cs.borderTopLeftRadius !== '0px') add(radius, clean(cs.borderRadius, 60), 1, tag);",
     "    if (cs.boxShadow && cs.boxShadow !== 'none') add(shadow, clean(cs.boxShadow, 120), 1, tag);",
-    "    if (cs.filter && cs.filter !== 'none') add(filters, 'filter: ' + clean(cs.filter, 100), 1);",
-    "    if (cs.backdropFilter && cs.backdropFilter !== 'none') add(filters, 'backdrop-filter: ' + clean(cs.backdropFilter, 100), 1);",
+    "    const scrubCss = (s) => String(s || '').replace(/url\\(\\s*(['\"]?)([^)'\"]+)\\1\\s*\\)/gi, (_, _q, u) => /^data:/i.test(u.trim()) ? 'url(data-uri)' : 'url(' + u.trim().split(/[?#]/)[0] + ')');",
+    "    if (cs.filter && cs.filter !== 'none') add(filters, 'filter: ' + clean(scrubCss(cs.filter), 100), 1);",
+    "    if (cs.backdropFilter && cs.backdropFilter !== 'none') add(filters, 'backdrop-filter: ' + clean(scrubCss(cs.backdropFilter), 100), 1);",
     "    for (const p of ['paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight', 'rowGap', 'columnGap', 'marginTop', 'marginBottom']) {",
     "      const v = parseFloat(cs[p]); if (Number.isFinite(v) && v > 0) add(space, v + 'px', 1);",
     '    }',
@@ -113,7 +114,7 @@ function digestSheetsAndReturnChunk(): string[] {
     "          const file = !rawSrc ? '' : /^data:/i.test(rawSrc) ? 'data-uri' : (() => { try { return new URL(rawSrc, location.href).pathname.split('/').pop() || ''; } catch { return rawSrc.split(/[?#]/)[0].split('/').pop() || ''; } })();",
     "          faces.add(clean(r.style.getPropertyValue('font-family') + ' ' + (r.style.getPropertyValue('font-weight') || '') + ' ' + file, 120));",
     '        } else if (r.type === 7) {',
-    '          if (usedAnims.has(r.name)) { if (keyframes.length < 20) keyframes.push(clean(r.cssText, 300)); }',
+    "          if (usedAnims.has(r.name)) { if (keyframes.length < 20) keyframes.push(clean(String(r.cssText || '').replace(/url\\(\\s*(['\"]?)([^)'\"]+)\\1\\s*\\)/gi, (_, _q, u) => /^data:/i.test(u.trim()) ? 'url(data-uri)' : 'url(' + u.trim().split(/[?#]/)[0] + ')'), 300)); }",
     '          else if (unusedSet.size < 30) unusedSet.add(clean(r.name, 80));',
     '        } else if (r.selectorText && /^(:root|html|body)$/.test(String(r.selectorText).trim())) {',
     "          for (const p of r.style) if (p.startsWith('--') && vars.length < 120) { const val = r.style.getPropertyValue(p).trim().replace(/url\\(\\s*(['\"]?)([^)'\"]+)\\1\\s*\\)/gi, (_, _q, u) => /^data:/i.test(u.trim()) ? 'url(data-uri)' : 'url(' + u.trim().split(/[?#]/)[0] + ')'); vars.push(clean(p + ': ' + val, 160)); }",
@@ -304,7 +305,9 @@ function buildAsideHelpers(url: string): string[] {
     '  for (let i = 0; i < count; i++) {',
     "    await pg.evaluate((y) => window.scrollTo({ top: y, left: 0, behavior: 'instant' }), i * vpH);",
     '    assertSameOrigin(' + urlLit + ', pg.url());',
-    '    emitArtifact(prefix + "-" + (i + 1), await pg.screenshot({ type: "png" }));',
+    '    const shot = await pg.screenshot({ type: "png" });',
+    '    assertSameOrigin(' + urlLit + ', pg.url());',
+    '    emitArtifact(prefix + "-" + (i + 1), shot);',
     '  }',
     "  await pg.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' })).catch(() => {});",
     '};',
@@ -386,6 +389,7 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
     }
     body.push('  await captureSlices(pg, "phone", ' + MOBILE_H + ', ' + MAX_MOBILE_SLICES + ');');
   }
+  body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
   body.push('  console.log(' + JSON.stringify(MEASURE_SENTINEL) + ');');
   return [
     ...buildAsideHelpers(url),

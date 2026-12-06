@@ -142,14 +142,33 @@ function isPublicOnly(env: NodeJS.ProcessEnv): boolean {
   return v !== '' && v !== '0' && v !== 'false' && v !== 'off';
 }
 
-function resolveExplicitBrowseBin(rawBin: string, skipFsCheck: boolean): string | null {
+function redactUrlsInDiagnostic(raw: string): string {
+  return raw.replace(/https?:\/\/[^\s"'<>()\]]+/gi, (match) => redactUrlForArtifact(match));
+}
+
+function pruneStaleSiteArtifacts(outDir: string): void {
+  let entries: string[];
+  try { entries = fs.readdirSync(outDir); } catch { return; }
+  for (const name of entries) {
+    if (!/^(?:desktop-\d+|phone-\d+|hover-\d+-(?:rest|hover))\.png$/.test(name)) continue;
+    const p = path.join(outDir, name);
+    try {
+      const lst = fs.lstatSync(p);
+      if (lst.isFile() && !lst.isSymbolicLink()) fs.unlinkSync(p);
+    } catch {}
+  }
+}
+
+function resolveExplicitBrowseBin(rawBin: string, skipFsCheck: boolean, platform: NodeJS.Platform = process.platform): string | null {
   const resolved = validateSafePath(rawBin, 'Browse binary');
   if (skipFsCheck) return resolved;
-  try {
-    return fs.statSync(resolved).isFile() ? resolved : null;
-  } catch {
-    return null;
+  const candidates = platform === 'win32' ? [resolved, resolved + '.exe', resolved + '.cmd', resolved + '.bat'] : [resolved];
+  for (const c of candidates) {
+    try {
+      if (fs.statSync(c).isFile()) return c;
+    } catch {}
   }
+  return null;
 }
 
 /** Select gstack's browser engine honoring explicit --engine, BROWSE_PUBLIC_ONLY, and Aside-first defaults. */
@@ -243,7 +262,7 @@ function extractAsideDiagnostic(stdout: string, stderr: string): string {
   }
   const lines = combined.split('\n').map((l) => l.trim()).filter(Boolean);
   const errLine = lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:|openTab is not defined|_sendToTarget/.test(l));
-  if (errLine) return sanitizePageText(errLine, 260);
+  if (errLine) return sanitizePageText(redactUrlsInDiagnostic(errLine), 260);
   return 'Aside measurement script did not complete.';
 }
 
@@ -378,6 +397,7 @@ export async function measureSiteWithAside(
     };
   }
   ensureSafeOutputDir(outDir, true);
+  pruneStaleSiteArtifacts(outDir);
   const desktopSlices = desktopArts.map((a) => {
     const p = path.join(outDir, 'desktop-' + a.index + '.png');
     writePrivateFile(p, a.buf);
@@ -536,7 +556,8 @@ export async function measureSiteWithBrowse(
     const rem = Math.min(60_000, remainingMs());
     const r = await execBrowse(bin, args, rem, browseEnv);
     if (r.error || r.code !== 0) {
-      throw new Error('browse ' + args[0] + ' failed: ' + (r.stderr || r.stdout || r.error || 'exit ' + r.code).trim().slice(0, 300));
+      const diag = redactUrlsInDiagnostic((r.stderr || r.stdout || r.error || 'exit ' + r.code).trim());
+      throw new Error('browse ' + args[0] + ' failed: ' + sanitizePageText(diag, 300));
     }
     return r.stdout.trim();
   };
@@ -613,6 +634,7 @@ export async function measureSiteWithBrowse(
     }
 
     ensureSafeOutputDir(outDir, true);
+    pruneStaleSiteArtifacts(outDir);
     for (const sf of stagedDesktop) {
       const dst = path.join(outDir, sf.name);
       writePrivateFile(dst, fs.readFileSync(sf.srcPath));
@@ -643,7 +665,6 @@ export async function measureSiteWithBrowse(
     };
   } finally {
     if (tabId !== undefined) {
-      await execBrowse(bin, ['viewport', 'auto', '--tab-id', String(tabId)], CLEANUP_TIMEOUT_MS, browseEnv).catch(() => {});
       await execBrowse(bin, ['closetab', String(tabId)], CLEANUP_TIMEOUT_MS, browseEnv).catch(() => {});
     }
     if (work) fs.rmSync(work, { recursive: true, force: true });

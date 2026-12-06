@@ -757,7 +757,7 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(res.hovers[0].changes).toEqual([{ property: 'color', rest: 'rgb(200, 200, 200)', hover: 'rgb(255, 255, 255)' }]);
     expect(calls.some((c) => c[0] === 'hover' && c[1] === '[data-gstack-measure-hover="1"]')).toBe(true);
     expect(calls.some((c) => c[0] === 'screenshot' && c.includes('--viewport'))).toBe(true);
-    expect(calls.at(-2)).toEqual(['viewport', 'auto', '--tab-id', '7']);
+    expect(calls.some((c) => c[0] === 'viewport' && c[1] === 'auto')).toBe(false);
     expect(calls.at(-1)).toEqual(['closetab', '7']);
   });
 
@@ -1102,6 +1102,80 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(consentEvals).toBe(2);
     expect(bCalls.some((c) => c[0] === 'js' && c[1].includes('behavior: "instant"'))).toBe(true);
     expect(bCalls.some((c) => c[0] === 'hover' && c[1] === 'body')).toBe(true);
+  });
+
+  test('Pass 3 regressions: post-capture origin check, keyframes/filters/stderr URL redaction, shared-temp ancestor guard, 0o600 defaults, stale slice pruning, no viewport auto', async () => {
+    // 1. Aside captureSlices checks assertSameOrigin BOTH before and after pg.screenshot, and again before sentinel
+    const asideSrc = buildAsideMeasureScript('https://example.com/', { settleMs: 0 });
+    expect(asideSrc).toContain('const shot = await pg.screenshot({ type: "png" });\n    assertSameOrigin("https://example.com/", pg.url());\n    emitArtifact(');
+    expect(asideSrc).toContain('assertSameOrigin("https://example.com/", pg.url());\n  console.log("GSTACK_MEASURE_OK")');
+
+    // 2. Keyframes and filters redact signed url(...) query/fragment tokens
+    const scrubbed = sanitizeSiteDigest({
+      title: 'CSS URLs',
+      url: 'https://example.org/',
+      filters: [{ value: 'filter: url(https://cdn.example.org/f.svg?sig=secret1#blur)', weight: 1 }],
+      keyframes: ['@keyframes bg { from { background: url(https://cdn.example.org/a.png?token=secret2#1); } }'],
+    });
+    expect(scrubbed.filters[0].value).toBe('filter: url(https://cdn.example.org/f.svg)');
+    expect(scrubbed.filters[0].value).not.toContain('secret1');
+    expect(scrubbed.keyframes[0]).toBe('@keyframes bg { from { background: url(https://cdn.example.org/a.png); } }');
+    expect(scrubbed.keyframes[0]).not.toContain('secret2');
+
+    // 3. Browse error diagnostics redact signed URLs before returning
+    const errRes = await measureSite('https://example.org/app?token=topsecret99#frag', path.join(tmpRoot, 'err-redact'), { settleMs: 0, engine: 'browse', browseBin: '/fake/browse' }, {
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":41}\n', stderr: '' };
+        if (args[0] === 'goto') return { code: 1, stdout: '', stderr: 'net::ERR_NAME_NOT_RESOLVED at https://example.org/app?token=topsecret99#frag' };
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error).toContain('https://example.org/app');
+    expect(errRes.error).not.toContain('topsecret99');
+    expect(errRes.error).not.toContain('#frag');
+
+    // 4. Symlinked ancestor directory inside os.tmpdir() is rejected before mkdirSync
+    const realTarget = fs.mkdtempSync(path.join(tmpRoot, 'anc-real-'));
+    const symAncestor = path.join(os.tmpdir(), `gstack-dm-symanc-${process.pid}-${Date.now()}`);
+    try {
+      fs.symlinkSync(realTarget, symAncestor);
+      await expect(cropImage(fixturePng, '0,0,10,10', path.join(symAncestor, 'nested', 'out.png'), 2)).rejects.toThrow('symbolic link');
+    } finally {
+      try { fs.unlinkSync(symAncestor); } catch {}
+    }
+
+    // 5. grid and crop default to 0o600 private mode (not 0o644)
+    const privCrop = path.join(tmpRoot, 'priv-crop.png');
+    await cropImage(fixturePng, '0,0,10,10', privCrop, 2);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(privCrop).mode & 0o777).toBe(0o600);
+    }
+
+    // 6. Reusing an output directory prunes stale desktop/phone/hover PNGs from an earlier run
+    const reuseDir = path.join(tmpRoot, 'reuse-out');
+    fs.mkdirSync(reuseDir, { recursive: true });
+    fs.writeFileSync(path.join(reuseDir, 'desktop-5.png'), viewportPng);
+    fs.writeFileSync(path.join(reuseDir, 'phone-1.png'), mobilePng);
+    fs.writeFileSync(path.join(reuseDir, 'hover-2-rest.png'), viewportPng);
+    const reuseRes = await measureSite('https://example.org', reuseDir, { settleMs: 0, mobile: false, hover: false, engine: 'browse', browseBin: '/fake/browse' }, {
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":42}\n', stderr: '' };
+        if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.org/\n', stderr: '' };
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        if (args[0] === 'eval' && args.includes('--out')) {
+          fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Reuse', url: 'https://example.org/' }), 'utf8');
+          return { code: 0, stdout: 'ok', stderr: '' };
+        }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(reuseRes.ok).toBe(true);
+    expect(fs.existsSync(path.join(reuseDir, 'desktop-1.png'))).toBe(true);
+    expect(fs.existsSync(path.join(reuseDir, 'desktop-5.png'))).toBe(false);
+    expect(fs.existsSync(path.join(reuseDir, 'phone-1.png'))).toBe(false);
+    expect(fs.existsSync(path.join(reuseDir, 'hover-2-rest.png'))).toBe(false);
   });
 });
 

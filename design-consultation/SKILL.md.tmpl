@@ -188,8 +188,9 @@ For quantitative type, color, hover, and spacing measurements on any confirmed U
 
 ```bash
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "$(mktemp -d "${TMPDIR:-/tmp}/design-measure-XXXXXX")" --engine aside
-# Or when running headless ($B): pass --engine browse --browse-bin "$B"
 ```
+
+When running headless (`$B`), replace `--engine aside` with `--engine browse --browse-bin "$B"`.
 
 Assess fonts, palette, layout, density and aesthetic from site screenshots, snapshots, and measured digests.
 

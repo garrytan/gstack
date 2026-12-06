@@ -139,7 +139,34 @@ export function assertNotSymlink(filePath: string): void {
   }
 }
 
-/** Ensure an output directory is safe (no symlink, owner-checked in shared temp) and create it. */
+function assertSafeExistingTempAncestors(targetDir: string): void {
+  const tmpRoots = [realpathOrNull(os.tmpdir()), realpathOrNull('/tmp')].filter((x): x is string => Boolean(x));
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let cur = targetDir;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    let lst: fs.Stats | null = null;
+    try { lst = fs.lstatSync(cur); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    if (lst) {
+      const parentReal = realpathOrNull(path.dirname(cur));
+      const underTmp = Boolean(parentReal && tmpRoots.some((r) => parentReal === r || parentReal.startsWith(r + path.sep)));
+      if (underTmp) {
+        if (lst.isSymbolicLink()) throw new Error(`Output directory ancestor in shared temp must not be a symbolic link: ${cur}`);
+        if (myUid !== null && lst.uid !== myUid) {
+          throw new Error(`Output directory in shared temp is not owned by the current user: ${cur}`);
+        }
+      }
+    }
+    const next = path.dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+}
+
+/** Ensure an output directory is safe (no symlink, owner-checked in shared temp including ancestors) and create it. */
 export function ensureSafeOutputDir(rawDir: string, privateMode = false): string {
   const resolved = validateSafePath(rawDir, 'Output directory');
   let exists = false;
@@ -148,17 +175,10 @@ export function ensureSafeOutputDir(rawDir: string, privateMode = false): string
     if (lst.isSymbolicLink()) throw new Error(`Output directory must not be a symbolic link: ${resolved}`);
     if (!lst.isDirectory()) throw new Error(`Output path exists and is not a directory: ${resolved}`);
     exists = true;
-    if (typeof process.getuid === 'function') {
-      const tmpRoots = [realpathOrNull(os.tmpdir()), realpathOrNull('/tmp')].filter((x): x is string => Boolean(x));
-      const realDir = realpathOrNull(resolved) ?? resolved;
-      const underSharedTmp = tmpRoots.some((root) => realDir.startsWith(root + path.sep));
-      if (underSharedTmp && lst.uid !== process.getuid()) {
-        throw new Error(`Output directory in shared temp is not owned by the current user: ${resolved}`);
-      }
-    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+  assertSafeExistingTempAncestors(resolved);
   if (!exists) {
     fs.mkdirSync(resolved, privateMode ? { recursive: true, mode: 0o700 } : { recursive: true });
   }
@@ -193,14 +213,14 @@ export function assertDistinctPaths(inputPath: string, outPath: string): void {
 }
 
 /** Atomically write a file via a unique sibling temp file + rename so symlinks and hard-linked targets are never overwritten in place. */
-export function writeAtomicFile(outPath: string, data: string | Buffer, mode?: number): void {
+export function writeAtomicFile(outPath: string, data: string | Buffer, mode = 0o600): void {
   const resolved = path.resolve(outPath);
   assertNotSymlink(resolved);
   const tmpPath = path.join(path.dirname(resolved), `.gstack-dm-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode ?? 0o644);
+  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
   let closed = false;
   try {
-    if (mode !== undefined) { try { fs.fchmodSync(fd, mode); } catch {} }
+    try { fs.fchmodSync(fd, mode); } catch {}
     fs.writeFileSync(fd, data);
     fs.closeSync(fd);
     closed = true;

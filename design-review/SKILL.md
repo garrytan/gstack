@@ -411,8 +411,9 @@ Extract the rendered design system (not what a DESIGN.md says, what the browser 
 
 ```bash
 bun --no-env-file --config=/dev/null run $HOME/.claude/skills/gstack/bin/gstack-design-measure.ts site "<url>" "$REPORT_DIR/measure/$RUN_ID" --engine aside
-# Or when running headless ($B): pass --engine browse --browse-bin "$B"
 ```
+
+When running headless (`$B`), replace `--engine aside` with `--engine browse --browse-bin "$B"`.
 
 Writes `digest.md`, `digest.json`, desktop/phone slices, and rest-vs-hover pairs: character-weighted typography and ink, area-weighted fills, headings, `<44px` touch targets, used vs unused `@keyframes`, `:root` variables, and a `>=15%` canvas/video/iframe blind-spot warning (inspect blind spots with `crop` and `pick`).
 
