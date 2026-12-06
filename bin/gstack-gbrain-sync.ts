@@ -39,6 +39,7 @@ import "../lib/conductor-env-shim";
 import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/gstack-memory-helpers";
 import {
   constrainSourceId,
+  coversPath,
   ensureSourceRegistered,
   sourcePageCount,
   parseSourcesList,
@@ -739,7 +740,7 @@ export function existingPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv
   const registeredPath = sourceLocalPath(sourceId, env);
   if (!registeredPath) return null;
   try {
-    return realpathSync(registeredPath) === realpathSync(repoPath) ? sourceId : null;
+    return coversPath(realpathSync(registeredPath), realpathSync(repoPath)) ? sourceId : null;
   } catch {
     return null;
   }
@@ -1223,7 +1224,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   const pinnedSourceId = args.mode === "dry-run"
     ? readPinnedSourceId(root)
     : existingPinnedSourceId(root, gbrainEnv);
-  const sourceId = pinnedSourceId ?? deriveCodeSourceId(root);
+  let sourceId = pinnedSourceId ?? deriveCodeSourceId(root);
 
   // Per-repo trust tier — checked BEFORE the dry-run branch so previews report
   // the refusal honestly instead of claiming they would sync.
@@ -1341,10 +1342,15 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // belongs to the user: its realpath was checked above, so never remove/add it
   // merely because the registered spelling differs (e.g. a symlinked checkout).
   let registered = false;
+  let reusedCoveringSource: string | null = null;
   if (!pinnedSourceId) {
     try {
       const result = await ensureSourceRegistered(sourceId, root, { federated: true, env: gbrainEnv });
       registered = result.changed;
+      if (result.reused_covering_source && result.source_id) {
+        reusedCoveringSource = result.source_id;
+        sourceId = result.source_id;
+      }
     } catch (err) {
       return {
         name: "code",
@@ -1484,7 +1490,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // wipe pages when sync silently no-op'd. This is the codex-review-flagged
   // safety: register → sync → verify → THEN delete.
   let hostnameLegacyRemoved = false;
-  if (migration.kind === "pending-cleanup" && pageCount !== null && pageCount > 0) {
+  if (migration.kind === "pending-cleanup" && sourceId !== migration.oldId && pageCount !== null && pageCount > 0) {
     hostnameLegacyRemoved = removeOrphanedSource(migration.oldId, gbrainEnv);
     if (hostnameLegacyRemoved && !args.quiet) {
       console.error(`[sync:code] hostname-fold migration: removed legacy ${migration.oldId} after new source sync verified (page_count=${pageCount})`);
@@ -1492,11 +1498,12 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   }
 
   const legacyParts: string[] = [];
+  if (reusedCoveringSource) legacyParts.push(`reused existing source ${reusedCoveringSource}`);
   if (legacyRemoved) legacyParts.push(`removed legacy ${legacyId}`);
   if (migration.kind === "renamed") legacyParts.push(`renamed ${migration.oldId}→${migration.newId}`);
   if (hostnameLegacyRemoved) legacyParts.push(`removed pre-hostname-fold ${migration.kind === "pending-cleanup" ? migration.oldId : ""}`);
   const legacyNote = legacyParts.length > 0 ? `, ${legacyParts.join(", ")}` : "";
-  const baseSummary = `${registered ? "registered + " : ""}synced ${sourceId} (page_count=${pageCount ?? "unknown"}${legacyNote})`;
+  const baseSummary = `${registered && !reusedCoveringSource ? "registered + " : ""}synced ${sourceId} (page_count=${pageCount ?? "unknown"}${legacyNote})`;
 
   if (attach.status !== 0) {
     const reason = (attach.stderr || attach.stdout || "").trim().split("\n").pop() || `exit ${attach.status}`;

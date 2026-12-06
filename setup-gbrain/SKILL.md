@@ -353,8 +353,11 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 ```
 
 Branches:
-- `read-write` → import this repo: `gbrain import "$(pwd)" --no-embed`.
-  Step 9 starts its backfill (`--repo` ends here, so it runs
+- `read-write` → register and sync this repo's federated code source:
+  `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
+  (never bare `gbrain import "$(pwd)" --no-embed` into `default`, which
+  causes an `overlapping_path` collision when `/sync-gbrain` registers
+  `gstack-code-<repo>-<hash>`). Step 9 starts any remaining backfill (`--repo` ends here, so it runs
   `gbrain embed --stale --yes &` now).
 - `read-only` → skip import entirely (this tier is enforced by the future
   auto-import hook + by gbrain resolver injection, not here).
@@ -370,7 +373,7 @@ Branches:
   ```bash
   ~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy set "$REMOTE" "$TIER"
   ```
-  Then import iff `read-write`.
+  Then sync iff `read-write`.
 
 If outside a git repo OR no origin remote: skip this step with a note.
 
@@ -515,7 +518,7 @@ Confirms the round trip. The page goes in from a temp file, not a pipe: on
 Windows, gbrain failed to read a piped page. On failure, surface
 `gbrain doctor --json` output and STOP with a NEEDS_CONTEXT escalation.
 
-If Step 6 imported this repo, now start `gbrain embed --stale --yes &`
+If Step 6 synced this repo, now start `gbrain embed --stale --yes &`
 (`read-write` is the consent; without `--yes` gbrain 0.60+ embeds nothing). Only now: on PGLite it holds the one write lock until done,
 so other gbrain calls fail after 30 s (Step 10's `engine-locked`).
 

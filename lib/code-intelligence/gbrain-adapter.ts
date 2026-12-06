@@ -123,10 +123,13 @@ export class GbrainProvider implements CodeProvider {
         federated: true,
         env: opts.env,
       });
+      const effectiveId = result.source_id ?? repo.id;
       return {
-        id: repo.id,
+        id: effectiveId,
         state: result.state.status === "match" ? "registered" : "unknown",
-        detail: result.changed ? "registered" : "already registered",
+        detail: result.reused_covering_source
+          ? `reused existing source ${effectiveId}`
+          : result.changed ? "registered" : "already registered",
       };
     } catch (err) {
       throw this.#wrap(err);
