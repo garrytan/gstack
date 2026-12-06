@@ -381,16 +381,22 @@ describe('removed paths in lanes (#3529)', () => {
       "const path = require('node:path');",
       `const doc = path.join(__dirname, '..', ${JSON.stringify(docPath)});`,
       "const ENT = { amp: '&', period: '.', lpar: '(', rpar: ')', sol: '/' };",
-      "const decode = s => s.replace(/\\([()])/g, '$1').replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, h, d, n) => h ? String.fromCodePoint(parseInt(h, 16)) : d ? String.fromCodePoint(parseInt(d, 10)) : (ENT[n.toLowerCase()] || m));",
+      String.raw`const decode = s => s.replace(/\\([()])/g, '$1').replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, h, d, n) => h ? String.fromCodePoint(parseInt(h, 16)) : d ? String.fromCodePoint(parseInt(d, 10)) : (ENT[n.toLowerCase()] || m));`,
       "test('every doc link resolves', () => {",
       "  const text = fs.readFileSync(doc, 'utf8');",
-      '  const raw = [...text.matchAll(/\\]\\(\\s*((?:\\\\.|[^)\\s])+)|^\\[[^\\]]+\\]:[ \\t]*(?:\\r?\\n[ \\t]*)?([^\\s]+)|href\\s*=\\s*(?:["\x27]([^"\x27]+)["\x27]|([^\\s>"\x27]+))/gm)].map(m => m[1] || m[2] || m[3] || m[4]);',
-      "  const targets = raw.map(t => decode(t).split(/[?#]/)[0].replace(/:\d+(?:-\d+)?$/, ''));",
-      "  const broken = targets.filter(t => t && !/^(?:https?:|\/\/)/.test(t) && !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', decodeURIComponent(t)) : path.join(path.dirname(doc), decodeURIComponent(t))));",
+      "  const raw = [];",
+      String.raw`  for (const m of text.matchAll(/\]\(\s*((?:\\.|[^)\s])+)/g)) raw.push(m[1]);`,
+      String.raw`  for (const m of text.matchAll(/^\[[^\]]+\]:[ \t]*(?:\r?\n[ \t]*)?([^\s]+)/gm)) raw.push(m[1]);`,
+      String.raw`  for (const m of text.matchAll(/href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/gi)) raw.push(m[1] || m[2] || m[3]);`,
+      String.raw`  const targets = raw.map(t => decode(t).split(/[?#]/)[0].replace(/:\d+(?:-\d+)?$/, ''));`,
+      String.raw`  const broken = targets.filter(t => t && !/^(?:https?:|\/\/)/.test(t) && !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', decodeURIComponent(t)) : path.join(path.dirname(doc), decodeURIComponent(t))));`,
       "  assert.deepStrictEqual(broken, []);",
       "});",
       "",
     ].join('\n');
+
+    const runNodeTest = (repo: FixtureRepo, relPath: string) =>
+      spawnSync('node', ['--test', path.join(repo.work, relPath)], { cwd: repo.work, encoding: 'utf8', timeout: 30_000 });
 
     // Value: protects=a removed test a doc still links to runs the test that checks that doc's links, so the dead link fails
     //   loudly instead of the removal passing with nothing run (#3538); fails_when=Markdown links stay invisible to the namer scan;
@@ -399,6 +405,8 @@ describe('removed paths in lanes (#3529)', () => {
       ['an inline relative link', 'docs/guide.md', '[alpha](../test/util.test.js)'],
       ['a multiline inline link with source line', 'docs/guide.md', '[alpha](\n  ../test/util.test.js:12-20\n  "Util tests"\n)'],
       ['a reference definition', 'docs/guide.md', 'See [alpha].\n\n[alpha]: ../test/util.test.js'],
+      ['a reference definition directly after a Setext heading', 'docs/guide.md', 'Guide\n=====\n[alpha]: ../test/util.test.js\n\nSee [alpha].'],
+      ['a link following an unclosed fence inside a list item', 'docs/guide.md', '- ```md\n  [ignored](intro.md)\n\n[alpha](../test/util.test.js)'],
       ['a root-relative link with an anchor', 'docs/guide.md', '[alpha](/test/util.test.js#L3)'],
       ['a partially percent-encoded stem link', 'docs/guide.md', '[alpha](../test/util%2etest.js)'],
       ['a multiline percent-encoded link after a same-line ordinary link', 'docs/guide.md', '[intro](intro.md), then [coverage](\n  ../test/util%2Etest.js)'],
@@ -408,12 +416,15 @@ describe('removed paths in lanes (#3529)', () => {
       ['an unquoted or multiline HTML href in an MDX doc', 'docs/guide.mdx', '<a\n  href =\n  ../test/util.test.js>alpha</a>'],
     ])('a removed test a tested doc reaches by %s runs the doc\'s link check, which fails loudly (#3538)', (_how, docPath, link) => {
       const repo = fixture({ baseFiles: { 'docs/intro.md': '# Intro\n', [docPath]: `# Guide\n\n${link}\n`, 'test/links.test.js': linkCheckFor(docPath) } });
+      // Prove the generated link checker runs cleanly and passes while the target still exists.
+      const before = runNodeTest(repo, 'test/links.test.js');
+      expect(before.status, before.stdout + before.stderr).toBe(0);
       commit(repo, { 'test/util.test.js': null });
       const r = lanes(repo);
       expect(r.ran).toContain('test/links.test.js');
       expect(r.check.status).toBe('fail');
       expect(r.removed[0]).toContain('files naming it run: test/links.test.js');
-    });
+    }, 20_000);
 
     test('a renamed or mapped removed test a tested doc still links to runs the doc\'s link check (#3538)', () => {
       const renamed = fixture({ baseFiles: { 'docs/guide.md': '[alpha](../test/util.test.js)\n', 'test/links.test.js': linkCheckFor('docs/guide.md') } });
@@ -506,14 +517,14 @@ describe('removed paths in lanes (#3529)', () => {
       expect(resolveMarkdownTarget('docs/guide.md', '//example.com/test/util.test.js')).toBeNull();
       expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js/')).toBeNull();
 
-      expect(extractMarkdownLinkTargets('[a](<../test/e2e suite/util.test.js> "title") [b](../app/(auth)/login.test.ts)')).toEqual([
-        '../test/e2e suite/util.test.js',
-        '../app/(auth)/login.test.ts',
+      expect(extractMarkdownLinkTargets('[a](<../test/e2e suite/util.test.js> "title") [b](../app/(auth)/login.test.ts)').map(t => resolveMarkdownTarget('docs/guide.md', t))).toEqual([
+        'test/e2e suite/util.test.js',
+        'app/(auth)/login.test.ts',
       ]);
-      expect(extractMarkdownLinkTargets('[ref]:\n  ../test/util.test.js\n<a\n  HREF =\n  "../test/a.test.js" data-href="../test/b.test.js">x</a><a href=../test/c.test.js>c</a>')).toEqual([
-        '../test/util.test.js',
+      expect(extractMarkdownLinkTargets('[ref]:\n  ../test/util.test.js\n<a\n  HREF =\n  "../test/a.test.js" data-href="../test/b.test.js">x</a><a href=../test/c.test.js>c</a>').sort()).toEqual([
         '../test/a.test.js',
         '../test/c.test.js',
+        '../test/util.test.js',
       ]);
       expect(extractMarkdownLinkTargets('`[code](../test/ignored.test.js)`\n```md\n[fence](../test/ignored2.test.js)\n```\n[`util`](\n  ../test/kept.test.js\n)')).toEqual([
         '../test/kept.test.js',
@@ -522,17 +533,25 @@ describe('removed paths in lanes (#3529)', () => {
       expect(extractMarkdownLinkTargets('- ```md\n  [ignored](../test/a.test.js)\n  ```\n\n[guide](../test/util.test.js)')).toEqual([
         '../test/util.test.js',
       ]);
+      expect(extractMarkdownLinkTargets('- ```md\n  [ignored](../test/a.test.js)\n\n[after](../test/after.test.js)')).toEqual(['../test/after.test.js']);
+      expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js\n\nSee [run].')).toEqual(['../test/alpha.test.js']);
+      expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js')).toEqual(['../test/alpha.test.js']);
       expect(extractMarkdownLinkTargets('> [bq]: ../test/bq.test.js')).toEqual(['../test/bq.test.js']);
+      expect(extractMarkdownLinkTargets('```html\n[<a href="../test/evil.test.js">]: not-a-ref\n```')).toEqual([]);
       expect(extractMarkdownLinkTargets('[login](../app/\\(auth\\)/login.test.ts)')).toEqual(['../app/(auth)/login.test.ts']);
       expect(extractMarkdownLinkTargets('Use \\` then [ok](../test/u.test.js) and `x`')).toEqual(['../test/u.test.js']);
+      expect(extractMarkdownLinkTargets('Use \\`` then [ok](../test/u.test.js) and `x`')).toEqual([]);
       expect(extractMarkdownLinkTargets('- item `unclosed\n- [next](../test/n.test.js) and `y`')).toEqual(['../test/n.test.js']);
       expect(extractMarkdownLinkTargets('plain href="../test/prose.test.js"\n<!-- <a href="../test/c.test.js">c</a> -->\n<script>const a = "<a href=\"../test/s.test.js\">";</script>')).toEqual([]);
-      // Unicode length-expanding character before HTML tag, HTML5 named & numeric entities, inline <script>/<style> vs <script src>
+      // Unicode length-expanding character before HTML tag, full WHATWG HTML5 named & numeric entities (including non-ASCII &eacute;), inline <script>/<style> vs <script src>
       expect(extractMarkdownLinkTargets('<div>İstanbul <a href="../test/uni.test.js">u</a></div>')).toEqual(['../test/uni.test.js']);
       expect(extractMarkdownLinkTargets('<a href="../R&amp;D/util.test.js">r</a> <a href="../test/&#117;til.test.js">d</a> [m](../test/&#x75;til.test.js) <a href="../test/util&period;test.js">p</a> <a href="../test/a&constructor;b.test.js">proto</a>')).toEqual([
         '../R&D/util.test.js',
         '../test/util.test.js',
         '../test/a&constructor;b.test.js',
+      ]);
+      expect([...new Set(extractMarkdownLinkTargets('<a href="../test/caf&eacute;.test.js">e</a> [m](../test/caf&eacute;.test.js)').map(t => resolveMarkdownTarget('docs/guide.md', t)))]).toEqual([
+        'test/café.test.js',
       ]);
       expect(extractMarkdownLinkTargets('Text <script>const x = <a href="../test/in.test.js">a</a>;</script> and <style>/* <a href="../test/st.test.js"> */</style> end')).toEqual([]);
       expect(extractMarkdownLinkTargets('Text <script src="../test/src.test.js">const x = <a href="../test/in.test.js">a</a>;</script> end')).toEqual(['../test/src.test.js']);
@@ -549,6 +568,9 @@ describe('removed paths in lanes (#3529)', () => {
         '[a](b '.repeat(4_000) + ')',
         '[a](<'.repeat(4_000) + '> !)',
         '<a b="'.repeat(4_000) + '!>',
+        '<script\n'.repeat(4_000) + 'x',
+        '<style\n'.repeat(4_000) + 'x',
+        Array.from({ length: 4_000 }, (_, i) => `[a${i}]: x`).join('\n'),
         'href="'.repeat(4_000) + '../test/util.test.js',
         '[' + 'a'.repeat(8_000),
         Array.from({ length: 200 }, (_, i) => '`'.repeat(i + 1) + 'a').join(''),
@@ -572,6 +594,8 @@ describe('removed paths in lanes (#3529)', () => {
     ])('a removed test reached only through %s runs the doc\'s non-self-naming link check, and removing the link deselects it (#3538)', (_how, deletedPath, link) => {
       const checker = linkCheckFor('docs/guide.md');
       const repo = fixture({ baseFiles: { [deletedPath]: RETRY_TEST, 'docs/guide.md': `# Guide\n\n${link}\n`, 'test/links.test.js': checker } });
+      const before = runNodeTest(repo, 'test/links.test.js');
+      expect(before.status, before.stdout + before.stderr).toBe(0);
       commit(repo, { [deletedPath]: null });
       const r = lanes(repo);
       expect(r.ran).toContain('test/links.test.js');
