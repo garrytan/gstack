@@ -55,7 +55,7 @@ gstack-port schema --kind config
 gstack-port schema --kind mutants
 ```
 
-## PR 1 Subcommands
+## Subcommands
 
 ### `plan`
 The plan is a **draft**. It is computed statically, so its JSON carries `plan_status: "draft"` and every slice carries `verification: "unverified"`; the text output says the same. No slice is landable until it passes the repository's typecheck, its build (for example `cargo check` when Rust changes), and a runtime smoke. `PORT: cmd=plan status=ok` means a draft within the cap was produced, not that any slice was checked.
@@ -93,15 +93,73 @@ For fast incremental rebuilds across mutants in compiled languages, configure `b
 }
 ```
 
-### Future PR 2 Subcommands
-`parity` (product-byte parity oracle) and `gaps` (base-branch refused-call ratchet) exit `2` with `PORT_COMMAND_UNAVAILABLE` in PR 1 and point to PR 1 equivalents or `/gstack-upgrade`.
+### `plan --verify` (prove and repair the order)
+A static plan is a guess about order. `plan --verify --allow-repo-commands` proves it with your own tools and repairs it when it is wrong. Add the commands to `.gstack/port.json`:
+
+```json
+"commands": {
+  "setup_cmd": { "argv": ["bun", "install", "--frozen-lockfile"] },
+  "verify_cmd": { "argv": ["bunx", "tsc", "--noEmit", "--pretty", "false"], "timeout_ms": 1800000 },
+  "smoke_cmd": { "argv": ["bun", "run", "src/cli.ts", "--version"], "env": { "HOME": "{tmp}" } },
+  "verify_scope": "port_paths"
+},
+"plan_hints": {
+  "co_land": [["src/engine/types.ts", "src/engine/store.ts"]],
+  "land_after": [{ "path": "src/cli/**", "after": "src/engine/index.ts" }]
+}
+```
+
+`verify_cmd` is any command that exits non-zero when the tree is broken and names the failing files (`tsc --noEmit`, `cargo check`, `go vet ./...`, a script that runs two of them). `smoke_cmd` is an optional runtime check, such as booting the CLI; `{tmp}` is a fresh directory for each run, usable in `argv` and `env`. Both are language-agnostic: gstack only reads the exit code and the `path:line` references in the output.
+
+What the loop does, slice by slice, in one private worktree at the merge base:
+
+1. Stacks the slice on every earlier verified slice and runs `setup_cmd` (once, and again when a lockfile lands), `verify_cmd`, then `smoke_cmd`.
+2. On a failure it reads which files the output names. A file that has not landed yet is pulled forward into this slice when it fits under the cap. A file in this slice that fails is deferred to a later slice (straight to the slice of the module it names, when the output quotes one). When the output names nothing it can move, it bisects the slice to find the one item that breaks it and defers that.
+3. A slice that passes is marked `verification: "verified"` with the `verified_tree` object id it was proven on. `--write plan.json` is updated after every slice, and `--verify-resume plan.json` continues a stopped run without re-running the verified slices.
+
+Rules that never bend:
+
+- **The cap is fixed.** Repair only moves whole files and file parts between slices; a slice over the cap spills its tail into the next one. No flag, hint, or repair raises `cap_source_lines`. A `co_land` group larger than the cap is refused (`PORT_SLICE_OVERSIZED`).
+- **Nothing is forced.** An item that passes in no order ends in a final `unverified` slice, the run exits `1` with `PORT_SLICE_VERIFY_FAILED`, and `verify.unrepaired` lists the items with the last redacted diagnostics. Split that file further or add a hint, then rerun.
+- **`verified` means the commands passed.** Without `--verify` the plan is `draft` and every slice is `unverified`. With `verify_scope: "port_paths"` a failure counts only when a counted port source file is named; a non-zero exit that names no file at all always fails, so a checker that crashes or runs out of memory can never look like a pass.
+- **Strict slices stay strict.** A strict path (lockfile, shared path, migration, workflow) is never moved into a non-strict slice or the reverse.
+
+After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices: run `sync` first.
+
+### `parity`
+Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm is also in `GSTACK_PORT_ARM`) and compares the product output of each port arm with the reference arm. Cases live in `parity.cases_file`:
+
+```json
+{ "schema_version": 1, "cases": [
+  { "id": "list-json", "args": ["list", "--json"], "format": "json" },
+  { "id": "bad-flag", "args": ["--nope"], "expected_outcome": "error" },
+  { "id": "export", "args": ["export"], "artifacts": ["report.md"] }
+] }
+```
+
+- Standard output, exit code, and every listed artifact must match byte for byte (`parity.line_endings: "lf"` ignores CRLF differences). Standard error is compared only with `"compare_stderr": true`, so runner banners and timings never count.
+- Each run gets a fresh private `{artifact_dir}`. A harness that wraps the product writes `status.json` (`{"harness":"ok","exit_code":<product exit>}`) plus `stdout` and `stderr` files there. An `expected_outcome: "error"` case requires that envelope from both arms, so a startup crash on both arms is a harness failure (`PORT_PARITY_HARNESS_FAILED`, exit `3`) and never a matching "intended error".
+- `parity.refusal_pattern` marks a refusal. A port arm that prints it fails the case as `refused`, also when the reference prints it too.
+- `parity.tolerances` are named, exact, and expiring: `{ "name": "score-rounding", "cases": ["list-json"], "path": "/rows/*/score", "abs": 1e-5, "reason": "...", "expires": "2027-03-01" }`. They apply to `format: "json"` output only. Numbers outside a tolerated path are compared as written, so 64-bit ids never lose precision. `*` stands for one array index; wildcard case ids (`PORT_TOLERANCE_WILDCARD`) and overlapping tolerances are refused. `--today <YYYY-MM-DD>` makes expiry deterministic; an expired tolerance fails the run, and one within `parity.expiry_warn_days` (default 14) warns.
+- The report lists `expected_cases`, `executed_cases`, the arms, `Named Losses Applied`, and unused tolerances. A cases file with zero cases is refused.
+
+### `gaps`
+A ratchet for calls the port refuses, enforced on the **base** branch so new work there cannot quietly add one. `commands.gap_cmd` is your scanner: it receives a checkout as `{target}` and prints one row per call site as TSV (`file:line<TAB>symbol<TAB>callee`), headered TSV, or JSON lines (`path`, `symbol`, `member`, `callee`, optional `site_id`, `count`, `status`).
+
+- gstack runs the scanner **from the base commit**, in a private checkout of base, once against base and once against the head commit. A pull request cannot change the scanner that judges it.
+- Rows are keyed on path, symbol, member, callee and optional `site_id`, never on line numbers, so code moving up or down stays green while a swapped callee is caught. The report still prints each finding's `file:line`.
+- Without `gaps.baseline_file`: any call the base commit does not make fails (`PORT_GAP_REGRESSION`).
+- With `gaps.baseline_file` (TSV with a header row or a `# Columns: path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>reason` comment; any kind other than `known-gap` or `refused` is a reviewed safe category): a call with no row, or more calls than its row allows, fails (`PORT_GAP_REGRESSION`); a row that allows more calls than exist fails (`PORT_GAP_BASELINE_STALE`); a new or raised row must be accepted by the base-owned policy or fails (`PORT_GAP_BASELINE_WEAKENED`).
+- Policy: `gaps.accept_new_rows` for safe rows (default `"codeowners"`: a reason of 30+ characters, and any `file:line` it cites must exist at head) and `gaps.accept_known_gap_rows` for `known-gap` rows (default `"never"`). `"label"` needs `--label <gaps.accept_label>`. Each accepted row prints `accepted_by`. The first commit that adds the baseline file is accepted as `baseline-adoption`.
+- `--from-file <rows>` reads rows from a local file instead of running the scanner; it is labelled `source=file:<path>`, warns, and is refused in CI. `--init-baseline` writes the first baseline locally (every row starts as `known-gap`), never overwrites, and is refused in CI.
+- On `push`, pass the commit before the push as `--base` (with `--override-base`): two pull requests that each passed alone are caught when they land together.
 
 ## Trust Boundary, Redaction & CI Templates
 
 - **Config trust:** Under `--ci` (or `CI=true` / `GITHUB_ACTIONS=true`), `.gstack/port.json` loads exclusively from `--base` (`--trust worktree` and `--config` are refused). Initial adoption PRs where `--base` lacks `.gstack/port.json` enter `status=bootstrap`, validate the worktree schema strictly, run zero adapter commands, and exit `0`.
-- **Two-job CI isolation:** Candidate-code runners (`check-slice --run-parity`, `sync`, `audit`) refuse `pull_request_target` and `workflow_run` (`PORT_UNSAFE_CI_EVENT`) and require `--allow-repo-commands`. Static base-config checks run safely on `pull_request_target` with `permissions: contents: read`, `persist-credentials: false`, zero secrets, and CODEOWNERS/ruleset protection on `.github/workflows/port-*` and `.gstack/**`.
+- **Two-job CI isolation:** Candidate-code runners (`check-slice --run-parity`, `plan --verify`, `parity`, `sync`, `audit`) refuse `pull_request_target` and `workflow_run` (`PORT_UNSAFE_CI_EVENT`) and require `--allow-repo-commands`. Static base-config checks run safely on `pull_request_target` with `permissions: contents: read`, `persist-credentials: false`, zero secrets, and CODEOWNERS/ruleset protection on `.github/workflows/port-*` and `.gstack/**`.
 - **Unconditional full-buffer redaction:** Every adapter stdout/stderr buffer is captured up to `commands.max_output_bytes` and scrubbed via gstack's secret redactor **before** any tail clipping, JSON rendering, or journal write — even when `--public-safe` is off. Truncated or unredactable buffers are withheld completely.
-- **Templates:** Copy `port/templates/port-status-schedule.yml` and `port/templates/port-slice-pr.yml` into `.github/workflows/`, and update `branches: [main]` in `port-slice-pr.yml` to match your `.gstack/port.json` `base_branch`.
+- **Templates:** Copy `port/templates/port-status-schedule.yml` into `.github/workflows/`, then the two gate pairs: `port-slice-pr.yml` + `port-slice-pr-candidate.yml` for slice pull requests into the trunk's target, and `port-pr-gate.yml` + `port-pr-candidate.yml` for the base branch (gap ratchet on `pull_request_target`, `push`, and `merge_group`; product parity on `pull_request`). Update `branches: [main]` to your `base_branch` and require all four check names. Each pair is two workflow files, not two jobs in one file: a job skipped by an event filter reports success, so twin jobs could satisfy a required check without running. `gaps` is the one command that runs repo commands on `pull_request_target`, and only because the scanner and its setup come from the base commit and the pull request is passed to them as data.
 
 ## Exit Codes
 

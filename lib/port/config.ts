@@ -10,6 +10,7 @@ import {
 import { resolveRefWithOriginFallback } from './detect';
 import {
   isAncestor,
+  hasPromisorRemote,
   isShallowRepo,
   readBaseBlob,
   revParse,
@@ -309,6 +310,8 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
       reference_arm: asNonEmptyString(a.reference_arm, '/arms/reference_arm', source),
       port_arms: asStringArray(a.port_arms, '/arms/port_arms', source, true),
     };
+    if (out.arms.port_arms.includes(out.arms.reference_arm)) cfgInvalid('/arms/port_arms', 'must not repeat reference_arm; an arm compared with itself proves nothing', source);
+    if (new Set(out.arms.port_arms).size !== out.arms.port_arms.length) cfgInvalid('/arms/port_arms', 'must not list an arm twice', source);
   }
   if (obj.ci_parity !== undefined) {
     const cp = asObject(obj.ci_parity, '/ci_parity', source);
@@ -556,6 +559,22 @@ export interface LoadPortConfigOpts {
   env?: NodeJS.ProcessEnv;
 }
 
+function checkBootstrapMemberMap(opts: LoadPortConfigOpts, config: PortConfig, bootSource: string, baseSha: string): void {
+  if (!config.member_map_file) return;
+  const fromHead = bootSource.startsWith('head-bootstrap@');
+  loadMemberMapExternal(opts.repoRoot, config.member_map_file, fromHead ? 'base' : 'worktree', fromHead ? revParse(opts.repoRoot, opts.head!) : baseSha, bootSource);
+}
+
+/** A pull request that edits the config is judged by the base config; its own copy is still parsed so a broken one cannot land. */
+function validateHeadConfigAsData(opts: LoadPortConfigOpts, baseText: string, warnings: string[]): void {
+  if (!opts.head) return;
+  const headSha = revParseOptional(opts.repoRoot, opts.head);
+  const headBlob = headSha ? readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES) : { found: false as const };
+  if (!headBlob.found || headBlob.content === baseText) return;
+  parseAndValidateConfig(headBlob.content, `head@${headSha!.slice(0, 12)}`);
+  warnings.push(`the candidate commit changes ${DEFAULT_CONFIG_REL_PATH}; it was validated as data only and takes effect after it lands on the base branch`);
+}
+
 export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const env = opts.env ?? process.env;
   const effectiveCi = Boolean(opts.ci) || env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
@@ -594,6 +613,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const baseRef = baseResolved?.resolvedRef ?? rawBaseRef;
   const baseSha = baseResolved?.oid ?? revParse(opts.repoRoot, rawBaseRef);
   const shallow = isShallowRepo(opts.repoRoot);
+  if (hasPromisorRemote(opts.repoRoot)) process.env.GIT_NO_LAZY_FETCH = '1';
   const baseBlob = readBaseBlob(opts.repoRoot, baseSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
 
   const effectiveTrust: PortTrustMode =
@@ -630,6 +650,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
       throw new PortError('PORT_CONFIG_INVALID', `no ${DEFAULT_CONFIG_REL_PATH} found at ${baseRef} or in worktree; run gstack-port init-config --detect`);
     }
     const config = parseAndValidateConfig(bootText, bootSource);
+    checkBootstrapMemberMap(opts, config, bootSource, baseSha);
     if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
     const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
     return {
@@ -668,6 +689,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   }
 
   const config = parseAndValidateConfig(rawText, configSource);
+  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, rawText, warnings);
   if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
   let memberMap: MemberMapEntry[] = [];
   let memberMapRaw: string | null = null;

@@ -159,7 +159,7 @@ describe('bin/gstack-port PR 1', () => {
     expect(PORT_RESULT_CODES.PORT_COMMANDS_DISABLED.recovery).toBe('ask_human');
   });
 
-  test('PR 1 stubs for parity and gaps exit 2 with PORT_COMMAND_UNAVAILABLE', () => {
+  test('parity and gaps are real commands that need their config', () => {
     const { repo, stateRoot } = initBaseRepo();
     for (const sub of ['parity', 'gaps']) {
       const r = runPort([sub, '--json'], { cwd: repo, stateRoot });
@@ -167,8 +167,8 @@ describe('bin/gstack-port PR 1', () => {
       const parsed = JSON.parse(r.stdout);
       expect(parsed.ok).toBe(false);
       expect(parsed.exit_code).toBe(2);
-      expect(parsed.error.code).toBe('PORT_COMMAND_UNAVAILABLE');
-      expect(r.stderr).toContain('PORT_COMMAND_UNAVAILABLE');
+      expect(parsed.error.code).toBe('PORT_CONFIG_INVALID');
+      expect(r.stderr).toContain('PORT_CONFIG_INVALID');
     }
   });
 

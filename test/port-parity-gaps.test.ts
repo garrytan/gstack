@@ -590,6 +590,60 @@ describe('gstack-port plan --verify', () => {
   });
 });
 
+describe('config and slice-check hardening', () => {
+  function sliceRepo(): { repo: string; state: string } {
+    const { repo, state } = newRepo();
+    write(repo, 'pkg/run-parity.ts', "import fs from 'node:fs';\nconst files = process.argv.slice(2);\nfor (const f of files) if (!fs.existsSync(f)) { console.error('missing ' + f); process.exit(1); }\nconsole.log(JSON.stringify({ files_executed: files, executed_cases: files.length, passed_cases: files.length, skipped_cases: 0, failed_cases: 0 }));\n");
+    write(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1, base_branch: 'main', trunk_branch: 'trunk', paths: { port_paths: ['pkg/src/**'], test_globs: ['pkg/tests/**'] },
+      arms: { reference_arm: 'reference', port_arms: ['port'] }, ci_parity: { globs: ['pkg/tests/**/*.test.ts'] },
+      member_map: [{ id: 'core', paths: ['pkg/src/**'], parity_files: ['pkg/tests/core.test.ts'] }],
+      commands: { parity_test_cmd: { argv: [BUN, 'run-parity.ts', '{files}'], cwd: 'pkg' } },
+    }));
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'slice']);
+    write(repo, 'pkg/src/core.ts', 'export const core = 1;\n');
+    write(repo, 'pkg/tests/core.test.ts', 'export const t = 1;\n');
+    commitAll(repo, 'slice');
+    return { repo, state };
+  }
+
+  test('parity files are passed relative to the command cwd and reported repo-relative', () => {
+    const { repo, state } = sliceRepo();
+    const r = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'slice', '--run-parity', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    expect(r.json().result!.arm_results.map((a: any) => a.files_executed)).toEqual([['pkg/tests/core.test.ts'], ['pkg/tests/core.test.ts']]);
+  });
+
+  test('a receipt with the wrong field types is refused', () => {
+    const { repo, state } = sliceRepo();
+    const receipt = path.join(makeTempDir(), 'receipt.json');
+    fs.writeFileSync(receipt, JSON.stringify({ tree_oid: 'x', executed_files: 'pkg/tests/core.test.ts', arms: ['reference', 'port'], executed_cases: 2 }));
+    const r = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'slice', '--receipt', receipt, '--json']);
+    expect(r.status).toBe(2);
+    expect(r.json().error?.code).toBe('PORT_UNTRUSTED_RECEIPT');
+    expect(r.json().error?.detail).toContain('string arrays');
+  });
+
+  test('arms may not repeat, and a pull request that edits the config is validated as data', () => {
+    const { repo, state } = sliceRepo();
+    const cfgPath = path.join(repo, '.gstack/port.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    git(repo, ['checkout', '-q', '-b', 'edits-config', 'slice']);
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, limits: { cap_source_lines: 9000 } }));
+    commitAll(repo, 'valid config change');
+    const valid = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']);
+    expect(valid.status).toBe(0);
+    expect(valid.json().result!.cap_source_lines).toBe(5000);
+    expect(valid.stderr).toContain('validated as data only');
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, arms: { reference_arm: 'reference', port_arms: ['reference'] } }));
+    commitAll(repo, 'broken config change');
+    const broken = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']);
+    expect(broken.status).toBe(2);
+    expect(broken.json().error?.detail).toContain('must not repeat reference_arm');
+  });
+});
+
 describe('port workflow templates', () => {
   const read = (name: string) => fs.readFileSync(path.join(ROOT, 'port', 'templates', name), 'utf8');
   const triggers = (text: string) => (/^on:\n((?:  .*\n|\n)+)/m.exec(text)?.[1] ?? '').split('\n').filter((l) => /^  \w/.test(l)).map((l) => l.trim().replace(':', ''));
