@@ -1814,4 +1814,141 @@ describe('ablation-audit: review-hardened regression suite', () => {
     expect(cutYes.cut_authorized).toBe(true);
     expect(cutYes.comparison?.direction).toBe('baseline_better');
   });
+
+  test('p5 regressions: ambiguous stripped skill fail-closed, child missing cwd unverified, startup-only dropout journal preserved, per-worktree skill resolution, broad-root walker entry check', () => {
+    const tmp = makeTmp('ablation-p5-reg-');
+    const logs = path.join(tmp, 'logs');
+    const wtA = path.join(tmp, 'wt-a');
+    const wtB = path.join(tmp, 'wt-b');
+
+    // 1. Ambiguous skill name with strippedFiles still flags STRIPPED_CONDITION_FILE_READ (fail-closed)
+    const ambWs = path.join(tmp, 'amb-ws');
+    writeFiles(ambWs, {
+      'review/SKILL.md': '# root review\n',
+      '.agents/skills/gstack-review/SKILL.md': '# packaged review\n',
+    });
+    const ambLog = path.join(logs, 'amb-stripped.jsonl');
+    writeFiles(logs, {
+      'amb-stripped.jsonl': jsonl([
+        { type: 'user', cwd: ambWs, message: { role: 'user', content: 'review' } },
+        {
+          type: 'assistant',
+          cwd: ambWs,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'review' } }],
+          },
+        },
+        {
+          type: 'user',
+          cwd: ambWs,
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's1', content: 'loaded', is_error: false }] },
+        },
+      ]),
+    });
+    const ambRep = auditTranscripts({
+      inputs: [ambLog],
+      workspace: ambWs,
+      allowedRoot: logs,
+      strippedFiles: ['review/SKILL.md'],
+    });
+    expect(ambRep.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(ambRep.leaks.some((l) => l.kind === 'STRIPPED_CONDITION_FILE_READ' && l.tool === 'Skill')).toBe(true);
+    expect(ambRep.per_protocol.adherent_runs).toBe(0);
+    expect(ambRep.files.find((f) => f.file === 'review/SKILL.md')?.opens).toBe(0);
+
+    // 2. Child sidechain lacking its own cwd marks owning run unverified (never CLEAN)
+    const childLogs = path.join(tmp, 'child-no-cwd');
+    writeFiles(childLogs, {
+      'sess.jsonl': jsonl([
+        { type: 'user', cwd: ambWs, message: { role: 'user', content: 'hi' } },
+        { type: 'assistant', cwd: ambWs, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+      ]),
+      'sess/subagents/agent-no-cwd.jsonl': jsonl([
+        { type: 'user', isSidechain: true, message: { role: 'user', content: 'child without cwd' } },
+        { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+      ]),
+    });
+    const childRep = auditTranscripts({
+      inputs: [],
+      dir: childLogs,
+      workspace: ambWs,
+      allowedRoot: childLogs,
+      includeSidechain: true,
+    });
+    expect(childRep.verdict).toBe('ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE');
+    expect(childRep.workspace_verified).toBe(false);
+    expect(childRep.cross_worktree_checked).toBe(false);
+
+    // 3. Manifest dropout with startup-only Codex journal (0 messages) does NOT abort manifest; records ITT dropout & non-clean
+    const startupOnly = path.join(logs, 'startup-dropout.jsonl');
+    const cleanCompleted = path.join(logs, 'clean-completed.jsonl');
+    writeFiles(wtA, { 'review/SKILL.md': '# Arm A review\n' });
+    writeFiles(wtB, { '.agents/skills/review/SKILL.md': '# Arm B review\n' });
+    fs.writeFileSync(startupOnly, jsonl([{ type: 'session_meta', payload: { id: 'codex-crash', cwd: wtA } }]));
+    fs.writeFileSync(
+      cleanCompleted,
+      jsonl([
+        { type: 'user', cwd: wtA, message: { role: 'user', content: 'run' } },
+        { type: 'assistant', cwd: wtA, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x1', name: 'Skill', input: { skill: 'review' } }] } },
+        { type: 'user', cwd: wtA, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x1', content: 'ok', is_error: false }] } },
+      ]),
+    );
+    const dropoutRep = auditTranscripts({
+      inputs: [],
+      allowedRoot: logs,
+      manifest: [
+        { arm: 'A', transcript: startupOnly, worktree: wtA, status: 'dropout' },
+        { arm: 'A', transcript: cleanCompleted, worktree: wtA, status: 'completed' },
+      ],
+    });
+    expect(dropoutRep.itt.assigned_runs).toBe(2);
+    expect(dropoutRep.itt.dropped_runs).toBe(1);
+    expect(dropoutRep.per_protocol.adherent_runs).toBe(1);
+    expect(dropoutRep.verdict).toBe('ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE');
+    expect(dropoutRep.warnings.some((w) => w.includes('incomplete journal'))).toBe(true);
+
+    // 4. Per-worktree skill resolution: wtA has review/SKILL.md, wtB has .agents/skills/review/SKILL.md -> both resolve cleanly!
+    const armBLog = path.join(logs, 'arm-b-completed.jsonl');
+    fs.writeFileSync(
+      armBLog,
+      jsonl([
+        { type: 'user', cwd: wtB, message: { role: 'user', content: 'run' } },
+        { type: 'assistant', cwd: wtB, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'y1', name: 'Skill', input: { skill: 'review' } }] } },
+        { type: 'user', cwd: wtB, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'y1', content: 'ok', is_error: false }] } },
+      ]),
+    );
+    const multiWtRep = auditTranscripts({
+      inputs: [],
+      allowedRoot: logs,
+      manifest: [
+        { arm: 'A', transcript: cleanCompleted, worktree: wtA, status: 'completed' },
+        { arm: 'B', transcript: armBLog, worktree: wtB, status: 'completed' },
+      ],
+    });
+    expect(multiWtRep.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    expect(multiWtRep.files.find((f) => f.file === 'review/SKILL.md')?.opens).toBe(1);
+    expect(multiWtRep.files.find((f) => f.file === '.agents/skills/review/SKILL.md')?.opens).toBe(1);
+
+    // 5. findChildSidechainLogs refuses nested shared store (.codex/sessions) inside subagents/
+    const evilLogs = path.join(tmp, 'evil-sidechain');
+    writeFiles(evilLogs, {
+      'parent.jsonl': jsonl([
+        { type: 'user', cwd: wtA, message: { role: 'user', content: 'hi' } },
+        { type: 'assistant', cwd: wtA, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+      ]),
+      'parent/subagents/.codex/sessions/stolen.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'stolen', cwd: wtB } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'secret' }] } },
+      ]),
+    });
+    expect(() =>
+      auditTranscripts({
+        inputs: [path.join(evilLogs, 'parent.jsonl')],
+        workspace: wtA,
+        allowedRoot: evilLogs,
+        includeSidechain: true,
+      }),
+    ).toThrow(WorkspaceContainmentError);
+  });
 });

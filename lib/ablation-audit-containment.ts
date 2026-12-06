@@ -140,9 +140,11 @@ export function discoverWorkspaceInstructionFiles(
 }
 
 export function collectTranscriptFilesInDir(dir: string, allowedRootReal: string): string[] {
-  if (!fs.statSync(dir).isDirectory()) {
+  const dirReal = safeRealpath(dir);
+  if (!fs.statSync(dirReal).isDirectory()) {
     throw new WorkspaceContainmentError(`Transcript directory "${dir}" is not a directory.`);
   }
+  assertNotBroadContainerRoot(dirReal);
   const out: string[] = [];
   const walk = (cur: string, depth: number): void => {
     if (depth > 6) return;
@@ -175,12 +177,14 @@ export function findChildSidechainLogs(primaryPath: string, allowedRootReal: str
   const subDir = path.join(dir, stem, 'subagents');
   if (!fs.existsSync(subDir) || !fs.statSync(subDir).isDirectory()) return [];
   const realSub = fs.realpathSync(subDir);
+  assertNotBroadContainerRoot(realSub);
   if (!isPathWithin(realSub, allowedRootReal)) {
     throw new WorkspaceContainmentError(`Sidechain directory "${subDir}" resolves outside allowed root "${allowedRootReal}".`);
   }
   const found: string[] = [];
   const walk = (cur: string, depth: number): void => {
     if (depth > 4) return;
+    assertNotBroadContainerRoot(safeRealpath(cur));
     for (const entry of fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const full = path.join(cur, entry.name);
       const real = fs.realpathSync(full);
@@ -188,6 +192,7 @@ export function findChildSidechainLogs(primaryPath: string, allowedRootReal: str
         throw new WorkspaceContainmentError(`Sidechain transcript "${real}" escapes allowed root "${allowedRootReal}".`);
       }
       if (fs.statSync(real).isDirectory()) {
+        assertNotBroadContainerRoot(real);
         walk(full, depth + 1);
       } else if (entry.name.endsWith('.jsonl')) {
         found.push(real);
@@ -257,6 +262,37 @@ export function matchesStrippedFile(candidate: string, strippedNorm: string[]): 
     if (norm === s || norm.endsWith('/' + s)) return s;
   }
   return null;
+}
+
+export function normalizePassiveRef(raw: string, containmentRoot: string | null): string {
+  const cleaned = raw.trim();
+  if (containmentRoot && !path.isAbsolute(cleaned) && !cleaned.startsWith('~/')) {
+    const parts = normalizePosix(cleaned).split('/');
+    if (parts.length === 2 && parts[0].toLowerCase() === path.basename(containmentRoot).toLowerCase()) {
+      const subDir = path.join(containmentRoot, parts[0]);
+      if (!fs.existsSync(subDir)) return parts[1];
+    }
+  }
+  return toWorkspaceRelative(cleaned, containmentRoot).rel;
+}
+
+export function resolveSkillCandidates(
+  skillName: string,
+  knownFiles: Map<string, { tier: InstructionTier; bytes: number | null }>,
+): { resolved: string | null; candidates: string[]; ambiguous: boolean; clean: string } {
+  const clean = skillName.trim().toLowerCase().replace(/^\//, '').replace(/^gstack:/, '');
+  if (!clean) return { resolved: null, candidates: [], ambiguous: false, clean: '' };
+  const matches: string[] = [];
+  for (const rel of knownFiles.keys()) {
+    const m = /(?:^|\/)([^/]+)\/skill\.md$/i.exec(rel);
+    if (m && (m[1].toLowerCase() === clean || m[1].toLowerCase() === `gstack-${clean}`)) {
+      matches.push(rel);
+    }
+  }
+  if (matches.length === 1) return { resolved: matches[0], candidates: matches, ambiguous: false, clean };
+  if (matches.length > 1) return { resolved: null, candidates: matches, ambiguous: true, clean };
+  const fallback = `skills/${clean}/SKILL.md`;
+  return { resolved: fallback, candidates: [fallback], ambiguous: false, clean };
 }
 
 export function resolveCdTarget(subCmd: string, curDir: string | null): string | null {

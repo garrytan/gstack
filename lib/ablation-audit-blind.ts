@@ -732,8 +732,8 @@ export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
       pairs: staged.map((s) => s.keyEntry),
     };
     fs.writeFileSync(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    fs.chmodSync(keyOutResolved, 0o600);
     keyWritten = true;
+    fs.chmodSync(keyOutResolved, 0o600);
     if (removeEmptyOutDir) fs.rmdirSync(outDirResolved);
     fs.renameSync(stageDir, outDirResolved);
   } catch (err) {
