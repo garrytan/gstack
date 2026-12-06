@@ -407,22 +407,15 @@ console.log("GSTACK_STEP_OK");
 
 ## Phase 2: Design System Extraction
 
-Extract the actual design system the site uses (not what a DESIGN.md says, but what's rendered):
-
-One Aside script; every probe runs inside the page and returns a JSON string (element scans capped at 500 to stay inside the script budget):
+Extract the rendered design system (not what a DESIGN.md says, what the browser actually paints) with `gstack-design-measure.ts`. Always bind it to the browser engine selected above (`--engine aside` when using Aside, or `--engine browse --browse-bin "$B"` when the user chose headless Chromium so Aside is never opened):
 
 ```bash
-aside repl '
-const pg = await openTab("<url>");
-console.log("FONTS=" + await pg.evaluate(() => JSON.stringify([...new Set([...document.querySelectorAll("*")].slice(0, 500).map(e => getComputedStyle(e).fontFamily))])));
-console.log("COLORS=" + await pg.evaluate(() => JSON.stringify([...new Set([...document.querySelectorAll("*")].slice(0, 500).flatMap(e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]).filter(c => c !== "rgba(0, 0, 0, 0)"))])));
-console.log("HEADINGS=" + await pg.evaluate(() => JSON.stringify([...document.querySelectorAll("h1,h2,h3,h4,h5,h6")].map(h => ({ tag: h.tagName, text: h.textContent.trim().slice(0, 50), size: getComputedStyle(h).fontSize, weight: getComputedStyle(h).fontWeight })))));
-console.log("TOUCH_TARGETS=" + await pg.evaluate(() => JSON.stringify([...document.querySelectorAll("a,button,input,[role=button]")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.width < 44 || r.height < 44); }).map(e => ({ tag: e.tagName, text: (e.textContent || "").trim().slice(0, 30), w: Math.round(e.getBoundingClientRect().width), h: Math.round(e.getBoundingClientRect().height) })).slice(0, 20))));
-console.log("NAV=" + await pg.evaluate(() => JSON.stringify(performance.getEntriesByType("navigation")[0])));   // stringify IN the page: PerformanceEntry fields are getters and serialize to {} across the bridge
-await closeTab(pg);
-console.log("GSTACK_STEP_OK");
-'
+bun --no-env-file --config=/dev/null run $HOME/.claude/skills/gstack/bin/gstack-design-measure.ts site "<url>" "$REPORT_DIR/measure/$RUN_ID" --engine aside
 ```
+
+When running headless (`$B`), replace `--engine aside` with `--engine browse --browse-bin "$B"`.
+
+Writes `digest.md`, `digest.json`, desktop/phone slices, and rest-vs-hover pairs: character-weighted typography and ink, area-weighted fills, headings, `<44px` touch targets, used vs unused `@keyframes`, `:root` variables, and a `>=15%` canvas/video/iframe blind-spot warning (inspect blind spots with `crop` and `pick`).
 
 Structure findings as an **Inferred Design System**: **fonts** with usage counts (flag >3 families), **colors** (flag >12 non-gray; note warm/cool/mixed), **heading scale** h1-h6 (flag skipped levels, unsystematic jumps), **spacing** samples (flag off-scale values).
 

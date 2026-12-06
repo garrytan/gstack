@@ -174,3 +174,24 @@ regular expression decides (the "not just X, but Y" shape, the mid-sentence colo
 bold label that restates its line, arrows and dropped articles) are written in gstack's
 words, scoped to the CHANGELOG entry and PR body /ship writes, and report-only elsewhere.
 No sentence is copied, so no license text is carried; this entry is a courtesy.
+
+## ibelick/skills — Copyright (c) 2026 Julien Thibeaut — MIT License
+
+https://github.com/ibelick/skills (pinned commit aa3806d9). License text:
+`licenses/MIT-ibelick.txt`. Clean-room TypeScript ports written in gstack's voice
+and wired into gstack's browser and design tooling; each ported module names its
+source in its header.
+
+Derived, modified:
+
+- `lib/design-measure.ts`, `lib/design-measure-image.ts`, `lib/design-measure-digest.ts`,
+  `lib/design-measure-scripts.ts`, `lib/design-measure-site.ts`, and `bin/gstack-design-measure.ts`: clean-room port of
+  `skills/extract-taste/measure.mjs` (character-weighted typography and ink digests,
+  area-weighted fills, used vs unused `@keyframes`, `:root` CSS variables, rest-vs-hover
+  state captures, canvas/video/iframe blind-spot reporting, sRGB k-means palette extraction,
+  labelled pixel grid, nearest-neighbor crop, and 3x3 mean RGB eyedropper), driving gstack's
+  existing browser layer (`lib/aside-render.ts`) and `sharp` instead of a separate browser finder.
+- `scripts/resolvers/design.ts` (Phase 2 extraction) and `design-consultation/SKILL.md.tmpl`
+  (Phase 2 research): invoke `gstack-design-measure.ts` instead of the inline 500-node DOM probe.
+- Sibling clean-room ports from `ibelick/skills` (`fixing-metadata`, `fixing-accessibility`,
+  `fixing-motion-performance`, `create-design-md`) share `licenses/MIT-ibelick.txt`.
