@@ -1237,19 +1237,100 @@ describe("covering-source & overlapping_path handling", () => {
       expect(oldRes.source_id).toBe("svelte-docs");
       expect(oldRes.strategy).toBeUndefined();
 
+      // Unrelated covering source (even with a gstack-code-* prefix) promotes to "auto", not "code" (#4).
       const codeCovRes = await ensureSourceRegistered("gstack-code-svelte-new", "/work/svelte", {
         federated: true,
         env: fakeCodeCovering.env,
       });
       expect(codeCovRes.reused_covering_source).toBe(true);
       expect(codeCovRes.source_id).toBe("gstack-code-svelte-old");
-      expect(codeCovRes.strategy).toBe("code");
-      expect(readFileSync(fakeCodeCovering.logPath, "utf-8")).toContain("sources set-strategy gstack-code-svelte-old code");
+      expect(codeCovRes.strategy).toBe("auto");
+      expect(readFileSync(fakeCodeCovering.logPath, "utf-8")).toContain("sources set-strategy gstack-code-svelte-old auto");
     } finally {
       fakeDbErr.cleanup();
       fakeSubUsage.cleanup();
       fakeOldCli.cleanup();
       fakeCodeCovering.cleanup();
+    }
+  });
+
+  it("throws on operational DB errors in the existing-match branch and pinned reconcile (warns only on unsupported CLI)", async () => {
+    const fakeMatchDbErr = makeOverlapFakeGbrain({
+      sources: [{ id: "gstack-code-retry", local_path: "/work/retry", page_count: 9, strategy: null }],
+      setStrategyMode: "db-error",
+    });
+    const fakeMatchOldCli = makeOverlapFakeGbrain({
+      sources: [{ id: "gstack-code-retry", local_path: "/work/retry", page_count: 9, strategy: null }],
+      setStrategyMode: "unsupported",
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-retry", "/work/retry", { federated: true, env: fakeMatchDbErr.env }),
+      ).rejects.toThrow(/database is locked/);
+
+      expect(() => ensureCodeSourceStrategy("gstack-code-retry", fakeMatchDbErr.env, "/work/retry")).toThrow(
+        /database is locked/,
+      );
+
+      const oldRes = await ensureSourceRegistered("gstack-code-retry", "/work/retry", {
+        federated: true,
+        env: fakeMatchOldCli.env,
+      });
+      expect(oldRes.changed).toBe(false);
+      expect(oldRes.strategy).toBeUndefined();
+      expect(ensureCodeSourceStrategy("gstack-code-retry", fakeMatchOldCli.env, "/work/retry")).toBeUndefined();
+    } finally {
+      fakeMatchDbErr.cleanup();
+      fakeMatchOldCli.cleanup();
+    }
+  });
+
+  it("skips covering-source strategy promotion on URL-managed sources unless allowUrlStrategyPromotion is true", async () => {
+    const fakeUrl = makeOverlapFakeGbrain({
+      sources: [
+        {
+          id: "url-docs",
+          local_path: "/work/url-repo",
+          page_count: 25,
+          strategy: "markdown",
+          config: { remote_url: "https://github.com/org/repo.git" },
+        },
+      ],
+    });
+    try {
+      const r1 = await ensureSourceRegistered("gstack-code-url-1", "/work/url-repo", {
+        federated: true,
+        env: fakeUrl.env,
+      });
+      expect(r1.reused_covering_source).toBe(true);
+      expect(r1.source_id).toBe("url-docs");
+      expect(r1.strategy).toBeUndefined();
+      expect(readFileSync(fakeUrl.logPath, "utf-8")).not.toContain("set-strategy");
+
+      const r2 = await ensureSourceRegistered("gstack-code-url-1", "/work/url-repo", {
+        federated: true,
+        allowUrlStrategyPromotion: true,
+        env: fakeUrl.env,
+      });
+      expect(r2.reused_covering_source).toBe(true);
+      expect(r2.strategy).toBe("auto");
+      expect(readFileSync(fakeUrl.logPath, "utf-8")).toContain("sources set-strategy url-docs auto");
+    } finally {
+      fakeUrl.cleanup();
+    }
+  });
+
+  it("fails clearly instead of colliding with source_id_taken when the same source id is archived", async () => {
+    const fake = makeOverlapFakeGbrain({
+      sources: [{ id: "gstack-code-archived-same", local_path: "/work/same", page_count: 4, archived: true }],
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-archived-same", "/work/same", { federated: true, env: fake.env }),
+      ).rejects.toThrow(/is archived.*sources restore gstack-code-archived-same/i);
+      expect(readFileSync(fake.logPath, "utf-8")).not.toContain("sources add");
+    } finally {
+      fake.cleanup();
     }
   });
 });

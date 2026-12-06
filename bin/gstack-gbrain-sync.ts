@@ -106,6 +106,7 @@ interface CodeStageDetail {
     | "skipped"
     | "failed"
     | "refused-autopilot"
+    | "refused-archived-pin"
     | "refused-reclone"
     | "refused-egress-receipt"
     | "skipped-policy-read-only"
@@ -752,6 +753,21 @@ export function existingPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv
   }
 }
 
+/**
+ * Return the pinned source ID when `.gbrain-source` points to an archived row
+ * registered at `repoPath`. Kept distinct from an absent pin so an archived
+ * legacy pin is never routed to `safeSourcesRemove --confirm-destructive`.
+ */
+function archivedPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string | null {
+  const sourceId = readPinnedSourceId(repoPath);
+  if (!sourceId) return null;
+  const raw = execGbrainJson<unknown>(["sources", "list", "--json"], { baseEnv: env });
+  if (!raw) return null;
+  const archived = parseSourcesList(raw).find((s) => s.id === sourceId && isArchivedSource(s));
+  if (!archived?.local_path) return null;
+  return samePath(archived.local_path, repoPath) ? sourceId : null;
+}
+
 function resolveCodeSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string {
   return existingPinnedSourceId(repoPath, env) ?? deriveCodeSourceId(repoPath);
 }
@@ -959,6 +975,27 @@ export function safeSourcesRemove(sourceId: string, env?: NodeJS.ProcessEnv): Gu
       reason: `autopilot active (${ap.signal}); refusing destructive remove of ${sourceId}. ` +
         `Stop autopilot, then re-run /sync-gbrain.`,
     };
+  }
+  const raw = execGbrainJson<unknown>(["sources", "list", "--json"], { baseEnv: env });
+  if (raw !== null) {
+    const rows = parseSourcesList(raw);
+    const existingRow = rows.find((r) => r.id === sourceId);
+    if (existingRow && isArchivedSource(existingRow)) {
+      return {
+        removed: false,
+        skipped: true,
+        reason: `source "${sourceId}" is archived (72h soft-delete TTL); refusing destructive remove`,
+      };
+    }
+    const decision = decideSourceRemove(sourceId, env, { fetchRows: () => rows });
+    if (!decision.allow) {
+      return { removed: false, skipped: true, reason: decision.reason };
+    }
+    const r = spawnGbrain(
+      ["sources", "remove", sourceId, "--confirm-destructive", ...decision.extraArgs],
+      { baseEnv: env },
+    );
+    return { removed: r.status === 0, skipped: false, reason: decision.reason };
   }
   const decision = decideSourceRemove(sourceId, env);
   if (!decision.allow) {
@@ -1324,6 +1361,20 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   const apEarly = detectAutopilot(gbrainEnv);
   if (apEarly.active) return refusedAutopilot(apEarly.signal);
 
+  if (!pinnedSourceId) {
+    const archivedPin = archivedPinnedSourceId(root, gbrainEnv);
+    if (archivedPin) {
+      return {
+        name: "code",
+        ran: true,
+        ok: false,
+        duration_ms: Date.now() - t0,
+        summary: `refused: pinned source "${archivedPin}" is archived (72h soft-delete TTL). Restore with "gbrain sources restore ${archivedPin}" or remove .gbrain-source before syncing.`,
+        detail: { source_id: archivedPin, source_path: root, status: "refused-archived-pin" },
+      };
+    }
+  }
+
   // Step 0a: Best-effort cleanup of pre-pathhash legacy source (v1.x form).
   // Earlier /sync-gbrain versions registered `gstack-code-<slug>` (no path
   // suffix). On a multi-worktree repo, those collapsed onto a single id
@@ -1402,6 +1453,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       const result = await ensureSourceRegistered(sourceId, root, {
         federated: true,
         strategy: "code",
+        allowUrlStrategyPromotion: args.allowReclone,
         env: gbrainEnv,
       });
       registered = result.changed;
@@ -1445,7 +1497,18 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   ) {
     // Reconcile verified gstack-derived code pins for this checkout from
     // pre-set-strategy syncs without replacing the pin or touching operator-owned sources.
-    ensureCodeSourceStrategy(pinnedSourceId, gbrainEnv, root);
+    try {
+      ensureCodeSourceStrategy(pinnedSourceId, gbrainEnv, root);
+    } catch (err) {
+      return {
+        name: "code",
+        ran: true,
+        ok: false,
+        duration_ms: Date.now() - t0,
+        summary: `source strategy persistence failed: ${(err as Error).message}`,
+        detail: { source_id: sourceId, source_path: root, status: "failed" },
+      };
+    }
   }
 
   // Step 2: Always run the page-creating file walk first, then (for --full)

@@ -1705,6 +1705,128 @@ process.exit(1);
       for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")("refuses an archived legacy pin instead of routing it to safeSourcesRemove --confirm-destructive", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const parent = mkdtempSync(join(tmpdir(), "gstack-archived-pin-"));
+    const repo = join(parent, "legacy-repo");
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-archived-pin-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(repo, ".gbrain-source"), "gstack-code-legacy-repo\n");
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({
+    sources: [{ id: "gstack-code-legacy-repo", local_path: ${JSON.stringify(repo)}, page_count: 42, archived: true }],
+  }));
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+
+      expect(r.status).not.toBe(0);
+      expect(code.ok).toBe(false);
+      expect(code.detail.status).toBe("refused-archived-pin");
+      expect(code.summary).toContain("is archived");
+      expect(commands).not.toContain("sources remove");
+      expect(commands).not.toContain("sources add");
+    } finally {
+      for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("does not mutate strategy on an exact URL-managed covering source when --allow-reclone is absent", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const repo = mkdtempSync(join(tmpdir(), "gstack-url-cover-repo-"));
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-url-cover-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({
+    sources: [{
+      id: "url-docs",
+      local_path: ${JSON.stringify(repo)},
+      page_count: 30,
+      strategy: "markdown",
+      config: { remote_url: "https://github.com/org/repo.git" },
+    }],
+  }));
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+
+      expect(r.status).not.toBe(0);
+      expect(code.ok).toBe(false);
+      expect(code.detail.status).toBe("refused-reclone");
+      expect(commands).not.toContain("set-strategy");
+      expect(commands).not.toContain("sync --strategy code");
+    } finally {
+      for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("stage verdicts (#4417, #4418)", () => {

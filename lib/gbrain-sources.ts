@@ -99,6 +99,12 @@ export interface EnsureOptions {
    */
   strategy?: GbrainSourceStrategy;
   /**
+   * Permit promoting persisted strategy on a reused URL-managed covering source
+   * (remote_url set). Defaults to false so runs without --allow-reclone never
+   * mutate a URL-managed source's strategy before decideCodeSync refuses.
+   */
+  allowUrlStrategyPromotion?: boolean;
+  /**
    * Optional env override for the spawned `gbrain` calls. Production callers
    * leave this unset (inherit process.env). Tests pass a custom env to point
    * at a fake `gbrain` on PATH (Bun's execFileSync does not respect runtime
@@ -335,6 +341,7 @@ function reuseCoveringSource(
   isCodeRegistration: boolean,
   viaOverlap: boolean,
   env?: NodeJS.ProcessEnv,
+  allowUrlStrategyPromotion = false,
 ): EnsureResult {
   const coveringPath = covering.local_path ?? undefined;
   const scope = samePath(coveringPath, path) ? "exact" : "ancestor";
@@ -345,10 +352,13 @@ function reuseCoveringSource(
   );
 
   let appliedStrategy: GbrainSourceStrategy | undefined;
-  if (scope === "exact" && isCodeRegistration) {
+  const isUrlManaged = Boolean(covering.config?.remote_url);
+  if (scope === "exact" && isCodeRegistration && (!isUrlManaged || allowUrlStrategyPromotion)) {
     const current = readSourceStrategy(covering);
     if (current === null || current === "markdown") {
-      const targetStrategy: GbrainSourceStrategy = covering.id.startsWith("gstack-code-") ? "code" : "auto";
+      // Promote reused covering sources to "auto" unless covering.id === id
+      // (never infer "code" solely from an unrelated gstack-code-* prefix).
+      const targetStrategy: GbrainSourceStrategy = covering.id === id ? "code" : "auto";
       const set = runSetStrategy(covering.id, targetStrategy, env);
       if (set.ok) {
         appliedStrategy = targetStrategy;
@@ -380,6 +390,7 @@ interface Guard1RecoveryOpts {
   federated: boolean;
   desiredStrategy?: GbrainSourceStrategy;
   isCodeRegistration: boolean;
+  allowUrlStrategyPromotion?: boolean;
   env?: NodeJS.ProcessEnv;
   autopilotProbe?: AutopilotProbe;
   removeDecision?: DecideRemoveOpts;
@@ -494,7 +505,15 @@ function recoverOverlappingSource(
   // `local_path`, reuse it (never `--force`, which always fails Guard 2).
   const covering = findCoveringSource(latestSources, path, id);
   if (covering?.id) {
-    return reuseCoveringSource(id, path, covering as GbrainSourceRow & { id: string }, opts.isCodeRegistration, true, opts.env);
+    return reuseCoveringSource(
+      id,
+      path,
+      covering as GbrainSourceRow & { id: string },
+      opts.isCodeRegistration,
+      true,
+      opts.env,
+      opts.allowUrlStrategyPromotion,
+    );
   }
 
   // Guard 2 (canonical local_path overlap, e.g. child subdir source): `--force`
@@ -584,9 +603,13 @@ export function ensureCodeSourceStrategy(
   if (current === null || current === "markdown") {
     const set = runSetStrategy(id, "code", env);
     if (set.ok) return "code";
-    console.error(
-      `[gbrain-sources] warning: could not persist strategy "code" on pinned source "${id}" (${set.error}); continuing`,
-    );
+    if (set.unsupported) {
+      console.error(
+        `[gbrain-sources] warning: gbrain CLI does not support set-strategy (${set.error}); continuing with pinned source "${id}"`,
+      );
+      return undefined;
+    }
+    throw new Error(`gbrain sources set-strategy ${id} code failed on pinned source "${id}" (${set.error})`);
   }
   return undefined;
 }
@@ -620,6 +643,7 @@ export async function ensureSourceRegistered(
 ): Promise<EnsureResult> {
   const federated = options.federated ?? false;
   const reregister_on_drift = options.reregister_on_drift ?? true;
+  const allowUrlStrategyPromotion = options.allowUrlStrategyPromotion ?? false;
   const env = options.env;
   const desiredStrategy: GbrainSourceStrategy | undefined =
     options.strategy ?? (id.startsWith("gstack-code-") ? "code" : undefined);
@@ -628,6 +652,7 @@ export async function ensureSourceRegistered(
   return withErrorContext(`ensureSourceRegistered:${id}`, () => {
     const sources = listSources(env);
     const existing = sources.find((s) => s.id === id && !isArchivedSource(s));
+    const archivedSameId = !existing ? sources.find((s) => s.id === id && isArchivedSource(s)) : undefined;
 
     // Disambiguate match-but-different-path (realpath-normalized: a symlink
     // alias of the same directory is a match, not drift).
@@ -650,6 +675,17 @@ export async function ensureSourceRegistered(
           if (set.ok) {
             return { changed: false, state, source_id: id, strategy: targetStrategy };
           }
+          if (set.unsupported) {
+            console.error(
+              `[gbrain-sources] warning: gbrain CLI does not support set-strategy (${set.error}); continuing with existing source "${id}"`,
+            );
+            return { changed: false, state, source_id: id };
+          }
+          if (id.startsWith("gstack-code-") || desiredStrategy === "code") {
+            throw new Error(
+              `gbrain sources set-strategy ${id} ${targetStrategy} failed on existing source "${id}" (${set.error})`,
+            );
+          }
           console.error(
             `[gbrain-sources] warning: could not persist strategy "${targetStrategy}" on source "${id}" (${set.error}); continuing`,
           );
@@ -667,9 +703,22 @@ export async function ensureSourceRegistered(
     }
 
     if (state.status === "absent") {
+      if (archivedSameId) {
+        throw new Error(
+          `source "${id}" is archived (72h soft-delete TTL); restore it with "gbrain sources restore ${id}" or purge it before re-registering`,
+        );
+      }
       const covering = findCoveringSource(sources, path, id);
       if (covering?.id) {
-        return reuseCoveringSource(id, path, covering as GbrainSourceRow & { id: string }, isCodeRegistration, false, env);
+        return reuseCoveringSource(
+          id,
+          path,
+          covering as GbrainSourceRow & { id: string },
+          isCodeRegistration,
+          false,
+          env,
+          allowUrlStrategyPromotion,
+        );
       }
     }
 
@@ -737,6 +786,7 @@ export async function ensureSourceRegistered(
         federated,
         desiredStrategy,
         isCodeRegistration,
+        allowUrlStrategyPromotion,
         env,
         autopilotProbe: options.autopilotProbe,
         removeDecision: options.removeDecision,
