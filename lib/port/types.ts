@@ -375,6 +375,8 @@ export interface StatusPlanFile {
   verified_slices: number;
   total_slices: number;
   first_unverified_slice: string | null;
+  /** slice ids whose source_lines exceed the active cap; omitted when every slice fits. */
+  over_cap_slices?: string[];
 }
 
 export interface StatusResult {

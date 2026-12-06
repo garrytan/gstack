@@ -9,7 +9,7 @@ import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/por
 import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
 import { stripBranchName } from '../lib/port/sync';
-import { applyPlanHints, markReadiness, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
+import { applyPlanHints, canonicalizeSliceItemParts, markReadiness, placeAtFront, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -2068,5 +2068,289 @@ describe('Step-11 regressions', () => {
     const nulGap = runPort(rNul, sNul, ['gaps', '--trust', 'worktree', '--allow-repo-commands', '--json']);
     expect(nulGap.status).toBe(1);
     expect(nulGap.json().error?.code).toBe('PORT_GAP_REGRESSION');
+  });
+});
+
+describe('verify deferral progress, bounded partial plans, and file_parts ordering', () => {
+  test('mutually-failing items terminate in O(n) as unpassable instead of exhausting max-verify-runs, while parked passable items unpark on progress', () => {
+    // 1. Two mutually-failing items at cap 3 terminate cleanly instead of ping-ponging to 400 runs
+    const { repo, state } = newRepo();
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 3 },
+      commands: {
+        verify_cmd: { argv: ['sh', '-c', 'true'] },
+        smoke_cmd: { argv: ['sh', '-c', 'test ! -e src/newb.ts && test ! -e src/newc.ts'] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/newa.ts', 'export const a1 = 1;\nexport const a2 = 2;\nexport const a3 = 3;\n');
+    write(repo, 'src/newb.ts', 'export const b1 = 1;\nexport const b2 = 2;\nexport const b3 = 3;\n');
+    write(repo, 'src/newc.ts', 'export const c1 = 1;\nexport const c2 = 2;\nexport const c3 = 3;\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const out = path.join(makeTempDir('gstack-port-unpassable-'), 'plan.json');
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--cap', '3', '--write', out]);
+    expect(r.status).toBe(1);
+    const body = r.json() as any;
+    expect(body.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+    expect(body.error?.detail).toContain('pass verification in no order');
+    expect(body.error?.detail).not.toContain('--max-verify-runs');
+    expect(body.result.verify.runs).toBeLessThan(20);
+    expect(body.result.verify.verified_slices).toBe(1);
+    expect(body.result.verify.total_slices).toBe(3);
+    expect(body.result.verify.first_unverified_slice).toBe('slice-02');
+    expect([...body.result.verify.unrepaired.items].sort()).toEqual(['src/newb.ts', 'src/newc.ts']);
+    expect(body.result.slices.every((s: any) => s.source_lines <= 3)).toBe(true);
+    expect(body.result.slices[0].files).toEqual(['src/newa.ts']);
+    expect(body.result.slices[0].verification).toBe('verified');
+    expect(body.result.slices.slice(1).every((s: any) => s.verification === 'unverified' && s.ready_to_cut === false)).toBe(true);
+
+    // 2. Reverse-ordered passable chain + one unpassable item: parked items unpark once prerequisite passes
+    const { repo: rChain, state: sChain } = newRepo();
+    write(rChain, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(rChain, {
+      limits: { cap_source_lines: 3 },
+      commands: {
+        verify_cmd: {
+          argv: [
+            'sh',
+            '-c',
+            'test ! -e src/zbad.ts && (! test -e src/a3.ts || test -e src/b2.ts) && (! test -e src/b2.ts || test -e src/c1.ts)',
+          ],
+        },
+      },
+    });
+    commitAll(rChain, 'base');
+    git(rChain, ['checkout', '-q', '-b', 'trunk']);
+    write(rChain, 'src/a3.ts', 'export const a1 = 1;\nexport const a2 = 2;\nexport const a3 = 3;\n');
+    write(rChain, 'src/b2.ts', 'export const b1 = 1;\nexport const b2 = 2;\nexport const b3 = 3;\n');
+    write(rChain, 'src/c1.ts', 'export const c1 = 1;\nexport const c2 = 2;\nexport const c3 = 3;\n');
+    write(rChain, 'src/zbad.ts', 'export const z1 = 1;\nexport const z2 = 2;\nexport const z3 = 3;\n');
+    commitAll(rChain, 'trunk');
+    git(rChain, ['checkout', '-q', 'main']);
+
+    const cr = runPort(rChain, sChain, [...VERIFY_ARGS, '--cap', '3']);
+    expect(cr.status).toBe(1);
+    const cbody = cr.json() as any;
+    expect(cbody.error?.detail).toContain('pass verification in no order');
+    expect(cbody.result.verify.verified_slices).toBe(3);
+    expect(cbody.result.verify.total_slices).toBe(4);
+    expect(cbody.result.verify.unrepaired.items).toEqual(['src/zbad.ts']);
+    expect(cbody.result.slices.slice(0, 3).map((s: any) => s.files)).toEqual([['src/c1.ts'], ['src/b2.ts'], ['src/a3.ts']]);
+    expect(cbody.result.slices.every((s: any) => s.source_lines <= 3)).toBe(true);
+  });
+
+  test('stopped verify run packs deferred unverified slices within cap, resumes cleanly, and status --plan warns on over-cap slices', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 6 },
+      commands: {
+        verify_cmd: { argv: ['sh', '-c', 'test ! -e src/f1.ts && test ! -e src/f2.ts'] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    for (let i = 1; i <= 6; i++) {
+      write(repo, 'src/f' + i + '.ts', 'export const a' + i + ' = 1;\nexport const b' + i + ' = 2;\nexport const c' + i + ' = 3;\n');
+    }
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const workDir = makeTempDir('gstack-port-overcap-');
+    const planPath = path.join(workDir, 'plan.json');
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--cap', '6', '--max-verify-runs', '3', '--write', planPath]);
+    expect(r.status).toBe(1);
+    const body = r.json() as any;
+    const diskPlan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+    for (const plan of [body.result, diskPlan]) {
+      expect(plan.plan_status).toBe('partial');
+      expect(plan.slices.every((s: any) => s.source_lines <= 6)).toBe(true);
+      expect(plan.slices.flatMap((s: any) => s.files).sort()).toEqual([
+        'src/f1.ts', 'src/f2.ts', 'src/f3.ts', 'src/f4.ts', 'src/f5.ts', 'src/f6.ts',
+      ]);
+    }
+
+    // Partial bounded plan reloads cleanly with --verify-resume (no inventory or ordering error)
+    const resumed = runPort(repo, state, [...VERIFY_ARGS, '--cap', '6', '--verify-resume', planPath]);
+    expect(resumed.status).toBe(1);
+    const rbody = resumed.json() as any;
+    expect(rbody.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+    expect(rbody.error?.detail).toContain('pass verification in no order');
+    expect(rbody.result.verify.verified_slices).toBe(2);
+    expect(rbody.result.slices.every((s: any) => s.source_lines <= 6)).toBe(true);
+
+    // status --plan has no over-cap warning on the clean bounded plan
+    const cleanStatus = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', planPath, '--json']).json().result as any;
+    expect(cleanStatus.plan_file.over_cap_slices).toBeUndefined();
+    expect(cleanStatus.warnings.some((w: string) => w.includes('over cap'))).toBe(false);
+
+    // Synthetic over-cap plan (forged verified) triggers explicit status --plan warnings and refuses ready_to_cut
+    const overCapPath = path.join(workDir, 'overcap.json');
+    const mergedSlice = {
+      ...diskPlan.slices[2],
+      files: [...diskPlan.slices[2].files, ...diskPlan.slices[3].files].sort(),
+      source_lines: diskPlan.slices[2].source_lines + diskPlan.slices[3].source_lines,
+      verification: 'verified',
+      ready_to_cut: true,
+    };
+    const forgedPlan = {
+      ...diskPlan,
+      slices: [
+        { ...diskPlan.slices[0], verification: 'verified', ready_to_cut: true },
+        { ...diskPlan.slices[1], verification: 'verified', ready_to_cut: true },
+        mergedSlice,
+      ],
+    };
+    fs.writeFileSync(overCapPath, JSON.stringify(forgedPlan, null, 2));
+    const overJson = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', overCapPath, '--json']).json().result as any;
+    expect(overJson.overall_status).toBe('warn');
+    expect(overJson.plan_file.over_cap_slices).toEqual([mergedSlice.id]);
+    expect(overJson.plan_file.verified_slices).toBe(2);
+    expect(overJson.plan_file.first_unverified_slice).toBe(mergedSlice.id);
+    expect(overJson.slice_progress[2]).toMatchObject({ id: mergedSlice.id, verification: 'unverified', ready_to_cut: false });
+    expect(overJson.warnings.some((w: string) => w.includes('over cap 6') && w.includes(mergedSlice.id + ' (9 > 6)'))).toBe(true);
+    const overText = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', overCapPath]);
+    expect(overText.stdout).toContain('over_cap=' + mergedSlice.id);
+    expect(overText.stdout).toContain('over cap 6');
+    const strictFail = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', overCapPath, '--strict-warnings', '--json']);
+    expect(strictFail.status).toBe(1);
+    expect(strictFail.json().error?.code).toBe('PORT_STATUS_WARN');
+  });
+
+  test('repair keeps file_parts in ascending part_index order so emitted cut recipes git-apply cleanly and --verify-resume round-trips', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'src/hub.ts', 'export interface Hub {\n  base(): void;\n}\n');
+    write(repo, 'src/impl.ts', 'import type { Hub } from "./hub";\n\nexport class Impl implements Hub {\n  base(): void {}\n}\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 15 },
+      commands: {
+        verify_cmd: {
+          argv: ['sh', '-c', 'if grep -q "m1(" src/impl.ts && ! grep -q "m3(" src/impl.ts; then echo "src/impl.ts(1,1): error incomplete impl"; exit 1; fi'],
+        },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(
+      repo,
+      'src/hub.ts',
+      ['export interface Row { id: number; }', 'export interface Hub {', '  base(): void;', '  m1(): Row;', '  m2(): Row;', '  m3(): Row;', '}'].join('\n') + '\n',
+    );
+    write(
+      repo,
+      'src/impl.ts',
+      [
+        'import type { Hub, Row } from "./hub";',
+        '',
+        'export class Impl implements Hub {',
+        '  base(): void {}',
+        '  m1(): Row {',
+        '    const a0 = 0;',
+        '    const a1 = 1;',
+        '    return { id: a0 + a1 };',
+        '  }',
+        '  m2(): Row {',
+        '    return { id: 2 };',
+        '  }',
+        '  m3(): Row {',
+        '    return { id: 3 };',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+    );
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const workDir = makeTempDir('gstack-port-parts-order-');
+    const planPath = path.join(workDir, 'plan.json');
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--cap', '15', '--write', planPath]);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices).toHaveLength(2);
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.ready_to_cut === true && s.source_lines <= 15)).toBe(true);
+
+    // slice-02 holds both parts of src/impl.ts in strictly ascending part_index order
+    const implParts = (plan.slices[1].file_parts ?? []).filter((p: any) => p.path === 'src/impl.ts');
+    expect(implParts.map((p: any) => p.part_index)).toEqual([1, 2]);
+    expect(implParts.map((p: any) => p.part_id)).toEqual(['src/impl.ts#part-1', 'src/impl.ts#part-final']);
+
+    // Every emitted slice cut recipe applies cleanly via git apply and matches trunk byte-for-byte
+    const wt = path.join(workDir, 'cut-wt');
+    git(workDir, ['clone', '-q', '-c', 'core.autocrlf=false', repo, wt]);
+    git(wt, ['checkout', '-q', '--detach', plan.merge_base]);
+    for (const s of plan.slices) {
+      for (const f of s.files) git(wt, ['checkout', plan.trunk_sha, '--', f]);
+      for (const d of s.deleted_files) git(wt, ['rm', '-q', '-f', '--ignore-unmatch', '--', d]);
+      for (const p of s.file_parts ?? []) {
+        const applied = spawnSync('git', ['apply', '--index', '-'], { cwd: wt, input: p.patch, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...GIT_ID } });
+        expect({ slice: s.id, part: p.part_id, status: applied.status, stderr: applied.stderr }).toEqual({ slice: s.id, part: p.part_id, status: 0, stderr: '' });
+      }
+    }
+    expect(git(wt, ['diff', '--cached', '--name-only', plan.trunk_sha, '--', 'src'])).toBe('');
+
+    // --verify-resume cleanly reloads and reuses the saved plan with 0 verify runs
+    const resumed = runPort(repo, state, [...VERIFY_ARGS, '--cap', '15', '--verify-resume', planPath]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.stderr).toContain('resumed 2 already verified slice(s)');
+    expect(resumed.json().result!.verify.runs).toBe(0);
+
+    // status --plan flags tampered out-of-order file_parts and strips verified/ready_to_cut
+    const badPartsPath = path.join(workDir, 'bad-parts.json');
+    const diskPlan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+    diskPlan.slices[1].file_parts = [...diskPlan.slices[1].file_parts].reverse();
+    fs.writeFileSync(badPartsPath, JSON.stringify(diskPlan, null, 2));
+    const badStatus = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', badPartsPath, '--json']).json().result as any;
+    expect(badStatus.overall_status).toBe('warn');
+    expect(badStatus.warnings.some((w: string) => w.includes('out-of-order file_parts') && w.includes('src/impl.ts'))).toBe(true);
+    expect(badStatus.slice_progress[1]).toMatchObject({ id: 'slice-02', verification: 'unverified', ready_to_cut: false });
+  });
+
+  test('canonicalizeSliceItemParts, placeAtFront, spillOverflow, and applyPlanHints keep multi-part chains in ascending order', () => {
+    const mkPart = (p: string, idx: number, total: number, lines: number) => ({
+      key: p + '#part-' + idx,
+      path: p,
+      kind: 'part' as const,
+      part: { path: p, part_id: p + (idx === total ? '#part-final' : '#part-' + idx), part_index: idx, total_parts: total, lines, members: [], ranges: [], patch: '' },
+      lines,
+      excluded: 0,
+      strict: false,
+      strictReasons: [],
+      deferrals: 0,
+    });
+    const p1 = mkPart('src/a.ts', 1, 3, 4);
+    const p2 = mkPart('src/a.ts', 2, 3, 4);
+    const p3 = mkPart('src/a.ts', 3, 3, 4);
+    const other = { key: 'src/b.ts', path: 'src/b.ts', kind: 'file' as const, lines: 2, excluded: 0, strict: false, strictReasons: [], deferrals: 0 };
+
+    // Out-of-order slice canonicalizes before spilling so cap 6 never falsely throws PORT_SLICE_OVERSIZED
+    const slices: WorkSlice[] = [{ origin: null, strict: false, items: [p3, other, p1, p2] }];
+    canonicalizeSliceItemParts(slices[0]!.items);
+    expect(slices[0]!.items.map((it) => it.key)).toEqual(['src/a.ts#part-1', 'src/b.ts', 'src/a.ts#part-2', 'src/a.ts#part-3']);
+    spillOverflow(slices, 0, 6);
+    expect(slices.map((s) => s.items.map((it) => it.key))).toEqual([
+      ['src/a.ts#part-1', 'src/b.ts'],
+      ['src/a.ts#part-2'],
+      ['src/a.ts#part-3'],
+    ]);
+
+    // placeAtFront canonicalizes when prepending a later part ahead of an earlier one
+    placeAtFront(slices, 0, [mkPart('src/a.ts', 2, 2, 1)]);
+    expect(slices[0]!.items.filter((it) => it.path === 'src/a.ts').map((it) => it.part!.part_index)).toEqual([1, 2]);
+
+    // co_land across 3 slices keeps 3 parts in ascending order (1, 2, 3) rather than reversing via unshift
+    const hintSlices: WorkSlice[] = [
+      { origin: null, strict: false, items: [mkPart('src/a.ts', 1, 3, 2)] },
+      { origin: null, strict: false, items: [mkPart('src/a.ts', 2, 3, 2)] },
+      { origin: null, strict: false, items: [mkPart('src/a.ts', 3, 3, 2)] },
+    ];
+    applyPlanHints(hintSlices, { co_land: [['src/a.ts']] }, 10);
+    const nonEmpty = hintSlices.filter((s) => s.items.length > 0);
+    expect(nonEmpty).toHaveLength(1);
+    expect(nonEmpty[0]!.items.map((it) => it.part!.part_index)).toEqual([1, 2, 3]);
   });
 });

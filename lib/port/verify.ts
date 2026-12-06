@@ -32,9 +32,14 @@ import {
   applyPlanHints,
   buildWorkSlices,
   bundleOf,
+  canonicalizeSliceItemParts,
   computeMissingParitySlices,
   dragLaterParts,
+  hasEarlierUnpulledPart,
   markReadiness,
+  overCapSlicesWarning,
+  packItemsBounded,
+  packWorkForSnapshot,
   placeAtFront,
   rebindSliceParityFiles,
   rebuildPlanSlices,
@@ -90,6 +95,9 @@ interface Ctx {
   readonly cap: number;
   work: WorkSlice[];
   lastTree: string;
+  frontierTree: string;
+  frontierSoloFailed: Set<VerifyItem>;
+  parked: VerifyItem[];
   known: Set<string>;
   summary: PlanVerifySummary;
   unrepaired: VerifyItem[];
@@ -346,15 +354,18 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
 }
 
 function snapshot(ctx: Ctx): PlanResult {
-  const work = ctx.unrepaired.length > 0 ? [...ctx.work, { origin: null, strict: false, items: ctx.unrepaired }] : ctx.work;
+  const tail = ctx.parked.length > 0 || ctx.unrepaired.length > 0 ? [...ctx.parked, ...ctx.unrepaired] : [];
+  const work = packWorkForSnapshot(ctx.work, tail, ctx.cap, ctx.plan.line_count_mode);
   const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha, lineMode: ctx.plan.line_count_mode });
   rebindSliceParityFiles(slices, { ...ctx.post, trunkTree: ctx.trunkTree });
   const missingParitySlices = computeMissingParitySlices(slices, ctx.post.loaded, isCountedSourcePath);
-  const firstUnverified = markReadiness(slices);
+  const firstUnverified = markReadiness(slices, ctx.cap);
   const verified = slices.filter((s) => s.verification === 'verified').length;
   const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length, first_unverified_slice: firstUnverified };
   if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
-  return { ...ctx.plan, slices, missing_parity_slices: missingParitySlices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary };
+  const overCapWarn = overCapSlicesWarning(slices, ctx.cap);
+  const warnings = overCapWarn ? [...(ctx.plan.warnings ?? []), overCapWarn] : (ctx.plan.warnings ?? []);
+  return { ...ctx.plan, slices, missing_parity_slices: missingParitySlices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 function incomplete(ctx: Ctx, why: string): PortError {
@@ -390,7 +401,7 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
     if (!target) return;
     const group = bundleOf(ctx.work[target.at]!, [target.item]).filter((it) => it === target.item || (target.item.group !== undefined && it.group === target.item.group));
     const cost = sliceLines(group.filter((it) => !out.pulls.includes(it)));
-    const usable = allowPulls && group.every((it) => !banned.has(it) && it.strict === ws.strict) && cost <= room;
+    const usable = allowPulls && group.every((it) => !banned.has(it) && it.strict === ws.strict) && !hasEarlierUnpulledPart(ctx.work, index + 1, group, out.pulls) && cost <= room;
     if (!usable) {
       if (ws.items.some((it) => it.path === failing)) out.jumps.set(failing, target.at);
       return;
@@ -526,20 +537,37 @@ async function bisectCulprit(ctx: Ctx, label: string, prevTree: string, ws: Work
   return { culprits: [ws.items[hi - 1]!], knownPass: lo };
 }
 
+function onVerifiedProgress(ctx: Ctx, index: number): void {
+  ctx.frontierTree = ctx.lastTree;
+  ctx.frontierSoloFailed.clear();
+  if (ctx.parked.length === 0) return;
+  ctx.work.push(...packItemsBounded(ctx.parked.splice(0), ctx.cap));
+  spillOverflow(ctx.work, index + 1, ctx.cap);
+}
+
 function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly VerifyItem[], jumps: ReadonlyMap<string, number>, reason: string, action: 'defer' | 'bisect_defer'): void {
+  if (ctx.frontierTree !== ctx.lastTree) {
+    ctx.frontierTree = ctx.lastTree;
+    ctx.frontierSoloFailed.clear();
+  }
   const moving = bundleOf(ws, seeds);
   const pendingExists = ctx.work.slice(index + 1).some((s) => s.items.length > 0);
   ws.items = ws.items.filter((it) => !moving.includes(it));
+  const emptied = ws.items.length === 0;
   ctx.summary.repairs.push({ slice: 'slice-' + String(index + 1).padStart(2, '0'), action, items: moving.map((it) => it.key).slice(0, 40), reason });
   ctx.opts.log?.('verify: slice-' + String(index + 1).padStart(2, '0') + ' repair ' + action + ' ' + moving.length + ' item(s): ' + moving.slice(0, 3).map((it) => it.key).join(', '));
-  if (!pendingExists) {
-    const dead = moving.filter((it) => it.terminal);
-    ctx.unrepaired.push(...dead);
-    const retry = moving.filter((it) => !it.terminal);
-    for (const it of retry) it.terminal = true;
-    placeAtFront(ctx.work, ctx.work.length, retry);
+  if (emptied && moving.every((it) => ctx.frontierSoloFailed.has(it))) {
+    const dragged = dragLaterParts(ctx.work, moving, index + 1, ctx.work.length);
+    ctx.parked.push(...moving, ...dragged);
     return;
   }
+  if (!pendingExists) {
+    if (emptied) for (const it of moving) ctx.frontierSoloFailed.add(it);
+    for (const it of moving) it.deferrals += 1;
+    placeAtFront(ctx.work, ctx.work.length, moving);
+    return;
+  }
+  if (emptied) for (const it of moving) ctx.frontierSoloFailed.add(it);
   let target = index + 1;
   for (const it of moving) {
     const backoff = index + 2 ** Math.min(it.deferrals + (action === 'bisect_defer' ? 1 : 0), 5);
@@ -547,14 +575,17 @@ function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly Veri
     it.deferrals += 1;
   }
   target = Math.min(target, ctx.work.length);
-  const dragged = dragLaterParts(ctx.work, moving, index + 1, target);
-  const payload = [...moving, ...dragged];
-  const strict = payload.some((it) => it.strict);
+  const strict = moving.some((it) => it.strict);
   const dest = ctx.work[target];
-  if (dest && dest.strict === strict && !dest.tree) {
-    dest.items.push(...payload);
+  const mergeIntoDest = Boolean(dest && dest.strict === strict && !dest.tree);
+  const insertAt = mergeIntoDest ? target : dest ? target + 1 : target;
+  const dragged = dragLaterParts(ctx.work, moving, index + 1, insertAt);
+  const payload = [...moving, ...dragged];
+  if (mergeIntoDest) {
+    dest!.items.push(...payload);
+    canonicalizeSliceItemParts(dest!.items);
   } else {
-    placeAtFront(ctx.work, dest ? target + 1 : target, payload);
+    placeAtFront(ctx.work, insertAt, payload);
   }
 }
 
@@ -578,9 +609,11 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
         placeAtFront(ctx.work, index + 1, spill);
         continue;
       }
+      canonicalizeSliceItemParts(ws.items);
       for (const it of ws.items) if (it.kind === 'hunk') it.hunk!.file.landed.add(it.hunk!.id);
       ws.tree = out.tree;
       ctx.lastTree = out.tree;
+      onVerifiedProgress(ctx, index);
       return;
     }
     ctx.lastDiagnostics = out.stage + '_cmd failed: ' + out.redactedTail;
@@ -600,6 +633,7 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
       pullRounds += 1;
       for (const s of ctx.work.slice(index + 1)) s.items = s.items.filter((it) => !pullPlan.pulls.includes(it));
       ws.items.push(...pullPlan.pulls);
+      canonicalizeSliceItemParts(ws.items);
       for (const it of pullPlan.pulls) pulled.add(it);
       ctx.summary.repairs.push({ slice: label, action: 'pull', items: pullPlan.pulls.map((it) => it.key).slice(0, 40), reason: out.stage + ' failed in ' + [...pullPlan.rescued].slice(0, 5).join(', ') });
       ctx.opts.log?.('verify: ' + label + ' repair pull ' + pullPlan.pulls.length + ' item(s)');
@@ -677,6 +711,7 @@ async function runLoop(ctx: Ctx): Promise<void> {
   ctx.work.forEach((ws, i) => {
     if (i >= resumed) delete ws.tree;
   });
+  ctx.frontierTree = ctx.lastTree;
   if (resumed === 0) {
     const base = await check(ctx, 'merge-base', ctx.lastTree, []);
     if (!base.ok) throw new PortError('PORT_ADAPTER_FAILED', 'commands.' + base.stage + '_cmd already fails on the merge base before any slice lands, so no slice can be judged: ' + base.redactedTail);
@@ -688,6 +723,9 @@ async function runLoop(ctx: Ctx): Promise<void> {
     await settleSlice(ctx, i);
     spillOverflow(ctx.work, i + 1, ctx.cap);
     ctx.opts.onProgress?.(snapshot(ctx));
+  }
+  if (ctx.parked.length > 0) {
+    ctx.unrepaired.push(...ctx.parked.splice(0));
   }
   if (ctx.unrepaired.length === 0 && ctx.work.length > 0) {
     assertTreeMatchesTrunk(ctx, ctx.lastTree);
@@ -719,6 +757,9 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
   const ctx: Ctx = {
     post, opts, wt: handle.worktreeDir, cap, work, plan, info, trunkTree,
     lastTree: '',
+    frontierTree: '',
+    frontierSoloFailed: new Set(),
+    parked: [],
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
     summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode), repairs: [], hint_notes: hintNotes },
     unrepaired: [],

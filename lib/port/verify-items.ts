@@ -29,7 +29,6 @@ export interface VerifyItem {
   strictReasons: string[];
   group?: number;
   deferrals: number;
-  terminal?: boolean;
 }
 
 export interface WorkSlice {
@@ -110,6 +109,24 @@ function findSlice(slices: readonly WorkSlice[], item: VerifyItem): number {
   return slices.findIndex((s) => s.items.includes(item));
 }
 
+/** Sorts file-part items for the same file into ascending part_index order in place, preserving all other items' relative order. */
+export function canonicalizeSliceItemParts(items: VerifyItem[]): void {
+  const slotsByPath = new Map<string, number[]>();
+  items.forEach((it, idx) => {
+    if (it.kind !== 'part') return;
+    const slots = slotsByPath.get(it.path);
+    if (slots) slots.push(idx);
+    else slotsByPath.set(it.path, [idx]);
+  });
+  for (const slots of slotsByPath.values()) {
+    if (slots.length < 2) continue;
+    const sorted = slots.map((idx) => items[idx]!).sort((a, b) => a.part!.part_index - b.part!.part_index);
+    slots.forEach((slotIdx, k) => {
+      items[slotIdx] = sorted[k]!;
+    });
+  }
+}
+
 /** Inserts items at the front of the slice at `index`, or of a new slice there when strictness differs or none exists. */
 export function placeAtFront(slices: WorkSlice[], index: number, items: readonly VerifyItem[]): void {
   if (items.length === 0) return;
@@ -117,20 +134,31 @@ export function placeAtFront(slices: WorkSlice[], index: number, items: readonly
   const target = slices[index];
   if (target && target.strict === strict && !target.tree) {
     target.items.unshift(...items);
+    canonicalizeSliceItemParts(target.items);
     return;
   }
-  slices.splice(Math.min(index, slices.length), 0, { origin: null, strict, items: [...items] });
+  const nextItems = [...items];
+  canonicalizeSliceItemParts(nextItems);
+  slices.splice(Math.min(index, slices.length), 0, { origin: null, strict, items: nextItems });
 }
 
 /** Keeps file parts in order: a part moved to `toIndex` drags along its later parts that sat in earlier slices. */
 export function dragLaterParts(slices: WorkSlice[], moved: readonly VerifyItem[], fromIndex: number, toIndex: number): VerifyItem[] {
   const dragged: VerifyItem[] = [];
+  const seeds: VerifyItem[] = [...moved];
   for (let i = fromIndex; i < Math.min(toIndex, slices.length); i += 1) {
     const slice = slices[i]!;
-    const hit = slice.items.filter((it) => it.kind === 'part' && !moved.includes(it) && moved.some((m) => m.kind === 'part' && m.path === it.path && m.part!.part_index < it.part!.part_index));
-    if (hit.length === 0) continue;
+    const rawHit = slice.items.filter(
+      (it) =>
+        it.kind === 'part' &&
+        !seeds.includes(it) &&
+        seeds.some((m) => m.kind === 'part' && m.path === it.path && m.part!.part_index < it.part!.part_index),
+    );
+    if (rawHit.length === 0) continue;
+    const hit = bundleOf(slice, rawHit);
     slice.items = slice.items.filter((it) => !hit.includes(it));
     dragged.push(...hit);
+    seeds.push(...hit);
   }
   return dragged;
 }
@@ -140,6 +168,7 @@ export function spillOverflow(slices: WorkSlice[], from: number, cap: number): v
   for (let i = Math.max(0, from); i < slices.length; i += 1) {
     const slice = slices[i]!;
     if (slice.tree) continue;
+    canonicalizeSliceItemParts(slice.items);
     let cut = slice.items.length;
     let total = sliceLines(slice.items);
     while (total > cap && cut > 1) {
@@ -214,15 +243,18 @@ export function applyPlanHints(slices: WorkSlice[], hints: PortPlanHints | undef
     if (members.some((it) => it.strict !== strict)) {
       throw new PortError('PORT_SLICE_STRICT_MIXED', 'plan_hints.co_land group ' + groupId + ' mixes strict and non-strict paths');
     }
-    let movedCount = 0;
+    const collected: VerifyItem[] = [];
     for (let i = 0; i < last; i += 1) {
       const moving = slices[i]!.items.filter((it) => members.includes(it));
       if (moving.length === 0) continue;
       slices[i]!.items = slices[i]!.items.filter((it) => !moving.includes(it));
-      slices[last]!.items.unshift(...moving);
-      movedCount += moving.length;
+      collected.push(...moving);
     }
-    if (movedCount > 0) notes.push('co_land group ' + groupId + ': moved ' + movedCount + ' item(s) into ' + (slices[last]!.origin?.id ?? 'slice ' + (last + 1)));
+    if (collected.length > 0) {
+      slices[last]!.items.unshift(...collected);
+      canonicalizeSliceItemParts(slices[last]!.items);
+      notes.push('co_land group ' + groupId + ': moved ' + collected.length + ' item(s) into ' + (slices[last]!.origin?.id ?? 'slice ' + (last + 1)));
+    }
   });
   const rules = hints.land_after ?? [];
   for (let pass = 0; pass <= rules.length + 1; pass += 1) {
@@ -235,10 +267,16 @@ export function applyPlanHints(slices: WorkSlice[], hints: PortPlanHints | undef
         const moving = bundleOf(slices[i]!, slices[i]!.items.filter((it) => matchHint(it, rule.path) && !matchHint(it, rule.after)));
         if (moving.length === 0) continue;
         slices[i]!.items = slices[i]!.items.filter((it) => !moving.includes(it));
-        const dragged = dragLaterParts(slices, moving, i + 1, anchor);
         const target = slices[anchor]!;
-        if (target.strict === moving.some((it) => it.strict)) target.items.push(...moving, ...dragged);
-        else placeAtFront(slices, anchor + 1, [...moving, ...dragged]);
+        const mergeIntoTarget = target.strict === moving.some((it) => it.strict) && !target.tree;
+        const insertAt = mergeIntoTarget ? anchor : anchor + 1;
+        const dragged = dragLaterParts(slices, moving, i + 1, insertAt);
+        if (mergeIntoTarget) {
+          target.items.push(...moving, ...dragged);
+          canonicalizeSliceItemParts(target.items);
+        } else {
+          placeAtFront(slices, insertAt, [...moving, ...dragged]);
+        }
         movedAny = true;
         notes.push('land_after: moved ' + moving.length + ' item(s) matching ' + rule.path + ' to land with or after ' + rule.after);
       }
@@ -258,15 +296,23 @@ function synthHunkParts(live: readonly WorkSlice[], lineMode: LineCountMode): Ar
   const perSlice = live.map((s) => {
     const byFile = new Map<HunkFile, number[]>();
     for (const it of s.items) if (it.kind === 'hunk') byFile.set(it.hunk!.file, [...(byFile.get(it.hunk!.file) ?? []), it.hunk!.id]);
-    return [...byFile].map(([hf, ids]) => {
-      const prev = state.get(hf) ?? new Set<number>();
-      const next = new Set([...prev, ...ids]);
-      state.set(hf, next);
-      return synthFilePart(hf, prev, next, lineMode);
-    });
+    return [...byFile]
+      .sort(([a], [b]) => a.path.localeCompare(b.path))
+      .map(([hf, ids]) => {
+        const prev = state.get(hf) ?? new Set<number>();
+        const next = new Set([...prev, ...ids]);
+        state.set(hf, next);
+        return synthFilePart(hf, prev, next, lineMode);
+      });
   });
   const synthPaths = new Set(perSlice.flat().map((p) => p.path));
-  const all = live.map((s, i) => [...s.items.filter((it) => it.kind === 'part').map((it) => (synthPaths.has(it.path) ? { ...it.part! } : it.part!)), ...perSlice[i]!]);
+  const all = live.map((s, i) => [
+    ...s.items
+      .filter((it) => it.kind === 'part')
+      .sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index)
+      .map((it) => (synthPaths.has(it.path) ? { ...it.part! } : it.part!)),
+    ...perSlice[i]!,
+  ]);
   for (const filePath of synthPaths) {
     const chain = all.flat().filter((p) => p.path === filePath);
     chain.forEach((p, k) => {
@@ -275,7 +321,146 @@ function synthHunkParts(live: readonly WorkSlice[], lineMode: LineCountMode): Ar
       p.part_id = filePath + (k === chain.length - 1 ? '#part-final' : '#part-' + String(k + 1));
     });
   }
-  return all.map((parts, i) => ({ parts, hunkLines: perSlice[i]!.reduce((sum, p) => sum + p.lines, 0) }));
+  return all.map((parts, i) => ({
+    parts: [...parts].sort((a, b) => a.path.localeCompare(b.path) || a.part_index - b.part_index),
+    hunkLines: perSlice[i]!.reduce((sum, p) => sum + p.lines, 0),
+  }));
+}
+
+function atomicBundles(items: readonly VerifyItem[]): VerifyItem[][] {
+  const ordered = [...items];
+  canonicalizeSliceItemParts(ordered);
+  const bundles: VerifyItem[][] = [];
+  const byGroup = new Map<number, VerifyItem[]>();
+  for (const it of ordered) {
+    if (it.group !== undefined) {
+      let g = byGroup.get(it.group);
+      if (!g) {
+        g = [];
+        byGroup.set(it.group, g);
+        bundles.push(g);
+      }
+      g.push(it);
+    } else {
+      bundles.push([it]);
+    }
+  }
+  for (const b of bundles) canonicalizeSliceItemParts(b);
+  return bundles;
+}
+
+function measureWithHunks(
+  items: readonly VerifyItem[],
+  hunkState: ReadonlyMap<HunkFile, ReadonlySet<number>>,
+  lineMode: LineCountMode,
+): number {
+  const byFile = new Map<HunkFile, number[]>();
+  let total = 0;
+  for (const it of items) {
+    if (it.kind === 'hunk') {
+      const list = byFile.get(it.hunk!.file);
+      if (list) list.push(it.hunk!.id);
+      else byFile.set(it.hunk!.file, [it.hunk!.id]);
+    } else {
+      total += it.lines;
+    }
+  }
+  for (const [hf, ids] of byFile) {
+    const prev = hunkState.get(hf) ?? new Set<number>();
+    const next = new Set<number>([...prev, ...ids]);
+    total += synthFilePart(hf, prev, next, lineMode).lines;
+  }
+  return total;
+}
+
+function advanceHunkState(items: readonly VerifyItem[], hunkState: Map<HunkFile, Set<number>>): void {
+  for (const it of items) {
+    if (it.kind !== 'hunk') continue;
+    let set = hunkState.get(it.hunk!.file);
+    if (!set) {
+      set = new Set<number>();
+      hunkState.set(it.hunk!.file, set);
+    }
+    set.add(it.hunk!.id);
+  }
+}
+
+function packBundlesIntoSlices(
+  items: readonly VerifyItem[],
+  cap: number,
+  measure: (cand: readonly VerifyItem[]) => number,
+  onFlush: (flushed: readonly VerifyItem[]) => void,
+  firstOrigin: SliceSpec | null,
+): WorkSlice[] {
+  const out: WorkSlice[] = [];
+  let cur: VerifyItem[] = [];
+  let curStrict: boolean | null = null;
+  const flush = (): void => {
+    if (cur.length === 0) return;
+    canonicalizeSliceItemParts(cur);
+    out.push({ origin: out.length === 0 ? firstOrigin : null, strict: Boolean(curStrict), items: cur });
+    onFlush(cur);
+    cur = [];
+    curStrict = null;
+  };
+  for (const bundle of atomicBundles(items)) {
+    const bStrict = bundle.some((it) => it.strict);
+    if (cur.length > 0) {
+      const cand = [...cur, ...bundle];
+      if (curStrict === bStrict && measure(cand) <= cap) {
+        cur = cand;
+      } else {
+        flush();
+        cur = [...bundle];
+        curStrict = bStrict;
+      }
+    } else {
+      cur = [...bundle];
+      curStrict = bStrict;
+    }
+  }
+  flush();
+  return out;
+}
+
+/** Packs deferred/parked items into bounded slices respecting cap, strictness isolation, co_land bundles, and file_parts order. */
+export function packItemsBounded(items: readonly VerifyItem[], cap: number): WorkSlice[] {
+  if (items.length === 0) return [];
+  return packBundlesIntoSlices(items, cap, sliceLines, () => {}, null);
+}
+
+/** Clones and re-packs unverified slices plus parked/unrepaired tail items so saved snapshots stay strictly within cap without mutating live work. */
+export function packWorkForSnapshot(
+  work: readonly WorkSlice[],
+  tailItems: readonly VerifyItem[],
+  cap: number,
+  lineMode: LineCountMode,
+): WorkSlice[] {
+  const live = work.filter((s) => s.items.length > 0);
+  const firstUnverified = live.findIndex((s) => !s.tree);
+  const verified = firstUnverified === -1 ? live : live.slice(0, firstUnverified);
+  const unverified = firstUnverified === -1 ? [] : live.slice(firstUnverified);
+  const hunkState = new Map<HunkFile, Set<number>>();
+  for (const s of verified) advanceHunkState(s.items, hunkState);
+  const out: WorkSlice[] = [...verified];
+  const measure = (cand: readonly VerifyItem[]) => measureWithHunks(cand, hunkState, lineMode);
+  const advance = (flushed: readonly VerifyItem[]) => advanceHunkState(flushed, hunkState);
+  for (const s of unverified) {
+    const cloned = [...s.items];
+    canonicalizeSliceItemParts(cloned);
+    const strict = cloned[0]!.strict;
+    const uniformStrict = cloned.every((it) => it.strict === strict);
+    if (uniformStrict && measure(cloned) <= cap) {
+      out.push({ origin: s.origin, strict, items: cloned });
+      advance(cloned);
+    } else {
+      out.push(...packBundlesIntoSlices(cloned, cap, measure, advance, s.origin));
+    }
+  }
+  if (tailItems.length > 0) {
+    out.push(...packBundlesIntoSlices(tailItems, cap, measure, advance, null));
+  }
+  return out;
 }
 
 export function rebuildPlanSlices(
@@ -321,8 +506,10 @@ export function rebuildPlanSlices(
   });
 }
 
-export function markReadiness(slices: SliceSpec[]): string | null {
-  const first = slices.findIndex((s) => s.verification !== 'verified');
+export function markReadiness(slices: SliceSpec[], cap?: number): string | null {
+  const first = slices.findIndex(
+    (s) => s.verification !== 'verified' || (cap !== undefined && s.source_lines > cap),
+  );
   slices.forEach((s, i) => {
     s.ready_to_cut = first === -1 || i < first;
     if (!s.ready_to_cut) {
@@ -331,6 +518,44 @@ export function markReadiness(slices: SliceSpec[]): string | null {
     }
   });
   return first === -1 ? null : slices[first]!.id;
+}
+
+export function hasEarlierUnpulledPart(
+  work: readonly WorkSlice[],
+  fromIndex: number,
+  group: readonly VerifyItem[],
+  alreadyPulled: readonly VerifyItem[],
+): boolean {
+  for (const g of group) {
+    if (g.kind !== 'part') continue;
+    for (let j = fromIndex; j < work.length; j += 1) {
+      for (const other of work[j]!.items) {
+        if (
+          other.kind === 'part' &&
+          other.path === g.path &&
+          other.part!.part_index < g.part!.part_index &&
+          !group.includes(other) &&
+          !alreadyPulled.includes(other)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function overCapSlicesWarning(slices: readonly SliceSpec[], cap: number): string | null {
+  const overCap = slices.filter((s) => s.source_lines > cap);
+  if (overCap.length === 0) return null;
+  return (
+    overCap.length +
+    ' unverified slice(s) exceed cap ' +
+    cap +
+    ': ' +
+    overCap.map((s) => s.id + ' (' + s.source_lines + ' > ' + cap + ')').join(', ') +
+    '; split oversized units before cutting'
+  );
 }
 
 function sliceIndexFromId(id: string): number {

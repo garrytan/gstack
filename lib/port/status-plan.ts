@@ -4,11 +4,19 @@ import { PortError, type LineCountMode, type PlanResult, type SliceSpec, type St
 
 const MAX_PLAN_BYTES = 64 * 1024 * 1024;
 
+export interface OverCapSlice {
+  id: string;
+  source_lines: number;
+}
+
 export interface SavedPlan {
   slices: SliceSpec[];
   info: StatusPlanFile;
   refsCurrent: boolean;
   configCurrent: boolean;
+  cap: number;
+  overCapSlices: OverCapSlice[];
+  outOfOrderPartPaths: string[];
 }
 
 function isSlice(s: unknown): s is SliceSpec {
@@ -36,7 +44,34 @@ export function loadSavedPlan(planPath: string, expect: { mergeBase: string; tru
     throw new PortError('PORT_USAGE', '--plan was made with cap ' + String(plan.cap_source_lines) + ' but the cap in force is ' + expect.cap + '; make the plan again');
   }
   const slices = plan.slices;
-  const first = slices.findIndex((s) => s.verification !== 'verified');
+  const overCapSlices: OverCapSlice[] = [];
+  const invalidSliceIndices = new Set<number>();
+  const partsByPath = new Map<string, Array<{ sliceIdx: number; partIndex: number; totalParts?: number }>>();
+  slices.forEach((s, sliceIdx) => {
+    const lines = typeof s.source_lines === 'number' && Number.isFinite(s.source_lines) ? s.source_lines : 0;
+    if (lines > expect.cap) {
+      overCapSlices.push({ id: s.id, source_lines: lines });
+      invalidSliceIndices.add(sliceIdx);
+    }
+    for (const fp of s.file_parts ?? []) {
+      const list = partsByPath.get(fp.path) ?? [];
+      list.push({ sliceIdx, partIndex: fp.part_index, totalParts: fp.total_parts });
+      partsByPath.set(fp.path, list);
+    }
+  });
+  const outOfOrderPartPaths: string[] = [];
+  for (const [p, entries] of partsByPath) {
+    let bad = false;
+    entries.forEach((e, idx) => {
+      if (e.partIndex !== idx + 1 || (e.totalParts !== undefined && e.totalParts !== entries.length)) {
+        bad = true;
+        invalidSliceIndices.add(e.sliceIdx);
+      }
+    });
+    if (bad) outOfOrderPartPaths.push(p);
+  }
+  outOfOrderPartPaths.sort();
+  const first = slices.findIndex((s, i) => s.verification !== 'verified' || invalidSliceIndices.has(i));
   const verified = first === -1 ? slices.length : first;
   const refsCurrent = plan.merge_base === expect.mergeBase && plan.trunk_sha === expect.trunkSha;
   const claimsVerified = verified > 0 || plan.verify !== undefined;
@@ -49,6 +84,9 @@ export function loadSavedPlan(planPath: string, expect: { mergeBase: string; tru
     slices,
     refsCurrent,
     configCurrent,
+    cap: expect.cap,
+    overCapSlices,
+    outOfOrderPartPaths,
     info: {
       plan_status: verified === slices.length && slices.length > 0 ? 'verified' : verified > 0 || plan.verify ? 'partial' : 'draft',
       merge_base: plan.merge_base,
@@ -57,6 +95,7 @@ export function loadSavedPlan(planPath: string, expect: { mergeBase: string; tru
       verified_slices: verified,
       total_slices: slices.length,
       first_unverified_slice: first === -1 ? null : slices[first]!.id,
+      ...(overCapSlices.length > 0 ? { over_cap_slices: overCapSlices.map((s) => s.id) } : {}),
     },
   };
 }
@@ -72,6 +111,25 @@ export function savedPlanWarnings(saved: SavedPlan | undefined, nextSlice: Statu
   }
   if (!saved.configCurrent) {
     out.push('the verification config or line-count mode changed since the plan given with --plan was verified; run plan --verify again before cutting slices');
+  }
+  if (saved.overCapSlices.length > 0) {
+    out.push(
+      'the plan given with --plan has ' +
+        saved.overCapSlices.length +
+        ' slice(s) over cap ' +
+        saved.cap +
+        ': ' +
+        saved.overCapSlices.map((s) => s.id + ' (' + s.source_lines + ' > ' + saved.cap + ')').join(', ') +
+        '; re-run plan --verify to re-pack slices within the cap',
+    );
+  }
+  if (saved.outOfOrderPartPaths.length > 0) {
+    out.push(
+      'the plan given with --plan has incomplete or out-of-order file_parts for ' +
+        saved.outOfOrderPartPaths.slice(0, 6).join(', ') +
+        (saved.outOfOrderPartPaths.length > 6 ? ' (+' + (saved.outOfOrderPartPaths.length - 6) + ' more)' : '') +
+        '; re-run plan --verify before cutting',
+    );
   }
   if (nextSlice && nextSlice.verification !== 'verified') {
     out.push('the next slice to land (' + nextSlice.id + ') is unverified in the plan given with --plan (verified up to slice ' + saved.info.verified_slices + ' of ' + saved.info.total_slices + '); do not cut it until plan --verify passes it');
