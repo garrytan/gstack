@@ -20,13 +20,14 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { cleanMarkers, collect, fixableRaises, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordJudgment, recordSent, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger'
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
-import { buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
+import { buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { classifyOutsideReview } from '../lib/outside-review-result';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { diffCommand, type Dispatch } from '../lib/review-depth';
@@ -50,7 +51,7 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       roles: ${BRIEF_ROLES.join(', ')}
       slots: --diff-base <sha> (every role but fix-check)  --exclude '<DIFF_CMD tail>'  --stack <s>  --test-fw <s>
              --keep '<DIFF_KEEP tail after <diff-base>>'  --disclosure '<the line every brief carries>' (both only under review_exclude_paths)
-             --learnings-file <f>  --checklist <path> (default <root>/review/specialists/<name>.md; review/design-checklist.md for design; red-team.md for red-team)
+             --learnings-file <f>  --checklist <path> (default <root>/review/specialists/<name>.md; review/design-checklist.md for design; cross-cutting.md for red-team)
              --checklists <a,b> (specialist-batched: the plan's checklists= names, or paths)  --findings-file <f> --specialists <n> (red-team)
              --fix-list <f> --hunks <f> --tests <f> [--callers <f>] (fix-check)
              --classes <money,gate,auth,secret> (targeted: the plan's TARGETED classes; the brief is review/specialists/targeted.md;
@@ -158,7 +159,8 @@ function render(): number {
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const name = flag('--name');
   const diffBase = flag('--diff-base');
-  const checklist = flag('--checklist') ?? (role === 'red-team' ? path.join(ROOT, 'review/specialists/red-team.md') : role === 'targeted' ? path.join(ROOT, 'review/specialists/targeted.md') : role === 'specialist' && name ? checklistFile(ROOT, name) : undefined);
+  const rawChecklist = flag('--checklist');
+  const checklist = rawChecklist ? resolveLegacyChecklistPath(rawChecklist) : (role === 'red-team' ? checklistFile(ROOT, 'cross-cutting') : role === 'targeted' ? path.join(ROOT, 'review/specialists/targeted.md') : role === 'specialist' && name ? checklistFile(ROOT, name) : undefined);
   if (checklist && (role === 'specialist' || role === 'red-team' || role === 'targeted') && !fs.existsSync(checklist)) throw new BriefError(`checklist not found: ${checklist}`);
   const merged = role === 'adversarial-native' && !!flag('--classes');
   const brief = role === 'targeted' || merged ? readFile(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist, 'targeted brief') : undefined;
@@ -169,7 +171,7 @@ function render(): number {
     if (!full || full !== mb) throw new BriefError(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with ${base} (${mb ?? 'unresolved'}), got ${diffBase ?? 'none'}`);
     if (!flag('--disclosure') && ceilingContext(process.cwd(), base).state === 'active') throw new BriefError(`${base}'s review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage (gstack-review-dispatch stage --manifest <f> --stage voices), which carries the exclusion and its disclosure line`);
   }
-  const checklists = flag('--checklists')?.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') ? c : checklistFile(ROOT, c)));
+  const checklists = flag('--checklists')?.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') ? resolveLegacyChecklistPath(c) : checklistFile(ROOT, c)));
   for (const c of checklists ?? []) if (!fs.existsSync(c)) throw new BriefError(`checklist not found: ${c}`);
   let diff: string | undefined;
   const readers = readersAt(checkoutRoot(), flag('--base'));
@@ -412,10 +414,27 @@ function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'exce
  */
 function runPlan(context: string, base: string, tail: string[], json: boolean) {
   const timeoutMs = reviewPlanTimeoutMs();
-  const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
-  if (r.status !== null || (!r.signal && !r.error)) return { ...r, stopLine: undefined };
-  const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
-  return { ...r, stopLine: `${r.stderr ?? ''}${resultLine(context, 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}` };
+  const stopFor = (r: ReturnType<typeof runScriptSync>) => {
+    const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
+    return `${r.stderr ?? ''}${resultLine(context, 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}`;
+  };
+  if (!json || tail.includes('--json-out')) {
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    if (r.status !== null || (!r.signal && !r.error)) return { ...r, stopLine: undefined };
+    return { ...r, stopLine: stopFor(r) };
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plan-json-'));
+  try {
+    const jsonFile = path.join(dir, 'plan.json');
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, '--json', '--json-out', jsonFile], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    if (r.status !== null || (!r.signal && !r.error)) {
+      if (r.status === 0 && fs.existsSync(jsonFile)) return { ...r, stdout: fs.readFileSync(jsonFile, 'utf8'), stopLine: undefined };
+      return { ...r, stopLine: undefined };
+    }
+    return { ...r, stopLine: stopFor(r) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**

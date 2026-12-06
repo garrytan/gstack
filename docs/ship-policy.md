@@ -1730,8 +1730,12 @@ correctly excluded data file are coverage the owner gives up by policy.
 bytes=<b> kept=<k> content=<kind>:<n>,… source=<ref>@<sha12> digest=<sha256>`
 (`content=` counts the excluded files by kind: `binary`, `data`, `docs`, `log`), then up to 20
 `REVIEW_EXCLUDE_KEPT: <reason> <path>` lines (`--json` lists every one). A
-repository with no key anywhere prints none of these lines, and its plan, briefs
-and diff commands are byte for byte what they were.
+repository with no key anywhere prints none of these lines.
+
+In `gstack-review-plan --json`, `paths`, `per_path` and `deleted` omit excluded
+files but retain files kept in review. Use `path_counts` for exact totals,
+including excluded files and deletions, rather than counting the array entries.
+Use `--json-out <file>` to write the same JSON directly to a file instead of stdout.
 
 **The receipt, carry and the queue.** Each rendered brief records the digest it
 names in the review ledger, and `gstack-review-dispatch verify` prints
@@ -3666,4 +3670,3 @@ current `<class>@<digest12>` token (or the class name plus every affected path),
 so approvals for earlier revisions or unrelated work do not carry over.
 See [troubleshooting.md](../crew/docs/troubleshooting.md#approval-classes-invalid) for
 error codes and remediation.
-

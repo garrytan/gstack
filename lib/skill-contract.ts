@@ -358,10 +358,10 @@ export function isPlaceholder(value: string): boolean {
     /^(?:tbd|tba|todo|xxx|fixme|placeholder|\.{2,}|…|-+|—|\?+)$/i.test(v);
 }
 
-const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)$/i;
-const NAMED_SPECIALIST_IN_LINE = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/i;
-const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|red-team)|design-checklist)\.md\b/i;
-const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|red[- ]team)\s+specialist\b/i;
+const KNOWN_SPECIALIST_NAME = /^(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|cross[- _]?cutting|red[- _]?team)$/i;
+const NAMED_SPECIALIST_IN_LINE = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|cross[- _]?cutting|red[- _]?team)\b/i;
+const SPECIALIST_CHECKLIST_RE = /(?:^|[\s"'`/(])review\/(?:specialists\/(security|data-migration|api-contract|performance|state-machines|testing|maintainability|simplification|cross-cutting|red-team)|design-checklist)\.md\b/i;
+const SPECIALIST_ROLE_RE = /\b(security|data[- ]migration|api[- ]contract|design|performance|state[- ]machines?|testing|maintainability|simplification|cross[- ]cutting|red[- ]team)\s+specialist\b/i;
 const SELECTION_BASH_CMD_RE = /\bgstack-review-(?:precision|plan)\b/i;
 const EXPLICIT_ZERO_REST = /^(?:none|0|skipped|n\/a)(?:\*\*|__)?(?=$|\n|[ \t]*[.)—–(]|\s+-\s)/i;
 const SPECIALIST_VARIANT_COUNTED = /(?:Dispatching|Selected|Launching|Running)\s+(?<count>\d+)\s+(?:(?:domain|focused|matched|applicable|parallel)\s+)?specialists?(?:\*\*|__)?\s*:\s*(?:\*\*|__)?(?<names>[^\n]*)/i;
@@ -370,7 +370,7 @@ const SPECIALIST_VARIANT_NAMED = [
   /(?:^|\n)[ \t>*_-]*(?:\*\*|__)?Specialists?\s+selected(?:\*\*|__)?\s*:\s*(?<names>[^\n]*)/i,
 ];
 const PAREN_SKIP_RE = /\b(?:skip(?:ped|ping)?|not\s+dispatched|excluded|capped|gated|omitted|unless)\b/i;
-const NAMED_SPECIALIST_GLOBAL = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|red[- _]?team)\b/gi;
+const NAMED_SPECIALIST_GLOBAL = /\b(?:security|data[- _]?migration|api[- _]?contract|design|performance|state[- _]?machines?|testing|maintainability|simplification|cross[- _]?cutting|red[- _]?team)\b/gi;
 const SUBSET_SKIP_PREFIX = /\b(?:other|remaining|unmatched|non-matching|additional|extra)$/i;
 const NEGATED_SKIP_PREFIX = /\b(?:not|never|don't|do\s+not)$/i;
 const LINE_SKIP_LEAD = '(?:^|\\n)[ \\t>*_-]*(?:\\*\\*|__)?(?:(?:Review(?:[ \\t]+Army)?|Specialists?|Dispatch|Step[ \\t]+4\\.5)[ \\t]*:[ \\t]*|(?:Small|Tiny|Pure|Docs?|Config|Diff|Test|Single)[^\\n.:;!?]{0,40}(?:[ \\t]*[—–:][ \\t]*|[ \\t]+-[ \\t]+))?(?:\\*\\*|__)?';
@@ -528,7 +528,10 @@ function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null): 
 }
 
 function inferredSpecialistDispatches(agents: ToolUse[], excluded: string[] = []): string[] {
-  const skip = new Set(excluded.map(n => n.toLowerCase().replace(/[\s_]+/g, '-')));
+  const skip = new Set(excluded.flatMap(n => {
+    const norm = n.toLowerCase().replace(/[\s_]+/g, '-');
+    return norm === 'cross-cutting' || norm === 'red-team' ? ['cross-cutting', 'red-team'] : [norm];
+  }));
   const found: string[] = [];
   for (const a of agents) {
     const text = agentText(a);
@@ -901,7 +904,9 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       }
       if (names === null) return { met: false, detail: 'no specialist selection line found', fix: item.fix ?? 'print the specialist selection line, then dispatch one Agent per selected specialist' };
       const forms = (n: string) => {
-        const base = [n, n.replace(/\s+/g, '-'), n.replace(/\s+/g, '_'), n.replace(/[-_]+/g, ' ')].map(f => f.toLowerCase());
+        const norm = n.toLowerCase().replace(/[\s_]+/g, '-');
+        const names = norm === 'cross-cutting' || norm === 'red-team' ? [n, 'cross-cutting', 'red-team'] : [n];
+        const base = names.flatMap(x => [x, x.replace(/\s+/g, '-'), x.replace(/\s+/g, '_'), x.replace(/[-_]+/g, ' ')].map(f => f.toLowerCase()));
         const singular = base.flatMap(f => (f.length > 4 && f.endsWith('s') ? [f.slice(0, -1)] : []));
         return [...new Set([...base, ...singular])];
       };
@@ -945,16 +950,26 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
     }
     case 'outside_voice': {
       // Only a tool's own output counts: never assistant text, and never a line the command spells out itself (echo 'OUTSIDE_STATUS: ...').
-      const status = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)} \\S+ .*\\bpass=${escapeRe(item.pass as string)}(?:\\s|$)`);
+      const acceptedPasses = item.pass === 'edge-case'
+        ? ['edge-case', 'adversarial']
+        : item.pass === 'adversarial'
+          ? ['adversarial', 'edge-case']
+          : [item.pass as string];
+      const passMatchers = acceptedPasses.map(p => ({
+        ownPass: new RegExp(`--pass\\s+['"]?${escapeRe(p)}['"]?(?:\\s|$)`),
+        status: new RegExp(`^${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)} \\S+ .*\\bpass=${escapeRe(p)}(?:\\s|$)`),
+      }));
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
       const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
-      const ownPass = new RegExp(`--pass\\s+['"]?${escapeRe(item.pass as string)}['"]?(?:\\s|$)`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
       let lastMode: string | undefined;
       for (const r of bashResults(run)) {
-        if (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) && ownPass.test(r.command)) {
-          const line = own(r, status)[0];
-          if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
+        if (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand)) {
+          for (const { ownPass, status } of passMatchers) {
+            if (!ownPass.test(r.command)) continue;
+            const line = own(r, status)[0];
+            if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
+          }
         } else if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) {
           lastMode = own(r, mode).at(-1) ?? lastMode;
         }

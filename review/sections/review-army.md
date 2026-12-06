@@ -45,9 +45,9 @@ Right-size dispatch to concrete risk triggers on the changed files. Use the `gst
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (edge-case audit), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
-**Pure docs diff (DIFF_LINES <= 200):** Dispatch `0` specialists (`Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch `red-team` only.
+**Pure docs diff (DIFF_LINES <= 200):** Dispatch `0` specialists (`Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch `cross-cutting` only.
 
-**Small/focused diffs (50 <= DIFF_LINES <= 300):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus `red-team` per `DIFF_LINES > 200`.
+**Small/focused diffs (50 <= DIFF_LINES <= 300):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus `cross-cutting` per `DIFF_LINES > 200`.
 
 1. **Testing** — non-doc code diff `>= 50` lines. Read `~/.claude/skills/gstack/review/specialists/testing.md`
 2. **Maintainability** — opt-in advisory only (`--maintainability` or `--all-specialists`; `blocking: no`). Read `~/.claude/skills/gstack/review/specialists/maintainability.md`
@@ -71,7 +71,7 @@ For each conditional specialist that passed scope gating, read the `gstack-speci
 
 Print the selection:
 "Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."
-Only names go on that line. When DIFF_LINES > 200, name `red-team` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.
+Only names go on that line. When DIFF_LINES > 200, name `cross-cutting` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.
 
 ---
 
@@ -242,11 +242,11 @@ Core shared-code savings never enter this footer; explain any overlap once in th
 #### 7. Save specialist activity
 
 Compile a `specialists` object for the review-log entry in Step 5.8.
-For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. Otherwise record each considered specialist (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, red-team):
+For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. Otherwise record each considered specialist (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, cross-cutting):
 - If dispatched: `{"dispatched": true, "findings": N, "critical": N, "informational": N}`
 - If skipped by scope: `{"dispatched": false, "reason": "scope"}`
 - If skipped by gating: `{"dispatched": false, "reason": "gated"}`
-- If not applicable (e.g., red-team not activated): omit from the object
+- If not applicable (e.g., cross-cutting not activated): omit from the object
 
 Count only findings that specialist actually returned, before deduplication.
 Advisory findings COUNT in the stats `findings` field, not its defect counts.
@@ -271,7 +271,7 @@ completion. Advice never permits edits while readers are active or replaces a re
 If activated, dispatch one more subagent via the Agent tool (pass `run_in_background: false` when available — foreground; subagents default to background since Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.)
 
 The cross-cutting defensive subagent receives:
-1. The cross-cutting checklist path `~/.claude/skills/gstack/review/specialists/red-team.md` (it reads the file)
+1. The cross-cutting checklist path `~/.claude/skills/gstack/review/specialists/cross-cutting.md` (it reads the file)
 2. The merged specialist findings from Step 4.6, one line each (so it knows what was already caught)
 3. The git diff command
 
@@ -282,7 +282,7 @@ Output findings as JSON objects (same schema as the specialists), or `NO FINDING
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 
-Tag cross-cutting findings `"specialist":"red-team"`.
+Tag cross-cutting findings `"specialist":"cross-cutting"`.
 Add them to the original specialist outputs and rerun stages 1–8 of Step 4.6
 before Step 5 Fix-First; do not boost or count the earlier findings twice.
 

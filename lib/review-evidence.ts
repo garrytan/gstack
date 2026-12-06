@@ -6,7 +6,10 @@ import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, r
 import { resultLine, type ResultCodeName } from './result-codes';
 import { thisRunOwner } from './ship-run-record';
 
-const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'codex-review', 'design-review-lite', 'ship']);
+const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
+const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
+const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
 const SHARED_LIBS_COVERAGE_VERSION = 1;
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -183,9 +186,9 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
       try { const row = JSON.parse(line); return record(row) ? [row] : []; } catch { return []; }
     });
   } catch {}
-  const at = rows.findLastIndex(row => row.skill === skill);
+  const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));
   if (at < 0) refuse('no earlier pass on this branch');
-  if (rows.slice(at + 1).some(row => row.skill === 'adversarial-review' || row.skill === 'codex-review')) refuse('a Step 11 review followed the latest pass');
+  if (rows.slice(at + 1).some(row => isEdgeCaseAuditSkill(row.skill) || row.skill === 'codex-review')) refuse('a Step 11 review followed the latest pass');
   const prior = rows[at]!, binding = prior.review_binding;
   if (prior.completed !== true) refuse('the latest pass did not complete');
   if (prior.converged !== false) refuse('the latest pass made no fixes');
@@ -297,7 +300,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
       const saved = readFileSync(file, 'utf8');
       unlinkSync(file);
       const parsed = JSON.parse(saved);
-      if (parsed.skill === rec.skill && parsed.repo === env.GSTACK_REVIEW_REPO &&
+      if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
           parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
     } catch (error: any) {
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
@@ -539,7 +542,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     rec.findings_from = rec.findings_file;
   }
   for (const rec of rows) {
-    if (rec.skill !== 'adversarial-review' || rec.status === 'clean' || !listsNone(rec)) continue;
+    if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
     const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
       same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
     if (pass && !listsNone(pass)) {
@@ -567,7 +570,7 @@ export function rulingGap(
   const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
   if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
     return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
-      ?? (rec.skill === 'adversarial-review' ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
+      ?? (isEdgeCaseAuditSkill(rec.skill) ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
   }
   if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
       binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;

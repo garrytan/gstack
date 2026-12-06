@@ -61,6 +61,13 @@ export const repoRuledNotes = (notes: RuledNote[], cwd: string, env: Env = proce
 /** OWNER_REF in words, for the refusals and help that name it; a refusal never echoes the rejected ref, which may hold anything (#4718). */
 export const OWNER_REF_SHAPE = '<thread code>:<message id or timestamp>, where the thread code is an uppercase letter, then uppercase letters or digits, a dash and a number from 1, and the message part starts with a letter or digit (GSTA-36:2026-11-19T12:29:59Z)';
 const RED_TEAM = /:(?:red-team|cross-cutting)$/i;
+
+/** Legacy and neutral category suffix aliases for a finding fingerprint (`:red-team` <-> `:cross-cutting`). */
+export function fingerprintAliases(fp: string): string[] {
+  if (/:red-team$/i.test(fp)) return [fp, fp.replace(/:red-team$/i, ':cross-cutting')];
+  if (/:cross-cutting$/i.test(fp)) return [fp, fp.replace(/:cross-cutting$/i, ':red-team')];
+  return [fp];
+}
 /** A ruling row's source: `relayed:<owner ref>` for a relayed ruling and `not-security` for a red-team finding the owner ruled not security class. */
 export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean }) => [o.ownerRef ? `relayed:${o.ownerRef}` : '', o.notSecurity ? 'not-security' : ''].filter(Boolean).join(' ') || undefined;
 

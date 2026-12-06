@@ -13,7 +13,7 @@ import { approvalSummary } from './approval-citations';
 import { FRAGMENT_README } from './changelog-fragments';
 import { renderIssueLines } from './issue-links';
 import { matchesAny } from './ship-policy';
-import { INTERNAL_ID, ruledNoteText } from './ruled-notes';
+import { fingerprintAliases, INTERNAL_ID, ruledNoteText } from './ruled-notes';
 import { gateDispositionText } from './gate-dispositions';
 import { laneExceptionBodyLines } from './test-lane-exception';
 import { rerunMarker } from './run-evidence';
@@ -597,7 +597,7 @@ export function unruledOpenBlockers(loop: Record<string, unknown> | undefined, r
   const open = (Array.isArray(loop?.open) ? loop.open : []).flatMap((o: unknown) => typeof o === 'string' ? [{ id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string' ? [{ id: (o as any).id as string, names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   const live = ruled.filter(n => !onHead || (typeof n.head === 'string' && onHead(n.head)));
-  return open.filter(o => !live.some(n => o.names.includes(n.finding))).map(o => o.id);
+  return open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias)))).map(o => o.id);
 }
 
 /** The loop counters the factory scorecard reads (passes, blocking_found, deferred), as `write --review-loop` records them. */

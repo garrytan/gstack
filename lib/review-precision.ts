@@ -89,7 +89,7 @@ export interface PrecisionFilterResult {
 
 export type FocusedSpecialist =
   | 'security' | 'data-migration' | 'api-contract' | 'design' | 'performance'
-  | 'state-machines' | 'testing' | 'maintainability' | 'simplification' | 'red-team';
+  | 'state-machines' | 'testing' | 'maintainability' | 'simplification' | 'cross-cutting';
 
 export interface SpecialistSelection {
   name: FocusedSpecialist;
@@ -845,7 +845,7 @@ const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
   testing: 'review/specialists/testing.md',
   maintainability: 'review/specialists/maintainability.md',
   simplification: 'review/specialists/simplification.md',
-  'red-team': 'review/specialists/red-team.md',
+  'cross-cutting': 'review/specialists/cross-cutting.md',
 };
 
 function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boolean {
@@ -866,8 +866,12 @@ export function selectDiffTriggeredSpecialists(
   input: SpecialistSelectionInput,
 ): SpecialistSelectionResult {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
-  const forced = new Set((input.forceSpecialists ?? []).map((s) => s.toLowerCase().replace(/^--/, '')));
-  const gatedSet = new Set((input.gatedOut ?? []).map((s) => s.toLowerCase()));
+  const normalizeSpecialistAlias = (raw: string): string => {
+    const norm = raw.toLowerCase().replace(/^--/, '').replace(/[\s_]+/g, '-');
+    return norm === 'red-team' ? 'cross-cutting' : norm;
+  };
+  const forced = new Set((input.forceSpecialists ?? []).map(normalizeSpecialistAlias));
+  const gatedSet = new Set((input.gatedOut ?? []).map(normalizeSpecialistAlias));
   const all = Boolean(input.allSpecialists);
 
   const selected: SpecialistSelection[] = [];
@@ -911,7 +915,7 @@ export function selectDiffTriggeredSpecialists(
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
     { name: 'simplification', triggered: !pureDocs && isLargeDiff, reason: 'code diff > 300 lines (advisory only)', advisoryOnly: true },
     {
-      name: 'red-team',
+      name: 'cross-cutting',
       triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
       reason: input.hasVerifiedBlocker ? 'verified blocker found' : 'large diff > 200 lines',
       advisoryOnly: false,

@@ -37,6 +37,7 @@ fi
 printf '%s' "$COMBINED" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const lines = (await Bun.stdin.text()).trim().split('\n').filter(Boolean);
 const NEVER_GATE = new Set(['security', 'data-migration', 'state-machines']);
+const SPECIALIST_ALIASES = { 'red-team': 'cross-cutting' };
 const stats = {};
 let reviewed = 0;
 
@@ -45,10 +46,15 @@ for (const line of lines) {
     const e = JSON.parse(line);
     if (!e.specialists || e.scope === 'fix-range') continue;
     reviewed++;
-    for (const [name, info] of Object.entries(e.specialists)) {
+    const counted = new Set();
+    for (const [rawName, info] of Object.entries(e.specialists)) {
+      const name = SPECIALIST_ALIASES[rawName] || rawName;
       if (!stats[name]) stats[name] = { dispatched: 0, findings: 0 };
       if (info.dispatched) {
-        stats[name].dispatched++;
+        if (!counted.has(name)) {
+          stats[name].dispatched++;
+          counted.add(name);
+        }
         stats[name].findings += (info.findings || 0);
       }
     }

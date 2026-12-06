@@ -43,7 +43,7 @@ export interface ScopedFinding extends ScopeFinding { locus: Locus; kind: Kind; 
 
 /** Who can raise a finding: the core checklist, QA probes, a specialist by name and the review-depth roles; anything else is `unknown`. */
 const RAISERS: readonly string[] = ['core', 'qa', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted', ...SPECIALISTS];
-const RAISER_ALIASES: Record<string, string> = { adversarial: 'adversarial-native' };
+const RAISER_ALIASES: Record<string, string> = { adversarial: 'adversarial-native', 'edge-case-audit': 'adversarial-native', 'cross-cutting': 'red-team' };
 /** Reviewers that read after pass 1 finished (Step 11's voices and the targeted reader, a fix-check): only a blocking finding of theirs is ever `fix`. */
 const AFTER_PASS_RAISERS: readonly string[] = ['adversarial-native', 'outside-voice', 'fix-check', 'targeted'];
 
@@ -372,7 +372,9 @@ export const LATE_DEFER_SKILL = 'review-late-defer';
 export const FIX_CHECK_SKILL = 'review-fix-check';
 /** Step 11's row (one per voice attempt): its findings count like a pass's (GST-3075), but it is never a pass or a round. */
 export const VOICES_SKILL = 'adversarial-review';
-const DISPATCH_SKILLS = ['review', LATE_DEFER_SKILL, FIX_CHECK_SKILL, VOICES_SKILL];
+export const EDGE_CASE_AUDIT_SKILL = 'edge-case-audit';
+export const VOICES_SKILLS: readonly string[] = [VOICES_SKILL, EDGE_CASE_AUDIT_SKILL];
+const DISPATCH_SKILLS = ['review', LATE_DEFER_SKILL, FIX_CHECK_SKILL, ...VOICES_SKILLS];
 
 /** Dispatch records of one row: its `dispatches` array, else the specialists and Red Team its stats say ran (older rows). */
 function rowDispatches(row: Record<string, any>): Array<{ role: string; bytes: number | null }> {
@@ -384,7 +386,7 @@ function rowDispatches(row: Record<string, any>): Array<{ role: string; bytes: n
   }
   if (row.skill !== 'review' || !row.specialists || typeof row.specialists !== 'object') return [];
   return Object.entries(row.specialists as Record<string, any>).filter(([, s]) => s && s.dispatched === true)
-    .map(([name]) => ({ role: name === 'red-team' ? 'red-team' : 'specialist', bytes: null }));
+    .map(([name]) => ({ role: name === 'red-team' || name === 'cross-cutting' ? 'red-team' : 'specialist', bytes: null }));
 }
 
 /** Row actions that record what happened to a finding. */
@@ -395,6 +397,7 @@ const rowBlocks = (f: Record<string, any>) => f.blocking === true || (f.blocking
 function raiserOf(raiser: unknown): string | null {
   const role = typeof raiser === 'string' ? raiser.split(/[/#]/)[0]!.trim() : '';
   if (!role || role === 'unknown' || role === 'lead' || role === 'core') return null;
+  if (role === 'cross-cutting') return 'red-team';
   return ['qa', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted'].includes(role) ? role : 'specialist';
 }
 /** A row finding's path:line, from its path and line or its fingerprint (`path:line:category`). */
@@ -452,7 +455,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
-  const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || r.skill === VOICES_SKILL;
+  const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
   const unbound: string[] = rows.filter(r => r && r.via === 'ship' && loopSkill(r) && !Number.isFinite(rowTime(r)))
     .map(r => `row ${String(r.skill)} pass=${String(r.pass ?? '?')}: no start token and no readable timestamp, so it cannot be placed in this run`);

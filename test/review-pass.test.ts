@@ -25,7 +25,7 @@ describe('pass manifest', () => {
     expect(() => manifest([{ role: 'fix-check', name: 'fix-check', effort: 'full', exclude: [] }])).toThrow(/the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests/);
     // PR #3665 review: the batched reviewer reads each checklist by path, as the render CLI is given them, never by bare name.
     renderStage(light, 'specialists', texts, () => '');
-    expect(fs.readFileSync(light.readers[0]!.file!, 'utf8')).toContain(`Read each checklist at ${path.join(ROOT, 'review/specialists/testing.md')}, ${path.join(ROOT, 'review/specialists/red-team.md')} (tag each finding`);
+    expect(fs.readFileSync(light.readers[0]!.file!, 'utf8')).toContain(`Read each checklist at ${path.join(ROOT, 'review/specialists/testing.md')}, ${path.join(ROOT, 'review/specialists/cross-cutting.md')} (tag each finding`);
   });
 
   test('a manifest render is byte for byte the render CLI\'s brief for the same slots', () => {

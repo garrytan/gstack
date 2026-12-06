@@ -2,7 +2,7 @@
 
 Scope: When diff > 200 lines OR security specialist found CRITICAL findings. Runs AFTER other specialists.
 Output: JSON objects, one finding per line. Schema:
-{"severity":"CRITICAL|INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"cross-cutting","summary":"...","fix":"...","fingerprint":"path:line:red-team","specialist":"red-team"}
+{"severity":"CRITICAL|INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"cross-cutting","summary":"...","fix":"...","fingerprint":"path:line:cross-cutting","specialist":"cross-cutting"}
 Optional: line, fix, fingerprint, evidence, test_stub.
 If no findings: output `NO FINDINGS` and nothing else.
 
