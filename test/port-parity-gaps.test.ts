@@ -522,6 +522,38 @@ describe('gstack-port plan --verify', () => {
     expect(plan.verify.runs).toBe(4);
   });
 
+  test('one change that breaks many files outside the slice is found by bisecting, not by pulling its victims', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+    const users = Array.from({ length: 35 }, (_, i) => 'src/u' + String(i + 1).padStart(2, '0') + '.mod');
+    write(repo, 'src/core.mod', 'def oldName\n');
+    for (const u of users) write(repo, u, "need './core.mod' oldName\n");
+    writeConfig(repo, {
+      limits: { cap_source_lines: 80 },
+      member_map: [
+        { id: 'core', paths: ['src/core.mod'] },
+        { id: 'filler', paths: ['src/filler.mod'], depends_on: ['core'] },
+        { id: 'users', paths: ['src/u*.mod'], depends_on: ['filler'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/core.mod', 'def newName\n');
+    write(repo, 'src/filler.mod', defs('filler', 70));
+    for (const u of users) write(repo, u, "need './core.mod' newName\n");
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.slices.map((s: any) => s.files)).toEqual([['src/filler.mod'], ['src/core.mod', ...users]]);
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.source_lines <= 80)).toBe(true);
+    const actions = plan.verify.repairs.map((x: any) => x.action);
+    expect(actions).toContain('bisect_defer');
+    expect(actions).not.toContain('pull');
+  });
+
   test('smoke_cmd failures are repaired the same way, and consent and config are required', () => {
     const smoke = "const fs=require('fs');if(fs.existsSync('src/d.mod')&&!fs.readFileSync('src/b.mod','utf8').includes('b_6')){console.error('ReferenceError: before initialization\\n    at src/d.mod:1:1');process.exit(1)}";
     const { repo, state } = verifyRepo({ cap: 30, commands: { smoke_cmd: { argv: [BUN, '-e', smoke] } }, hints: { land_after: [{ path: 'src/b.mod', after: 'src/d.mod' }] } });
