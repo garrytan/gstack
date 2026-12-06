@@ -335,6 +335,45 @@ describe('verify-grader --materialize: read-only SHA-256 snapshot, TOCTOU immuni
       expect(verifyGraderLock({ lock }).violations.map(v => v.kind)).toContain('missing_file');
     }
   });
+
+  test('materialize --force refuses --out containing --root or unmanaged files, and refreshes valid snapshots', () => {
+    const d = tmp();
+    const proj = path.join(d, 'proj');
+    const graderRoot = path.join(proj, 'grader');
+    fs.mkdirSync(graderRoot, { recursive: true });
+    fs.writeFileSync(path.join(graderRoot, 'g.sh'), '#!/bin/sh\nexit 0\n');
+    fs.writeFileSync(path.join(proj, 'keep.txt'), 'keep');
+
+    const parentRes = materializeGraderLock({
+      root: graderRoot, files: ['g.sh'], out: proj, lock: path.join(d, 'l.json'), force: true,
+    });
+    expect(parentRes.ok).toBe(false);
+    expect(parentRes.error).toContain('out_contains_root');
+    expect(fs.existsSync(path.join(proj, 'keep.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(graderRoot, 'g.sh'))).toBe(true);
+
+    const unmanaged = path.join(d, 'unmanaged');
+    fs.mkdirSync(unmanaged, { recursive: true });
+    fs.writeFileSync(path.join(unmanaged, 'important.txt'), 'preserve me');
+    const unmanagedRes = materializeGraderLock({
+      root: graderRoot, files: ['g.sh'], out: unmanaged, lock: path.join(d, 'unmanaged.lock.json'), force: true,
+    });
+    expect(unmanagedRes.ok).toBe(false);
+    expect(unmanagedRes.error).toContain('force_refused_unmanaged_out');
+    expect(fs.existsSync(path.join(unmanaged, 'important.txt'))).toBe(true);
+
+    // Valid re-materialization with --force against an existing snapshot succeeds
+    const lockedOut = path.join(d, 'locked');
+    roDirs.push(lockedOut);
+    const lockFile = path.join(d, 'locked.lock.json');
+    const first = materializeGraderLock({ root: graderRoot, files: ['g.sh'], out: lockedOut, lock: lockFile });
+    expect(first.ok).toBe(true);
+    fs.writeFileSync(path.join(graderRoot, 'g.sh'), '#!/bin/sh\n# v2\nexit 0\n');
+    const second = materializeGraderLock({ root: graderRoot, files: ['g.sh'], out: lockedOut, lock: lockFile, force: true });
+    expect(second.ok, second.error ?? '').toBe(true);
+    expect(second.manifest!.manifest_sha256).not.toBe(first.manifest!.manifest_sha256);
+    expect(verifyGraderLock({ lock: lockFile }).ok).toBe(true);
+  });
 });
 
 describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
@@ -356,7 +395,7 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
 
   const STAGE0_OK = JSON.stringify({ spent_usd: 18, activation_pct: 70, baseline_pct: 40, tasks: 12 });
   const SELFTEST_OK = JSON.stringify({ schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', keyless: true, controls: [{ kind: 'pass' }, { kind: 'broken' }] });
-  const AA_OK = JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass' });
+  const AA_OK = JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', mdd: 0.1, p_value: 0.72, noise_floor: 0.03, n_a1: 6, n_a2: 6 });
 
   test('cutoff constant is >= STAGE0_CHECKS_SINCE (2026-12-08) and grandfathers all pre-cutoff frozen plans', () => {
     expect(GATE_INTEGRITY_CHECKS_SINCE >= STAGE0_CHECKS_SINCE).toBe(true);
@@ -400,5 +439,21 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     const reader = (f: string) => fs.existsSync(path.join(d, f)) ? fs.readFileSync(path.join(d, f), 'utf8') : null;
     expect(checkPrereg(badText, reader).ok).toBe(false);
     expect(checkResults(badText, '', null, null, reader).issues.map(i => i.code)).toContain('EVAL_AA_FAILED');
+
+    // Reject AA receipt missing MDD or with non-finite p_value / insufficient n
+    fs.writeFileSync(path.join(d, 'aa-nomdd.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', p_value: 0.8, noise_floor: 0.1, n_pairs: 8 }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nomdd.json'), reader).ok).toBe(false);
+    fs.writeFileSync(path.join(d, 'aa-nan.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', mdd: 1, p_value: null, noise_floor: null, n_pairs: 0 }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nan.json'), reader).ok).toBe(false);
+
+    // Optional grader-lock binding ties selftest receipt to grader lock manifest_sha256
+    const lockSha = 'a'.repeat(64);
+    fs.writeFileSync(path.join(d, 'grader.lock.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-grader-lock', manifest_sha256: lockSha }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(false);
+    fs.writeFileSync(path.join(d, 'selftest-locked.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', keyless: true,
+      grader_lock_manifest_sha256: lockSha, controls: [{ kind: 'pass' }, { kind: 'broken' }],
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest-locked.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(true);
   });
 });

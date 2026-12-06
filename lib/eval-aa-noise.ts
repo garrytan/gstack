@@ -337,17 +337,26 @@ function evaluatePairedDiffs(
   o: { alpha: number; mdd: number | null; mddPct: number | null },
 ): AANoiseResult {
   const n = a1.length;
+  if (n < 2) {
+    return inconclusiveResult(mode, `insufficient_pairs: got ${n}, need at least 2`, { ...o, paired: true, nA1: n, nA2: n, nPairs: n });
+  }
   const diffs = a1.map((x, i) => x - a2[i]!);
   const meanA1 = meanOf(a1);
   const meanA2 = meanOf(a2);
   const meanDiff = meanOf(diffs);
   const sdDiff = Math.sqrt(varianceOf(diffs, meanDiff));
+  if (sdDiff === 0 && meanDiff === 0) {
+    return inconclusiveResult(mode, 'zero_variance: all paired A/A differences are identically zero; check for cached or non-independent outputs', { ...o, paired: true, nA1: n, nA2: n, nPairs: n });
+  }
   const se = sdDiff / Math.sqrt(n);
   const df = n - 1;
   const tCrit = studentTCritical(o.alpha, df);
-  const tStat = se === 0 ? (meanDiff === 0 ? 0 : Math.sign(meanDiff) * Number.POSITIVE_INFINITY) : meanDiff / se;
-  const pValue = se === 0 ? (meanDiff === 0 ? 1 : 0) : studentTTwoSidedPValue(tStat, df);
+  const tStat = se === 0 ? Math.sign(meanDiff) * Number.POSITIVE_INFINITY : meanDiff / se;
+  const pValue = se === 0 ? 0 : studentTTwoSidedPValue(tStat, df);
   const noiseFloor = tCrit * se;
+  if (!Number.isFinite(tCrit) || !Number.isFinite(pValue) || !Number.isFinite(noiseFloor)) {
+    return inconclusiveResult(mode, 'non_finite_statistic', { ...o, paired: true, nA1: n, nA2: n, nPairs: n });
+  }
   const baseline = (meanA1 + meanA2) / 2;
   const noiseFloorPct = baseline > 0 ? (noiseFloor / baseline) * 100 : null;
   const power80Mdd = (tCrit + Z_80_POWER) * se;
@@ -372,20 +381,29 @@ function evaluateWelchTwoSample(
 ): AANoiseResult {
   const n1 = a1.length;
   const n2 = a2.length;
+  if (n1 < 2 || n2 < 2) {
+    return inconclusiveResult('sessions', `insufficient_sessions: got a1=${n1} a2=${n2}, need at least 2 per arm`, { ...o, paired: false, nA1: n1, nA2: n2 });
+  }
   const m1 = meanOf(a1);
   const m2 = meanOf(a2);
   const v1 = varianceOf(a1, m1);
   const v2 = varianceOf(a2, m2);
   const meanDiff = m1 - m2;
+  if (v1 === 0 && v2 === 0 && meanDiff === 0) {
+    return inconclusiveResult('sessions', 'zero_variance: both A/A arms have zero variance; check for cached or non-independent outputs', { ...o, paired: false, nA1: n1, nA2: n2 });
+  }
   const se2 = v1 / n1 + v2 / n2;
   const se = Math.sqrt(se2);
   const withinSd = Math.sqrt(((n1 - 1) * v1 + (n2 - 1) * v2) / (n1 + n2 - 2));
   const denom = (v1 / n1) ** 2 / (n1 - 1) + (v2 / n2) ** 2 / (n2 - 1);
   const df = denom > 0 ? (se2 * se2) / denom : n1 + n2 - 2;
   const tCrit = studentTCritical(o.alpha, df);
-  const tStat = se === 0 ? (meanDiff === 0 ? 0 : Math.sign(meanDiff) * Number.POSITIVE_INFINITY) : meanDiff / se;
-  const pValue = se === 0 ? (meanDiff === 0 ? 1 : 0) : studentTTwoSidedPValue(tStat, df);
+  const tStat = se === 0 ? Math.sign(meanDiff) * Number.POSITIVE_INFINITY : meanDiff / se;
+  const pValue = se === 0 ? 0 : studentTTwoSidedPValue(tStat, df);
   const noiseFloor = tCrit * se;
+  if (!Number.isFinite(tCrit) || !Number.isFinite(pValue) || !Number.isFinite(noiseFloor)) {
+    return inconclusiveResult('sessions', 'non_finite_statistic', { ...o, paired: false, nA1: n1, nA2: n2 });
+  }
   const baseline = (m1 + m2) / 2;
   const noiseFloorPct = baseline > 0 ? (noiseFloor / baseline) * 100 : null;
   const power80Mdd = (tCrit + Z_80_POWER) * se;
@@ -416,7 +434,12 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
   }
 
   if (opts.mode === 'microbenchmark') {
-    const minPairs = opts.minPairs ?? DEFAULT_MIN_MICRO_PAIRS;
+    const hasPosMdd = (mdd !== null && Number.isFinite(mdd) && mdd > 0) || (mddPct !== null && Number.isFinite(mddPct) && mddPct > 0);
+    if (!hasPosMdd) {
+      return inconclusiveResult('microbenchmark', 'missing_mdd: microbenchmark mode requires a positive --mdd or --mdd-pct', baseMeta);
+    }
+    const rawMinPairs = opts.minPairs ?? DEFAULT_MIN_MICRO_PAIRS;
+    const minPairs = Math.max(2, Number.isFinite(rawMinPairs) ? Math.floor(rawMinPairs) : DEFAULT_MIN_MICRO_PAIRS);
     let pairs = input.pairs;
     if (!pairs && input.a1 && input.a2) {
       if (input.a1.length !== input.a2.length) return inconclusiveResult('microbenchmark', 'unequal_pair_lengths', baseMeta);
@@ -439,7 +462,8 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
   if (mdd === null || !Number.isFinite(mdd) || mdd <= 0) {
     return inconclusiveResult('sessions', 'missing_mdd: sessions mode requires a positive pre-declared MDD', { ...baseMeta, paired: false });
   }
-  const minPerArm = opts.minPerArm ?? DEFAULT_MIN_SESSIONS_PER_ARM;
+  const rawMinPerArm = opts.minPerArm ?? DEFAULT_MIN_SESSIONS_PER_ARM;
+  const minPerArm = Math.max(2, Number.isFinite(rawMinPerArm) ? Math.floor(rawMinPerArm) : DEFAULT_MIN_SESSIONS_PER_ARM);
   if (input.sessions) {
     const seenIds = new Set<string>();
     for (const s of input.sessions) {
@@ -531,7 +555,7 @@ export function monteCarloNullCalibration(opts: MonteCarloOptions): MonteCarloRe
         const base = 50 + nextNormal() * 5;
         pairs.push([Math.max(0.1, base + nextNormal() * 1.5), Math.max(0.1, base + nextNormal() * 1.5)]);
       }
-      const r = evaluateAANoise({ pairs }, { mode: 'microbenchmark', alpha });
+      const r = evaluateAANoise({ pairs }, { mode: 'microbenchmark', alpha, mdd: 1e9 });
       if (r.reason === 'aa_false_win') falseWins++;
     } else {
       const draw = () => (distribution === 'bernoulli' ? (rand() < 0.5 ? 1 : 0) : 0.5 + nextNormal() * 0.12);

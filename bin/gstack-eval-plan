@@ -375,6 +375,7 @@ async function doSelftest(rest: string[]): Promise<number> {
     grader, passFixtures, brokenFixtures,
     cwd: flag(rest, '--cwd'), timeoutMs: num(rest, '--timeout-ms'),
     scoreFile: flag(rest, '--score-file'), jsonOutput: rest.includes('--json-output'), order,
+    lockPath: flag(rest, '--lock'),
   });
   const out = flag(rest, '--out');
   if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, JSON.stringify(r, null, 2) + '\n'); }
@@ -402,9 +403,13 @@ function doAANoise(rest: string[]): number {
   if (!input) return usage('aa-noise needs --input <file> (or --calibrate)');
   const alpha = num(rest, '--alpha');
   if (alpha !== undefined && (alpha <= 0 || alpha >= 1)) return usage('--alpha needs a number strictly between 0 and 1');
+  const minPairs = num(rest, '--min-pairs');
+  if (minPairs !== undefined && minPairs < 2) return usage('--min-pairs must be an integer >= 2');
+  const minPerArm = num(rest, '--min-per-arm');
+  if (minPerArm !== undefined && minPerArm < 2) return usage('--min-per-arm must be an integer >= 2');
   const r = evaluateAANoiseFile(input, {
     mode, alpha, mdd: num(rest, '--mdd'), mddPct: num(rest, '--mdd-pct'),
-    minPairs: num(rest, '--min-pairs'), minPerArm: num(rest, '--min-per-arm'), seed: num(rest, '--seed'),
+    minPairs, minPerArm, seed: num(rest, '--seed'),
   });
   const out = flag(rest, '--out');
   if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, JSON.stringify(r, null, 2) + '\n'); }

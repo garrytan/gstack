@@ -79,7 +79,7 @@ describe('aa-noise mode: microbenchmark (interleaved timings)', () => {
     const pairs = Array.from({ length: 10 }, (_, i) => [60 + (i % 3) * 0.2, 50 + (i % 3) * 0.2]);
     const f = path.join(d, 'biased.json');
     fs.writeFileSync(f, JSON.stringify({ pairs }));
-    const r = cli(['aa-noise', '--mode', 'microbenchmark', '--input', f], d);
+    const r = cli(['aa-noise', '--mode', 'microbenchmark', '--input', f, '--mdd', '5'], d);
     expect(r.code).toBe(1);
     expect(r.out).toContain('status=fail');
     expect(r.out).toContain('reason=aa_false_win');
@@ -106,9 +106,22 @@ describe('aa-noise mode: microbenchmark (interleaved timings)', () => {
     expect(r.err).toContain('(EVAL_AA_INCONCLUSIVE)');
 
     const unpaired = parseAAInput('{"pair":1,"arm":"a1","ms":10}\n{"pair":2,"arm":"a2","ms":11}\n', 'microbenchmark');
-    expect(evaluateAANoise(unpaired, { mode: 'microbenchmark' }).status).toBe('inconclusive');
-    expect(evaluateAANoise({ pairs: [[10, -1], [10, 10], [10, 10], [10, 10], [10, 10]] }, { mode: 'microbenchmark' }).status).toBe('inconclusive');
-    expect(evaluateAANoise({ declaredMode: 'sessions', pairs: [[10, 10], [10, 10], [10, 10], [10, 10], [10, 10]] }, { mode: 'microbenchmark' }).status).toBe('inconclusive');
+    expect(evaluateAANoise(unpaired, { mode: 'microbenchmark', mdd: 1 }).status).toBe('inconclusive');
+    expect(evaluateAANoise({ pairs: [[10, -1], [10, 10], [10, 10], [10, 10], [10, 10]] }, { mode: 'microbenchmark', mdd: 1 }).status).toBe('inconclusive');
+    expect(evaluateAANoise({ declaredMode: 'sessions', pairs: [[10, 10], [10, 10], [10, 10], [10, 10], [10, 10]] }, { mode: 'microbenchmark', mdd: 1 }).status).toBe('inconclusive');
+
+    // Missing MDD/MDD% in microbenchmark mode is inconclusive, never pass
+    const noMdd = evaluateAANoise({ pairs: [[50.1, 50.3], [49.8, 49.6], [51.0, 50.9], [50.4, 50.5], [49.9, 50.0]] }, { mode: 'microbenchmark' });
+    expect(noMdd.status).toBe('inconclusive');
+    expect(noMdd.reason).toContain('missing_mdd');
+
+    // minPairs < 2 is clamped and empty input never passes with NaN
+    const emptyRes = evaluateAANoise({ pairs: [] }, { mode: 'microbenchmark', mdd: 1, minPairs: 0 });
+    expect(emptyRes.status).toBe('inconclusive');
+    expect(emptyRes.ok).toBe(false);
+    const emptyFile = path.join(d, 'empty.json');
+    fs.writeFileSync(emptyFile, JSON.stringify({ pairs: [] }));
+    expect(cli(['aa-noise', '--mode', 'microbenchmark', '--input', emptyFile, '--mdd', '1', '--min-pairs', '0'], d).code).toBe(2);
   });
 });
 
@@ -213,11 +226,31 @@ describe('aa-noise mode: sessions (independent repeated same-arm scores vs MDD)'
     expect(missingFile.status).toBe('inconclusive');
   });
 
-  test('identical zero-variance same-arm sessions pass cleanly while systematic shift fails', () => {
+  test('zero-variance identical arms/pairs return inconclusive while systematic shift fails', () => {
     const flat = evaluateAANoise({ a1: [0.6, 0.6, 0.6, 0.6], a2: [0.6, 0.6, 0.6, 0.6], mdd: 0.1 }, { mode: 'sessions' });
-    expect(flat).toMatchObject({ ok: true, status: 'pass', p_value: 1, noise_floor: 0 });
+    expect(flat.status).toBe('inconclusive');
+    expect(flat.reason).toContain('zero_variance');
+    const cachedPaired = evaluateAANoise(parseAAInput(JSON.stringify({
+      mode: 'sessions',
+      mdd: 0.001,
+      sessions: [
+        { session_id: 'a1-1', arm: 'a1', task_id: 't1', score: 0.7 },
+        { session_id: 'a2-1', arm: 'a2', task_id: 't1', score: 0.7 },
+        { session_id: 'a1-2', arm: 'a1', task_id: 't2', score: 0.4 },
+        { session_id: 'a2-2', arm: 'a2', task_id: 't2', score: 0.4 },
+        { session_id: 'a1-3', arm: 'a1', task_id: 't3', score: 0.9 },
+        { session_id: 'a2-3', arm: 'a2', task_id: 't3', score: 0.9 },
+      ],
+    }), 'sessions'), { mode: 'sessions' });
+    expect(cachedPaired.status).toBe('inconclusive');
+    expect(cachedPaired.reason).toContain('zero_variance');
+
     const shifted = evaluateAANoise({ a1: [0.8, 0.8, 0.8, 0.8], a2: [0.5, 0.5, 0.5, 0.5], mdd: 0.1 }, { mode: 'sessions' });
     expect(shifted).toMatchObject({ ok: false, status: 'fail', reason: 'aa_false_win' });
+
+    const singleItem = evaluateAANoise({ a1: [0.5], a2: [0.5], mdd: 0.1 }, { mode: 'sessions', minPerArm: 1 });
+    expect(singleItem.status).toBe('inconclusive');
+    expect(singleItem.ok).toBe(false);
   });
 });
 

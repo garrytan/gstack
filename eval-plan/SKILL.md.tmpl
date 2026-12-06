@@ -155,15 +155,15 @@ and keeps the models it named; one before 2026-12-09 keeps the gate-integrity
 checks below warning-only.
 
 **Gate integrity preflight (`selftest`, `aa-noise`, and opt-in `verify-grader`).**
-Before paid spend on a counted run ($500+ paid, enforced from 2026-12-09 onward;
+Before paid spend on a counted run (500 dollars or more paid, enforced from 2026-12-09 onward;
 plans frozen earlier warn only), prove the grader distinguishes controls and the
 harness noise sits below MDD, then cite both receipts in `## Stage 0` (`selftest:`
 and `aa-noise:`):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "<cmd {fixture}>" --pass <gold> --broken <bad> --out selftest.json
-~/.claude/skills/gstack/bin/gstack-eval-plan aa-noise --mode sessions --input <aa.json> --mdd <mdd> --out aa-noise.json
-~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --materialize --root <dir> --files <glob,...> --out <ro-dir> --lock grader.lock.json
+~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "bash grader.sh {fixture}" --pass fixtures/gold --broken fixtures/broken --out selftest.json
+~/.claude/skills/gstack/bin/gstack-eval-plan aa-noise --mode sessions --input aa.json --mdd 0.10 --out aa-noise.json
+~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --materialize --root grader --files "grader.sh,lib/**" --out grader-ro --lock grader.lock.json
 ~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --lock grader.lock.json
 ```
 

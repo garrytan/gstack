@@ -271,6 +271,46 @@ function lockDirReadOnlyBottomUp(dirPath: string): void {
   fs.chmodSync(dirPath, 0o555);
 }
 
+function validateExistingSnapshotForForce(
+  outDir: string,
+  outCanon: string,
+  lockPath: string,
+  canon: (p: string) => string,
+): string | null {
+  const parsed = parseLockManifest(lockPath);
+  if ('error' in parsed) {
+    return `force_refused_unmanaged_out: --force only replaces a previous materialized snapshot backed by a valid --lock manifest (${parsed.error})`;
+  }
+  if (canon(parsed.manifest.materialized_dir) !== outCanon) {
+    return `force_refused_lock_dir_mismatch: --lock points to ${parsed.manifest.materialized_dir}, not ${outCanon}`;
+  }
+  const allowedFiles = new Set(parsed.manifest.files.map(f => f.path));
+  const allowedDirs = new Set<string>();
+  for (const rel of allowedFiles) {
+    const parts = rel.split('/');
+    for (let i = 1; i < parts.length; i++) allowedDirs.add(parts.slice(0, i).join('/'));
+  }
+  const walk = (dir: string, relPrefix: string): string | null => {
+    for (const name of fs.readdirSync(dir)) {
+      const abs = path.join(dir, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink()) return `force_refused_unmanaged_out: existing --out contains symlink ${rel}`;
+      if (st.isDirectory()) {
+        if (!allowedDirs.has(rel)) return `force_refused_unmanaged_out: existing --out contains unmanaged directory ${rel}`;
+        const nested = walk(abs, rel);
+        if (nested) return nested;
+      } else if (st.isFile()) {
+        if (!allowedFiles.has(rel)) return `force_refused_unmanaged_out: existing --out contains unmanaged file ${rel}`;
+      } else {
+        return `force_refused_unmanaged_out: existing --out contains unmanaged entry ${rel}`;
+      }
+    }
+    return null;
+  };
+  return walk(outDir, '');
+}
+
 /** Materialize grader files into a read-only (0444/0555) directory and write their SHA-256 lockfile. */
 export function materializeGraderLock(opts: MaterializeGraderOptions): MaterializeGraderResult {
   const lockPath = path.resolve(opts.lock);
@@ -285,7 +325,13 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
   const canon = (p: string) => fs.existsSync(p) ? fs.realpathSync(p) : (fs.existsSync(path.dirname(p)) ? path.join(fs.realpathSync(path.dirname(p)), path.basename(p)) : p);
   const outCanon = canon(outDir);
   const lockCanon = canon(lockPath);
-  if (outCanon === rootReal) return fail('out_equals_root: --out must be a dedicated directory separate from --root');
+  if (outCanon === path.parse(outCanon).root) {
+    return fail('out_is_filesystem_root: refusing to materialize into filesystem root');
+  }
+  const rootRelToOut = path.relative(outCanon, rootReal);
+  if (rootRelToOut === '' || (!rootRelToOut.startsWith('..') && !path.isAbsolute(rootRelToOut))) {
+    return fail('out_contains_root: --out must be a dedicated directory that does not equal or contain --root');
+  }
   const lockRelToOut = path.relative(outCanon, lockCanon);
   if (lockRelToOut === '' || (!lockRelToOut.startsWith('..') && !path.isAbsolute(lockRelToOut))) {
     return fail('lock_inside_out: --lock must sit outside --out so the materialized directory holds only locked grader files');
@@ -293,8 +339,12 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
   if (fs.existsSync(outDir)) {
     const lst = fs.lstatSync(outDir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return fail(`out_not_directory: ${outDir}`);
-    if (fs.readdirSync(outDir).length > 0 && !opts.force) {
-      return fail(`out_not_empty: ${outDir} already has files (use a fresh directory or pass --force)`);
+    if (fs.readdirSync(outDir).length > 0) {
+      if (!opts.force) {
+        return fail(`out_not_empty: ${outDir} already has files (use a fresh directory or pass --force)`);
+      }
+      const forceErr = validateExistingSnapshotForForce(outDir, outCanon, lockPath, canon);
+      if (forceErr) return fail(forceErr);
     }
   }
   const outRealSkip = fs.existsSync(outDir) ? fs.realpathSync(outDir) : (fs.existsSync(path.dirname(outDir)) ? path.join(fs.realpathSync(path.dirname(outDir)), path.basename(outDir)) : outDir);

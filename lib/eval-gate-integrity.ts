@@ -12,13 +12,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { STAGE0_MIN_PAID_USD, type ReadRun } from './eval-plan-checks';
 import { spawnSync } from './spawn-sync';
+import { verifyGraderLock } from './eval-grader-lock';
 export * from './eval-aa-noise';
 export * from './eval-grader-lock';
 
 /**
- * Grandfathering cutoff for selftest and A/A noise-floor enforcement on $500+
- * counted runs (>= STAGE0_CHECKS_SINCE = '2026-12-08'). Every plan frozen
- * before this date stays warning-only / exempt and never fails.
+ * Grandfathering cutoff ('2026-12-09', strictly >= STAGE0_CHECKS_SINCE) for
+ * selftest and A/A noise-floor enforcement on $500+ counted runs. Every plan
+ * frozen before '2026-12-09' stays warning-only / exempt and never fails.
  */
 export const GATE_INTEGRITY_CHECKS_SINCE = '2026-12-09';
 export const gateIntegrityGrandfathered = (frozen: string | null): boolean =>
@@ -65,6 +66,7 @@ export interface SelftestResult {
   ok: boolean;
   keyless: true;
   grader: string;
+  grader_lock_manifest_sha256: string | null;
   order: SelftestOrder;
   timeout_ms: number;
   duration_ms: number;
@@ -81,6 +83,7 @@ export interface SelftestOptions {
   scoreFile?: string;
   jsonOutput?: boolean;
   order?: SelftestOrder;
+  lockPath?: string;
   parentEnv?: NodeJS.ProcessEnv;
 }
 
@@ -337,6 +340,19 @@ export async function runGraderSelftest(opts: SelftestOptions): Promise<Selftest
   const start = Date.now();
   const timeoutMs = opts.timeoutMs ?? DEFAULT_SELFTEST_TIMEOUT_MS;
   const order: SelftestOrder = opts.order ?? 'pass-first';
+  let lockManifestSha: string | null = null;
+  if (opts.lockPath) {
+    const v = verifyGraderLock({ lock: opts.lockPath });
+    if (!v.ok || !v.manifest_sha256) {
+      const detail = v.violations.map(x => `${x.kind}(${x.path}): ${x.detail}`).join('; ') || v.status;
+      return {
+        schema_version: 1, kind: 'gstack-eval-selftest', status: 'fail', ok: false, keyless: true,
+        grader: opts.grader, grader_lock_manifest_sha256: null, order, timeout_ms: timeoutMs,
+        duration_ms: Date.now() - start, reason: `grader_lock_invalid: ${detail}`, controls: [],
+      };
+    }
+    lockManifestSha = v.manifest_sha256;
+  }
   const passList: Array<[SelftestControlKind, string]> = opts.passFixtures.map(f => ['pass', f]);
   const brokenList: Array<[SelftestControlKind, string]> = opts.brokenFixtures.map(f => ['broken', f]);
   const schedule = order === 'broken-first'
@@ -359,7 +375,8 @@ export async function runGraderSelftest(opts: SelftestOptions): Promise<Selftest
   else if (failed) { status = 'fail'; reason = `${failed.kind}(${failed.fixture}): ${failed.reason}`; }
   return {
     schema_version: 1, kind: 'gstack-eval-selftest', status, ok: status === 'pass', keyless: true,
-    grader: opts.grader, order, timeout_ms: timeoutMs, duration_ms: Date.now() - start, reason, controls,
+    grader: opts.grader, grader_lock_manifest_sha256: lockManifestSha, order, timeout_ms: timeoutMs,
+    duration_ms: Date.now() - start, reason, controls,
   };
 }
 
@@ -404,7 +421,11 @@ function extractKeys(bodies: Array<string[] | null | undefined>): Record<string,
 
 const isFilled = (v: string | undefined) => v !== undefined && !PLACEHOLDER_VALUE.test(v.trim()) && !/^<.*>$/.test(v.trim());
 
-function validateSelftestReceipt(file: string, readRun: ReadRun): string | null {
+function validateSelftestReceipt(
+  file: string,
+  readRun: ReadRun,
+  expectedLockSha: string | null = null,
+): string | null {
   const text = readRun(file);
   if (text === null) return `selftest: ${file} is not a readable file beside the plan`;
   let row: Record<string, unknown> | null = null;
@@ -417,8 +438,13 @@ function validateSelftestReceipt(file: string, readRun: ReadRun): string | null 
   if (!Array.isArray(row.controls) || !row.controls.some((c: any) => c?.kind === 'pass') || !row.controls.some((c: any) => c?.kind === 'broken')) {
     return `selftest: ${file} must include at least one pass and one broken control`;
   }
+  if (expectedLockSha !== null && row.grader_lock_manifest_sha256 !== expectedLockSha) {
+    return `selftest: ${file} grader_lock_manifest_sha256 (${String(row.grader_lock_manifest_sha256 ?? 'missing')}) does not match grader-lock manifest ${expectedLockSha}`;
+  }
   return null;
 }
+
+const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 function validateAANoiseReceipt(file: string, readRun: ReadRun): string | null {
   const text = readRun(file);
@@ -432,7 +458,33 @@ function validateAANoiseReceipt(file: string, readRun: ReadRun): string | null {
     return `aa-noise: ${file} has invalid mode ${String(row.mode)} (expected microbenchmark or sessions)`;
   }
   if (row.status !== 'pass') return `aa-noise: ${file} has status ${String(row.status)} (must be pass)`;
+  if (!isPosNum(row.mdd) && !isPosNum(row.mdd_pct)) {
+    return `aa-noise: ${file} must declare a positive mdd or mdd_pct`;
+  }
+  if (typeof row.p_value !== 'number' || !Number.isFinite(row.p_value) || row.p_value < 0 || row.p_value > 1) {
+    return `aa-noise: ${file} has non-finite or out-of-range p_value`;
+  }
+  if (typeof row.noise_floor !== 'number' || !Number.isFinite(row.noise_floor) || row.noise_floor < 0) {
+    return `aa-noise: ${file} has non-finite or negative noise_floor`;
+  }
+  const hasPairs = typeof row.n_pairs === 'number' && Number.isFinite(row.n_pairs) && row.n_pairs >= 2;
+  const hasArms = typeof row.n_a1 === 'number' && Number.isFinite(row.n_a1) && row.n_a1 >= 2
+    && typeof row.n_a2 === 'number' && Number.isFinite(row.n_a2) && row.n_a2 >= 2;
+  if (!hasPairs && !hasArms) {
+    return `aa-noise: ${file} has insufficient sample size (need at least 2 pairs or 2 per arm)`;
+  }
   return null;
+}
+
+function readExpectedLockManifestSha(file: string, readRun: ReadRun): { sha: string } | { error: string } {
+  const text = readRun(file);
+  if (text === null) return { error: `grader-lock: ${file} is not a readable file beside the plan` };
+  let row: Record<string, unknown> | null = null;
+  try { row = JSON.parse(text); } catch { row = null; }
+  if (!row || typeof row !== 'object' || row.kind !== 'gstack-eval-grader-lock' || typeof row.manifest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(row.manifest_sha256)) {
+    return { error: `grader-lock: ${file} is not a valid gstack-eval-grader-lock manifest JSON` };
+  }
+  return { sha: row.manifest_sha256 };
 }
 
 /** Check selftest and A/A noise-floor declarations on a preregistration (grandfathered before GATE_INTEGRITY_CHECKS_SINCE). */
@@ -446,15 +498,23 @@ export function checkGateIntegrity(opts: {
   const kv = extractKeys([opts.stage0, opts.gateIntegrity]);
   const selftestVal = kv.selftest ?? null;
   const aaVal = kv['aa-noise'] ?? null;
+  const lockVal = kv['grader-lock'] ?? null;
   const required = opts.paid !== null && opts.paid >= STAGE0_MIN_PAID_USD;
   const grandfathered = gateIntegrityGrandfathered(opts.frozen);
   const issues: GateIntegrityIssue[] = [];
+
+  let expectedLockSha: string | null = null;
+  if (isFilled(lockVal ?? undefined) && opts.readRun) {
+    const lockRes = readExpectedLockManifestSha(lockVal!, opts.readRun);
+    if ('error' in lockRes) issues.push({ check: 'selftest', code: 'EVAL_SELFTEST_FAILED', message: lockRes.error });
+    else expectedLockSha = lockRes.sha;
+  }
 
   if (required || selftestVal !== null) {
     if (!isFilled(selftestVal ?? undefined)) {
       issues.push({ check: 'selftest', code: 'EVAL_SELFTEST_FAILED', message: 'selftest: missing keyless grader selftest receipt (run `gstack-eval-plan selftest --out <file>`)' });
     } else if (opts.readRun) {
-      const err = validateSelftestReceipt(selftestVal!, opts.readRun);
+      const err = validateSelftestReceipt(selftestVal!, opts.readRun, expectedLockSha);
       if (err) issues.push({ check: 'selftest', code: 'EVAL_SELFTEST_FAILED', message: err });
     }
   }
