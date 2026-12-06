@@ -25,6 +25,10 @@ const GIT_ENV_OVERRIDES = new Set([
   'GIT_COMMON_DIR',
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_LITERAL_PATHSPECS',
+  'GIT_GLOB_PATHSPECS',
+  'GIT_NOGLOB_PATHSPECS',
+  'GIT_ICASE_PATHSPECS',
 ]);
 
 export function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -143,15 +147,33 @@ export function assertSafeGitRef(ref: string, label: string): string {
 }
 
 const RELATIVE_DATE_RE =
-  /^(?:yesterday|today|now|last\s+(?:day|week|month|year)|\d+\s+(?:second|minute|hour|day|week|month|year)s?(?:\s+ago)?|@\d+)$/i;
-const ISO_OR_NUMERIC_DATE_RE =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+  /^(?:yesterday|today|now|last[.\s]+(?:day|week|month|year)|\d+[.\s]+(?:second|minute|hour|day|week|month|year)s?(?:[.\s]+ago)?|@\d+)$/i;
+const ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const HUMAN_DATE_RE =
+  /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
 
 export function isValidSinceDate(raw: string): boolean {
   const s = raw.trim();
   if (!s) return false;
-  if (RELATIVE_DATE_RE.test(s) || ISO_OR_NUMERIC_DATE_RE.test(s)) return true;
-  if (/\d/.test(s) && !Number.isNaN(Date.parse(s))) return true;
+  if (RELATIVE_DATE_RE.test(s)) return true;
+  const iso = ISO_DATE_RE.exec(s);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    const hour = iso[4] !== undefined ? Number(iso[4]) : 0;
+    const min = iso[5] !== undefined ? Number(iso[5]) : 0;
+    const sec = iso[6] !== undefined ? Number(iso[6]) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) {
+      return false;
+    }
+    const d = new Date(Date.UTC(year, month - 1, day));
+    return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month && d.getUTCDate() === day;
+  }
+  if (HUMAN_DATE_RE.test(s) && /\b\d{4}\b/.test(s) && !Number.isNaN(Date.parse(s))) {
+    return true;
+  }
   return false;
 }
 
@@ -273,7 +295,7 @@ export function mineBugHistory(options: MineOptions): MineResult {
       gitArgs.push(`--since=${rawSince}`);
     } else {
       throw new Error(
-        `--since "${rawSince}" is neither a valid git commit/ref nor a recognized date expression (e.g. "2026-01-01", "90 days ago", or a tag/SHA)`,
+        `--since "${rawSince}" is neither a valid git commit/ref nor a recognized date expression (e.g. "2026-01-01", "90 days ago", "2.weeks.ago", or a tag/SHA)`,
       );
     }
   }

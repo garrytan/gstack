@@ -14,6 +14,7 @@ import {
   clearPythonBytecodeCaches,
   createScratchWorktree,
   executeTestCommandAsync,
+  killActiveTestProcesses,
   syncCandidateTestsIntoWorktree,
   type ScratchWorktreeHandle,
 } from './bug-mine-worktree';
@@ -172,7 +173,6 @@ const COMPILE_OR_LOAD_ERROR_PATTERNS = [
   /\bResolveMessage:/,
   /\bExport named ['"][^'"]+['"] not found\b/i,
   /\bdoes not provide an export named\b/i,
-  /\bTypeError:\s*\(0,\s*_[\w$]+\.[\w$]+\)\s+is not a function\b/,
   /\bTS\d{4}:/,
   /\berror\[E\d{4}\]:/,
   /\bcould not compile\b/i,
@@ -428,8 +428,25 @@ async function runCommandClassified(
   cacheDir: string,
 ): Promise<CommandRunResult> {
   const raw = await executeTestCommandAsync(cwd, argv, timeoutMs, cacheDir);
-  const failureKind = classifyRunFailure(raw);
-  return { ...raw, passed: failureKind === null, failureKind };
+  const failureKind = classifyRunFailure({
+    exitCode: raw.exitCode,
+    signal: raw.signal,
+    timedOut: raw.timedOut,
+    spawnError: raw.spawnError,
+    stdout: raw.fullStdout,
+    stderr: raw.fullStderr,
+  });
+  return {
+    passed: failureKind === null,
+    exitCode: raw.exitCode,
+    signal: raw.signal,
+    durationMs: raw.durationMs,
+    timedOut: raw.timedOut,
+    spawnError: raw.spawnError,
+    failureKind,
+    stdout: raw.stdout,
+    stderr: raw.stderr,
+  };
 }
 
 async function runVerificationInWorktree(params: {
@@ -468,9 +485,13 @@ async function runVerificationInWorktree(params: {
         revertedRun: null,
       };
     }
+    const usesIsolatedBun = command[0] === 'bun' && command.some((a) => a.startsWith('--config='));
+    const bunfigHint = usesIsolatedBun && fs.existsSync(path.join(handle.repoRoot, 'bunfig.toml'))
+      ? ' Note: inferred bun runner isolates bunfig.toml; pass --test-cmd "bun test <file>" if your suite depends on bunfig.toml [test] settings.'
+      : '';
     return {
       verdict: 'HEAD_FAILED',
-      reason: `Candidate test failed on current HEAD (exit ${headRun.exitCode ?? 'null'}); test must pass on HEAD before revert verification.`,
+      reason: `Candidate test failed on current HEAD (exit ${headRun.exitCode ?? 'null'}); test must pass on HEAD before revert verification.${bunfigHint}`,
       headRun,
       applyResult: null,
       revertedRun: null,
@@ -567,8 +588,8 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
     };
   }
 
-  const literalSpecs = info.prodPatchPaths.map((p) => `:(literal)${p}`);
   const patchRun = runGitBuffer(repoRoot, [
+    '--literal-pathspecs',
     'diff',
     '--binary',
     '--no-ext-diff',
@@ -578,7 +599,7 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
     info.parentSha,
     info.sha,
     '--',
-    ...literalSpecs,
+    ...info.prodPatchPaths,
   ]);
   if (!patchRun.ok) {
     throw new Error(`Failed to generate production diff for ${baseResult.shortSha}: ${patchRun.stderr.trim()}`);
@@ -605,6 +626,7 @@ export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResul
     return cleanupScratchWorktree(handle);
   };
   const onSignal = (sig: NodeJS.Signals) => {
+    killActiveTestProcesses();
     ensureClean();
     process.exit(sig === 'SIGINT' ? 130 : 143);
   };

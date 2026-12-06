@@ -2,12 +2,13 @@
  * Isolated scratch git worktree lifecycle and process-group command execution
  * for gstack-bug-mine verify.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyPath, normalizePosixPath } from './bug-mine-classify';
 import { buildCleanGitEnv, runGit } from './bug-mine-git';
+import { spawnSync } from './spawn-sync';
 
 export const TEST_MAX_BUFFER = 16 * 1024 * 1024;
 const OUTPUT_PREVIEW_LIMIT = 8_000;
@@ -20,6 +21,8 @@ export interface RawCommandExecution {
   spawnError: string | null;
   stdout: string;
   stderr: string;
+  fullStdout: string;
+  fullStderr: string;
 }
 
 export interface ScratchWorktreeHandle {
@@ -34,10 +37,21 @@ export interface ScratchWorktreeHandle {
 }
 
 const CACHE_SKIP_ENTRIES = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
+const activeChildren = new Set<ChildProcess>();
 
 function isInsideDir(parentReal: string, childReal: string): boolean {
   const rel = path.relative(parentReal, childReal);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function safeSymlink(target: string, linkPath: string, isDir: boolean, symlinks: string[]): void {
+  if (process.platform === 'win32' && !isDir) return;
+  try {
+    fs.symlinkSync(target, linkPath, isDir ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file');
+    symlinks.push(linkPath);
+  } catch {
+    // Skip non-linkable entries (e.g. restricted permissions) rather than failing worktree creation.
+  }
 }
 
 function linkNodeModulesEntry(
@@ -47,8 +61,8 @@ function linkNodeModulesEntry(
   realSrcNm: string,
   wtDir: string,
   symlinks: string[],
+  depth: number,
 ): void {
-  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(srcEntry);
@@ -60,12 +74,15 @@ function linkNodeModulesEntry(
     try {
       const targetReal = fs.realpathSync(srcEntry);
       if (isInsideDir(realRepoRoot, targetReal) && !isInsideDir(realSrcNm, targetReal)) {
-        // Workspace package pointing back into repoRoot: remap into scratch worktree!
         const relInsideRepo = path.relative(realRepoRoot, targetReal);
         const remapped = path.join(wtDir, relInsideRepo);
         if (fs.existsSync(remapped)) {
-          fs.symlinkSync(remapped, dstEntry, linkType);
-          symlinks.push(dstEntry);
+          safeSymlink(remapped, dstEntry, true, symlinks);
+          const pkgSrcNm = path.join(targetReal, 'node_modules');
+          const pkgDstNm = path.join(remapped, 'node_modules');
+          if (depth < 2 && fs.existsSync(pkgSrcNm) && !fs.existsSync(pkgDstNm)) {
+            linkNodeModulesDir(pkgSrcNm, pkgDstNm, realRepoRoot, wtDir, symlinks, depth + 1);
+          }
         }
         return;
       }
@@ -77,20 +94,29 @@ function linkNodeModulesEntry(
   const isDir = stat.isDirectory() || (stat.isSymbolicLink() && (() => {
     try { return fs.statSync(srcEntry).isDirectory(); } catch { return false; }
   })());
-  fs.symlinkSync(srcEntry, dstEntry, isDir ? linkType : 'file');
-  symlinks.push(dstEntry);
+  safeSymlink(srcEntry, dstEntry, isDir, symlinks);
 }
 
-function linkWorktreeNodeModules(repoRoot: string, wtDir: string, symlinks: string[]): void {
-  const srcNm = path.join(repoRoot, 'node_modules');
-  const dstNm = path.join(wtDir, 'node_modules');
+function linkNodeModulesDir(
+  srcNm: string,
+  dstNm: string,
+  realRepoRoot: string,
+  wtDir: string,
+  symlinks: string[],
+  depth: number,
+): void {
   if (!fs.existsSync(srcNm) || fs.existsSync(dstNm)) return;
+  let realSrcNm: string;
+  let entries: string[];
+  try {
+    realSrcNm = fs.realpathSync(srcNm);
+    entries = fs.readdirSync(srcNm);
+  } catch {
+    return;
+  }
 
-  const realRepoRoot = fs.realpathSync(repoRoot);
-  const realSrcNm = fs.realpathSync(srcNm);
   fs.mkdirSync(dstNm, { recursive: true });
-
-  for (const entry of fs.readdirSync(srcNm)) {
+  for (const entry of entries) {
     if (CACHE_SKIP_ENTRIES.has(entry)) continue;
     const srcEntry = path.join(srcNm, entry);
     const dstEntry = path.join(dstNm, entry);
@@ -107,6 +133,7 @@ function linkWorktreeNodeModules(repoRoot: string, wtDir: string, symlinks: stri
               realSrcNm,
               wtDir,
               symlinks,
+              depth,
             );
           }
           continue;
@@ -116,7 +143,7 @@ function linkWorktreeNodeModules(repoRoot: string, wtDir: string, symlinks: stri
       }
     }
 
-    linkNodeModulesEntry(srcEntry, dstEntry, realRepoRoot, realSrcNm, wtDir, symlinks);
+    linkNodeModulesEntry(srcEntry, dstEntry, realRepoRoot, realSrcNm, wtDir, symlinks, depth);
   }
 }
 
@@ -147,9 +174,7 @@ export function createScratchWorktree(repoRoot: string): ScratchWorktreeHandle {
     ? path.resolve(wtDir, wtGitRun.stdout.trim())
     : null;
 
-  linkWorktreeNodeModules(repoRoot, wtDir, symlinks);
-
-  return {
+  const handle: ScratchWorktreeHandle = {
     repoRoot,
     tmpRoot,
     wtDir,
@@ -159,21 +184,61 @@ export function createScratchWorktree(repoRoot: string): ScratchWorktreeHandle {
     revertedCacheDir,
     symlinks,
   };
+
+  try {
+    const realRepoRoot = fs.realpathSync(repoRoot);
+    linkNodeModulesDir(path.join(repoRoot, 'node_modules'), path.join(wtDir, 'node_modules'), realRepoRoot, wtDir, symlinks, 0);
+  } catch (err) {
+    cleanupScratchWorktree(handle);
+    throw err;
+  }
+
+  return handle;
+}
+
+function hasNoSymlinkAncestor(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(rootDir, targetPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cur = rootDir;
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = path.join(cur, parts[i]!);
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function cleanupScratchWorktree(handle: ScratchWorktreeHandle): boolean {
   let clean = true;
-  for (const link of handle.symlinks) {
-    try {
-      if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
-    } catch {
-      // already removed or missing
+  let realTmpRoot: string | null = null;
+  try {
+    realTmpRoot = fs.realpathSync(handle.tmpRoot);
+  } catch {
+    realTmpRoot = null;
+  }
+
+  if (realTmpRoot) {
+    for (const link of [...handle.symlinks].reverse()) {
+      try {
+        const rel = path.relative(handle.tmpRoot, link);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        const normalizedLink = path.join(realTmpRoot, rel);
+        if (!hasNoSymlinkAncestor(realTmpRoot, normalizedLink)) continue;
+        const parentReal = fs.realpathSync(path.dirname(normalizedLink));
+        if (parentReal !== realTmpRoot && !isInsideDir(realTmpRoot, parentReal)) continue;
+        if (fs.lstatSync(normalizedLink).isSymbolicLink()) fs.unlinkSync(normalizedLink);
+      } catch {
+        // already removed or missing
+      }
     }
   }
 
   const rm = runGit(handle.repoRoot, ['worktree', 'remove', '--force', handle.wtDir], { timeoutMs: 30_000 });
   if (!rm.ok && handle.wtGitDir && handle.commonGitDir) {
-    // Only remove this invocation's own worktree registration; NEVER call repo-wide `git worktree prune`.
     const worktreesRoot = path.resolve(handle.commonGitDir, 'worktrees');
     const resolvedWtGit = path.resolve(handle.wtGitDir);
     if (isInsideDir(worktreesRoot, resolvedWtGit) && fs.existsSync(resolvedWtGit)) {
@@ -200,15 +265,23 @@ function assertSafeWorktreeDestination(realWtRoot: string, relPosix: string): st
   let cur = realWtRoot;
   for (let i = 0; i < parts.length - 1; i++) {
     cur = path.join(cur, parts[i]!);
-    if (fs.existsSync(cur)) {
+    try {
       if (fs.lstatSync(cur).isSymbolicLink()) {
-        throw new Error(`Refusing to write candidate test through symlinked directory "${parts.slice(0, i + 1).join('/')}" in scratch worktree`);
+        throw new Error(
+          `Refusing to write candidate test through symlinked directory "${parts.slice(0, i + 1).join('/')}" in scratch worktree`,
+        );
       }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
   }
   const dst = path.join(cur, parts[parts.length - 1]!);
-  if (fs.existsSync(dst) && fs.lstatSync(dst).isSymbolicLink()) {
-    fs.unlinkSync(dst);
+  try {
+    if (fs.lstatSync(dst).isSymbolicLink()) {
+      fs.unlinkSync(dst);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const realParent = fs.realpathSync(path.dirname(dst));
@@ -289,7 +362,7 @@ export function clearPythonBytecodeCaches(wtDir: string): void {
   walk(wtDir);
 }
 
-function truncatePreview(text: string): string {
+export function truncatePreview(text: string): string {
   if (text.length <= OUTPUT_PREVIEW_LIMIT) return text;
   const half = Math.floor(OUTPUT_PREVIEW_LIMIT / 2) - 32;
   return `${text.slice(0, half)}\n... [${text.length - half * 2} chars truncated] ...\n${text.slice(-half)}`;
@@ -307,8 +380,13 @@ function resolveExecutable(cmd: string): string {
   return cmd;
 }
 
-function killProcessTree(pid: number | undefined, child: ReturnType<typeof spawn>): void {
-  if (pid && process.platform !== 'win32') {
+function killProcessTree(pid: number | undefined, child: ChildProcess): void {
+  if (pid && process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      timeout: 5_000,
+      windowsHide: true,
+    });
+  } else if (pid) {
     try {
       process.kill(-pid, 'SIGKILL');
       return;
@@ -323,6 +401,20 @@ function killProcessTree(pid: number | undefined, child: ReturnType<typeof spawn
   }
 }
 
+export function killActiveTestProcesses(): void {
+  for (const child of [...activeChildren]) {
+    killProcessTree(child.pid, child);
+  }
+  activeChildren.clear();
+}
+
+function defaultGoCache(): string {
+  if (process.env.GOCACHE) return process.env.GOCACHE;
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'go-build');
+  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  return path.join(base, 'go-build');
+}
+
 export async function executeTestCommandAsync(
   cwd: string,
   argv: readonly string[],
@@ -334,6 +426,7 @@ export async function executeTestCommandAsync(
   const args = argv.slice(1);
   const env: NodeJS.ProcessEnv = {
     ...buildCleanGitEnv(),
+    GOCACHE: defaultGoCache(),
     PYTHONDONTWRITEBYTECODE: '1',
     XDG_CACHE_HOME: runCacheDir,
     TMPDIR: runCacheDir,
@@ -347,6 +440,7 @@ export async function executeTestCommandAsync(
       detached: process.platform !== 'win32',
       windowsHide: true,
     });
+    activeChildren.add(child);
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -360,8 +454,11 @@ export async function executeTestCommandAsync(
     const finish = (exitCode: number | null, signal: string | null) => {
       if (settled) return;
       settled = true;
+      activeChildren.delete(child);
       clearTimeout(timer);
       if (forceFinishTimer) clearTimeout(forceFinishTimer);
+      const fullStdout = Buffer.concat(outChunks).toString('utf8');
+      const fullStderr = Buffer.concat(errChunks).toString('utf8');
       resolve({
         exitCode: overflowed ? null : exitCode,
         signal,
@@ -370,8 +467,10 @@ export async function executeTestCommandAsync(
         spawnError: overflowed
           ? `ENOBUFS: test output exceeded ${TEST_MAX_BUFFER} bytes (SPAWN_OUTPUT_INCOMPLETE)`
           : spawnError,
-        stdout: truncatePreview(Buffer.concat(outChunks).toString('utf8')),
-        stderr: truncatePreview(Buffer.concat(errChunks).toString('utf8')),
+        stdout: truncatePreview(fullStdout),
+        stderr: truncatePreview(fullStderr),
+        fullStdout,
+        fullStderr,
       });
     };
 

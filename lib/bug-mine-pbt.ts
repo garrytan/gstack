@@ -158,13 +158,17 @@ function detectJs(
 
 function matchPythonRequirement(uncommented: string, pkgName: string): string | null | undefined {
   const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const reqLineRe = new RegExp(`^\\s*${escaped}(?:\\[[^\\]]+\\])?\\s*([<>=!~^][^\\s;#,]*)?\\s*$`, 'im');
+  const reqLineRe = new RegExp(`^\\s*${escaped}(?:\\[[^\\]]+\\])?(?:\\s*([<>=!~^][^;#\\r\\n]*))?(?:\\s*;.*)?$`, 'im');
   const mLine = reqLineRe.exec(uncommented);
   if (mLine) return mLine[1]?.trim() ?? null;
 
-  const tomlQuotedRe = new RegExp(`["']${escaped}(?:\\[[^\\]]+\\])?(?:\\s*([<>=!~^][^"';]+))?["']`, 'i');
-  const mQuoted = tomlQuotedRe.exec(uncommented);
-  if (mQuoted) return mQuoted[1]?.trim() ?? null;
+  const tomlDoubleRe = new RegExp(`"${escaped}(?:\\[[^\\]]+\\])?(?:\\s*([<>=!~^][^";]*))?(?:\\s*;[^"]*)?\\s*"`, 'i');
+  const mDouble = tomlDoubleRe.exec(uncommented);
+  if (mDouble) return mDouble[1]?.trim() ?? null;
+
+  const tomlSingleRe = new RegExp(`'${escaped}(?:\\[[^\\]]+\\])?(?:\\s*([<>=!~^][^';]*))?(?:\\s*;[^']*)?\\s*'`, 'i');
+  const mSingle = tomlSingleRe.exec(uncommented);
+  if (mSingle) return mSingle[1]?.trim() ?? null;
 
   const tomlKeyRe = new RegExp(`^\\s*${escaped}\\s*=\\s*(?:"([^"]+)"|\\{[^}]*version\\s*=\\s*"([^"]+)"|\\{)`, 'im');
   const mKey = tomlKeyRe.exec(uncommented);
@@ -519,7 +523,9 @@ export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): s
           `Detected ${js.runner} in package.json, but ${path.posix.join('node_modules/.bin', js.runner)} is not installed locally. Install dependencies or pass --test-cmd explicitly.`,
         );
       }
-      return js.runner === 'vitest' ? [bin, 'run', anchored] : [bin, anchored];
+      if (js.runner === 'vitest') return [bin, 'run', anchored];
+      if (js.runner === 'jest') return [bin, '--runTestsByPath', anchored];
+      return [bin, anchored];
     }
     if (js && js.runner === 'bun test') {
       return ['bun', ...bunIsolationArgs(), 'test', anchored];
@@ -530,6 +536,13 @@ export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): s
     return ext.endsWith('ts') || ext.endsWith('tsx')
       ? ['bun', ...bunIsolationArgs(), 'test', anchored]
       : ['node', '--test', anchored];
+  }
+
+  if (ext === '.exs' && detected.ecosystems.includes('elixir')) {
+    return ['mix', 'test', norm];
+  }
+  if (norm.endsWith('_spec.rb') && detected.runners.some((r) => r.runner === 'rspec')) {
+    return ['bundle', 'exec', 'rspec', norm];
   }
 
   throw new Error(
