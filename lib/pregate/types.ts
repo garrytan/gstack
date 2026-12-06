@@ -100,6 +100,8 @@ export interface CheckResult extends PregateCheck {
   code?: string;
   /** Per-file or per-item lines for the table body. */
   lines?: string[];
+  /** Byte range inside `log` for the failing subprocess chunk (in-memory only; omitted from pregate.json). */
+  logRange?: { start: number; end: number };
   remote?: RemoteObligation[];
   /** With `cause: 'environment'` (declared on PregateCheck): the kind and the line that proves it. */
   environment?: EnvironmentCause;

@@ -308,4 +308,30 @@ describe('gstack-checks on a fixture repo', () => {
     expect(zero.out).toContain('CHECK tests ZERO_RUN');
     expect(zero.status).toBe(1);
   }, 60_000);
+
+  // Value: protects=private 0o600 raw logs on both runCommand and runTests, first-failure recovery across 4 layers, and raw
+  //   environment classification even when early ENOSPC is buried by trailing output; fails_when=logs are world-readable,
+  //   early ENOSPC misclassifies as FAIL, or tests drops its structured log path; why_new=4-layer truncation fix;
+  //   seam=real gstack-checks run and quick on fixture repo; no_claim=Windows ACL bits (mode check is POSIX-only)
+  test('preserves private 0o600 logs, early failure excerpt, and raw env classification on both command and tests', () => {
+    const s = setup();
+    expect(s.checks(['trust']).status).toBe(0);
+    commit(s.repo, { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    write(s.repo.work, 'scripts/typecheck.js', [
+      'console.error("ENOSPC: no space left on device // EARLY_ENV_ERROR");',
+      'for (let i = 0; i < 120; i++) console.log("trailing noise " + i);',
+      'process.exit(1);',
+    ].join('\n') + '\n');
+    const r = run(s);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK typecheck ENV');
+    expect(r.out).toContain('disk: ENOSPC');
+    expect(r.out).toContain('EARLY_ENV_ERROR');
+    expect(r.out).toContain('CHECK tests FAIL');
+    const logs = [...r.out.matchAll(/^  log: (.+)$/gm)].map(m => m[1]!.trim());
+    expect(logs).toHaveLength(2);
+    if (process.platform !== 'win32') {
+      for (const p of logs) expect(fs.statSync(p).mode & 0o777).toBe(0o600);
+    }
+  }, 60_000);
 });
