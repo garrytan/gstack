@@ -177,11 +177,20 @@ function invalid(pointer: string, message: string, source: string): never {
   throw new PortError('PORT_CONFIG_INVALID', pointer + ': ' + message + ' [source: ' + source + ']');
 }
 
+const CANONICAL_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function segmentsOverlap(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a === '*') return CANONICAL_ARRAY_INDEX_RE.test(b);
+  if (b === '*') return CANONICAL_ARRAY_INDEX_RE.test(a);
+  return false;
+}
+
 function patternsOverlap(a: string, b: string): boolean {
   const as = a.split('/');
   const bs = b.split('/');
   if (as.length !== bs.length) return false;
-  return as.every((seg, i) => seg === bs[i] || seg === '*' || bs[i] === '*');
+  return as.every((seg, i) => segmentsOverlap(seg, bs[i]!));
 }
 
 function validateOneTolerance(raw: unknown, pointer: string, source: string): ParityTolerance {

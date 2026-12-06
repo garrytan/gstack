@@ -142,7 +142,7 @@ jobs:
                       fetched_q=1
                     fi
                     q_mb="$(git merge-base "$q_base" "$q_head" 2>/dev/null || printf '%s' "$q_base")"
-                    set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}"
+                    set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}@${sha}"
                   done <<< "$q_lines"
                 fi
                 continue

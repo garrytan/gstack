@@ -1280,8 +1280,8 @@ describe('gstack-port plan --verify', () => {
 
   test('verify_scope port_paths fails closed on runtime crashes in node_modules or scripts/, signal exits, and warning-only output', () => {
     const crashCases = [
-      { name: 'node_modules stack frame', script: "console.error('TypeError: boom\n    at node_modules/tool/index.js:12:3'); process.exit(1);", file: 'node_modules/tool/index.js' },
-      { name: 'scripts stack frame', script: "console.error('ReferenceError: bad\n    at scripts/verify.ts:5:1'); process.exit(1);", file: 'scripts/verify.ts' },
+      { name: 'node_modules stack frame', script: "console.error('TypeError: boom'); console.error('    at node_modules/tool/index.js:12:3'); process.exit(1);", file: 'node_modules/tool/index.js', expectText: 'TypeError: boom' },
+      { name: 'scripts stack frame', script: "console.error('ReferenceError: bad'); console.error('    at scripts/verify.ts:5:1'); process.exit(1);", file: 'scripts/verify.ts', expectText: 'ReferenceError: bad' },
       { name: 'warning-only non-zero exit', script: "console.log('test/w.test.mod(1,1): warning: unused'); process.exit(1);", file: 'test/w.test.mod' },
       { name: 'signal exit after non-port error', script: "console.log('test/w.test.mod(1,1): error: non-port'); process.kill(process.pid, 'SIGABRT');", file: 'test/w.test.mod' },
     ];
@@ -1292,6 +1292,9 @@ describe('gstack-port plan --verify', () => {
       });
       const res = runPort(repo, state, VERIFY_ARGS);
       expect([c.name, res.status]).toEqual([c.name, 3]);
+      if ('expectText' in c && c.expectText) {
+        expect(res.json().error?.detail).toContain(c.expectText);
+      }
     }
   });
 
@@ -1808,9 +1811,53 @@ describe('Step-11 regressions', () => {
     // c1 alone with its scoped approval passes
     const c1Run = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c1, '--approved-label', 'allow-gap=' + baseSha + '..' + c1, '--allow-repo-commands', '--json']);
     expect(c1Run.status).toBe(0);
-    // c3 cannot spend c1's revoked approval
+    // c3 cannot spend c1's revoked approval (on-chain)
     const c3Run = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c3, '--approved-label', 'allow-gap=' + baseSha + '..' + c1, '--allow-repo-commands', '--json']);
     expect(c3Run.status).toBe(1);
     expect(c3Run.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    // Off-chain squash PR approval (with @anchor or without) also cannot survive a later removal + unlabeled restore
+    git(repo, ['checkout', '-q', '-b', 'pr-branch', baseSha]);
+    write(repo, 'src/a.ts', 'export function fn() { return legacyCall(); }\n');
+    write(repo, '.gstack/gaps.tsv', 'path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason\nsrc/a.ts\tfn\t\tlegacyCall\t\t1\tknown-gap\tapproved temporary call during staged rollout\n');
+    const prHead = commitAll(repo, 'off-chain pr branch');
+    git(repo, ['checkout', '-q', 'main']);
+    const offAnchored = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c3, '--approved-label', 'allow-gap=' + baseSha + '..' + prHead + '@' + c1, '--allow-repo-commands', '--json']);
+    expect(offAnchored.status).toBe(1);
+    expect(offAnchored.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    const offUnanchored = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c3, '--approved-label', 'allow-gap=' + baseSha + '..' + prHead, '--allow-repo-commands', '--json']);
+    expect(offUnanchored.status).toBe(1);
+    expect(offUnanchored.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+  });
+
+  test('parity tolerances treat * as array indices only, and init-baseline preserves #-prefixed paths losslessly', () => {
+    expect(() => validateTolerances([
+      { name: 'arr', cases: ['c'], path: '/groups/0/*', abs: 1, reason: 'array element rounding' },
+      { name: 'obj', cases: ['c'], path: '/groups/*/summary', abs: 1, reason: 'summary rounding' },
+    ], 'fixture')).not.toThrow();
+    expect(() => validateTolerances([
+      { name: 'arr0', cases: ['c'], path: '/groups/0/*', abs: 1, reason: 'array element rounding' },
+      { name: 'arr1', cases: ['c'], path: '/groups/*/1', abs: 1, reason: 'overlapping array index' },
+    ], 'fixture')).toThrow();
+
+    // #-prefixed path survives init-baseline -> commit -> rerun with zero regressions
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'scan.mjs'), [
+      'const fs = require("fs"); const path = require("path");',
+      'const target = process.argv[2];',
+      'if (fs.existsSync(path.join(target, "#generated.ts"))) console.log(JSON.stringify({ path: "#generated.ts", symbol: "fn", member: "core", callee: "legacy", count: 1 }));',
+    ].join('\n') + '\n');
+    write(repo, '#generated.ts', 'export const g = 1;\n');
+    writeConfig(repo, {
+      commands: { gap_cmd: { argv: [BUN, path.join(tools, 'scan.mjs'), '{target}'] } },
+      gaps: { baseline_file: '.gstack/gaps.tsv' },
+    });
+    commitAll(repo, 'base');
+    const init = runPort(repo, state, ['gaps', '--trust', 'worktree', '--init-baseline', '--allow-repo-commands', '--json']);
+    expect(init.status).toBe(0);
+    commitAll(repo, 'commit baseline');
+    const rerun = runPort(repo, state, ['gaps', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(rerun.status).toBe(0);
+    expect(rerun.json().result!.regressions).toEqual([]);
   });
 });

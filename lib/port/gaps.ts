@@ -55,6 +55,7 @@ export interface ScopedLabelApproval {
   label: string;
   fromRef: string;
   toRef: string;
+  anchorRef?: string;
 }
 
 export interface RunGapsOpts {
@@ -298,30 +299,43 @@ interface ScopedAllowance {
   allowsStatus: boolean;
 }
 
-function applyScopedRangeDelta(
+interface RangeGrant {
+  label: string;
+  key: string;
+  status: GapRow['status'];
+  delta: number;
+  statusChanged: boolean;
+}
+
+function computeRangeGrants(
   repoRoot: string,
   baselineFile: string,
   label: string,
   fromSha: string,
   toSha: string,
-  map: Map<string, ScopedAllowance>,
-): void {
+): RangeGrant[] {
   const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
-  if (!toBlob.found) return;
+  if (!toBlob.found) return [];
   const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
   const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
   const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
+  const grants: RangeGrant[] = [];
   for (const [key, toGroup] of toMap) {
     const fromGroup = fromMap.get(key);
     const delta = Math.max(0, toGroup.row.count - (fromGroup?.row.count ?? 0));
     const statusChanged = !fromGroup || fromGroup.row.status !== toGroup.row.status;
     if (delta === 0 && !statusChanged) continue;
-    const allowKey = [label, key, toGroup.row.status].join('\0');
-    const cur = map.get(allowKey) ?? { countBudget: 0, allowsStatus: false };
-    cur.countBudget += delta;
-    if (statusChanged) cur.allowsStatus = true;
-    map.set(allowKey, cur);
+    grants.push({ label, key, status: toGroup.row.status, delta, statusChanged });
   }
+  return grants;
+}
+
+function creditGrant(map: Map<string, ScopedAllowance>, g: RangeGrant): void {
+  const allowKey = [g.label, g.key, g.status].join('\0');
+  const cur = map.get(allowKey) ?? { countBudget: 0, allowsStatus: false };
+  cur.countBudget += g.delta;
+  if (g.statusChanged) cur.allowsStatus = true;
+  map.set(allowKey, cur);
 }
 
 function revokeDroppedAllowances(
@@ -355,14 +369,15 @@ function buildScopedAllowances(
 ): Map<string, ScopedAllowance> {
   const map = new Map<string, ScopedAllowance>();
   const seenRanges = new Set<string>();
-  const resolved: Array<{ label: string; fromSha: string; toSha: string }> = [];
+  const resolved: Array<{ label: string; fromSha: string; toSha: string; anchorSha?: string }> = [];
   for (const item of approvedLabels) {
     const fromSha = revParse(repoRoot, item.fromRef);
     const toSha = revParse(repoRoot, item.toRef);
-    const rangeKey = [item.label, fromSha, toSha].join('\0');
+    const anchorSha = item.anchorRef ? revParse(repoRoot, item.anchorRef) : undefined;
+    const rangeKey = [item.label, fromSha, toSha, anchorSha ?? ''].join('\0');
     if (seenRanges.has(rangeKey)) continue;
     seenRanges.add(rangeKey);
-    resolved.push({ label: item.label, fromSha, toSha });
+    resolved.push({ label: item.label, fromSha, toSha, anchorSha });
   }
   if (resolved.length === 0) return map;
   const revList = isAncestor(repoRoot, baseSha, headSha)
@@ -370,19 +385,23 @@ function buildScopedAllowances(
     : null;
   const chain = revList?.ok ? revList.stdout.trim().split('\n').filter(Boolean) : [];
   if (chain.length === 0) {
-    for (const r of resolved) applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
+    for (const r of resolved) for (const g of computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha)) creditGrant(map, g);
     return map;
   }
-  const byToSha = new Map<string, Array<{ label: string; fromSha: string; toSha: string }>>();
-  const offChain: Array<{ label: string; fromSha: string; toSha: string }> = [];
   const chainSet = new Set(chain);
+  const byCommit = new Map<string, RangeGrant[]>();
+  const pendingOffChain: RangeGrant[] = [];
   for (const r of resolved) {
-    if (chainSet.has(r.toSha)) {
-      const list = byToSha.get(r.toSha) ?? [];
-      list.push(r);
-      byToSha.set(r.toSha, list);
+    const grants = computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha);
+    if (grants.length === 0) continue;
+    const targetSha =
+      (r.anchorSha && chainSet.has(r.anchorSha) ? r.anchorSha : undefined) ??
+      (chainSet.has(r.toSha) ? r.toSha : undefined) ??
+      chain.find((c) => isAncestor(repoRoot, r.toSha, c));
+    if (targetSha) {
+      byCommit.set(targetSha, [...(byCommit.get(targetSha) ?? []), ...grants]);
     } else {
-      offChain.push(r);
+      pendingOffChain.push(...grants);
     }
   }
   const readMap = (sha: string) => {
@@ -393,12 +412,19 @@ function buildScopedAllowances(
   for (const sha of chain) {
     const curMap = readMap(sha);
     revokeDroppedAllowances(map, prevMap, curMap);
-    for (const r of byToSha.get(sha) ?? []) {
-      applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
+    for (const g of byCommit.get(sha) ?? []) creditGrant(map, g);
+    for (let idx = pendingOffChain.length - 1; idx >= 0; idx -= 1) {
+      const g = pendingOffChain[idx]!;
+      const curG = curMap.get(g.key);
+      const prevG = prevMap.get(g.key);
+      const raisedHere = curG && curG.row.status === g.status && (curG.row.count > (prevG?.row.count ?? 0) || prevG?.row.status !== g.status);
+      if (raisedHere) {
+        creditGrant(map, g);
+        pendingOffChain.splice(idx, 1);
+      }
     }
     prevMap = curMap;
   }
-  for (const r of offChain) applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
   return map;
 }
 
@@ -550,8 +576,8 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
   } catch (err) {
     throw new PortError('PORT_UNSAFE_PATH', err instanceof SafeReportRootError ? err.message : (err as Error).message);
   }
-  const lines = ['path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason'];
   const rows = [...detected.values()].sort((a, b) => identity(a).localeCompare(identity(b)));
+  let needsJsonl = false;
   for (const r of rows) {
     const fields: Array<[string, string]> = [
       ['path', r.path],
@@ -567,8 +593,19 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
           `--init-baseline refused: scanner identity field "${name}" contains secret-shaped text; emit an opaque identifier instead`,
         );
       }
+      if (/[\t\r\n\0]/.test(val) || val !== val.trim()) needsJsonl = true;
     }
-    const rowLine = [r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', UNREVIEWED_BASELINE_REASON].join('\t');
+    if (/^[#\[{]/.test(r.path.trimStart())) needsJsonl = true;
+  }
+  const lines = needsJsonl ? [] : ['path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason'];
+  for (const r of rows) {
+    const rowLine = needsJsonl
+      ? JSON.stringify({
+        path: r.path, symbol: r.symbol, member: r.member, callee: r.callee,
+        ...(r.site_id ? { site_id: r.site_id } : {}),
+        count: r.count, status: 'known-gap', reason: UNREVIEWED_BASELINE_REASON,
+      })
+      : [r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', UNREVIEWED_BASELINE_REASON].join('\t');
     if (redactCompleteOutput(rowLine, false) !== rowLine) {
       throw new PortError(
         'PORT_CONFIG_INVALID',

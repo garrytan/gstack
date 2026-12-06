@@ -222,11 +222,14 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
         const range = eq > 0 ? raw.slice(eq + 1) : '';
         const dots = range.indexOf('..');
         const fromRef = dots > 0 ? range.slice(0, dots).trim() : '';
-        const toRef = dots > 0 ? range.slice(dots + 2).trim() : '';
-        if (!label || !fromRef || !toRef || toRef.includes('..')) {
-          throw new PortError('PORT_USAGE', '--approved-label must be <label>=<from-ref>..<to-ref>');
+        const toRaw = dots > 0 ? range.slice(dots + 2).trim() : '';
+        const atMatch = /^(.*?)@([^{][^@]*)$/.exec(toRaw);
+        const toRef = (atMatch ? atMatch[1]! : toRaw).trim();
+        const anchorRef = atMatch ? atMatch[2]!.trim() : undefined;
+        if (!label || !fromRef || !toRef || toRef.includes('..') || (atMatch && !anchorRef)) {
+          throw new PortError('PORT_USAGE', '--approved-label must be <label>=<from-ref>..<to-ref>[@<commit>]');
         }
-        out.approvedLabels.push({ label, fromRef, toRef });
+        out.approvedLabels.push({ label, fromRef, toRef, ...(anchorRef ? { anchorRef } : {}) });
         break;
       }
       case '--detect': out.detect = true; break;
