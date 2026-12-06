@@ -272,6 +272,25 @@ describe('scripts/test-impact.ts', () => {
     expect(local.out).toContain('lib/util.js');
   });
 
+  test('key --base loads lib/test-impact/key.ts from an isolated archive with no node_modules', () => {
+    // Value: protects=scripts/test-impact.ts key --base can still import lib/test-impact/key.ts after archiving only lib/ and
+    //   scripts/ into a temp dir without node_modules; fails_when=key.ts transitively imports a package from node_modules;
+    //   seam=lib/test-impact/key.ts -> lib/pregate/always-run.ts
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-test-impact-isolated-'));
+    try {
+      fs.cpSync(path.join(ROOT, 'lib'), path.join(dir, 'lib'), { recursive: true });
+      fs.cpSync(path.join(ROOT, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+      const entry = path.join(dir, 'lib', 'test-impact', 'key.ts');
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', '-e', `const m = await import(${JSON.stringify(entry)}); console.log(typeof m.computeKeys);`,], {
+        cwd: dir, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout.trim()).toBe('function');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   const hasStrace = process.platform === 'linux' && spawnSync('strace', ['-V'], { timeout: 10_000 }).status === 0;
   test.if(hasStrace)('trace (real strace, the runner\'s own command): a spawned bin that sources a sibling and the bunfig preload are recorded, and editing the sibling changes the key', () => {
     const t = 'test/tool2.test.ts';

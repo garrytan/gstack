@@ -167,6 +167,8 @@
     { "file": "lib/pregate/workflows.ts", "movedFrom": "(new: lane discovery from .github/workflows, C8)" },
     { "file": "lib/pregate/import-graph.ts", "movedFrom": "(new: imports ∪ repo-path literals ∪ bin convention ∪ declarations, C8)" },
     { "file": "lib/pregate/context.ts", "movedFrom": "(new: touched files, base inputs and before/after fingerprinting, C8)" },
+    { "file": "lib/pregate/always-run.ts", "movedFrom": "lib/pregate/lane-selection.ts (ALWAYS_RUN_PATH, parseAlwaysRun, alwaysRunTests; zero-dep split so test-impact --base loads without node_modules, #3538)" },
+    { "file": "lib/pregate/markdown-links.ts", "movedFrom": "(new: zero-dep linear-time Markdown and HTML link extractor and resolver for removed-test selection, #3538)" },
     { "file": "lib/pregate/lane-selection.ts", "movedFrom": "(new: touched files to lanes, local vs requires-remote, C8)" },
     { "file": "lib/pregate/docs-lane.ts", "movedFrom": "(new: docs/no-tests empty lane for markdown no test depends on, #3210)" },
     { "file": "lib/pregate/index.ts", "movedFrom": "(new: the check registry, two-stage runner, pregate.json writer and publication verifier, C8)" },
