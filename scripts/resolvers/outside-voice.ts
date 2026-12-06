@@ -268,8 +268,7 @@ export function generateOutsideVoiceRouting(ctx: TemplateContext): string {
 export function generateReviewInlineOutsidePreflight(ctx: TemplateContext): string {
   const v = outsideVoiceFor(ctx);
   if (v.id === 'claude-code') {
-    const root = toShellPath(ctx.paths.skillRoot);
-    return `preflight Claude Code outside voice (unless \`GSTACK_NO_VOICE=1|true\`, \`CODEX_MODE=disabled\`, \`[ -n "\${CLAUDECODE:-}" ] || [ "\${GSTACK_ACTIVE_HOST:-}" = claude ]\`, \`"${root}/bin/gstack-config" get --stored codex_reviews\` fails or is not \`enabled\`/\`unset\`, or \`bun --no-env-file --config=/dev/null -e 'const {resolveClaudeCommand}=await import(process.argv[1]);process.exit(resolveClaudeCommand()?0:1)' "${root}/lib/claude-bin.ts"\` fails, read \`sections/edge-case-audit.md\`)`;
+    return `run \`gstack-review-precision preflight --host codex\` (Claude Code outside voice; read \`sections/edge-case-audit.md\` if \`ready\`/\`unverified\`/fail)`;
   }
-  return `run \`gstack-codex-probe preflight --native-review\` (read \`edge-case-audit.md\` if \`ready\`/\`unverified\` or failed)`;
+  return `run \`gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude\` (\`edge-case-audit.md\` if \`ready\`/\`unverified\`/fail)`;
 }

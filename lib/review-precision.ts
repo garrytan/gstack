@@ -1,8 +1,7 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { addedLines } from './banned-terms';
-import { detectStateMachine } from './state-matrix';
+
 
 export const REVIEW_SKILL_TOKEN_BUDGET = 2_000;
 export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
@@ -847,7 +846,7 @@ export function verifyAndDeduplicateFindings(
 const DOC_EXTENSION_PATH = /\.(?:md|mdx|txt|rst|adoc)$/i;
 const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.[^/]+)?$/i;
 const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sql|json|ya?ml|toml|graphql|proto|wasm)$/i;
-const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|\/sections\/|\/specialists\/|checklist\.md|\.tmpl$)/;
+const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|(?:^|\/)(?:sections|specialists|references)\/|checklist\.md|gate-integrity\.md|greptile-triage\.md|TODOS-format\.md|(?:^|\/)(?:DRIVER|AGENTS|CLAUDE|CREW)\.md(?:\.tmpl)?$|\.tmpl$)/;
 const TEST_CODE_EXT =
   '(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|dart|php|cs|exs?|c|cc|cpp|h|hpp|sh|bash|zsh|vue|svelte|gd|scala|lua)';
 const TEST_FILENAME_CI = new RegExp(
@@ -919,7 +918,86 @@ function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: str
   return { topLevel, baseSha: verified.stdout.trim() };
 }
 
-export function detectStateMachineInDiff(repoRoot: string, diffBase: string): boolean {
+const STATE_MACHINE_NON_CODE_PATH =
+  /(?:^|\/)(?:test|tests|spec|__tests__|fixtures?|docs?)\/|\.(?:test|spec)\.[a-z0-9]+$|_(?:test|spec)\.[a-z0-9]+$|\.(?:md|txt|json|ya?ml|lock)$/i;
+// Mirrors SUBJECT / ACTION / words in lib/state-matrix.ts without pulling review-brief -> scripts/ into lib/ hook bundles.
+const STATE_MACHINE_SUBJECT_WORDS = new Set([
+  'proposal', 'proposals', 'propose', 'proposed', 'hold', 'holds', 'held', 'approval', 'approvals', 'pending',
+]);
+const STATE_MACHINE_ACTION_WORDS = new Set([
+  'accept', 'accepted', 'accepts', 'approve', 'approved', 'approves', 'drop', 'dropped', 'drops',
+  'reject', 'rejected', 'rejects', 'deny', 'denied', 'dismiss', 'dismissed', 'withdraw', 'withdrawn', 'release', 'released',
+]);
+
+function isStateMachineCandidatePath(normPath: string): boolean {
+  return !isDocOnlyPath(normPath) && !isTestPath(normPath) && !STATE_MACHINE_NON_CODE_PATH.test(normPath);
+}
+
+function detectStateMachineLines(files: Map<string, Array<{ line: number; text: string }>>): boolean {
+  let hasSubject = false;
+  let hasAction = false;
+  for (const [file, lines] of files) {
+    if (STATE_MACHINE_NON_CODE_PATH.test(file)) continue;
+    for (const l of lines) {
+      const words = l.text
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .split(/[^A-Za-z0-9]+/)
+        .filter(Boolean)
+        .map((w) => w.toLowerCase());
+      for (const w of words) {
+        if (STATE_MACHINE_SUBJECT_WORDS.has(w)) hasSubject = true;
+        if (STATE_MACHINE_ACTION_WORDS.has(w)) hasAction = true;
+        if (hasSubject && hasAction) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function changedDiffLines(diff: string): Map<string, Array<{ line: number; text: string }>> {
+  const out = new Map<string, Array<{ line: number; text: string }>>();
+  let oldFile = '';
+  let newFile = '';
+  let oldLine = 0;
+  let newLine = 0;
+  for (const raw of diff.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      oldFile = '';
+      newFile = '';
+      continue;
+    }
+    if (raw.startsWith('--- ')) {
+      oldFile = raw.slice(4).replace(/^a\//, '').replace(/\t.*$/, '');
+      if (oldFile === '/dev/null') oldFile = '';
+      continue;
+    }
+    if (raw.startsWith('+++ ')) {
+      newFile = raw.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
+      if (newFile === '/dev/null') newFile = '';
+      continue;
+    }
+    if (raw.startsWith('index ')) continue;
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      continue;
+    }
+    const file = newFile || oldFile;
+    if (!file) continue;
+    if (raw.startsWith('+')) {
+      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: newLine++, text: raw.slice(1) });
+    } else if (raw.startsWith('-')) {
+      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: oldLine++, text: raw.slice(1) });
+    } else if (!raw.startsWith('\\')) {
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+  return out;
+}
+
+export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
   const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
   const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 };
   const diff = spawnSync(
@@ -930,28 +1008,35 @@ export function detectStateMachineInDiff(repoRoot: string, diffBase: string): bo
   if (diff.error || diff.status !== 0) {
     throw new Error(`git diff failed for ${baseSha}`);
   }
-  const files = addedLines(diff.stdout);
+  const files = changedDiffLines(diff.stdout);
   const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], gitOpts);
   if (untracked.error || untracked.status !== 0) {
     throw new Error('git ls-files --others failed');
   }
+  let hasUnscannedCode = false;
   for (const rel of untracked.stdout.split('\0')) {
     if (!rel) continue;
+    const norm = rel.replace(/^\.\//, '').replace(/\\/g, '/');
     const full = path.join(topLevel, rel);
     try {
       const st = fs.lstatSync(full);
-      if (!st.isFile() || st.size > MAX_UNTRACKED_COUNT_BYTES) continue;
+      if (!st.isFile()) continue;
+      if (st.size > MAX_UNTRACKED_COUNT_BYTES) {
+        if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
+        continue;
+      }
       const buf = fs.readFileSync(full);
       if (buf.subarray(0, 1024).includes(0)) continue;
       files.set(
-        rel.replace(/^\.\//, '').replace(/\\/g, '/'),
+        norm,
         buf.toString('utf8').split('\n').map((text, idx) => ({ line: idx + 1, text })),
       );
     } catch {
-      return true;
+      if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
     }
   }
-  return detectStateMachine(files).detected;
+  if (detectStateMachineLines(files)) return 'true';
+  return hasUnscannedCode ? 'unknown' : 'false';
 }
 
 export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
@@ -1143,19 +1228,18 @@ export function detectHighRiskTriggers(
 ): HighRiskSignals {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
   const pureDocs = isPureDocsDiff(paths);
-  const nonDocPaths = paths.filter((p) => !isDocOnlyPath(p));
   const { totalDiffLines, prodDiffLines } = resolveDiffLineSplit(paths, input.diffLines, input.prodDiffLines, input.testDiffLines);
 
-  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || nonDocPaths.some((p) => AUTH_SECURITY_PATH.test(p));
-  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || nonDocPaths.some((p) => MIGRATION_PATH.test(p));
-  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || nonDocPaths.some((p) => API_CONTRACT_PATH.test(p));
-  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || nonDocPaths.some((p) => FRONTEND_DESIGN_PATH.test(p));
-  const hasPerf = nonDocPaths.some((p) => PERFORMANCE_PATH.test(p));
+  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || (!pureDocs && paths.some((p) => AUTH_SECURITY_PATH.test(p)));
+  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || (!pureDocs && paths.some((p) => MIGRATION_PATH.test(p)));
+  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || (!pureDocs && paths.some((p) => API_CONTRACT_PATH.test(p)));
+  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || (!pureDocs && paths.some((p) => FRONTEND_DESIGN_PATH.test(p)));
+  const hasPerf = !pureDocs && paths.some((p) => PERFORMANCE_PATH.test(p));
   const hasDirectStateMachine =
     scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
-    nonDocPaths.some((p) => STATE_MACHINE_PATH.test(p));
+    (!pureDocs && paths.some((p) => STATE_MACHINE_PATH.test(p)));
   const hasMoneyGateConcurrency =
-    nonDocPaths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
+    !pureDocs && paths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
   const hasIntrinsicHighRisk = hasAuth || hasMigrations || hasApi || hasPerf || hasDirectStateMachine || hasMoneyGateConcurrency;
   const exceedsSinglePass = prodDiffLines >= SINGLE_PASS_LINE_LIMIT || totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
   const isLargeDiff = totalDiffLines > 300 && (exceedsSinglePass || hasIntrinsicHighRisk || Boolean(input.deep));
