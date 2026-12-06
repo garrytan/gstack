@@ -15,6 +15,7 @@ import { spawnSync } from "child_process";
 
 import {
   brainSyncStageVerdict,
+  deriveCodeSourceId,
   derivePathOnlyHashLegacyId,
   memoryStageVerdict,
   planHostnameFoldMigration,
@@ -1472,7 +1473,7 @@ process.exit(1);
       for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
     }
   });
-  it.skipIf(process.platform === "win32")("reconciles persisted strategy=code on an existing gstack-code-* pin without replacing the pin", () => {
+  it.skipIf(process.platform === "win32")("reconciles persisted strategy=code on an existing gstack-derived code pin without mutating arbitrary gstack-code-* pins", () => {
     const home = makeTestHome();
     const gstackHome = join(home, ".gstack");
     const repo = mkdtempSync(join(tmpdir(), "gstack-pin-reconcile-repo-"));
@@ -1482,11 +1483,15 @@ process.exit(1);
     mkdirSync(gstackHome, { recursive: true });
     mkdirSync(join(home, ".gbrain"), { recursive: true });
     writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
-    writeFileSync(stateFile, JSON.stringify({
-      sources: [{ id: "gstack-code-upgraded-repo", local_path: repo, federated: true, page_count: 15, strategy: null, archived: false }],
-    }));
     spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
-    writeFileSync(join(repo, ".gbrain-source"), "gstack-code-upgraded-repo\n");
+    const derivedId = deriveCodeSourceId(repo, "");
+    writeFileSync(stateFile, JSON.stringify({
+      sources: [
+        { id: derivedId, local_path: repo, federated: true, page_count: 15, strategy: null, archived: false },
+        { id: "gstack-code-operator-custom", local_path: repo, federated: true, page_count: 15, strategy: null, archived: false },
+      ],
+    }));
+    writeFileSync(join(repo, ".gbrain-source"), `${derivedId}\n`);
     writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
 const fs = require("fs");
 const path = require("path");
@@ -1533,11 +1538,32 @@ process.exit(1);
       const finalSources = JSON.parse(readFileSync(stateFile, "utf-8")).sources;
 
       expect(r.status).toBe(0);
-      expect(commands).toContain("sources set-strategy gstack-code-upgraded-repo code");
+      expect(commands).toContain(`sources set-strategy ${derivedId} code`);
       expect(commands).not.toContain("sources add");
       expect(commands).not.toContain("sources remove");
       expect(finalSources[0].strategy).toBe("code");
-      expect(readFileSync(join(repo, ".gbrain-source"), "utf-8").trim()).toBe("gstack-code-upgraded-repo");
+      expect(readFileSync(join(repo, ".gbrain-source"), "utf-8").trim()).toBe(derivedId);
+
+      // Operator-chosen gstack-code-* pin that does NOT match this repo's derived IDs must NOT be mutated.
+      writeFileSync(commandLog, "");
+      writeFileSync(join(repo, ".gbrain-source"), "gstack-code-operator-custom\n");
+      const r2 = spawnSync("bun", [SCRIPT, "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      expect(r2.status).toBe(0);
+      expect(readFileSync(commandLog, "utf-8")).not.toContain("set-strategy gstack-code-operator-custom");
+      const finalSources2 = JSON.parse(readFileSync(stateFile, "utf-8")).sources;
+      expect(finalSources2[1].strategy).toBeNull();
     } finally {
       for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
     }

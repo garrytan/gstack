@@ -396,11 +396,13 @@ interface OverlapFakeOpts {
   /** Optional advisory stderr emitted on successful `sources add --force` (exit 0). */
   forceAddStderrNotice?: string;
   /** Controls `sources set-strategy` behavior. Default "ok" (real gbrain v0.60.809.0). */
-  setStrategyMode?: "ok" | "unsupported" | "db-error";
+  setStrategyMode?: "ok" | "unsupported" | "db-error" | "subcommand-usage";
   /** Simulate rollback `sources remove` failing (exit 1). */
   removeFail?: boolean;
   /** Simulate another sync populating page_count on the forced row during a failing set-strategy. */
   populateOnSetStrategyFail?: number;
+  /** Simulate a concurrent writer populating pages right before `sources remove` executes (TOCTOU race). */
+  populateOnRemove?: number;
   /** Simulate a concurrent covering source appearing on the second `sources list` call. */
   sourcesAfterFirstList?: OverlapFakeSource[];
 }
@@ -424,6 +426,7 @@ function makeOverlapFakeGbrain(opts: OverlapFakeOpts): FakeGbrainSetup {
   const forceAddNotice = opts.forceAddStderrNotice ?? "";
   const removeFail = opts.removeFail === true;
   const populateOnSetStrategyFail = opts.populateOnSetStrategyFail ?? 0;
+  const populateOnRemove = opts.populateOnRemove ?? 0;
   const sourcesAfterFirstList = opts.sourcesAfterFirstList ?? null;
 
   const fake = `#!${process.execPath}
@@ -504,6 +507,10 @@ if (args[0] === "sources" && args[1] === "set-strategy") {
     process.stderr.write("Error: database is locked\\n");
     process.exit(1);
   }
+  if (mode === "subcommand-usage") {
+    process.stderr.write("Usage: gbrain sources set-strategy <id> <markdown|code|auto>\\n");
+    process.exit(2);
+  }
   const id = args[2];
   const strategy = args[3];
   if (!["markdown", "code", "auto"].includes(strategy)) {
@@ -523,9 +530,24 @@ if (args[0] === "sources" && args[1] === "set-strategy") {
 }
 if (args[0] === "sources" && args[1] === "remove") {
   const id = args[2];
-  if (!args.includes("--confirm-destructive")) {
-    process.stderr.write("To proceed, pass --confirm-destructive\\n");
-    process.exit(1);
+  const row = state.sources.find((s) => s.id === id);
+  const racePages = ${JSON.stringify(populateOnRemove)};
+  if (row && racePages > 0) {
+    row.page_count = racePages;
+    fs.writeFileSync(statePath, JSON.stringify(state));
+  }
+  // Mirrors real gbrain v0.60.809.0 checkDestructiveConfirmation:
+  // --yes alone succeeds when page_count===0, and refuses (exit 5) when pages exist without --confirm-destructive.
+  const hasPages = row && typeof row.page_count === "number" && row.page_count > 0;
+  const hasConfirm = args.includes("--confirm-destructive");
+  const hasYes = args.includes("--yes");
+  if (hasPages && !hasConfirm) {
+    process.stderr.write("This will permanently delete " + row.page_count + " pages. To proceed, pass --confirm-destructive\\n");
+    process.exit(5);
+  }
+  if (!hasYes && !hasConfirm) {
+    process.stderr.write("Refusing to remove without --yes or --confirm-destructive.\\n");
+    process.exit(5);
   }
   if (${JSON.stringify(removeFail)}) {
     process.stderr.write("Error: failed to remove source\\n");
@@ -825,7 +847,8 @@ describe("covering-source & overlapping_path handling", () => {
       const log = readFileSync(fake.logPath, "utf-8");
       expect(log).toContain("sources add gstack-code-svelte-1234 --path /work/svelte --federated --force");
       expect(log).toContain("sources set-strategy gstack-code-svelte-1234 code");
-      expect(log).toContain("sources remove gstack-code-svelte-1234 --yes --confirm-destructive");
+      expect(log).toContain("sources remove gstack-code-svelte-1234 --yes");
+      expect(log).not.toContain("--confirm-destructive");
 
       const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
       expect(finalState.sources).toHaveLength(1);
@@ -1142,10 +1165,91 @@ describe("covering-source & overlapping_path handling", () => {
 
       // Second call is a pure no-op once strategy=code is persisted.
       writeFileSync(fake.logPath, "");
-      expect(ensureCodeSourceStrategy("gstack-code-pinned", fake.env)).toBe("code");
+      expect(ensureCodeSourceStrategy("gstack-code-pinned", fake.env, "/work/pinned")).toBe("code");
       expect(readFileSync(fake.logPath, "utf-8")).not.toContain("set-strategy");
+
+      // Path mismatch prevents mutating a source registered at a different path.
+      expect(ensureCodeSourceStrategy("gstack-code-pinned", fake.env, "/work/other")).toBeUndefined();
     } finally {
       fake.cleanup();
+    }
+  });
+
+  it("omits --confirm-destructive on rollback so gbrain blocks removal if pages arrive in the TOCTOU window", async () => {
+    const defaultContentPath = "/home/user/.gbrain/content/d388d5ef-e4a7-46c0-9e9e-a3450b6e328/default";
+    const fake = makeOverlapFakeGbrain({
+      sources: [{ id: "default", local_path: defaultContentPath, federated: true, page_count: 121, strategy: null }],
+      guard1Error:
+        'Error [overlapping_path]: path "/work/svelte" was already imported into source "default" (121 live page(s): docs/01-intro).\n',
+      setStrategyMode: "db-error",
+      populateOnRemove: 9,
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
+          federated: true,
+          env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => false },
+          removeDecision: { keepStorage: false },
+        }),
+      ).rejects.toThrow(/rollback remove.*also failed.*pass --confirm-destructive/i);
+
+      const log = readFileSync(fake.logPath, "utf-8");
+      expect(log).not.toContain("--confirm-destructive");
+      const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
+      expect(finalState.sources).toHaveLength(2);
+      expect(finalState.sources[1]).toMatchObject({ id: "gstack-code-svelte-1234", page_count: 9 });
+    } finally {
+      fake.cleanup();
+    }
+  });
+
+  it("reuseCoveringSource throws on operational DB errors (and on set-strategy usage errors), warns only on unsupported CLI, and promotes gstack-code-* to code", async () => {
+    const fakeDbErr = makeOverlapFakeGbrain({
+      sources: [{ id: "svelte-docs", local_path: "/work/svelte", page_count: 20, strategy: null }],
+      setStrategyMode: "db-error",
+    });
+    const fakeSubUsage = makeOverlapFakeGbrain({
+      sources: [{ id: "svelte-docs", local_path: "/work/svelte", page_count: 20, strategy: null }],
+      setStrategyMode: "subcommand-usage",
+    });
+    const fakeOldCli = makeOverlapFakeGbrain({
+      sources: [{ id: "svelte-docs", local_path: "/work/svelte", page_count: 20, strategy: null }],
+      setStrategyMode: "unsupported",
+    });
+    const fakeCodeCovering = makeOverlapFakeGbrain({
+      sources: [{ id: "gstack-code-svelte-old", local_path: "/work/svelte", page_count: 20, strategy: null }],
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-svelte-new", "/work/svelte", { federated: true, env: fakeDbErr.env }),
+      ).rejects.toThrow(/database is locked/);
+
+      await expect(
+        ensureSourceRegistered("gstack-code-svelte-new", "/work/svelte", { federated: true, env: fakeSubUsage.env }),
+      ).rejects.toThrow(/Usage: gbrain sources set-strategy/);
+
+      const oldRes = await ensureSourceRegistered("gstack-code-svelte-new", "/work/svelte", {
+        federated: true,
+        env: fakeOldCli.env,
+      });
+      expect(oldRes.reused_covering_source).toBe(true);
+      expect(oldRes.source_id).toBe("svelte-docs");
+      expect(oldRes.strategy).toBeUndefined();
+
+      const codeCovRes = await ensureSourceRegistered("gstack-code-svelte-new", "/work/svelte", {
+        federated: true,
+        env: fakeCodeCovering.env,
+      });
+      expect(codeCovRes.reused_covering_source).toBe(true);
+      expect(codeCovRes.source_id).toBe("gstack-code-svelte-old");
+      expect(codeCovRes.strategy).toBe("code");
+      expect(readFileSync(fakeCodeCovering.logPath, "utf-8")).toContain("sources set-strategy gstack-code-svelte-old code");
+    } finally {
+      fakeDbErr.cleanup();
+      fakeSubUsage.cleanup();
+      fakeOldCli.cleanup();
+      fakeCodeCovering.cleanup();
     }
   });
 });

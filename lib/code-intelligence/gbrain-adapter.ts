@@ -14,7 +14,7 @@
 import { spawnSync } from "child_process";
 import { sha256Hex, writeReceipt } from "../egress-receipt.js";
 import { spawnGbrain, buildGbrainEnv, NEEDS_SHELL_ON_WINDOWS } from "../gbrain-exec";
-import { ensureSourceRegistered, isArchivedSource, listSources, probeSource, readSourceStrategy, sourcePageCount } from "../gbrain-sources";
+import { ensureSourceRegistered, probeSource, sourcePageCount } from "../gbrain-sources";
 import {
   assertCapability,
   assertEgressConsent,
@@ -121,7 +121,6 @@ export class GbrainProvider implements CodeProvider {
     try {
       const result = await ensureSourceRegistered(repo.id, repo.path, {
         federated: true,
-        strategy: "code",
         env: opts.env,
       });
       const effectiveId = result.source_id ?? repo.id;
@@ -148,23 +147,13 @@ export class GbrainProvider implements CodeProvider {
     assertEgressConsent(this, opts);
     this.#receipt("repo-code-index (sent by gbrain subprocess)", opts);
     const timeout = opts.timeout ?? REFRESH_TIMEOUT_MS;
-    // Inspect the source's persisted strategy before syncing. A `code`-strategy
-    // source (e.g. a gstack-code-* source or a Guard 1 forced code-only source
-    // coexisting alongside prior markdown imports in `default`) runs ONLY the
-    // code pass so it never duplicates markdown pages or runs two redundant
-    // code passes. Ordinary sources (`auto`, `markdown`, or older gbrain
-    // binaries without persisted strategy) keep both passes so docs and code
-    // stay indexed.
-    let persistedStrategy: string | null = null;
-    try {
-      const row = listSources(opts.env).find((s) => s.id === source.id && !isArchivedSource(s));
-      if (row) persistedStrategy = readSourceStrategy(row);
-    } catch {
-      // Non-fatal: fall back to the two-pass path below.
-    }
-    if (persistedStrategy !== "code") {
-      this.#assertOk(spawnGbrain(["sync", "--source", source.id], { baseEnv: opts.env, timeout }));
-    }
+    // Two passes, verified end-to-end against real Postgres-backed gbrain 0.42.56:
+    //  1. default sync (markdown strategy) — indexes docs.
+    //  2. `sync --strategy code` — the ACTUAL code-indexing pass. Without it code
+    //     is never indexed (the whole point of a code provider); `code-def` stays
+    //     "not_built" and search only finds incidental doc mentions. `--full`
+    //     forces it past the per-source checkpoint the markdown pass advanced.
+    this.#assertOk(spawnGbrain(["sync", "--source", source.id], { baseEnv: opts.env, timeout }));
     this.#assertOk(spawnGbrain(["sync", "--source", source.id, "--strategy", "code", "--full"], { baseEnv: opts.env, timeout }));
     return this.status(source, opts);
   }

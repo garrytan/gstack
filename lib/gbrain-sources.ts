@@ -301,7 +301,7 @@ function isUnsupportedSetStrategyError(output: string): boolean {
   return (
     /\b(?:unknown|unrecognized|invalid)(?:\s+\w+)?\s+(?:sub)?command\b/i.test(output) ||
     /\bnot a valid (?:sub)?command\b/i.test(output) ||
-    /\busage:\s*gbrain\s+sources\b/i.test(output)
+    /\busage:\s*gbrain\s+sources\s*(?:<|\[|\n|$)/i.test(output)
   );
 }
 
@@ -348,12 +348,17 @@ function reuseCoveringSource(
   if (scope === "exact" && isCodeRegistration) {
     const current = readSourceStrategy(covering);
     if (current === null || current === "markdown") {
-      const set = runSetStrategy(covering.id, "auto", env);
+      const targetStrategy: GbrainSourceStrategy = covering.id.startsWith("gstack-code-") ? "code" : "auto";
+      const set = runSetStrategy(covering.id, targetStrategy, env);
       if (set.ok) {
-        appliedStrategy = "auto";
-      } else {
+        appliedStrategy = targetStrategy;
+      } else if (set.unsupported) {
         console.error(
-          `[gbrain-sources] warning: could not set strategy "auto" on covering source "${covering.id}" (${set.error}); continuing with existing source`,
+          `[gbrain-sources] warning: gbrain CLI does not support set-strategy (${set.error}); continuing with covering source "${covering.id}"`,
+        );
+      } else {
+        throw new Error(
+          `gbrain sources set-strategy ${covering.id} ${targetStrategy} failed while reusing covering source "${covering.id}" (${set.error})`,
         );
       }
     } else if (current === "auto" || current === "code") {
@@ -447,7 +452,10 @@ function rollbackForcedSource(
     );
   }
 
-  const rmInv = gbrainInvocation(["sources", "remove", id, "--yes", "--confirm-destructive", ...decision.extraArgs]);
+  // Omit --confirm-destructive on rollback: gbrain v0.60.809.0+ checkDestructiveConfirmation
+  // allows --yes alone ONLY when pageCount===0 && factCount===0, and refuses (exit 5) if any
+  // concurrent writer populated pages or facts after our listSources pre-check.
+  const rmInv = gbrainInvocation(["sources", "remove", id, "--yes", ...decision.extraArgs]);
   const rm = spawnSync(rmInv.cmd, rmInv.argv, {
     encoding: "utf-8",
     timeout: 30_000,
@@ -559,6 +567,7 @@ function recoverOverlappingSource(
 export function ensureCodeSourceStrategy(
   id: string,
   env?: NodeJS.ProcessEnv,
+  expectedPath?: string,
 ): GbrainSourceStrategy | undefined {
   if (!id.startsWith("gstack-code-")) return undefined;
   let rows: GbrainSourceRow[];
@@ -569,6 +578,7 @@ export function ensureCodeSourceStrategy(
   }
   const row = rows.find((s) => s.id === id && !isArchivedSource(s));
   if (!row) return undefined;
+  if (expectedPath && !samePath(row.local_path ?? undefined, expectedPath)) return undefined;
   const current = readSourceStrategy(row);
   if (current === "code" || current === "auto") return current;
   if (current === null || current === "markdown") {
@@ -631,8 +641,11 @@ export async function ensureSourceRegistered(
       if (existing && (desiredStrategy === "code" || desiredStrategy === "auto")) {
         const current = readSourceStrategy(existing);
         if (current === null || current === "markdown") {
-          // Preserve markdown pages on pre-existing non-gstack-code sources by promoting to "auto".
-          const targetStrategy: GbrainSourceStrategy = id.startsWith("gstack-code-") ? desiredStrategy : "auto";
+          // Preserve markdown pages on populated non-gstack-code sources by promoting to "auto";
+          // honor explicit strategy="code" on gstack-code-* or still-empty sources.
+          const hasPages = typeof existing.page_count === "number" && existing.page_count > 0;
+          const targetStrategy: GbrainSourceStrategy =
+            id.startsWith("gstack-code-") || (desiredStrategy === "code" && !hasPages) ? desiredStrategy : "auto";
           const set = runSetStrategy(id, targetStrategy, env);
           if (set.ok) {
             return { changed: false, state, source_id: id, strategy: targetStrategy };
