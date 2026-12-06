@@ -35,9 +35,7 @@ STACK=""
 [ -f Cargo.toml ] && STACK="\${STACK}rust "
 [ -f pubspec.yaml ] && STACK="\${STACK}dart "
 echo "STACK: \${STACK:-unknown}"
-${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)\nCHANGED_PATHS=$(git diff "$DIFF_BASE" --name-only | paste -sd, -)'}
-DIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_LINES: $DIFF_LINES"
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_LINES: $DIFF_LINES"' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk \'END{print NR}\' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)\n  DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_LINES: $DIFF_LINES"\n  echo "CHANGED_PATHS: $CHANGED_PATHS"\n  [ -x ' + ctx.paths.binDir + '/gstack-review-precision ] && ' + ctx.paths.binDir + '/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
 # Detect test framework
 TEST_FW=""
 { [ -f jest.config.ts ] || [ -f jest.config.js ]; } && TEST_FW="jest"
@@ -46,9 +44,7 @@ TEST_FW=""
 { [ -f pytest.ini ] || [ -f conftest.py ]; } && TEST_FW="pytest"
 [ -f go.mod ] && TEST_FW="go-test"
 [ -f pubspec.yaml ] && TEST_FW="dart-test" && grep -qsE '^ +sdk: *.?flutter' pubspec.yaml && TEST_FW="flutter-test"
-echo "TEST_FW: \${TEST_FW:-unknown}"${isShip ? '' : `
-echo "CHANGED_PATHS: $CHANGED_PATHS"
-[ -x ${ctx.paths.binDir}/gstack-review-precision ] && ${ctx.paths.binDir}/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=\${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=\${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=\${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=\${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=\${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=\${SCOPE_STATE_MACHINE:-unknown}" || true`}
+echo "TEST_FW: \${TEST_FW:-unknown}"
 \`\`\`
 
 ### Read specialist hit rates (adaptive gating)
@@ -80,19 +76,21 @@ Right-size dispatch to concrete risk triggers on the changed files. Use the \`gs
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
+**Small low-risk diff (DIFF_LINES < 100, zero high-risk triggers — single-pass inline mode):** When \`gstack-review-precision select\` reports \`smallLowRisk: true\` (\`reviewMode: "single-pass-inline"\` — i.e., \`DIFF_LINES < 100\`, \`SCOPE_AUTH=false\`, \`SCOPE_MIGRATIONS=false\`, \`SCOPE_API=false\`, \`SCOPE_STATE_MACHINE != true\`, zero auth/security/secret/money/gate/migration/API/state-machine/concurrency/perf hot-path files, and no \`--deep\`, \`--all-specialists\`, or \`--<specialist>\` override), dispatch \`0\` specialists (\`Dispatching 0 specialists: none.\`) and run Step 4.8 edge-case audit inline in the main thread (0 subagent spawns).
+
 **Pure docs diff (DIFF_LINES <= 200):** Dispatch \`0\` specialists (\`Dispatching 0 specialists: none.\`). If \`DIFF_LINES > 200\`, dispatch \`cross-cutting\` only.
 
-**Small/focused diffs (50 <= DIFF_LINES <= 300):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus \`cross-cutting\` per \`DIFF_LINES > 200\`.
+**Focused diffs (50 <= DIFF_LINES <= 300, non-single-pass):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus \`cross-cutting\` per \`DIFF_LINES > 200\`.
 
-1. **Testing** — non-doc code diff \`>= 50\` lines. Read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
+1. **Testing** — non-doc code diff \`>= 100\` lines (or \`>= 50\` lines when a high-risk trigger or \`--deep\` is active, or \`--testing\`). Read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
 2. **Maintainability** — opt-in advisory only (\`--maintainability\` or \`--all-specialists\`; \`blocking: no\`). Read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
 3. **Security** — if SCOPE_AUTH=true or auth/token/session/secret/permission/shell/guard/policy/webhook paths changed (on \`DIFF_LINES > 300\`, also if SCOPE_BACKEND=true). Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
 4. **Performance** — only if query/cache/pool/worker/queue/stream/database/repository/store/loader/search/perf hot-path files changed (not generic SCOPE_BACKEND or SCOPE_FRONTEND). Read \`${ctx.paths.skillRoot}/review/specialists/performance.md\`
 5. **Data Migration** — if SCOPE_MIGRATIONS=true or migration/schema/SQL paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/data-migration.md\`
 6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
-7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed. Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
+7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed on non-single-pass diffs (\`>= 100\` lines, high-risk, or \`--design\`/\`--deep\`). Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
 8. **Simplification** — advisory-only (\`blocking: no\`): only if non-doc code \`DIFF_LINES > 300\` (or \`--simplification\`). Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.`}
+9. **State Machines** — if \`SCOPE_STATE_MACHINE=true\` or state-machine/transition/workflow paths changed (on \`DIFF_LINES > 300\`, also if \`SCOPE_STATE_MACHINE=unknown\`; on \`DIFF_LINES <= 300\`, \`unknown\` alone does NOT dispatch State Machines unless \`--state-machines\` or \`--all-specialists\` is passed): read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.`}
 
 ### Adaptive gating
 
@@ -310,7 +308,7 @@ Core shared-code savings never enter this footer; explain any overlap once in th
 #### 7. Save specialist activity
 
 Compile a \`specialists\` object for ${persistRef}.
-${isShip ? 'For each specialist' : 'For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. Otherwise record each considered specialist'} (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, ${isShip ? 'red-team' : 'cross-cutting'}):
+${isShip ? 'For each specialist' : 'For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. For single-pass-inline small low-risk diffs (< 100 lines), keep `specialists: {}`. Otherwise record each considered specialist'} (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, ${isShip ? 'red-team' : 'cross-cutting'}):
 - If dispatched: \`{"dispatched": true, "findings": N, "critical": N, "informational": N}\`
 - If skipped by scope: \`{"dispatched": false, "reason": "scope"}\`
 - If skipped by gating: \`{"dispatched": false, "reason": "gated"}\`

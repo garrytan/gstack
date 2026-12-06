@@ -510,4 +510,27 @@ describe('the Stop hook on Codex', () => {
     expect(unmet.status).toBe(1);
     expect(unmet.stdout).toContain('missing review-report');
   });
+
+  test('Codex small low-risk diff satisfies edge-case-audit inline without spawn_agent, while high-risk still requires spawn_agent', () => {
+    const meta = lines('exec-read-met.jsonl')[0];
+    const codexRollout = (changedPath: string, diffLines: number, assistantText: string) => parseTranscript([
+      meta,
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'review my changes' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'cat ~/.codex/skills/gstack-review/SKILL.md' }) } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'loaded' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: JSON.stringify({ cmd: 'git diff --numstat' }) } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: `SCOPE_AUTH=false\nDIFF_SIZE: ${diffLines}\nDIFF_LINES: ${diffLines}\nCHANGED_PATHS: ${changedPath}` } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: assistantText }] } }),
+    ].join('\n'));
+
+    const reviewContract = realReview(rollout('exec-read-met.jsonl'));
+    const inlineOk = status(codexRollout('src/utils/slug.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
+    expect(inlineOk).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
+
+    const highRiskNeedsSpawn = status(codexRollout('src/auth/jwt.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
+    expect(highRiskNeedsSpawn).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'met' });
+
+    const largeNeedsSpawn = status(codexRollout('src/utils/slug.ts', 120, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
+    expect(largeNeedsSpawn).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'met' });
+  });
 });

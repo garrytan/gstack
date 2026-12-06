@@ -69,6 +69,14 @@ describe('gstack-state-matrix detect', () => {
     expect(words('acceptProposal(takes_deactivate) holdPending')).toEqual(['accept', 'proposal', 'takes', 'deactivate', 'hold', 'pending']);
     expect(detectStateMachine(new Map([['src/a.ts', [{ line: 1, text: 'const proposal = load();' }]]])).detected).toBe(false);
   });
+
+  test('falls back to local base branch when origin/<base> is absent in an offline repo', () => {
+    const r = repo();
+    r.git('remote', 'remove', 'origin');
+    const d = run(r.work, ['detect', '--base', 'main']);
+    expect(d.status).toBe(EXIT.ok);
+    expect(d.out.split('\n')[0]).toBe('SCOPE_STATE_MACHINE=true');
+  });
 });
 
 describe('gstack-state-matrix outfile', () => {

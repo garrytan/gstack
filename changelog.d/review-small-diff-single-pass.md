@@ -1,0 +1,1 @@
+- `/review`: run small low-risk diffs under 100 lines in a single inline pass (zero specialist or edge-case-audit subagent fan-out) and stop spawning the State Machines specialist on `SCOPE_STATE_MACHINE=unknown` for diffs up to 300 lines, while preserving full multi-subagent review on diffs of 100+ lines, high-risk paths, or `--deep` overrides.

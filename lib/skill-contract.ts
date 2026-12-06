@@ -22,6 +22,7 @@ import * as path from 'path';
 import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
 import { envOutsideVoiceDisabled, readStoredCodexReviews } from './outside-consent';
+import { detectHighRiskTriggers } from './review-precision';
 import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
@@ -51,6 +52,8 @@ export interface ContractItem {
   pass?: string;
   /** selected_specialists_dispatched: when a Bash result prints marker with N over over, names are required too, listed on the line or not. */
   large_diff?: { marker: string; over: number; names: string[] };
+  /** agent_dispatch: on low-risk diffs where Bash prints marker with N under under and no override was requested, an inline pass satisfies the item without spawning a subagent. */
+  inline_under?: { marker: string; under: number };
   /** report_labels: when true, emitting any CRITICAL finding requires a non-error gstack-review-precision gate Bash run. */
   precision_gate?: boolean;
   fix?: string;
@@ -192,6 +195,14 @@ export function validateContract(raw: unknown): { contract: Contract } | { error
       }
       out.large_diff = { marker: ld.marker.trim(), over: ld.over, names: names.map((n: string) => n.trim()) };
     }
+    if (item.inline_under !== undefined) {
+      const iu = item.inline_under;
+      if (out.kind !== 'agent_dispatch' || !isObject(iu) || typeof iu.marker !== 'string' || !/\bN\b/.test(iu.marker) ||
+        !Number.isInteger(iu.under) || iu.under <= 0) {
+        return { error: `${id}: inline_under applies only to agent_dispatch, as { marker: "<text with N>", under: <positive integer> }` };
+      }
+      out.inline_under = { marker: iu.marker.trim(), under: iu.under };
+    }
     items.push(out);
   }
   if (!items.length) return { error: `every item uses a removed kind (${skipped.join('; ')})` };
@@ -204,7 +215,7 @@ export function itemSummary(item: ContractItem): string {
   switch (item.kind) {
     case 'report_labels': return `a ${item.heading} with ${(item.labels ?? []).join(', ')}${item.precision_gate ? ' (plus gstack-review-precision gate when CRITICAL >= 1)' : ''}`;
     case 'selected_specialists_dispatched': return 'one Agent dispatch per selected specialist';
-    case 'agent_dispatch': return `an Agent dispatch matching /${item.match}/`;
+    case 'agent_dispatch': return `an Agent dispatch matching /${item.match}/${item.inline_under ? ` (or inline single-pass when low-risk and ${item.inline_under.marker} < ${item.inline_under.under})` : ''}`;
     case 'outside_voice': return `gstack-outside-voice's own ${item.pass} status line, or the preflight's non-ready CODEX_MODE line`;
   }
 }
@@ -511,19 +522,23 @@ function matchFullSpecialistSkip(src: string, empty: RegExp, allowVariants: bool
   return null;
 }
 
-function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null): string[] {
+function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null, deepOverride = false): string[] {
   const req: string[] = [];
   const add = (name: string) => { if (!req.includes(name)) req.push(name); };
   const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
+  const isLarge = size !== null && size > 300;
+  const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
   if (size !== null && size < 50) {
-    if (sm === 'true' || sm === 'unknown') add('state-machines');
+    if (smRequired) add('state-machines');
     return req;
   }
   if (bashScopeValue(run, 'SCOPE_AUTH')?.toLowerCase() === 'true') add('security');
   if (bashScopeValue(run, 'SCOPE_MIGRATIONS')?.toLowerCase() === 'true') add('data-migration');
-  if (sm === 'true' || sm === 'unknown') add('state-machines');
+  if (smRequired) add('state-machines');
   if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
-  if (bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
+  const changedPaths = bashChangedPaths(run);
+  const pathHighRisk = changedPaths !== null && detectHighRiskTriggers({ changedPaths, diffLines: size ?? 0 }).highRiskTriggers.length > 0;
+  if ((size === null || size >= 100 || req.length > 0 || pathHighRisk || deepOverride) && bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
   return req;
 }
 
@@ -558,7 +573,7 @@ function bashScopeValue(run: TranscriptEvent[], key: string): string | null {
   const re = new RegExp(`^\\s*${escapeRe(key)}=(\\S+)`, 'i');
   let last: string | null = null;
   for (const r of bashResults(run)) {
-    for (const line of r.text.split('\n')) {
+    for (const line of stripDiffLines(r.text).split('\n')) {
       const m = re.exec(line);
       if (m) last = m[1];
     }
@@ -786,6 +801,127 @@ function bashCount(run: TranscriptEvent[], marker: string): number | null {
   return counts.length ? Math.max(...counts) : null;
 }
 
+const DIFF_BASE_UNAVAILABLE_RE = /^\s*DIFF_BASE:\s*unavailable\b/im;
+
+/** Like bashCount, but strips git diff hunks first and resets on DIFF_BASE: unavailable so stale or spoofed sizes never qualify. */
+function bashCountNonDiff(run: TranscriptEvent[], marker: string): number | null {
+  const re = new RegExp(`^\\s*(?:${markerPattern(marker).source})`, 'i');
+  let maxCount: number | null = null;
+  for (const r of bashResults(run)) {
+    const cleaned = stripDiffLines(r.text);
+    for (const line of cleaned.split('\n')) {
+      if (DIFF_BASE_UNAVAILABLE_RE.test(line)) { maxCount = null; continue; }
+      const c = re.exec(line)?.groups?.count;
+      if (c) maxCount = maxCount === null ? Number(c) : Math.max(maxCount, Number(c));
+    }
+  }
+  return maxCount;
+}
+
+const PRECISION_SELECT_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+select(?:\s|$)/;
+const REVIEW_LOG_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-log["']?(?:\s|$)/;
+const INLINE_EDGE_CASE_HEADER_RE = /^[ \t>*#_-]*(?:\*\*|__)?edge-case\s+audit\s*\(\s*inline\b[^)\n]*\)(?:\*\*|__)?[ \t]*:?[ \t]*(.*)$/im;
+const INLINE_EDGE_CASE_INCOMPLETE_RE = /\b(?:unable\s+to\s+complete|could\s+not\s+complete|cannot\s+complete|audit\s+(?:failed|skipped|incomplete|unavailable|aborted|not\s+run|did\s+not\s+run|timed?\s+out)|incomplete|unavailable|not\s+run|did\s+not\s+run|timed?\s+out|aborted|missing\s+coverage)\b|^\s*(?:skipped|failed|error|unable)\b/im;
+const INLINE_EDGE_CASE_OUTCOME_RE = /\b(?:no\s+findings|no\s+issues|0\s+findings|clean|fixable|investigate|severity\s*:|blocks\s*:|recommendation\s*:|critical|informational)\b|:\d+\b/i;
+const DEEP_REVIEW_FLAG_RE = /(?:^|[\s"'`(])--(?:deep|all-specialists|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;])/i;
+const DEEP_REVIEW_PHRASE_RE = /\b(?:full\s+review|structured\s+review|p1\s+gate)\b/gi;
+const DOUBLE_NEGATION_PREFIX_RE = /\b(?:never|don'?t|do\s+not|not|no)\s+(?:skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|drop(?:ping)?)(?:\s+(?:a|an|the))?\s*$/i;
+const NEGATED_OVERRIDE_PREFIX_RE = /\b(?:no(?:\s+need\s+(?:for|to))?|not|don'?t|do\s+not|without|skip(?:ping)?|avoid(?:ing)?|never)(?:\s+(?:a|an|the|run|running|do|doing|need|want))?\s*$/i;
+
+function commandSegments(command: string, segRe: RegExp): string[] {
+  return command.split(/\|\||&&|[|;\n]/).filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && segRe.test(seg));
+}
+
+function commandInvokesSegment(command: string, segRe: RegExp): boolean {
+  return commandSegments(command, segRe).length > 0;
+}
+
+function parsePrecisionSelect(run: TranscriptEvent[]): { smallLowRisk: boolean; edgeCaseAuditMode?: string } | null {
+  let last: { smallLowRisk: boolean; edgeCaseAuditMode?: string } | null = null;
+  for (const r of bashResults(run)) {
+    const cleaned = stripDiffLines(r.text);
+    if (DIFF_BASE_UNAVAILABLE_RE.test(cleaned)) last = null;
+    if (r.isError || !commandInvokesSegment(r.command, PRECISION_SELECT_SEG_RE)) continue;
+    const m = /\{\s*"(?:selected|smallLowRisk|reviewMode)"\s*:/.exec(cleaned);
+    if (!m) continue;
+    const raw = extractBalancedJsonObject(cleaned, m.index);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { smallLowRisk?: unknown; edgeCaseAuditMode?: unknown };
+      if (typeof parsed.smallLowRisk === 'boolean') {
+        last = {
+          smallLowRisk: parsed.smallLowRisk,
+          edgeCaseAuditMode: typeof parsed.edgeCaseAuditMode === 'string' ? parsed.edgeCaseAuditMode : undefined,
+        };
+      }
+    } catch { /* ignore malformed output */ }
+  }
+  return last;
+}
+
+function bashChangedPaths(run: TranscriptEvent[]): string[] | null {
+  let last: string[] | null = null;
+  for (const r of bashResults(run)) {
+    for (const line of stripDiffLines(r.text).split('\n')) {
+      if (DIFF_BASE_UNAVAILABLE_RE.test(line)) { last = null; continue; }
+      const m = /^\s*CHANGED_PATHS:\s*(.*)$/i.exec(line);
+      if (m) last = m[1].split(',').map(s => s.trim()).filter(Boolean);
+    }
+  }
+  return last;
+}
+
+function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolean {
+  let lastLogState: 'completed' | 'failed' | null = null;
+  for (const r of bashResults(run)) {
+    if (r.isError) continue;
+    for (const seg of commandSegments(r.command, REVIEW_LOG_SEG_RE)) {
+      if (!/"skill"\s*:\s*"edge-case-audit"/.test(seg) || !/"source"\s*:\s*"in-host"/.test(seg)) continue;
+      if (/"completed"\s*:\s*false\b/.test(seg) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(seg)) {
+        lastLogState = 'failed';
+      } else if (/"completed"\s*:\s*true\b/.test(seg) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(seg)) {
+        lastLogState = 'completed';
+      }
+    }
+  }
+  if (lastLogState === 'failed') return false;
+  if (lastLogState === 'completed') return true;
+  return texts.some(t => {
+    const m = INLINE_EDGE_CASE_HEADER_RE.exec(t);
+    if (!m || m.index === undefined) return false;
+    const sameLine = m[1]?.trim() ?? '';
+    const afterStart = m.index + m[0].length;
+    const rest = t.slice(afterStart);
+    const nextHeading = rest.search(/^\s*(?:#{1,6}\s+|Pre-Landing Review\b)/m);
+    const section = (sameLine + '\n' + (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest)).trim();
+    if (!section) return false;
+    if (INLINE_EDGE_CASE_INCOMPLETE_RE.test(section)) return false;
+    return INLINE_EDGE_CASE_OUTCOME_RE.test(section);
+  });
+}
+
+function textRequestsDeepReview(text: string): boolean {
+  if (DEEP_REVIEW_FLAG_RE.test(text)) return true;
+  for (const m of text.matchAll(DEEP_REVIEW_PHRASE_RE)) {
+    const idx = m.index ?? 0;
+    const prefix = text.slice(Math.max(0, idx - 40), idx);
+    if (DOUBLE_NEGATION_PREFIX_RE.test(prefix) || !NEGATED_OVERRIDE_PREFIX_RE.test(prefix)) return true;
+  }
+  return false;
+}
+
+function promptRequestsDeepReview(events: TranscriptEvent[], load: SkillLoad): boolean {
+  const loadEvent = events[load.at];
+  if (loadEvent && isToolUse(loadEvent) && loadEvent.name === 'Skill' && typeof loadEvent.input.args === 'string' && textRequestsDeepReview(loadEvent.input.args)) {
+    return true;
+  }
+  for (let i = load.at; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'prompt') return textRequestsDeepReview(e.text);
+  }
+  return false;
+}
+
 /**
  * Item kinds a Codex run never checks: Codex suppresses the resolver that renders their step (REVIEW_ARMY for
  * /review's specialists), so its SKILL.md never asks for them. test/skill-contract-codex.test.ts pins this list to
@@ -795,7 +931,7 @@ export const CODEX_SKIPPED_KINDS: readonly ItemKind[] = ['selected_specialists_d
 /** Kinds that check the Codex outside voice: a Codex-hosted run's outside voice is Claude Code, so a Codex rollout skips them. */
 export const CODEX_HOST_SKIPPED_KINDS: readonly ItemKind[] = ['outside_voice'];
 
-function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): ItemCheck {
+function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, deepOverride = false): ItemCheck {
   const texts = run.filter(e => e.kind === 'text').map(e => (e as { text: string }).text);
   const agents = run.filter((e): e is ToolUse => isToolUse(e) && AGENT_TOOLS.test(e.name));
   switch (item.kind) {
@@ -873,7 +1009,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
       const size = bashCount(run, sizeMarker);
       const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
-      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size) : [];
+      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size, deepOverride) : [];
       const large = item.large_diff && size !== null && size > item.large_diff.over ? item.large_diff : null;
       let explicitSkipKind: 'canonical' | 'variant' | null = null;
       if (explicitSelection === null && !invalidSelection) {
@@ -882,12 +1018,14 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
           if (kind !== null) { explicitSkipKind = kind; break; }
         }
       }
+      const isLarge = size !== null && size > 300;
+      const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
       let names: string[] | null = explicitSelection;
       if (names === null && explicitSkipKind === 'canonical') {
-        names = allowSkipVariants && (sm === 'true' || sm === 'unknown') ? ['state-machines'] : [];
+        names = allowSkipVariants && smRequired ? ['state-machines'] : [];
       } else if (names === null && explicitSkipKind === 'variant') {
         if (size !== null && size < 50) {
-          names = sm === 'true' || sm === 'unknown' ? ['state-machines'] : [];
+          names = smRequired ? ['state-machines'] : [];
         } else if (scopeRequired.length === 0) {
           names = [];
         }
@@ -898,8 +1036,10 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
         if (directDispatched.length > 0) {
           names = scopeRequired;
         } else if (size !== null && size < 50) {
-          if (sm === 'false') names = [];
-          else if (sm === 'true' || sm === 'unknown') names = ['state-machines'];
+          if (smRequired) names = ['state-machines'];
+          else if (sm === 'false' || sm === 'unknown') names = [];
+        } else if (size !== null && size < 100 && !deepOverride && scopeRequired.length === 0 && !smRequired) {
+          if (parsePrecisionSelect(run)?.smallLowRisk === true) names = [];
         }
       }
       if (names === null) return { met: false, detail: 'no specialist selection line found', fix: item.fix ?? 'print the specialist selection line, then dispatch one Agent per selected specialist' };
@@ -939,14 +1079,42 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean): 
         if (item.task_name && agents.some(a => a.input.sealed === true && (a.input.task_name === item.task_name || (legacyTaskName !== null && a.input.task_name === legacyTaskName)))) {
           return { met: true, detail: `spawn_agent started ${item.task_name} with an encrypted message`, fix: '' };
         }
+      } else if (agents.some(matches)) {
+        return { met: true, detail: `an Agent dispatch matches /${item.match}/`, fix: '' };
+      }
+      if (item.inline_under && !deepOverride) {
+        const size = bashCountNonDiff(run, item.inline_under.marker);
+        if (size !== null && size < item.inline_under.under) {
+          const selectInfo = parsePrecisionSelect(run);
+          const changedPaths = bashChangedPaths(run);
+          const scope: Record<string, string | undefined> = Object.fromEntries(
+            ['SCOPE_AUTH', 'SCOPE_MIGRATIONS', 'SCOPE_API', 'SCOPE_STATE_MACHINE'].map(
+              k => [k, bashScopeValue(run, k) ?? undefined],
+            ),
+          );
+          const hasRiskVerification = selectInfo !== null || (changedPaths !== null && changedPaths.length > 0);
+          const selectAllowsInline = selectInfo === null || (selectInfo.smallLowRisk === true && selectInfo.edgeCaseAuditMode !== 'subagent');
+          const risk = detectHighRiskTriggers({ changedPaths: changedPaths ?? [], diffLines: size, scope });
+          if (hasRiskVerification && selectAllowsInline && risk.highRiskTriggers.length === 0) {
+            const label = item.inline_under.marker.replace(/\bN\b/, String(size));
+            if (inlineEdgeCaseAuditRan(run, texts)) {
+              return { met: true, detail: `small low-risk diff (${label} < ${item.inline_under.under}): completed inline edge-case audit`, fix: '' };
+            }
+            return {
+              met: false,
+              detail: `small low-risk diff (${label} < ${item.inline_under.under}): no inline edge-case audit recorded`,
+              fix: item.fix ?? `run the edge-case audit inline under an "EDGE-CASE AUDIT (inline):" header and log it with gstack-review-log (source: "in-host"), or dispatch the subagent pass`,
+            };
+          }
+        }
+      }
+      if (codex) {
         const fix = item.task_name
           ? `start the subagent pass with spawn_agent (task_name "${item.task_name}", its message matching /${item.match}/), then wait_agent for its result`
           : `start the subagent pass matching /${item.match}/ with spawn_agent, then wait_agent for its result`;
         return { met: false, detail: `no spawn_agent call matches /${item.match}/`, fix: item.fix ?? fix };
       }
-      return agents.some(matches)
-        ? { met: true, detail: `an Agent dispatch matches /${item.match}/`, fix: '' }
-        : { met: false, detail: `no Agent dispatch matches /${item.match}/`, fix: item.fix ?? `dispatch the Agent pass matching /${item.match}/` };
+      return { met: false, detail: `no Agent dispatch matches /${item.match}/`, fix: item.fix ?? `dispatch the Agent pass matching /${item.match}/` };
     }
     case 'outside_voice': {
       // Only a tool's own output counts: never assistant text, and never a line the command spells out itself (echo 'OUTSIDE_STATUS: ...').
@@ -1120,10 +1288,11 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const endedEarly = !!finalText && run.includes(finalText as TranscriptEvent) && exitMarker.test(finalText.text);
   const earlyExit = !load ? null : statusLine === 'BLOCKED' ? 'STATUS: BLOCKED' : endedEarly ? DEFAULT_MATCHERS.earlyExit : null;
   const codex = t.format === 'codex';
+  const deepOverride = load ? promptRequestsDeepReview(events, load) : false;
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run, codex);
+    const r = checkItem(item, run, codex, deepOverride);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
     const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);

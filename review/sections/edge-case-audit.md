@@ -7,9 +7,20 @@ Every diff gets the Claude edge-case audit pass and, whenever its preflight is r
 **Detect diff size:**
 
 ```bash
-DIFF_BASE=$(git merge-base origin/<base> HEAD)
-DIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_SIZE: $DIFF_TOTAL"
+[ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true
+source <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true
+DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)
+if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
+  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)
+  CHANGED_PATHS=$(printf '%s\n%s\n' "$_DIFF_NAMES" "$_UNTRACKED" | awk 'NF && !seen[$0]++' | paste -sd, -)
+  _TRACKED_LINES=$(printf '%s\n' "$_DIFF_STAT" | awk '{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}')
+  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk 'END{print NR}' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)
+  DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))
+  echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"
+  [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_TOTAL" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true
+else
+  echo "DIFF_BASE: unavailable"
+fi
 ```
 
 **Detect the Codex master switch + tool availability:**
@@ -60,7 +71,7 @@ echo "CODEX_MODE: $_CODEX_MODE"
 ```
 
 Branch on the echoed `CODEX_MODE`:
-- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
+- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit below STILL runs (inline in the main thread on small low-risk diffs under 100 lines, otherwise as a subagent). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
 - **`helper_unavailable`** — the probe is missing or not executable; relay the line above (cause and fix). Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`not_installed`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: `npm install -g @openai/codex`." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`under_codex`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
@@ -73,13 +84,17 @@ Branch on the echoed `CODEX_MODE`:
 
 `CODEX_MODE: disabled` means skip the Codex passes ONLY.
 `ready` and `unverified` run them; every other mode skips them with the printed reason.
-The Claude edge-case audit subagent always runs.
+The Claude edge-case audit always runs: inline in the main thread (0 subagents) on small low-risk diffs (`DIFF_TOTAL < 100` and `edgeCaseAuditMode: "inline"`), or as a fresh subagent on diffs `>= 100` lines, high-risk diffs, or overrides.
 
 **User override:** If the user explicitly requested "full review", "structured review", or "P1 gate", also run the Codex structured review regardless of diff size (still requires `CODEX_MODE: ready` (or `unverified`)).
 
 ---
 
-### Claude edge-case audit subagent (always runs)
+### Claude edge-case audit (inline on small low-risk diffs; subagent otherwise)
+
+**Inline single-pass mode (small low-risk diffs: `DIFF_TOTAL < 100` and `gstack-review-precision select` reported `edgeCaseAuditMode: "inline"` with no override):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
+
+**Subagent mode (diff `>= 100` lines, any high-risk trigger, or any `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" override):**
 
 Before dispatch, run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit`
 and save the returned token for this native attempt. Do the same before each outside
@@ -235,7 +250,7 @@ EDGE-CASE AUDIT SYNTHESIS (always-on, N lines):
 ════════════════════════════════════════════════════════════
   High confidence (found by multiple sources): [findings agreed on by >1 pass]
   Unique to the parent checklist/specialists: [from earlier steps]
-  Unique to Claude edge-case audit: [from subagent]
+  Unique to Claude edge-case audit: [from subagent or inline pass]
   Unique to Codex: [from completed outside audit or structured review]
   Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  Claude edge-case audit ✓/✗  Codex ✓/✗
 ════════════════════════════════════════════════════════════
