@@ -882,7 +882,7 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
     if (r.isError) continue;
     const selectSegs = commandSegments(r.command, PRECISION_SELECT_SEG_RE);
     if (!selectSegs.length) continue;
-    const repoBacked = selectSegs.some(seg => /(?:^|\s)--diff-base(?:=\S+|\s+\S+)/.test(seg));
+    const repoBacked = selectSegs.every(seg => /(?:^|\s)--diff-base(?:=\S+|\s+\S+)/.test(seg));
     const m = /\{\s*"(?:selected|smallLowRisk|reviewMode)"\s*:/.exec(cleaned);
     if (!m) continue;
     const raw = extractBalancedJsonObject(cleaned, m.index);
@@ -1097,7 +1097,8 @@ function stripShellHeredocs(stripped: string): { code: string; heredocs: ShellHe
       if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
       if (ch === '\\') { escaped = true; continue; }
       if (ch === "'" || ch === '"') { quote = ch; continue; }
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      if (ch === '<' && line[i + 1] === '<') {
+        if (line[i + 2] === '<') { i += 2; continue; }
         let j = i + 2;
         let stripTabs = false;
         if (line[j] === '-') { stripTabs = true; j++; }
@@ -1430,21 +1431,25 @@ function guardMatchesMode(
     case 'disabled': {
       if (polarity !== 'positive') return false;
       if (/\$\{[^}]*:?[-=][^}]*(?:disabled|unreadable)/i.test(c)) return false;
-      const literalEq = /(?:==?\s*["']?(?:disabled|unreadable)["']?|["']?(?:disabled|unreadable)["']?\s*==?)/.test(c) && !/!=\s*["']?(?:disabled|unreadable)["']?/.test(c);
+      const disjuncts = splitTopLevelOr(c);
+      if (!disjuncts.length || disjuncts.some(p => /\s-o\s/.test(p))) return false;
       const fromConfig = /gstack-config\b[^\n]*\bcodex_reviews\b/.test(c) || /gstack-config\b[^\n]*\bcodex_reviews\b/.test(priorCommand);
+      const literalEqRe = /(?:(?<!!)==?\s*["']?(?:disabled|unreadable)["']?|["']?(?:disabled|unreadable)["']?\s*(?<!!)==?)/;
       const noVoiceRef = '(?:\\$GSTACK_NO_VOICE(?=$|[\\s"\'\\]])|\\$\\{GSTACK_NO_VOICE(?::-)?\\})';
-      const noVoiceOn = new RegExp(
+      const noVoiceOnRe = new RegExp(
         '(?:["\']?' + noVoiceRef + '["\']?\\s*(?<!!)==?\\s*["\']?(?:1|true)["\']?|["\']?(?:1|true)["\']?\\s*(?<!!)==?\\s*["\']?' + noVoiceRef + '["\']?)(?=$|[\\s\\];&|])',
-      ).test(c);
-      return (fromConfig && literalEq) || noVoiceOn;
+      );
+      return disjuncts.every(part => (fromConfig && literalEqRe.test(part) && !/!=\s*["']?(?:disabled|unreadable)["']?/.test(part)) || noVoiceOnRe.test(part));
     }
     case 'under_codex': {
       if (polarity !== 'positive') return false;
+      const disjuncts = splitTopLevelOr(c);
+      if (!disjuncts.length || disjuncts.some(p => /\s-o\s/.test(p))) return false;
       const harnessRef = '(?:\\$(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?=$|[\\s"\'\\]])|\\$\\{(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?\\})';
       const hostRef = '(?:\\$GSTACK_ACTIVE_HOST(?=$|[\\s"\'\\]])|\\$\\{GSTACK_ACTIVE_HOST(?::-)?\\})';
-      const nonEmptyHarness = new RegExp('(?:\\[|\\btest)\\s+(?:-n\\s+["\']?' + harnessRef + '["\']?(?=$|[\\s\\];&|])|["\']?' + harnessRef + '["\']?\\s*!=\\s*(?:""|\'\'))').test(c);
-      const activeCodex = new RegExp('(?:\\[|\\btest)\\s+["\']?' + hostRef + '["\']?\\s*==?\\s*["\']?codex["\']?').test(c);
-      return nonEmptyHarness || activeCodex;
+      const nonEmptyHarnessRe = new RegExp('(?:\\[|\\btest)\\s+(?:-n\\s+["\']?' + harnessRef + '["\']?(?=$|[\\s\\];&|])|["\']?' + harnessRef + '["\']?\\s*!=\\s*(?:""|\'\'))');
+      const activeCodexRe = new RegExp('(?:\\[|\\btest)\\s+["\']?' + hostRef + '["\']?\\s*(?<!!)==?\\s*["\']?codex["\']?');
+      return disjuncts.every(part => nonEmptyHarnessRe.test(part) || activeCodexRe.test(part));
     }
     case 'helper_unavailable': {
       const mentionsProbe = c.includes('gstack-codex-probe') || [...probeVars].some(v => c.includes('$' + v) || c.includes('${' + v + '}')) || /_gstack_helper_error/.test(c);
@@ -1954,6 +1959,8 @@ function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp
   const ctx = scanShellGuardAt(stripped, seg.start);
   if (ctx.frames.length > 0) return false;
   if (ctx.prevOp === '||') return false;
+  const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
+  if (/(?:^|[\s;(&|\n])(?:exit|return)(?=$|[\s;)\n&|])/.test(beforeUnquoted)) return false;
   const after = stripped.slice(seg.end).trimStart();
   if (after.startsWith('||')) return false;
   const nextIsListSep = after.startsWith(';') || stripped.slice(seg.end).search(/^[^\S\n]*\n/) === 0;
@@ -1961,7 +1968,6 @@ function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp
     const restAfterSep = after.replace(/^[;\n\s]+/, '');
     if (restAfterSep.length > 0) {
       if (ctx.prevOp === '&&') return false;
-      const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
       const setMatches = [...beforeUnquoted.matchAll(/(?:^|[\s;(&|\n])set\s+(?:(-[A-Za-z]*e[A-Za-z]*|-o\s+errexit)|(\+[A-Za-z]*e[A-Za-z]*|\+o\s+errexit))(?=[\s;\n]|$)/g)];
       const lastSet = setMatches[setMatches.length - 1];
       if (!lastSet?.[1]) return false;
@@ -1978,13 +1984,13 @@ function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp
 }
 
 const GATE_DIFF_CMD_TOKEN_RE = /(?:^|\/)gstack-gate-diff$/;
-const GATE_HUNK_LINE_RE = /^\[([^\]]+)\]\s+\S+\s+\S+\s+@@/;
+const GATE_HUNK_LINE_RE = /^\[([^\]]+)\]\s+\S+\s+.+\s+@@/;
 
 type GateDiffSummary =
   | { kind: 'clean' }
   | { kind: 'unavailable' }
   | { kind: 'partial'; inspected: number; eligible: number; unread: number }
-  | { kind: 'gate_edits_present'; eligibleCount: number; inspectedIds: Set<string> };
+  | { kind: 'gate_edits_present'; eligibleCount: number; inspectedCount: number; inspectedIds: Set<string> };
 
 function segmentInvokesOrAssignsCmd(rawSeg: string, cmdTokenRe: RegExp, argRe?: RegExp): boolean {
   let s = rawSeg.trim();
@@ -2003,6 +2009,7 @@ function gateDiffState(run: TranscriptEvent[]): GateDiffSummary {
     const code = stripShellHeredocs(stripShellComments(r.command)).code;
     const invokesGateDiff = splitShellSegments(code).some(seg => segmentInvokesOrAssignsCmd(seg, GATE_DIFF_CMD_TOKEN_RE));
     if (!invokesGateDiff) continue;
+    const isJsonlFormat = /--format(?:=|\s+)jsonl(?:\s|$)/.test(code);
     let sawLine = false;
     let sawError = false;
     const inspectedIds = new Set<string>();
@@ -2027,7 +2034,7 @@ function gateDiffState(run: TranscriptEvent[]): GateDiffSummary {
       } else if (summaryMatch && !r.isError) {
         const hunkM = GATE_HUNK_LINE_RE.exec(line.trim());
         if (hunkM?.[1]) inspectedIds.add(hunkM[1].trim());
-        else if (line.trim().startsWith('{')) {
+        else if (isJsonlFormat && line.trim().startsWith('{')) {
           try {
             const j = JSON.parse(line.trim()) as Record<string, unknown>;
             if (j.level === 'read' && typeof j.id === 'string' && j.id.trim()) inspectedIds.add(j.id.trim());
@@ -2041,7 +2048,12 @@ function gateDiffState(run: TranscriptEvent[]): GateDiffSummary {
       if (summaryMatch.unreadCount > 0) {
         state = { kind: 'partial', inspected: summaryMatch.inspectedCount, eligible: summaryMatch.eligibleCount, unread: summaryMatch.unreadCount };
       } else if (summaryMatch.eligibleCount > 0 || summaryMatch.hasTagged || inspectedIds.size > 0) {
-        state = { kind: 'gate_edits_present', eligibleCount: Math.max(summaryMatch.eligibleCount, inspectedIds.size, summaryMatch.hasTagged ? 1 : 0), inspectedIds };
+        state = {
+          kind: 'gate_edits_present',
+          eligibleCount: Math.max(summaryMatch.eligibleCount, inspectedIds.size, summaryMatch.hasTagged ? 1 : 0),
+          inspectedCount: summaryMatch.inspectedCount,
+          inspectedIds,
+        };
       } else {
         state = { kind: 'clean' };
       }
@@ -2117,11 +2129,32 @@ function gateDispositionsCoverScan(
     const action = typeof f.action === 'string' ? f.action.trim() : '';
     if (gate && gateId && action) dispositionedIds.add(gateId);
   }
+  const requiredCount = Math.max(gateState.eligibleCount, gateState.inspectedCount);
   if (gateState.inspectedIds.size > 0) {
+    if (gateState.inspectedCount > 0 && gateState.inspectedIds.size < gateState.inspectedCount) return false;
     for (const id of gateState.inspectedIds) if (!dispositionedIds.has(id)) return false;
-    return true;
+    return dispositionedIds.size >= requiredCount;
   }
-  return dispositionedIds.size >= gateState.eligibleCount;
+  return dispositionedIds.size >= requiredCount;
+}
+
+function resolveSameCallFinishToken(
+  finishTok: string,
+  beforeSeg: string,
+  sameCallStartVars: Set<string>,
+): { kind: 'bound_var' } | { kind: 'literal'; value: string } | { kind: 'unresolved' } {
+  if (!finishTok.startsWith('$')) return { kind: 'literal', value: finishTok };
+  const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(finishTok);
+  const vName = vm?.[1] ?? vm?.[2];
+  if (!vName) return { kind: 'unresolved' };
+  if (sameCallStartVars.has(vName)) return { kind: 'bound_var' };
+  const assignRe = new RegExp('(?:^|[\\s;(&|\\n])(?:(?:local|export)\\s+)?' + escapeRe(vName) + '=(?:\'([^\']*)\'|"([^"]*)"|([^\\s;|&)\\n]*))', 'g');
+  const matches = [...beforeSeg.matchAll(assignRe)];
+  if (!matches.length) return { kind: 'unresolved' };
+  const last = matches[matches.length - 1]!;
+  const val = (last[1] ?? last[2] ?? last[3] ?? '').trim();
+  if (!val || val.startsWith('$') || val.startsWith('`')) return { kind: 'unresolved' };
+  return { kind: 'literal', value: val };
 }
 
 function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
@@ -2134,8 +2167,10 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
   let sawReviewStart = false;
   let currentStartToken: string | null = null;
   let mutatedSinceStart = false;
+  let passStartIdx = 0;
   const consumedTokens = new Set<string>();
-  const recordRepoMutation = (reason: string) => {
+  const recordRepoMutation = (idx: number, reason: string) => {
+    passStartIdx = idx;
     if (sawReviewStart) mutatedSinceStart = true;
     if (lastLog?.valid) lastLog = { valid: false, reason };
   };
@@ -2150,15 +2185,19 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       const spans = splitShellSegmentsWithOps(stripped);
       if (!res || res.isError) {
         if (spans.some(s => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars))) {
-          recordRepoMutation('stale_after_bash_mutation');
+          recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
         continue;
       }
       if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
+      const sameCallStartVars = new Set<string>();
       for (const seg of spans) {
         if (segmentInvokesOrAssignsCmd(seg.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start\s+review(?:\s|$)/)) {
+          const vm = /^(?:(?:if|elif|then|do|else)\s+)*(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg.text.trim());
+          if (vm?.[1]) sameCallStartVars.add(vm[1]);
           sawReviewStart = true;
           mutatedSinceStart = false;
+          passStartIdx = idx;
           currentStartToken = extractReviewStartToken(res.text);
           lastLog = { valid: false, reason: 'superseded_by_new_start' };
           continue;
@@ -2173,13 +2212,17 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
             continue;
           }
           const finishTok = extractFinishTokenArg(seg.text);
-          const hasFinishToken = Boolean(finishTok && !REVIEW_START_PLACEHOLDER_RE.test(finishTok));
+          const resolvedFinish = finishTok ? resolveSameCallFinishToken(finishTok, stripped.slice(0, seg.start), sameCallStartVars) : null;
+          const hasFinishToken = Boolean(
+            resolvedFinish &&
+            (resolvedFinish.kind === 'bound_var' || (resolvedFinish.kind === 'literal' && !REVIEW_START_PLACEHOLDER_RE.test(resolvedFinish.value))),
+          );
           if (sawReviewStart) {
-            if (!hasFinishToken || !finishTok) { lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
+            if (!hasFinishToken || !resolvedFinish) { lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
             if (mutatedSinceStart) { lastLog = { valid: false, reason: 'mutated_between_start_and_finish' }; continue; }
-            if (!finishTok.startsWith('$')) {
-              if (consumedTokens.has(finishTok)) { lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
-              if (currentStartToken !== null && finishTok !== currentStartToken) { lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
+            if (resolvedFinish.kind === 'literal') {
+              if (consumedTokens.has(resolvedFinish.value)) { lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
+              if (currentStartToken !== null && resolvedFinish.value !== currentStartToken) { lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
             }
           }
           const critical = rec.critical;
@@ -2191,24 +2234,24 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           const unresolvedFromFindings = findings.filter(isUnresolvedCriticalFindingRecord).length;
           const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
           if (rec.completed === true && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
-            if (finishTok && !finishTok.startsWith('$')) consumedTokens.add(finishTok);
+            if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
             if (currentStartToken !== null) consumedTokens.add(currentStartToken);
             currentStartToken = null;
             mutatedSinceStart = false;
             lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken };
           }
         } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars)) {
-          recordRepoMutation('stale_after_bash_mutation');
+          recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
       }
     } else if (!res?.isError && toolUseEditsRepoFile(e)) {
-      recordRepoMutation('stale_after_edit');
+      recordRepoMutation(idx, 'stale_after_edit');
     }
   }
   if (!lastLog?.valid) return null;
   const effectiveCritical = Math.max(lastLog.critical, lastLog.findings.filter(isUnresolvedCriticalFindingRecord).length);
   const needsPrecisionGate = item.precision_gate === true && effectiveCritical > 0 && !(codex && codexLoadedPrePrecisionSkill(run));
-  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run, effectiveCritical, lastLog.findings)) {
+  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run.slice(passStartIdx), effectiveCritical, lastLog.findings)) {
     return {
       met: false,
       detail: 'gstack-review-log reports CRITICAL findings without running gstack-review-precision gate',
@@ -2279,13 +2322,8 @@ function checkItem(
       }
       const after = source.slice(source.search(headingRe));
       const bad = labels.filter(label => { const v = labelValue(after, label); return v === null || isPlaceholder(v); });
-      const explicitPlaceholder = labels.some(label => { const v = labelValue(after, label); return v !== null && isPlaceholder(v); });
       const needsPrecisionGate = item.precision_gate === true && reportEmitsCritical(after) && !(codex && codexLoadedPrePrecisionSkill(run));
       const missingPrecisionGate = needsPrecisionGate && !ranPrecisionGate(run, after);
-      if (bad.length && !missingPrecisionGate && !explicitPlaceholder && isReviewReportItem(item)) {
-        const logged = checkReviewLogFallback(run, item, codex);
-        if (logged) return logged;
-      }
       if (bad.length && missingPrecisionGate) {
         return {
           met: false,

@@ -342,8 +342,10 @@ describe('gstack-codex-probe subcommands', () => {
       const optOutEnvs: Array<Record<string, string>> = [
         { GSTACK_NO_VOICE: '1' },
         { GSTACK_NO_VOICE: ' true ' },
+        { GSTACK_NO_VOICE: '\nTRUE\n' },
         { CODEX_MODE: 'disabled' },
         { CODEX_MODE: ' DISABLED ' },
+        { CODEX_MODE: '\n disabled \t' },
       ];
       for (const env of optOutEnvs) {
         const optedOut = probe(f, 'preflight', env);

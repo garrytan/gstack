@@ -1509,6 +1509,17 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(manualSelectUnbacked.missing).toContain('edge-case-audit');
 
+    const fallbackToManualSelect = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base origin/main || gstack-review-precision select --diff-lines 10 --paths src/utils/slug.ts' }),
+      result('b1', selectOut()),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe preflight' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(fallbackToManualSelect.missing).toContain('edge-case-audit');
+
     const invalidatedByUnavailable = checkRealReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
@@ -1586,6 +1597,9 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ['gstack-codex-probe show-sandbox; cat <<\x27EOF\x27 >/dev/null\nif ! gstack-codex-probe check-auth; then\nEOF\necho "CODEX_MODE: not_authed"', 'CODEX_MODE: not_authed'],
       ['gstack-codex-probe show-sandbox; cat <<EOF\nCODEX_MODE: not_authed\nEOF', 'CODEX_MODE: not_authed'],
       ['gstack-codex-probe show-sandbox; [ "${GSTACK_ACTIVE_HOST:-codex}" = codex ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CI:-}" ]; } && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; [ -n "${CODEX_THREAD_ID:-}" -o -n "${CI:-}" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; { [ "${GSTACK_NO_VOICE:-}" = "1" ] || [ -n "${CI:-}" ]; } && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
     ];
     for (const [cmd, out] of semanticForgeries) {
       expect(runWithProbe(cmd, out).missing, cmd).toContain('outside-voice');
@@ -2120,12 +2134,87 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       tool('gd', 'Bash', {
         command: 'if GATE_OUT=$(~/.claude/skills/gstack/bin/gstack-gate-diff origin/main 2>&1); then printf "%s\n" "$GATE_OUT"; fi',
       }),
-      result('gd', 'GATE_SUMMARY: listed=2 eligible=2 inspected=2 unread=0 tagged={RH-1:1,RH-2:1} unmatched=0\n[g1] RH-1 test/a.test.ts @@ -1,2 +1,1 @@\n[g2] RH-2 test/b.test.ts @@ -5,2 +5,1 @@'),
+      result('gd', 'GATE_SUMMARY: listed=2 eligible=2 inspected=2 unread=0 tagged={RH-1:1,RH-2:1} unmatched=0\n[g1] RH-1 test/my file.test.ts @@ -1,2 +1,1 @@\n[g2] RH-2 test/b.test.ts @@ -5,2 +5,1 @@'),
       tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","gate_id":"g1","action":"kept"},{"gate":"RH-2","gate_id":"g2","action":"restored"}],"completed":true,"converged":true}'` }),
       result('b4', ''),
       say('Done.'),
     ]);
     expect(allGateIdsDispositioned.met).toBe(true);
+
+    // Truncated gate-diff listing (inspected=2 but only 1 hunk line parsed) cannot pass with 1 disposition
+    const truncatedGateListing = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-gate-diff origin/main' }),
+      result('gd', 'GATE_SUMMARY: listed=2 eligible=2 inspected=2 unread=0 tagged={RH-1:2} unmatched=0\n[g1] RH-1 test/a.test.ts @@ -1,2 +1,1 @@'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","gate_id":"g1","action":"kept"}],"completed":true,"converged":true}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(truncatedGateListing.missing).toContain('review-report');
+
+    // Early exit 0 before logger is not guaranteed to have executed
+    const earlyExitBeforeLogger = checkRealReview([
+      ...baseInline,
+      tool('b4', 'Bash', { command: `if [ -z "$TOK" ]; then exit 0; fi; ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(earlyExitBeforeLogger.missing).toContain('review-report');
+
+    // Unset $REVIEW_START variable in a separate Bash call does not satisfy --finish
+    const unsetFinishVar = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', '4faf5f94-13c6-4aad-8252-392f6177bfd5'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish "$REVIEW_START"` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(unsetFinishVar.missing).toContain('review-report');
+
+    // Same-call TOK=$(... --start review) bound to --finish "$TOK" passes
+    const sameCallBoundFinishVar = checkRealReview([
+      ...baseInline,
+      tool('b4', 'Bash', { command: `TOK=$(~/.claude/skills/gstack/bin/gstack-review-log --start review) && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish "$TOK"` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(sameCallBoundFinishVar.met).toBe(true);
+
+    // Here-string <<< before logger does not swallow the rest of the command as a heredoc
+    const hereStringBeforeLogger = checkRealReview([
+      ...baseInline,
+      tool('b4', 'Bash', { command: `read -r X <<< "hello" && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(hereStringBeforeLogger.met).toBe(true);
+
+    // Stale precision gate from an earlier candidate before an edit cannot clear a CRITICAL finding on the replacement candidate
+    const stalePrecisionGate = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-pass1'),
+      tool('pg1', 'Bash', { command: `printf '{"path":"src/handler.ts","line":12,"severity":"CRITICAL","summary":"bug"}' | ~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . --format text` }),
+      result('pg1', 'Pre-Landing Review: 1 issue (1 critical, 0 informational)\n[CRITICAL] src/handler.ts:12 — bug'),
+      tool('e1', 'Edit', { file_path: 'src/handler.ts' }),
+      result('e1', 'ok'),
+      tool('b4s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b4s', 'tok-pass2'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"issues_found","critical":1,"findings":[{"severity":"CRITICAL","path":"src/handler.ts","line":12,"action":"open"}],"completed":true,"converged":true}' --finish tok-pass2` }),
+      result('b4', ''),
+      say('Logged pass 2.'),
+    ]);
+    expect(stalePrecisionGate.missing).toContain('review-report');
+
+    // Emitted Pre-Landing Review heading missing its required Gate edits label does not fall back to gstack-review-log
+    const incompleteEmittedReport = checkRealReview([
+      ...baseInline,
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Pre-Landing Review: No issues found.'),
+    ]);
+    expect(incompleteEmittedReport.missing).toContain('review-report');
   });
 
   test('offline CLI replay of multi-skill single-pass-inline /review + /learn transcript passes gstack-skill-contract check --json', () => {

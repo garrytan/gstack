@@ -1025,8 +1025,14 @@ _gstack_codex_preflight() {
     esac
   done
   local _env_no_voice _env_codex_mode
-  _env_no_voice=$(printf '%s' "${GSTACK_NO_VOICE:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
-  _env_codex_mode=$(printf '%s' "${CODEX_MODE:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+  _env_no_voice="${GSTACK_NO_VOICE:-}"
+  while case "$_env_no_voice" in [[:space:]]*) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice#?}"; done
+  while case "$_env_no_voice" in *[[:space:]]) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice%?}"; done
+  _env_no_voice=$(printf '%s' "$_env_no_voice" | tr '[:upper:]' '[:lower:]')
+  _env_codex_mode="${CODEX_MODE:-}"
+  while case "$_env_codex_mode" in [[:space:]]*) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode#?}"; done
+  while case "$_env_codex_mode" in *[[:space:]]) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode%?}"; done
+  _env_codex_mode=$(printf '%s' "$_env_codex_mode" | tr '[:upper:]' '[:lower:]')
   if [ "$_env_no_voice" = "1" ] || [ "$_env_no_voice" = "true" ] || [ "$_env_codex_mode" = "disabled" ]; then
     _mode="disabled"
   else
