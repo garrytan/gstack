@@ -356,8 +356,8 @@ describe('isServerHealthy', () => {
   });
 
   test('returns false when server is not running', async () => {
-    // Use a port that's almost certainly not in use
-    expect(await isServerHealthy(59999)).toBe(false);
+    // Reserved privileged port (<1024) outside every OS bind(0) ephemeral range.
+    expect(await isServerHealthy(1)).toBe(false);
   });
 
   test('returns false on non-200 response', async () => {
