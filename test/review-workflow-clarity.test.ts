@@ -508,7 +508,12 @@ for (const skillName of ['review', 'ship']) {
       expect(detected.stdout).toMatch(/^SCOPE_STATE_MACHINE=true$/m);
       expect(detected.stdout).toMatch(/^SCOPE_FRONTEND=false$/m);
       expect(run('echo SCOPE_STATE_MACHINE=false').stdout).toMatch(/^SCOPE_STATE_MACHINE=false$/m);
-      expect(block).toContain("DIFF_LINES=$(git diff \"$DIFF_BASE\" --numstat | awk '{n+=$1+$2} END {print n+0}')");
+      if (skillName === 'ship') {
+        expect(block).toContain("DIFF_LINES=$(git diff \"$DIFF_BASE\" --numstat | awk '{n+=$1+$2} END {print n+0}')");
+      } else {
+        expect(block).toContain('DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))');
+        expect(block).toContain('echo "DIFF_BASE: unavailable"');
+      }
     } finally { rmSync(stubs, { recursive: true, force: true }); }
   });
 

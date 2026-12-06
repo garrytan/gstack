@@ -982,9 +982,23 @@ describe('diff-triggered focused specialist selection', () => {
       'bin/gstack-ship-queue',
       'bin/gstack-ship-merge',
       'lib/ship-receipt.ts',
+      'lib/ship-run-live.ts',
+      'lib/ship-mechanical.ts',
+      'lib/review-precision.ts',
+      'bin/gstack-review-precision',
+      'lib/review-verdict.ts',
+      'lib/review-depth.ts',
+      'lib/ci-carry.ts',
+      'lib/tree-receipt.ts',
+      'lib/skill-contract.ts',
+      'lib/git-worktree-lock.ts',
+      'bin/gstack-lock.sh',
       'careful/bin/check-careful.sh',
       'freeze/bin/check-freeze.sh',
+      'unfreeze/SKILL.md.tmpl',
       'lib/outside-consent.ts',
+      'setup',
+      'scripts/install.sh',
     ]) {
       const gateSmall = selectDiffTriggeredSpecialists({ changedPaths: [gatePath], diffLines: 80 });
       expect(gateSmall.smallLowRisk, gatePath).toBe(false);
@@ -992,6 +1006,11 @@ describe('diff-triggered focused specialist selection', () => {
       expect(gateSmall.edgeCaseAuditMode, gatePath).toBe('subagent');
       expect(gateSmall.selected.map((s) => s.name), gatePath).toContain('testing');
     }
+
+    // Empty path inventory fails closed (never claims smallLowRisk without changed paths)
+    const emptyPaths = selectDiffTriggeredSpecialists({ changedPaths: [], diffLines: 0 });
+    expect(emptyPaths.smallLowRisk).toBe(false);
+    expect(emptyPaths.edgeCaseAuditMode).toBe('subagent');
 
     const boundary100 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],

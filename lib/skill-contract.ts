@@ -536,7 +536,9 @@ function requiredScopeSpecialists(run: TranscriptEvent[], size: number | null, d
   if (bashScopeValue(run, 'SCOPE_MIGRATIONS')?.toLowerCase() === 'true') add('data-migration');
   if (smRequired) add('state-machines');
   if (bashScopeValue(run, 'SCOPE_API')?.toLowerCase() === 'true') add('api-contract');
-  if ((size === null || size >= 100 || req.length > 0 || deepOverride) && bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
+  const changedPaths = bashChangedPaths(run);
+  const pathHighRisk = changedPaths !== null && detectHighRiskTriggers({ changedPaths, diffLines: size ?? 0 }).highRiskTriggers.length > 0;
+  if ((size === null || size >= 100 || req.length > 0 || pathHighRisk || deepOverride) && bashScopeValue(run, 'SCOPE_FRONTEND')?.toLowerCase() === 'true') add('design');
   return req;
 }
 
@@ -808,8 +810,12 @@ function bashCountNonDiff(run: TranscriptEvent[], marker: string): number | null
 
 const PRECISION_SELECT_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+select(?:\s|$)/;
 const REVIEW_LOG_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-log["']?(?:\s|$)/;
-const INLINE_EDGE_CASE_HEADER_RE = /^[ \t>*#_-]*(?:\*\*|__)?edge-case\s+audit\s*\(\s*inline\b/im;
-const DEEP_REVIEW_OVERRIDE_RE = /(?:^|[\s"'`(])--(?:deep|all-specialists|edge-case-audit|full|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;])|\b(?:full\s+review|structured\s+review|p1\s+gate)\b/i;
+const INLINE_EDGE_CASE_HEADER_RE = /^[ \t>*#_-]*(?:\*\*|__)?edge-case\s+audit\s*\(\s*inline\b[^)\n]*\)(?:\*\*|__)?[ \t]*:?[ \t]*(.*)$/im;
+const INLINE_EDGE_CASE_INCOMPLETE_RE = /\b(?:unable|incomplete|unavailable|skipped|failed|error|not\s+run|did\s+not\s+run|timed?\s+out|aborted|missing\s+coverage)\b/i;
+const INLINE_EDGE_CASE_OUTCOME_RE = /\b(?:no\s+findings|no\s+issues|0\s+findings|clean|fixable|investigate|severity\s*:|blocks\s*:|recommendation\s*:|critical|informational)\b|:\d+\b/i;
+const DEEP_REVIEW_FLAG_RE = /(?:^|[\s"'`(])--(?:deep|all-specialists|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;])/i;
+const DEEP_REVIEW_PHRASE_RE = /\b(?:full\s+review|structured\s+review|p1\s+gate)\b/gi;
+const NEGATED_OVERRIDE_PREFIX_RE = /\b(?:no(?:\s+need\s+(?:for|to))?|not|don'?t|do\s+not|without|skip(?:ping)?|avoid(?:ing)?|never)(?:\s+(?:a|an|the|run|running|do|doing|need|want))?\s*$/i;
 
 function commandInvokesSegment(command: string, segRe: RegExp): boolean {
   const segments = command.split(/\|\||&&|[|;\n]/);
@@ -849,24 +855,51 @@ function bashChangedPaths(run: TranscriptEvent[]): string[] | null {
 }
 
 function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolean {
+  let lastLogState: 'completed' | 'failed' | null = null;
   for (const r of bashResults(run)) {
     if (r.isError || !commandInvokesSegment(r.command, REVIEW_LOG_SEG_RE)) continue;
     const cmd = r.command;
-    if (/"skill"\s*:\s*"edge-case-audit"/.test(cmd) && /"source"\s*:\s*"in-host"/.test(cmd) && !/"completed"\s*:\s*false\b/.test(cmd) && !/"status"\s*:\s*"unavailable"/.test(cmd)) {
-      return true;
+    if (!/"skill"\s*:\s*"edge-case-audit"/.test(cmd) || !/"source"\s*:\s*"in-host"/.test(cmd)) continue;
+    if (/"completed"\s*:\s*false\b/.test(cmd) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(cmd)) {
+      lastLogState = 'failed';
+    } else if (/"completed"\s*:\s*true\b/.test(cmd) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(cmd)) {
+      lastLogState = 'completed';
     }
   }
-  return texts.some(t => INLINE_EDGE_CASE_HEADER_RE.test(t));
+  if (lastLogState === 'failed') return false;
+  if (lastLogState === 'completed') return true;
+  return texts.some(t => {
+    const m = INLINE_EDGE_CASE_HEADER_RE.exec(t);
+    if (!m || m.index === undefined) return false;
+    const sameLine = m[1]?.trim() ?? '';
+    const afterStart = m.index + m[0].length;
+    const rest = t.slice(afterStart);
+    const nextHeading = rest.search(/^\s*(?:#{1,6}\s+|Pre-Landing Review\b)/m);
+    const section = (sameLine + '\n' + (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest)).trim();
+    if (!section) return false;
+    if (INLINE_EDGE_CASE_INCOMPLETE_RE.test(sameLine) || INLINE_EDGE_CASE_INCOMPLETE_RE.test(section.split('\n')[0] ?? '')) return false;
+    return INLINE_EDGE_CASE_OUTCOME_RE.test(section);
+  });
+}
+
+function textRequestsDeepReview(text: string): boolean {
+  if (DEEP_REVIEW_FLAG_RE.test(text)) return true;
+  for (const m of text.matchAll(DEEP_REVIEW_PHRASE_RE)) {
+    const idx = m.index ?? 0;
+    const prefix = text.slice(Math.max(0, idx - 40), idx);
+    if (!NEGATED_OVERRIDE_PREFIX_RE.test(prefix)) return true;
+  }
+  return false;
 }
 
 function promptRequestsDeepReview(events: TranscriptEvent[], load: SkillLoad): boolean {
   const loadEvent = events[load.at];
-  if (loadEvent && isToolUse(loadEvent) && loadEvent.name === 'Skill' && typeof loadEvent.input.args === 'string' && DEEP_REVIEW_OVERRIDE_RE.test(loadEvent.input.args)) {
+  if (loadEvent && isToolUse(loadEvent) && loadEvent.name === 'Skill' && typeof loadEvent.input.args === 'string' && textRequestsDeepReview(loadEvent.input.args)) {
     return true;
   }
   for (let i = load.at; i >= 0; i--) {
     const e = events[i];
-    if (e.kind === 'prompt') return DEEP_REVIEW_OVERRIDE_RE.test(e.text);
+    if (e.kind === 'prompt') return textRequestsDeepReview(e.text);
   }
   return false;
 }

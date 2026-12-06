@@ -35,9 +35,7 @@ STACK=""
 [ -f Cargo.toml ] && STACK="\${STACK}rust "
 [ -f pubspec.yaml ] && STACK="\${STACK}dart "
 echo "STACK: \${STACK:-unknown}"
-${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)\nCHANGED_PATHS=$(git diff "$DIFF_BASE" --name-only | paste -sd, -)'}
-DIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_LINES: $DIFF_LINES"
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_LINES: $DIFF_LINES"' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=$(printf \'%s\\n\' "$_UNTRACKED" | while IFS= read -r f; do [ -f "$f" ] && awk \'END{print NR}\' "$f" || true; done | awk \'{n+=$1} END {print n+0}\')\n  DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_LINES: $DIFF_LINES"\n  echo "CHANGED_PATHS: $CHANGED_PATHS"\n  [ -x ' + ctx.paths.binDir + '/gstack-review-precision ] && ' + ctx.paths.binDir + '/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
 # Detect test framework
 TEST_FW=""
 { [ -f jest.config.ts ] || [ -f jest.config.js ]; } && TEST_FW="jest"
@@ -46,9 +44,7 @@ TEST_FW=""
 { [ -f pytest.ini ] || [ -f conftest.py ]; } && TEST_FW="pytest"
 [ -f go.mod ] && TEST_FW="go-test"
 [ -f pubspec.yaml ] && TEST_FW="dart-test" && grep -qsE '^ +sdk: *.?flutter' pubspec.yaml && TEST_FW="flutter-test"
-echo "TEST_FW: \${TEST_FW:-unknown}"${isShip ? '' : `
-echo "CHANGED_PATHS: $CHANGED_PATHS"
-[ -x ${ctx.paths.binDir}/gstack-review-precision ] && ${ctx.paths.binDir}/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=\${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=\${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=\${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=\${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=\${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=\${SCOPE_STATE_MACHINE:-unknown}" || true`}
+echo "TEST_FW: \${TEST_FW:-unknown}"
 \`\`\`
 
 ### Read specialist hit rates (adaptive gating)

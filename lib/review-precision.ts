@@ -847,7 +847,7 @@ const STATE_MACHINE_PATH =
 const LOCKFILE_PATH =
   /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|flake\.lock)$/i;
 const MONEY_GATE_CONCURRENCY_PATH =
-  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt)|careful|freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/)lock(?:s|ing|er)?\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)$/i;
+  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt|run|mechanical|policy|release)|review-(?:precision|verdict|depth|plan|risk|ledger)|ci-carry|tree-receipt|skill-contract|careful|(?:un)?freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ|lock(?:s|ing|er)?)(?:[._/-]|$)|(?:^|\/)(?:setup|install\.sh)$/i;
 
 const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
   security: 'review/specialists/security.md',
@@ -967,7 +967,7 @@ export function selectDiffTriggeredSpecialists(
 
   const hasHighRisk = highRiskTriggers.length > 0;
   const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
-  const smallLowRisk = input.diffLines < SINGLE_PASS_LINE_LIMIT && !hasHighRisk && !hasOverride;
+  const smallLowRisk = paths.length > 0 && input.diffLines < SINGLE_PASS_LINE_LIMIT && !hasHighRisk && !hasOverride;
   const reviewMode: ReviewExecutionMode = smallLowRisk ? 'single-pass-inline' : 'multi-agent';
   const edgeCaseAuditMode: EdgeCaseAuditMode = smallLowRisk ? 'inline' : 'subagent';
 

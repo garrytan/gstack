@@ -9,11 +9,18 @@ Every diff gets the Claude edge-case audit pass and, whenever its preflight is r
 ```bash
 [ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true
 source <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true
-DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)
-CHANGED_PATHS=$(git diff "$DIFF_BASE" --name-only | paste -sd, -)
-DIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"
-[ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_TOTAL" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true
+DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)
+if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
+  _UNTRACKED=$(git ls-files --others --exclude-standard)
+  CHANGED_PATHS=$(printf '%s\n%s\n' "$_DIFF_NAMES" "$_UNTRACKED" | awk 'NF && !seen[$0]++' | paste -sd, -)
+  _TRACKED_LINES=$(printf '%s\n' "$_DIFF_STAT" | awk '{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}')
+  _UNTRACKED_LINES=$(printf '%s\n' "$_UNTRACKED" | while IFS= read -r f; do [ -f "$f" ] && awk 'END{print NR}' "$f" || true; done | awk '{n+=$1} END {print n+0}')
+  DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))
+  echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"
+  [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_TOTAL" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true
+else
+  echo "DIFF_BASE: unavailable"
+fi
 ```
 
 **Detect the Codex master switch + tool availability:**
