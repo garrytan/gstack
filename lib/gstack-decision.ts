@@ -94,9 +94,16 @@ export function datamark(text: string): string {
 }
 
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const CANONICAL_UTC_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 export function isValidIsoTimestamp(value: string): boolean {
   return ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+export function isCanonicalUtcIsoTimestamp(value: string): boolean {
+  if (!CANONICAL_UTC_ISO_RE.test(value)) return false;
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value;
 }
 
 export type ValidateResult =
@@ -115,11 +122,11 @@ export function validateDecide(input: Partial<DecisionEvent>, opts: { stampTs?: 
   }
   const scope = input.scope ?? "repo";
   if (!DECISION_SCOPES.includes(scope)) {
-    return { ok: false, error: `invalid scope "${scope}"; must be ${DECISION_SCOPES.join("|")}` };
+    return { ok: false, error: `invalid scope; must be ${DECISION_SCOPES.join("|")}` };
   }
   const source = input.source ?? "agent";
   if (!DECISION_SOURCES.includes(source)) {
-    return { ok: false, error: `invalid source "${source}"; must be ${DECISION_SOURCES.join("|")}` };
+    return { ok: false, error: `invalid source; must be ${DECISION_SOURCES.join("|")}` };
   }
   if (input.confidence !== undefined) {
     const c = Number(input.confidence);
@@ -360,7 +367,10 @@ export interface CompactResult {
  * read, compact ABORTS untouched (returns skipped) so no decision is ever lost. The
  * caller re-runs. Atomic rewrite (tmp + rename); refreshes the snapshot.
  */
-export function compact(paths: DecisionPaths): CompactResult {
+export function compact(
+  paths: DecisionPaths,
+  opts: { repoIds?: ReadonlySet<string>; preserveAllTombstones?: boolean } = {},
+): CompactResult {
   const lockPath = `${paths.log}.compact.lock`;
   let lockFd: number;
   try {
@@ -380,9 +390,9 @@ export function compact(paths: DecisionPaths): CompactResult {
     const redactedIds = new Set(
       events.filter((e) => e.kind === "redact" && e.supersedes).map((e) => e.supersedes as string),
     );
-    // Preserve minimal local redact/supersede tombstones targeting decisions outside the
-    // local log (e.g., repo-committed .gstack/decisions.jsonl) so compact() does not
-    // resurrect a locally redacted or superseded repo decision.
+    // Preserve minimal ID-only local redact/supersede tombstones targeting decisions outside
+    // the local log OR also present in the repo log so compact() never resurrects a locally
+    // redacted or superseded repo copy (even when the same id existed in both stores).
     const externalRefs: DecisionEvent[] = [];
     const seenExternalRefs = new Set<string>();
     for (const e of events) {
@@ -390,7 +400,7 @@ export function compact(paths: DecisionPaths): CompactResult {
         (e.kind === "redact" || e.kind === "supersede") &&
         typeof e.supersedes === "string" &&
         e.supersedes.length > 0 &&
-        !localDecideIds.has(e.supersedes)
+        (opts.preserveAllTombstones || !localDecideIds.has(e.supersedes) || Boolean(opts.repoIds?.has(e.supersedes)))
       ) {
         const key = `${e.kind}:${e.supersedes}`;
         if (seenExternalRefs.has(key)) continue;

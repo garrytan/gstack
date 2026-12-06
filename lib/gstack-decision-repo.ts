@@ -9,11 +9,13 @@
  * surfacing in gstack-decision-search or gstack-decision-trail --repo.
  */
 
+import { randomUUID } from "crypto";
 import { spawnSync } from "./spawn-sync";
 import {
   appendFileSync,
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -31,7 +33,7 @@ import {
   type DecisionScope,
   type DecisionSource,
 } from "./gstack-decision";
-import { appendJsonl, readJsonl } from "./jsonl-store";
+import { appendJsonl } from "./jsonl-store";
 import {
   splitPhysicalLines,
   validateAppendedDecisionLine,
@@ -107,36 +109,91 @@ function isPidAlive(pid: number): boolean {
  * Serialize --repo read-max-ts + append operations using an atomic O_EXCL lock
  * inside Git's metadata directory (never inside the working tree, never via mkdir).
  */
+function tryReapStaleLock(lockPath: string, myToken: string): boolean {
+  let observedIno: number;
+  let observedContent: string;
+  try {
+    const st = statSync(lockPath);
+    if (Date.now() - st.mtimeMs <= LOCK_STALE_MS) return false;
+    observedIno = st.ino;
+    observedContent = readFileSync(lockPath, "utf-8").trim();
+  } catch {
+    return false;
+  }
+  const holderPid = parseInt(observedContent.split(":")[0] ?? "", 10);
+  const deadOrRecycledPid =
+    !isPidAlive(holderPid) || (holderPid === process.pid && observedContent !== myToken);
+  if (!deadOrRecycledPid) return false;
+
+  // Serialize stale-lock eviction through a short-lived O_EXCL reaper lock and
+  // re-verify token + inode inside it so two waiters can never unlink a live lock.
+  const reapPath = `${lockPath}.reap`;
+  let reapFd: number | undefined;
+  try {
+    reapFd = openSync(reapPath, "wx");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      try {
+        const rst = statSync(reapPath);
+        if (Date.now() - rst.mtimeMs > LOCK_STALE_MS) unlinkSync(reapPath);
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+  try {
+    const curSt = statSync(lockPath);
+    const curContent = readFileSync(lockPath, "utf-8").trim();
+    if (
+      curContent === observedContent &&
+      (observedIno === 0 || curSt.ino === observedIno) &&
+      Date.now() - curSt.mtimeMs > LOCK_STALE_MS
+    ) {
+      unlinkSync(lockPath);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    try {
+      closeSync(reapFd);
+    } catch {
+      // already closed
+    }
+    try {
+      unlinkSync(reapPath);
+    } catch {
+      // best-effort reaper cleanup
+    }
+  }
+}
+
 export function withRepoDecisionLock<T>(repoRootReal: string, fn: () => T): T {
   const gitDir = resolveGitDir(repoRootReal);
   const lockPath = join(gitDir, "gstack-decisions.lock");
+  const myToken = `${process.pid}:${randomUUID()}`;
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let lockFd: number | undefined;
+  let myIno = 0;
+  let acquired = false;
 
-  while (lockFd === undefined) {
+  while (!acquired) {
     try {
-      lockFd = openSync(lockPath, "wx");
+      const lockFd = openSync(lockPath, "wx");
       try {
-        writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
-      } catch {
-        // best-effort PID stamp
+        writeFileSync(lockFd, `${myToken}\n`, "utf-8");
+        myIno = fstatSync(lockFd).ino;
+      } finally {
+        closeSync(lockFd);
       }
-      break;
+      acquired = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
         throw err;
       }
-      try {
-        const st = statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          const holderPid = parseInt(readFileSync(lockPath, "utf-8").trim(), 10);
-          if (!isPidAlive(holderPid)) {
-            unlinkSync(lockPath);
-            continue;
-          }
-        }
-      } catch {
-        // holder released or unreadable — retry
+      if (tryReapStaleLock(lockPath, myToken)) {
+        continue;
       }
       if (Date.now() >= deadline) {
         throw new Error(`timed out waiting for repository decision log lock (${lockPath})`);
@@ -149,14 +206,13 @@ export function withRepoDecisionLock<T>(repoRootReal: string, fn: () => T): T {
     return fn();
   } finally {
     try {
-      closeSync(lockFd);
+      const curSt = statSync(lockPath);
+      const curContent = readFileSync(lockPath, "utf-8").trim();
+      if (curContent === myToken && (myIno === 0 || curSt.ino === myIno)) {
+        unlinkSync(lockPath);
+      }
     } catch {
-      // already closed
-    }
-    try {
-      unlinkSync(lockPath);
-    } catch {
-      // best-effort lock cleanup
+      // lock already removed
     }
   }
 }
@@ -279,15 +335,38 @@ export function formatMergeDriverCommand(binDir: string, platform: NodeJS.Platfo
 }
 
 export function hasGitattributesRule(content: string): boolean {
+  let active = false;
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const tokens = trimmed.split(/\s+/);
-    const pattern = tokens[0];
-    if (pattern !== REPO_DECISIONS_REL && pattern !== `/${REPO_DECISIONS_REL}`) continue;
-    if (tokens.slice(1).includes("merge=jsonl-append")) return true;
+    const pattern = tokens[0] ?? "";
+    const matchesTarget =
+      pattern === REPO_DECISIONS_REL ||
+      pattern === `/${REPO_DECISIONS_REL}` ||
+      pattern === "*.jsonl" ||
+      pattern === "**/*.jsonl" ||
+      pattern === ".gstack/*.jsonl" ||
+      pattern === "/.gstack/*.jsonl" ||
+      pattern === "*";
+    if (!matchesTarget) continue;
+    for (const attr of tokens.slice(1)) {
+      if (attr === "merge=jsonl-append") active = true;
+      else if (attr.startsWith("merge=") || attr === "-merge" || attr === "!merge") active = false;
+    }
   }
-  return false;
+  return active;
+}
+
+export function effectiveMergeAttribute(repoRootReal: string): string | null {
+  const r = spawnSync("git", ["-C", repoRootReal, "check-attr", "merge", "--", REPO_DECISIONS_REL], {
+    encoding: "utf-8",
+    timeout: GIT_TIMEOUT_MS,
+  });
+  if (r.status !== 0) return null;
+  const line = (r.stdout || "").trim().split(/\r?\n/)[0] ?? "";
+  const idx = line.lastIndexOf(": ");
+  return idx >= 0 ? line.slice(idx + 2).trim() : null;
 }
 
 export function ensureGitattributesRule(
@@ -296,17 +375,29 @@ export function ensureGitattributesRule(
   const safe = assertNoSymlinkEscape(repoRootReal, ".gitattributes", { expectKind: "file", allowMissing: true });
   if (!safe.ok) return safe;
 
-  if (safe.exists) {
-    const existing = readFileSync(safe.absPath, "utf-8");
-    if (hasGitattributesRule(existing)) {
-      return { ok: true, changed: false };
-    }
-    const lead = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-    appendFileSync(safe.absPath, `${lead}${GITATTRIBUTES_RULE}\n`, "utf-8");
-    return { ok: true, changed: true };
+  const beforeAttr = effectiveMergeAttribute(repoRootReal);
+  if (beforeAttr === "jsonl-append") {
+    return { ok: true, changed: false };
+  }
+  if (beforeAttr === null && safe.exists && hasGitattributesRule(readFileSync(safe.absPath, "utf-8"))) {
+    return { ok: true, changed: false };
   }
 
-  appendFileSync(safe.absPath, `${GITATTRIBUTES_RULE}\n`, "utf-8");
+  if (safe.exists) {
+    const existing = readFileSync(safe.absPath, "utf-8");
+    const lead = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    appendFileSync(safe.absPath, `${lead}${GITATTRIBUTES_RULE}\n`, "utf-8");
+  } else {
+    appendFileSync(safe.absPath, `${GITATTRIBUTES_RULE}\n`, "utf-8");
+  }
+
+  const afterAttr = effectiveMergeAttribute(repoRootReal);
+  if (afterAttr !== null && afterAttr !== "jsonl-append") {
+    return {
+      ok: false,
+      error: `effective git merge attribute for ${REPO_DECISIONS_REL} is "${afterAttr}", not "jsonl-append" (overridden by another gitattributes file or .git/info/attributes)`,
+    };
+  }
   return { ok: true, changed: true };
 }
 
@@ -412,11 +503,30 @@ export function initRepoDecisionStore(
   };
 }
 
-export function readRepoLogState(logPath: string): { maxTsMs: number; existingIds: Set<string> } {
+export type RepoLogStateResult =
+  | { ok: true; maxTsMs: number; existingIds: Set<string> }
+  | { ok: false; error: string };
+
+export function readRepoLogState(logPath: string): RepoLogStateResult {
   const existingIds = new Set<string>();
-  if (!existsSync(logPath)) return { maxTsMs: 0, existingIds };
+  let raw: string;
+  try {
+    raw = readFileSync(logPath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { ok: true, maxTsMs: 0, existingIds };
+    }
+    return { ok: false, error: `cannot read ${REPO_DECISIONS_REL}: ${(err as Error).message}` };
+  }
   let maxTsMs = 0;
-  for (const rawEvent of readJsonl<unknown>(logPath)) {
+  for (const line of splitPhysicalLines(raw)) {
+    if (!line.trim()) continue;
+    let rawEvent: unknown;
+    try {
+      rawEvent = JSON.parse(line);
+    } catch {
+      continue;
+    }
     if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) continue;
     const event = rawEvent as Partial<DecisionEvent>;
     if (typeof event.id === "string" && event.id.trim()) {
@@ -432,11 +542,13 @@ export function readRepoLogState(logPath: string): { maxTsMs: number; existingId
     const ms = Date.parse(rawTs);
     if (!Number.isNaN(ms) && ms > maxTsMs && ms <= MAX_VALID_TS_MS) maxTsMs = ms;
   }
-  return { maxTsMs, existingIds };
+  return { ok: true, maxTsMs, existingIds };
 }
 
 export function readMaxEventTsMs(logPath: string): number {
-  return readRepoLogState(logPath).maxTsMs;
+  const res = readRepoLogState(logPath);
+  if (!res.ok) throw new Error(res.error);
+  return res.maxTsMs;
 }
 
 export function nextMonotonicIso(afterMs: number): string {
@@ -450,7 +562,14 @@ export function appendRepoEvents(repoRootReal: string, events: readonly Decision
   if (!safe.ok) {
     throw new Error(safe.error);
   }
-  const existingIds = safe.exists ? readRepoLogState(safe.absPath).existingIds : undefined;
+  let existingIds: ReadonlySet<string> | undefined;
+  if (safe.exists) {
+    const state = readRepoLogState(safe.absPath);
+    if (!state.ok) {
+      throw new Error(state.error);
+    }
+    existingIds = state.existingIds;
+  }
   const check = validateRepoEventsForAppend(events, existingIds);
   if (!check.ok) {
     throw new Error(check.error);

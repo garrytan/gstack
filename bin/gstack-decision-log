@@ -30,6 +30,7 @@ import {
   DECISION_SCOPES,
   DECISION_SOURCES,
   decisionPaths,
+  isCanonicalUtcIsoTimestamp,
   validateDecide,
   makeRefEvent,
   appendEvent,
@@ -46,6 +47,7 @@ import {
   checkAppendOnly,
   initRepoDecisionStore,
   nextMonotonicIso,
+  readRepoDecisionEvents,
   readRepoLogState,
   resolveGitRepoRoot,
   validateRepoEventsForAppend,
@@ -241,6 +243,9 @@ function applyMonotonicRepoTs(
     // Canonicalize to fixed-width UTC milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ) so
     // gstack-jsonl-merge's raw string sort matches chronological instant order.
     const canonical = new Date(explicitMs).toISOString();
+    if (!isCanonicalUtcIsoTimestamp(canonical)) {
+      return { ok: false, error: "ts must resolve to a valid 4-digit UTC year (YYYY-MM-DDTHH:mm:ss.sssZ)" };
+    }
     parsed.event.ts = canonical;
     if (!parsed.hasExplicitDate) parsed.event.date = canonical;
     return { ok: true, tsMs: explicitMs };
@@ -327,7 +332,8 @@ if (args.includes("--repo")) {
 
       const logState = existingLogCheck.exists
         ? readRepoLogState(existingLogCheck.absPath)
-        : { maxTsMs: 0, existingIds: new Set<string>() };
+        : { ok: true as const, maxTsMs: 0, existingIds: new Set<string>() };
+      if (!logState.ok) return { ok: false, error: logState.error };
       let lastTsMs = logState.maxTsMs;
 
       let eventsToWrite: DecisionEvent[];
@@ -404,7 +410,11 @@ function enqueue(): void {
 }
 
 if (args.includes("--compact")) {
-  const r = compact(paths);
+  const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: false });
+  const compactOpts = repoRes.ok
+    ? { repoIds: new Set(repoRes.events.filter((e) => e.kind === "decide").map((e) => e.id)) }
+    : { preserveAllTombstones: true };
+  const r = compact(paths, compactOpts);
   if (r.skipped) {
     console.log("compact skipped: a concurrent write/compact is in progress; log left intact — re-run");
     process.exit(0);

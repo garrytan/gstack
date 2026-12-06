@@ -8,7 +8,7 @@ import { readFileSync } from "fs";
 import {
   DECISION_SCOPES,
   DECISION_SOURCES,
-  isValidIsoTimestamp,
+  isCanonicalUtcIsoTimestamp,
   validateDecide,
   type DecisionEvent,
   type DecisionScope,
@@ -63,17 +63,39 @@ export function splitPhysicalLines(raw: string): string[] {
   return body.split("\n");
 }
 
-function collectStrings(value: unknown, out: string[]): void {
-  if (typeof value === "string") {
-    out.push(value);
-  } else if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out);
-  } else if (value && typeof value === "object") {
-    for (const [k, v] of Object.entries(value)) {
-      out.push(k);
-      collectStrings(v, out);
+const MAX_JSON_DEPTH = 32;
+const MAX_JSON_NODES = 10_000;
+
+function collectStringsBounded(root: unknown): { ok: true; strings: string[] } | { ok: false; reason: string } {
+  const strings: string[] = [];
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  let visited = 0;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    visited++;
+    if (visited > MAX_JSON_NODES) {
+      return { ok: false, reason: `JSON node limit (${MAX_JSON_NODES}) exceeded` };
+    }
+    if (cur.depth > MAX_JSON_DEPTH) {
+      return { ok: false, reason: `JSON nesting depth exceeds maximum (${MAX_JSON_DEPTH})` };
+    }
+    const { value, depth } = cur;
+    if (typeof value === "string") {
+      strings.push(value);
+    } else if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) {
+        stack.push({ value: value[i], depth: depth + 1 });
+      }
+    } else if (value && typeof value === "object") {
+      const entries = Object.entries(value);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [k, v] = entries[i]!;
+        strings.push(k);
+        stack.push({ value: v, depth: depth + 1 });
+      }
     }
   }
+  return { ok: true, strings };
 }
 
 export function extractEventId(line: string): string | null {
@@ -107,8 +129,12 @@ export function validateAppendedDecisionLine(line: string, lineNumber: number): 
   if (typeof obj.id !== "string" || !obj.id.trim()) {
     return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: missing nonempty string id` }];
   }
-  if (typeof obj.ts !== "string" || !isValidIsoTimestamp(obj.ts)) {
-    return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: ts must be a valid ISO-8601 timestamp` }];
+  if (typeof obj.ts !== "string" || !isCanonicalUtcIsoTimestamp(obj.ts)) {
+    return [{
+      code: "INVALID_SCHEMA",
+      line: lineNumber,
+      message: `line ${lineNumber}: ts must be a canonical UTC ISO-8601 timestamp (YYYY-MM-DDTHH:mm:ss.sssZ)`,
+    }];
   }
   if (obj.date !== undefined && (typeof obj.date !== "string" || !obj.date.trim())) {
     return [{ code: "INVALID_SCHEMA", line: lineNumber, message: `line ${lineNumber}: date must be a nonempty string` }];
@@ -136,29 +162,36 @@ export function validateAppendedDecisionLine(line: string, lineNumber: number): 
       return [{
         code: "INVALID_SCHEMA",
         line: lineNumber,
-        message: `line ${lineNumber}: invalid scope "${String(obj.scope)}"`,
+        message: `line ${lineNumber}: invalid scope; must be ${DECISION_SCOPES.join("|")}`,
       }];
     }
     if (obj.source !== undefined && !DECISION_SOURCES.includes(obj.source as DecisionSource)) {
       return [{
         code: "INVALID_SCHEMA",
         line: lineNumber,
-        message: `line ${lineNumber}: invalid source "${String(obj.source)}"`,
+        message: `line ${lineNumber}: invalid source; must be ${DECISION_SOURCES.join("|")}`,
       }];
     }
   } else {
     return [{
       code: "INVALID_SCHEMA",
       line: lineNumber,
-      message: `line ${lineNumber}: invalid or missing kind "${String(obj.kind)}"; expected decide, supersede, or redact`,
+      message: `line ${lineNumber}: invalid or missing kind; expected decide, supersede, or redact`,
     }];
   }
 
   // Screen BOTH the physical JSON line (catches duplicate keys dropped by JSON.parse
-  // and raw key/value syntax) AND all decoded keys + string values (catches \uXXXX escapes).
-  const allStrings: string[] = [];
-  collectStrings(obj, allStrings);
-  const combined = allStrings.join("\n");
+  // and raw key/value syntax) AND all decoded keys + string values iteratively with a
+  // depth/node bound (catches \uXXXX escapes without risking stack overflow).
+  const collected = collectStringsBounded(obj);
+  if (!collected.ok) {
+    return [{
+      code: "INVALID_SCHEMA",
+      line: lineNumber,
+      message: `line ${lineNumber}: ${collected.reason}`,
+    }];
+  }
+  const combined = collected.strings.join("\n");
   if (hasInjection(line) || hasInjection(combined)) {
     return [{
       code: "SECRET_OR_INJECTION",
@@ -194,7 +227,7 @@ export function validateRepoEventsForAppend(
       return { ok: false, error: violations[0]!.message };
     }
     if (existingIds?.has(event.id) || seenBatchIds.has(event.id)) {
-      return { ok: false, error: `duplicate decision id "${event.id}" already exists in ${REPO_DECISIONS_REL}` };
+      return { ok: false, error: `duplicate decision id already exists in ${REPO_DECISIONS_REL}` };
     }
     seenBatchIds.add(event.id);
   }
@@ -389,7 +422,7 @@ export function checkAppendOnly(
         violations.push({
           code: "DUPLICATE_ID",
           line: hIdx + 1,
-          message: `line ${hIdx + 1}: duplicate decision id "${id}" is not allowed`,
+          message: `line ${hIdx + 1}: duplicate decision id is not allowed`,
         });
       } else {
         seenNewIds.add(id);

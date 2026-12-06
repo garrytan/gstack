@@ -1135,3 +1135,195 @@ describe("Step-11 hardening regressions (secrets, duplicate ids, compaction, ign
   });
 });
 
+describe("Final Astra #1-#7 hardening regressions", () => {
+  test("#2: guard diagnostics never echo raw invalid scope, source, kind, or duplicate id values", () => {
+    const repo = makeRepo("no-echo-diagnostics");
+    const seed = runBin(
+      LOG,
+      ["--repo", JSON.stringify({ id: "dup-secret-target", decision: "Original", scope: "repo", source: "user" })],
+      repo,
+    );
+    expect(seed.status).toBe(0);
+    git(repo, ["add", ".gitattributes", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "seed"]);
+
+    const logPath = path.join(repo, REPO_DECISIONS_REL);
+    const baseLine = fs.readFileSync(logPath, "utf-8").trim();
+    const fakeCred = ["sk", "ant", "api03", "NEVERECHO1234567890ABCDEF"].join("-");
+    const cases = [
+      JSON.stringify({ id: "bad-scope", kind: "decide", decision: "ok", scope: fakeCred, date: "2026-12-06T12:00:00.000Z", ts: "2026-12-06T12:00:00.000Z", source: "user" }),
+      JSON.stringify({ id: "bad-source", kind: "decide", decision: "ok", scope: "repo", date: "2026-12-06T12:00:00.000Z", ts: "2026-12-06T12:00:00.000Z", source: fakeCred }),
+      JSON.stringify({ id: "bad-kind", kind: fakeCred, decision: "ok", scope: "repo", date: "2026-12-06T12:00:00.000Z", ts: "2026-12-06T12:00:00.000Z", source: "user" }),
+      JSON.stringify({ id: "bad-ref-scope", kind: "redact", supersedes: "orig", scope: fakeCred, date: "2026-12-06T12:00:00.000Z", ts: "2026-12-06T12:00:00.000Z", source: "agent" }),
+      JSON.stringify({ id: "dup-secret-target", kind: "decide", decision: "Dup", scope: "repo", date: "2026-12-06T12:01:00.000Z", ts: "2026-12-06T12:01:00.000Z", source: "user" }),
+    ];
+
+    for (const bad of cases) {
+      fs.writeFileSync(logPath, `${baseLine}\n${bad}\n`);
+      const textRes = runBin(LOG, ["--check-append-only"], repo);
+      expect(textRes.status).toBe(1);
+      expect(textRes.stderr).not.toContain(fakeCred);
+      expect(textRes.stderr).not.toContain("dup-secret-target");
+
+      const jsonRes = runBin(LOG, ["--check-append-only", "--json"], repo);
+      expect(jsonRes.status).toBe(1);
+      expect(jsonRes.stdout).not.toContain(fakeCred);
+      expect(jsonRes.stdout).not.toContain("dup-secret-target");
+    }
+  });
+
+  test("#5: deeply nested JSON in .gstack/decisions.jsonl is safely rejected without stack overflow", () => {
+    const repo = makeRepo("deep-nested-json");
+    const okLine = JSON.stringify({
+      id: "safe-1",
+      kind: "decide",
+      decision: "Safe decision survives deeply nested line",
+      scope: "repo",
+      date: "2026-12-06T12:00:00.000Z",
+      ts: "2026-12-06T12:00:00.000Z",
+      source: "user",
+    });
+    const depth = 60;
+    const nested = `{"a":`.repeat(depth) + `"leaf"` + "}".repeat(depth);
+    const deepLine = `{"id":"deep-1","kind":"decide","decision":"Nested","scope":"repo","date":"2026-12-06T12:01:00.000Z","ts":"2026-12-06T12:01:00.000Z","source":"agent","ext":${nested}}`;
+    fs.mkdirSync(path.join(repo, ".gstack"), { recursive: true });
+    fs.writeFileSync(path.join(repo, REPO_DECISIONS_REL), `${okLine}\n${deepLine}\n`);
+
+    const searchRes = runBin(SEARCH, ["--repo"], repo);
+    expect(searchRes.status).toBe(0);
+    expect(searchRes.stdout).toContain("Safe decision survives deeply nested line");
+    expect(searchRes.stderr).toContain("skipped 1 invalid or unsafe line(s)");
+
+    const guardRes = runBin(LOG, ["--check-append-only", "--json"], repo);
+    expect(guardRes.status).toBe(1);
+    const parsed = JSON.parse(guardRes.stdout) as AppendOnlyCheckResult;
+    expect(parsed.violations.some((v) => v.code === "INVALID_SCHEMA")).toBe(true);
+  });
+
+  test("#1: local --redact + --compact keeps repo copy hidden even when the same id existed in both local and repo logs", () => {
+    const repo = makeRepo("dual-store-compact");
+    const stateRoot = path.join(tmpRoot, "state-dual-compact");
+    fs.mkdirSync(stateRoot, { recursive: true });
+    const sharedId = "shared-dual-1";
+
+    expect(
+      runBin(LOG, ["--repo", JSON.stringify({ id: sharedId, decision: "Sensitive dual decision", scope: "repo", source: "user" })], repo, stateRoot).status,
+    ).toBe(0);
+    expect(
+      runBin(LOG, [JSON.stringify({ id: sharedId, decision: "Sensitive dual decision", scope: "repo", source: "user" })], repo, stateRoot).status,
+    ).toBe(0);
+
+    expect(runBin(LOG, ["--redact", sharedId], repo, stateRoot).status).toBe(0);
+    expect(runBin(LOG, ["--compact"], repo, stateRoot).status).toBe(0);
+
+    const searchDefault = runBin(SEARCH, [], repo, stateRoot);
+    expect(searchDefault.status).toBe(0);
+    expect(searchDefault.stdout).not.toContain("Sensitive dual decision");
+
+    const searchAll = runBin(SEARCH, ["--all"], repo, stateRoot);
+    expect(searchAll.status).toBe(0);
+    expect(searchAll.stdout).not.toContain("Sensitive dual decision");
+  });
+
+  test.skipIf(process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0))(
+    "#3: --repo write fails closed on write-only (0o200) .gstack/decisions.jsonl instead of treating history as empty",
+    () => {
+      const repo = makeRepo("write-only-log");
+      expect(
+        runBin(LOG, ["--repo", JSON.stringify({ id: "wo-1", decision: "First", scope: "repo", source: "user" })], repo).status,
+      ).toBe(0);
+      const logPath = path.join(repo, REPO_DECISIONS_REL);
+      const before = fs.readFileSync(logPath, "utf-8");
+      fs.chmodSync(logPath, 0o200);
+      try {
+        const res = runBin(
+          LOG,
+          ["--repo", JSON.stringify({ id: "wo-1", decision: "Duplicate attempt", scope: "repo", source: "user" })],
+          repo,
+        );
+        expect(res.status).toBe(1);
+        expect(res.stderr).toContain("cannot read .gstack/decisions.jsonl");
+      } finally {
+        fs.chmodSync(logPath, 0o644);
+      }
+      expect(fs.readFileSync(logPath, "utf-8")).toBe(before);
+    },
+  );
+
+  test("#4: stale lock with dead PID is safely reaped while a freshly replaced lock is never unlinked by another writer", () => {
+    const repo = makeRepo("lock-reap-ownership");
+    const lockPath = path.join(repo, ".git", "gstack-decisions.lock");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.writeFileSync(lockPath, "99999999:dead-token\n");
+    fs.utimesSync(lockPath, oldTime, oldTime);
+
+    const r = runBin(
+      LOG,
+      ["--repo", JSON.stringify({ decision: "Reaped dead lock cleanly", scope: "repo", source: "user" })],
+      repo,
+    );
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(lockPath)).toBe(false);
+    expect(fs.existsSync(`${lockPath}.reap`)).toBe(false);
+  });
+
+  test("#6: --init-repo detects a later wildcard override in .gitattributes via git check-attr and appends overriding rule", () => {
+    const repo = makeRepo("gitattributes-override");
+    fs.writeFileSync(
+      path.join(repo, ".gitattributes"),
+      ".gstack/decisions.jsonl merge=jsonl-append\n*.jsonl merge=text\n",
+    );
+    expect(hasGitattributesRule(".gstack/decisions.jsonl merge=jsonl-append\n*.jsonl merge=text\n")).toBe(false);
+
+    const init = runBin(LOG, ["--init-repo"], repo);
+    expect(init.status).toBe(0);
+    const attrCheck = git(repo, ["check-attr", "merge", "--", REPO_DECISIONS_REL]).stdout.trim();
+    expect(attrCheck).toContain("jsonl-append");
+
+    // If .git/info/attributes overrides root .gitattributes, --init-repo must fail closed instead of claiming success
+    fs.appendFileSync(path.join(repo, ".git", "info", "attributes"), "\n*.jsonl merge=text\n");
+    const overridden = runBin(LOG, ["--init-repo"], repo);
+    expect(overridden.status).toBe(1);
+    expect(overridden.stderr).toContain("effective git merge attribute");
+  });
+
+  test("#7: guard rejects non-canonical offset and non-millisecond ts strings so merge driver lexical order holds", () => {
+    const repo = makeRepo("canonical-utc-ts");
+    const seed = runBin(
+      LOG,
+      ["--repo", JSON.stringify({ id: "c-1", decision: "Canonical", scope: "repo", source: "user" })],
+      repo,
+    );
+    expect(seed.status).toBe(0);
+    git(repo, ["add", ".gitattributes", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "seed canonical"]);
+
+    const logPath = path.join(repo, REPO_DECISIONS_REL);
+    const baseLine = fs.readFileSync(logPath, "utf-8").trim();
+    const badTimestamps = [
+      "2026-12-06T05:00:00-09:00",
+      "2026-12-06T12:00:00Z",
+      "2026-12-06T12:00:00.1Z",
+      "2026-12-06T12:00:00.123456Z",
+      "2026-02-31T00:00:00.000Z",
+    ];
+    for (const badTs of badTimestamps) {
+      const badLine = JSON.stringify({
+        id: `bad-ts-${badTs}`,
+        kind: "decide",
+        decision: "Offset timestamp",
+        scope: "repo",
+        date: badTs,
+        ts: badTs,
+        source: "agent",
+      });
+      fs.writeFileSync(logPath, `${baseLine}\n${badLine}\n`);
+      const r = runBin(LOG, ["--check-append-only", "--json"], repo);
+      expect(r.status).toBe(1);
+      const parsed = JSON.parse(r.stdout) as AppendOnlyCheckResult;
+      expect(parsed.violations.some((v) => v.code === "INVALID_SCHEMA")).toBe(true);
+    }
+  });
+});
+
+
