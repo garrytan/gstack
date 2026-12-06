@@ -3,7 +3,7 @@
  * `bin/gstack-prose-bill --diff <base-ref>`.
  *
  * Zero third-party dependencies, zero working-tree writes. Reads git trees via
- * `git ls-tree` and `git cat-file --batch` using lib/spawn-sync.ts.
+ * `git ls-tree --full-tree` and `git cat-file --batch` using lib/spawn-sync.ts.
  */
 import * as path from "node:path";
 import { estimateTokens, RE_READ_TURNS } from "./context-bill";
@@ -91,10 +91,19 @@ interface GitTreeEntry {
   path: string;
 }
 
+interface VirtualFile {
+  path: string;
+  realPath: string;
+  oid: string;
+  symlinkTarget?: string;
+}
+
 export const ALL_TIERS: readonly ProseTier[] = ["always-on", "scoped", "on-demand", "reference-doc"];
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 15_000;
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
+const MAX_GIT_SYMLINKS = 500;
+const MAX_SYMLINK_EXPANDED_FILES = 5_000;
 
 export const IGNORED_DIRS = new Set([
   ".git", "node_modules", "dist", "build", "out", ".output",
@@ -109,6 +118,12 @@ const IGNORED_FIXTURE_PREFIXES = [
   "__tests__/fixtures/",
   "__fixtures__/",
 ];
+
+const INTERESTING_SYMLINK_DIRS = new Set([
+  ".cursor/rules", ".claude/rules", ".claude/skills", ".claude/commands",
+  ".claude/agents", ".codex/skills", ".agents/skills", ".cursor/skills",
+  ".github/instructions", "skills", "docs/adr", "docs/adrs", "docs/architecture",
+]);
 
 export function isIgnoredRelPath(relPosix: string): boolean {
   for (const part of relPosix.split("/")) {
@@ -223,6 +238,14 @@ function runGit(rootReal: string, args: string[], input?: string): { ok: boolean
   };
 }
 
+/** Return which repo-relative head paths are matched by .gitignore rules. */
+export function findGitignoredFiles(rootReal: string, relPaths: string[]): string[] {
+  if (relPaths.length === 0) return [];
+  const res = runGit(rootReal, ["check-ignore", "-z", "--stdin"], relPaths.join("\0") + "\0");
+  if (!res.ok) return [];
+  return res.stdout.toString("utf8").split("\0").filter(Boolean);
+}
+
 function batchReadGitBlobs(rootReal: string, oids: string[]): Map<string, Buffer> {
   const unique = [...new Set(oids)];
   const map = new Map<string, Buffer>();
@@ -247,10 +270,17 @@ function batchReadGitBlobs(rootReal: string, oids: string[]): Map<string, Buffer
   return map;
 }
 
-function listGitTree(rootReal: string, treeSpec: string): Map<string, GitTreeEntry> {
+function listGitTree(rootReal: string, baseSha: string, prefix: string): Map<string, GitTreeEntry> {
+  const treeSpec = prefix ? `${baseSha}:${prefix}` : baseSha;
+  if (prefix) {
+    const exists = runGit(rootReal, ["cat-file", "-t", treeSpec]);
+    if (!exists.ok || exists.stdout.toString("utf8").trim() !== "tree") return new Map();
+  }
+  const ls = runGit(rootReal, ["ls-tree", "-r", "-z", "--full-tree", treeSpec]);
+  if (!ls.ok) {
+    throw new Error(`git ls-tree failed for '${treeSpec}': ${ls.stderr.trim() || "unknown error"}`);
+  }
   const byPath = new Map<string, GitTreeEntry>();
-  const ls = runGit(rootReal, ["ls-tree", "-r", "-z", treeSpec]);
-  if (!ls.ok) return byPath;
   for (const rec of ls.stdout.toString("utf8").split("\0")) {
     if (!rec) continue;
     const tab = rec.indexOf("\t");
@@ -261,6 +291,57 @@ function listGitTree(rootReal: string, treeSpec: string): Map<string, GitTreeEnt
     byPath.set(relPath, { mode, oid, path: relPath });
   }
   return byPath;
+}
+
+function expandGitSymlinks(
+  rootReal: string,
+  byPath: Map<string, GitTreeEntry>,
+): { virtuals: VirtualFile[]; escapes: BloatFinding[]; warnings: string[] } {
+  const symlinkEntries = [...byPath.values()].filter((e) => e.mode === "120000");
+  const virtuals: VirtualFile[] = [];
+  const escapes: BloatFinding[] = [];
+  const warnings: string[] = [];
+  if (symlinkEntries.length === 0) return { virtuals, escapes, warnings };
+
+  const limited = symlinkEntries.slice(0, MAX_GIT_SYMLINKS);
+  if (symlinkEntries.length > MAX_GIT_SYMLINKS) {
+    warnings.push(`Git tree symlink expansion capped at ${MAX_GIT_SYMLINKS} symlinks.`);
+  }
+  const linkBlobs = batchReadGitBlobs(rootReal, limited.map((e) => e.oid));
+  const regularEntries = [...byPath.values()].filter((e) => e.mode !== "120000");
+
+  for (const sym of limited) {
+    const targetRaw = (linkBlobs.get(sym.oid)?.toString("utf8") ?? "").trim();
+    if (!targetRaw) continue;
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(sym.path), targetRaw));
+    if (resolved === ".." || resolved.startsWith("../") || path.posix.isAbsolute(targetRaw)) {
+      if (isBillableAgentPath(sym.path) || INTERESTING_SYMLINK_DIRS.has(sym.path.toLowerCase())) {
+        escapes.push(makeEscapeFinding(sym.path, targetRaw));
+        warnings.push(`Blocked git symlink escape at ${sym.path} -> ${targetRaw}`);
+      }
+      continue;
+    }
+    const targetFile = byPath.get(resolved);
+    if (targetFile && targetFile.mode !== "120000") {
+      virtuals.push({ path: sym.path, realPath: resolved, oid: targetFile.oid, symlinkTarget: resolved });
+      continue;
+    }
+    if (isIgnoredRelPath(resolved)) continue;
+    const dirPrefix = resolved === "." ? "" : `${resolved}/`;
+    for (const reg of regularEntries) {
+      if (dirPrefix && !reg.path.startsWith(dirPrefix)) continue;
+      if (!dirPrefix) continue;
+      const sub = reg.path.slice(dirPrefix.length);
+      const virtPath = `${sym.path}/${sub}`;
+      if (byPath.has(virtPath) || isIgnoredRelPath(virtPath)) continue;
+      if (virtuals.length >= MAX_SYMLINK_EXPANDED_FILES) {
+        warnings.push(`Git tree symlink expansion reached ${MAX_SYMLINK_EXPANDED_FILES} file cap.`);
+        return { virtuals, escapes, warnings };
+      }
+      virtuals.push({ path: virtPath, realPath: reg.path, oid: reg.oid, symlinkTarget: reg.path });
+    }
+  }
+  return { virtuals, escapes, warnings };
 }
 
 function collectGitLinkedDocs(
@@ -318,84 +399,56 @@ export function collectDocsFromGitRef(
   const baseSha = rev.stdout.toString("utf8").trim();
   const prefixRes = runGit(rootReal, ["rev-parse", "--show-prefix"]);
   const prefix = prefixRes.ok ? prefixRes.stdout.toString("utf8").trim().replace(/\/+$/, "") : "";
-  const byPath = listGitTree(rootReal, prefix ? `${baseSha}:${prefix}` : baseSha);
+  const byPath = listGitTree(rootReal, baseSha, prefix);
+  const { virtuals, escapes, warnings } = expandGitSymlinks(rootReal, byPath);
 
-  const candidatePaths: string[] = [];
-  const oids: string[] = [];
+  const candidates: VirtualFile[] = [];
   for (const entry of byPath.values()) {
+    if (entry.mode === "120000") continue;
     const want =
       isBillableAgentPath(entry.path) ||
       (includeDocs && isReferenceDocPath(entry.path) !== null) ||
       entry.path === "package.json" ||
       entry.path === "Makefile" ||
       entry.path === "makefile";
-    if (want) {
-      candidatePaths.push(entry.path);
-      oids.push(entry.oid);
+    if (want) candidates.push({ path: entry.path, realPath: entry.path, oid: entry.oid });
+  }
+  for (const vf of virtuals) {
+    if (isBillableAgentPath(vf.path) || (includeDocs && isReferenceDocPath(vf.path) !== null)) {
+      candidates.push(vf);
     }
   }
-  const blobs = batchReadGitBlobs(rootReal, oids);
-  const symlinkTargets = new Map<string, string>();
-  const escapeFindings: BloatFinding[] = [];
-  const warnings: string[] = [];
-  const extraOids: string[] = [];
 
-  for (const rel of candidatePaths) {
-    const entry = byPath.get(rel)!;
-    if (entry.mode !== "120000") continue;
-    const targetRaw = (blobs.get(entry.oid)?.toString("utf8") ?? "").trim();
-    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(rel), targetRaw));
-    if (resolved === ".." || resolved.startsWith("../") || path.posix.isAbsolute(targetRaw)) {
-      escapeFindings.push(makeEscapeFinding(rel, targetRaw));
-      warnings.push(`Blocked git symlink escape at ${rel} -> ${targetRaw}`);
-      continue;
-    }
-    symlinkTargets.set(rel, resolved);
-    const targetEntry = byPath.get(resolved);
-    if (targetEntry && !blobs.has(targetEntry.oid)) extraOids.push(targetEntry.oid);
-  }
-  for (const [k, v] of batchReadGitBlobs(rootReal, extraOids)) blobs.set(k, v);
-
+  const blobs = batchReadGitBlobs(rootReal, candidates.map((c) => c.oid));
   const docs: ScannedDoc[] = [];
   const seenPaths = new Set<string>();
-  for (const rel of candidatePaths) {
-    if (rel === "package.json" || rel === "Makefile" || rel === "makefile") continue;
-    const entry = byPath.get(rel)!;
-    let buf: Buffer | undefined;
-    let realPath = rel;
-    let symlinkTarget: string | undefined;
-    if (entry.mode === "120000") {
-      const target = symlinkTargets.get(rel);
-      const targetEntry = target ? byPath.get(target) : undefined;
-      if (!target || !targetEntry || targetEntry.mode === "120000") continue;
-      buf = blobs.get(targetEntry.oid);
-      realPath = target;
-      symlinkTarget = target;
-    } else {
-      buf = blobs.get(entry.oid);
-    }
+
+  for (const c of candidates) {
+    if (seenPaths.has(c.path) || c.path === "package.json" || c.path === "Makefile" || c.path === "makefile") continue;
+    const buf = blobs.get(c.oid);
     if (!buf || buf.length > MAX_FILE_BYTES) continue;
     const text = buf.toString("utf8");
-    const classified = isBillableAgentPath(rel) ? classifyAgentFile(rel, text) : null;
-    const refReason = includeDocs ? isReferenceDocPath(rel) : null;
+    const classified = isBillableAgentPath(c.path) ? classifyAgentFile(c.path, text) : null;
+    const refReason = includeDocs ? isReferenceDocPath(c.path) : null;
     if (!classified && !refReason) continue;
-    seenPaths.add(rel);
+    seenPaths.add(c.path);
     docs.push({
-      path: rel,
-      realPath,
+      path: c.path,
+      realPath: c.realPath,
       tier: classified ? classified.tier : "reference-doc",
       tierReason: classified ? classified.reason : refReason!,
       bytes: buf.length,
       lines: countLines(text),
       tokens: estimateTokens(buf.length),
       text,
-      symlinkTarget,
+      symlinkTarget: c.symlinkTarget,
     });
   }
 
   if (includeDocs) collectGitLinkedDocs(rootReal, docs, seenPaths, byPath, blobs);
   const deduped = markSymlinkDeduplication(docs);
-  const allPaths = [...byPath.keys()];
+  const allPaths = [...byPath.keys(), ...virtuals.map((v) => v.path)];
+  const allPathSet = new Set(allPaths);
   const hasSuffix = (suffix: string) => allPaths.some((p) => p.endsWith(`/${suffix}`));
   const readText = (rel: string) => {
     const entry = byPath.get(rel);
@@ -403,8 +456,8 @@ export function collectDocsFromGitRef(
     const b = blobs.get(entry.oid);
     return b ? b.toString("utf8") : null;
   };
-  const bloat = runStaticBloatChecks(deduped, (rel) => byPath.has(rel), readText, hasSuffix);
-  return { baseSha, data: { docs: deduped, findings: sortFindings([...escapeFindings, ...bloat]), warnings } };
+  const bloat = runStaticBloatChecks(deduped, (rel) => allPathSet.has(rel), readText, hasSuffix);
+  return { baseSha, data: { docs: deduped, findings: sortFindings([...escapes, ...bloat]), warnings } };
 }
 
 /** Compute per-tier, per-file, and total deltas between base ref and current tree. */

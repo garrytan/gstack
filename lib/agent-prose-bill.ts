@@ -36,6 +36,7 @@ import {
   ALL_TIERS,
   collectDocsFromGitRef,
   computeProseDiff,
+  findGitignoredFiles,
   IGNORED_DIRS,
   isIgnoredRelPath,
   makeEscapeFinding,
@@ -104,6 +105,7 @@ export interface ProseBillReport {
 const MAX_WALK_ENTRIES = 50_000;
 const MAX_DIR_DEPTH = 16;
 const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_SYMLINK_DIR_VISITS = 64;
 
 const USAGE = `Usage: gstack-prose-bill [options] [repo-dir]
 
@@ -344,9 +346,8 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
   const warnings: string[] = [];
   const seenPaths = new Set<string>();
   const seenEscapes = new Set<string>();
-  const visitedDirs = new Set<string>([rootReal]);
   const walkedFiles: string[] = [];
-  const budget = { entries: 0, bytesRead: 0 };
+  const budget = { entries: 0, bytesRead: 0, symlinkDirs: 0 };
 
   const onWarning = (msg: string) => { warnings.push(msg); };
   const onEscape = (rel: string, target: string) => {
@@ -378,9 +379,7 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
     });
   };
 
-  const pendingSymlinkDirs: { absPath: string; relPosix: string; realPath: string; depth: number }[] = [];
-
-  const walk = (dirAbs: string, relPrefix: string, depth: number) => {
+  const walk = (dirAbs: string, relPrefix: string, depth: number, ancestors: Set<string>) => {
     if (depth > MAX_DIR_DEPTH) return;
     let entries: fs.Dirent[];
     try {
@@ -405,9 +404,10 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
           onWarning(`Skipped unreadable directory ${relPosix}.`);
           continue;
         }
-        if (!visitedDirs.has(realDir)) {
-          visitedDirs.add(realDir);
-          walk(absPath, relPosix, depth + 1);
+        if (!ancestors.has(realDir)) {
+          ancestors.add(realDir);
+          walk(absPath, relPosix, depth + 1, ancestors);
+          ancestors.delete(realDir);
         }
         continue;
       }
@@ -415,9 +415,16 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
         const inspected = inspectPathWithinRoot(rootReal, absPath, relPosix, onEscape, onWarning);
         if (inspected.kind === "dir") {
           const targetRel = toPosix(path.relative(rootReal, inspected.realPath));
-          if (!isIgnoredRelPath(targetRel)) {
-            pendingSymlinkDirs.push({ absPath, relPosix, realPath: inspected.realPath, depth: depth + 1 });
+          if (isIgnoredRelPath(targetRel) || ancestors.has(inspected.realPath)) continue;
+          if (++budget.symlinkDirs > MAX_SYMLINK_DIR_VISITS) {
+            if (budget.symlinkDirs === MAX_SYMLINK_DIR_VISITS + 1) {
+              warnings.push(`Walk reached ${MAX_SYMLINK_DIR_VISITS} symlinked-directory cap.`);
+            }
+            continue;
           }
+          ancestors.add(inspected.realPath);
+          walk(absPath, relPosix, depth + 1, ancestors);
+          ancestors.delete(inspected.realPath);
           continue;
         }
         if (inspected.kind === "file") {
@@ -439,13 +446,7 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
     }
   };
 
-  walk(rootReal, "", 0);
-  for (const symDir of pendingSymlinkDirs) {
-    if (!visitedDirs.has(symDir.realPath)) {
-      visitedDirs.add(symDir.realPath);
-      walk(symDir.absPath, symDir.relPosix, symDir.depth);
-    }
-  }
+  walk(rootReal, "", 0, new Set([rootReal]));
   if (includeDocs) collectRootLinkedDocsFromFs(rootReal, docs, seenPaths, budget, onEscape, onWarning);
   const deduped = markSymlinkDeduplication(docs);
   const hasSuffix = (suffix: string) => walkedFiles.some((f) => f.endsWith(`/${suffix}`));
@@ -503,6 +504,11 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
     try {
       const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs);
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
+      for (const ignored of findGitignoredFiles(rootReal, summary.files.map((f) => f.path))) {
+        scan.warnings.push(
+          `Billed head file '${ignored}' is gitignored and absent from tracked git ref '${options.diffRef}'.`,
+        );
+      }
     } catch (err) {
       throw new ProseBillError(err instanceof Error ? err.message : String(err));
     }

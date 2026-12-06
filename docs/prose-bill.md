@@ -26,7 +26,7 @@ gstack-prose-bill [options] [repo-dir]
 | `--markdown` | Emit Markdown summary tables for PR comments or docs. |
 | `--budget <tokens>` | Exit `1` if `always-on` estimated tokens exceed `<tokens>`. |
 | `--budget-bytes <n>` | Exit `1` if `always-on` bytes exceed `<n>`. |
-| `--diff <base-ref>` | Compare the current tree against a git commit, branch, or tag (read-only; never modifies the working tree). |
+| `--diff <base-ref>` | Compare the live working tree against a tracked git commit, branch, or tag (read-only; never modifies the working tree; warns when gitignored local files such as `CLAUDE.local.md` are billed). |
 | `-h, --help` | Show usage text and exit `0`. |
 
 ### Exit codes

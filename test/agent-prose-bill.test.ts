@@ -452,6 +452,64 @@ describe("budget ratchet and git --diff", () => {
     expect(badRefCli.status).toBe(1);
     expect(badRefCli.stderr).toContain("cannot resolve git ref");
   });
+
+  test("--diff from a repository subdirectory accurately reads the base subtree", () => {
+    const repo = makeTempDir("gstack-prose-subdir-");
+    initGitFixture(repo);
+    writeFile(repo, "sub/AGENTS.md", "# Subpackage\nOriginal rule.\n");
+    writeFile(repo, "AGENTS.md", "# Monorepo root\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    fs.appendFileSync(path.join(repo, "sub", "AGENTS.md"), "Added line.\n");
+    const report = buildProseBill({ repo: path.join(repo, "sub"), diffRef: "HEAD" });
+    expect(report.diff).toBeDefined();
+    const row = report.diff!.files.find((f) => f.path === "AGENTS.md");
+    expect(row?.status).toBe("modified");
+    expect(row?.deltaBytes).toBe(Buffer.byteLength("Added line.\n", "utf8"));
+    expect(report.diff!.tiers["always-on"].deltaFiles).toBe(0);
+  });
+
+  test("in-repo symlinked rules directory is billed by live walk, --budget, and git --diff", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-symdir-");
+    initGitFixture(repo);
+    writeFile(repo, "AGENTS.md", "# Root\nShort.\n");
+    writeFile(
+      repo,
+      "agent-rules/global.mdc",
+      "---\nalwaysApply: true\n---\n" + "Always enforce strict types across modules.\n".repeat(4),
+    );
+    writeFile(repo, "agent-rules/scoped.mdc", "---\nglobs: src/**/*.ts\n---\nKeep handlers pure.\n");
+    fs.mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    fs.symlinkSync("../agent-rules", path.join(repo, ".claude", "rules"));
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "with symlinked rules dir"]);
+
+    const report = buildProseBill({ repo, diffRef: "HEAD", budgetTokens: 20 });
+    const paths = report.files.map((f) => f.path);
+    expect(paths).toContain(".claude/rules/global.mdc");
+    expect(paths).toContain(".claude/rules/scoped.mdc");
+    expect(report.files.find((f) => f.path === ".claude/rules/global.mdc")?.tier).toBe("always-on");
+    expect(report.files.find((f) => f.path === ".claude/rules/scoped.mdc")?.tier).toBe("scoped");
+    expect(report.budget?.passed).toBe(false);
+    expect(report.diff!.totals.deltaBytes).toBe(0);
+    expect(report.diff!.totals.deltaFiles).toBe(0);
+    expect(report.diff!.files).toEqual([]);
+  });
+
+  test("--diff warns when a billed local file is gitignored", () => {
+    const repo = makeTempDir("gstack-prose-gitignore-");
+    initGitFixture(repo);
+    writeFile(repo, ".gitignore", "CLAUDE.local.md\n");
+    writeFile(repo, "AGENTS.md", "# Root\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    writeFile(repo, "CLAUDE.local.md", "# Personal local notes\n");
+    const report = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(report.warnings.some((w) => w.includes("CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
+  });
 });
 
 describe("CLI formats, usage errors, dogfood, and --no-install isolated smoke", () => {
