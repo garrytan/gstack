@@ -1,1 +1,0 @@
-- Fixed the exploratory QA test harness to accept `edge-case-audit` start and completion records in `gstack-review-log` alongside `adversarial-review`, matching the updated `/review` edge-case audit command.

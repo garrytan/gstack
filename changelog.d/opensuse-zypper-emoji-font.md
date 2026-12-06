@@ -1,1 +1,0 @@
-- Install the color-emoji font on openSUSE during `./setup` using `zypper` (checked before `dnf` because openSUSE also ships `dnf5`) and add openSUSE `zypper` commands to the Linux install hints for `unzip`, `poppler`, and `Xvfb`.

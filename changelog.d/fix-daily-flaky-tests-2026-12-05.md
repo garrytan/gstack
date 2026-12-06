@@ -1,5 +1,0 @@
-- Fixed five reliability and test-harness edge cases across `/autoplan`, Chromium self-healing, and test settlement:
-  - Return a corrective `foreign_install` denial naming this installation's canonical section path when `/autoplan` reads a nonexistent section path, instead of falling back to an unrecoverable `evidence` error.
-  - Wait for `stderr` to drain (`close` instead of `exit`) in `runBoundedChromiumReinstall` so nonzero Playwright reinstall failures reliably report their stderr tail.
-  - Treat same-start Linux `PF_EXITING` daemons whose `/proc/<pid>/environ` cleared during kernel `exit_mm()` as exiting during owned-browser settlement while still failing closed on live unbound daemons, and align cancellation polling with the force deadline.
-  - Recognize single-line inline-context scope questions and `Skip for now` follow-up handoff menus in `/plan-ceo-review` test helpers, and write the PTY seed fixture's `launch.json` atomically so concurrent readers never observe a partial file.

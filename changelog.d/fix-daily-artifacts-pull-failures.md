@@ -1,1 +1,0 @@
-- Fixed silent daily artifacts pull failures by running pulls through `gstack-brain-sync --pull`, writing `.brain-last-pull` only on success, and surfacing failures in skill start, `gstack-brain-sync --status`, and `gstack-doctor` so failed pulls retry instead of waiting 24 hours (thanks @exGeni).
