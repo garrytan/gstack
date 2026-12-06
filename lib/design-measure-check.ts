@@ -91,17 +91,25 @@ const EMPTY_HYGIENE: SpecimenHygiene = {
   hasReducedMotion: null, hasFocusVisible: null, canvasPieces: 0, issues: [],
 };
 
-function assertReadableRegularFile(rawPath: string, label: string): string {
-  if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) {
-    throw new Error(`Invalid ${label} path.`);
-  }
+function readRegularFileNoFollow(rawPath: string, label: string): { resolved: string; content: string } {
+  if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) throw new Error(`Invalid ${label} path.`);
   const resolved = path.resolve(rawPath);
-  if (!fs.existsSync(resolved)) throw new Error(`${label} not found: ${resolved}`);
-  const stat = fs.lstatSync(resolved);
-  if (stat.isSymbolicLink()) throw new Error(`Refusing symlink ${label}: ${resolved}`);
-  if (!stat.isFile()) throw new Error(`${label} is not a regular file: ${resolved}`);
-  if (stat.size > MAX_CHECK_FILE_BYTES) throw new Error(`${label} exceeds ${MAX_CHECK_FILE_BYTES} bytes: ${resolved}`);
-  return resolved;
+  let fd: number;
+  try {
+    if (fs.lstatSync(resolved).isSymbolicLink()) throw new Error(`Refusing symlink ${label}: ${resolved}`);
+    fd = fs.openSync(resolved, fs.constants.O_RDONLY | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') throw new Error(`${label} not found: ${resolved}`);
+    if (code === 'ELOOP') throw new Error(`Refusing symlink ${label}: ${resolved}`);
+    throw err;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${label} is not a regular file: ${resolved}`);
+    if (stat.size > MAX_CHECK_FILE_BYTES) throw new Error(`${label} exceeds ${MAX_CHECK_FILE_BYTES} bytes: ${resolved}`);
+    return { resolved, content: fs.readFileSync(fd, 'utf8') };
+  } finally { fs.closeSync(fd); }
 }
 
 const clampByte = (n: number): number => Math.max(0, Math.min(255, Math.round(n)));
@@ -189,6 +197,19 @@ export function normalizeFontName(raw: string): string {
   return sanitizePageText(raw.replace(/^['"\s]+|['"\s]+$/g, ''), 80);
 }
 
+/** Canonical comparison key stripping next/font hashes (__Inter_e8ce0c) and Variable suffixes. */
+export function canonicalFontKey(raw: string): string {
+  let s = normalizeFontName(raw);
+  const nextFont = /^__([a-zA-Z0-9_]+?)_[0-9a-f]{4,12}$/i.exec(s);
+  if (nextFont) s = nextFont[1].replace(/_/g, ' ');
+  s = s.replace(/\s+variable$/i, '').replace(/\s+/g, ' ').trim();
+  return s.toLowerCase();
+}
+
+function isNextFontFallback(raw: string): boolean {
+  return /_fallback(?:_[0-9a-f]+)?$/i.test(normalizeFontName(raw)) || /^__.*_fallback/i.test(normalizeFontName(raw));
+}
+
 function splitFontStack(raw: string): string[] {
   if (typeof raw !== 'string') return [];
   return raw
@@ -197,37 +218,44 @@ function splitFontStack(raw: string): string[] {
     .filter((f) => f.length > 0 && !/^var\(/i.test(f) && !NUMERIC_CSS_RE.test(f));
 }
 
-function parsePxToken(raw: string): number | null {
+function parsePxToken(raw: string, rootFontPx = 16): number | null {
   if (typeof raw !== 'string') return null;
   const m = /^(-?\d+(?:\.\d+)?)(px|rem|em)$/i.exec(raw.trim());
   if (!m) return null;
   const val = Number(m[1]);
   if (!Number.isFinite(val) || val <= 0) return null;
-  const px = m[2].toLowerCase() === 'px' ? val : val * 16;
+  const px = m[2].toLowerCase() === 'px' ? val : val * rootFontPx;
   return Math.round(px * 10) / 10;
 }
 
-function parseRadiusTokens(raw: string): (number | 'pill')[] {
+function detectRootFontSizePx(cssText: string): number {
+  const m = /(?:^|[}\s])(?:html|:root)\s*\{[^}]*?\bfont-size\s*:\s*(\d+(?:\.\d+)?)(px|%|rem|em)/i.exec(cssText);
+  if (!m) return 16;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return 16;
+  const unit = m[2].toLowerCase();
+  if (unit === 'px') return val;
+  if (unit === '%') return (val / 100) * 16;
+  return val * 16;
+}
+
+function parseRadiusTokens(raw: string, rootFontPx = 16): (number | 'pill')[] {
   if (typeof raw !== 'string') return [];
   const out: (number | 'pill')[] = [];
   for (const part of (raw.split('/')[0] ?? '').trim().split(/\s+/)) {
     if (!part) continue;
     if (/^50%$|^999+px$|^100%$/i.test(part)) { out.push('pill'); continue; }
-    const px = parsePxToken(part);
+    const px = parsePxToken(part, rootFontPx);
     if (px !== null) out.push(px >= 999 ? 'pill' : px);
   }
   return out;
 }
 
 function dedupeRadius(list: (number | 'pill')[]): (number | 'pill')[] {
-  const seen = new Set<string>();
-  const out: (number | 'pill')[] = [];
+  const seen = new Set<string>(), out: (number | 'pill')[] = [];
   for (const item of list) {
     const key = item === 'pill' ? 'pill' : String(Math.round(item));
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(item === 'pill' ? 'pill' : Math.round(item * 10) / 10);
-    }
+    if (!seen.has(key)) { seen.add(key); out.push(item === 'pill' ? 'pill' : Math.round(item * 10) / 10); }
   }
   return out;
 }
@@ -238,6 +266,8 @@ function extractColorFromEntry(entry: unknown): string | null {
   if (!entry || typeof entry !== 'object') return null;
   const val = (entry as Partial<WeightedEntry>).value;
   if (typeof val !== 'string') return null;
+  // Site digests annotate translucent colors as "#rrggbb @NN%" — never flatten them to solid targets
+  if (/@\s*\d+(?:\.\d+)?%/.test(val)) return null;
   const direct = normalizeHexColor(val);
   if (direct) return direct;
   const m = /(?<!&)#[0-9a-f]{3,8}\b|rgba?\([^)]{1,64}\)|hsla?\([^)]{1,64}\)|oklch\([^)]{1,64}\)/i.exec(val);
@@ -297,14 +327,14 @@ function extractSiteFontTargets(digest: Partial<SiteDigest>): string[] {
   const all = entries
     .filter((e): e is WeightedEntry => Boolean(e && typeof e === 'object' && typeof e.value === 'string'))
     .map((e) => ({ family: splitFontStack(e.value)[0] ?? normalizeFontName(e.value), weight: typeof e.weight === 'number' && Number.isFinite(e.weight) ? e.weight : 0 }))
-    .filter((e) => e.family.length > 0);
-  const named = all.filter((e) => !GENERIC_FONTS.has(e.family.toLowerCase()));
+    .filter((e) => e.family.length > 0 && !isNextFontFallback(e.family));
+  const named = all.filter((e) => !GENERIC_FONTS.has(canonicalFontKey(e.family)));
   const pool = named.length > 0 ? named : all;
   if (pool.length === 0 && Array.isArray(digest.fontsLoaded)) {
     const loaded = digest.fontsLoaded
       .filter((f): f is string => typeof f === 'string')
       .map(normalizeFontName)
-      .filter((f) => f && !GENERIC_FONTS.has(f.toLowerCase()));
+      .filter((f) => f && !isNextFontFallback(f) && !GENERIC_FONTS.has(canonicalFontKey(f)));
     return [...new Set(loaded)].slice(0, 2);
   }
   if (pool.length === 0) return [];
@@ -312,8 +342,8 @@ function extractSiteFontTargets(digest: Partial<SiteDigest>): string[] {
   const picked: string[] = [];
   const seen = new Set<string>();
   for (const item of pool) {
-    const key = item.family.toLowerCase();
-    if (seen.has(key)) continue;
+    const key = canonicalFontKey(item.family);
+    if (!key || seen.has(key)) continue;
     if (picked.length > 0 && totalWeight > 0 && item.weight / totalWeight < 0.05) continue;
     seen.add(key);
     picked.push(item.family);
@@ -323,38 +353,27 @@ function extractSiteFontTargets(digest: Partial<SiteDigest>): string[] {
 }
 
 function extractImagePaletteTargets(raw: Record<string, unknown>): PaletteTarget[] {
-  const palette = Array.isArray(raw.palette) ? raw.palette : [];
-  const swatches = palette.map((item) => {
+  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  const swatches = (Array.isArray(raw.palette) ? raw.palette : []).map((item) => {
     if (!item || typeof item !== 'object') return null;
     const rec = item as Record<string, unknown>;
     const hex = normalizeHexColor(typeof rec.hex === 'string' ? rec.hex : '');
-    if (!hex) return null;
-    return {
-      hex,
-      share: typeof rec.share === 'number' && Number.isFinite(rec.share) ? rec.share : 0,
-      lum: typeof rec.lum === 'number' && Number.isFinite(rec.lum) ? rec.lum : 128,
-      sat: typeof rec.sat === 'number' && Number.isFinite(rec.sat) ? rec.sat : 0,
-    };
+    return hex ? { hex, share: num(rec.share, 0), lum: num(rec.lum, 128), sat: num(rec.sat, 0) } : null;
   }).filter((s): s is NonNullable<typeof s> => s !== null);
   if (swatches.length === 0) return [];
   const targets: PaletteTarget[] = [{ role: 'background', hex: swatches[0].hex, weight: swatches[0].share }];
   const ink = swatches.find((s) => Math.abs(s.lum - swatches[0].lum) >= 60 && s.share >= 2 && !isNearAnyHex(s.hex, targets, 3));
   if (ink) targets.push({ role: 'ink', hex: ink.hex, weight: ink.share });
-  let accentCount = 0;
   for (const s of swatches) {
-    if (accentCount >= 3) break;
-    if (s.sat < 20 || s.share < 1 || isNearAnyHex(s.hex, targets, 3)) continue;
-    targets.push({ role: 'accent', hex: s.hex, weight: s.share });
-    accentCount += 1;
+    if (targets.filter((t) => t.role === 'accent').length >= 3) break;
+    if (s.sat >= 20 && s.share >= 1 && !isNearAnyHex(s.hex, targets, 3)) targets.push({ role: 'accent', hex: s.hex, weight: s.share });
   }
   return targets;
 }
 
 /** Parse either a site digest.json or an image palette.json into check targets. */
 export function extractReferenceTargets(raw: unknown): ReferenceTargets {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Reference digest JSON must be an object.');
-  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Reference digest JSON must be an object.');
   const obj = raw as Record<string, unknown>;
   if (Array.isArray(obj.palette) && !Array.isArray(obj.ink) && !Array.isArray(obj.fill)) {
     const palette = extractImagePaletteTargets(obj);
@@ -365,35 +384,20 @@ export function extractReferenceTargets(raw: unknown): ReferenceTargets {
     throw new Error('Unrecognized reference JSON: expected digest.json (from site) or palette.json (from image).');
   }
   const digest = obj as Partial<SiteDigest>;
-  const spacingPx: number[] = [];
-  const seenSpace = new Set<number>();
+  const spacingPx: number[] = [], seenSpace = new Set<number>(), rawRadii: (number | 'pill')[] = [];
   for (const entry of Array.isArray(digest.spacing) ? digest.spacing : []) {
     if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') continue;
     const px = parsePxToken(entry.value);
-    if (px !== null && !seenSpace.has(Math.round(px))) {
-      seenSpace.add(Math.round(px));
-      spacingPx.push(px);
-      if (spacingPx.length >= 6) break;
-    }
+    if (px !== null && !seenSpace.has(Math.round(px))) { seenSpace.add(Math.round(px)); spacingPx.push(px); if (spacingPx.length >= 6) break; }
   }
-  const rawRadii: (number | 'pill')[] = [];
   for (const entry of Array.isArray(digest.radius) ? digest.radius : []) {
-    if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') continue;
-    rawRadii.push(...parseRadiusTokens(entry.value));
+    if (entry && typeof entry === 'object' && typeof entry.value === 'string') rawRadii.push(...parseRadiusTokens(entry.value));
   }
   const targets: ReferenceTargets = {
-    kind: 'site',
-    palette: extractSitePaletteTargets(digest),
-    fonts: extractSiteFontTargets(digest),
-    spacingPx,
-    radiusTokens: dedupeRadius(rawRadii).slice(0, 4),
+    kind: 'site', palette: extractSitePaletteTargets(digest), fonts: extractSiteFontTargets(digest),
+    spacingPx, radiusTokens: dedupeRadius(rawRadii).slice(0, 4),
   };
-  if (
-    targets.palette.length === 0 &&
-    targets.fonts.length === 0 &&
-    targets.spacingPx.length === 0 &&
-    targets.radiusTokens.length === 0
-  ) {
+  if (!targets.palette.length && !targets.fonts.length && !targets.spacingPx.length && !targets.radiusTokens.length) {
     throw new Error('Reference digest contains no measurable palette, font, spacing, or radius targets.');
   }
   return targets;
@@ -414,12 +418,46 @@ function scanColorsFromText(text: string, out: Set<string>, includeKeywords = fa
 }
 
 /** Linear-time CSS declaration scanner: extracts only from declaration values, never selectors. */
+function stripDelimited(text: string, open: string, close: string): string {
+  let out = '', pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf(open, pos);
+    if (start === -1) return out + text.slice(pos);
+    out += text.slice(pos, start) + ' ';
+    const end = text.indexOf(close, start + open.length);
+    if (end === -1) return out;
+    pos = end + close.length;
+  }
+  return out;
+}
+
+/** Linear-time extractor/stripper for HTML <style> or <script> blocks without backtracking on unclosed tags. */
+function splitTagBlocks(html: string, tagName: 'style' | 'script'): { stripped: string; blocks: string[] } {
+  const lower = html.toLowerCase(), openPrefix = '<' + tagName, closeTag = '</' + tagName + '>';
+  const blocks: string[] = [];
+  let stripped = '', pos = 0;
+  while (pos < html.length) {
+    const openIdx = lower.indexOf(openPrefix, pos);
+    if (openIdx === -1) { stripped += html.slice(pos); break; }
+    const afterName = lower[openIdx + openPrefix.length] ?? '';
+    if (afterName !== '>' && !/\s|\//.test(afterName)) { stripped += html.slice(pos, openIdx + openPrefix.length); pos = openIdx + openPrefix.length; continue; }
+    const gtIdx = lower.indexOf('>', openIdx + openPrefix.length);
+    if (gtIdx === -1) { stripped += html.slice(pos); break; }
+    stripped += html.slice(pos, openIdx) + ' ';
+    const closeIdx = lower.indexOf(closeTag, gtIdx + 1);
+    if (closeIdx === -1) { blocks.push(html.slice(gtIdx + 1)); break; }
+    blocks.push(html.slice(gtIdx + 1, closeIdx));
+    pos = closeIdx + closeTag.length;
+  }
+  return { stripped, blocks };
+}
+
 function scanCssTokens(
   cssText: string, colors: Set<string>, fonts: Set<string>,
-  spacing: Set<number>, radii: (number | 'pill')[],
+  spacing: Set<number>, radii: (number | 'pill')[], rootFontPx = 16,
 ): void {
-  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  // Match property declarations strictly inside declaration lists (never CSS selectors before '{')
+  const clean = stripDelimited(cssText, '/*', '*/');
+  const effectiveRoot = rootFontPx === 16 ? detectRootFontSizePx(clean) : rootFontPx;
   const declRe = /(?:^|[;{\r\n])[ \t]*(--[a-zA-Z0-9_-]+|[a-zA-Z-]+)[ \t]*:[ \t]*([^;{}]+)/g;
   for (const m of clean.matchAll(declRe)) {
     const prop = m[1].toLowerCase();
@@ -434,12 +472,12 @@ function scanCssTokens(
     }
     if (SPACE_PROP_RE.test(prop) || (isCustom && /(?:space|spacing|gap)/.test(prop))) {
       for (const tok of val.split(/[\s,/]+/)) {
-        const px = parsePxToken(tok);
+        const px = parsePxToken(tok, effectiveRoot);
         if (px !== null) spacing.add(px);
       }
     }
     if (RADIUS_PROP_RE.test(prop) || (isCustom && /(?:radius|rounded)/.test(prop))) {
-      radii.push(...parseRadiusTokens(val));
+      radii.push(...parseRadiusTokens(val, effectiveRoot));
     }
   }
 }
@@ -453,57 +491,57 @@ function readAttrValue(tagAttrs: string, attrName: string): string | null {
 
 function extractExternalScriptUrls(html: string): string[] {
   const out: string[] = [];
-  let baseHref: string | null = null;
   const baseMatch = /<base\b([^>]*)>/i.exec(html);
-  if (baseMatch) baseHref = readAttrValue(baseMatch[1], 'href');
-
-  const isExternalRef = (raw: string): string | null => {
-    const v = raw.trim();
-    if (!v) return null;
-    if (/^https?:\/\//i.test(v)) return redactUrlForArtifact(v);
-    if (v.startsWith('//')) return redactUrlForArtifact('https:' + v);
-    if (baseHref && (/^https?:\/\//i.test(baseHref) || baseHref.startsWith('//'))) {
+  const baseHref = baseMatch ? readAttrValue(baseMatch[1], 'href') : null;
+  const pushExt = (raw: string | null) => {
+    const v = (raw ?? '').trim();
+    if (!v) return;
+    let ext: string | null = null;
+    if (/^https?:\/\//i.test(v)) ext = redactUrlForArtifact(v);
+    else if (v.startsWith('//')) ext = redactUrlForArtifact('https:' + v);
+    else if (baseHref && (/^https?:\/\//i.test(baseHref) || baseHref.startsWith('//'))) {
       try {
-        const baseNorm = baseHref.startsWith('//') ? 'https:' + baseHref : baseHref;
-        const resolved = new URL(v, baseNorm);
-        if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-          return redactUrlForArtifact(resolved.toString());
-        }
+        const resolved = new URL(v, baseHref.startsWith('//') ? 'https:' + baseHref : baseHref);
+        if (resolved.protocol === 'http:' || resolved.protocol === 'https:') ext = redactUrlForArtifact(resolved.toString());
       } catch { /* ignore invalid base */ }
     }
-    return null;
-  };
-
-  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
-    const src = readAttrValue(m[1], 'src');
-    if (!src) continue;
-    const ext = isExternalRef(src);
     if (ext && !out.includes(ext)) out.push(ext);
+  };
+  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) pushExt(readAttrValue(m[1], 'src'));
+  for (const m of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const rels = (readAttrValue(m[1], 'rel') ?? '').toLowerCase().split(/\s+/);
+    if (rels.includes('modulepreload') || (rels.includes('preload') && (readAttrValue(m[1], 'as') ?? '').toLowerCase() === 'script')) {
+      pushExt(readAttrValue(m[1], 'href'));
+    }
+  }
+  for (const block of splitTagBlocks(html, 'script').blocks) {
+    for (const m of block.matchAll(/(?:\bimport\s*(?:[^'"\n;]{0,120}\bfrom\s*)?|\bimport\s*\(\s*)(["'])((?:https?:)?\/\/[^"'\s)]+)\1/gi)) pushExt(m[2]);
   }
   return out;
 }
 
-function inspectHtmlHygiene(html: string, cssCombined: string): SpecimenHygiene {
+function inspectHtmlHygiene(activeHtml: string, cssCombined: string): SpecimenHygiene {
   const issues: string[] = [];
-  const externalCdnScripts = extractExternalScriptUrls(html);
+  const externalCdnScripts = extractExternalScriptUrls(activeHtml);
   if (externalCdnScripts.length > 0) issues.push(`External script(s) found: ${externalCdnScripts.join(', ')}`);
   const hasMotion = /@keyframes\b|(?:transition|animation)(?:-duration)?\s*:/i.test(cssCombined);
   const hasReducedMotion = hasMotion ? /prefers-reduced-motion/i.test(cssCombined) : null;
   if (hasMotion && !hasReducedMotion) issues.push('Animations/transitions defined without @media (prefers-reduced-motion: reduce).');
-  const hasInteractive = /<(?:button|a|input|select|textarea)\b|\bdata-copy\b|\bdata-token\b/i.test(html);
+  const noScripts = splitTagBlocks(activeHtml, 'script').stripped;
+  const noStyles = splitTagBlocks(noScripts, 'style').stripped;
+  const hasInteractive = /<(?:button|a|input|select|textarea)\b|\bdata-copy\b|\bdata-token\b/i.test(noStyles);
   const hasFocusVisible = hasInteractive ? /:focus-visible\b/i.test(cssCombined) : null;
   if (hasInteractive && !hasFocusVisible) issues.push('Interactive controls present without :focus-visible styling.');
-  const visibleText = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--([\s\S]*?)-->/g, ' ')
-    .replace(/<[^>]+>/g, ' ');
+  const visibleText = noStyles.replace(/<[^>]+>/g, ' ');
   const placeholders: string[] = [];
-  for (const m of visibleText.matchAll(/\b(?:TODO|TBD|FIXME|lorem ipsum)\b/gi)) {
+  for (const m of visibleText.matchAll(/\b(?:TODO|TBD|FIXME)\b/g)) {
+    if (!placeholders.includes(m[0])) placeholders.push(m[0]);
+  }
+  for (const m of visibleText.matchAll(/\blorem ipsum\b/gi)) {
     if (!placeholders.includes(m[0])) placeholders.push(m[0]);
   }
   if (placeholders.length > 0) issues.push(`Placeholder text in visible markup: ${placeholders.join(', ')}`);
-  const canvasPieces = [...html.matchAll(/\bdata-piece\s*=\s*(?:"[^"]+"|'[^']+')/gi)].length;
+  const canvasPieces = [...noStyles.matchAll(/\bdata-piece\s*=\s*(?:"[^"]+"|'[^']+')/gi)].length;
   return { status: issues.length > 0 ? 'warn' : 'pass', externalCdnScripts, placeholders, hasReducedMotion, hasFocusVisible, canvasPieces, issues };
 }
 
@@ -523,26 +561,35 @@ function extractFromHtmlOrCss(text: string, kind: 'html' | 'css'): ExtractedArti
     scanCssTokens(text, colors, fonts, spacing, radii);
     return { kind, colors: [...colors], fonts: [...fonts], spacingPx: [...spacing], radiusTokens: dedupeRadius(radii), hygiene: { ...EMPTY_HYGIENE } };
   }
-  const cssParts: string[] = [];
-  for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) cssParts.push(m[1]);
-  const noScripts = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ');
-  for (const inlineStyle of matchQuotedAttrValues(noScripts, 'style')) cssParts.push(inlineStyle);
-  const cssCombined = cssParts.join('\n');
-  scanCssTokens(cssCombined, colors, fonts, spacing, radii);
-  for (const val of matchQuotedAttrValues(noScripts, 'data-(?:copy|token|hex|color|contrast-fg|contrast-bg|contrast-on)')) {
+  const activeHtml = stripDelimited(text, '<!--', '-->');
+  const noScripts = splitTagBlocks(activeHtml, 'script').stripped;
+  const styleSplit = splitTagBlocks(noScripts, 'style');
+  const styleBlocks = styleSplit.blocks;
+  const rootFontPx = detectRootFontSizePx(styleBlocks.join('\n'));
+  const cssParts: string[] = [...styleBlocks];
+  for (const block of styleBlocks) scanCssTokens(block, colors, fonts, spacing, radii, rootFontPx);
+  for (const inlineStyle of matchQuotedAttrValues(styleSplit.stripped, 'style')) {
+    cssParts.push(inlineStyle);
+    scanCssTokens(inlineStyle, colors, fonts, spacing, radii, rootFontPx);
+  }
+  const cssCombined = cssParts.join(';\n');
+  for (const val of matchQuotedAttrValues(styleSplit.stripped, 'data-(?:copy|token|hex|color|contrast-fg|contrast-bg|contrast-on)')) {
     scanColorsFromText(val, colors, true);
   }
-  for (const val of matchQuotedAttrValues(noScripts, 'data-font')) {
+  for (const val of matchQuotedAttrValues(styleSplit.stripped, 'data-font')) {
     for (const fam of splitFontStack(val)) fonts.add(fam);
   }
-  for (const m of noScripts.matchAll(/fonts\.googleapis\.com\/css2?\?[^"'\s>]+/gi)) {
+  for (const m of styleSplit.stripped.matchAll(/fonts\.googleapis\.com\/css2?\?[^"'\s>]+/gi)) {
     for (const famMatch of m[0].matchAll(/(?:\?|&|&amp;)family=([^&:"'\s>]+)/gi)) {
-      for (const fam of splitFontStack(decodeURIComponent(famMatch[1].replace(/\+/g, ' ')))) fonts.add(fam);
+      let decoded: string;
+      try { decoded = decodeURIComponent(famMatch[1].replace(/\+/g, ' ')); }
+      catch { continue; }
+      for (const fam of splitFontStack(decoded)) fonts.add(fam);
     }
   }
   return {
     kind, colors: [...colors], fonts: [...fonts], spacingPx: [...spacing],
-    radiusTokens: dedupeRadius(radii), hygiene: inspectHtmlHygiene(text, cssCombined),
+    radiusTokens: dedupeRadius(radii), hygiene: inspectHtmlHygiene(activeHtml, cssCombined),
   };
 }
 
@@ -633,11 +680,11 @@ function evaluateFonts(
   expected: readonly string[], artifactFonts: readonly string[], minCoverage: number, failures: string[],
 ): CoverageSummary {
   if (expected.length === 0) return { status: 'skipped', expected: [], matched: [], missing: [], coverage: 1 };
-  const lower = new Set(artifactFonts.map((f) => f.toLowerCase()));
-  const matched = expected.filter((f) => lower.has(f.toLowerCase()));
-  const missing = expected.filter((f) => !lower.has(f.toLowerCase()));
+  const keys = new Set(artifactFonts.map(canonicalFontKey).filter(Boolean));
+  const matched = expected.filter((f) => keys.has(canonicalFontKey(f)));
+  const missing = expected.filter((f) => !keys.has(canonicalFontKey(f)));
   const coverage = Math.round((matched.length / expected.length) * 1000) / 1000;
-  const primaryOk = matched.some((f) => f.toLowerCase() === expected[0].toLowerCase());
+  const primaryOk = matched.some((f) => canonicalFontKey(f) === canonicalFontKey(expected[0]));
   const status: CheckStatus = primaryOk && coverage >= minCoverage ? 'pass' : 'fail';
   if (status === 'fail') {
     failures.push(`Font family mismatch: missing ${missing.join(', ')} (coverage ${Math.round(coverage * 100)}%, required >= ${Math.round(minCoverage * 100)}%).`);
@@ -665,38 +712,23 @@ export function evaluateDesignFidelity(
   artifactPath: string, artifact: ExtractedArtifactTokens,
   reference: ReferenceTargets | null, digestPath: string | null, opts: CheckOptions = {},
 ): DesignMeasureCheckResult {
-  const exactHex = Boolean(opts.exactHex);
-  const maxDeltaE = exactHex ? 0 : (opts.maxDeltaE ?? DEFAULT_MAX_DELTA_E);
+  const exactHex = Boolean(opts.exactHex), maxDeltaE = exactHex ? 0 : (opts.maxDeltaE ?? DEFAULT_MAX_DELTA_E);
   const minFontCoverage = opts.minFontCoverage ?? DEFAULT_MIN_FONT_COVERAGE;
   const minSpacingCoverage = opts.minSpacingCoverage ?? DEFAULT_MIN_SPACING_COVERAGE;
   const minRadiusCoverage = opts.minRadiusCoverage ?? DEFAULT_MIN_RADIUS_COVERAGE;
   const failures: string[] = [], warnings: string[] = [];
-
-  if (!reference) {
-    warnings.push('No --digest supplied; ran specimen hygiene only without reference fidelity comparison.');
-  }
-
+  if (!reference) warnings.push('No --digest supplied; ran specimen hygiene only without reference fidelity comparison.');
   const palette = evaluatePalette(reference?.palette ?? [], artifact.colors, maxDeltaE, exactHex, failures);
   const fonts = evaluateFonts(reference?.fonts ?? [], artifact.fonts, minFontCoverage, failures);
-  const spacing = evaluateNumericCoverage(
-    'Spacing', reference?.spacingPx ?? [], (n) => `${n}px`,
-    (targetPx) => artifact.spacingPx.some((c) => Math.abs(c - targetPx) <= 1), minSpacingCoverage, failures,
-  );
-  const radius = evaluateNumericCoverage(
-    'Border-radius', reference?.radiusTokens ?? [], formatRadiusToken,
-    (t) => t === 'pill' ? artifact.radiusTokens.includes('pill') : artifact.radiusTokens.some((c) => typeof c === 'number' && Math.abs(c - t) <= 1),
-    minRadiusCoverage, failures,
-  );
-
+  const spacing = evaluateNumericCoverage('Spacing', reference?.spacingPx ?? [], (n) => `${n}px`, (t) => artifact.spacingPx.some((c) => Math.abs(c - t) <= 1), minSpacingCoverage, failures);
+  const radius = evaluateNumericCoverage('Border-radius', reference?.radiusTokens ?? [], formatRadiusToken, (t) => t === 'pill' ? artifact.radiusTokens.includes('pill') : artifact.radiusTokens.some((c) => typeof c === 'number' && Math.abs(c - t) <= 1), minRadiusCoverage, failures);
   const hygiene: SpecimenHygiene = { ...artifact.hygiene, issues: [...artifact.hygiene.issues] };
   if (hygiene.issues.length > 0) {
     if (Boolean(opts.strictSpecimen) || !reference) { hygiene.status = 'fail'; failures.push(...hygiene.issues); }
     else warnings.push(...hygiene.issues);
   }
-
   return {
-    ok: failures.length === 0, artifactPath, artifactKind: artifact.kind,
-    digestPath, referenceKind: reference?.kind ?? 'none',
+    ok: failures.length === 0, artifactPath, artifactKind: artifact.kind, digestPath, referenceKind: reference?.kind ?? 'none',
     thresholds: { maxDeltaE, exactHex, minFontCoverage, minSpacingCoverage, minRadiusCoverage },
     palette, fonts, spacing, radius, hygiene, failures, warnings,
   };
@@ -704,14 +736,16 @@ export function evaluateDesignFidelity(
 
 /** Read artifact + optional reference digest.json/palette.json from disk and verify fidelity. */
 export function checkDesignArtifact(artifactPathRaw: string, opts: CheckOptions = {}): DesignMeasureCheckResult {
-  const artifactPath = assertReadableRegularFile(artifactPathRaw, 'artifact');
-  const extracted = extractArtifactTokens(artifactPath, fs.readFileSync(artifactPath, 'utf8'));
+  const artifactFile = readRegularFileNoFollow(artifactPathRaw, 'artifact');
+  const artifactPath = artifactFile.resolved;
+  const extracted = extractArtifactTokens(artifactPath, artifactFile.content);
   let digestPath: string | null = null;
   let reference: ReferenceTargets | null = null;
   if (opts.digestPath) {
-    digestPath = assertReadableRegularFile(opts.digestPath, 'digest');
+    const digestFile = readRegularFileNoFollow(opts.digestPath, 'digest');
+    digestPath = digestFile.resolved;
     let parsed: unknown;
-    try { parsed = JSON.parse(fs.readFileSync(digestPath, 'utf8')); }
+    try { parsed = JSON.parse(digestFile.content); }
     catch (err) { throw new Error(`Failed to parse digest JSON at ${digestPath}: ${err instanceof Error ? err.message : String(err)}`); }
     reference = extractReferenceTargets(parsed);
   } else if (extracted.kind !== 'html') {

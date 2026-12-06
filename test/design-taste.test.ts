@@ -178,6 +178,7 @@ beforeAll(() => {
   imagePalettePath = path.join(tmpRoot, 'palette.json');
   fs.writeFileSync(siteDigestPath, JSON.stringify(SAMPLE_SITE_DIGEST, null, 2));
   fs.writeFileSync(imagePalettePath, JSON.stringify(SAMPLE_IMAGE_PALETTE, null, 2));
+  fs.writeFileSync(path.join(tmpRoot, 'exact.html'), makeSpecimenHtml());
 });
 
 afterAll(() => {
@@ -750,5 +751,74 @@ describe('Pass-1 hardening regressions (measure check & taste-canvas.js)', () =>
     onKeyDown({ key: 'f', ctrlKey: true, metaKey: false, altKey: false, preventDefault() { prevented = true; } });
     onKeyDown({ key: '0', ctrlKey: false, metaKey: true, altKey: false, preventDefault() { prevented = true; } });
     expect(prevented).toBe(false);
+
+    // _updateTypeSamples relayouts pieces when text changes while not in Solo mode
+    let relayouts = 0;
+    const origLayout = inst._layoutPieces as () => void;
+    inst._layoutPieces = () => { relayouts += 1; origLayout.call(inst); };
+    inst.querySelectorAll = () => [];
+    (inst._updateTypeSamples as (t: string) => void)('Longer wrapped heading sample');
+    expect(relayouts).toBe(1);
+  });
+
+  test('Pass-2 hardening regressions: translucent @NN% reference colors, HTML comments, semicolon-less inline styles, 10px root rem, bad Google Fonts escape, inline CDN ES import, case-sensitive TODO vs Todo, next/font hashes', () => {
+    const targets = extractReferenceTargets({
+      page: { background: '#ffffff' },
+      ink: [{ value: '#1e2832 @50%', weight: 500 }, { value: '#111827', weight: 400 }],
+      fill: [{ value: '#2563eb@40%', weight: 300 }, { value: '#0d9488', weight: 200 }],
+      fontFamilies: [
+        { value: '__Inter_e8ce0c', weight: 1000 },
+        { value: '__Inter_Fallback_e8ce0c', weight: 400 },
+        { value: 'JetBrains Mono Variable', weight: 300 },
+      ],
+      spacing: [{ value: '10px', weight: 20 }],
+      radius: [{ value: '10px', weight: 10 }],
+    });
+    expect(targets.palette.map((p) => p.hex)).toEqual(['#ffffff', '#111827', '#0d9488']);
+    expect(targets.fonts).toEqual(['__Inter_e8ce0c', 'JetBrains Mono Variable']);
+
+    const html = [
+      '<!doctype html><html><head>',
+      '<link href="https://fonts.googleapis.com/css2?family=Inter%ZZ&family=JetBrains+Mono">',
+      '<style>html { font-size: 10px; } body { background: #ffffff; color: #111827; font-family: "Inter", sans-serif; }</style>',
+      '<!-- <style>body { color: #ff00ff; }</style> -->',
+      '</head><body>',
+      '<div style="padding: 1rem" data-piece="p1"><h1>Todo app</h1></div>',
+      '<div style="border-radius: 1rem; color: #0d9488">Ready</div>',
+      '</body></html>',
+    ].join('\n');
+    const tokens = extractArtifactTokens('p2.html', html);
+    expect(tokens.colors).not.toContain('#ff00ff');
+    expect(tokens.spacingPx).toContain(10);
+    expect(tokens.radiusTokens).toContain(10);
+    expect(tokens.hygiene.placeholders).toEqual([]);
+
+    const digestFile = path.join(tmpRoot, 'p2-digest.json');
+    const htmlFile = path.join(tmpRoot, 'p2.html');
+    fs.writeFileSync(digestFile, JSON.stringify({
+      page: { background: '#ffffff' },
+      ink: [{ value: '#1e2832 @50%', weight: 500 }, { value: '#111827', weight: 400 }],
+      fill: [{ value: '#0d9488', weight: 200 }],
+      fontFamilies: [
+        { value: '__Inter_e8ce0c', weight: 1000 },
+        { value: '__Inter_Fallback_e8ce0c', weight: 400 },
+        { value: 'JetBrains Mono Variable', weight: 300 },
+      ],
+      spacing: [{ value: '10px', weight: 20 }],
+      radius: [{ value: '10px', weight: 10 }],
+    }));
+    fs.writeFileSync(htmlFile, html);
+    const res = checkDesignArtifact(htmlFile, { digestPath: digestFile, exactHex: true, strictSpecimen: true });
+    expect(res.ok).toBe(true);
+    expect(res.fonts.status).toBe('pass');
+    expect(res.spacing.status).toBe('pass');
+    expect(res.radius.status).toBe('pass');
+
+    const cdnHtml = '<!doctype html><html><head><link rel="modulepreload" href="https://cdn.example.com/mod.js?k=1"><script type="module">import x from "https://esm.sh/pkg?token=abc";</script></head><body>OK</body></html>';
+    const cdnTokens = extractArtifactTokens('cdn-esm.html', cdnHtml);
+    expect(cdnTokens.hygiene.externalCdnScripts).toEqual([
+      'https://cdn.example.com/mod.js',
+      'https://esm.sh/pkg',
+    ]);
   });
 });

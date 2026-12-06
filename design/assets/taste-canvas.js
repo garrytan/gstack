@@ -403,7 +403,7 @@
       this._copyRootBtn.addEventListener('click', () => {
         const css = extractRootCssVariables(document);
         if (!css) { this._notify('No :root tokens found'); return; }
-        copyText(css).then(() => this._notify('Copied :root CSS tokens'));
+        copyText(css).then((ok) => this._notify(ok ? 'Copied :root CSS tokens' : 'Copy failed'));
       });
 
       this._exitSoloBtn = createEl('button', { class: 'btn', type: 'button', hidden: '' }, 'Back to canvas');
@@ -464,7 +464,7 @@
           const copyIdBtn = createEl('button', { class: 'gstack-piece-chip', type: 'button', title: 'Copy piece id' }, '#' + id);
           copyIdBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            copyText(id).then(() => this._notify('Copied piece: ' + id));
+            copyText(id).then((ok) => this._notify(ok ? ('Copied piece: ' + id) : 'Copy failed'));
           });
           const soloBtn = createEl('button', { class: 'gstack-piece-chip', type: 'button' }, 'Solo');
           soloBtn.addEventListener('click', (ev) => {
@@ -491,7 +491,8 @@
           const trigger = (ev) => {
             ev.stopPropagation();
             const val = node.getAttribute('data-copy') || node.getAttribute('data-token') || node.textContent || '';
-            copyText(val.trim()).then(() => {
+            copyText(val.trim()).then((ok) => {
+              if (!ok) { this._notify('Copy failed'); return; }
               node.setAttribute('data-copied', 'true');
               setTimeout(() => node.removeAttribute('data-copied'), 900);
               this._notify('Copied ' + val.trim());
@@ -613,6 +614,7 @@
       this.querySelectorAll('[data-type-sample]').forEach((node) => {
         node.textContent = text ? text : (node.dataset.originalSample || '');
       });
+      if (!this._soloId) this._layoutPieces();
     }
 
     _scheduleRender() {
