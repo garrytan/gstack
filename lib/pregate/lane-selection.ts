@@ -245,7 +245,150 @@ const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
-/** The tests of the remaining non-Markdown files that name a removed test (a curation list, a durations manifest), and why it is refused when one of them has no test. */
+const HTML_LINK_ATTR = /(?<![\w-])(?:href|src)[ \t]*=[ \t]*(["'])/gi;
+const MARKDOWN_SCAN_CAP = 10 * 1024 * 1024;
+const skipSpaces = (s: string, i: number) => { while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++; return i; };
+
+function closesInlineLink(line: string, start: number): number {
+  const j = skipSpaces(line, start);
+  if (line[j] === ')') return j;
+  if (j === start) return -1;
+  const q = line[j];
+  let k = j + 1;
+  if (q === '"' || q === "'") {
+    while (k < line.length && line[k] !== q) k += line[k] === '\\' ? 2 : 1;
+    if (k >= line.length) return -1;
+  } else if (q === '(') {
+    while (k < line.length && line[k] !== ')' && line[k] !== '(' && !(line[k] === ']' && line[k + 1] === '(')) k += line[k] === '\\' ? 2 : 1;
+    if (line[k] !== ')') return -1;
+  } else {
+    return -1;
+  }
+  const c = skipSpaces(line, k + 1);
+  return line[c] === ')' ? c : -1;
+}
+
+function extractInlineTargets(line: string, out: string[]): void {
+  const lastClose = line.lastIndexOf(')');
+  if (lastClose === -1) return;
+  let pos = 0;
+  while ((pos = line.indexOf('](', pos)) !== -1 && pos + 2 <= lastClose) {
+    const i = skipSpaces(line, pos + 2);
+    if (line[i] === '<') {
+      let end = i + 1;
+      while (end < line.length && line[end] !== '>' && line[end] !== '<' && !(line[end] === ']' && line[end + 1] === '(')) end++;
+      const close = line[end] === '>' ? closesInlineLink(line, end + 1) : -1;
+      if (close !== -1) { if (end > i + 1) out.push(line.slice(i + 1, end)); pos = close + 1; continue; }
+      pos = Math.max(pos + 2, end);
+      continue;
+    }
+    let end = i, depth = 0;
+    while (end < line.length) {
+      const ch = line[end];
+      if (ch === ' ' || ch === '\t' || (ch === ']' && line[end + 1] === '(')) break;
+      if (ch === '(') depth++;
+      else if (ch === ')') { if (depth === 0) break; depth--; }
+      end++;
+    }
+    const close = end > i && depth === 0 ? closesInlineLink(line, end) : -1;
+    if (close !== -1) { out.push(line.slice(i, end)); pos = close + 1; continue; }
+    pos = Math.max(pos + 2, end);
+  }
+}
+
+function extractRefTarget(line: string, nextLine: string | undefined): string | null {
+  let i = 0;
+  while (i < 3 && line[i] === ' ') i++;
+  if (line[i] !== '[') return null;
+  const close = line.indexOf(']', i + 1);
+  if (close <= i + 1 || line[close + 1] !== ':') return null;
+  let rest = line.slice(close + 2).trim();
+  if (!rest && nextLine !== undefined) {
+    const next = nextLine.trim();
+    if (next && !next.startsWith('[')) rest = next;
+  }
+  if (!rest) return null;
+  if (rest.startsWith('<')) {
+    const end = rest.indexOf('>', 1);
+    return end > 1 ? rest.slice(1, end) : null;
+  }
+  const ws = rest.search(/[ \t]/);
+  return ws === -1 ? rest : rest.slice(0, ws);
+}
+
+/** Extract raw link targets from Markdown inline links/images, reference definitions, and HTML href/src attributes in linear time. */
+export function extractMarkdownLinkTargets(text: string): string[] {
+  const targets: string[] = [];
+  const lines = text.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const ref = extractRefTarget(line, lines[idx + 1]);
+    if (ref) targets.push(ref);
+    extractInlineTargets(line, targets);
+    HTML_LINK_ATTR.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = HTML_LINK_ATTR.exec(line)) !== null) {
+      const start = m.index + m[0].length;
+      const end = line.indexOf(m[1], start);
+      if (end > start) targets.push(line.slice(start, end));
+    }
+  }
+  return targets;
+}
+
+/** Resolve a Markdown link target relative to `doc` (or repo root for leading `/`), returning null for external URLs or paths escaping the repository. */
+export function resolveMarkdownTarget(doc: string, rawTarget: string): string | null {
+  const stripped = rawTarget.trim().replace(/[#?].*$/, '');
+  if (!stripped || stripped.includes('\0') || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(stripped)) return null;
+  let decoded = stripped;
+  try { decoded = decodeURIComponent(stripped); } catch { /* keep as written */ }
+  if (decoded.includes('\0') || decoded.includes('\\') || decoded.endsWith('/') || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(decoded)) return null;
+  const rootRelative = stripped.startsWith('/');
+  const stack = rootRelative ? [] : path.posix.dirname(doc).split('/').filter(s => s && s !== '.');
+  for (const seg of (rootRelative ? decoded.slice(1) : decoded).split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length ? stack.join('/') : null;
+}
+
+/**
+ * Markdown files whose links resolve to `file` (#3538). Only an explicit link counts (inline link, reference definition, or
+ * HTML `href`/`src`), never a bare mention or external URL, so CHANGELOG-style mentions stay free. Targets resolve relative to
+ * the doc's directory (or the repository root for a leading `/`) and reject paths that escape the repository root.
+ */
+function markdownLinkers(ctx: PregateContext, file: string): string[] {
+  const base = path.posix.basename(file);
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const encoded = encodeURIComponent(stem);
+  const patterns = encoded !== stem ? ['-e', stem, '-e', encoded] : ['-e', stem];
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', ...patterns, '--', '*.md', '*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  if (r.status === 1) return [];
+  if (r.status !== 0) return ['(git grep failed)'];
+  return (r.stdout ?? '').split('\0').filter(Boolean).filter(doc => {
+    const abs = path.join(ctx.repoRoot, doc);
+    let text: string;
+    try {
+      const st = fs.lstatSync(abs);
+      if (!st.isFile()) return false;
+      if (st.size > MARKDOWN_SCAN_CAP) return true;
+      text = fs.readFileSync(abs, 'utf8');
+    } catch { return true; }
+    return extractMarkdownLinkTargets(text).some(target => resolveMarkdownTarget(doc, target) === file);
+  });
+}
+
+/**
+ * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
+ * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
+ * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
+ */
 function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
   const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
@@ -253,6 +396,13 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
     for (const t of m.tests) suite.add(t);
     return !m.tests.length && !m.declaredNone;
   });
+  for (const doc of markdownLinkers(ctx, file).filter(f => !gone.has(f))) {
+    if (doc === '(git grep failed)') {
+      if (!uncovered.includes(doc)) uncovered.push(doc);
+      continue;
+    }
+    for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
+  }
   return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
 }
 
@@ -261,7 +411,8 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
  * no lane. Only a removed JS, TS, Python, Dart or bats test is waived; any other removed path, a renamed source's old name
  * included, owes what an edit owes. Nothing is waived while a remaining file imports it, directly or through a directory
  * reference. A removed test runs the tests of every remaining non-Markdown file that names its basename (a curation list, a
- * durations manifest), and is refused when such a file has no test. A test renamed to a test then defers to its new name. A
+ * durations manifest), and is refused when such a file has no test; a Markdown file that links to it adds the tests that read
+ * that doc. A test renamed to a test then defers to its new name. A
  * deleted test, or one renamed to a non-test path, also runs the tests that directly exercise the files it exercised and names
  * those left with no test.
  */
