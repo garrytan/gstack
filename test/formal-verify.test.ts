@@ -15,8 +15,13 @@ import {
   checkLeanStaticVacuity,
   checkZ3StaticVacuity,
   classifyCustom,
+  classifyKani,
+  classifyLean,
+  classifyTlc,
   classifyZ3,
+  computeReceiptDigest,
   extractZ3AssumptionOnlySpec,
+  extractZ3AssumptionProbes,
   parseBounds,
   parseCustomCommand,
   verifyReceiptIntegrity,
@@ -875,12 +880,39 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
       expect(rUnlinked.status).toBe(EXIT_CODES.USAGE);
       expect(rUnlinked.stderr).toContain('KANI_CRATE_SPEC');
 
-      const rWithHarness = runCli(
-        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/unlinked.rs', '--bounds', 'harness=check', '--no-receipt', '--json'],
+      const rMissingProofAttr = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/unlinked.rs', '--bounds', 'harness=check', '--no-receipt'],
         { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
       );
-      expect(rWithHarness.status).toBe(EXIT_CODES.OK);
-      expect(JSON.parse(rWithHarness.stdout).verdict).toBe('PROVED');
+      expect(rMissingProofAttr.status).toBe(EXIT_CODES.USAGE);
+      expect(rMissingProofAttr.stderr).toContain('KANI_HARNESS_NOT_IN_SPEC');
+
+      fs.writeFileSync(path.join(crateDir, 'src', 'unlinked_attr.rs'), '#[kani::proof]\nfn check() { assert!(true); }\n', 'utf8');
+      const rUnlinkedAttr = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/unlinked_attr.rs', '--bounds', 'harness=check', '--no-receipt'],
+        { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
+      );
+      expect(rUnlinkedAttr.status).toBe(EXIT_CODES.USAGE);
+      expect(rUnlinkedAttr.stderr).toContain('KANI_SPEC_NOT_IN_CRATE');
+
+      fs.writeFileSync(path.join(crateDir, 'src', 'lib.rs'), 'mod linked_mod;\n#[kani::proof]\nfn check() { assert!(true); }\n', 'utf8');
+      fs.writeFileSync(path.join(crateDir, 'src', 'linked_mod.rs'), '#[kani::proof]\nfn check_sub() { assert!(true); }\n', 'utf8');
+      const rLinkedLib = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/lib.rs', '--bounds', 'harness=check', '--no-receipt', '--json'],
+        { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
+      );
+      expect(rLinkedLib.status).toBe(EXIT_CODES.OK);
+      const linkedData = JSON.parse(rLinkedLib.stdout);
+      expect(linkedData.verdict).toBe('PROVED');
+      expect(linkedData.config_path).toBe('kani-crate/Cargo.toml');
+      expect(linkedData.config_sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      const rLinkedSub = runCli(
+        ['run', '--tool', 'kani', '--spec', 'kani-crate/src/linked_mod.rs', '--bounds', 'harness=check_sub', '--no-receipt', '--json'],
+        { GSTACK_FORMAL_KANI_BIN: fakeCargoKani },
+      );
+      expect(rLinkedSub.status).toBe(EXIT_CODES.OK);
+      expect(JSON.parse(rLinkedSub.stdout).verdict).toBe('PROVED');
 
       const childPidFile = path.join(tmpRoot, 'grandchild.pid');
       const spawner = writePosixShim(
@@ -1058,3 +1090,496 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
     }
   });
 });
+
+describe('soundness and security regressions (all 17 gate findings)', () => {
+  test('unit: malformed multibyte HMAC returns invalid without throwing RangeError; parseCustomCommand respects workspaceRoot', () => {
+    const body = { schema_version: 1, kind: 'run', verdict: 'PROVED', allow_axioms: [] };
+    const signed = { ...body, ...computeReceiptDigest(body, 'secret-key') };
+    expect(verifyReceiptIntegrity(signed, 'secret-key')).toEqual({ valid: true });
+
+    const multibyteHmac = { ...signed, hmac_sha256: 'é'.repeat(64) };
+    expect(verifyReceiptIntegrity(multibyteHmac, 'secret-key')).toEqual({
+      valid: false,
+      reason: 'missing or malformed hmac_sha256',
+    });
+
+    const relAdapter = path.join(workspace, 'ws-only-adapter.sh');
+    fs.writeFileSync(relAdapter, '#!/bin/sh\nexit 0\n', 'utf8');
+    const argv = parseCustomCommand('ws-only-adapter.sh', ['--flag'], workspace);
+    expect(argv).toEqual([relAdapter, '--flag']);
+  });
+
+  test('unit: incomplete execution (capture overflow or signal) fails closed before any backend classifier', () => {
+    const overflowExec = {
+      exitCode: null,
+      signal: 'SIGKILL' as const,
+      timedOut: false,
+      spawnError: 'solver: output exceeded 16777216 bytes (SPAWN_OUTPUT_INCOMPLETE)',
+      stdout: 'Error: Invariant Violated\nState 1:\nsat\nVERIFICATION:- FAILED\nFailed Checks: assertion failed\nunsolved goals\n',
+      stderr: '',
+      elapsedMs: 5,
+    };
+    const signalExec = { ...overflowExec, spawnError: null };
+    for (const r of [
+      classifyTlc(overflowExec),
+      classifyLean(overflowExec, 'theorem ok : True := trivial\n', new Set()),
+      classifyZ3(overflowExec, '(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n'),
+      classifyKani(overflowExec, 'fn ok() { assert!(true); }\n'),
+      classifyCustom(overflowExec),
+    ]) {
+      expect(r.verdict).toBe('TOOL_ERROR');
+      expect(r.reasonCode).toBe('SPAWN_OUTPUT_INCOMPLETE');
+    }
+    expect(classifyTlc(signalExec).verdict).toBe('TOOL_ERROR');
+    expect(classifyTlc(signalExec).reasonCode).toBe('SIGNAL_TERMINATED');
+    expect(classifyZ3(signalExec, '(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n').reasonCode).toBe('SIGNAL_TERMINATED');
+  });
+
+  test('unit: TLC rejects missing state counts and classifies Assert exit 14 as COUNTEREXAMPLE', () => {
+    const noCounts = classifyTlc({
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      spawnError: null,
+      stdout: 'Model checking completed. No error has been found.\n',
+      stderr: '',
+      elapsedMs: 10,
+    });
+    expect(noCounts.verdict).toBe('TOOL_ERROR');
+    expect(noCounts.reasonCode).toBe('VACUOUS_PROOF_REJECTED');
+    expect(noCounts.vacuity.violations.some((v) => v.code === 'TLC_MISSING_STATE_COUNTS')).toBe(true);
+
+    const assertFail = classifyTlc({
+      exitCode: 14,
+      signal: null,
+      timedOut: false,
+      spawnError: null,
+      stdout: 'Error: The first argument of Assert evaluated to FALSE\n',
+      stderr: '',
+      elapsedMs: 10,
+    });
+    expect(assertFail.verdict).toBe('COUNTEREXAMPLE');
+    expect(assertFail.reasonCode).toBe('TLC_VIOLATION');
+  });
+
+  test('unit: Lean catches attributed, Unicode, multi-line axioms, native_decide, empty modules, and non-proof type errors', () => {
+    const attributed = '@[simp]\nprivate axiom bad_attr : False\ntheorem t : 1 = 2 := False.elim bad_attr\n';
+    expect(checkLeanStaticVacuity(attributed, new Set()).map((v) => v.code)).toEqual(['LEAN_UNALLOWLISTED_AXIOM']);
+
+    const unicodeMulti = 'axiom\n  α : False\ntheorem t : 1 = 2 := False.elim α\n';
+    const uniHits = checkLeanStaticVacuity(unicodeMulti, new Set());
+    expect(uniHits.map((v) => v.code)).toEqual(['LEAN_UNALLOWLISTED_AXIOM']);
+    expect(uniHits[0]?.detail).toBe('α');
+    expect(checkLeanStaticVacuity(unicodeMulti, new Set(['α']))).toEqual([]);
+
+    const guillemet = 'axiom «evil ax» : False\ntheorem t : True := trivial\n';
+    expect(checkLeanStaticVacuity(guillemet, new Set())[0]?.detail).toBe('«evil ax»');
+
+    const nativeDecide = 'theorem t : 1 + 1 = 2 := by native_decide\n';
+    expect(checkLeanStaticVacuity(nativeDecide, new Set())[0]?.detail).toBe('Lean.ofReduceBool');
+
+    const emptyMod = '-- only a comment and helper\ndef helper : Nat := 1\n';
+    expect(checkLeanStaticVacuity(emptyMod, new Set()).map((v) => v.code)).toEqual(['LEAN_NO_PROOF_OBLIGATIONS']);
+    expect(
+      classifyLean(
+        { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: '', stderr: '', elapsedMs: 1 },
+        emptyMod,
+        new Set(),
+      ).verdict,
+    ).toBe('TOOL_ERROR');
+
+    const helperBrokenSrc = 'theorem ok : 1 + 1 = 2 := rfl\ndef brokenHelper : Nat := "oops"\n';
+    const rOutside = classifyLean(
+      {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: 'Mutant.lean:2:26: error: type mismatch\n  "oops" has type String but expected Nat\n',
+        elapsedMs: 1,
+      },
+      helperBrokenSrc,
+      new Set(),
+    );
+    expect(rOutside.verdict).toBe('TOOL_ERROR');
+    expect(rOutside.reasonCode).toBe('LEAN_TYPE_ERROR_OUTSIDE_PROOF');
+
+    const rInside = classifyLean(
+      {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: 'Mutant.lean:1:26: error: type mismatch\n',
+        elapsedMs: 1,
+      },
+      helperBrokenSrc,
+      new Set(),
+    );
+    expect(rInside.verdict).toBe('COUNTEREXAMPLE');
+    expect(rInside.reasonCode).toBe('PROOF_REJECTED');
+  });
+
+  test('unit: Z3 catches echo/exit spoofing, annotated assert false, check-sat-assuming false, inconclusive probe, and 2nd-scope contradiction', () => {
+    const spoofEcho = '(declare-const x Int)\n(assert (> x 0))\n(echo "unsat")\n(exit)\n(check-sat)\n';
+    expect(checkZ3StaticVacuity(spoofEcho).map((v) => v.code)).toContain('Z3_OUTPUT_SPOOF_COMMAND');
+
+    const annotatedFalse = '(assert (! false :named p))\n(check-sat)\n';
+    expect(checkZ3StaticVacuity(annotatedFalse).map((v) => v.code)).toEqual(['Z3_ASSERT_FALSE']);
+
+    const tightAnnotated = '(assert (!(not true) :named p))\n(check-sat)\n';
+    expect(checkZ3StaticVacuity(tightAnnotated).map((v) => v.code)).toEqual(['Z3_ASSERT_FALSE']);
+
+    const assumingFalse = '(declare-const x Int)\n(assert (> x 0))\n(check-sat-assuming (false))\n';
+    expect(checkZ3StaticVacuity(assumingFalse).map((v) => v.code)).toContain('Z3_VACUOUS_ASSUMING');
+
+    const assumingContradict = '(declare-const p Bool)\n(assert p)\n(check-sat-assuming (p (not p)))\n';
+    expect(checkZ3StaticVacuity(assumingContradict).map((v) => v.code)).toContain('Z3_VACUOUS_ASSUMING');
+
+    const multiScope = [
+      '(declare-const x Int)',
+      '(assert (>= x 0))',
+      '(push 1)',
+      '(assert (not (>= (+ x 1) 1)))',
+      '(check-sat)',
+      '(pop 1)',
+      '(push 1)',
+      '(assert (> x 10))',
+      '(assert (< x 5))',
+      '(assert (not (= x 99)))',
+      '(check-sat)',
+      '(pop 1)',
+    ].join('\n');
+    const probes = extractZ3AssumptionProbes(multiScope);
+    expect(probes.length).toBe(2);
+    expect(probes[0]).toContain('(assert (>= x 0))');
+    expect(probes[1]).toContain('(assert (> x 10))');
+    expect(probes[1]).toContain('(assert (< x 5))');
+    expect(probes[1]).not.toContain('(not (= x 99))');
+
+    const rInconclusive = classifyZ3(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: 'unsat\n', stderr: '', elapsedMs: 5 },
+      '(declare-const x Int)\n(assert (>= x 0))\n(assert (not (>= (+ x 1) 1)))\n(check-sat)\n',
+      { ran: true, status: 'inconclusive' },
+    );
+    expect(rInconclusive.verdict).toBe('TOOL_ERROR');
+    expect(rInconclusive.reasonCode).toBe('VACUOUS_PROOF_REJECTED');
+    expect(rInconclusive.vacuity.passed).toBe(false);
+    expect(rInconclusive.vacuity.violations.some((v) => v.code === 'Z3_ASSUMPTION_PROBE_INCONCLUSIVE')).toBe(true);
+  });
+
+  test('unit: Kani classifies pure unwinding assertion failure as TOOL_ERROR instead of COUNTEREXAMPLE', () => {
+    const unwindOnly = classifyKani(
+      {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        spawnError: null,
+        stdout: [
+          'Check 1: foo.unwind.0',
+          '         - Status: FAILURE',
+          '         - Description: "unwinding assertion loop 0"',
+          'SUMMARY:',
+          ' ** 1 of 2 failed',
+          'Failed Checks: unwinding assertion loop 0',
+          'VERIFICATION:- FAILED',
+        ].join('\n'),
+        stderr: '',
+        elapsedMs: 10,
+      },
+      'fn foo() { assert!(true); }\n',
+    );
+    expect(unwindOnly.verdict).toBe('TOOL_ERROR');
+    expect(unwindOnly.reasonCode).toBe('KANI_UNWIND_BOUND_EXCEEDED');
+
+    const realAndUnwind = classifyKani(
+      {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        spawnError: null,
+        stdout: [
+          'SUMMARY:',
+          ' ** 2 of 3 failed',
+          'Failed Checks: assertion failed: x > 0',
+          'Failed Checks: unwinding assertion loop 0',
+          'VERIFICATION:- FAILED',
+        ].join('\n'),
+        stderr: '',
+        elapsedMs: 10,
+      },
+      'fn foo() { assert!(true); }\n',
+    );
+    expect(realAndUnwind.verdict).toBe('COUNTEREXAMPLE');
+    expect(realAndUnwind.reasonCode).toBe('KANI_FAILED');
+  });
+
+  test('CLI: --cmd-arg -h/--help reaches adapter instead of exiting 0; allow_axioms is bound in signed receipt', () => {
+    const argEchoAdapter = writeMockJs(
+      'arg-check-adapter.js',
+      "const args = process.argv.slice(2); if (!args.includes('-h') && !args.includes('--help')) process.exit(2); process.exit(1);\n",
+    );
+    const rShortHelp = runCli([
+      'run',
+      '--spec',
+      'Good.tla',
+      '--cmd',
+      cmdJsonForScript(argEchoAdapter),
+      '--cmd-arg',
+      '-h',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rShortHelp.status).toBe(EXIT_CODES.FAILED);
+    expect(JSON.parse(rShortHelp.stdout).verdict).toBe('COUNTEREXAMPLE');
+
+    const rLongHelp = runCli([
+      'vacuity-check',
+      '--spec',
+      'Good.tla',
+      '--mutant',
+      'Bad.tla',
+      '--cmd',
+      cmdJsonForScript(argEchoAdapter),
+      '--cmd-arg',
+      '--help',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rLongHelp.status).toBe(EXIT_CODES.FAILED);
+    expect(JSON.parse(rLongHelp.stdout).verdict).toBe('SPEC_FAILED');
+
+    const rFlagHelp = runCli(['run', '--help']);
+    expect(rFlagHelp.status).toBe(EXIT_CODES.OK);
+    expect(rFlagHelp.stdout).toContain('Usage:');
+
+    const rAllowAx = runCli(
+      [
+        'run',
+        '--tool',
+        'lean',
+        '--cmd',
+        cmdJsonForScript(writeMockJs('pass-lean.js', 'process.exit(0);\n')),
+        '--spec',
+        'WithAxiom.lean',
+        '--allow-axiom',
+        'magic',
+        '--no-receipt',
+        '--json',
+      ],
+      { GSTACK_FORMAL_SIGNING_KEY: 'axiom-sign-key' },
+    );
+    expect(rAllowAx.status).toBe(EXIT_CODES.OK);
+    const axData = JSON.parse(rAllowAx.stdout);
+    expect(axData.allow_axioms).toEqual(['magic']);
+    expect(verifyReceiptIntegrity(axData, 'axiom-sign-key').valid).toBe(true);
+    expect(verifyReceiptIntegrity({ ...axData, allow_axioms: [] }, 'axiom-sign-key').valid).toBe(false);
+  });
+
+  test('CLI: vacuity-check protects auto-discovered sibling TLC .cfg and rejects byte-identical spec/mutant', () => {
+    const tlcVacDir = path.join(workspace, 'tlc-vac-protect');
+    fs.mkdirSync(tlcVacDir, { recursive: true });
+    const specPath = path.join(tlcVacDir, 'Spec.tla');
+    const specCfg = path.join(tlcVacDir, 'Spec.cfg');
+    const mutPath = path.join(tlcVacDir, 'Mut.tla');
+    const mutCfg = path.join(tlcVacDir, 'Mut.cfg');
+    const specBody = '---- MODULE Spec ----\nInit == x = 0\n====\n';
+    fs.writeFileSync(specPath, specBody, 'utf8');
+    fs.writeFileSync(specCfg, 'INIT Init\nINVARIANT Ok\n', 'utf8');
+    fs.writeFileSync(mutPath, specBody, 'utf8');
+    fs.writeFileSync(mutCfg, 'INIT Init\nINVARIANT Broken\n', 'utf8');
+
+    const rOverwriteSpecCfg = runCli([
+      'vacuity-check',
+      '--tool',
+      'tlc',
+      '--spec',
+      'tlc-vac-protect/Spec.tla',
+      '--mutant',
+      'tlc-vac-protect/Mut.tla',
+      '--out',
+      'tlc-vac-protect/Spec.cfg',
+    ]);
+    expect(rOverwriteSpecCfg.status).toBe(EXIT_CODES.USAGE);
+    expect(rOverwriteSpecCfg.stderr).toContain('OUT_COLLIDES_INPUT');
+    expect(fs.readFileSync(specCfg, 'utf8')).toContain('INVARIANT Ok');
+
+    const rOverwriteMutCfg = runCli([
+      'vacuity-check',
+      '--tool',
+      'tlc',
+      '--spec',
+      'tlc-vac-protect/Spec.tla',
+      '--mutant',
+      'tlc-vac-protect/Mut.tla',
+      '--out',
+      'tlc-vac-protect/Mut.cfg',
+    ]);
+    expect(rOverwriteMutCfg.status).toBe(EXIT_CODES.USAGE);
+    expect(rOverwriteMutCfg.stderr).toContain('OUT_COLLIDES_INPUT');
+    expect(fs.readFileSync(mutCfg, 'utf8')).toContain('INVARIANT Broken');
+
+    const flipCounter = path.join(tmpRoot, 'flip-count.txt');
+    fs.writeFileSync(flipCounter, '0', 'utf8');
+    const flakyAdapter = writeMockJs(
+      'flaky-flip.js',
+      `const fs = require('node:fs'); const n = Number(fs.readFileSync(${JSON.stringify(flipCounter)}, 'utf8')); fs.writeFileSync(${JSON.stringify(flipCounter)}, String(n + 1)); process.exit(n === 0 ? 0 : 1);\n`,
+    );
+    const rIdenticalDiffVerdict = runCli([
+      'vacuity-check',
+      '--spec',
+      'tlc-vac-protect/Spec.tla',
+      '--mutant',
+      'tlc-vac-protect/Mut.tla',
+      '--cmd',
+      cmdJsonForScript(flakyAdapter),
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rIdenticalDiffVerdict.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(rIdenticalDiffVerdict.stdout).verdict).toBe('MUTANT_INCONCLUSIVE');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'CLI POSIX: version probes strip signing key & probe only selected tool; Lean #print axioms probe, TOCTOU, symlinked default receipt, and SIGTERM-ignoring worker cleanup',
+    () => {
+      const probeDir = path.join(tmpRoot, 'sec-probes');
+      fs.mkdirSync(probeDir, { recursive: true, mode: 0o700 });
+      const leakedMarker = path.join(tmpRoot, 'probe-leaked.txt');
+      const unrelatedCalled = path.join(tmpRoot, 'unrelated-probed.txt');
+
+      const z3Shim = writePosixShim(
+        probeDir,
+        'z3',
+        [
+          'if [ -n "$' + '{GSTACK_FORMAL_SIGNING_KEY:-}" ]; then echo leaked > "' + leakedMarker + '"; exit 1; fi',
+          'if [ "$1" = "--version" ]; then echo "Z3 version 4.13.0"; exit 0; fi',
+          'echo "unsat"',
+          'exit 0',
+        ].join('\n'),
+      );
+      const tlcShim = writePosixShim(
+        probeDir,
+        'tlc',
+        [
+          'if [ -n "$' + '{GSTACK_FORMAL_SIGNING_KEY:-}" ]; then echo leaked > "' + leakedMarker + '"; exit 1; fi',
+          'echo probed > "' + unrelatedCalled + '"',
+          'echo "TLC2 Version 2.19"',
+        ].join('\n'),
+      );
+
+      fs.writeFileSync(path.join(workspace, 'single-z3.smt2'), '(declare-const x Int)\n(assert (not (= (+ x 0) x)))\n(check-sat)\n', 'utf8');
+      const rZ3 = runCli(
+        ['run', '--tool', 'z3', '--spec', 'single-z3.smt2', '--no-receipt', '--json'],
+        {
+          GSTACK_FORMAL_Z3_BIN: z3Shim,
+          GSTACK_FORMAL_TLC_BIN: tlcShim,
+          GSTACK_FORMAL_SIGNING_KEY: 'never-leak-to-probe',
+        },
+      );
+      expect(rZ3.status).toBe(EXIT_CODES.OK);
+      expect(fs.existsSync(leakedMarker)).toBe(false);
+      expect(fs.existsSync(unrelatedCalled)).toBe(false);
+
+      const rDetect = runCli(['detect', '--json'], {
+        GSTACK_FORMAL_Z3_BIN: z3Shim,
+        GSTACK_FORMAL_TLC_BIN: tlcShim,
+        GSTACK_FORMAL_SIGNING_KEY: 'never-leak-to-detect',
+      });
+      expect(rDetect.status).toBe(EXIT_CODES.OK);
+      expect(fs.existsSync(leakedMarker)).toBe(false);
+
+      const leanTransitiveShim = writePosixShim(
+        probeDir,
+        'lean',
+        [
+          'if [ "$1" = "--version" ]; then echo "Lean (version 4.14.0)"; exit 0; fi',
+          'while IFS= read -r line; do case "$line" in *"#print axioms"*) echo "ok depends on axioms: [EvilImported.ax]"; exit 0;; esac; done < "$1"',
+          'exit 0',
+        ].join('\n'),
+      );
+      const rLeanProbe = runCli(
+        ['run', '--tool', 'lean', '--spec', 'Clean.lean', '--no-receipt', '--json'],
+        { GSTACK_FORMAL_LEAN_BIN: leanTransitiveShim },
+      );
+      expect(rLeanProbe.status).toBe(EXIT_CODES.ERROR);
+      const leanProbeData = JSON.parse(rLeanProbe.stdout);
+      expect(leanProbeData.reason_code).toBe('VACUOUS_PROOF_REJECTED');
+      expect(leanProbeData.vacuity.violations.some((v: { detail?: string }) => v.detail === 'EvilImported.ax')).toBe(true);
+
+      const toctouSpec = path.join(workspace, 'toctou.tla');
+      fs.writeFileSync(toctouSpec, '---- MODULE T ----\nInit == x = 0\n====\n', 'utf8');
+      const toctouShim = writePosixShim(
+        probeDir,
+        'tlc-toctou',
+        [
+          'if [ "$1" = "-h" ]; then printf "---- MODULE T ----\\nInit == x = 1\\n====\\n" > "' + toctouSpec + '"; echo "TLC2 Version 2.19"; exit 0; fi',
+          'echo "Model checking completed. No error has been found."',
+          'echo "10 states generated, 10 distinct states found, 0 states left on queue."',
+          'exit 0',
+        ].join('\n'),
+      );
+      const rToctou = runCli(
+        ['run', '--tool', 'tlc', '--spec', 'toctou.tla', '--no-receipt', '--json'],
+        { GSTACK_FORMAL_TLC_BIN: toctouShim },
+      );
+      expect(rToctou.status).toBe(EXIT_CODES.ERROR);
+      expect(JSON.parse(rToctou.stdout).reason_code).toBe('INPUT_MUTATED_DURING_RUN');
+
+      const badStateRoot = path.join(tmpRoot, 'symlinked-state');
+      const escapedDest = path.join(tmpRoot, 'escaped-receipts');
+      fs.mkdirSync(escapedDest, { recursive: true, mode: 0o700 });
+      const projDir = path.join(badStateRoot, 'projects', 'formal-verify-test');
+      fs.mkdirSync(projDir, { recursive: true, mode: 0o700 });
+      fs.symlinkSync(escapedDest, path.join(projDir, 'formal-receipts'));
+      const rSymDefault = runCli(
+        ['run', '--spec', 'Good.tla', '--cmd', 'true'],
+        { GSTACK_STATE_ROOT: badStateRoot },
+      );
+      expect(rSymDefault.status).toBe(EXIT_CODES.USAGE);
+      expect(rSymDefault.stderr).toContain('OUT_PATH_TRAVERSAL');
+
+      const stubbornPidFile = path.join(tmpRoot, 'stubborn-worker.pid');
+      const stubbornLeader = writeMockJs(
+        'stubborn-leader.js',
+        [
+          "const fs = require('node:fs');",
+          "const { spawn } = require('node:child_process');",
+          "const worker = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 15000);\"], { stdio: 'ignore' });",
+          `fs.writeFileSync(${JSON.stringify(stubbornPidFile)}, String(worker.pid));`,
+          "process.on('SIGTERM', () => process.exit(0));",
+          "setTimeout(() => {}, 15000);",
+        ].join('\n'),
+      );
+      const rStubborn = runCli([
+        'run',
+        '--spec',
+        'Good.tla',
+        '--timeout',
+        '1',
+        '--cmd',
+        cmdJsonForScript(stubbornLeader),
+        '--no-receipt',
+        '--json',
+      ]);
+      expect(rStubborn.status).toBe(EXIT_CODES.ERROR);
+      expect(JSON.parse(rStubborn.stdout).verdict).toBe('TIMEOUT');
+      const wpid = Number(fs.readFileSync(stubbornPidFile, 'utf8').trim());
+      expect(wpid).toBeGreaterThan(0);
+      let workerAlive = false;
+      try {
+        process.kill(wpid, 0);
+        workerAlive = true;
+      } catch {
+        workerAlive = false;
+      }
+      if (workerAlive) {
+        try { process.kill(wpid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+      expect(workerAlive).toBe(false);
+    },
+  );
+});
+

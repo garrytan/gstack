@@ -74,7 +74,10 @@ Exit codes:
   3  usage, argument, or path-confinement error
   4  selected verifier backend UNAVAILABLE`;
 
-function parseRunFlags(args: string[], requireMutant: boolean): { opts: RunOptions & { mutant?: string }; json: boolean } {
+function parseRunFlags(
+  args: string[],
+  requireMutant: boolean,
+): { help: true } | { help: false; opts: RunOptions & { mutant?: string }; json: boolean } {
   let tool: ToolSelection = 'auto';
   let spec: string | undefined;
   let mutant: string | undefined;
@@ -97,6 +100,7 @@ function parseRunFlags(args: string[], requireMutant: boolean): { opts: RunOptio
 
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
+    if (a === '-h' || a === '--help') return { help: true };
     if (a === '--json') { json = true; continue; }
     if (a === '--no-receipt') { noReceipt = true; continue; }
     if (a === '--tool') {
@@ -144,6 +148,7 @@ function parseRunFlags(args: string[], requireMutant: boolean): { opts: RunOptio
   if (!requireMutant && mutant) throw new FormalVerifyUsageError('UNEXPECTED_MUTANT', '--mutant is only valid with vacuity-check');
 
   return {
+    help: false,
     json,
     opts: {
       tool,
@@ -184,22 +189,28 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP + '\n');
     return sub ? EXIT_CODES.OK : EXIT_CODES.USAGE;
   }
-  if (rest.includes('-h') || rest.includes('--help')) {
-    process.stdout.write(HELP + '\n');
-    return EXIT_CODES.OK;
-  }
 
   try {
     if (sub === 'detect') return handleDetect(rest);
     if (sub === 'run') {
-      const { opts, json } = parseRunFlags(rest, false);
+      const parsed = parseRunFlags(rest, false);
+      if (parsed.help) {
+        process.stdout.write(HELP + '\n');
+        return EXIT_CODES.OK;
+      }
+      const { opts, json } = parsed;
       const res = await runVerification(opts);
       const payload = { ...res.receipt, receipt_path: res.receiptPath };
       process.stdout.write(json ? JSON.stringify(payload, null, 2) + '\n' : formatRunText(res));
       return res.exitCode;
     }
     if (sub === 'vacuity-check' || sub === 'mutant-check') {
-      const { opts, json } = parseRunFlags(rest, true);
+      const parsed = parseRunFlags(rest, true);
+      if (parsed.help) {
+        process.stdout.write(HELP + '\n');
+        return EXIT_CODES.OK;
+      }
+      const { opts, json } = parsed;
       const res = await runVacuityCheck(opts as VacuityCheckOptions);
       const payload = { ...res.receipt, receipt_path: res.receiptPath };
       process.stdout.write(json ? JSON.stringify(payload, null, 2) + '\n' : formatVacuityText(res));

@@ -25,12 +25,18 @@ export type VacuityViolationCode =
   | 'LEAN_SORRY'
   | 'LEAN_SORRY_WARNING'
   | 'LEAN_UNALLOWLISTED_AXIOM'
+  | 'LEAN_NO_PROOF_OBLIGATIONS'
+  | 'LEAN_AXIOM_PROBE_FAILED'
   | 'TLC_ZERO_DISTINCT_STATES'
   | 'TLC_ZERO_STATES_GENERATED'
+  | 'TLC_MISSING_STATE_COUNTS'
   | 'Z3_ASSERT_FALSE'
   | 'Z3_MISSING_CHECK_SAT'
   | 'Z3_NO_ASSERTIONS'
   | 'Z3_CONTRADICTORY_ASSUMPTIONS'
+  | 'Z3_ASSUMPTION_PROBE_INCONCLUSIVE'
+  | 'Z3_OUTPUT_SPOOF_COMMAND'
+  | 'Z3_VACUOUS_ASSUMING'
   | 'KANI_ASSUME_FALSE'
   | 'KANI_ZERO_CHECKS'
   | 'KANI_UNREACHABLE_ASSERTIONS'
@@ -97,6 +103,7 @@ export interface FormalVerifyReceipt {
   spec_sha256: string;
   config_path: string | null;
   config_sha256: string | null;
+  allow_axioms: string[];
   bounds: string | null;
   timeout_sec: number;
   elapsed_ms: number;

@@ -164,25 +164,34 @@ function canonicalUnderAllowed(candidate: string, allowedRoot: string): boolean 
  * Confine --out receipt path to either workspaceRoot or stateRoot,
  * rejecting path traversal and existing symlink targets.
  */
+export function sanitizeChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  delete out.GSTACK_FORMAL_SIGNING_KEY;
+  return out;
+}
+
 export function resolveConfinedOutputPath(
   outPath: string,
   workspaceRoot: string,
   stateRoot: string,
   forbiddenPaths: readonly string[] = [],
+  opts: { stateOnly?: boolean } = {},
 ): string {
   assertNoNullBytes(outPath, '--out');
   if (!outPath.trim()) throw new FormalVerifyUsageError('EMPTY_OUT', '--out cannot be empty');
 
   const realRoot = fs.realpathSync(workspaceRoot);
   const candidate = path.resolve(realRoot, outPath);
-  const inWorkspace = canonicalUnderAllowed(candidate, realRoot);
+  const inWorkspace = opts.stateOnly ? false : canonicalUnderAllowed(candidate, realRoot);
   const resolvedState = path.resolve(stateRoot);
   const inState = canonicalUnderAllowed(candidate, resolvedState);
 
   if (!inWorkspace && !inState) {
     throw new FormalVerifyUsageError(
       'OUT_PATH_TRAVERSAL',
-      `--out must stay within workspace root (${realRoot}) or state root (${resolvedState}): ${outPath}`,
+      opts.stateOnly
+        ? `default receipt path escapes state root (${resolvedState}): ${outPath}`
+        : `--out must stay within workspace root (${realRoot}) or state root (${resolvedState}): ${outPath}`,
     );
   }
 
@@ -243,15 +252,28 @@ export function writePrivateJsonAtomic(filePath: string, payload: unknown): void
   }
   const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
   const data = `${JSON.stringify(payload, null, 2)}\n`;
-  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  let renamed = false;
   try {
-    fs.writeFileSync(fd, data, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmpPath, filePath);
-  if (process.platform !== 'win32') {
-    fs.chmodSync(filePath, 0o600);
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+    renamed = true;
+    if (process.platform !== 'win32') {
+      fs.chmodSync(filePath, 0o600);
+    }
+  } catch (err) {
+    if (!renamed) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // best-effort temp cleanup
+      }
+    }
+    throw err;
   }
 }
 
@@ -259,9 +281,12 @@ export function sha256Text(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export function sha256File(absPath: string): string {
-  const bytes = fs.readFileSync(absPath);
+export function sha256Buffer(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function sha256File(absPath: string): string {
+  return sha256Buffer(fs.readFileSync(absPath));
 }
 
 export function canonicalJson(value: unknown): string {
@@ -292,16 +317,20 @@ export function computeReceiptDigest(
   return { receipt_sha256 };
 }
 
+const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
+
 function safeHexEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
 export function verifyReceiptIntegrity(
   receipt: Record<string, unknown>,
   signingKey?: string,
 ): { valid: boolean; reason?: string } {
-  if (typeof receipt.receipt_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.receipt_sha256)) {
+  if (typeof receipt.receipt_sha256 !== 'string' || !HEX_SHA256_RE.test(receipt.receipt_sha256)) {
     return { valid: false, reason: 'missing or malformed receipt_sha256' };
   }
   const expected = computeReceiptDigest(receipt, signingKey);
@@ -309,8 +338,8 @@ export function verifyReceiptIntegrity(
     return { valid: false, reason: 'receipt_sha256 mismatch' };
   }
   if (signingKey && signingKey.length > 0) {
-    if (typeof receipt.hmac_sha256 !== 'string' || !expected.hmac_sha256) {
-      return { valid: false, reason: 'missing hmac_sha256' };
+    if (typeof receipt.hmac_sha256 !== 'string' || !HEX_SHA256_RE.test(receipt.hmac_sha256) || !expected.hmac_sha256) {
+      return { valid: false, reason: 'missing or malformed hmac_sha256' };
     }
     if (!safeHexEqual(receipt.hmac_sha256, expected.hmac_sha256)) {
       return { valid: false, reason: 'hmac_sha256 mismatch' };
@@ -328,12 +357,16 @@ const SHELL_META = /[;|&$`<>()\r\n]/;
  *   2. Exact existing file path (even if it contains spaces)
  *   3. Whitespace-delimited argv tokens (rejecting shell metacharacters)
  */
-export function parseCustomCommand(rawCmd: string, extraArgs: string[] = []): string[] {
+export function parseCustomCommand(rawCmd: string, extraArgs: string[] = [], workspaceRoot?: string): string[] {
   assertNoNullBytes(rawCmd, '--cmd');
   for (const a of extraArgs) assertNoNullBytes(a, '--cmd-arg');
 
   const trimmed = rawCmd.trim();
   if (!trimmed) throw new FormalVerifyUsageError('EMPTY_CMD', '--cmd cannot be empty');
+
+  const resolvedCmdPath = path.isAbsolute(rawCmd)
+    ? rawCmd
+    : path.resolve(workspaceRoot ?? process.cwd(), rawCmd);
 
   let base: string[];
   if (trimmed.startsWith('[')) {
@@ -348,8 +381,8 @@ export function parseCustomCommand(rawCmd: string, extraArgs: string[] = []): st
     }
     for (const item of parsed) assertNoNullBytes(item, '--cmd');
     base = parsed;
-  } else if (fs.existsSync(rawCmd)) {
-    base = [rawCmd];
+  } else if (fs.existsSync(resolvedCmdPath)) {
+    base = [resolvedCmdPath];
   } else {
     if (SHELL_META.test(trimmed)) {
       throw new FormalVerifyUsageError(

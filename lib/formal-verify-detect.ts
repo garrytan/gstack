@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
+import { sanitizeChildEnv } from './formal-verify-paths';
 import {
   DETECT_PROBE_TIMEOUT_MS,
   DETECTABLE_TOOLS,
@@ -101,7 +102,7 @@ function probeVersion(
 ): { ok: boolean; version: string | null; error: string | null } {
   const r = spawnSync(exe, args, {
     cwd: os.tmpdir(),
-    env,
+    env: sanitizeChildEnv(env),
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 2 * 1024 * 1024,
@@ -280,16 +281,22 @@ function detectKani(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, timeoutMs
   };
 }
 
-export function detectTools(opts: DetectOptions = {}): DetectResult {
+export function detectTool(tool: DetectableToolName, opts: DetectOptions = {}): ToolDetectionEntry {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const timeoutMs = opts.probeTimeoutMs ?? DETECT_PROBE_TIMEOUT_MS;
+  if (tool === 'tlc') return detectTlc(env, platform, timeoutMs);
+  if (tool === 'lean') return detectLean(env, platform, timeoutMs);
+  if (tool === 'z3') return detectZ3(env, platform, timeoutMs);
+  return detectKani(env, platform, timeoutMs);
+}
 
+export function detectTools(opts: DetectOptions = {}): DetectResult {
   const tools: Record<DetectableToolName, ToolDetectionEntry> = {
-    tlc: detectTlc(env, platform, timeoutMs),
-    lean: detectLean(env, platform, timeoutMs),
-    z3: detectZ3(env, platform, timeoutMs),
-    kani: detectKani(env, platform, timeoutMs),
+    tlc: detectTool('tlc', opts),
+    lean: detectTool('lean', opts),
+    z3: detectTool('z3', opts),
+    kani: detectTool('kani', opts),
   };
 
   const available_tools = DETECTABLE_TOOLS.filter((t) => tools[t].available);

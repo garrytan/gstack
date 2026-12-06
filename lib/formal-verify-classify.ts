@@ -18,6 +18,7 @@ import {
   checkLeanStaticVacuity,
   checkZ3StaticVacuity,
   countZ3CheckSats,
+  scanLeanDeclarations,
 } from './formal-verify-vacuity';
 
 export interface ClassificationResult {
@@ -68,6 +69,33 @@ function timeoutResult(excerpt: string, assumption?: 'skipped'): ClassificationR
   };
 }
 
+function incompleteExecResult(exec: ExecOutcome, excerpt: string, assumption?: 'skipped'): ClassificationResult | null {
+  if (exec.timedOut) return timeoutResult(excerpt, assumption);
+  if (exec.spawnError !== null) {
+    const reasonCode = exec.spawnError.includes('SPAWN_OUTPUT_INCOMPLETE') ? 'SPAWN_OUTPUT_INCOMPLETE' : 'SPAWN_ERROR';
+    const detail = exec.spawnError + (excerpt ? `\n${excerpt}` : '');
+    return {
+      verdict: 'TOOL_ERROR',
+      reasonCode,
+      vacuity: assumption ? { passed: false, violations: [], assumption_consistency: assumption } : { passed: false, violations: [] },
+      stats: null,
+      counterexample: noCounterexample(),
+      outputExcerpt: boundText(detail).text,
+    };
+  }
+  if (exec.signal !== null && exec.exitCode === null) {
+    return {
+      verdict: 'TOOL_ERROR',
+      reasonCode: 'SIGNAL_TERMINATED',
+      vacuity: assumption ? { passed: false, violations: [], assumption_consistency: assumption } : { passed: false, violations: [] },
+      stats: null,
+      counterexample: noCounterexample(),
+      outputExcerpt: excerpt || `verifier terminated by signal ${exec.signal}`,
+    };
+  }
+  return null;
+}
+
 function parseIntComma(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const n = Number(raw.replaceAll(',', ''));
@@ -77,7 +105,8 @@ function parseIntComma(raw: string | undefined): number | undefined {
 export function classifyTlc(exec: ExecOutcome): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
-  if (exec.timedOut) return timeoutResult(excerpt);
+  const incomplete = incompleteExecResult(exec, excerpt);
+  if (incomplete) return incomplete;
 
   const statesMatch = combined.match(
     /([\d,]+)\s+states generated,\s+([\d,]+)\s+distinct states found(?:,\s+([\d,]+)\s+states left on queue)?/i,
@@ -93,11 +122,11 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
     : null;
 
   const isCounterexample =
-    /Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property)/i.test(combined) ||
-    (exec.exitCode !== null && [10, 11, 12, 13].includes(exec.exitCode));
+    /Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)/i.test(combined) ||
+    (exec.exitCode !== null && [10, 11, 12, 13, 14].includes(exec.exitCode));
 
   if (isCounterexample) {
-    const errIdx = combined.search(/Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property)|^State 1:/im);
+    const errIdx = combined.search(/Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)|^State 1:/im);
     return {
       verdict: 'COUNTEREXAMPLE',
       reasonCode: 'TLC_VIOLATION',
@@ -110,17 +139,24 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
 
   if (exec.exitCode === 0 && /Model checking completed\.\s*No error has been found\./i.test(combined)) {
     const violations: VacuityViolation[] = [];
-    if (stats?.states_generated === 0) {
+    if (stats?.states_generated === undefined || stats?.distinct_states === undefined) {
       violations.push({
-        code: 'TLC_ZERO_STATES_GENERATED',
-        message: 'TLC generated 0 states; Init predicate is likely unsatisfiable (vacuous pass)',
+        code: 'TLC_MISSING_STATE_COUNTS',
+        message: 'TLC reported completion without parseable state counts; refusing to certify PROVED',
       });
-    }
-    if (stats?.distinct_states === 0) {
-      violations.push({
-        code: 'TLC_ZERO_DISTINCT_STATES',
-        message: 'TLC explored 0 distinct states; invariants were never exercised (vacuous pass)',
-      });
+    } else {
+      if (stats.states_generated === 0) {
+        violations.push({
+          code: 'TLC_ZERO_STATES_GENERATED',
+          message: 'TLC generated 0 states; Init predicate is likely unsatisfiable (vacuous pass)',
+        });
+      }
+      if (stats.distinct_states === 0) {
+        violations.push({
+          code: 'TLC_ZERO_DISTINCT_STATES',
+          message: 'TLC explored 0 distinct states; invariants were never exercised (vacuous pass)',
+        });
+      }
     }
     if (violations.length > 0) {
       return {
@@ -152,20 +188,15 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
   };
 }
 
-export function classifyLean(
-  exec: ExecOutcome,
-  specSrc: string,
+function collectLeanOutputAxiomViolations(
+  text: string,
   allowedAxioms: ReadonlySet<string>,
-): ClassificationResult {
-  const combined = combineOutput(exec);
-  const excerpt = boundText(combined).text;
-  if (exec.timedOut) return timeoutResult(excerpt);
-
-  const violations = checkLeanStaticVacuity(specSrc, allowedAxioms);
-  if (/(?:declaration\s+)?uses\s+'sorry'/i.test(combined) && !violations.some((v) => v.code === 'LEAN_SORRY')) {
+  violations: VacuityViolation[],
+): void {
+  if (/(?:declaration\s+)?uses\s+'sorry'/i.test(text) && !violations.some((v) => v.code === 'LEAN_SORRY' || v.code === 'LEAN_SORRY_WARNING')) {
     violations.push({ code: 'LEAN_SORRY_WARNING', message: "Lean compiler reported declaration uses 'sorry'" });
   }
-  for (const m of combined.matchAll(/depends on axioms:\s*\[([^\]]+)\]/gi)) {
+  for (const m of text.matchAll(/depends on axioms:\s*\[([^\]]+)\]/gi)) {
     for (const ax of m[1]!.split(',').map((s) => s.trim()).filter(Boolean)) {
       if (!STANDARD_LEAN_AXIOMS.has(ax) && !allowedAxioms.has(ax)) {
         if (!violations.some((v) => v.code === 'LEAN_UNALLOWLISTED_AXIOM' && v.detail === ax)) {
@@ -176,6 +207,37 @@ export function classifyLean(
           });
         }
       }
+    }
+  }
+}
+
+export interface LeanAxiomProbeResult {
+  ran: boolean;
+  ok: boolean;
+  output: string;
+  error?: string;
+}
+
+export function classifyLean(
+  exec: ExecOutcome,
+  specSrc: string,
+  allowedAxioms: ReadonlySet<string>,
+  axiomProbe?: LeanAxiomProbeResult,
+): ClassificationResult {
+  const combined = combineOutput(exec);
+  const excerpt = boundText(combined).text;
+  const incomplete = incompleteExecResult(exec, excerpt);
+  if (incomplete) return incomplete;
+
+  const violations = checkLeanStaticVacuity(specSrc, allowedAxioms);
+  collectLeanOutputAxiomViolations(combined, allowedAxioms, violations);
+  if (axiomProbe?.ran) {
+    collectLeanOutputAxiomViolations(axiomProbe.output, allowedAxioms, violations);
+    if (!axiomProbe.ok && violations.length === 0) {
+      violations.push({
+        code: 'LEAN_AXIOM_PROBE_FAILED',
+        message: axiomProbe.error ?? 'Lean #print axioms dependency probe failed; refusing to certify PROVED',
+      });
     }
   }
 
@@ -201,28 +263,42 @@ export function classifyLean(
   }
 
   const isSyntaxOrEnvError =
-    /(?:expected token|unexpected token|unexpected end of input|unknown command|no such file|cannot find module|unknown module prefix|bad import|unknown package)/i.test(
+    /(?:expected token|unexpected token|unexpected end of input|unknown command|unknown identifier|unknown constant|no such file|cannot find module|unknown module prefix|bad import|unknown package)/i.test(
       combined,
     );
-  const isProofRejection =
-    /(?:unsolved goals|tactic\s+'[^']+'\s+failed|tactic\s+failed|type mismatch|application type mismatch|evaluated that the proposition.*is false|could not synthesize|failed to synthesize|omega could not prove|linarith failed|simp made no progress|declaration has metavariables|failed to prove|counterexample)/i.test(
+  const isStrongProofFailure =
+    /(?:unsolved goals|tactic\s+'[^']+'\s+failed|tactic\s+failed|evaluated that the proposition.*is false|omega could not prove|linarith failed|simp made no progress|declaration has metavariables|failed to prove)/i.test(
       combined,
     );
+  const isTypeProofFailure =
+    /(?:type mismatch|application type mismatch|could not synthesize|failed to synthesize)/i.test(combined);
 
-  if (isProofRejection && !isSyntaxOrEnvError) {
-    return {
-      verdict: 'COUNTEREXAMPLE',
-      reasonCode: 'PROOF_REJECTED',
-      vacuity: { passed: violations.length === 0, violations },
-      stats: null,
-      counterexample: makeCounterexample(combined),
-      outputExcerpt: excerpt,
-    };
+  const scan = scanLeanDeclarations(specSrc);
+  const errorLines: number[] = [];
+  for (const m of combined.matchAll(/^[^\r\n]+:(\d+):\d+:\s*error:/gim)) {
+    const ln = Number(m[1]);
+    if (Number.isFinite(ln)) errorLines.push(ln);
+  }
+  const inProofSpan = (ln: number) => scan.proofSpans.some((s) => ln >= s.startLine && ln <= s.endLine);
+  const hasOutsideProofError = errorLines.length > 0 && errorLines.some((ln) => !inProofSpan(ln));
+  const hasInsideProofError = errorLines.length > 0 && errorLines.every((ln) => inProofSpan(ln));
+
+  if (!isSyntaxOrEnvError && !hasOutsideProofError && scan.proofSpans.length > 0) {
+    if (isStrongProofFailure || (isTypeProofFailure && hasInsideProofError)) {
+      return {
+        verdict: 'COUNTEREXAMPLE',
+        reasonCode: 'PROOF_REJECTED',
+        vacuity: { passed: violations.length === 0, violations },
+        stats: null,
+        counterexample: makeCounterexample(combined),
+        outputExcerpt: excerpt,
+      };
+    }
   }
 
   return {
     verdict: 'TOOL_ERROR',
-    reasonCode: exec.spawnError ? 'SPAWN_ERROR' : 'LEAN_ERROR',
+    reasonCode: hasOutsideProofError ? 'LEAN_TYPE_ERROR_OUTSIDE_PROOF' : 'LEAN_ERROR',
     vacuity: { passed: false, violations },
     stats: null,
     counterexample: noCounterexample(),
@@ -237,7 +313,8 @@ export function classifyZ3(
 ): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
-  if (exec.timedOut) return timeoutResult(excerpt, 'skipped');
+  const incomplete = incompleteExecResult(exec, excerpt, 'skipped');
+  if (incomplete) return incomplete;
 
   const lines = exec.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (/\(error\s+"/i.test(combined)) {
@@ -294,6 +371,11 @@ export function classifyZ3(
         code: 'Z3_CONTRADICTORY_ASSUMPTIONS',
         message: 'Z3 base assumptions are unsatisfiable even without the negated property (vacuous unsat)',
       });
+    } else if (assumptionProbe?.ran && assumptionProbe.status === 'inconclusive') {
+      violations.push({
+        code: 'Z3_ASSUMPTION_PROBE_INCONCLUSIVE',
+        message: 'Z3 assumption-consistency probe did not return sat (inconclusive/timeout/error); refusing to certify PROVED',
+      });
     }
     const consistency = assumptionProbe?.ran ? assumptionProbe.status : 'skipped';
     if (violations.length > 0) {
@@ -325,10 +407,24 @@ export function classifyZ3(
   };
 }
 
+function isPureKaniUnwindFailure(combined: string): boolean {
+  const failedDescs: string[] = [];
+  for (const m of combined.matchAll(/^\s*Failed Checks:\s*(.+)$/gim)) {
+    const desc = m[1]!.trim();
+    if (desc) failedDescs.push(desc);
+  }
+  for (const m of combined.matchAll(/Status:\s*FAILURE[\s\S]{0,200}?Description:\s*"([^"]+)"/gi)) {
+    const desc = m[1]!.trim();
+    if (desc) failedDescs.push(desc);
+  }
+  return failedDescs.length > 0 && failedDescs.every((d) => /unwinding\s+assertion/i.test(d));
+}
+
 export function classifyKani(exec: ExecOutcome, specSrc: string): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
-  if (exec.timedOut) return timeoutResult(excerpt);
+  const incomplete = incompleteExecResult(exec, excerpt);
+  if (incomplete) return incomplete;
 
   const failedMatch = combined.match(/\*\*\s*(\d+)\s+of\s+(\d+)\s+failed/i);
   const checksFailed = failedMatch ? Number(failedMatch[1]) : undefined;
@@ -339,6 +435,16 @@ export function classifyKani(exec: ExecOutcome, specSrc: string): Classification
     : null;
 
   if (/VERIFICATION:-\s*FAILED/i.test(combined) || /Failed Checks:/i.test(combined) || (checksFailed !== undefined && checksFailed > 0)) {
+    if (isPureKaniUnwindFailure(combined)) {
+      return {
+        verdict: 'TOOL_ERROR',
+        reasonCode: 'KANI_UNWIND_BOUND_EXCEEDED',
+        vacuity: { passed: false, violations: [] },
+        stats,
+        counterexample: noCounterexample(),
+        outputExcerpt: excerpt,
+      };
+    }
     const idx = combined.search(/Failed Checks:|VERIFICATION:-\s*FAILED/i);
     return {
       verdict: 'COUNTEREXAMPLE',
@@ -392,7 +498,8 @@ export function classifyKani(exec: ExecOutcome, specSrc: string): Classification
 export function classifyCustom(exec: ExecOutcome): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
-  if (exec.timedOut) return timeoutResult(excerpt);
+  const incomplete = incompleteExecResult(exec, excerpt);
+  if (incomplete) return incomplete;
 
   const trimmedOut = exec.stdout.trim();
   if (trimmedOut.startsWith('{') && trimmedOut.endsWith('}')) {
@@ -465,10 +572,12 @@ export function classifyOutcome(
   tool: FormalToolName,
   exec: ExecOutcome,
   specSrc: string,
-  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe },
+  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe; leanAxiomProbe?: LeanAxiomProbeResult },
 ): ClassificationResult {
+  const incomplete = incompleteExecResult(exec, boundText(combineOutput(exec)).text, tool === 'z3' ? 'skipped' : undefined);
+  if (incomplete) return incomplete;
   if (tool === 'tlc') return classifyTlc(exec);
-  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms);
+  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms, opts.leanAxiomProbe);
   if (tool === 'z3') return classifyZ3(exec, specSrc, opts.z3AssumptionProbe);
   if (tool === 'kani') return classifyKani(exec, specSrc);
   return classifyCustom(exec);

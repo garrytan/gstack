@@ -8,9 +8,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { resolveStateRoot } from './state-root';
-import { classifyCustom, classifyOutcome, classifyZ3, type Z3AssumptionProbe } from './formal-verify-classify';
-import { countZ3CheckSats, extractZ3AssumptionOnlySpec } from './formal-verify-vacuity';
-import { detectTools, formatDetectText, type DetectOptions } from './formal-verify-detect';
+import { classifyCustom, classifyKani, classifyLean, classifyOutcome, classifyTlc, classifyZ3, type LeanAxiomProbeResult, type Z3AssumptionProbe } from './formal-verify-classify';
+import {
+  buildLeanAxiomCheckSource,
+  checkLeanStaticVacuity,
+  checkZ3StaticVacuity,
+  countZ3CheckSats,
+  extractZ3AssumptionProbes,
+  verifyKaniCrateSpecLinkage,
+} from './formal-verify-vacuity';
+import { detectTool, detectTools, formatDetectText, type DetectOptions } from './formal-verify-detect';
 import {
   FormalVerifyUsageError,
   computeReceiptDigest,
@@ -20,10 +27,13 @@ import {
   resolveConfinedInputPath,
   resolveConfinedOutputPath,
   resolveWorkspaceRoot,
+  sanitizeChildEnv,
+  sha256Buffer,
   sha256File,
   validateTimeoutSec,
   verifyReceiptIntegrity,
   writePrivateJsonAtomic,
+  type ConfinedPath,
 } from './formal-verify-paths';
 import {
   DEFAULT_TIMEOUT_SEC,
@@ -44,7 +54,7 @@ import {
 } from './formal-verify-types';
 
 export * from './formal-verify-types';
-export { detectTools, formatDetectText, type DetectOptions } from './formal-verify-detect';
+export { detectTool, detectTools, formatDetectText, type DetectOptions } from './formal-verify-detect';
 export {
   FormalVerifyUsageError,
   verifyReceiptIntegrity,
@@ -61,8 +71,11 @@ export {
   checkKaniStaticVacuity,
   countZ3CheckSats,
   extractZ3AssumptionOnlySpec,
+  extractZ3AssumptionProbes,
+  scanLeanDeclarations,
+  verifyKaniCrateSpecLinkage,
 } from './formal-verify-vacuity';
-export { classifyCustom, classifyZ3 } from './formal-verify-classify';
+export { classifyCustom, classifyKani, classifyLean, classifyTlc, classifyZ3 } from './formal-verify-classify';
 
 export function inferToolFromSpec(specPath: string): DetectableToolName | null {
   const base = path.basename(specPath);
@@ -107,12 +120,6 @@ function findAncestorFile(startDir: string, stopRoot: string, filenames: string[
 }
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
-
-function sanitizeChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...env };
-  delete out.GSTACK_FORMAL_SIGNING_KEY;
-  return out;
-}
 
 function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
   if (!pid || pid <= 0) return;
@@ -162,6 +169,8 @@ function execBounded(
       clearTimeout(timer);
       if (hardKillTimer) clearTimeout(hardKillTimer);
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (timedOut || overflow) killProcessTree(child.pid, 'SIGKILL');
+      else if (detached && child.pid) killProcessTree(child.pid, 'SIGTERM');
       const elapsedMs = Date.now() - start;
       const errMsg = overflow
         ? `${exe}: output exceeded ${MAX_CAPTURE_BYTES} bytes (SPAWN_OUTPUT_INCOMPLETE)`
@@ -226,6 +235,8 @@ function execBounded(
     child.on('exit', (code, signal) => {
       if (settled || exitDrainTimer) return;
       exitDrainTimer = setTimeout(() => {
+        killProcessTree(child.pid, 'SIGTERM');
+        killProcessTree(child.pid, 'SIGKILL');
         forceClosePipes();
         finish(code, signal);
       }, 250);
@@ -256,7 +267,7 @@ function buildCustomInvocation(
   timeoutSec: number,
   bounds?: string,
 ): BackendCommand {
-  const tokens = parseCustomCommand(rawCmd, extraArgs);
+  const tokens = parseCustomCommand(rawCmd, extraArgs, workspaceRoot);
   const exe = tokens[0]!;
   const rest = tokens.slice(1);
   let substituted = false;
@@ -274,27 +285,22 @@ function buildCustomInvocation(
     GSTACK_FORMAL_TIMEOUT_SEC: String(timeoutSec),
     ...(bounds ? { GSTACK_FORMAL_BOUNDS: bounds } : {}),
   };
-  return {
-    exe,
-    args,
-    cwd: workspaceRoot,
-    env: childEnv,
-    toolPath: exe,
-    toolVersion: 'custom',
-    cleanupDirs: [],
-  };
+  return { exe, args, cwd: workspaceRoot, env: childEnv, toolPath: exe, toolVersion: 'custom', cleanupDirs: [] };
 }
 
 function buildBackendInvocation(
   tool: DetectableToolName,
   detected: ToolDetectionEntry,
   specAbsPath: string,
+  specBytes: Buffer,
+  specSrc: string,
   configAbsPath: string | null,
   workspaceRoot: string,
   timeoutSec: number,
   boundsMap: Record<string, string>,
   env: NodeJS.ProcessEnv,
 ): BackendCommand {
+  const cleanEnv = sanitizeChildEnv(env);
   const cleanupDirs: string[] = [];
   if (tool === 'tlc') {
     const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-tlc-'));
@@ -311,7 +317,7 @@ function buildBackendInvocation(
       exe: detected.executable!,
       args: tlcArgs,
       cwd: path.dirname(specAbsPath),
-      env,
+      env: cleanEnv,
       toolPath: jar ? `${detected.executable} (-cp ${jar})` : detected.executable,
       toolVersion: detected.version,
       cleanupDirs,
@@ -321,67 +327,36 @@ function buildBackendInvocation(
     const lakeDir = findAncestorFile(path.dirname(specAbsPath), workspaceRoot, ['lakefile.lean', 'lakefile.toml']);
     const lakeBin = detected.auxiliary?.lake;
     if (lakeDir && lakeBin && !env.GSTACK_FORMAL_LEAN_BIN) {
-      return {
-        exe: lakeBin,
-        args: ['env', 'lean', specAbsPath],
-        cwd: lakeDir,
-        env,
-        toolPath: lakeBin,
-        toolVersion: detected.version,
-        cleanupDirs,
-      };
+      return { exe: lakeBin, args: ['env', 'lean', specAbsPath], cwd: lakeDir, env: cleanEnv, toolPath: lakeBin, toolVersion: detected.version, cleanupDirs };
     }
-    return {
-      exe: detected.executable!,
-      args: [specAbsPath],
-      cwd: path.dirname(specAbsPath),
-      env,
-      toolPath: detected.executable,
-      toolVersion: detected.version,
-      cleanupDirs,
-    };
+    return { exe: detected.executable!, args: [specAbsPath], cwd: path.dirname(specAbsPath), env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
   }
   if (tool === 'z3') {
-    return {
-      exe: detected.executable!,
-      args: [`-T:${timeoutSec}`, specAbsPath],
-      cwd: workspaceRoot,
-      env,
-      toolPath: detected.executable,
-      toolVersion: detected.version,
-      cleanupDirs,
-    };
+    const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-z3-stage-'));
+    if (process.platform !== 'win32') fs.chmodSync(stageDir, 0o700);
+    const stagedSpec = path.join(stageDir, path.basename(specAbsPath));
+    fs.writeFileSync(stagedSpec, specBytes, { mode: 0o600 });
+    cleanupDirs.push(stageDir);
+    return { exe: detected.executable!, args: [`-T:${timeoutSec}`, stagedSpec], cwd: workspaceRoot, env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
   }
   const crateDir = findAncestorFile(path.dirname(specAbsPath), workspaceRoot, ['Cargo.toml']);
   const kaniArgs: string[] = [];
   if (boundsMap.unwind) kaniArgs.push('--default-unwind', boundsMap.unwind);
   if (boundsMap.harness) kaniArgs.push('--harness', boundsMap.harness);
   if (crateDir && path.basename(detected.executable!).startsWith('cargo-kani')) {
-    if (path.basename(specAbsPath) !== 'Cargo.toml' && !boundsMap.harness) {
-      throw new FormalVerifyUsageError(
-        'KANI_CRATE_SPEC',
-        'cargo-kani in crate mode verifies the whole crate rather than a standalone .rs file; pass --spec path/to/Cargo.toml or --bounds harness=<name>',
-      );
+    if (path.basename(specAbsPath) !== 'Cargo.toml') {
+      if (!boundsMap.harness) {
+        throw new FormalVerifyUsageError(
+          'KANI_CRATE_SPEC',
+          'cargo-kani in crate mode verifies the whole crate rather than a standalone .rs file; pass --spec path/to/Cargo.toml or --bounds harness=<name>',
+        );
+      }
+      const linked = verifyKaniCrateSpecLinkage(specAbsPath, specSrc, crateDir, boundsMap.harness);
+      if (!linked.ok) throw new FormalVerifyUsageError(linked.code, linked.message);
     }
-    return {
-      exe: detected.executable!,
-      args: kaniArgs,
-      cwd: crateDir,
-      env: sanitizeChildEnv(env),
-      toolPath: detected.executable,
-      toolVersion: detected.version,
-      cleanupDirs,
-    };
+    return { exe: detected.executable!, args: kaniArgs, cwd: crateDir, env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
   }
-  return {
-    exe: detected.executable!,
-    args: [...kaniArgs, specAbsPath],
-    cwd: path.dirname(specAbsPath),
-    env,
-    toolPath: detected.executable,
-    toolVersion: detected.version,
-    cleanupDirs,
-  };
+  return { exe: detected.executable!, args: [...kaniArgs, specAbsPath], cwd: path.dirname(specAbsPath), env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
 }
 
 async function runZ3AssumptionProbe(
@@ -391,24 +366,56 @@ async function runZ3AssumptionProbe(
   customCmd?: string,
   customArgs?: string[],
 ): Promise<Z3AssumptionProbe> {
-  const probeSpec = extractZ3AssumptionOnlySpec(specSrc);
-  if (!probeSpec) return { ran: false, status: 'inconclusive' };
+  const probes = extractZ3AssumptionProbes(specSrc);
+  if (probes.length === 0) return { ran: false, status: 'inconclusive' };
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-z3-probe-'));
   if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
   try {
-    const probeFile = path.join(tmpDir, 'assumptions.smt2');
-    fs.writeFileSync(probeFile, probeSpec, { encoding: 'utf8', mode: 0o600 });
-    const probeTimeoutMs = Math.min(timeoutSec, 15) * 1000;
-    const probeCmd = customCmd
-      ? buildCustomInvocation(customCmd, customArgs ?? [], probeFile, inv.cwd, inv.env, Math.min(timeoutSec, 15))
-      : { ...inv, args: [`-T:${Math.min(timeoutSec, 15)}`, probeFile] };
-    const r = await execBounded(probeCmd.exe, probeCmd.args, probeCmd.cwd, probeCmd.env, probeTimeoutMs);
-    if (r.timedOut || r.spawnError) return { ran: true, status: 'inconclusive' };
-    const tokens = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
-    if (tokens.includes('unsat')) return { ran: true, status: 'contradictory' };
-    if (tokens.length > 0 && tokens.every((t) => t === 'sat')) return { ran: true, status: 'consistent' };
-    return { ran: true, status: 'inconclusive' };
+    const deadline = Date.now() + Math.min(timeoutSec, 15) * 1000;
+    for (let i = 0; i < probes.length; i += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return { ran: true, status: 'inconclusive' };
+      const probeFile = path.join(tmpDir, `assumptions-${i}.smt2`);
+      fs.writeFileSync(probeFile, probes[i]!, { encoding: 'utf8', mode: 0o600 });
+      const perSec = Math.max(1, Math.ceil(remainingMs / 1000));
+      const probeCmd = customCmd
+        ? buildCustomInvocation(customCmd, customArgs ?? [], probeFile, inv.cwd, inv.env, perSec)
+        : { ...inv, args: [`-T:${perSec}`, probeFile] };
+      const r = await execBounded(probeCmd.exe, probeCmd.args, probeCmd.cwd, probeCmd.env, remainingMs);
+      const combined = `${r.stdout}\n${r.stderr}`;
+      if (r.timedOut || r.spawnError || r.signal !== null || r.exitCode !== 0 || /\(error\s+"/i.test(combined)) {
+        return { ran: true, status: 'inconclusive' };
+      }
+      const tokens = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
+      if (tokens.includes('unsat')) return { ran: true, status: 'contradictory' };
+      if (tokens.length !== 1 || tokens[0] !== 'sat') return { ran: true, status: 'inconclusive' };
+    }
+    return { ran: true, status: 'consistent' };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function runLeanAxiomProbe(
+  specSrc: string,
+  specAbsPath: string,
+  inv: BackendCommand,
+  timeoutSec: number,
+): Promise<LeanAxiomProbeResult | undefined> {
+  const probeSrc = buildLeanAxiomCheckSource(specSrc);
+  if (!probeSrc) return undefined;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-lean-axioms-'));
+  if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
+  try {
+    const probeFile = path.join(tmpDir, path.basename(specAbsPath));
+    fs.writeFileSync(probeFile, probeSrc, { encoding: 'utf8', mode: 0o600 });
+    const probeArgs = inv.args.map((a) => (a === specAbsPath ? probeFile : a));
+    const r = await execBounded(inv.exe, probeArgs, inv.cwd, inv.env, Math.min(timeoutSec, 15) * 1000);
+    const output = `${r.stdout}\n${r.stderr}`;
+    const ok = !r.timedOut && !r.spawnError && r.signal === null && r.exitCode === 0;
+    const error = r.timedOut ? 'Lean axiom dependency probe timed out' : r.spawnError ?? (r.exitCode !== 0 ? `Lean axiom dependency probe exited ${r.exitCode}` : undefined);
+    return { ran: true, ok, output, error };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -442,9 +449,41 @@ function persistReceiptIfRequested(
   const stateRoot = resolveStateRoot(env, platform);
   const target = outFlag
     ? resolveConfinedOutputPath(outFlag, workspaceRoot, stateRoot, forbiddenPaths)
-    : defaultReceiptPath(workspaceRoot, kind, tool, env, platform);
+    : resolveConfinedOutputPath(defaultReceiptPath(workspaceRoot, kind, tool, env, platform), workspaceRoot, stateRoot, forbiddenPaths, { stateOnly: true });
   writePrivateJsonAtomic(target, receipt);
   return target;
+}
+
+function resolveImplicitConfig(
+  specAbsPath: string,
+  explicitConfig: string | undefined,
+  tool: FormalToolName,
+  workspaceRoot: string,
+): ConfinedPath | null {
+  if (explicitConfig) return resolveConfinedInputPath(explicitConfig, workspaceRoot, { label: '--config' });
+  if (tool === 'tlc') {
+    const siblingCfg = specAbsPath.replace(/\.tla$/i, '.cfg');
+    if (siblingCfg !== specAbsPath && fs.existsSync(siblingCfg)) {
+      return resolveConfinedInputPath(siblingCfg, workspaceRoot, { label: 'TLC config' });
+    }
+  }
+  if (tool === 'kani' && path.basename(specAbsPath) !== 'Cargo.toml') {
+    const crateDir = findAncestorFile(path.dirname(specAbsPath), workspaceRoot, ['Cargo.toml']);
+    if (crateDir) {
+      return resolveConfinedInputPath(path.join(crateDir, 'Cargo.toml'), workspaceRoot, { label: 'Cargo.toml' });
+    }
+  }
+  return null;
+}
+
+function inputsUnchanged(specPath: string, specSha: string, configPath: string | null, configSha: string | null): boolean {
+  try {
+    if (fs.lstatSync(specPath).isSymbolicLink() || sha256File(specPath) !== specSha) return false;
+    if (configPath && configSha && (fs.lstatSync(configPath).isSymbolicLink() || sha256File(configPath) !== configSha)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function runVerification(options: RunOptions): Promise<RunResult> {
@@ -454,19 +493,13 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
   const boundsMap = parseBounds(options.bounds);
   const workspaceRoot = resolveWorkspaceRoot(options.root);
   const spec = resolveConfinedInputPath(options.spec, workspaceRoot, { label: '--spec' });
-  const specSha = sha256File(spec.absPath);
-  const specSrc = fs.readFileSync(spec.absPath, 'utf8');
+  const specBytes = fs.readFileSync(spec.absPath);
+  const specSha = sha256Buffer(specBytes);
+  const specSrc = specBytes.toString('utf8');
+  const allowAxiomsList = [...new Set((options.allowAxioms ?? []).map((s) => s.trim()).filter(Boolean))].sort();
 
   const tool = resolveTool(options.tool, spec.relPath, Boolean(options.cmd));
-  let configConfined = options.config
-    ? resolveConfinedInputPath(options.config, workspaceRoot, { label: '--config' })
-    : null;
-  if (!configConfined && tool === 'tlc') {
-    const siblingCfg = spec.absPath.replace(/\.tla$/i, '.cfg');
-    if (siblingCfg !== spec.absPath && fs.existsSync(siblingCfg)) {
-      configConfined = resolveConfinedInputPath(siblingCfg, workspaceRoot, { label: 'TLC config' });
-    }
-  }
+  const configConfined = resolveImplicitConfig(spec.absPath, options.config, tool, workspaceRoot);
   const configSha = configConfined ? sha256File(configConfined.absPath) : null;
   const forbiddenOutputs = [spec.absPath, ...(configConfined ? [configConfined.absPath] : [])];
 
@@ -482,7 +515,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
     if (tool === 'cmd') {
       throw new FormalVerifyUsageError('MISSING_CMD', '--tool cmd requires --cmd <argv>');
     }
-    const detected = detectTools({ env, platform }).tools[tool];
+    const detected = detectTool(tool, { env, platform });
     if (!detected.available || !detected.executable) {
       const hint = TOOL_INSTALL_HINTS[tool].hint;
       const receipt = signReceipt(
@@ -497,6 +530,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
           spec_sha256: specSha,
           config_path: configConfined?.relPath ?? null,
           config_sha256: configSha,
+          allow_axioms: allowAxiomsList,
           bounds: options.bounds ?? null,
           timeout_sec: timeoutSec,
           elapsed_ms: 0,
@@ -514,22 +548,41 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
       const receiptPath = persistReceiptIfRequested(receipt, workspaceRoot, 'run', tool, options.out, options.noReceipt, env, platform, forbiddenOutputs);
       return { receipt, receiptPath, exitCode: EXIT_CODES.UNAVAILABLE };
     }
-    inv = buildBackendInvocation(tool, detected, spec.absPath, configConfined?.absPath ?? null, workspaceRoot, timeoutSec, boundsMap, env);
+    inv = buildBackendInvocation(tool, detected, spec.absPath, specBytes, specSrc, configConfined?.absPath ?? null, workspaceRoot, timeoutSec, boundsMap, env);
   }
 
   try {
-    const exec = await execBounded(inv.exe, inv.args, inv.cwd, inv.env, timeoutSec * 1000);
+    const mutatedBefore = !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
+    const exec = mutatedBefore
+      ? { exitCode: null, signal: null, timedOut: false, spawnError: 'input spec or config changed before solver start (INPUT_MUTATED_DURING_RUN)', stdout: '', stderr: '', elapsedMs: 0 }
+      : await execBounded(inv.exe, inv.args, inv.cwd, inv.env, timeoutSec * 1000);
+    const mutatedAfter = !mutatedBefore && !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
+
+    const allowedAxioms = new Set(allowAxiomsList);
     let z3Probe: Z3AssumptionProbe | undefined;
-    if (tool === 'z3' && !exec.timedOut && exec.exitCode === 0 && !exec.spawnError) {
-      const lines = exec.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
-      const expectedChecks = countZ3CheckSats(specSrc);
-      if (lines.length > 0 && lines.every((l) => l === 'unsat') && (expectedChecks === 0 || lines.length === expectedChecks)) {
-        z3Probe = await runZ3AssumptionProbe(specSrc, inv, timeoutSec, options.cmd, options.cmdArgs);
+    let leanAxiomProbe: LeanAxiomProbeResult | undefined;
+    if (!mutatedBefore && !mutatedAfter && !exec.timedOut && exec.exitCode === 0 && !exec.spawnError && exec.signal === null) {
+      if (tool === 'z3' && checkZ3StaticVacuity(specSrc).length === 0 && !/\(error\s+"/i.test(`${exec.stdout}\n${exec.stderr}`)) {
+        const lines = exec.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
+        const expectedChecks = countZ3CheckSats(specSrc);
+        if (lines.length > 0 && lines.every((l) => l === 'unsat') && (expectedChecks === 0 || lines.length === expectedChecks)) {
+          z3Probe = await runZ3AssumptionProbe(specSrc, inv, timeoutSec, options.cmd, options.cmdArgs);
+        }
+      } else if (tool === 'lean' && !options.cmd && checkLeanStaticVacuity(specSrc, allowedAxioms).length === 0) {
+        leanAxiomProbe = await runLeanAxiomProbe(specSrc, spec.absPath, inv, timeoutSec);
       }
     }
 
-    const allowedAxioms = new Set(options.allowAxioms ?? []);
-    const classified = classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe });
+    const classified = mutatedBefore || mutatedAfter
+      ? {
+          verdict: 'TOOL_ERROR' as const,
+          reasonCode: 'INPUT_MUTATED_DURING_RUN',
+          vacuity: { passed: false, violations: [] },
+          stats: null,
+          counterexample: { present: false, summary: null, truncated: false },
+          outputExcerpt: 'input spec or config changed during verification; refusing to bind receipt to stale hash',
+        }
+      : classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe, leanAxiomProbe });
     const receipt: FormalVerifyReceipt = signReceipt(
       {
         schema_version: 1 as const,
@@ -542,6 +595,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
         spec_sha256: specSha,
         config_path: configConfined?.relPath ?? null,
         config_sha256: configSha,
+        allow_axioms: allowAxiomsList,
         bounds: options.bounds ?? null,
         timeout_sec: timeoutSec,
         elapsed_ms: exec.elapsedMs,
@@ -570,13 +624,14 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
   const workspaceRoot = resolveWorkspaceRoot(options.root);
   const specConfined = resolveConfinedInputPath(options.spec, workspaceRoot, { label: '--spec' });
   const mutantConfined = resolveConfinedInputPath(options.mutant, workspaceRoot, { label: '--mutant' });
-  const configConfined = options.config
-    ? resolveConfinedInputPath(options.config, workspaceRoot, { label: '--config' })
-    : null;
+  const tool = resolveTool(options.tool, specConfined.relPath, Boolean(options.cmd));
+  const specConfig = resolveImplicitConfig(specConfined.absPath, options.config, tool, workspaceRoot);
+  const mutantSiblingConfig = options.config ? null : resolveImplicitConfig(mutantConfined.absPath, undefined, tool, workspaceRoot);
   const forbiddenOutputs = [
     specConfined.absPath,
     mutantConfined.absPath,
-    ...(configConfined ? [configConfined.absPath] : []),
+    ...(specConfig ? [specConfig.absPath] : []),
+    ...(mutantSiblingConfig ? [mutantSiblingConfig.absPath] : []),
   ];
 
   const stateRoot = resolveStateRoot(env, platform);
@@ -584,12 +639,8 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
     resolveConfinedOutputPath(options.out, workspaceRoot, stateRoot, forbiddenOutputs);
   }
 
-  const baseRunOpts: RunOptions = {
-    ...options,
-    root: workspaceRoot,
-    out: undefined,
-    noReceipt: true,
-  };
+  const pinnedConfig = specConfig && tool === 'tlc' ? specConfig.absPath : options.config;
+  const baseRunOpts: RunOptions = { ...options, root: workspaceRoot, config: pinnedConfig, out: undefined, noReceipt: true };
   const specResult = await runVerification({ ...baseRunOpts, spec: specConfined.absPath });
 
   if (specResult.receipt.verdict === 'UNAVAILABLE') {
@@ -611,22 +662,14 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
       },
       env,
     );
-    const receiptPath = persistReceiptIfRequested(
-      receipt,
-      workspaceRoot,
-      'vacuity-check',
-      receipt.tool,
-      options.out,
-      options.noReceipt,
-      env,
-      platform,
-      forbiddenOutputs,
-    );
+    const receiptPath = persistReceiptIfRequested(receipt, workspaceRoot, 'vacuity-check', receipt.tool, options.out, options.noReceipt, env, platform, forbiddenOutputs);
     return { receipt, receiptPath, exitCode: EXIT_CODES.UNAVAILABLE };
   }
 
   const mutantResult = await runVerification({ ...baseRunOpts, tool: specResult.receipt.tool, spec: mutantConfined.absPath });
   const identicalBytes = specResult.receipt.spec_sha256 === mutantResult.receipt.spec_sha256;
+  const checkConfigFixed = specResult.receipt.tool === 'tlc' || Boolean(options.config);
+  const configMismatch = checkConfigFixed && (specResult.receipt.config_sha256 ?? null) !== (mutantResult.receipt.config_sha256 ?? null);
 
   let verdict: VacuityVerdict;
   let reason: string;
@@ -642,6 +685,14 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
     verdict = 'SPEC_FAILED';
     reason = `base spec did not prove (verdict=${specResult.receipt.verdict}${specResult.receipt.reason_code ? `, reason=${specResult.receipt.reason_code}` : ''})`;
     exitCode = EXIT_CODES.FAILED;
+  } else if (identicalBytes) {
+    verdict = 'MUTANT_INCONCLUSIVE';
+    reason = 'mutant file is byte-identical to spec; vacuity-check requires a distinct mutated specification';
+    exitCode = EXIT_CODES.ERROR;
+  } else if (configMismatch) {
+    verdict = 'MUTANT_INCONCLUSIVE';
+    reason = 'spec and mutant ran with different configuration files; vacuity-check requires fixed verification settings';
+    exitCode = EXIT_CODES.ERROR;
   } else if (mutantResult.receipt.verdict === 'COUNTEREXAMPLE') {
     verdict = 'NON_VACUOUS';
     reason = 'base spec PROVED and broken mutant was rejected with COUNTEREXAMPLE';
@@ -670,17 +721,7 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
     },
     env,
   );
-  const receiptPath = persistReceiptIfRequested(
-    receipt,
-    workspaceRoot,
-    'vacuity-check',
-    receipt.tool,
-    options.out,
-    options.noReceipt,
-    env,
-    platform,
-    forbiddenOutputs,
-  );
+  const receiptPath = persistReceiptIfRequested(receipt, workspaceRoot, 'vacuity-check', receipt.tool, options.out, options.noReceipt, env, platform, forbiddenOutputs);
   return { receipt, receiptPath, exitCode };
 }
 
