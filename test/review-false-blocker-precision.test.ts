@@ -16,6 +16,8 @@ import {
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_EXAMPLE,
   GATE_JSONL_SCHEMA_HINT,
+  isTestPath,
+  measureDiffLineSplit,
   normalizeRepoPath,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -1022,6 +1024,144 @@ describe('diff-triggered focused specialist selection', () => {
     expect(emptyPaths.smallLowRisk).toBe(false);
     expect(emptyPaths.edgeCaseAuditMode).toBe('subagent');
 
+    // Non-test production line gating: 7 prod lines + 184 test lines (191 total < 500) stays single-pass inline
+    const smallProdWithLargeTests = selectDiffTriggeredSpecialists({
+      changedPaths: ['pkg/proxy/handler.go', 'pkg/proxy/handler_test.go'],
+      diffLines: 191,
+      prodDiffLines: 7,
+      testDiffLines: 184,
+    });
+    expect(smallProdWithLargeTests.smallLowRisk).toBe(true);
+    expect(smallProdWithLargeTests.reviewMode).toBe('single-pass-inline');
+    expect(smallProdWithLargeTests.edgeCaseAuditMode).toBe('inline');
+    expect(smallProdWithLargeTests.selected).toEqual([]);
+    expect(smallProdWithLargeTests.prodDiffLines).toBe(7);
+    expect(smallProdWithLargeTests.testDiffLines).toBe(184);
+    expect(smallProdWithLargeTests.totalDiffLines).toBe(191);
+
+    // 10 prod + 240 test = 250 total (> 200, < 500) still stays single-pass inline (no cross-cutting)
+    const smallProdOver200Total = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format.ts', 'test/format.test.ts'],
+      diffLines: 250,
+      prodDiffLines: 10,
+      testDiffLines: 240,
+    });
+    expect(smallProdOver200Total.smallLowRisk).toBe(true);
+    expect(smallProdOver200Total.selected).toEqual([]);
+    expect(smallProdOver200Total.edgeCaseAuditMode).toBe('inline');
+
+    // 105 prod lines triggers multi-agent even with 0 test lines
+    const over100Prod = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format.ts'],
+      diffLines: 105,
+      prodDiffLines: 105,
+      testDiffLines: 0,
+    });
+    expect(over100Prod.smallLowRisk).toBe(false);
+    expect(over100Prod.reviewMode).toBe('multi-agent');
+    expect(over100Prod.edgeCaseAuditMode).toBe('subagent');
+    expect(over100Prod.selected.map((s) => s.name)).toContain('testing');
+
+    // 10 prod + 510 test = 520 total (>= 500 cap) triggers multi-agent + cross-cutting
+    const over500Total = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format.ts', 'test/format.test.ts'],
+      diffLines: 520,
+      prodDiffLines: 10,
+      testDiffLines: 510,
+    });
+    expect(over500Total.smallLowRisk).toBe(false);
+    expect(over500Total.reviewMode).toBe('multi-agent');
+    expect(over500Total.edgeCaseAuditMode).toBe('subagent');
+    expect(over500Total.selected.map((s) => s.name)).toContain('cross-cutting');
+    expect(over500Total.selected.map((s) => s.name)).toContain('testing');
+
+    // High-risk path in either prod OR test path disqualifies single-pass inline (including GST-5298 secur token)
+    for (const riskyPaths of [
+      ['src/auth/token.go', 'src/auth/token_test.go'],
+      ['src/util.go', 'src/auth/token_test.go'],
+      ['src/secur_check.ts', 'test/secur_check.test.ts'],
+      ['src/secure_store.ts'],
+      ['src/insecure_mode.ts'],
+    ]) {
+      const risky = selectDiffTriggeredSpecialists({
+        changedPaths: riskyPaths,
+        diffLines: 191,
+        prodDiffLines: 7,
+        testDiffLines: 184,
+      });
+      expect(risky.smallLowRisk, riskyPaths.join(',')).toBe(false);
+      expect(risky.highRiskTriggers, riskyPaths.join(',')).toContain('auth/security');
+      expect(risky.edgeCaseAuditMode, riskyPaths.join(',')).toBe('subagent');
+    }
+
+    // isTestPath covers common test path conventions without false-matching production names
+    for (const tp of [
+      'pkg/fastcgi_test.go',
+      'src/util.test.ts',
+      'src/App.spec.tsx',
+      'tests/test_parser.py',
+      'test_helper.py',
+      'spec/models/user_spec.rb',
+      '__tests__/widget.js',
+      'e2e/login.ts',
+      'cypress/smoke.ts',
+      'testdata/sample.json',
+      'AppTests/Parser.swift',
+      'ParserTests.swift',
+      'ParserTest.java',
+      'ParserTests.cs',
+    ]) {
+      expect(isTestPath(tp), tp).toBe(true);
+    }
+    for (const pp of [
+      'src/latest.ts',
+      'src/contest.go',
+      'src/attestation.ts',
+      'pkg/fastcgi.go',
+      'src/Contest.java',
+      'src/Latest.cs',
+      'src/auth/token.ts',
+      'spec/SKILL.md',
+      'spec/SKILL.md.tmpl',
+      'spec/sections/plan.md',
+      'docs/spec/overview.md',
+      'test/helpers/touchfiles.ts',
+      'test/helpers/paid-test-set.ts',
+    ]) {
+      expect(isTestPath(pp), pp).toBe(false);
+    }
+
+    // Shipped /spec skill prose and test/helpers runtime modules count as prod lines (never single-pass on large diffs)
+    const specSkillEdit = selectDiffTriggeredSpecialists({
+      changedPaths: ['spec/SKILL.md.tmpl', 'spec/SKILL.md'],
+      diffLines: 240,
+    });
+    expect(specSkillEdit.smallLowRisk).toBe(false);
+    expect(specSkillEdit.reviewMode).toBe('multi-agent');
+    expect(specSkillEdit.prodDiffLines).toBe(240);
+
+    const helperEdit = selectDiffTriggeredSpecialists({
+      changedPaths: ['test/helpers/touchfiles.ts'],
+      diffLines: 390,
+    });
+    expect(helperEdit.smallLowRisk).toBe(false);
+    expect(helperEdit.prodDiffLines).toBe(390);
+
+    // Multi-agent diff (>300 total, >=100 prod) keeps all >300 rules (security/backend, state-machines/unknown, simplification)
+    const multiOver300 = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/worker.ts', 'test/worker.test.ts'],
+      diffLines: 400,
+      prodDiffLines: 140,
+      testDiffLines: 260,
+      scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'unknown' },
+    });
+    expect(multiOver300.smallLowRisk).toBe(false);
+    expect(multiOver300.selected.map((s) => s.name)).toContain('security');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('state-machines');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('simplification');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('testing');
+    expect(multiOver300.selected.map((s) => s.name)).toContain('cross-cutting');
+
     const boundary100 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],
       diffLines: 100,
@@ -1936,6 +2076,101 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const cliInline = spawnSync('bun', ['bin/gstack-review-precision', 'select', '--diff-lines', '40', '--paths', 'src/utils/slug.ts', '--scope', 'SCOPE_STATE_MACHINE=unknown'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     expect(cliInline.status).toBe(0);
     expect(JSON.parse(cliInline.stdout)).toMatchObject({ selected: [], smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline' });
+
+    const cliProdSplit = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), 'bin/gstack-review-precision', 'select', '--diff-lines', '191', '--prod-diff-lines', '7', '--test-diff-lines', '184', '--paths', 'pkg/handler.go,pkg/handler_test.go'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(cliProdSplit.status).toBe(0);
+    expect(JSON.parse(cliProdSplit.stdout)).toMatchObject({
+      selected: [],
+      smallLowRisk: true,
+      reviewMode: 'single-pass-inline',
+      edgeCaseAuditMode: 'inline',
+      prodDiffLines: 7,
+      testDiffLines: 184,
+      totalDiffLines: 191,
+    });
+
+    // Reject mixing --diff-base with explicit --diff-lines / --prod-diff-lines / --paths
+    for (const conflictArgs of [
+      ['select', '--diff-base', 'HEAD', '--diff-lines', '10'],
+      ['select', '--diff-base', 'HEAD', '--prod-diff-lines', '5'],
+      ['select', '--diff-base', 'HEAD', '--paths', 'a.ts'],
+      ['select', '--diff-lines', '10', '--repo', ROOT],
+    ]) {
+      const bad = spawnSync('bun', [...bunIsolationArgs(), 'bin/gstack-review-precision', ...conflictArgs], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+      expect(bad.status, conflictArgs.join(' ')).toBe(2);
+    }
+
+    // End-to-end --diff-base against a real temp git repo with 7 prod lines + 184 test lines (+ untracked test file)
+    const gitRepo = makeTempRepo({
+      'pkg/handler.go': 'package pkg\nfunc Run() int { return 1 }\n',
+      'pkg/handler_test.go': 'package pkg\n',
+    });
+    const gitExec = (gArgs: string[]) => {
+      const r = spawnSync('git', gArgs, {
+        cwd: gitRepo,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+      });
+      expect(r.status, gArgs.join(' ') + ': ' + r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    gitExec(['init']);
+    gitExec(['add', '.']);
+    gitExec(['commit', '-m', 'seed']);
+    const baseSha = gitExec(['rev-parse', 'HEAD']);
+    fs.writeFileSync(
+      path.join(gitRepo, 'pkg/handler.go'),
+      'package pkg\n// fix\nfunc Run() int {\n\tv := 2\n\tv += 1\n\treturn v\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(gitRepo, 'pkg/handler_test.go'),
+      'package pkg\n' + Array.from({ length: 150 }, (_, i) => `// tracked test line ${i}\n`).join(''),
+    );
+    fs.writeFileSync(
+      path.join(gitRepo, 'pkg/extra_test.go'),
+      Array.from({ length: 34 }, (_, i) => `// untracked test line ${i}\n`).join(''),
+    );
+    const splitDirect = measureDiffLineSplit(gitRepo, baseSha);
+    expect(splitDirect.prodDiffLines).toBeLessThan(15);
+    expect(splitDirect.testDiffLines).toBe(184);
+    expect(splitDirect.totalDiffLines).toBe(splitDirect.prodDiffLines + 184);
+    // Running measureDiffLineSplit from a subdirectory still includes sibling untracked files at repo root
+    const subDir = path.join(gitRepo, 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    const splitFromSub = measureDiffLineSplit(subDir, baseSha);
+    expect(splitFromSub).toEqual(splitDirect);
+    // Unreadable untracked file fails closed (>= 500 lines) rather than counting as 0
+    if (process.platform !== 'win32' && (typeof process.geteuid !== 'function' || process.geteuid() !== 0)) {
+      const secretFile = path.join(gitRepo, 'pkg/unreadable.go');
+      fs.writeFileSync(secretFile, 'package pkg\n', { mode: 0o000 });
+      try {
+        const splitUnreadable = measureDiffLineSplit(gitRepo, baseSha);
+        expect(splitUnreadable.prodDiffLines).toBeGreaterThanOrEqual(500);
+      } finally {
+        fs.chmodSync(secretFile, 0o600);
+        fs.rmSync(secretFile, { force: true });
+      }
+    }
+    const cliDiffBase = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), 'bin/gstack-review-precision', 'select', '--diff-base', baseSha, '--repo', gitRepo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(cliDiffBase.status, cliDiffBase.stderr).toBe(0);
+    expect(JSON.parse(cliDiffBase.stdout)).toMatchObject({
+      selected: [],
+      smallLowRisk: true,
+      reviewMode: 'single-pass-inline',
+      edgeCaseAuditMode: 'inline',
+      prodDiffLines: splitDirect.prodDiffLines,
+      testDiffLines: 184,
+      totalDiffLines: splitDirect.totalDiffLines,
+    });
 
     const cliDeep = spawnSync('bun', ['bin/gstack-review-precision', 'select', '--diff-lines', '60', '--paths', 'src/utils/slug.ts', '--deep'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     expect(cliDeep.status).toBe(0);

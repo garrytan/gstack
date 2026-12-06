@@ -1,0 +1,3 @@
+- Gate standalone `/review` single-pass inline mode on non-test production diff lines (`< 100` production lines and `< 500` total lines with zero high-risk triggers and no override) via `gstack-review-precision select --diff-base` so small fixes with thorough tests avoid redundant specialist subagents.
+- Tighten `/review` contract and security-path detection to recognize `--deep` / specialist override flags inside `<command-args>` XML wrappers and match `secur` path segments as high-risk triggers.
+- Fall back to a private per-effective-UID temp directory in `bin/gstack-skill-load` when `$GSTACK_STATE_ROOT/preamble-seen` is not owned by the current effective UID, is a symlink, or is unwritable, and add a Linux `/proc/<pid>/comm` fallback when `ps` is unavailable.

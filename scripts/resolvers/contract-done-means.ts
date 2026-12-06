@@ -18,7 +18,7 @@ const code = (s: string) => '\u0060' + s + '\u0060';
 export type ContractItem =
   | { id: string; kind: 'report_labels'; heading: string; labels: string[]; precision_gate?: boolean }
   | { id: string; kind: 'selected_specialists_dispatched'; marker: string; large_diff?: { marker: string; over: number; names: string[] } }
-  | { id: string; kind: 'agent_dispatch'; match: string; task_name?: string; inline_under?: { marker: string; under: number } }
+  | { id: string; kind: 'agent_dispatch'; match: string; task_name?: string; inline_under?: { marker: string; under: number; total_marker?: string; total_under?: number } }
   | { id: string; kind: 'outside_voice'; pass: string };
 
 export interface SkillContract {
@@ -92,6 +92,14 @@ export function parseSkillContract(value: unknown, where: string): SkillContract
       if (!isMap(iu) || !isText(iu.marker) || !/\bN\b/.test(iu.marker) || !Number.isInteger(iu.under) || (iu.under as number) <= 0) {
         fail(where, at + ' inline_under must be { marker: "<text with N>", under: <positive integer> }');
       }
+      const hasTotalMarker = iu.total_marker !== undefined;
+      const hasTotalUnder = iu.total_under !== undefined;
+      if (hasTotalMarker !== hasTotalUnder) {
+        fail(where, at + ' inline_under total_marker and total_under must be provided together');
+      }
+      if (hasTotalMarker && (!isText(iu.total_marker) || !/\bN\b/.test(iu.total_marker) || !Number.isInteger(iu.total_under) || (iu.total_under as number) < (iu.under as number))) {
+        fail(where, at + ' inline_under total_marker must contain N and total_under must be an integer >= under');
+      }
     }
     if (kind === 'report_labels') {
       if (!Array.isArray(raw.labels) || raw.labels.length === 0) fail(where, at + ' labels must be a non-empty list');
@@ -137,7 +145,7 @@ function plainWords(item: ContractItem, host: string): string {
         ? 'a ' + code('spawn_agent') + ' (' + code('task_name: ' + item.task_name) + ', ' + code('fork_turns: "none"') + '), its prompt including "' + item.match + '"'
         : 'an Agent dispatch for the ' + item.id.replace(/-/g, ' ') + ', its prompt including "' + item.match + '"';
       return item.inline_under
-        ? base + ' (or inline single-pass when low-risk and ' + code(item.inline_under.marker) + ' < ' + item.inline_under.under + ')'
+        ? base + ' (or inline single-pass when low-risk and ' + code(item.inline_under.marker) + ' < ' + item.inline_under.under + (item.inline_under.total_marker && item.inline_under.total_under !== undefined ? ', ' + code(item.inline_under.total_marker) + ' < ' + item.inline_under.total_under : '') + ')'
         : base;
     }
   }
