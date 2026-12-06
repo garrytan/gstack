@@ -1,0 +1,1 @@
+Added coexistence contract tests verifying that gstack's default Core-10 installation, skill pack manifests, Codex hooks, and destructive-command guard stay isolated and compatible alongside a side-by-side gskills installation.
