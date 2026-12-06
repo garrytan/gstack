@@ -53,7 +53,7 @@ Manage large language or engine ports against a reference implementation using `
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port plan --base origin/main --verify --allow-repo-commands --write plan.json
    ```
-   It runs the commands on each slice stacked on the earlier ones and, on a failure, moves files or file parts between slices until all pass; only then is a slice `verified`. Nothing raises the cap, not the repair and not `plan_hints`; work that passes in no order exits `1` (`PORT_SLICE_VERIFY_FAILED`). Resume with `--verify-resume plan.json`.
+   It runs the commands on each slice stacked on the earlier ones and, on a failure, moves files or file parts between slices until all pass; only then is a slice `verified`. Nothing raises the cap, not the repair and not `plan_hints`; work that passes in no order exits `1` (`PORT_SLICE_VERIFY_FAILED`). A run that stops early is never `ok`: it reports "verified up to slice N of M" with `status=verify_incomplete` and `first_unverified_slice`, and only slices with `ready_to_cut: true` may be cut. Resume with `--verify-resume plan.json`; track landing against the same file with `status --plan plan.json`.
 3. **Gate a submitted slice PR** (size, strict rules, and executed parity in a clean detached worktree):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port check-slice --base origin/main --head HEAD --run-parity --allow-repo-commands

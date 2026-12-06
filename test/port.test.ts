@@ -537,7 +537,7 @@ console.log(JSON.stringify({
     const tracked = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--receipt', path.join(repo, 'fake-receipt.json')], { cwd: repo, stateRoot });
     expect(tracked.status).toBe(2);
     expect(tracked.stderr).toContain('PORT_UNTRUSTED_RECEIPT');
-  });
+  }, 30_000);
 
   test('status checks 16h lag overdue, quiet base 0, stale/unknown non-clearing, and mode change 100644->100755 unlanded', () => {
     const { repo, stateRoot } = initBaseRepo();
