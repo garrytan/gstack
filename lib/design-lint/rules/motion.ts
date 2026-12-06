@@ -457,6 +457,98 @@ function hiddenAtRest(ctx: LintContext, r: Reporter): void {
   }
 }
 
+const WILL_CHANGE_RESET = /^(?:auto|initial|unset|inherit|revert)$/i;
+const WILL_CHANGE_STATE = /:(?:hover|active|focus|focus-visible|focus-within|checked|target)\b|\.(?:is-[\w-]+|active|animating|dragging|moving|opening|closing|entering|leaving|exiting|scrolling|swiping|pressing|interacting|in-motion|expanding|collapsing|transitioning)\b|\[(?:open|data-state|data-animating|data-dragging|data-open|data-entering|data-leaving|data-active|aria-expanded\s*=\s*["']?true|aria-pressed\s*=\s*["']?true|aria-busy\s*=\s*["']?true)/i;
+const BROAD_WILL_CHANGE_TAG = /^(?:html|body|main|section|article|div|ul|ol|li|p)(?::[a-z-]+(?:\([^)]*\))?)*$/i;
+
+function isBroadWillChangeSelector(part: string): boolean {
+  const trimmed = part.trim();
+  if (trimmed.replace(/\[[^\]]*\]/g, '').includes('*')) return true;
+  return BROAD_WILL_CHANGE_TAG.test(trimmed);
+}
+
+// gstack motion: will-change promotes GPU layers and wastes VRAM when declared unconditionally or on broad selectors
+function staticWillChange(ctx: LintContext, r: Reporter): void {
+  const groups = new Map<string, { selector: string; entries: Array<{ file: string; decl: { prop: string; value: string; line: number } }> }>();
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || rule.selector === '@font-face') continue;
+    const key = `${rule.selector}@@${rule.media || ''}`;
+    let group = groups.get(key);
+    if (!group) { group = { selector: rule.selector, entries: [] }; groups.set(key, group); }
+    for (const decl of rule.decls) group.entries.push({ file: rule.file, decl });
+  }
+  for (const { selector, entries } of groups.values()) {
+    let lastWc: { file: string; line: number; value: string } | null = null;
+    let hasActiveAnim = false;
+    for (const { file, decl } of entries) {
+      if (decl.prop === 'will-change') lastWc = { file, line: decl.line, value: resolveVars(decl.value, ctx.tokens).trim() };
+      else if (decl.prop === 'animation' || decl.prop === 'animation-name') hasActiveAnim = !/^none$/i.test(resolveVars(decl.value, ctx.tokens).trim());
+    }
+    if (!lastWc || !lastWc.value || WILL_CHANGE_RESET.test(lastWc.value)) continue;
+    const parts = splitTop(selector);
+    const broad = parts.find(isBroadWillChangeSelector);
+    if (broad) {
+      r.report('static-will-change', lastWc.file, lastWc.line, `will-change: ${trunc(lastWc.value, 24)} on broad selector ${trunc(broad.trim(), 36)}`);
+      continue;
+    }
+    const unguarded = parts.find((p) => !hasActiveAnim && !WILL_CHANGE_STATE.test(p.replace(/:not\([^)]*\)/g, '')));
+    if (unguarded) {
+      r.report('static-will-change', lastWc.file, lastWc.line, `static will-change: ${trunc(lastWc.value, 24)} on ${trunc(unguarded.trim(), 36)}`);
+    }
+  }
+}
+
+// gstack motion: animating blur() or backdrop-filter continuously in an infinite loop forces full-layer repaints every frame
+function continuousBlurAnimation(ctx: LintContext, r: Reporter): void {
+  const blurKeyframes = new Map<string, string>();
+  for (const rule of ctx.rules) {
+    if (!rule.keyframes) continue;
+    for (const d of rule.decls) {
+      const val = resolveVars(d.value, ctx.tokens).trim();
+      if (d.prop === 'filter' && /\bblur\s*\(/i.test(val)) blurKeyframes.set(rule.keyframes, 'filter: blur()');
+      else if ((d.prop === 'backdrop-filter' || d.prop === '-webkit-backdrop-filter') && !/^none$/i.test(val)) blurKeyframes.set(rule.keyframes, d.prop);
+    }
+  }
+  if (!blurKeyframes.size) return;
+  const groups = new Map<string, { selector: string; entries: Array<{ file: string; decl: { prop: string; value: string; line: number } }> }>();
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || rule.selector === '@font-face') continue;
+    const key = `${rule.selector}@@${rule.media || ''}`;
+    let group = groups.get(key);
+    if (!group) { group = { selector: rule.selector, entries: [] }; groups.set(key, group); }
+    for (const decl of rule.decls) {
+      if (decl.prop === 'animation' || decl.prop === 'animation-name' || decl.prop === 'animation-iteration-count') group.entries.push({ file: rule.file, decl });
+    }
+  }
+  for (const { selector, entries } of groups.values()) {
+    if (!entries.length) continue;
+    let names: Array<{ name: string; file: string; line: number }> = [];
+    let counts: boolean[] = [];
+    for (const { file, decl } of entries) {
+      const val = resolveVars(decl.value, ctx.tokens);
+      if (decl.prop === 'animation') {
+        const parts = splitTop(val);
+        names = parts.map((p) => {
+          const tok = p.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, '')).find((w) => blurKeyframes.has(w)) ?? '';
+          return { name: tok, file, line: decl.line };
+        });
+        counts = parts.map((p) => /\binfinite\b/i.test(p));
+      } else if (decl.prop === 'animation-name') {
+        names = splitTop(val).map((s) => ({ name: s.trim().replace(/^["']|["']$/g, ''), file, line: decl.line }));
+      } else if (decl.prop === 'animation-iteration-count') {
+        counts = splitTop(val).map((s) => /\binfinite\b/i.test(s));
+      }
+    }
+    for (let idx = 0; idx < names.length; idx++) {
+      const { name, file, line } = names[idx];
+      const isInfinite = counts.length > 0 ? counts[idx % counts.length] : false;
+      if (isInfinite && blurKeyframes.has(name)) {
+        r.report('continuous-blur-animation', file, line, `@keyframes ${name} animates ${blurKeyframes.get(name)} infinitely on ${trunc(selector, 40)}`);
+      }
+    }
+  }
+}
+
 export function run(ctx: LintContext, r: Reporter): void {
   layoutTransitions(ctx, r);
   const hoverTold = hoverTells(ctx, r);
@@ -465,6 +557,8 @@ export function run(ctx: LintContext, r: Reporter): void {
   scaleZeroEntrance(ctx, r);
   ungatedHoverMotion(ctx, r, hoverTold);
   slowUiDuration(ctx, r);
+  staticWillChange(ctx, r);
+  continuousBlurAnimation(ctx, r);
   focusRingFade(ctx, r);
   tooltipDelay(ctx, r);
   autorotate(ctx, r);

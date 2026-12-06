@@ -9,7 +9,7 @@
 import { contrastRatio, oklchOf, parseColor, type Color } from '../color';
 import { mergedRules, type LintContext } from '../context';
 import { CONTRAST_SLACK, isTokenRule, resolveVars, pxOf, selectorNames, type MergedRule, type Tokens } from '../css';
-import { ancestorsOf, getAttr, hasAttr, innerOf, stripTags, textOf, treeOf } from '../html';
+import { ancestorsOf, getAttr, hasAttr, innerOf, stripTags, textOf, treeOf, type Doc, type Tag } from '../html';
 import { trunc, type Finding, type Reporter } from '../report';
 
 const EMOJI = /(?![©®™‼⁉←-⇿])\p{Extended_Pictographic}/u;
@@ -236,10 +236,174 @@ function checkImages(ctx: LintContext, r: Reporter): void {
   }
 }
 
+const ICON_CLASS = /\b(?:icon|ic|fa|fas|far|fab|fa-[\w-]+|bi|bi-[\w-]+|ph|ph-[\w-]+|lucide|material-icons|material-symbols|ti|ti-[\w-]+|ri-[\w-]+|heroicon|feather|svg-icon)\b/i;
+const ICON_COMP_NAME = /Icon$|^(?:Icon|Svg|Lucide|Fa[A-Z]|Bi[A-Z]|Hi[A-Z]|Md[A-Z]|Ri[A-Z]|Io[A-Z]|Ph[A-Z]|Tb[A-Z])/;
+const EXEMPT_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+
+const isInTemplate = (doc: Doc, parent: Int32Array, idx: number): boolean => {
+  if (doc.kind === 'vue') return false;
+  for (let p = parent[idx]; p >= 0; p = parent[p]) if (doc.tags[p].name === 'template') return true;
+  return false;
+};
+
+const hasDynamicBinding = (doc: Doc, t: Tag): boolean =>
+  doc.kind !== 'html' && /\{\s*\.\.\.|(?:^|\s)v-bind\s*=/i.test(doc.raw.slice(t.pos, t.end));
+
+const nonEmptyAttr = (attrs: string, name: string): boolean => {
+  const v = getAttr(attrs, name);
+  return v != null && v.trim().length > 0;
+};
+
+const hasNamedAttr = (doc: Doc, t: Tag, name: string): boolean =>
+  nonEmptyAttr(t.attrs, name)
+  || (doc.kind !== 'html' && new RegExp(`(?:^|\\s)(?::|v-bind:)${name}\\s*=`, 'i').test(doc.raw.slice(t.pos, t.end)));
+
+function blankSlices(text: string, base: number, ranges: Array<[number, number]>): string {
+  if (!ranges.length) return text;
+  let out = '', from = 0;
+  for (const [a, b] of ranges) {
+    const start = Math.max(from, a - base);
+    const end = Math.min(text.length, b - base);
+    if (start > from) out += text.slice(from, start);
+    if (end > start) { out += ' '.repeat(end - start); from = end; }
+  }
+  return out + text.slice(from);
+}
+
+const isIconTag = (t: Tag): boolean =>
+  t.name === 'svg' || t.name === 'i'
+  || (t.name === 'span' && (ICON_CLASS.test(getAttr(t.attrs, 'class') ?? '') || hasAttr(t.attrs, 'data-icon') || hasAttr(t.attrs, 'data-lucide')));
+
+// a11y: icon-only <button> without text, aria-label, aria-labelledby or title
+function checkUnlabeledIconButtons(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent, close } = treeOf(doc);
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || t.selfClosing || t.name !== 'button') continue;
+      if (isInTemplate(doc, parent, i) || hasDynamicBinding(doc, t)) continue;
+      if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true') continue;
+      if (hasNamedAttr(doc, t, 'aria-label') || hasNamedAttr(doc, t, 'aria-labelledby') || hasNamedAttr(doc, t, 'title')) continue;
+      if (doc.kind !== 'html' && /(?:^|\s)(?:v-text|v-html)\s*=/i.test(doc.raw.slice(t.pos, t.end))) continue;
+      const endIdx = close[i];
+      if (endIdx < 0) continue;
+      const closeTag = doc.tags[endIdx];
+      const hiddenRanges: Array<[number, number]> = [];
+      let hasIcon = false;
+      let childLabeled = false;
+      for (let j = i + 1; j < endIdx; j++) {
+        const c = doc.tags[j];
+        if (c.close) continue;
+        if (isIconTag(c)) hasIcon = true;
+        if ((getAttr(c.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true') {
+          const cEnd = c.selfClosing ? c.end : (close[j] >= 0 ? doc.tags[close[j]].end : closeTag.pos);
+          hiddenRanges.push([c.pos, cEnd]);
+          if (!c.selfClosing && close[j] > j) {
+            for (let k = j + 1; k < close[j]; k++) if (!doc.tags[k].close && isIconTag(doc.tags[k])) hasIcon = true;
+            j = close[j];
+          }
+          continue;
+        }
+        if (hasNamedAttr(doc, c, 'aria-label') || hasNamedAttr(doc, c, 'aria-labelledby') || hasNamedAttr(doc, c, 'title')
+          || (c.name === 'img' && hasNamedAttr(doc, c, 'alt'))) childLabeled = true;
+      }
+      if (childLabeled) continue;
+      if (!hasIcon && doc.kind !== 'html') {
+        hasIcon = doc.comps.some((c) => !c.close && c.pos >= t.end && c.pos < closeTag.pos && ICON_COMP_NAME.test(c.name));
+      }
+      if (!hasIcon) continue;
+      const visibleInner = blankSlices(doc.masked.slice(t.end, closeTag.pos), t.end, hiddenRanges);
+      if (stripTags(visibleInner, false).replace(/\s+/g, '').length > 0) continue;
+      if (doc.kind !== 'html') {
+        const visibleRaw = blankSlices(doc.raw.slice(t.end, closeTag.pos), t.end, hiddenRanges).replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '');
+        if (/\{/.test(stripTags(visibleRaw, false))) continue;
+      }
+      r.report('unlabeled-icon-button', doc.file, t.line, 'icon-only <button> has no text, aria-label, aria-labelledby or title');
+    }
+  }
+}
+
+// a11y: positive tabindex (> 0) breaks natural keyboard tab order
+function checkPositiveTabindex(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    const check = (t: Tag) => {
+      const raw = getAttr(t.attrs, 'tabindex');
+      if (raw == null || !/^\s*\+?(\d+)\s*$/.test(raw)) return;
+      const n = Number(raw.trim());
+      if (n > 0) r.report('positive-tabindex', doc.file, t.line, `tabindex="${n}" on <${t.name}> breaks natural keyboard tab order`);
+    };
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (!t.close && !isInTemplate(doc, parent, i)) check(t);
+    }
+    for (const c of doc.comps) if (!c.close) check(c);
+  }
+}
+
+// a11y: <div> or <span> with click handler and no semantic role + keyboard handler
+function checkClickableNonInteractive(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || (t.name !== 'div' && t.name !== 'span')) continue;
+      if (isInTemplate(doc, parent, i) || hasDynamicBinding(doc, t)) continue;
+      const rawOpen = doc.kind !== 'html' ? doc.raw.slice(t.pos, t.end) : '';
+      const hasClick = hasAttr(t.attrs, 'onclick')
+        || (doc.kind !== 'html' && /(?:^|\s)(?:@click|v-on:click|on:click)(?:\.[a-z]+)*(?=\s*=)/i.test(rawOpen));
+      if (!hasClick) continue;
+      const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
+      if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true' || role === 'presentation' || role === 'none') continue;
+      const hasRole = role.length > 0 || (doc.kind !== 'html' && /(?:^|\s)(?::|v-bind:)role\s*=/i.test(rawOpen));
+      const hasKey = hasAttr(t.attrs, 'onkeydown') || hasAttr(t.attrs, 'onkeyup') || hasAttr(t.attrs, 'onkeypress')
+        || (doc.kind !== 'html' && /(?:^|\s)(?:@|v-on:|on:)key(?:down|up|press)(?:\.[a-z]+)*(?=\s*=)/i.test(rawOpen));
+      if (hasRole && hasKey) continue;
+      const missing = !hasRole && !hasKey ? 'role or keyboard handler' : !hasRole ? 'a semantic role' : 'a keyboard handler';
+      r.report('clickable-non-interactive', doc.file, t.line, `<${t.name}> has a click handler without ${missing}`);
+    }
+  }
+}
+
+// a11y: <input>, <select> or <textarea> without associated <label>, aria-label or aria-labelledby
+function checkUnlabeledFormControls(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    const labeledIds = new Set<string>();
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || t.name !== 'label' || isInTemplate(doc, parent, i)) continue;
+      const target = getAttr(t.attrs, 'for') ?? getAttr(t.attrs, 'htmlFor')
+        ?? (doc.kind !== 'html' ? (getAttr(t.attrs, ':for') ?? getAttr(t.attrs, 'v-bind:for')) : null);
+      if (target && target.trim()) labeledIds.add(target.trim());
+    }
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || (t.name !== 'input' && t.name !== 'select' && t.name !== 'textarea')) continue;
+      if (isInTemplate(doc, parent, i) || hasDynamicBinding(doc, t)) continue;
+      if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true' || hasAttr(t.attrs, 'hidden')) continue;
+      const type = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? '').trim().toLowerCase() : '';
+      if (t.name === 'input' && EXEMPT_INPUT_TYPES.has(type)) continue;
+      if (hasNamedAttr(doc, t, 'aria-label') || hasNamedAttr(doc, t, 'aria-labelledby')) continue;
+      let wrapped = false;
+      for (let p = parent[i]; p >= 0; p = parent[p]) if (doc.tags[p].name === 'label') { wrapped = true; break; }
+      if (wrapped) continue;
+      const id = (getAttr(t.attrs, 'id') ?? (doc.kind !== 'html' ? (getAttr(t.attrs, ':id') ?? getAttr(t.attrs, 'v-bind:id')) : null))?.trim();
+      if (id && labeledIds.has(id)) continue;
+      const tagDesc = t.name === 'input' && type ? `<input type="${type}">` : `<${t.name}>`;
+      r.report('unlabeled-form-control', doc.file, t.line, `${tagDesc} has no associated <label>, aria-label or aria-labelledby`);
+    }
+  }
+}
+
 export function run(ctx: LintContext, r: Reporter): void {
   checkEmojiIcons(ctx, r);
   checkIconLibraries(ctx, r);
   checkUnlabeledDecoration(ctx, r);
+  checkUnlabeledIconButtons(ctx, r);
+  checkPositiveTabindex(ctx, r);
+  checkClickableNonInteractive(ctx, r);
+  checkUnlabeledFormControls(ctx, r);
   checkContrastPairs(ctx, r);
   checkSurfaceInk(ctx, r);
   checkWrappingLabels(ctx, r);

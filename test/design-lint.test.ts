@@ -272,7 +272,7 @@ describe('design-lint: the copy tier', () => {
 <script>window.addEventListener('scroll', () => {}); alert('hi'); showAlert(1);</script></body></html>`;
 
   const CLEAN = `<!doctype html><html lang="en"><head><title>Ledgerline: close the books in 2 days</title>
-<meta name="description" content="Close faster."><meta property="og:image" content="/og.png"><link rel="icon" href="/favicon.svg">
+<meta name="description" content="Close faster."><meta property="og:image" content="https://ledgerline.example/og.png"><link rel="icon" href="/favicon.svg">
 <style>.hero{min-height:100vh;min-height:100dvh;transition: transform .4s var(--ease-out)} .w{width:100%}</style></head>
 <body><a href="#main">Skip to content</a><a href="#pricing">Pricing</a><nav><a href="/" aria-current="page">Home</a><a href="/pricing">Pricing</a></nav>
 <main id="main"><h1>Close the books in 2 days, not 9</h1><p>Teams at Halvorsen Freight cut month-end by 47.2%. Save 20% yearly. 100% open source. 30-day refund.</p><img src="x.png" alt=""></main>
