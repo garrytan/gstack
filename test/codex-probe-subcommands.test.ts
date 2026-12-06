@@ -310,6 +310,51 @@ describe('gstack-codex-probe subcommands', () => {
       } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
     });
   }
+
+  test('preflight emits CODEX_MODE directly across disabled, under_codex, not_installed, not_authed, sandbox, model, quota, and ready states', () => {
+    const f = fixture('model = "gpt-test-model"\n', false);
+    try {
+      const bad = probe(f, 'preflight --bogus');
+      expect([bad.code, bad.stdout, bad.stderr.startsWith('Usage: gstack-codex-probe')]).toEqual([64, '', true]);
+
+      fs.writeFileSync(path.join(f.state, 'config.yaml'), 'codex_reviews: disabled\n');
+      const disabled = probe(f, 'preflight');
+      expect([disabled.code, disabled.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      fs.rmSync(path.join(f.state, 'config.yaml'));
+
+      const underCodex = probe(f, 'preflight', { GSTACK_ACTIVE_HOST: 'codex' });
+      expect([underCodex.code, underCodex.stdout.trim()]).toEqual([0, 'CODEX_MODE: under_codex']);
+
+      const noCodex = probe(f, 'preflight', { PATH: '/usr/bin:/bin' });
+      if (!Bun.which('codex', { PATH: '/usr/bin:/bin' })) {
+        expect([noCodex.code, noCodex.stdout.trim()]).toEqual([0, 'CODEX_MODE: not_installed']);
+      }
+
+      const notAuthed = probe(f, 'preflight');
+      expect([notAuthed.code, notAuthed.stdout.trim()]).toEqual([0, 'CODEX_MODE: not_authed']);
+      expect(calls(f)).toEqual([]);
+
+      fs.writeFileSync(path.join(f.home, '.codex', 'auth.json'), '{}');
+
+      if (process.platform === 'linux') {
+        const noSandbox = probe(f, 'preflight', { STUB_SANDBOX: 'userns' });
+        expect(noSandbox.code).toBe(0);
+        expect(noSandbox.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: sandbox_unavailable');
+      }
+
+      const unusable = probe(f, 'preflight', { STUB_MODE: 'model400', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(unusable.code).toBe(0);
+      expect(unusable.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: model_unusable');
+
+      const quota = probe(f, 'preflight', { STUB_MODE: 'quota', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(quota.code).toBe(0);
+      expect(quota.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: quota_exhausted');
+
+      const ready = probe(f, 'preflight', { STUB_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(ready.code).toBe(0);
+      expect(ready.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: ready');
+    } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
+  });
 });
 
 describe('generated skills run the probe as a command', () => {

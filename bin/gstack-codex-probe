@@ -14,6 +14,7 @@
 #   show-sandbox                               CODEX_SANDBOX:
 #   check-sandbox                              exit 0, or 3 with the reason on stderr
 #   probe-model <exec|review> [--model <id>]   CODEX_PROBE_STATE:; exit 0, 1, 2 or 4
+#   preflight [--native-review]                full Codex preflight; prints CODEX_MODE: <mode>; exit 0
 #   role-ready <exec|review> [--model <id>] [--cwd <dir>]
 #                                              plan-review select, auth, sandbox and probe once:
 #                                              CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:,
@@ -952,6 +953,7 @@ _gstack_codex_usage() {
     '  show-sandbox                               print CODEX_SANDBOX: read-only (or danger-full-access)' \
     '  check-sandbox                              free sandbox check; exit 0, or 3 with the reason on stderr' \
     '  probe-model <exec|review> [--model <id>]   paid round trip; print CODEX_PROBE_STATE:; exit 0, 1, 2 or 4' \
+    '  preflight [--native-review]                full Codex preflight; print CODEX_MODE: <mode>; exit 0' \
     '  role-ready [--user-invoked] <exec|review> [--model <id>] [--cwd <dir>]' \
     '                                             plan-review selection, auth, sandbox and probe once; print' \
     '                                             CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:, CODEX_PROBE_STATE:' \
@@ -1014,11 +1016,68 @@ _gstack_codex_role_args() {
   done
 }
 
+_gstack_codex_preflight() {
+  local _native_review=0 _cfg _mode="" _mp=0 _ps=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --native-review) _native_review=1; shift ;;
+      *) return 64 ;;
+    esac
+  done
+  _cfg=$("$_GSTACK_CODEX_BIN/gstack-config" get --stored codex_reviews 2>/dev/null || true)
+  if [ "$_cfg" = "disabled" ] || [ "$_cfg" = "unreadable" ]; then
+    _mode="disabled"
+  elif { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
+    _mode="under_codex"
+  elif ! command -v codex >/dev/null 2>&1; then
+    _mode="not_installed"; _gstack_codex_log_event codex_cli_missing >/dev/null 2>&1 || true
+  elif ! _gstack_codex_auth_probe >/dev/null 2>&1; then
+    _mode="not_authed"; _gstack_codex_log_event codex_auth_failed >/dev/null 2>&1 || true
+  else
+    _gstack_codex_sandbox_preflight >&2 || _mp=3
+    if [ "$_mp" -eq 0 ]; then
+      _GSTACK_CODEX_PROBE_STATE=""
+      _gstack_codex_model_probe exec
+      _mp=$?
+      case "${_GSTACK_CODEX_PROBE_STATE:-}" in
+        inconclusive) _ps=inconclusive ;;
+        rate_limited) _ps=rate_limited ;;
+      esac
+      if [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ]; then
+        _GSTACK_CODEX_PROBE_STATE=""
+        _gstack_codex_model_probe review
+        _mp=$?
+        case "${_GSTACK_CODEX_PROBE_STATE:-}" in
+          inconclusive) _ps=inconclusive ;;
+          rate_limited) _ps=rate_limited ;;
+        esac
+      fi
+    fi
+    if [ "$_mp" -eq 3 ]; then
+      _mode="sandbox_unavailable"
+    elif [ "$_mp" -eq 2 ]; then
+      _mode="broken_install"
+    elif [ "$_mp" -eq 4 ]; then
+      _mode="quota_exhausted"
+    elif [ "$_mp" -ne 0 ]; then
+      _mode="model_unusable"
+    elif [ "$_ps" = "inconclusive" ]; then
+      _mode="unverified"
+    elif [ "$_ps" = "rate_limited" ]; then
+      _mode="unverified (rate_limited)"
+    else
+      _mode="ready"; _gstack_codex_version_check >&2 || true
+    fi
+  fi
+  printf 'CODEX_MODE: %s\n' "$_mode"
+  return 0
+}
+
 _gstack_codex_main() {
   local _cmd="${1:-}" _rc
   [ "$#" -gt 0 ] && shift
   case "$_cmd" in
-    log-event|probe-model|role-ready|check-sandbox|check-version)
+    log-event|probe-model|preflight|role-ready|check-sandbox|check-version)
       # Telemetry is the caller's choice when it exports _TEL, else gstack-config's.
       [ -n "${_TEL+set}" ] || _TEL=$("$_GSTACK_CODEX_BIN/gstack-config" get telemetry 2>/dev/null || echo off) ;;
   esac
@@ -1057,6 +1116,11 @@ _gstack_codex_main() {
         4) echo "CODEX_PROBE_STATE: quota_exhausted" ;;
         *) echo "CODEX_PROBE_STATE: error" ;;
       esac
+      return "$_rc" ;;
+    preflight)
+      _gstack_codex_preflight "$@"
+      _rc=$?
+      [ "$_rc" -eq 64 ] && { _gstack_codex_usage >&2; return 64; }
       return "$_rc" ;;
     role-ready)
       _gstack_codex_role_args ready "$@" || { _gstack_codex_usage >&2; return 64; }

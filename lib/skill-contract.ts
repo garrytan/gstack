@@ -870,6 +870,7 @@ interface ParsedPrecisionSelect {
   prodDiffLines?: number;
   testDiffLines?: number;
   totalDiffLines?: number;
+  highRiskTriggers?: string[];
 }
 
 function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | null {
@@ -892,6 +893,9 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
           prodDiffLines: num(parsed.prodDiffLines),
           testDiffLines: num(parsed.testDiffLines),
           totalDiffLines: num(parsed.totalDiffLines),
+          highRiskTriggers: Array.isArray(parsed.highRiskTriggers)
+            ? parsed.highRiskTriggers.filter((x): x is string => typeof x === 'string')
+            : undefined,
         };
       }
     } catch { /* ignore malformed output */ }
@@ -911,16 +915,20 @@ function evaluateSmallLowRiskInline(
   const changedPaths = bashChangedPaths(run);
 
   let effectiveTotal = rawTotal;
-  if (effectiveTotal !== null && selectInfo?.totalDiffLines !== undefined) {
-    effectiveTotal = Math.max(effectiveTotal, selectInfo.totalDiffLines);
+  if (selectInfo?.totalDiffLines !== undefined) {
+    effectiveTotal = effectiveTotal === null
+      ? selectInfo.totalDiffLines
+      : Math.max(effectiveTotal, selectInfo.totalDiffLines);
   }
 
   let effectiveProd = rawProd;
+  if (selectInfo?.prodDiffLines !== undefined) {
+    effectiveProd = effectiveProd === null
+      ? selectInfo.prodDiffLines
+      : Math.max(effectiveProd, selectInfo.prodDiffLines);
+  }
   if (effectiveProd === null && spec.total_marker && effectiveTotal !== null && effectiveTotal < spec.under) {
     effectiveProd = effectiveTotal;
-  }
-  if (effectiveProd !== null && selectInfo?.prodDiffLines !== undefined) {
-    effectiveProd = Math.max(effectiveProd, selectInfo.prodDiffLines);
   }
 
   if (effectiveProd === null || effectiveTotal === null) {
@@ -944,7 +952,11 @@ function evaluateSmallLowRiskInline(
     ),
   );
   const hasRiskVerification = selectInfo !== null || (changedPaths !== null && changedPaths.length > 0);
-  const selectAllowsInline = selectInfo === null || (selectInfo.smallLowRisk === true && selectInfo.edgeCaseAuditMode !== 'subagent');
+  const selectAllowsInline = selectInfo === null || (
+    selectInfo.smallLowRisk === true &&
+    selectInfo.edgeCaseAuditMode === 'inline' &&
+    (selectInfo.highRiskTriggers === undefined || selectInfo.highRiskTriggers.length === 0)
+  );
   const risk = detectHighRiskTriggers({
     changedPaths: changedPaths ?? [],
     diffLines: effectiveTotal,
@@ -1022,6 +1034,530 @@ function promptRequestsDeepReview(events: TranscriptEvent[], load: SkillLoad): b
   return false;
 }
 
+function stripShellComments(command: string): string {
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let atTokenStart = true;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaped) { out += ch; escaped = false; atTokenStart = false; continue; }
+    if (quote === "'") { out += ch; if (ch === "'") quote = null; atTokenStart = false; continue; }
+    if (quote === '"') { out += ch; if (ch === '\\') escaped = true; else if (ch === '"') quote = null; atTokenStart = false; continue; }
+    if (ch === '\\') { out += ch; escaped = true; atTokenStart = false; continue; }
+    if (ch === "'" || ch === '"') { out += ch; quote = ch; atTokenStart = false; continue; }
+    if (ch === '#' && atTokenStart) {
+      while (i < command.length && command[i] !== '\n') i++;
+      if (i < command.length && command[i] === '\n') out += '\n';
+      atTokenStart = true;
+      continue;
+    }
+    out += ch;
+    atTokenStart = /[\s;|&()\n]/.test(ch);
+  }
+  return out;
+}
+
+function splitShellSegments(command: string): string[] {
+  const segs: string[] = [];
+  let cur = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaped) { cur += ch; escaped = false; continue; }
+    if (quote === "'") { cur += ch; if (ch === "'") quote = null; continue; }
+    if (quote === '"') { cur += ch; if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { cur += ch; escaped = true; continue; }
+    if (ch === "'" || ch === '"') { cur += ch; quote = ch; continue; }
+    if (ch === ';' || ch === '\n') { segs.push(cur); cur = ''; continue; }
+    if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) { segs.push(cur); cur = ''; i++; continue; }
+    if (ch === '|') { segs.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) segs.push(cur);
+  return segs;
+}
+
+function extractProbeVarNames(stripped: string): Set<string> {
+  const vars = new Set<string>();
+  const re = /(?:^|[\s;(&|\n])(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;|&)\n]*))/g;
+  for (const m of stripped.matchAll(re)) {
+    const name = m[1];
+    const val = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (!name) continue;
+    if (/(?:^|\/)gstack-codex-probe$/.test(val)) vars.add(name);
+    else vars.delete(name);
+  }
+  return vars;
+}
+
+function segmentInvokesCommand(seg: string, cmdTokenRe: RegExp, argRe?: RegExp): boolean {
+  let s = seg.trim();
+  while (s.startsWith('{') || s.startsWith('(')) s = s.slice(1).trimStart();
+  if (s.startsWith('!')) s = s.slice(1).trimStart();
+  while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+/.test(s)) {
+    s = s.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+/, '');
+  }
+  const m = /^(?:"([^"]+)"|'([^']+)'|([^\s;|&()]+))([\s\S]*)$/.exec(s);
+  if (!m) return false;
+  const cmdTok = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+  const rest = (m[4] ?? '').trim();
+  if (!cmdTokenRe.test(cmdTok)) return false;
+  return argRe ? argRe.test(rest) : true;
+}
+
+function probeCmdTokenRe(probeVars: Set<string>): RegExp {
+  const parts = ['(?:^|/)gstack-codex-probe$'];
+  for (const v of probeVars) {
+    const ev = escapeRe(v);
+    parts.push('^\\$(?:\\{' + ev + '\\}|' + ev + ')$');
+  }
+  return new RegExp(parts.join('|'));
+}
+
+function exprInvokesProbeSubcmd(expr: string, subcmdRe: RegExp, probeVars: Set<string>): boolean {
+  const tokRe = probeCmdTokenRe(probeVars);
+  return splitShellSegments(expr).some(seg => segmentInvokesCommand(seg, tokRe, subcmdRe));
+}
+
+function exprChecksExitOf(priorCommand: string, cond: string, subcmdRe: RegExp, probeVars: Set<string>): boolean {
+  if (!exprInvokesProbeSubcmd(priorCommand, subcmdRe, probeVars)) return false;
+  const nonZeroTest = /(?:-ne\s+0|!=\s*0|-eq\s+[1-9]|=\s*["']?[1-9])/;
+  if (!nonZeroTest.test(cond)) return false;
+  if (/\$\?/.test(cond)) return true;
+  const varMatches = [...cond.matchAll(/\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*)(?:\})?/g)].map(m => m[1]!);
+  for (const v of varMatches) {
+    const assignRe = new RegExp('(?:^|[\\s;(&|\\n])' + escapeRe(v) + '=([^\\s;|&)\\n]+)', 'g');
+    const assigns = [...priorCommand.matchAll(assignRe)].map(m => m[1]!);
+    if (assigns.length && assigns[assigns.length - 1] === '$?') return true;
+  }
+  return false;
+}
+
+function hasTopLevelLogicalOp(expr: string, op: '||' | '&&'): boolean {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < expr.length - 1; i++) {
+    const ch = expr[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === op[0] && expr[i + 1] === op[1]) return true;
+  }
+  return false;
+}
+
+function isNegatedPipeline(expr: string): boolean {
+  const t = expr.trimStart();
+  return t.startsWith('!') && (t.length === 1 || /[\s"'$({/]/.test(t[1]!));
+}
+
+function guardMatchesMode(
+  cond: string,
+  polarity: 'positive' | 'negative',
+  modeName: string,
+  probeVars: Set<string>,
+  priorCommand: string,
+): boolean {
+  const c = cond.trim();
+  if (!c) return false;
+  if (polarity === 'positive' && /\|\|\s*(?:true|:)(?:$|\s|;)/.test(c)) return false;
+  if (polarity === 'negative' && /&&\s*false(?:$|\s|;)/.test(c)) return false;
+  const tokRe = probeCmdTokenRe(probeVars);
+  const segs = splitShellSegments(c);
+  const hasNegatedSubcmd = (sub: RegExp) => !hasTopLevelLogicalOp(c, '||') &&
+    segs.some(seg => isNegatedPipeline(seg) && segmentInvokesCommand(seg, tokRe, sub));
+  const hasPositiveSubcmd = (sub: RegExp) => !hasTopLevelLogicalOp(c, '&&') &&
+    segs.some(seg => !isNegatedPipeline(seg) && segmentInvokesCommand(seg, tokRe, sub));
+  const codexInstalledRe = /^command\s+-v\s+codex\b|^(?:which|type)\s+(?:-\w+\s+)*codex\b/;
+  const hasNegatedCodexInstalled = !hasTopLevelLogicalOp(c, '||') &&
+    segs.some(seg => isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim().replace(/^!\s*/, '')));
+  const hasPositiveCodexInstalled = !hasTopLevelLogicalOp(c, '&&') &&
+    segs.some(seg => !isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim()));
+  switch (modeName) {
+    case 'not_authed': {
+      const sub = /^check-auth(?:\s|$)/;
+      return polarity === 'positive' ? (hasNegatedSubcmd(sub) || exprChecksExitOf(priorCommand, c, sub, probeVars)) : hasPositiveSubcmd(sub);
+    }
+    case 'not_installed':
+      return polarity === 'positive' ? (hasNegatedCodexInstalled || /\[\s*-z\s+["']?\$\(command\s+-v\s+codex/.test(c)) : hasPositiveCodexInstalled;
+    case 'sandbox_unavailable': {
+      const sub = /^(?:check-sandbox|role-ready)(?:\s|$)/;
+      return polarity === 'positive' ? (hasNegatedSubcmd(/^check-sandbox(?:\s|$)/) || exprChecksExitOf(priorCommand, c, sub, probeVars)) : hasPositiveSubcmd(/^check-sandbox(?:\s|$)/);
+    }
+    case 'disabled': {
+      if (polarity !== 'positive') return false;
+      const mentionsDisabled = /\b(?:disabled|unreadable)\b/.test(c);
+      const fromConfig = /gstack-config\b[^\n]*\bcodex_reviews\b/.test(c) || /gstack-config\b[^\n]*\bcodex_reviews\b/.test(priorCommand);
+      const fromEnv = /\b(?:CODEX_MODE|GSTACK_NO_VOICE)\b/.test(c);
+      return mentionsDisabled && (fromConfig || fromEnv);
+    }
+    case 'under_codex':
+      return polarity === 'positive' && /\b(?:CODEX_THREAD_ID|CODEX_SANDBOX|GSTACK_ACTIVE_HOST)\b/.test(c);
+    case 'helper_unavailable': {
+      const mentionsProbe = c.includes('gstack-codex-probe') || [...probeVars].some(v => c.includes('$' + v) || c.includes('${' + v + '}')) || /_gstack_helper_error/.test(c);
+      if (!mentionsProbe) return false;
+      return polarity === 'positive'
+        ? /!\s*(?:\[|test)\s+-[xf]\b|\[\s*!\s+-[xf]\b|\[\s*-n\s+["']?\$_gstack_helper_error/.test(c)
+        : /(?:\[|test)\s+-[xf]\b/.test(c) && !/!\s*-[xf]\b/.test(c);
+    }
+    case 'model_unusable':
+    case 'broken_install':
+    case 'quota_exhausted':
+    case 'unverified':
+    case 'unverified (rate_limited)': {
+      const sub = /^(?:probe-model|role-ready)(?:\s|$)/;
+      if (polarity === 'positive') {
+        return hasNegatedSubcmd(sub) || exprChecksExitOf(priorCommand, c, sub, probeVars) ||
+          (exprInvokesProbeSubcmd(priorCommand, sub, probeVars) && /\b(?:PROBE_STATE|CODEX_PS|CODEX_MP|MODEL_)\b/.test(c));
+      }
+      return hasPositiveSubcmd(sub);
+    }
+    default:
+      return false;
+  }
+}
+
+interface ShellGuardContext {
+  prevOp: 'start' | ';' | '\n' | '&&' | '||' | 'then' | 'else' | 'case-arm';
+  prevPipeline: string;
+  priorCommand: string;
+  frames: Array<
+    | { kind: 'if-then'; cond: string; priorCommand: string }
+    | { kind: 'if-else'; conds: string[]; priorCommand: string }
+    | { kind: 'case-arm'; expr: string; pattern: string; hadZeroArm: boolean; priorCommand: string }
+  >;
+}
+
+function scanShellGuardAt(stripped: string, targetIdx: number): ShellGuardContext {
+  type RawFrame =
+    | { kind: 'if'; state: 'cond' | 'then' | 'else'; condStart: number; conds: string[]; currentCond: string; priorCommand: string }
+    | { kind: 'case'; state: 'expr' | 'pattern' | 'body'; expr: string; pattern: string; hadZeroArm: boolean; priorCommand: string };
+  const prefix = stripped.slice(0, targetIdx);
+  const stack: RawFrame[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let segStart = 0;
+  let listStart = 0;
+  let prevOp: ShellGuardContext['prevOp'] = 'start';
+  let prevPipeline = '';
+  let word = '';
+  let wordStart = -1;
+  let atCmdBoundary = true;
+  const flushWord = (endIdx: number) => {
+    if (!word) return;
+    const w = word;
+    const wStart = wordStart;
+    word = '';
+    wordStart = -1;
+    if (!atCmdBoundary) {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'case' && top.state === 'expr' && w === 'in') {
+        top.expr = prefix.slice(segStart, wStart).trim();
+        top.state = 'pattern';
+        segStart = endIdx; listStart = endIdx;
+        atCmdBoundary = true;
+      }
+      return;
+    }
+    if (w === 'if') {
+      stack.push({ kind: 'if', state: 'cond', condStart: endIdx, conds: [], currentCond: '', priorCommand: prefix.slice(0, wStart) });
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'then') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if' && top.state === 'cond') {
+        top.currentCond = prefix.slice(top.condStart, wStart).replace(/[;\s]+$/, '').trim();
+        top.conds.push(top.currentCond);
+        top.state = 'then';
+      }
+      prevOp = 'then'; prevPipeline = ''; segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'elif') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if') { top.state = 'cond'; top.condStart = endIdx; top.currentCond = ''; top.priorCommand = prefix.slice(0, wStart); }
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'else') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if') top.state = 'else';
+      prevOp = 'else'; prevPipeline = ''; segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'fi') {
+      if (stack[stack.length - 1]?.kind === 'if') stack.pop();
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'case') {
+      stack.push({ kind: 'case', state: 'expr', expr: '', pattern: '', hadZeroArm: false, priorCommand: prefix.slice(0, wStart) });
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = false;
+    } else if (w === 'esac') {
+      if (stack[stack.length - 1]?.kind === 'case') stack.pop();
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else {
+      atCmdBoundary = false;
+    }
+  };
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { flushWord(i); quote = ch; atCmdBoundary = false; continue; }
+    if (/[A-Za-z0-9_-]/.test(ch)) { if (!word) wordStart = i; word += ch; continue; }
+    flushWord(i);
+    const top = stack[stack.length - 1];
+    if (ch === ';' && prefix[i + 1] === ';') {
+      if (top?.kind === 'case' && top.state === 'body') {
+        if (/^(?:0|\*\|0|0\|)/.test(top.pattern.trim())) top.hadZeroArm = true;
+        top.state = 'pattern'; top.pattern = '';
+      }
+      prevOp = ';'; prevPipeline = ''; segStart = i + 2; listStart = i + 2; atCmdBoundary = true; i++; continue;
+    }
+    if (ch === ')' && top?.kind === 'case' && top.state === 'pattern') {
+      top.pattern = prefix.slice(segStart, i).trim().replace(/^\(/, '');
+      top.state = 'body'; prevOp = 'case-arm'; prevPipeline = ''; segStart = i + 1; listStart = i + 1; atCmdBoundary = true; continue;
+    }
+    if (ch === '&' && prefix[i + 1] === '&') { prevPipeline = prefix.slice(listStart, i).trim(); prevOp = '&&'; segStart = i + 2; atCmdBoundary = true; i++; continue; }
+    if (ch === '|' && prefix[i + 1] === '|') { prevPipeline = prefix.slice(listStart, i).trim(); prevOp = '||'; segStart = i + 2; atCmdBoundary = true; i++; continue; }
+    if (ch === ';' || ch === '\n') { prevOp = ch; prevPipeline = ''; segStart = i + 1; listStart = i + 1; atCmdBoundary = true; continue; }
+    if (ch === '{' || ch === '(') { if (prevOp !== '&&' && prevOp !== '||') { segStart = i + 1; listStart = i + 1; } atCmdBoundary = true; continue; }
+    if (ch === '|') atCmdBoundary = true;
+  }
+  flushWord(prefix.length);
+  const frames: ShellGuardContext['frames'] = [];
+  for (const f of stack) {
+    if (f.kind === 'if' && f.state === 'then') frames.push({ kind: 'if-then', cond: f.currentCond, priorCommand: f.priorCommand });
+    else if (f.kind === 'if' && f.state === 'else') frames.push({ kind: 'if-else', conds: f.conds, priorCommand: f.priorCommand });
+    else if (f.kind === 'case' && f.state === 'body') frames.push({ kind: 'case-arm', expr: f.expr, pattern: f.pattern, hadZeroArm: f.hadZeroArm, priorCommand: f.priorCommand });
+  }
+  return { prevOp, prevPipeline, priorCommand: prefix.slice(0, segStart), frames };
+}
+
+function isGuardedProbeModeEcho(command: string, line: string): boolean {
+  const stripped = stripShellComments(command);
+  const modeName = line.slice(DEFAULT_MATCHERS.codexModeSkip.length).trim();
+  const positions: number[] = [];
+  let pos = 0;
+  while ((pos = stripped.indexOf(line, pos)) !== -1) { positions.push(pos); pos += line.length; }
+  if (!positions.length) return true;
+  const probeVars = extractProbeVarNames(stripped);
+  for (const idx of positions) {
+    const ctx = scanShellGuardAt(stripped, idx);
+    let guarded = false;
+    if (ctx.prevOp === '||' && guardMatchesMode(ctx.prevPipeline, 'negative', modeName, probeVars, ctx.priorCommand)) guarded = true;
+    else if (ctx.prevOp === '&&' && guardMatchesMode(ctx.prevPipeline, 'positive', modeName, probeVars, ctx.priorCommand)) guarded = true;
+    if (!guarded) {
+      for (let i = ctx.frames.length - 1; i >= 0; i--) {
+        const frame = ctx.frames[i]!;
+        if (frame.kind === 'if-then' && guardMatchesMode(frame.cond, 'positive', modeName, probeVars, frame.priorCommand)) { guarded = true; break; }
+        if (frame.kind === 'if-else') {
+          const lastCond = frame.conds[frame.conds.length - 1] ?? '';
+          if (guardMatchesMode(lastCond, 'negative', modeName, probeVars, frame.priorCommand)) { guarded = true; break; }
+        }
+        if (frame.kind === 'case-arm') {
+          const pat = frame.pattern.trim();
+          const nonZeroPat = pat === '*' ? frame.hadZeroArm : !/^0$/.test(pat) && pat.length > 0;
+          const probeSub = modeName === 'not_authed' ? /^check-auth(?:\s|$)/ : modeName === 'sandbox_unavailable' ? /^(?:check-sandbox|role-ready)(?:\s|$)/ : /^(?:probe-model|role-ready|check-auth|check-sandbox)(?:\s|$)/;
+          if (nonZeroPat && (exprInvokesProbeSubcmd(frame.priorCommand, probeSub, probeVars) || (modeName === 'disabled' && /gstack-config\b[^\n]*\bcodex_reviews\b/.test(frame.priorCommand)))) { guarded = true; break; }
+        }
+      }
+    }
+    if (!guarded) return false;
+  }
+  return true;
+}
+
+const FILE_EDIT_TOOLS = /^(?:Edit|Write|NotebookEdit|MultiEdit|apply_patch)$/;
+const NON_REPO_STATE_PATH_RE = /^(?:\/(?:tmp|var\/tmp)\/|~\/(?:\.gstack|\.claude|\.codex|\.capy)\/|\/(?:home|Users)\/[^/]+\/\.(?:gstack|claude|codex|capy)\/|\/root\/\.(?:gstack|claude|codex|capy)\/)/;
+const GIT_MUTATION_RE = /(?:^|[\s(])git(?:\s+-[A-Za-z](?:\s+\S+)?|\s+--[a-z-]+(?:=\S+)?)*\s+(?:commit|merge|rebase|cherry-pick|reset|revert|apply|am|restore|rm|mv|stash\s+(?:pop|apply|drop)|checkout\s+(?:--|[^-\s]))(?=\s|$)/;
+const REVIEW_LOG_COMPLETED_STATUS_RE = /^(?:clean|issues_found|passed)$/i;
+const REVIEW_LOG_FAILED_STATUS_RE = /^(?:unavailable|incomplete|failed|error|skipped)$/i;
+const REVIEW_LOG_COMMIT_PLACEHOLDER_RE = /^(?:commit|head|sha|<[^>]+>|tbd|todo)$/i;
+
+function isReviewReportItem(item: ContractItem): boolean {
+  return item.id === 'review-report' || /^pre-landing review$/i.test(item.heading ?? '');
+}
+
+function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf('{');
+  if (start < 0) return null;
+  const balanced = extractBalancedJsonObject(raw, start);
+  if (balanced) {
+    try { const parsed = JSON.parse(balanced); if (isObject(parsed)) return parsed; } catch { /* try unescaped */ }
+  }
+  if (raw.includes('\\"')) {
+    const unescaped = raw.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const uStart = unescaped.indexOf('{');
+    if (uStart >= 0) {
+      const uBal = extractBalancedJsonObject(unescaped, uStart);
+      if (uBal) {
+        try { const parsed = JSON.parse(uBal); if (isObject(parsed)) return parsed; } catch { /* malformed */ }
+      }
+    }
+  }
+  return null;
+}
+
+function extractReviewLogJson(seg: string, fullCommand: string): Record<string, unknown> | null {
+  if (/--(?:start|check-shared-libs)(?:\s|$)/.test(seg)) return null;
+  if (/--finish\s+["']?REVIEW_START["']?(?:\s|$)/.test(seg)) return null;
+  const binMatch = REVIEW_LOG_SEG_RE.exec(seg);
+  if (!binMatch) return null;
+  const afterBin = seg.slice(binMatch.index + binMatch[0].length);
+  const direct = parseJsonObjectLoose(afterBin);
+  if (direct) return direct;
+  const varRef = /^\s*["']?\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*)(?:\})?["']?/.exec(afterBin);
+  if (varRef?.[1]) {
+    const assignRe = new RegExp('(?:^|[\\s;(&|\\n])' + escapeRe(varRef[1]) + "=(?:'([^']*)'|\"([^\"]*)\")", 'g');
+    const matches = [...fullCommand.matchAll(assignRe)];
+    const val = matches.length ? (matches[matches.length - 1]![1] ?? matches[matches.length - 1]![2] ?? '') : '';
+    if (val) return parseJsonObjectLoose(val);
+  }
+  return null;
+}
+
+function toolUseEditsRepoFile(e: ToolUse): boolean {
+  if (!FILE_EDIT_TOOLS.test(e.name)) return false;
+  const candidates = [e.input.file_path, e.input.path, e.input.notebook_path].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  if (!candidates.length) return true;
+  return candidates.some(p => !NON_REPO_STATE_PATH_RE.test(p.trim()));
+}
+
+function commandMutatesGitWorktree(command: string): boolean {
+  return splitShellSegments(stripShellComments(command)).some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && GIT_MUTATION_RE.test(seg));
+}
+
+function gateDiffState(run: TranscriptEvent[]): 'clean' | 'gate_edits_present' | 'unavailable' {
+  let state: 'clean' | 'gate_edits_present' | 'unavailable' = 'clean';
+  for (const r of bashResults(run)) {
+    if (r.isError) continue;
+    for (const line of stripDiffLines(r.text).split('\n')) {
+      const summary = /^\s*GATE_SUMMARY:\s*(.*)$/.exec(line);
+      if (summary) {
+        const listed = /\blisted=(\d+)/.exec(summary[1]!);
+        const tagged = /\btagged=\{([^}]*)\}/.exec(summary[1]!);
+        const listedCount = listed ? Number(listed[1]) : 0;
+        const hasTagged = Boolean(tagged && tagged[1]!.trim().length > 0);
+        state = listedCount > 0 || hasTagged ? 'gate_edits_present' : 'clean';
+      } else if (/^\s*(?:GATE_ERROR=|Gate integrity:\s*UNAVAILABLE\b)/.test(line)) {
+        state = 'unavailable';
+      }
+    }
+  }
+  return state;
+}
+
+function isUnresolvedCriticalFindingRecord(f: Record<string, unknown>): boolean {
+  const sev = String(f.severity ?? '').toUpperCase();
+  if (sev !== 'CRITICAL' && f.blocking !== true) return false;
+  return !['fixed', 'auto-fixed', 'skipped', 'deferred'].includes(String(f.action ?? '').toLowerCase());
+}
+
+function ranPrecisionGateForReviewLog(run: TranscriptEvent[], criticalCount: number, findings: Array<Record<string, unknown>>): boolean {
+  const requiredAnchors = new Map<string, number>();
+  for (const f of findings) {
+    if (!isUnresolvedCriticalFindingRecord(f)) continue;
+    const fp = typeof f.path === 'string' ? f.path.replace(/^\.\//, '') : '';
+    const ln = typeof f.line === 'number' && Number.isInteger(f.line) ? f.line : null;
+    if (fp && ln !== null) {
+      const a = `${fp}:${ln}`;
+      requiredAnchors.set(a, (requiredAnchors.get(a) ?? 0) + 1);
+    }
+  }
+  for (const r of bashResults(run)) {
+    if (r.isError || !commandInvokesPrecisionGate(r.command)) continue;
+    const parsed = parseGateAcceptedAnchors(r.text);
+    if (!parsed || parsed.acceptedCount < criticalCount) continue;
+    if (requiredAnchors.size > 0 && parsed.anchorCounts.size > 0) {
+      let allMatched = true;
+      for (const [anchor, need] of requiredAnchors) {
+        if ((parsed.anchorCounts.get(anchor) ?? 0) < need) { allMatched = false; break; }
+      }
+      if (!allMatched) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function checkVerifiedReviewLog(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
+  const results = new Map<string, ToolResult>();
+  for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
+  type LoggedReview =
+    | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>> }
+    | { valid: false; reason: string };
+  let lastLog = null as LoggedReview | null;
+  for (let idx = 0; idx < run.length; idx++) {
+    const e = run[idx]!;
+    if (!isToolUse(e)) continue;
+    const res = results.get(e.id);
+    if (res?.isError) continue;
+    const cmd = bashCommand(e);
+    if (cmd !== null) {
+      if (!res) continue;
+      if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
+      const stripped = stripShellComments(cmd);
+      const segs = splitShellSegments(stripped).filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && REVIEW_LOG_SEG_RE.test(seg));
+      for (const seg of segs) {
+        const rec = extractReviewLogJson(seg, stripped);
+        if (!rec || rec.skill !== 'review') continue;
+        const status = typeof rec.status === 'string' ? rec.status.trim() : '';
+        if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status) || rec.converged === false) {
+          lastLog = { valid: false, reason: 'incomplete' };
+          continue;
+        }
+        const critical = rec.critical;
+        const commitValid = rec.commit === undefined || (
+          typeof rec.commit === 'string' && rec.commit.trim().length > 0 &&
+          !isPlaceholder(rec.commit) && !REVIEW_LOG_COMMIT_PLACEHOLDER_RE.test(rec.commit.trim())
+        );
+        const findings = Array.isArray(rec.findings) ? rec.findings.filter(isObject) : [];
+        const unresolvedFromFindings = findings.filter(isUnresolvedCriticalFindingRecord).length;
+        const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
+        if (rec.completed === true && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
+          lastLog = { valid: true, at: idx, status, critical, findings };
+        }
+      }
+      if (lastLog?.valid && idx > lastLog.at && commandMutatesGitWorktree(cmd)) lastLog = { valid: false, reason: 'stale_after_git_mutation' };
+    } else if (lastLog?.valid && idx > lastLog.at && toolUseEditsRepoFile(e)) {
+      lastLog = { valid: false, reason: 'stale_after_edit' };
+    }
+  }
+  if (!lastLog?.valid) return null;
+  const effectiveCritical = Math.max(lastLog.critical, lastLog.findings.filter(isUnresolvedCriticalFindingRecord).length);
+  const needsPrecisionGate = item.precision_gate === true && effectiveCritical > 0 && !(codex && codexLoadedPrePrecisionSkill(run));
+  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run, effectiveCritical, lastLog.findings)) {
+    return {
+      met: false,
+      detail: 'gstack-review-log reports CRITICAL findings without running gstack-review-precision gate',
+      fix: item.fix ?? 'pipe candidate findings JSONL to gstack-review-precision gate --repo . --format text before finalizing the Pre-Landing Review',
+    };
+  }
+  const gateState = gateDiffState(run);
+  if (gateState === 'unavailable') {
+    return {
+      met: false,
+      detail: 'gate integrity scan was UNAVAILABLE; print Pre-Landing Review with Gate edits: UNAVAILABLE',
+      fix: item.fix ?? 'print the Pre-Landing Review with Gate edits: UNAVAILABLE naming the gate-diff error',
+    };
+  }
+  if (gateState === 'gate_edits_present') {
+    const hasGateDispositions = lastLog.findings.some(f => typeof f.gate === 'string' && f.gate.trim().length > 0 && typeof f.action === 'string' && f.action.trim().length > 0);
+    if (!hasGateDispositions) {
+      return {
+        met: false,
+        detail: 'diff contains gate edits without a Pre-Landing Review Gate edits line or logged gate finding dispositions',
+        fix: item.fix ?? 'print the Pre-Landing Review with a real Gate edits line or record each gate finding disposition in gstack-review-log',
+      };
+    }
+  }
+  return {
+    met: true,
+    detail: needsPrecisionGate
+      ? `verified gstack-review-log completion record (status=${lastLog.status}, critical=${lastLog.critical}) on current diff and ran gstack-review-precision gate`
+      : `verified gstack-review-log completion record (status=${lastLog.status}, critical=${lastLog.critical}) on current diff`,
+    fix: '',
+  };
+}
 /**
  * Item kinds a Codex run never checks: Codex suppresses the resolver that renders their step (REVIEW_ARMY for
  * /review's specialists), so its SKILL.md never asks for them. test/skill-contract-codex.test.ts pins this list to
@@ -1046,11 +1582,22 @@ function checkItem(
       const labels = item.labels ?? [];
       const headingRe = new RegExp(escapeRe(heading), 'i');
       const source = [...texts].reverse().find(t => headingRe.test(t));
-      if (!source) return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
+      if (!source) {
+        if (isReviewReportItem(item)) {
+          const logged = checkVerifiedReviewLog(run, item, codex);
+          if (logged) return logged;
+        }
+        return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
+      }
       const after = source.slice(source.search(headingRe));
       const bad = labels.filter(label => { const v = labelValue(after, label); return v === null || isPlaceholder(v); });
+      const explicitPlaceholder = labels.some(label => { const v = labelValue(after, label); return v !== null && isPlaceholder(v); });
       const needsPrecisionGate = item.precision_gate === true && reportEmitsCritical(after) && !(codex && codexLoadedPrePrecisionSkill(run));
       const missingPrecisionGate = needsPrecisionGate && !ranPrecisionGate(run, after);
+      if (bad.length && !missingPrecisionGate && !explicitPlaceholder && isReviewReportItem(item)) {
+        const logged = checkVerifiedReviewLog(run, item, codex);
+        if (logged) return logged;
+      }
       if (bad.length && missingPrecisionGate) {
         return {
           met: false,
@@ -1118,10 +1665,13 @@ function checkItem(
       const smallLowRiskInline = contractInlineSpec
         ? evaluateSmallLowRiskInline(run, deepOverride, contractInlineSpec)
         : { qualified: false, label: '', prodSize: null, totalSize: null };
+      const effectiveTotalSize = smallLowRiskInline.totalSize !== null
+        ? (size !== null ? Math.max(size, smallLowRiskInline.totalSize) : smallLowRiskInline.totalSize)
+        : size;
       const effectiveProdSize = smallLowRiskInline.prodSize ?? prodSize;
       const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
-      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size, deepOverride, effectiveProdSize) : [];
-      const large = item.large_diff && size !== null && size > item.large_diff.over && !smallLowRiskInline.qualified ? item.large_diff : null;
+      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, effectiveTotalSize, deepOverride, effectiveProdSize) : [];
+      const large = item.large_diff && effectiveTotalSize !== null && effectiveTotalSize > item.large_diff.over && !smallLowRiskInline.qualified ? item.large_diff : null;
       let explicitSkipKind: 'canonical' | 'variant' | null = null;
       if (explicitSelection === null && !invalidSelection) {
         for (const src of cleanedSources) {
@@ -1129,13 +1679,13 @@ function checkItem(
           if (kind !== null) { explicitSkipKind = kind; break; }
         }
       }
-      const isLarge = size !== null && size > 300 && !smallLowRiskInline.qualified;
+      const isLarge = effectiveTotalSize !== null && effectiveTotalSize > 300 && !smallLowRiskInline.qualified;
       const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
       let names: string[] | null = explicitSelection;
       if (names === null && explicitSkipKind === 'canonical') {
         names = allowSkipVariants && smRequired ? ['state-machines'] : [];
       } else if (names === null && explicitSkipKind === 'variant') {
-        if (size !== null && size < 50) {
+        if (effectiveTotalSize !== null && effectiveTotalSize < 50) {
           names = smRequired ? ['state-machines'] : [];
         } else if (scopeRequired.length === 0) {
           names = [];
@@ -1146,7 +1696,7 @@ function checkItem(
         directDispatched = inferredSpecialistDispatches(successfulAgents, item.large_diff?.names ?? []);
         if (directDispatched.length > 0) {
           names = scopeRequired;
-        } else if (size !== null && size < 50) {
+        } else if (effectiveTotalSize !== null && effectiveTotalSize < 50) {
           if (smRequired) names = ['state-machines'];
           else if (sm === 'false' || sm === 'unknown') names = [];
         } else if (smallLowRiskInline.qualified && scopeRequired.length === 0 && !smRequired) {
@@ -1169,7 +1719,7 @@ function checkItem(
           fix: '',
         };
       }
-      const why = large ? `; ${large.marker.replace(/\bN\b/, String(size))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
+      const why = large ? `; ${large.marker.replace(/\bN\b/, String(effectiveTotalSize))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
       const missing = required.filter(n => !successfulAgents.some(a => forms(n).some(f => agentText(a).toLowerCase().includes(f))));
       return missing.length
         ? { met: false, detail: `selected ${names.join(', ') || 'none'}${why}; no Agent dispatch for ${missing.join(', ')}`, fix: item.fix ?? `dispatch an Agent for ${missing.join(', ')}` }
@@ -1228,6 +1778,11 @@ function checkItem(
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
       const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
+      const probeModes = (r: { command: string; text: string }) => r.text.split('\n').map(l => l.trim()).filter(l => {
+        if (!l || !mode.test(l)) return false;
+        if (!r.command.includes(l) || !skip.test(l)) return true;
+        return isGuardedProbeModeEcho(r.command, l);
+      });
       let lastMode: string | undefined;
       for (const r of bashResults(run)) {
         if (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand)) {
@@ -1237,7 +1792,7 @@ function checkItem(
             if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
           }
         } else if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) {
-          lastMode = own(r, mode).at(-1) ?? lastMode;
+          lastMode = probeModes(r).at(-1) ?? lastMode;
         }
       }
       if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
