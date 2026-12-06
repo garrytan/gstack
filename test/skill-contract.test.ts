@@ -1563,6 +1563,9 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ['gstack-codex-probe show-sandbox; [ "${CODEX_MODE:-disabled}" = disabled ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
       ['P=~/.claude/skills/gstack/bin/gstack-codex-probe; "$P" check-auth extra || echo "CODEX_MODE: not_authed"', 'CODEX_MODE: not_authed'],
       ['gstack-codex-probe show-sandbox; [ "${CODEX_THREAD_ID:-1}" != "" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; [ -n "${CODEX_THREAD_ID:-1}" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; [ -n "${GSTACK_NO_VOICE:-1}" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; [ "${GSTACK_ACTIVE_HOST:-codex}" = codex ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
     ];
     for (const [cmd, out] of semanticForgeries) {
       expect(runWithProbe(cmd, out).missing, cmd).toContain('outside-voice');
@@ -1655,7 +1658,17 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     }
 
     // Read-only git stash list and /dev/null or /tmp redirects keep the record fresh
-    for (const safeCmd of ['git stash list', 'echo ok >/dev/null 2>&1', 'echo ok > /tmp/gstack-note.txt']) {
+    for (const safeCmd of [
+      'git stash list',
+      'echo ok >/dev/null 2>&1',
+      'echo ok > /tmp/gstack-note.txt',
+      `~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"review","type":"pitfall","key":"k","insight":"retry -> backoff","confidence":8}'`,
+      `awk '$1 > 5' x.txt`,
+      'node -e "[1].map(x => x)"',
+      'echo "a > b"',
+      'T=$(mktemp); git diff > "$T"',
+      '(( 2 > 1 )) && [[ b > a ]] && echo ok',
+    ]) {
       const stillFresh = checkRealReview([
         ...baseInline,
         tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }),

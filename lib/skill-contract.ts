@@ -1192,13 +1192,16 @@ function guardMatchesMode(
       if (/\$\{[^}]*:?[-=][^}]*(?:disabled|unreadable)/i.test(c)) return false;
       const literalEq = /(?:==?\s*["']?(?:disabled|unreadable)["']?|["']?(?:disabled|unreadable)["']?\s*==?)/.test(c) && !/!=\s*["']?(?:disabled|unreadable)["']?/.test(c);
       const fromConfig = /gstack-config\b[^\n]*\bcodex_reviews\b/.test(c) || /gstack-config\b[^\n]*\bcodex_reviews\b/.test(priorCommand);
-      const noVoiceOn = /(?:-n\s+["']?\$(?:\{)?GSTACK_NO_VOICE(?::-)?(?:\})?["']?|\$(?:\{)?GSTACK_NO_VOICE(?::-)?(?:\})?["']?\s*(?:==?\s*["']?(?:1|true|yes)["']?|!=\s*(?:""|'')))/.test(c);
+      const noVoiceRef = '(?:\\$GSTACK_NO_VOICE(?=$|[\\s"\'\\]])|\\$\\{GSTACK_NO_VOICE(?::-)?\\})';
+      const noVoiceOn = new RegExp('(?:-n\\s+["\']?' + noVoiceRef + '["\']?(?=$|[\\s\\];&|])|' + noVoiceRef + '["\']?\\s*(?:==?\\s*["\']?(?:1|true|yes)["\']?|!=\\s*(?:""|\'\')))').test(c);
       return (fromConfig && literalEq) || noVoiceOn;
     }
     case 'under_codex': {
       if (polarity !== 'positive') return false;
-      const nonEmptyHarness = /(?:\[|\btest)\s+-n\s+["']?\$(?:\{)?(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?(?:\})?["']?|(?:\[|\btest)\s+["']?\$(?:\{)?(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?(?:\})?["']?\s*!=\s*(?:""|'')/.test(c);
-      const activeCodex = /(?:\[|\btest)\s+["']?\$(?:\{)?GSTACK_ACTIVE_HOST(?::-)?(?:\})?["']?\s*==?\s*["']?codex["']?/.test(c);
+      const harnessRef = '(?:\\$(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?=$|[\\s"\'\\]])|\\$\\{(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?\\})';
+      const hostRef = '(?:\\$GSTACK_ACTIVE_HOST(?=$|[\\s"\'\\]])|\\$\\{GSTACK_ACTIVE_HOST(?::-)?\\})';
+      const nonEmptyHarness = new RegExp('(?:\\[|\\btest)\\s+(?:-n\\s+["\']?' + harnessRef + '["\']?(?=$|[\\s\\];&|])|["\']?' + harnessRef + '["\']?\\s*!=\\s*(?:""|\'\'))').test(c);
+      const activeCodex = new RegExp('(?:\\[|\\btest)\\s+["\']?' + hostRef + '["\']?\\s*==?\\s*["\']?codex["\']?').test(c);
       return nonEmptyHarness || activeCodex;
     }
     case 'helper_unavailable': {
@@ -1433,22 +1436,101 @@ function commandMutatesGitWorktree(command: string): boolean {
   return splitShellSegments(stripShellComments(command)).some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && GIT_MUTATION_RE.test(seg));
 }
 
-function commandEditsRepoViaBash(command: string): boolean {
-  for (const rawSeg of splitShellSegments(stripShellComments(command))) {
+function stripQuotedShellSpans(s: string): string {
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (escaped) { escaped = false; out += ' '; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; out += ' '; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; out += ' '; continue; }
+    if (ch === '\\') { escaped = true; out += ' '; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+function extractSafeTempVars(stripped: string): Set<string> {
+  const vars = new Set<string>();
+  const re = /(?:^|[\s;(&|\n])(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|(\$\([^)]*\)|`[^`]*`|[^\s;|&)\n]*))/g;
+  for (const m of stripped.matchAll(re)) {
+    const name = m[1];
+    const val = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (!name) continue;
+    if (/^(?:\$\(\s*mktemp\b|`\s*mktemp\b)/.test(val) || SAFE_REDIRECT_TARGET_RE.test(val)) vars.add(name);
+    else vars.delete(name);
+  }
+  return vars;
+}
+
+function isSafeBashTarget(target: string, safeVars: Set<string>): boolean {
+  const clean = target.replace(/^["']|["']$/g, '').trim();
+  if (!clean || SAFE_REDIRECT_TARGET_RE.test(clean)) return true;
+  const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?:\/|$)/.exec(clean);
+  const vName = vm?.[1] ?? vm?.[2];
+  return Boolean(vName && safeVars.has(vName));
+}
+
+function extractUnquotedRedirectTargets(seg: string): string[] {
+  const targets: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let inArith = 0;
+  let inDoubleBracket = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '(' && seg[i + 1] === '(') { inArith++; i++; continue; }
+    if (inArith > 0 && ch === ')' && seg[i + 1] === ')') { inArith--; i++; continue; }
+    if (!inDoubleBracket && ch === '[' && seg[i + 1] === '[' && (i === 0 || /[\s;(]/.test(seg[i - 1]!))) { inDoubleBracket = true; i++; continue; }
+    if (inDoubleBracket && ch === ']' && seg[i + 1] === ']') { inDoubleBracket = false; i++; continue; }
+    if (inArith > 0 || inDoubleBracket) continue;
+    if (ch !== '>') continue;
+    let j = i + 1;
+    if (seg[j] === '&') {
+      // fd dup/close (>&2, >&-) is not a file write; &> is handled when & precedes >
+      if (seg[j + 1] === '-' || /[0-9]/.test(seg[j + 1] ?? '')) { i = j + 1; continue; }
+    }
+    if (seg[j] === '>' || seg[j] === '|') j++;
+    while (j < seg.length && (seg[j] === ' ' || seg[j] === '\t')) j++;
+    let tok = '';
+    let tq: "'" | '"' | null = null;
+    while (j < seg.length) {
+      const c = seg[j]!;
+      if (tq === "'") { if (c === "'") tq = null; else tok += c; j++; continue; }
+      if (tq === '"') { if (c === '\\' && j + 1 < seg.length) { tok += seg[j + 1]!; j += 2; continue; } if (c === '"') tq = null; else tok += c; j++; continue; }
+      if (c === "'" || c === '"') { tq = c; j++; continue; }
+      if (/[\s;|&()<>]/.test(c)) break;
+      tok += c;
+      j++;
+    }
+    if (tok) targets.push(tok);
+    i = j - 1;
+  }
+  return targets;
+}
+
+function commandEditsRepoViaBash(command: string, safeVars?: Set<string>): boolean {
+  const stripped = stripShellComments(command);
+  const vars = safeVars ?? extractSafeTempVars(stripped);
+  for (const rawSeg of splitShellSegments(stripped)) {
     const seg = rawSeg.trim();
     if (!seg) continue;
-    if (segmentInvokesCommand(seg, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|--in-place)\b/)) return true;
-    if (segmentInvokesCommand(seg, /(?:^|\/)perl$/, /(?:^|\s)-[^\s]*i\b/)) return true;
-    if (segmentInvokesCommand(seg, /(?:^|\/)(?:patch|apply_patch)$/)) return true;
+    const unquoted = stripQuotedShellSpans(seg);
+    if (segmentInvokesCommand(unquoted, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|--in-place)(?:\s|$)/)) return true;
+    if (segmentInvokesCommand(unquoted, /(?:^|\/)perl$/, /(?:^|\s)-[^\s]*i(?:\s|$)/)) return true;
+    if (segmentInvokesCommand(unquoted, /(?:^|\/)(?:patch|apply_patch)$/)) return true;
     if (segmentInvokesCommand(seg, /(?:^|\/)tee$/)) {
       const args = seg.replace(/^[^\s]+\s*/, '').split(/\s+/).filter(a => a && !a.startsWith('-'));
-      if (args.some(a => !SAFE_REDIRECT_TARGET_RE.test(a.replace(/^["']|["']$/g, '')))) return true;
+      if (args.some(a => !isSafeBashTarget(a, vars))) return true;
     }
-    const noFd = seg.replace(/\d*>&\d+/g, '').replace(/\d*<&\d+/g, '');
-    for (const m of noFd.matchAll(/(?:^|[^<>0-9&])(?:1|&)?>>?\s*["']?([^\s;|&)'"]+)/g)) {
-      const target = (m[1] ?? '').trim();
-      if (target && !SAFE_REDIRECT_TARGET_RE.test(target)) return true;
-    }
+    if (extractUnquotedRedirectTargets(seg).some(t => !isSafeBashTarget(t, vars))) return true;
   }
   return false;
 }
