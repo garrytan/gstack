@@ -16,7 +16,7 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
-      '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists]\n' +
+      '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
   );
@@ -256,6 +256,7 @@ function runSelect(args: string[]): void {
   const scope: Record<string, string> = {};
   const forceSpecialists: string[] = [];
   let allSpecialists = false;
+  let deep = false;
   let hasVerifiedBlocker = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -287,6 +288,8 @@ function runSelect(args: string[]): void {
       forceSpecialists.push(arg.slice('--force='.length));
     } else if (arg === '--all-specialists') {
       allSpecialists = true;
+    } else if (arg === '--deep') {
+      deep = true;
     } else if (arg === '--verified-blocker') {
       hasVerifiedBlocker = true;
     } else {
@@ -300,6 +303,7 @@ function runSelect(args: string[]): void {
     scope,
     forceSpecialists,
     allSpecialists,
+    deep,
     hasVerifiedBlocker,
   });
   process.stdout.write(JSON.stringify(res) + '\n');

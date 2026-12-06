@@ -1583,7 +1583,7 @@ describe('Codex skill', () => {
     const content = readSkillUnion('review');
     expect(content).toContain('Edge-case audit (always-on)');
     // Always-on: both Claude and Codex edge-case audit
-    expect(content).toContain('Claude edge-case audit subagent (always runs)');
+    expect(content).toContain('Claude edge-case audit (inline on small low-risk diffs; subagent otherwise)');
     expect(content).toContain('Codex defensive audit pass (runs whenever');
     // Claude adversarial subagent dispatch
     expect(content).toContain('Agent tool');

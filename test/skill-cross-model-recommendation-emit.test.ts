@@ -55,7 +55,7 @@ describe('cross-model synthesis emit instructions', () => {
     const resolver = generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
     // The Claude subagent prompt must instruct the model to emit a final
     // canonical Recommendation line.
-    expect(resolver).toMatch(/Claude edge-case audit subagent[\s\S]+?Recommendation:\s*<action>\s*because/);
+    expect(resolver).toMatch(/Claude edge-case audit[^\n]*[\s\S]+?Recommendation:\s*<action>\s*because/);
   });
 
   test('scripts/resolvers/outside-voice-steps.ts Codex adversarial command requires Recommendation', () => {
