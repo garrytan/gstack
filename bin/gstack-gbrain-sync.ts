@@ -40,6 +40,9 @@ import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/g
 import {
   constrainSourceId,
   ensureSourceRegistered,
+  findCoveringSource,
+  listSources,
+  samePath,
   sourcePageCount,
   parseSourcesList,
   readCycleStatus,
@@ -92,6 +95,8 @@ export interface CliArgs {
 interface CodeStageDetail {
   source_id?: string;
   source_path?: string;
+  covering_source_id?: string;
+  covering_source_path?: string;
   page_count?: number | null;
   last_imported?: string;
   status?:
@@ -750,6 +755,27 @@ function resolveCodeSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string 
 }
 
 /**
+ * Find an already-registered source that strictly covers `repoPath` as a wider
+ * ancestor directory (never an exact match). Checked before destructive legacy
+ * cleanup or code/dream sync so a nested repo/worktree never deletes or walks
+ * a wider parent source outside this repo's checked policy.
+ */
+function findCoveringAncestorSource(
+  repoPath: string,
+  env?: NodeJS.ProcessEnv,
+): { id: string; local_path: string } | null {
+  try {
+    const covering = findCoveringSource(listSources(env), repoPath);
+    if (covering?.id && covering.local_path && !samePath(covering.local_path, repoPath)) {
+      return { id: covering.id, local_path: covering.local_path };
+    }
+  } catch {
+    // Non-fatal: fall through to normal registration which handles CLI failures.
+  }
+  return null;
+}
+
+/**
  * Pre-pathhash source id, kept for orphan detection only.
  *
  * Earlier /sync-gbrain versions registered `gstack-code-<slug>` (no pathhash
@@ -1223,7 +1249,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   const pinnedSourceId = args.mode === "dry-run"
     ? readPinnedSourceId(root)
     : existingPinnedSourceId(root, gbrainEnv);
-  const sourceId = pinnedSourceId ?? deriveCodeSourceId(root);
+  let sourceId = pinnedSourceId ?? deriveCodeSourceId(root);
 
   // Per-repo trust tier — checked BEFORE the dry-run branch so previews report
   // the refusal honestly instead of claiming they would sync.
@@ -1306,6 +1332,32 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // gbrainEnv seeds DATABASE_URL from gbrain's config so this stage works
   // inside Next.js / Prisma / Rails projects with their own .env.local
   // (codex review #7 — bug fix is wider than #1508 as filed).
+  // Before any destructive legacy cleanup or migration, check whether an
+  // existing registered source already covers this repo strictly as an
+  // ancestor (e.g. a workspace parent or main checkout covering a nested
+  // worktree). Skip cleanly without deleting or walking the wider parent tree,
+  // and without writing parent source_id/status:"ok" into shared last_stages.
+  if (!pinnedSourceId) {
+    const coveringAncestor = findCoveringAncestorSource(root, gbrainEnv);
+    if (coveringAncestor) {
+      const pageCount = sourcePageCount(coveringAncestor.id, gbrainEnv);
+      return {
+        name: "code",
+        ran: false,
+        ok: true,
+        duration_ms: Date.now() - t0,
+        summary: `skipped code walk — covered by ancestor source ${coveringAncestor.id} (${coveringAncestor.local_path}, page_count=${pageCount ?? "unknown"}); sync from ${coveringAncestor.local_path} to update`,
+        detail: {
+          source_path: root,
+          covering_source_id: coveringAncestor.id,
+          covering_source_path: coveringAncestor.local_path,
+          page_count: pageCount,
+          status: "skipped",
+        },
+      };
+    }
+  }
+
   const legacyId = deriveLegacyCodeSourceId(root);
   let legacyRemoved = false;
   if (!pinnedSourceId && legacyId !== sourceId) {
@@ -1341,10 +1393,33 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // belongs to the user: its realpath was checked above, so never remove/add it
   // merely because the registered spelling differs (e.g. a symlinked checkout).
   let registered = false;
+  let reusedCoveringSource: string | null = null;
   if (!pinnedSourceId) {
     try {
       const result = await ensureSourceRegistered(sourceId, root, { federated: true, env: gbrainEnv });
       registered = result.changed;
+      if (result.reused_covering_source && result.source_id) {
+        reusedCoveringSource = result.source_id;
+        sourceId = result.source_id;
+        if (result.covering_scope === "ancestor") {
+          const coveringPath = result.state.registered_path ?? root;
+          const pageCount = sourcePageCount(sourceId, gbrainEnv);
+          return {
+            name: "code",
+            ran: false,
+            ok: true,
+            duration_ms: Date.now() - t0,
+            summary: `skipped code walk — covered by ancestor source ${sourceId} (${coveringPath}, page_count=${pageCount ?? "unknown"}); sync from ${coveringPath} to update`,
+            detail: {
+              source_path: root,
+              covering_source_id: sourceId,
+              covering_source_path: coveringPath,
+              page_count: pageCount,
+              status: "skipped",
+            },
+          };
+        }
+      }
     } catch (err) {
       return {
         name: "code",
@@ -1484,7 +1559,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // wipe pages when sync silently no-op'd. This is the codex-review-flagged
   // safety: register → sync → verify → THEN delete.
   let hostnameLegacyRemoved = false;
-  if (migration.kind === "pending-cleanup" && pageCount !== null && pageCount > 0) {
+  if (migration.kind === "pending-cleanup" && sourceId !== migration.oldId && pageCount !== null && pageCount > 0) {
     hostnameLegacyRemoved = removeOrphanedSource(migration.oldId, gbrainEnv);
     if (hostnameLegacyRemoved && !args.quiet) {
       console.error(`[sync:code] hostname-fold migration: removed legacy ${migration.oldId} after new source sync verified (page_count=${pageCount})`);
@@ -1492,11 +1567,12 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   }
 
   const legacyParts: string[] = [];
+  if (reusedCoveringSource) legacyParts.push(`reused existing source ${reusedCoveringSource}`);
   if (legacyRemoved) legacyParts.push(`removed legacy ${legacyId}`);
   if (migration.kind === "renamed") legacyParts.push(`renamed ${migration.oldId}→${migration.newId}`);
   if (hostnameLegacyRemoved) legacyParts.push(`removed pre-hostname-fold ${migration.kind === "pending-cleanup" ? migration.oldId : ""}`);
   const legacyNote = legacyParts.length > 0 ? `, ${legacyParts.join(", ")}` : "";
-  const baseSummary = `${registered ? "registered + " : ""}synced ${sourceId} (page_count=${pageCount ?? "unknown"}${legacyNote})`;
+  const baseSummary = `${registered && !reusedCoveringSource ? "registered + " : ""}synced ${sourceId} (page_count=${pageCount ?? "unknown"}${legacyNote})`;
 
   if (attach.status !== 0) {
     const reason = (attach.stderr || attach.stdout || "").trim().split("\n").pop() || `exit ${attach.status}`;
@@ -1874,6 +1950,18 @@ export async function runDream(args: CliArgs): Promise<StageResult> {
     // code-callers/code-callees for this worktree. Falls back to plain `dream`
     // only when we can't derive the source id (not in a git repo).
     const root = repoRoot();
+    if (root && !existingPinnedSourceId(root, gbrainEnv)) {
+      const coveringAncestor = findCoveringAncestorSource(root, gbrainEnv);
+      if (coveringAncestor) {
+        return {
+          name: "dream",
+          ran: false,
+          ok: true,
+          duration_ms: Date.now() - t0,
+          summary: `skipped — covered by ancestor source ${coveringAncestor.id} (${coveringAncestor.local_path}); run --dream from ${coveringAncestor.local_path}`,
+        };
+      }
+    }
     const sourceId = root ? resolveCodeSourceId(root, gbrainEnv) : null;
     // A7 (#2783): the call graph needs only the resolve_symbol_edges phase. A
     // full `gbrain dream` runs every maintenance phase, LLM ones included
@@ -2314,7 +2402,8 @@ async function main(): Promise<void> {
     // incremental sync never pays a doctor subprocess). Explicit --dream forces.
     let cycle: CycleStatus | null = null;
     let cycleWhy = "not in a git repo";
-    if (!args.dream && args.mode === "full" && !args.noDream && !args.noCode) {
+    const codeCoveredByAncestor = stages.find((s) => s.name === "code")?.detail?.covering_source_id;
+    if (!args.dream && args.mode === "full" && !args.noDream && !args.noCode && !codeCoveredByAncestor) {
       const root = repoRoot();
       const gbrainEnv = buildGbrainEnv({ announce: !args.quiet });
       const read = root ? readCycleStatus(resolveCodeSourceId(root, gbrainEnv), gbrainEnv) : { status: "unknown" as const };

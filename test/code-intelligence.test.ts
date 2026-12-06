@@ -212,6 +212,46 @@ describe("egress consent gate", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("GBrain registerSource refuses a covering ancestor source so refresh cannot sync sibling repos", async () => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-gb-anc-bin-"));
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "ci-gb-anc-parent-"));
+    const child = path.join(parent, "consented-repo");
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(
+      path.join(binDir, "gbrain"),
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({ sources: [{ id: "workspace", local_path: ${JSON.stringify(parent)}, page_count: 10 }] }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    const prevGstackHome = process.env.GSTACK_HOME;
+    process.env.GSTACK_HOME = binDir;
+    try {
+      await expect(
+        new GbrainProvider().registerSource(
+          { id: "gstack-code-consented-repo-1234", path: child },
+          {
+            consented: true,
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ""}`, HOME: binDir, GSTACK_HOME: binDir, GSTACK_STATE_ROOT: binDir },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining('covering ancestor source "workspace"'),
+      });
+    } finally {
+      if (prevGstackHome === undefined) delete process.env.GSTACK_HOME;
+      else process.env.GSTACK_HOME = prevGstackHome;
+      fs.rmSync(binDir, { recursive: true, force: true });
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   test("Graphify (local) is exempt from the egress gate", async () => {
     await expect(
       new GraphifyProvider({ env: { PATH: "/nonexistent" } }).registerSource({ id: "r", path: os.tmpdir() }),
