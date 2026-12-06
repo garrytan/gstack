@@ -368,16 +368,17 @@ describe('removed paths in lanes (#3529)', () => {
       expect(lanes(repo).removed.some(l => l.startsWith('removed (no lane owed): test/util.test.js'))).toBe(true);
     });
 
-    const linkCheckFor = (docPath: string) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst doc = path.join(__dirname, '..', ${JSON.stringify(docPath)});\ntest('every doc link resolves', () => {\n  const text = fs.readFileSync(doc, 'utf8');\n  const targets = [...text.matchAll(/\\]\\(([^)#?\\s]+)[^)]*\\)|^\\[[^\\]]+\\]:[ \\t]*(?:\\r?\\n[ \\t]*)?([^\\s#?]+)|href=["']([^"'#?]+)[^"']*["']/gm)].map(m => m[1] ?? m[2] ?? m[3]);\n  const broken = targets.filter(t => !/^(?:https?:|\\/\\/)/.test(t) && !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', t) : path.join(path.dirname(doc), t)));\n  assert.deepStrictEqual(broken, []);\n});\n`;
+    const linkCheckFor = (docPath: string) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst doc = path.join(__dirname, '..', ${JSON.stringify(docPath)});\ntest('every doc link resolves', () => {\n  const text = fs.readFileSync(doc, 'utf8');\n  const targets = [...text.matchAll(/\\]\\(\\s*([^)#?\\s]+)[^)]*\\)|^\\[[^\\]]+\\]:[ \\t]*(?:\\r?\\n[ \\t]*)?([^\\s#?]+)|href\\s*=\\s*(?:["']([^"'#?]+)[^"']*["']|([^\\s>#?"']+))/gm)].map(m => (m[1] ?? m[2] ?? m[3] ?? m[4]).replace(/:\\d+(?:-\\d+)?$/, ''));\n  const broken = targets.filter(t => !/^(?:https?:|\\/\\/)/.test(t) && !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', decodeURIComponent(t)) : path.join(path.dirname(doc), decodeURIComponent(t))));\n  assert.deepStrictEqual(broken, []);\n});\n`;
     // Value: protects=a removed test a doc still links to runs the test that checks that doc's links, so the dead link fails
     //   loudly instead of the removal passing with nothing run (#3538); fails_when=Markdown links stay invisible to the namer scan;
     //   seam=markdownLinkers + namerCoverage
     test.each([
       ['an inline relative link', 'docs/guide.md', '[alpha](../test/util.test.js)'],
-      ['an inline link with title', 'docs/guide.md', '[alpha](../test/util.test.js "Util tests")'],
+      ['a multiline inline link with source line', 'docs/guide.md', '[alpha](\n  ../test/util.test.js:12-20\n  "Util tests"\n)'],
       ['a reference definition', 'docs/guide.md', 'See [alpha].\n\n[alpha]: ../test/util.test.js'],
       ['a root-relative link with an anchor', 'docs/guide.md', '[alpha](/test/util.test.js#L3)'],
-      ['an HTML href in an MDX doc', 'docs/guide.mdx', '<a href="../test/util.test.js?raw=1#L1">alpha</a>'],
+      ['a partially percent-encoded stem link', 'docs/guide.md', '[alpha](../test/util%2etest.js)'],
+      ['an unquoted or multiline HTML href in an MDX doc', 'docs/guide.mdx', '<a\n  href =\n  ../test/util.test.js>alpha</a>'],
     ])('a removed test a tested doc reaches by %s runs the doc\'s link check, which fails loudly (#3538)', (_how, docPath, link) => {
       const repo = fixture({ baseFiles: { [docPath]: `# Guide\n\n${link}\n`, 'test/links.test.js': linkCheckFor(docPath) } });
       commit(repo, { 'test/util.test.js': null });
@@ -413,7 +414,10 @@ describe('removed paths in lanes (#3529)', () => {
       const safeGuide = [
         '# Guide',
         '',
-        'Run `test/util.test.js` or see [it](https://github.com/x/y/blob/main/test/util.test.js) and [proto](//example.com/test/util.test.js).',
+        'Run `test/util.test.js` or `[example](../test/util.test.js)` or see [it](https://github.com/x/y/blob/main/test/util.test.js) and [proto](//example.com/test/util.test.js).',
+        '```md',
+        '[fenced](../test/util.test.js)',
+        '```',
         '<span data-href="../test/util.test.js">ignored attr</span>',
         'Escape attempts: [up](../../test/util.test.js) [root-up](/../test/util.test.js) [enc](/%2e%2e/test/util.test.js).',
         '',
@@ -438,6 +442,10 @@ describe('removed paths in lanes (#3529)', () => {
       expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js')).toBe('test/util.test.js');
       expect(resolveMarkdownTarget('docs/guide.md', '../test/e2e%20suite/util.test.js#L4')).toBe('test/e2e suite/util.test.js');
       expect(resolveMarkdownTarget('docs/guide.md', '/test/util.test.js?raw=1#L3')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js:42')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js:10-20')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util%2etest.js')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', ':42')).toBeNull();
       expect(resolveMarkdownTarget('docs/guide.md', '../../test/util.test.js')).toBeNull();
       expect(resolveMarkdownTarget('docs/guide.md', '/../test/util.test.js')).toBeNull();
       expect(resolveMarkdownTarget('docs/guide.md', '/%2e%2e/test/util.test.js')).toBeNull();
@@ -451,9 +459,13 @@ describe('removed paths in lanes (#3529)', () => {
         '../test/e2e suite/util.test.js',
         '../app/(auth)/login.test.ts',
       ]);
-      expect(extractMarkdownLinkTargets('[ref]:\n  ../test/util.test.js\n<a HREF="../test/a.test.js" data-href="../test/b.test.js">x</a>')).toEqual([
+      expect(extractMarkdownLinkTargets('[ref]:\n  ../test/util.test.js\n<a\n  HREF =\n  "../test/a.test.js" data-href="../test/b.test.js">x</a><a href=../test/c.test.js>c</a>')).toEqual([
         '../test/util.test.js',
         '../test/a.test.js',
+        '../test/c.test.js',
+      ]);
+      expect(extractMarkdownLinkTargets('`[code](../test/ignored.test.js)`\n```md\n[fence](../test/ignored2.test.js)\n```\n[`util`](\n  ../test/kept.test.js\n)')).toEqual([
+        '../test/kept.test.js',
       ]);
 
       const payloads = [
@@ -464,6 +476,7 @@ describe('removed paths in lanes (#3529)', () => {
         '](a "' + 'x'.repeat(50_000),
         'href="'.repeat(25_000) + '../test/util.test.js',
         '[' + 'a'.repeat(50_000),
+        Array.from({ length: 200 }, (_, i) => '`'.repeat(i + 1) + 'a').join(''),
       ];
       const started = performance.now();
       for (const p of payloads) extractMarkdownLinkTargets(p);
