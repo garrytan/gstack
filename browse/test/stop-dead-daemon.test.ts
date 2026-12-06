@@ -12,7 +12,6 @@
 import { describe, test, expect } from 'bun:test';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { isProcessAlive } from '../src/error-handling';
@@ -38,19 +37,10 @@ function baseEnv(stateFile: string): Record<string, string> {
   return env;
 }
 
-/** Grab a port that is definitely closed (bind, read, release). */
-async function closedPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') { reject(new Error('bad address')); return; }
-      const port = addr.port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+// Reserved privileged port (<1024) never handed out by OS bind(0) ephemeral
+// pools. Binding and releasing port 0 races concurrent test workers whose own
+// bind(0) can immediately reuse the released port and absorb our /health probe.
+const UNREACHABLE_LOOPBACK_PORT = 1;
 
 describe('#2254 stop on a dead daemon', () => {
   test('no daemon state at all → exit 0, nothing spawned', async () => {
@@ -75,7 +65,7 @@ describe('#2254 stop on a dead daemon', () => {
     const stateFile = path.join(tmpDir, 'browse.json');
     try {
       // A pid that is certainly not alive and a port nothing listens on.
-      const port = await closedPort();
+      const port = UNREACHABLE_LOOPBACK_PORT;
       fs.writeFileSync(stateFile, JSON.stringify({
         pid: 2147483646,
         port,
@@ -120,7 +110,7 @@ describe('stop --force-restart on a LIVE daemon', () => {
       + "process.stdin.on('end', bye); process.stdin.on('error', bye); process.stdin.on('close', bye);",
     ], { stdio: ['pipe', 'ignore', 'ignore'] });
     try {
-      const port = await closedPort();
+      const port = UNREACHABLE_LOOPBACK_PORT;
       fs.writeFileSync(stateFile, JSON.stringify({
         pid: wedged.pid,
         port,
