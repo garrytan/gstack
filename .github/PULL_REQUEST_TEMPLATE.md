@@ -1,7 +1,7 @@
 > **How external PRs work here:** Responsiveness is open; the code supply chain is closed.
 >
 > - **Issues, minimal repros, and production bug reports are the highest-leverage contributions** — we triage and fix real bugs quickly.
-> - **External PRs are welcomed as high-signal bug reports, repros, reference implementations, and design proposals — not guaranteed direct merges.** Because external branches do not run our internal evaluation suites, soak tests, or security invariants, accepted fixes are re-implemented cleanly inside our verified internal pipeline, credited to you by handle (`Co-authored-by:` and release notes), and your reference PR is closed cleanly with a link to the verified fix. Narrow exceptions apply only to explicitly trusted maintainers or small, mechanically verified typo/doc fixes.
+> - **External PRs are welcomed as high-signal bug reports, repros, reference implementations, and design proposals — not guaranteed direct merges.** Because external branches do not run our internal evaluation suites, long-running stability tests, or security invariants, accepted fixes are re-implemented cleanly inside our verified internal pipeline, credited to you by handle (`Co-authored-by:` and release notes), and your reference PR is closed cleanly with a link to the verified fix. Narrow exceptions apply only to explicitly trusted maintainers or small, mechanically verified typo/doc fixes.
 >
 > Details: [CONTRIBUTING.md](https://github.com/garrytan/gstack/blob/main/CONTRIBUTING.md#how-contributions-work).
 

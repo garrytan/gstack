@@ -7,7 +7,7 @@ Thanks for wanting to make gstack better. Whether you're filing a bug report wit
 **Responsiveness is open; the code supply chain is closed.**
 
 - **Issues, minimal repros, and production bug reports are the highest-leverage contributions.** We triage incoming reports quickly and fix real bugs fast.
-- **External pull requests are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals — not guaranteed direct merges.** External branches do not run the same internal evaluation suites, soak tests, or security invariants. When an external PR identifies a valid fix, we re-implement it cleanly inside our verified internal pipeline, credit you by handle (`Co-authored-by:` trailer and release notes), and close your reference PR cleanly with a link to the verified fix and release.
+- **External pull requests are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals — not guaranteed direct merges.** External branches do not run the same internal evaluation suites, long-running stability tests, or security invariants. When an external PR identifies a valid fix, we re-implement it cleanly inside our verified internal pipeline, credit you by handle (`Co-authored-by:` trailer and release notes), and close your reference PR cleanly with a link to the verified fix and release.
 - **Narrow exceptions:** direct merges happen only for explicitly trusted maintainers or small, mechanically verified typo and human-facing documentation fixes after full internal review and CI.
 
 See [Sending a report or a PR](#sending-a-report-or-a-pr) for response goals, what makes a report likely to ship, and how attribution works.
@@ -94,8 +94,8 @@ Workflow Lint, Version Gate, Quality gate, the make-pdf gate, and any path-trigg
 free checks your change touches. E2E Evals still builds the CI image from your
 `Dockerfile.ci` without publishing it, and skips its paid eval jobs, which need
 provider API keys. A first-time contributor's workflow runs wait for maintainer
-approval. Because external fork branches do not run our internal eval suites, soak
-tests, or security invariants, fork PRs are not merged directly for code or skill
+approval. Because external fork branches do not run our internal eval suites,
+long-running stability tests, or security invariants, fork PRs are not merged directly for code or skill
 changes; accepted fixes are re-implemented and verified internally with full attribution,
 and your reference PR is closed cleanly with a link to the shipped fix (narrow exceptions
 apply only to explicitly trusted maintainers or small, mechanically verified typo and
@@ -948,8 +948,8 @@ triage reports quickly and ship verified fixes internally.
 
 gstack is maintained day to day by AI agents working for Garry Tan. They triage issues
 and PRs, re-implement accepted fixes cleanly on current main inside our verified
-internal pipeline (full tests, eval suites, soak tests, security invariants, and signed
-releases), and credit the contributor by handle (`Co-authored-by:` trailer, PR link,
+internal pipeline (full tests, eval suites, long-running stability tests, security
+invariants, and release gates), and credit the contributor by handle (`Co-authored-by:` trailer, PR link,
 and release notes). That's why nearly every commit on main reads as Garry's, and why
 a taken external PR usually shows "Closed" rather than "Merged".
 
@@ -1021,15 +1021,16 @@ rule ([crew/docs/captain.md](crew/docs/captain.md#contributions-from-outside-the
    branch with its own tests, the repo's gates and a CHANGELOG fragment. No contributor
    commit enters the tree. A plainly correct fix of about 40 lines or fewer (counting
    the fix, not its tests) is taken even when the gain is small, at most one such PR a
-   day. A commit that carries the contributor's lines over
-   unchanged gets a `Co-authored-by:` trailer for them. Fetch their PR head as a ref
-   without checking it out (`git fetch origin +pull/<n>/head:refs/contrib/<n>`; the
-   `+` lets a re-fetch follow a force-push), then run
+   day. Every accepted fix driven by an external PR gets a `Co-authored-by:`
+   trailer for its contributor. Fetch their PR head as a ref without checking it out
+   (`git fetch origin +pull/<n>/head:refs/contrib/<n>`; the `+` lets a re-fetch
+   follow a force-push), then run
    `crew/bin/gstack-coauthor-trailers origin/main..refs/contrib/<n>` to list the
    authors of their commits; its default range holds only your own commits and finds
-   no co-author. A fork's commits can name anyone, so keep only the authors whose
-   lines you carry: drop the rest with `--exclude <email>` when you rerun it with
-   `--message <msgfile>`. Never guess an email: use the identity on their commits.
+   no co-author. A fork's commits can name anyone, so keep only the contributor(s)
+   behind the PR and drop unrelated commit authors with `--exclude <email>` when you
+   rerun it with `--message <msgfile>`. Never guess an email. Use the identity on
+   their commits.
 5. **Credit them in the fix.** The PR body names the original PR and its author in
    the first paragraph and says what differs from their diff. The CHANGELOG fragment
    thanks them by handle.
