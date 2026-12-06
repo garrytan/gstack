@@ -121,6 +121,7 @@ export class GbrainProvider implements CodeProvider {
     try {
       const result = await ensureSourceRegistered(repo.id, repo.path, {
         federated: true,
+        strategy: "code",
         env: opts.env,
       });
       const effectiveId = result.source_id ?? repo.id;

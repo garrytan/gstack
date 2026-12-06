@@ -29,6 +29,8 @@ export interface SourceState {
   registered_path?: string;
 }
 
+export type GbrainSourceStrategy = "code" | "auto" | "markdown";
+
 export interface EnsureResult {
   /** True if registration state changed (added or re-registered). False on no-op. */
   changed: boolean;
@@ -40,6 +42,10 @@ export interface EnsureResult {
   reused_covering_source?: boolean;
   /** Whether a reused covering source matches the exact target path or a wider ancestor directory. */
   covering_scope?: "exact" | "ancestor";
+  /** Persisted strategy applied or observed on the source, when known. */
+  strategy?: GbrainSourceStrategy;
+  /** True when Guard 1 prior-import overlap was recovered via `sources add --force` + `set-strategy code`. */
+  forced_code_only?: boolean;
 }
 
 /**
@@ -50,9 +56,16 @@ export interface EnsureResult {
  */
 export interface GbrainSourceRow {
   id?: string;
-  local_path?: string;
+  local_path?: string | null;
   page_count?: number;
-  config?: { remote_url?: string | null } | null;
+  strategy?: string | null;
+  archived?: boolean;
+  archived_at?: string | null;
+  status?: string | null;
+  config?: {
+    remote_url?: string | null;
+    strategy?: string | null;
+  } | null;
 }
 
 /**
@@ -78,6 +91,13 @@ export interface EnsureOptions {
   federated?: boolean;
   /** When status=drift, force a remove+add to update the registered path. Default true. */
   reregister_on_drift?: boolean;
+  /**
+   * Desired persisted strategy (`gbrain sources set-strategy <id> <strategy>`).
+   * Defaults to `"code"` for `gstack-code-*` sources and `undefined` for other
+   * sources. Reused exact covering sources with unset/markdown strategy are
+   * promoted to `"auto"` so existing markdown pages stay intact while code syncs.
+   */
+  strategy?: GbrainSourceStrategy;
   /**
    * Optional env override for the spawned `gbrain` calls. Production callers
    * leave this unset (inherit process.env). Tests pass a custom env to point
@@ -136,9 +156,27 @@ export function coversPath(candidatePath: string | undefined | null, targetPath:
   return true;
 }
 
+export function isArchivedSource(row: GbrainSourceRow): boolean {
+  if (row.archived === true) return true;
+  if (typeof row.archived_at === "string" && row.archived_at.length > 0) return true;
+  if (typeof row.status === "string" && row.status.toLowerCase() === "archived") return true;
+  return false;
+}
+
+export function readSourceStrategy(row: GbrainSourceRow): string | null {
+  const raw =
+    typeof row.strategy === "string"
+      ? row.strategy
+      : typeof row.config?.strategy === "string"
+        ? row.config.strategy
+        : null;
+  const normalized = raw?.trim().toLowerCase();
+  return normalized && normalized.length > 0 ? normalized : null;
+}
+
 /**
- * Find the most specific registered source whose `local_path` covers
- * `targetPath` (exact match or ancestor directory), excluding `excludeId`.
+ * Find the most specific non-archived registered source whose `local_path`
+ * covers `targetPath` (exact match or ancestor directory), excluding `excludeId`.
  */
 export function findCoveringSource(
   sources: GbrainSourceRow[],
@@ -147,6 +185,7 @@ export function findCoveringSource(
 ): GbrainSourceRow | null {
   const matches = sources.filter(
     (s): s is GbrainSourceRow & { id: string; local_path: string } =>
+      !isArchivedSource(s) &&
       typeof s.id === "string" &&
       s.id.length > 0 &&
       s.id !== excludeId &&
@@ -167,7 +206,20 @@ export function isOverlappingPathError(output: string): boolean {
   return (
     /overlapping_path/i.test(output) ||
     /already imported into source\s+["']/i.test(output) ||
-    /overlaps with existing source\s+["']/i.test(output)
+    /overlaps with existing source\s+["']/i.test(output) ||
+    /cannot claim overlapping canonical directories/i.test(output)
+  );
+}
+
+/**
+ * True when stderr reports gbrain Guard 2 (canonical `local_path` / worktree
+ * overlap), which `--force` NEVER bypasses.
+ */
+export function isCanonicalOverlapError(output: string): boolean {
+  return (
+    /cannot claim overlapping canonical directories/i.test(output) ||
+    /overlaps with existing source\s+["']/i.test(output) ||
+    /would nest inside or around source\s+["']/i.test(output)
   );
 }
 
@@ -239,96 +291,189 @@ export function listSources(env?: NodeJS.ProcessEnv): GbrainSourceRow[] {
  *   - "gbrain DB connection failed" — caller should treat as absent + skip stage.
  *   - JSON parse error — propagate via withErrorContext caller.
  */
+interface SetStrategyResult {
+  ok: boolean;
+  unsupported: boolean;
+  error?: string;
+}
+
+function isUnsupportedSetStrategyError(output: string): boolean {
+  return (
+    /\b(?:unknown|unrecognized|invalid)(?:\s+\w+)?\s+(?:sub)?command\b/i.test(output) ||
+    /\bnot a valid (?:sub)?command\b/i.test(output) ||
+    /\busage:\s*gbrain\s+sources\b/i.test(output)
+  );
+}
+
+function runSetStrategy(
+  id: string,
+  strategy: GbrainSourceStrategy,
+  env?: NodeJS.ProcessEnv,
+): SetStrategyResult {
+  const inv = gbrainInvocation(["sources", "set-strategy", id, strategy]);
+  const res = spawnSync(inv.cmd, inv.argv, {
+    encoding: "utf-8",
+    timeout: 30_000,
+    env,
+    cwd: gbrainChildCwd(undefined, env),
+    shell: inv.shell, // #1731: gbrain is a .cmd shim on Windows (+#2471 quoting)
+  });
+  if (res.status === 0) return { ok: true, unsupported: false };
+  const errOut =
+    [res.stderr, res.stdout, res.error?.message].filter(Boolean).join("\n").trim() || `exit ${res.status}`;
+  return {
+    ok: false,
+    unsupported: isUnsupportedSetStrategyError(errOut),
+    error: errOut,
+  };
+}
+
+function reuseCoveringSource(
+  id: string,
+  path: string,
+  covering: GbrainSourceRow & { id: string },
+  isCodeRegistration: boolean,
+  viaOverlap: boolean,
+  env?: NodeJS.ProcessEnv,
+): EnsureResult {
+  const coveringPath = covering.local_path ?? undefined;
+  const scope = samePath(coveringPath, path) ? "exact" : "ancestor";
+  console.error(
+    viaOverlap
+      ? `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${covering.id}" (${coveringPath})`
+      : `[gbrain-sources] path ${path} is already covered by existing ${scope} source "${covering.id}" (${coveringPath}); reusing "${covering.id}" instead of adding "${id}"`,
+  );
+
+  let appliedStrategy: GbrainSourceStrategy | undefined;
+  if (scope === "exact" && isCodeRegistration) {
+    const current = readSourceStrategy(covering);
+    if (current === null || current === "markdown") {
+      const set = runSetStrategy(covering.id, "auto", env);
+      if (set.ok) {
+        appliedStrategy = "auto";
+      } else {
+        console.error(
+          `[gbrain-sources] warning: could not set strategy "auto" on covering source "${covering.id}" (${set.error}); continuing with existing source`,
+        );
+      }
+    } else if (current === "auto" || current === "code") {
+      appliedStrategy = current;
+    }
+  }
+
+  return {
+    changed: false,
+    state: { status: "match", registered_path: coveringPath },
+    source_id: covering.id,
+    reused_covering_source: true,
+    covering_scope: scope,
+    ...(appliedStrategy ? { strategy: appliedStrategy } : {}),
+  };
+}
+
 function recoverOverlappingSource(
   id: string,
   path: string,
   errOut: string,
   initialSources: GbrainSourceRow[],
-  env?: NodeJS.ProcessEnv,
+  opts: {
+    federated: boolean;
+    desiredStrategy?: GbrainSourceStrategy;
+    isCodeRegistration: boolean;
+    env?: NodeJS.ProcessEnv;
+  },
 ): EnsureResult | null {
   if (!isOverlappingPathError(errOut)) return null;
   let latestSources = initialSources;
   try {
-    latestSources = listSources(env);
+    latestSources = listSources(opts.env);
   } catch {}
 
+  // Case 1 / Guard 2 race: if a non-archived source covers `path` via
+  // `local_path`, reuse it (never `--force`, which always fails Guard 2).
   const covering = findCoveringSource(latestSources, path, id);
   if (covering?.id) {
-    const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
-    console.error(
-      `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${covering.id}" (${covering.local_path})`,
-    );
-    return {
-      changed: false,
-      state: { status: "match", registered_path: covering.local_path },
-      source_id: covering.id,
-      reused_covering_source: true,
-      covering_scope: scope,
-    };
+    return reuseCoveringSource(id, path, covering as GbrainSourceRow & { id: string }, opts.isCodeRegistration, true, opts.env);
   }
 
-  const { priorImports } = parseOverlappingSourceIds(errOut);
-  for (const candidateId of priorImports) {
-    if (candidateId === id) continue;
-    const row = latestSources.find((s) => s.id === candidateId);
-    if (!row) continue;
-    if (row.local_path) {
-      if (coversPath(row.local_path, path)) {
-        const scope = samePath(row.local_path, path) ? "exact" : "ancestor";
-        console.error(
-          `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${candidateId}" (${row.local_path})`,
-        );
-        return {
-          changed: false,
-          state: { status: "match", registered_path: row.local_path },
-          source_id: candidateId,
-          reused_covering_source: true,
-          covering_scope: scope,
-        };
-      }
-      continue;
-    }
+  // Guard 2 (canonical local_path overlap, e.g. child subdir source): `--force`
+  // NEVER bypasses Guard 2. Re-throw the original error clearly.
+  if (isCanonicalOverlapError(errOut)) {
+    return null;
+  }
 
-    // Existing source (commonly "default" after `gbrain import`) holds
-    // imported pages from `path` with no `local_path` attached yet. Attach
-    // `path` non-destructively without --force and without --federated so
-    // pages are never duplicated and the source's existing federation setting
-    // is preserved unchanged.
-    const attachInv = gbrainInvocation(["sources", "add", candidateId, "--path", path]);
-    const attach = spawnSync(attachInv.cmd, attachInv.argv, {
+  // Case 2 / Guard 1 (prior-import duplicate guard, e.g. `default` holds
+  // imported .md pages from `path` while `default.local_path` is
+  // `~/.gbrain/content/<uuid>/default`): bypass Guard 1 with `--force` ONLY
+  // for code-only registrations and IMMEDIATELY persist `set-strategy <id> code`
+  // before returning. Fail closed (roll back) if `set-strategy` fails so an
+  // unguarded `--force` source can never duplicate .md pages on sync.
+  const { priorImports } = parseOverlappingSourceIds(errOut);
+  if (priorImports.length === 0 || opts.desiredStrategy !== "code") {
+    return null;
+  }
+
+  const forceArgs = ["sources", "add", id, "--path", path];
+  if (opts.federated) forceArgs.push("--federated");
+  forceArgs.push("--force");
+  const forceInv = gbrainInvocation(forceArgs);
+  const forceAdd = spawnSync(forceInv.cmd, forceInv.argv, {
+    encoding: "utf-8",
+    timeout: 30_000,
+    env: opts.env,
+    cwd: gbrainChildCwd(undefined, opts.env),
+    shell: forceInv.shell, // #1731: gbrain is a .cmd shim on Windows (+#2471 quoting)
+  });
+  if (forceAdd.status !== 0) {
+    const forceErr =
+      [forceAdd.stderr, forceAdd.stdout, forceAdd.error?.message].filter(Boolean).join("\n").trim() ||
+      `exit ${forceAdd.status}`;
+    throw new Error(`gbrain sources add ${id} --force failed after overlapping_path (${errOut}): ${forceErr}`);
+  }
+
+  const set = runSetStrategy(id, "code", opts.env);
+  if (!set.ok) {
+    const rmInv = gbrainInvocation(["sources", "remove", id, "--yes", "--confirm-destructive"]);
+    const rm = spawnSync(rmInv.cmd, rmInv.argv, {
       encoding: "utf-8",
       timeout: 30_000,
-      env,
-      cwd: gbrainChildCwd(undefined, env),
-      shell: attachInv.shell,
+      env: opts.env,
+      cwd: gbrainChildCwd(undefined, opts.env),
+      shell: rmInv.shell,
     });
-    if (attach.status === 0) {
-      console.error(
-        `[gbrain-sources] overlapping_path on "${id}": path ${path} was already imported into "${candidateId}"; attached path and reusing "${candidateId}"`,
+    if (rm.status === 0) {
+      throw new Error(
+        `gbrain sources set-strategy ${id} code failed after --force registration (${set.error}); ` +
+          `rolled back "${id}" to prevent duplicate markdown imports`,
       );
-      return {
-        changed: true,
-        state: { status: "match", registered_path: path },
-        source_id: candidateId,
-        reused_covering_source: true,
-        covering_scope: "exact",
-      };
     }
-    const attachErr = [attach.stderr, attach.stdout].filter(Boolean).join("\n").trim() || `exit ${attach.status}`;
+    const rmErr =
+      [rm.stderr, rm.stdout, rm.error?.message].filter(Boolean).join("\n").trim() || `exit ${rm.status}`;
     throw new Error(
-      `gbrain sources add ${id} failed (${errOut}) and attaching path to existing source "${candidateId}" failed: ${attachErr}`,
+      `gbrain sources set-strategy ${id} code failed after --force registration (${set.error}); ` +
+        `rollback remove of "${id}" also failed (${rmErr}) — remove "${id}" manually before syncing to prevent duplicate markdown imports`,
     );
   }
-  return null;
+
+  console.error(
+    `[gbrain-sources] overlapping_path on "${id}": prior imports in ${priorImports.map((s) => `"${s}"`).join(", ")}; registered "${id}" with --force and persisted strategy "code"`,
+  );
+  return {
+    changed: true,
+    state: { status: "match", registered_path: path },
+    source_id: id,
+    strategy: "code",
+    forced_code_only: true,
+  };
 }
 
 export function probeSource(id: string, env?: NodeJS.ProcessEnv): SourceState {
   const sources = listSources(env);
-  const match = sources.find((s) => s.id === id);
+  const match = sources.find((s) => s.id === id && !isArchivedSource(s));
   if (!match) return { status: "absent" };
   return {
     status: "match",
-    registered_path: match.local_path,
+    registered_path: match.local_path ?? undefined,
   };
 }
 
@@ -352,20 +497,41 @@ export async function ensureSourceRegistered(
   const federated = options.federated ?? false;
   const reregister_on_drift = options.reregister_on_drift ?? true;
   const env = options.env;
+  const desiredStrategy: GbrainSourceStrategy | undefined =
+    options.strategy ?? (id.startsWith("gstack-code-") ? "code" : undefined);
+  const isCodeRegistration = desiredStrategy === "code" || desiredStrategy === "auto";
 
   return withErrorContext(`ensureSourceRegistered:${id}`, () => {
     const sources = listSources(env);
-    const existing = sources.find((s) => s.id === id);
+    const existing = sources.find((s) => s.id === id && !isArchivedSource(s));
 
     // Disambiguate match-but-different-path (realpath-normalized: a symlink
     // alias of the same directory is a match, not drift).
     let state: SourceState = !existing
       ? { status: "absent" }
-      : samePath(existing.local_path, path)
-        ? { status: "match", registered_path: existing.local_path }
-        : { status: "drift", registered_path: existing.local_path };
+      : samePath(existing.local_path ?? undefined, path)
+        ? { status: "match", registered_path: existing.local_path ?? undefined }
+        : { status: "drift", registered_path: existing.local_path ?? undefined };
 
     if (state.status === "match") {
+      if (existing && (desiredStrategy === "code" || desiredStrategy === "auto")) {
+        const current = readSourceStrategy(existing);
+        if (current === null || current === "markdown") {
+          // Preserve markdown pages on pre-existing non-gstack-code sources by promoting to "auto".
+          const targetStrategy: GbrainSourceStrategy = id.startsWith("gstack-code-") ? desiredStrategy : "auto";
+          const set = runSetStrategy(id, targetStrategy, env);
+          if (set.ok) {
+            return { changed: false, state, source_id: id, strategy: targetStrategy };
+          }
+          console.error(
+            `[gbrain-sources] warning: could not persist strategy "${targetStrategy}" on source "${id}" (${set.error}); continuing`,
+          );
+          return { changed: false, state, source_id: id };
+        }
+        if (current === "code" || current === "auto") {
+          return { changed: false, state, source_id: id, strategy: current };
+        }
+      }
       return { changed: false, state, source_id: id };
     }
 
@@ -376,17 +542,7 @@ export async function ensureSourceRegistered(
     if (state.status === "absent") {
       const covering = findCoveringSource(sources, path, id);
       if (covering?.id) {
-        const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
-        console.error(
-          `[gbrain-sources] path ${path} is already covered by existing ${scope} source "${covering.id}" (${covering.local_path}); reusing "${covering.id}" instead of adding "${id}"`,
-        );
-        return {
-          changed: false,
-          state: { status: "match", registered_path: covering.local_path },
-          source_id: covering.id,
-          reused_covering_source: true,
-          covering_scope: scope,
-        };
+        return reuseCoveringSource(id, path, covering as GbrainSourceRow & { id: string }, isCodeRegistration, false, env);
       }
     }
 
@@ -449,16 +605,36 @@ export async function ensureSourceRegistered(
       shell: addInv.shell, // #1731: gbrain is a .cmd shim on Windows (+#2471 quoting)
     });
     if (add.status !== 0) {
-      const errOut = [add.stderr, add.stdout].filter(Boolean).join("\n").trim();
-      const recovered = recoverOverlappingSource(id, path, errOut, sources, env);
+      const errOut = [add.stderr, add.stdout, add.error?.message].filter(Boolean).join("\n").trim();
+      const recovered = recoverOverlappingSource(id, path, errOut, sources, {
+        federated,
+        desiredStrategy,
+        isCodeRegistration,
+        env,
+      });
       if (recovered) return recovered;
-      throw new Error(`gbrain sources add ${id} failed: ${add.stderr || add.stdout || `exit ${add.status}`}`);
+      throw new Error(`gbrain sources add ${id} failed: ${errOut || `exit ${add.status}`}`);
+    }
+
+    let persistedStrategy: GbrainSourceStrategy | undefined;
+    if (desiredStrategy) {
+      const set = runSetStrategy(id, desiredStrategy, env);
+      if (set.ok) {
+        persistedStrategy = desiredStrategy;
+      } else if (set.unsupported) {
+        console.error(
+          `[gbrain-sources] warning: installed gbrain does not support "sources set-strategy"; continuing without persisted strategy "${desiredStrategy}" for "${id}"`,
+        );
+      } else {
+        throw new Error(`gbrain sources set-strategy ${id} ${desiredStrategy} failed: ${set.error}`);
+      }
     }
 
     return {
       changed: true,
       state: { status: "match", registered_path: path },
       source_id: id,
+      ...(persistedStrategy ? { strategy: persistedStrategy } : {}),
     };
   }, "gbrain-sources");
 }

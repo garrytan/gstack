@@ -41,6 +41,7 @@ import {
   constrainSourceId,
   ensureSourceRegistered,
   findCoveringSource,
+  isArchivedSource,
   listSources,
   samePath,
   sourcePageCount,
@@ -253,7 +254,7 @@ export function federatedCuratedSourceId(env?: NodeJS.ProcessEnv): string | null
 }
 
 /** A source this installation maintains for its curated artifacts (the worktree or the state root). */
-function isArtifactsSourceRow(r: { local_path?: string }, env?: NodeJS.ProcessEnv): boolean {
+function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.ProcessEnv): boolean {
   const realOrSelf = (p: string): string => {
     try {
       return realpathSync(p);
@@ -873,7 +874,7 @@ export function sourceLocalPath(sourceId: string, env?: NodeJS.ProcessEnv): stri
     { baseEnv: env },
   );
   if (!raw) return null;
-  const found = parseSourcesList(raw).find((s) => s.id === sourceId);
+  const found = parseSourcesList(raw).find((s) => s.id === sourceId && !isArchivedSource(s));
   return found?.local_path ?? null;
 }
 
@@ -1292,7 +1293,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       duration_ms: 0,
       summary: pinnedSourceId
         ? `would: gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`
-        : `would: gbrain sources add ${sourceId} --path ${root} --federated; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
+        : `would: gbrain sources add ${sourceId} --path ${root} --federated; gbrain sources set-strategy ${sourceId} code; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
       detail: { source_id: sourceId, source_path: root, status: "skipped" },
     };
   }
@@ -1394,10 +1395,16 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // merely because the registered spelling differs (e.g. a symlinked checkout).
   let registered = false;
   let reusedCoveringSource: string | null = null;
+  let forcedCodeOnly = false;
   if (!pinnedSourceId) {
     try {
-      const result = await ensureSourceRegistered(sourceId, root, { federated: true, env: gbrainEnv });
+      const result = await ensureSourceRegistered(sourceId, root, {
+        federated: true,
+        strategy: "code",
+        env: gbrainEnv,
+      });
       registered = result.changed;
+      forcedCodeOnly = result.forced_code_only === true;
       if (result.reused_covering_source && result.source_id) {
         reusedCoveringSource = result.source_id;
         sourceId = result.source_id;
@@ -1568,6 +1575,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
 
   const legacyParts: string[] = [];
   if (reusedCoveringSource) legacyParts.push(`reused existing source ${reusedCoveringSource}`);
+  if (forcedCodeOnly) legacyParts.push("strategy=code alongside prior imports");
   if (legacyRemoved) legacyParts.push(`removed legacy ${legacyId}`);
   if (migration.kind === "renamed") legacyParts.push(`renamed ${migration.oldId}→${migration.newId}`);
   if (hostnameLegacyRemoved) legacyParts.push(`removed pre-hostname-fold ${migration.kind === "pending-cleanup" ? migration.oldId : ""}`);
