@@ -1,0 +1,1 @@
+Added optional repository-committed append-only decision logging (`gstack-decision-log --init-repo`, `--repo`, and `--check-append-only`) with automatic `gstack-jsonl-merge` Git merge driver configuration for conflict-free parallel-branch merges and cross-host reads in `gstack-decision-search` and `gstack-decision-trail --repo`.
