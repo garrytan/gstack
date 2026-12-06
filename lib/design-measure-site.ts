@@ -8,6 +8,7 @@
  * at aa3806d9, MIT, Copyright (c) 2026 Julien Thibeaut; see NOTICE.md and
  * licenses/MIT-ibelick.txt).
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import sharp from 'sharp';
@@ -146,11 +147,35 @@ function redactUrlsInDiagnostic(raw: string): string {
   return raw.replace(/https?:\/\/[^\s"'<>()\]]+/gi, (match) => redactUrlForArtifact(match));
 }
 
-function pruneStaleSiteArtifacts(outDir: string): void {
+const MAX_HOVER_CAPTURES = 4;
+
+function hasExistingMeasureManifest(outDir: string): boolean {
+  const manifestPath = path.join(outDir, 'digest.json');
+  try {
+    const lst = fs.lstatSync(manifestPath);
+    if (!lst.isFile() || lst.isSymbolicLink()) return false;
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    return typeof raw === 'object' && raw !== null && typeof raw.url === 'string' && typeof raw.viewport === 'number' && Array.isArray(raw.hovers);
+  } catch {
+    return false;
+  }
+}
+
+function isOwnedBoundedCaptureName(name: string): boolean {
+  const desktop = /^desktop-([1-9]\d*)\.png$/.exec(name);
+  if (desktop) return Number(desktop[1]) <= MAX_DESKTOP_SLICES;
+  const phone = /^phone-([1-9]\d*)\.png$/.exec(name);
+  if (phone) return Number(phone[1]) <= MAX_MOBILE_SLICES;
+  const hover = /^hover-([1-9]\d*)-(?:rest|hover)\.png$/.exec(name);
+  if (hover) return Number(hover[1]) <= MAX_HOVER_CAPTURES;
+  return false;
+}
+
+function pruneStaleSiteArtifacts(outDir: string, keepNames: Set<string>): void {
   let entries: string[];
   try { entries = fs.readdirSync(outDir); } catch { return; }
   for (const name of entries) {
-    if (!/^(?:desktop-\d+|phone-\d+|hover-\d+-(?:rest|hover))\.png$/.test(name)) continue;
+    if (keepNames.has(name) || !isOwnedBoundedCaptureName(name)) continue;
     const p = path.join(outDir, name);
     try {
       const lst = fs.lstatSync(p);
@@ -397,28 +422,35 @@ export async function measureSiteWithAside(
     };
   }
   ensureSafeOutputDir(outDir, true);
-  pruneStaleSiteArtifacts(outDir);
+  const hadPriorManifest = hasExistingMeasureManifest(outDir);
+  const writtenNames = new Set<string>();
   const desktopSlices = desktopArts.map((a) => {
-    const p = path.join(outDir, 'desktop-' + a.index + '.png');
+    const name = 'desktop-' + a.index + '.png';
+    const p = path.join(outDir, name);
     writePrivateFile(p, a.buf);
+    writtenNames.add(name);
     return p;
   });
   const phoneSlices = phoneArts.map((a) => {
-    const p = path.join(outDir, 'phone-' + a.index + '.png');
+    const name = 'phone-' + a.index + '.png';
+    const p = path.join(outDir, name);
     writePrivateFile(p, a.buf);
+    writtenNames.add(name);
     return p;
   });
 
   const hovers: HoverCapture[] = [];
-  for (let i = 0; i < parsed.hoverMeta.length && i < 4; i++) {
+  for (let i = 0; i < parsed.hoverMeta.length && i < MAX_HOVER_CAPTURES; i++) {
     const h = parsed.hoverMeta[i];
     const ord = i + 1;
     const restBuf = parsed.artifacts.get('hover-' + h.index + '-rest');
     const hoverBuf = parsed.artifacts.get('hover-' + h.index + '-hover');
-    const restPath = restBuf ? path.join(outDir, 'hover-' + ord + '-rest.png') : null;
-    const hoverPath = hoverBuf ? path.join(outDir, 'hover-' + ord + '-hover.png') : null;
-    if (restPath && restBuf) writePrivateFile(restPath, restBuf);
-    if (hoverPath && hoverBuf) writePrivateFile(hoverPath, hoverBuf);
+    const restName = 'hover-' + ord + '-rest.png';
+    const hoverName = 'hover-' + ord + '-hover.png';
+    const restPath = restBuf ? path.join(outDir, restName) : null;
+    const hoverPath = hoverBuf ? path.join(outDir, hoverName) : null;
+    if (restPath && restBuf) { writePrivateFile(restPath, restBuf); writtenNames.add(restName); }
+    if (hoverPath && hoverBuf) { writePrivateFile(hoverPath, hoverBuf); writtenNames.add(hoverName); }
     hovers.push({
       index: ord,
       tag: sanitizePageText(h.tag, 24),
@@ -432,6 +464,7 @@ export async function measureSiteWithAside(
     });
   }
   const { digestJsonPath, digestMdPath, markdown } = finalizeDigestOutputs(outDir, parsed.digest, hovers);
+  if (hadPriorManifest) pruneStaleSiteArtifacts(outDir, writtenNames);
   return {
     ok: true, engine: 'aside', outDir, digest: parsed.digest, digestJsonPath, digestMdPath, markdown,
     consentAction: parsed.consentAction, desktopSlices, phoneSlices, hovers, warnings,
@@ -539,7 +572,9 @@ export async function measureSiteWithBrowse(
   let hovers: HoverCapture[] = [];
   const timeoutMs = validateTimeoutMs(opts.timeoutMs);
   const deadline = Date.now() + timeoutMs;
-  const browseEnv = { ...(opts.env ?? process.env), BROWSE_SESSION: '' };
+  const sessionName = 'dm-' + crypto.randomUUID().slice(0, 16);
+  const browseEnv: Record<string, string | undefined> = { ...(opts.env ?? process.env), BROWSE_SESSION: sessionName };
+  delete browseEnv.BROWSE_TAB;
   const execBrowse = deps.runBrowse ?? ((b, args, ms, env) => runProcess(b, args, ms, env));
   const remainingMs = (): number => {
     const rem = deadline - Date.now();
@@ -569,14 +604,11 @@ export async function measureSiteWithBrowse(
   };
 
   let work: string | undefined;
-  let tabId: number | undefined;
+  let sessionOpened = false;
   let consentAction: string | undefined;
   try {
     work = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-measure-browse-'));
-    const opened = (await call(['newtab', '--json'])).match(/\{[^\n]*"tabId"[^\n]*\}/)?.[0];
-    tabId = opened ? (JSON.parse(opened) as { tabId?: number }).tabId : undefined;
-    if (typeof tabId !== 'number') throw new Error('browse newtab --json returned no tabId');
-    const T = ['--tab-id', String(tabId)];
+    const T: string[] = [];
 
     const checkOrigin = () => verifyOrigin(T);
     const settleMs = clampSettleMs(opts.settleMs, 500);
@@ -590,6 +622,7 @@ export async function measureSiteWithBrowse(
     };
 
     await call(['viewport', DESKTOP_W + 'x' + DESKTOP_H, ...T]);
+    sessionOpened = true;
     await call(['goto', url, ...T]);
     await checkOrigin();
     await call(['js', 'document.fonts ? document.fonts.ready.then(() => "ok") : "ok"', ...T]).catch(() => {});
@@ -634,19 +667,23 @@ export async function measureSiteWithBrowse(
     }
 
     ensureSafeOutputDir(outDir, true);
-    pruneStaleSiteArtifacts(outDir);
+    const hadPriorManifest = hasExistingMeasureManifest(outDir);
+    const writtenNames = new Set<string>();
     for (const sf of stagedDesktop) {
       const dst = path.join(outDir, sf.name);
       writePrivateFile(dst, fs.readFileSync(sf.srcPath));
+      writtenNames.add(sf.name);
       desktopSlices.push(dst);
     }
     for (const sf of stagedPhone) {
       const dst = path.join(outDir, sf.name);
       writePrivateFile(dst, fs.readFileSync(sf.srcPath));
+      writtenNames.add(sf.name);
       phoneSlices.push(dst);
     }
     for (const sf of stagedHovers) {
       writePrivateFile(path.join(outDir, sf.name), fs.readFileSync(sf.srcPath));
+      writtenNames.add(sf.name);
     }
     hovers = hovers.map((h) => ({
       ...h,
@@ -654,6 +691,7 @@ export async function measureSiteWithBrowse(
       hoverPath: h.hoverPath ? path.join(outDir, h.hoverPath) : null,
     }));
     const { digestJsonPath, digestMdPath, markdown } = finalizeDigestOutputs(outDir, digest, hovers);
+    if (hadPriorManifest) pruneStaleSiteArtifacts(outDir, writtenNames);
     return {
       ok: true, engine: 'browse', outDir, digest, digestJsonPath, digestMdPath, markdown,
       consentAction, desktopSlices, phoneSlices, hovers, warnings,
@@ -664,8 +702,8 @@ export async function measureSiteWithBrowse(
       error: (err as Error).message,
     };
   } finally {
-    if (tabId !== undefined) {
-      await execBrowse(bin, ['closetab', String(tabId)], CLEANUP_TIMEOUT_MS, browseEnv).catch(() => {});
+    if (sessionOpened) {
+      await execBrowse(bin, ['closetab'], CLEANUP_TIMEOUT_MS, browseEnv).catch(() => {});
     }
     if (work) fs.rmSync(work, { recursive: true, force: true });
   }

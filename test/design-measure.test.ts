@@ -30,6 +30,7 @@ import {
   normalizeCssColor,
   parseAsideMeasureOutput,
   pickColors,
+  redactCssUrls,
   redactUrlForArtifact,
   renderGridImage,
   sanitizeHoverTargets,
@@ -758,7 +759,8 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(calls.some((c) => c[0] === 'hover' && c[1] === '[data-gstack-measure-hover="1"]')).toBe(true);
     expect(calls.some((c) => c[0] === 'screenshot' && c.includes('--viewport'))).toBe(true);
     expect(calls.some((c) => c[0] === 'viewport' && c[1] === 'auto')).toBe(false);
-    expect(calls.at(-1)).toEqual(['closetab', '7']);
+    expect(calls.some((c) => c[0] === 'newtab')).toBe(false);
+    expect(calls.at(-1)).toEqual(['closetab']);
   });
 
   test('Pass 1 security & reliability regressions: traversal, fence breakout, redirects, fallback, union, caps, and overwrite guards', async () => {
@@ -1152,9 +1154,10 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
       expect(fs.statSync(privCrop).mode & 0o777).toBe(0o600);
     }
 
-    // 6. Reusing an output directory prunes stale desktop/phone/hover PNGs from an earlier run
+    // 6. Reusing an owned output directory (with prior digest.json manifest) prunes stale bounded PNGs after writing replacements
     const reuseDir = path.join(tmpRoot, 'reuse-out');
     fs.mkdirSync(reuseDir, { recursive: true });
+    fs.writeFileSync(path.join(reuseDir, 'digest.json'), JSON.stringify({ url: 'https://example.org/', viewport: 1440, hovers: [] }), 'utf8');
     fs.writeFileSync(path.join(reuseDir, 'desktop-5.png'), viewportPng);
     fs.writeFileSync(path.join(reuseDir, 'phone-1.png'), mobilePng);
     fs.writeFileSync(path.join(reuseDir, 'hover-2-rest.png'), viewportPng);
@@ -1176,6 +1179,145 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(fs.existsSync(path.join(reuseDir, 'desktop-5.png'))).toBe(false);
     expect(fs.existsSync(path.join(reuseDir, 'phone-1.png'))).toBe(false);
     expect(fs.existsSync(path.join(reuseDir, 'hover-2-rest.png'))).toBe(false);
+  });
+
+  test('Pass 4 regressions: layered gradient+URL scrubbed before truncation, manifest-guarded post-write bounded pruning, BROWSE_SESSION tab isolation', async () => {
+    // 1. Layered backgroundImage with gradient + long signed URL exceeding 160 chars never leaks query/credentials/fragment
+    const signedBg = 'linear-gradient(180deg, rgba(10, 20, 30, 0.5) 0%, rgba(40, 50, 60, 0.9) 100%), url("https://user:pass@cdn.example.org/private/assets/hero-banner.png?X-Amz-Signature=SUPERSECRET1234567890&token=LEAK99#frag")';
+    const digestBuilt = buildSiteDigest({
+      title: 'Grad', url: 'https://example.org/', viewport: 1440, viewportHeight: 900, scrollHeight: 900,
+      themeColor: null, colorScheme: 'light', bodyBackground: 'rgb(255, 255, 255)', htmlBackground: null,
+      fontsLoaded: [], fontFaces: [], keyframes: [], vars: [], blindSpotRects: [],
+      media: { img: 0, svg: 0, video: 0, canvas: 0, iframe: 0 },
+      elements: [{
+        tag: 'div', visible: true, rect: { left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 },
+        ownText: '', textContent: '', interactive: false,
+        style: {
+          fontFamily: 'Inter', fontSize: '16px', lineHeight: 'normal', fontWeight: '400', letterSpacing: 'normal',
+          textTransform: 'none', fontStyle: 'normal', color: 'rgb(0,0,0)', backgroundColor: 'rgba(0,0,0,0)',
+          backgroundImage: signedBg,
+          borderTopWidth: '0px', borderTopStyle: 'none', borderTopColor: 'transparent',
+          borderRightWidth: '0px', borderRightStyle: 'none', borderRightColor: 'transparent',
+          borderBottomWidth: '0px', borderBottomStyle: 'none', borderBottomColor: 'transparent',
+          borderLeftWidth: '0px', borderLeftStyle: 'none', borderLeftColor: 'transparent',
+          borderTopLeftRadius: '0px', borderRadius: '0px', boxShadow: 'none', filter: 'none', backdropFilter: 'none',
+          paddingTop: '0px', paddingBottom: '0px', paddingLeft: '0px', paddingRight: '0px',
+          rowGap: '0px', columnGap: '0px', marginTop: '0px', marginBottom: '0px',
+          maxWidth: 'none', transitionDuration: '0s', transitionProperty: 'all', transitionTimingFunction: 'ease',
+          animationName: 'none', animationDuration: '0s', animationTimingFunction: 'ease', animationIterationCount: '1',
+        },
+      }],
+    });
+    expect(digestBuilt.gradients[0].value).toContain('url(https://cdn.example.org/private/assets/hero-banner.png)');
+    expect(digestBuilt.gradients[0].value).not.toContain('SUPERSECRET');
+    expect(digestBuilt.gradients[0].value).not.toContain('LEAK99');
+    expect(digestBuilt.gradients[0].value).not.toContain('user:pass');
+
+    // Browser script path also scrubs layered gradient+URL before 160-char truncation
+    const gradEl = {
+      tagName: 'SECTION',
+      childNodes: [],
+      textContent: '',
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 }),
+      _style: {
+        display: 'block', visibility: 'visible', opacity: '1', color: 'rgb(0,0,0)', backgroundColor: 'rgba(0,0,0,0)',
+        backgroundImage: signedBg, fontFamily: 'Inter', fontSize: '16px', fontWeight: '400', lineHeight: 'normal',
+        letterSpacing: 'normal', textTransform: 'none', fontStyle: 'normal',
+        borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px',
+        borderTopStyle: 'none', borderRightStyle: 'none', borderBottomStyle: 'none', borderLeftStyle: 'none',
+        borderTopColor: 'transparent', borderRightColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: 'transparent',
+        borderTopLeftRadius: '0px', borderRadius: '0px', boxShadow: 'none', filter: 'none', backdropFilter: 'none',
+        paddingTop: '0px', paddingBottom: '0px', paddingLeft: '0px', paddingRight: '0px',
+        rowGap: '0px', columnGap: '0px', marginTop: '0px', marginBottom: '0px', maxWidth: 'none',
+        transitionDuration: '0s', transitionProperty: 'all', transitionTimingFunction: 'ease',
+        animationName: 'none', animationDuration: '0s', animationTimingFunction: 'ease', animationIterationCount: '1',
+        colorScheme: 'light',
+      },
+    };
+    const rawBrowserJson = vm.runInNewContext(buildDigestBrowserScript(), {
+      window: { innerWidth: 1440, innerHeight: 900, scrollY: 0 },
+      location: { href: 'https://example.org/' },
+      URL,
+      getComputedStyle: (el: { _style?: Record<string, string> }) => el?._style ?? { display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(255,255,255)', colorScheme: 'light' },
+      document: {
+        title: 'GradBrowser',
+        body: { _style: { backgroundColor: 'rgb(255,255,255)' }, querySelectorAll: () => [gradEl] },
+        documentElement: { scrollHeight: 900, _style: { backgroundColor: 'rgb(255,255,255)', colorScheme: 'light' } },
+        styleSheets: [],
+        fonts: [],
+        images: [],
+        querySelector: () => null,
+        querySelectorAll: (sel: string) => (sel === '*' ? [gradEl] : []),
+      },
+    }) as string;
+    const parsedBrowser = sanitizeSiteDigest(JSON.parse(rawBrowserJson) as unknown);
+    expect(parsedBrowser.gradients[0].value).toContain('url(https://cdn.example.org/private/assets/hero-banner.png)');
+    expect(parsedBrowser.gradients[0].value).not.toContain('SUPERSECRET');
+    expect(parsedBrowser.gradients[0].value).not.toContain('LEAK99');
+    expect(parsedBrowser.gradients[0].value).not.toContain('user:pass');
+
+    // Truncated unclosed url(...) is also redacted by redactCssUrls
+    const unclosed = 'linear-gradient(0deg,#000,#111), url("https://user:pass@cdn.example.org/img.png?sig=TRUNCATEDSECRET';
+    const unclosedRedacted = redactCssUrls(unclosed, 160);
+    expect(unclosedRedacted).toContain('url(https://cdn.example.org/img.png)');
+    expect(unclosedRedacted).not.toContain('TRUNCATEDSECRET');
+    expect(unclosedRedacted).not.toContain('user:pass');
+
+    // 2. Unowned directory (no prior digest.json) preserves desktop-5.png and desktop-2026.png; owned directory preserves out-of-range desktop-2026.png
+    const unownedDir = path.join(tmpRoot, 'unowned-out');
+    fs.mkdirSync(unownedDir, { recursive: true });
+    fs.writeFileSync(path.join(unownedDir, 'desktop-5.png'), viewportPng);
+    fs.writeFileSync(path.join(unownedDir, 'desktop-2026.png'), viewportPng);
+    const makeBrowseStub = (seenEnvs?: Array<Record<string, string | undefined>>, seenArgs?: string[][]) => async (
+      _bin: string,
+      args: string[],
+      _ms: number,
+      env?: Record<string, string | undefined>,
+    ) => {
+      seenArgs?.push(args);
+      seenEnvs?.push({ BROWSE_SESSION: env?.BROWSE_SESSION, BROWSE_TAB: env?.BROWSE_TAB });
+      if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.org/\n', stderr: '' };
+      if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+      if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+      if (args[0] === 'eval' && args.includes('--out')) {
+        fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Safe', url: 'https://example.org/' }), 'utf8');
+        return { code: 0, stdout: 'ok', stderr: '' };
+      }
+      return { code: 0, stdout: 'ok', stderr: '' };
+    };
+    const unownedRes = await measureSite('https://example.org', unownedDir, { settleMs: 0, mobile: false, hover: false, engine: 'browse', browseBin: '/fake/browse' }, {
+      runBrowse: makeBrowseStub(),
+    });
+    expect(unownedRes.ok).toBe(true);
+    expect(fs.existsSync(path.join(unownedDir, 'desktop-5.png'))).toBe(true);
+    expect(fs.existsSync(path.join(unownedDir, 'desktop-2026.png'))).toBe(true);
+
+    // Second run on the now-owned directory prunes bounded desktop-5.png but STILL preserves out-of-range desktop-2026.png
+    const seenEnvs: Array<Record<string, string | undefined>> = [];
+    const seenArgs: string[][] = [];
+    const ownedRes = await measureSite('https://example.org', unownedDir, {
+      settleMs: 0, mobile: false, hover: false, engine: 'browse', browseBin: '/fake/browse',
+      env: { ...process.env, BROWSE_TAB: '99' },
+    }, {
+      runBrowse: makeBrowseStub(seenEnvs, seenArgs),
+    });
+    expect(ownedRes.ok).toBe(true);
+    expect(fs.existsSync(path.join(unownedDir, 'desktop-1.png'))).toBe(true);
+    expect(fs.existsSync(path.join(unownedDir, 'desktop-5.png'))).toBe(false);
+    expect(fs.existsSync(path.join(unownedDir, 'desktop-2026.png'))).toBe(true);
+
+    // 3. Unique BROWSE_SESSION tab isolation: consistent dm-* session, BROWSE_TAB stripped, no unscoped newtab or --tab-id, closed via closetab
+    expect(seenEnvs.length).toBeGreaterThan(2);
+    const sid = seenEnvs[0].BROWSE_SESSION;
+    expect(sid).toMatch(/^dm-[0-9a-f-]{16}$/);
+    for (const e of seenEnvs) {
+      expect(e.BROWSE_SESSION).toBe(sid);
+      expect(e.BROWSE_TAB).toBeUndefined();
+    }
+    expect(seenArgs.some((a) => a[0] === 'newtab')).toBe(false);
+    expect(seenArgs.some((a) => a.includes('--tab-id'))).toBe(false);
+    expect(seenArgs.at(-1)).toEqual(['closetab']);
   });
 });
 

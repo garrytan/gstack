@@ -333,13 +333,17 @@ export function countDistinctNonGrayColors(keys: Iterable<string>): number {
   return nonGray.size;
 }
 
-/** Strip query/fragment secrets from any CSS url(...) tokens and sanitize the string. */
+/** Strip credentials, query/fragment secrets, and data URIs from CSS url(...) tokens (including truncated unclosed url(...). */
 export function redactCssUrls(raw: string, maxLen: number): string {
-  const scrubbed = raw.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (_m, _q, u: string) => {
+  const redactToken = (u: string): string => {
     const trimmed = u.trim();
-    if (/^data:/i.test(trimmed)) return 'url(data-uri)';
-    return 'url(' + trimmed.split(/[?#]/)[0] + ')';
-  });
+    if (/^data:/i.test(trimmed)) return 'data-uri';
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return redactUrlForArtifact(trimmed);
+    return trimmed.split(/[?#]/)[0];
+  };
+  const scrubbed = raw
+    .replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (_m, _q, u: string) => 'url(' + redactToken(u) + ')')
+    .replace(/url\(\s*(['"]?)([^)'"]+)$/gi, (_m, _q, u: string) => 'url(' + redactToken(u) + ')');
   return sanitizePageText(scrubbed, maxLen);
 }
 
@@ -403,7 +407,7 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     }
     const area = (Math.min(el.rect.width, vw) * Math.min(el.rect.height, 4000)) / 1000;
     addTally(fill, normalizeCssColor(cs.backgroundColor), area);
-    if (cs.backgroundImage && cs.backgroundImage.includes('gradient')) addTally(grads, sanitizePageText(cs.backgroundImage, 160), 1);
+    if (cs.backgroundImage && cs.backgroundImage.includes('gradient')) addTally(grads, redactCssUrls(cs.backgroundImage, 160), 1);
     const borders: [string, string, string][] = [
       [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor],
       [cs.borderRightWidth, cs.borderRightStyle, cs.borderRightColor],
