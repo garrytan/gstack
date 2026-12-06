@@ -187,7 +187,33 @@ at least one, so `expected` is 1 or more and the summarizer is shown to find it.
 
 A `frozen: YYYY-MM-DD` line before 2026-11-15 keeps the rules it was frozen under
 (`result_checks=exempt`); one before 2026-11-21 skips item 3 (`loop_checks=exempt`)
-and keeps the models it named.
+and keeps the models it named; one before 2026-12-09 keeps the gate-integrity
+checks below warning-only.
+
+**Gate integrity preflight (`selftest`, `aa-noise`, and opt-in `verify-grader`).**
+Before paid spend on a counted run ($500+ paid, enforced from 2026-12-09 onward;
+plans frozen earlier warn only), prove the grader distinguishes controls and the
+harness noise sits below MDD, then cite both receipts in `## Stage 0` (`selftest:`
+and `aa-noise:`):
+
+```bash
+~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "<cmd {fixture}>" --pass <gold> --broken <bad> --out selftest.json
+~/.claude/skills/gstack/bin/gstack-eval-plan aa-noise --mode sessions --input <aa.json> --mdd <mdd> --out aa-noise.json
+~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --materialize --root <dir> --files <glob,...> --out <ro-dir> --lock grader.lock.json
+~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --lock grader.lock.json
+```
+
+- `selftest` runs keyless on isolated temp copies with process-group timeout cleanup
+  (exit 0 pass, 1 `EVAL_SELFTEST_FAILED`, 3 `EVAL_SELFTEST_INCONCLUSIVE` on crash,
+  timeout or partial output — a crash never counts as catching a broken fixture).
+- `aa-noise` separates `--mode microbenchmark` (interleaved latency pairs) from
+  `--mode sessions` (independent repeated same-arm session scores vs MDD; refuses
+  fixed-output reshuffling or duplicate session IDs as exit 3 `EVAL_AA_INCONCLUSIVE`;
+  false win or `noise_floor >= mdd` exits 1 `EVAL_AA_FAILED`).
+- `verify-grader --materialize` is opt-in for autonomous hill-climbing loops: it
+  locks grader files by SHA-256 into a read-only (`0444`/`0555`) snapshot and verifies
+  it before scoring without reading the mutable workspace (`EVAL_GRADER_TAMPERED` /
+  `EVAL_GRADER_LOCK_INVALID`).
 
 ### Step 1b: Arms and their price
 

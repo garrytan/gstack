@@ -446,6 +446,12 @@ gstack_result_anchor() {
     EVAL_STAGE0_UNPROVEN) printf '%s' 'eval-stage0-unproven' ;;
     EVAL_QUICK_LOOK_NO_NUMBER) printf '%s' 'eval-quick-look-no-number' ;;
     EVAL_ARM_DUPLICATE) printf '%s' 'eval-arm-duplicate' ;;
+    EVAL_SELFTEST_FAILED) printf '%s' 'eval-selftest-failed' ;;
+    EVAL_SELFTEST_INCONCLUSIVE) printf '%s' 'eval-selftest-inconclusive' ;;
+    EVAL_AA_FAILED) printf '%s' 'eval-aa-failed' ;;
+    EVAL_AA_INCONCLUSIVE) printf '%s' 'eval-aa-inconclusive' ;;
+    EVAL_GRADER_TAMPERED) printf '%s' 'eval-grader-tampered' ;;
+    EVAL_GRADER_LOCK_INVALID) printf '%s' 'eval-grader-lock-invalid' ;;
     OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'office-hours-probe-refused' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'tasks-supersede-refused' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'reality-receipt-unresolved' ;;
@@ -900,6 +906,12 @@ gstack_result_doc() {
     EVAL_STAGE0_UNPROVEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_QUICK_LOOK_NO_NUMBER) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_ARM_DUPLICATE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_SELFTEST_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_SELFTEST_INCONCLUSIVE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_AA_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_AA_INCONCLUSIVE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_GRADER_TAMPERED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    EVAL_GRADER_LOCK_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     OFFICE_HOURS_PROBE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     TASKS_SUPERSEDE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REALITY_RECEIPT_UNRESOLVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
