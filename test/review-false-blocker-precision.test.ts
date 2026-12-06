@@ -976,6 +976,23 @@ describe('diff-triggered focused specialist selection', () => {
     expect(lockModuleSmall.highRiskTriggers).toContain('money/gate/concurrency');
     expect(lockModuleSmall.edgeCaseAuditMode).toBe('subagent');
 
+    for (const gatePath of [
+      'bin/gstack-pregate',
+      'lib/pregate/carry.ts',
+      'bin/gstack-ship-queue',
+      'bin/gstack-ship-merge',
+      'lib/ship-receipt.ts',
+      'careful/bin/check-careful.sh',
+      'freeze/bin/check-freeze.sh',
+      'lib/outside-consent.ts',
+    ]) {
+      const gateSmall = selectDiffTriggeredSpecialists({ changedPaths: [gatePath], diffLines: 80 });
+      expect(gateSmall.smallLowRisk, gatePath).toBe(false);
+      expect(gateSmall.highRiskTriggers, gatePath).toContain('money/gate/concurrency');
+      expect(gateSmall.edgeCaseAuditMode, gatePath).toBe('subagent');
+      expect(gateSmall.selected.map((s) => s.name), gatePath).toContain('testing');
+    }
+
     const boundary100 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],
       diffLines: 100,

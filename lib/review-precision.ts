@@ -847,7 +847,7 @@ const STATE_MACHINE_PATH =
 const LOCKFILE_PATH =
   /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|flake\.lock)$/i;
 const MONEY_GATE_CONCURRENCY_PATH =
-  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|gate|gates|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/)lock(?:s|ing|er)?\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)$/i;
+  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt)|careful|freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/)lock(?:s|ing|er)?\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)$/i;
 
 const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
   security: 'review/specialists/security.md',

@@ -1135,7 +1135,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     expect(missingInline.missing).toContain('edge-case-audit');
 
     // 3. Rejected on high-risk path (billing, auth, lock module, migration, api, perf)
-    for (const highRiskPath of ['src/billing/charge.ts', 'src/auth/token.ts', 'src/lock.ts', 'db/migrations/001.sql', 'src/routes/users.ts', 'src/cache/pool.ts']) {
+    for (const highRiskPath of ['src/billing/charge.ts', 'src/auth/token.ts', 'src/lock.ts', 'bin/gstack-pregate', 'lib/ship-receipt.ts', 'careful/bin/check-careful.sh', 'lib/outside-consent.ts', 'db/migrations/001.sql', 'src/routes/users.ts', 'src/cache/pool.ts']) {
       const r = checkRealReview([
         user('check my diff'),
         tool('s1', 'Skill', { skill: 'review' }),

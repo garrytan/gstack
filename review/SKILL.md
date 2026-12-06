@@ -80,7 +80,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # Pre-Landing PR Review
 
-Load sections/refs on trigger; stripped bundles skip missing helpers.
+Load on trigger; stripped bundles skip missing helpers.
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -101,8 +101,8 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## Step 1: Check branch
 1. On base with no diff: print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (no `.git/`: skip).
-2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is non-empty: continue, report `Base coverage: stale at <revision>`; skip fetch offline.
-3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (pass `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 & log in 5.8.
+2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`. Offline: skip fetch.
+3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (add `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, apply Steps 4–5 & log 5.8.
 
 ## Step 1.5: Scope Drift Detection
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
@@ -121,13 +121,13 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** breaks tests/prod or loses data/secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard skip, leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** would fail a test, break production, or lose data or secrets — on-disk `path:line` + trigger + mechanism (wrong return/state, crash, race, auth/guard skip, leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
 - **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactors, docs, extra tests, speculative hardening. `NO FINDINGS` is fine.
-- **One root cause = one finding:** merge duplicates at max severity (`primary:line (also: sec:line)`).
+- **One root cause = one finding:** dedup at max severity (`primary:line (also: sec:line)`).
 
-**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line`. 2. On-disk verbatim quote. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
+**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line`. 2. Disk verbatim quote. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
 **Never `CRITICAL`:** "consider adding", hypothetical "what if", style nits, unreached nulls, unanchored claims, duplicates.
 **Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
 **Focused Specialists:** `review-army.md` (`<100L` low-risk: inline, 0 subagents; `<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
@@ -139,7 +139,7 @@ Classify symmetrically (Pass 1 & Pass 2):
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop bad premises, merge dupes. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if 0 or stripped).
+**Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop weak premises, dedup. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if 0/stripped).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 
