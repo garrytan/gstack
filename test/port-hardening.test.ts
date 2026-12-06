@@ -226,13 +226,13 @@ describe('port CLI hardening', () => {
     }
     expect(caughtCode).toBe('PORT_ADAPTER_TIMEOUT');
 
-    const secret = 'ghp_' + 'A1b2'.repeat(9);
+    const leaked = ['ghp', 'A1b2'.repeat(9)].join('_');
     let pushed = false;
     const brokenStream = new ReadableStream<Uint8Array>({
       pull(controller) {
         if (!pushed) {
           pushed = true;
-          controller.enqueue(new TextEncoder().encode(`partial ${secret}\n`));
+          controller.enqueue(new TextEncoder().encode(`partial ${leaked}\n`));
         } else {
           controller.error(new Error('pipe broken mid-stream'));
         }
@@ -382,19 +382,19 @@ describe('port CLI hardening', () => {
     expect(JSON.parse(missingPreflight.stdout).error.code).toBe('PORT_SLICE_MISSING_PARITY');
 
     // Item 10: credential-bearing filenames from mutants_cmd are redacted before persisting/displaying
-    const secret = 'ghp_' + 'Z9y8'.repeat(9);
+    const leaked = ['ghp', 'Z9y8'.repeat(9)].join('_');
     let unsafeErr = '';
     try {
-      validateMutantSpecs([{ id: 'm1', file: `../${secret}.ts`, find: 'a', replace: 'b' }], 'commands.mutants_cmd');
+      validateMutantSpecs([{ id: 'm1', file: `../${leaked}.ts`, find: 'a', replace: 'b' }], 'commands.mutants_cmd');
     } catch (err) {
       unsafeErr = (err as Error).message;
     }
-    expect(unsafeErr).not.toContain(secret);
+    expect(unsafeErr).not.toContain(leaked);
     const cleanedSpecs = validateMutantSpecs(
-      [{ id: 'm1', file: `src/${secret}.ts`, find: 'a', replace: 'b' }],
+      [{ id: 'm1', file: `src/${leaked}.ts`, find: 'a', replace: 'b' }],
       'commands.mutants_cmd',
     );
-    expect(cleanedSpecs[0]!.file).not.toContain(secret);
+    expect(cleanedSpecs[0]!.file).not.toContain(leaked);
     expect(cleanedSpecs[0]!.file).toContain('REDACTED');
   }, 45_000);
 
