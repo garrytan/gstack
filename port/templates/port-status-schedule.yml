@@ -1,0 +1,69 @@
+# Copy to .github/workflows/port-status-schedule.yml
+# Scheduled base-to-trunk drift and slice-landing check on free Ubuntu runners.
+name: Port Status Schedule
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-status-schedule-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  port-status:
+    name: Port drift & landing status
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base and trunk branches
+        id: refs
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          CFG_BASE=$(node -e 'const fs=require("fs"); if(fs.existsSync(".gstack/port.json")) console.log(JSON.parse(fs.readFileSync(".gstack/port.json","utf8")).base_branch || "")')
+          BASE_BRANCH="${CFG_BASE:-${DEFAULT_BRANCH}}"
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+          TRUNK_BRANCH=$(node -e 'const fs=require("fs"); if(fs.existsSync(".gstack/port.json")) console.log(JSON.parse(fs.readFileSync(".gstack/port.json","utf8")).trunk_branch || "")')
+          if [ -n "${TRUNK_BRANCH}" ]; then
+            git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${TRUNK_BRANCH}:refs/remotes/origin/${TRUNK_BRANCH}"
+          fi
+          printf 'base=%s\n' "${BASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          printf 'trunk=%s\n' "${TRUNK_BRANCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Run gstack-port status
+        env:
+          BASE_BRANCH: ${{ steps.refs.outputs.base }}
+          TRUNK_BRANCH: ${{ steps.refs.outputs.trunk }}
+        run: |
+          TRUNK_ARGS=()
+          if [ -n "${TRUNK_BRANCH}" ]; then
+            TRUNK_ARGS=(--trunk "origin/${TRUNK_BRANCH}")
+          fi
+          "$RUNNER_TEMP/gstack/bin/gstack-port" status \
+            --ci \
+            --base "origin/${BASE_BRANCH}" \
+            "${TRUNK_ARGS[@]}" \
+            --public-safe

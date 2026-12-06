@@ -1,0 +1,117 @@
+# Copy to .github/workflows/port-slice-pr.yml
+# Two-job CI trust boundary for /port slice PRs:
+#   1. slice-static (pull_request_target): read-only, zero secrets, checks out BASE only
+#      and validates PR slice size, strict rules, and config using base-owned .gstack/port.json.
+#      Protect .github/workflows/port-* and .gstack/** via CODEOWNERS / branch rulesets.
+#   2. slice-parity (pull_request): unprivileged, read-only, zero secrets, executes
+#      candidate parity tests in a clean detached worktree at the exact submitted PR head.
+name: Port Slice PR Gate
+
+on:
+  pull_request_target:
+    # Replace 'main' with your .gstack/port.json base_branch so PRs targeting trunk are not gated here.
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-slice-pr-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  slice-static:
+    name: Static slice cap & strict check (base-trusted)
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout base branch only (never execute PR code here)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR head commit as data only
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Run static check-slice (zero repo commands)
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
+            --ci \
+            --base "origin/${PR_BASE_REF}" \
+            --head "${PR_HEAD_SHA}" \
+            --public-safe
+
+  slice-parity:
+    name: Candidate slice parity execution (unprivileged)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head (full history, no credentials persisted)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base branch
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Execute required slice parity tests
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
+            --ci \
+            --base "origin/${PR_BASE_REF}" \
+            --head "${PR_HEAD_SHA}" \
+            --run-parity \
+            --allow-repo-commands \
+            --public-safe

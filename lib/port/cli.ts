@@ -1,0 +1,614 @@
+import {
+  getGstackVersion,
+  getPortJsonSchema,
+  initPortConfig,
+  loadPortConfig,
+} from './config';
+import { runAudit } from './audit';
+import { runCheckSlice } from './check-slice';
+import { resolveRepoRoot } from './git';
+import { runPlan } from './plan';
+import {
+  buildPortJsonError,
+  formatErrorFooter,
+  formatFooter,
+  formatJsonEnvelope,
+  formatRedactedResultLine,
+  isPortError,
+  renderAuditText,
+  renderCheckSliceText,
+  renderInitConfigText,
+  renderPlanText,
+  renderStatusText,
+  renderSyncText,
+  sanitizeText,
+  writeRedactedPortErrorLog,
+} from './report';
+import { runStatus } from './status';
+import { runSync } from './sync';
+import {
+  PortError,
+  type LineCountMode,
+  type LoadedPortConfig,
+  type PortCommandName,
+  type PortRefs,
+  type PortTrustMode,
+} from './types';
+
+interface ParsedArgs {
+  command: string;
+  root?: string;
+  base?: string;
+  trunk?: string;
+  head?: string;
+  overrideBase: boolean;
+  ci: boolean;
+  trust?: PortTrustMode;
+  configPath?: string;
+  json: boolean;
+  publicSafe: boolean;
+  allowRepoCommands: boolean;
+  dryRun: boolean;
+  push: boolean;
+  remote?: string;
+  materializeConflicts: boolean;
+  runParity: boolean;
+  parityFiles: string[];
+  receipt?: string;
+  cap?: number;
+  lineCountMode?: LineCountMode;
+  maxOutputBytes?: number;
+  writePath?: string;
+  detect: boolean;
+  force: boolean;
+  portPaths: string[];
+  kind?: string;
+  now?: string;
+  openPrsFile?: string;
+  openSource?: 'auto' | 'local_branches' | 'none';
+  strictWarnings: boolean;
+  mutantsFile?: string;
+  mutants: string[];
+  list: boolean;
+  cleanup: boolean;
+  order?: 'forward' | 'reverse';
+  resume?: string | true;
+  help: boolean;
+  version: boolean;
+}
+
+const HELP_TEXT = `Usage: gstack-port <command> [options]
+
+PR 1 Commands:
+  init-config [--detect] [--base <ref>] [--trunk <ref>] [--port-path <glob>] [--force]
+  schema [--kind config|mutants|member-map|envelope|plan|status|check-slice|sync|audit]
+  plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
+  check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
+  status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--strict-warnings]
+  sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
+  audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
+
+PR 2 Commands (not shipped yet; exits 2 PORT_COMMAND_UNAVAILABLE):
+  parity, gaps
+
+Global options:
+  --root <dir>             Target git repository root (default: cwd)
+  --ci                     Enforce CI mode (base-branch config only)
+  --trust base|worktree    Explicit config trust mode (worktree refused in CI)
+  --config <path>          Local config path override (refused in CI)
+  --override-base          Allow --base differing from config.base_branch
+  --max-output-bytes <n>   Bounded adapter capture cap (1024..134217728)
+  --json                   Emit single versioned JSON envelope on stdout
+  --public-safe            Strip local paths and escape mentions/HTML
+  --version, --help        Show version or help
+`;
+
+function parseIntFlag(flag: string, value: string | undefined): number {
+  if (!value || !/^\d+$/.test(value)) {
+    throw new PortError('PORT_USAGE', `${flag} requires a positive integer value`);
+  }
+  return Number.parseInt(value, 10);
+}
+
+function parseCliArgs(argv: readonly string[]): ParsedArgs {
+  const out: ParsedArgs = {
+    command: '',
+    overrideBase: false,
+    ci: false,
+    json: false,
+    publicSafe: false,
+    allowRepoCommands: false,
+    dryRun: false,
+    push: false,
+    materializeConflicts: false,
+    runParity: false,
+    parityFiles: [],
+    detect: false,
+    force: false,
+    portPaths: [],
+    strictWarnings: false,
+    mutants: [],
+    list: false,
+    cleanup: false,
+    help: false,
+    version: false,
+  };
+
+  let i = 0;
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (!arg.startsWith('-') && !out.command) {
+      out.command = arg;
+      i++;
+      continue;
+    }
+    const next = () => {
+      if (i + 1 >= argv.length) throw new PortError('PORT_USAGE', `${arg} requires a value`);
+      i++;
+      return argv[i]!;
+    };
+    switch (arg) {
+      case '-h':
+      case '--help': out.help = true; break;
+      case '-v':
+      case '--version': out.version = true; break;
+      case '--root': out.root = next(); break;
+      case '--base': out.base = next(); break;
+      case '--trunk': out.trunk = next(); break;
+      case '--head': out.head = next(); break;
+      case '--override-base': out.overrideBase = true; break;
+      case '--ci': out.ci = true; break;
+      case '--trust': {
+        const v = next();
+        if (v !== 'base' && v !== 'worktree') throw new PortError('PORT_USAGE', '--trust must be "base" or "worktree"');
+        out.trust = v;
+        break;
+      }
+      case '--config': out.configPath = next(); break;
+      case '--json': out.json = true; break;
+      case '--public-safe': out.publicSafe = true; break;
+      case '--allow-repo-commands': out.allowRepoCommands = true; break;
+      case '--dry-run': out.dryRun = true; break;
+      case '--push': out.push = true; break;
+      case '--remote': out.remote = next(); break;
+      case '--materialize-conflicts': out.materializeConflicts = true; break;
+      case '--run-parity': out.runParity = true; break;
+      case '--parity-files': out.parityFiles.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
+      case '--receipt': out.receipt = next(); break;
+      case '--cap': out.cap = parseIntFlag(arg, next()); break;
+      case '--line-count-mode': {
+        const v = next();
+        if (v !== 'changed' && v !== 'added') throw new PortError('PORT_USAGE', '--line-count-mode must be "changed" or "added"');
+        out.lineCountMode = v;
+        break;
+      }
+      case '--max-output-bytes': out.maxOutputBytes = parseIntFlag(arg, next()); break;
+      case '--write': out.writePath = next(); break;
+      case '--detect': out.detect = true; break;
+      case '--force': out.force = true; break;
+      case '--port-path': out.portPaths.push(next()); break;
+      case '--kind': out.kind = next(); break;
+      case '--now': out.now = next(); break;
+      case '--open-prs-file': out.openPrsFile = next(); break;
+      case '--open-source': {
+        const v = next();
+        if (v !== 'auto' && v !== 'local_branches' && v !== 'none') {
+          throw new PortError('PORT_USAGE', '--open-source must be auto, local_branches, or none');
+        }
+        out.openSource = v;
+        break;
+      }
+      case '--strict-warnings': out.strictWarnings = true; break;
+      case '--mutants-file': out.mutantsFile = next(); break;
+      case '--mutant': out.mutants.push(next()); break;
+      case '--list': out.list = true; break;
+      case '--cleanup': out.cleanup = true; break;
+      case '--order': {
+        const v = next();
+        if (v !== 'forward' && v !== 'reverse') throw new PortError('PORT_USAGE', '--order must be forward or reverse');
+        out.order = v;
+        break;
+      }
+      case '--resume': {
+        const peek = argv[i + 1];
+        if (peek && !peek.startsWith('-')) {
+          out.resume = next();
+        } else {
+          out.resume = true;
+        }
+        break;
+      }
+      default:
+        throw new PortError('PORT_USAGE', `unknown argument: ${arg}`);
+    }
+    i++;
+  }
+  return out;
+}
+
+function refsFromLoaded(loaded?: LoadedPortConfig): PortRefs {
+  if (!loaded) {
+    return { base: null, base_sha: null, trunk: null, trunk_sha: null, shallow: false };
+  }
+  return {
+    base: loaded.baseRef,
+    base_sha: loaded.baseSha,
+    trunk: loaded.trunkRef,
+    trunk_sha: loaded.trunkSha,
+    shallow: loaded.shallow,
+  };
+}
+
+function emitSuccess(opts: {
+  args: ParsedArgs;
+  command: PortCommandName;
+  status: string;
+  configSource: string;
+  trust: PortTrustMode;
+  refs: PortRefs;
+  warnings: string[];
+  result: unknown;
+  textBody: string;
+  footerExtras?: Record<string, string | number | boolean | null | undefined>;
+  repoRoot?: string;
+}): number {
+  const sanOpts = { publicSafe: opts.args.publicSafe, repoRoot: opts.repoRoot };
+  for (const w of opts.warnings) {
+    process.stderr.write(`warning: ${sanitizeText(w, sanOpts)}\n`);
+  }
+  if (opts.args.json) {
+    process.stdout.write(
+      formatJsonEnvelope(
+        {
+          schema_version: 1,
+          command: opts.command,
+          ok: true,
+          exit_code: 0,
+          config_source: opts.configSource,
+          trust: opts.trust,
+          refs: opts.refs,
+          ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          result: opts.result,
+        },
+        sanOpts,
+      ),
+    );
+  } else {
+    if (opts.textBody) process.stdout.write(opts.textBody + '\n');
+    process.stdout.write(
+      formatFooter({
+        command: opts.command,
+        status: opts.status,
+        extras: opts.footerExtras,
+        configSource: opts.configSource,
+        trust: opts.trust,
+        refs: opts.refs,
+        sanOpts,
+      }) + '\n',
+    );
+  }
+  return 0;
+}
+
+function emitPortError(opts: {
+  args: ParsedArgs;
+  command: PortCommandName;
+  err: PortError;
+  configSource: string;
+  trust: PortTrustMode;
+  refs: PortRefs;
+  warnings: string[];
+  repoRoot?: string;
+  renderGateText?: (gate: unknown) => string;
+}): number {
+  const sanOpts = { publicSafe: opts.args.publicSafe, repoRoot: opts.repoRoot, fixOverride: opts.err.fixOverride };
+  for (const w of opts.warnings) {
+    process.stderr.write(`warning: ${sanitizeText(w, sanOpts)}\n`);
+  }
+  process.stderr.write(formatRedactedResultLine(opts.command, opts.err.code, opts.err.detail, sanOpts) + '\n');
+
+  if (opts.args.json) {
+    process.stdout.write(
+      formatJsonEnvelope(
+        {
+          schema_version: 1,
+          command: opts.command,
+          ok: false,
+          exit_code: opts.err.exitCode,
+          config_source: opts.configSource,
+          trust: opts.trust,
+          refs: opts.refs,
+          ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(opts.err.gateResult !== undefined ? { result: opts.err.gateResult } : {}),
+          error: buildPortJsonError(opts.err.code, opts.err.detail, sanOpts),
+        },
+        sanOpts,
+      ),
+    );
+  } else {
+    if (opts.err.gateResult !== undefined && opts.renderGateText) {
+      process.stdout.write(opts.renderGateText(opts.err.gateResult) + '\n');
+    }
+    process.stdout.write(
+      formatErrorFooter({
+        command: opts.command,
+        code: opts.err.code,
+        exitCode: opts.err.exitCode,
+        configSource: opts.configSource,
+        trust: opts.trust,
+        refs: opts.refs,
+        sanOpts,
+      }) + '\n',
+    );
+  }
+  return opts.err.exitCode;
+}
+
+function checkSkippedNotInBase(loaded: LoadedPortConfig, args: ParsedArgs, cmd: PortCommandName): string | null {
+  if (loaded.trust !== 'base' || !loaded.effectiveCi) return null;
+  if (cmd === 'audit' && !args.cleanup && !loaded.config.audit?.mutants_file && !loaded.config.commands?.mutants_cmd) {
+    return 'audit.mutants_file / commands.mutants_cmd is not configured in base .gstack/port.json yet';
+  }
+  if (cmd === 'sync' && !args.dryRun && (!loaded.config.arms || !loaded.config.commands?.parity_test_cmd)) {
+    return 'arms / commands.parity_test_cmd is not configured in base .gstack/port.json yet';
+  }
+  return null;
+}
+
+async function dispatchLoadedCommand(
+  command: PortCommandName,
+  args: ParsedArgs,
+  repoRoot: string,
+  loaded: LoadedPortConfig,
+  sanOpts: { publicSafe: boolean; repoRoot: string },
+): Promise<number> {
+  if (command === 'plan') {
+    const res = await runPlan({
+      repoRoot, loaded, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
+      allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+      writePath: args.writePath, publicSafe: args.publicSafe,
+    });
+    return emitSuccess({
+      args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: loaded.warnings, result: res, textBody: renderPlanText(res, sanOpts),
+      footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order }, repoRoot,
+    });
+  }
+  if (command === 'check-slice') {
+    const res = await runCheckSlice({
+      repoRoot, loaded, headRef: args.head, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
+      runParity: args.runParity, parityFilesOverride: args.parityFiles, allowRepoCommands: args.allowRepoCommands,
+      receiptPath: args.receipt, maxOutputBytesOverride: args.maxOutputBytes,
+    });
+    return emitSuccess({
+      args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: loaded.warnings, result: res, textBody: renderCheckSliceText(res, sanOpts),
+      footerExtras: { lines: res.source_lines, cap: res.cap_source_lines, parity: res.parity_executed ? 'executed' : 'static' }, repoRoot,
+    });
+  }
+  if (command === 'status') {
+    const res = runStatus({
+      repoRoot, loaded, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings,
+    });
+    return emitSuccess({
+      args, command, status: res.overall_status, configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: loaded.warnings, result: res, textBody: renderStatusText(res, sanOpts),
+      footerExtras: { base_ahead: res.base_ahead, lag_h: res.sync_lag_hours, unlanded: res.unlanded_slices, open_source: res.open_source, ref_freshness: res.ref_freshness }, repoRoot,
+    });
+  }
+  if (command === 'sync') {
+    const res = await runSync({
+      repoRoot, loaded, dryRun: args.dryRun, allowRepoCommands: args.allowRepoCommands, push: args.push,
+      remote: args.remote, materializeConflicts: args.materializeConflicts, maxOutputBytesOverride: args.maxOutputBytes,
+    });
+    return emitSuccess({
+      args, command, status: res.already_up_to_date ? 'up_to_date' : res.dry_run ? 'dry_run_ok' : 'ok',
+      configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: loaded.warnings, result: res, textBody: renderSyncText(res, sanOpts),
+      footerExtras: { candidate: res.candidate_sha ? res.candidate_sha.slice(0, 12) : 'none', local: res.local_ref_state, remote: res.remote_ref_state, push: res.push, new_gaps: res.new_gaps }, repoRoot,
+    });
+  }
+  const res = await runAudit({
+    repoRoot, loaded, headRef: args.head, mutantsFileOverride: args.mutantsFile, mutantIds: args.mutants,
+    listOnly: args.list, cleanupOnly: args.cleanup, order: args.order, resume: args.resume,
+    allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+  });
+  return emitSuccess({
+    args, command, status: res.mode === 'run' ? 'ok' : res.mode, configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+    warnings: loaded.warnings, result: res, textBody: renderAuditText(res, sanOpts),
+    footerExtras: res.mode === 'run' ? { caught: res.caught, reachable: res.reachable, total: res.total, order: res.order } : undefined, repoRoot,
+  });
+}
+
+function handleStaticSubcommand(command: PortCommandName, args: ParsedArgs): number | null {
+  if (command === 'parity' || command === 'gaps') {
+    const hint = command === 'parity'
+      ? 'parity oracle ships in PR 2; in PR 1 use check-slice --run-parity or run /gstack-upgrade once available'
+      : 'base-branch gap ratchet ships in PR 2; in PR 1 use sync with commands.gap_cmd or run /gstack-upgrade once available';
+    return emitPortError({
+      args, command, err: new PortError('PORT_COMMAND_UNAVAILABLE', hint),
+      configSource: 'none', trust: 'base', refs: refsFromLoaded(), warnings: [],
+    });
+  }
+  if (command === 'schema') {
+    try {
+      const schema = getPortJsonSchema(args.kind ?? 'config');
+      process.stdout.write(JSON.stringify(schema, null, 2) + '\n');
+      return 0;
+    } catch (err) {
+      const pe = isPortError(err) ? err : new PortError('PORT_USAGE', (err as Error).message);
+      return emitPortError({ args, command, err: pe, configSource: 'none', trust: 'base', refs: refsFromLoaded(), warnings: [] });
+    }
+  }
+  return null;
+}
+
+function handleCliError(
+  err: unknown,
+  ctx: {
+    args: ParsedArgs;
+    command: PortCommandName;
+    loaded?: LoadedPortConfig;
+    repoRoot?: string;
+    cwd: string;
+    renderGateText: (gate: unknown) => string;
+  },
+): number {
+  if (isPortError(err)) {
+    return emitPortError({
+      args: ctx.args, command: ctx.command, err,
+      configSource: ctx.loaded?.configSource ?? 'none',
+      trust: ctx.loaded?.trust ?? 'base',
+      refs: refsFromLoaded(ctx.loaded),
+      warnings: ctx.loaded?.warnings ?? [],
+      repoRoot: ctx.repoRoot,
+      renderGateText: ctx.renderGateText,
+    });
+  }
+  const logged = writeRedactedPortErrorLog(err, ctx.repoRoot ?? ctx.cwd, { publicSafe: ctx.args.publicSafe });
+  const detail = logged.locator
+    ? `trace written to ${logged.locator}`
+    : `trace log unwritable (run_id=${logged.runId}): ${logged.fallbackTrace.replace(/\s+/g, ' ').slice(0, 300)}`;
+  return emitPortError({
+    args: ctx.args, command: ctx.command, err: new PortError('PORT_INTERNAL', detail),
+    configSource: ctx.loaded?.configSource ?? 'none',
+    trust: ctx.loaded?.trust ?? 'base',
+    refs: refsFromLoaded(ctx.loaded),
+    warnings: ctx.loaded?.warnings ?? [],
+    repoRoot: ctx.repoRoot,
+  });
+}
+
+export async function portMain(argv: readonly string[]): Promise<number> {
+  let args: ParsedArgs;
+  try {
+    args = parseCliArgs(argv);
+  } catch (err) {
+    const pe = isPortError(err) ? err : new PortError('PORT_USAGE', (err as Error).message);
+    const jsonFlag = argv.includes('--json');
+    const pubFlag = argv.includes('--public-safe');
+    return emitPortError({
+      args: { ...({ json: jsonFlag, publicSafe: pubFlag } as ParsedArgs) },
+      command: 'plan',
+      err: pe,
+      configSource: 'none',
+      trust: 'base',
+      refs: refsFromLoaded(),
+      warnings: [],
+    });
+  }
+
+  if (args.version) {
+    process.stdout.write(`gstack-port ${getGstackVersion()}\n`);
+    return 0;
+  }
+  if (args.help || !args.command || args.command === 'help') {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  const validCmds = new Set<PortCommandName>([
+    'init-config', 'schema', 'plan', 'check-slice', 'status', 'sync', 'audit', 'parity', 'gaps',
+  ]);
+  if (!validCmds.has(args.command as PortCommandName)) {
+    return emitPortError({
+      args,
+      command: 'plan',
+      err: new PortError('PORT_USAGE', `unknown subcommand "${args.command}"`),
+      configSource: 'none',
+      trust: 'base',
+      refs: refsFromLoaded(),
+      warnings: [],
+    });
+  }
+  const command = args.command as PortCommandName;
+
+  const quickExit = handleStaticSubcommand(command, args);
+  if (quickExit !== null) return quickExit;
+
+  const cwd = args.root ?? process.cwd();
+  let repoRoot: string | undefined;
+  let loaded: LoadedPortConfig | undefined;
+  const sanOpts = () => ({ publicSafe: args.publicSafe, repoRoot });
+
+  const renderGateForCmd = (gate: unknown): string => {
+    if (command === 'plan') return renderPlanText(gate as Parameters<typeof renderPlanText>[0], sanOpts());
+    if (command === 'check-slice') return renderCheckSliceText(gate as Parameters<typeof renderCheckSliceText>[0], sanOpts());
+    if (command === 'status') return renderStatusText(gate as Parameters<typeof renderStatusText>[0], sanOpts());
+    if (command === 'sync') return renderSyncText(gate as Parameters<typeof renderSyncText>[0], sanOpts());
+    if (command === 'audit') return renderAuditText(gate as Parameters<typeof renderAuditText>[0], sanOpts());
+    return '';
+  };
+
+  try {
+    repoRoot = resolveRepoRoot(cwd);
+
+    if (command === 'init-config') {
+      const res = initPortConfig(repoRoot, {
+        detect: args.detect,
+        base: args.base,
+        trunk: args.trunk,
+        portPaths: args.portPaths,
+        force: args.force,
+      });
+      return emitSuccess({
+        args,
+        command,
+        status: 'ok',
+        configSource: 'worktree:.gstack/port.json',
+        trust: 'worktree',
+        refs: { base: res.config.base_branch, base_sha: null, trunk: res.config.trunk_branch, trunk_sha: null, shallow: false },
+        warnings: [],
+        result: res,
+        textBody: renderInitConfigText(res, sanOpts()),
+        repoRoot,
+      });
+    }
+
+    loaded = loadPortConfig({
+      repoRoot,
+      base: args.base,
+      head: args.head,
+      trunk: args.trunk,
+      overrideBase: args.overrideBase,
+      ci: args.ci,
+      trust: args.trust,
+      configPath: args.configPath,
+    });
+
+    if (loaded.mode === 'bootstrap') {
+      return emitSuccess({
+        args,
+        command,
+        status: 'bootstrap',
+        configSource: loaded.configSource,
+        trust: loaded.trust,
+        refs: refsFromLoaded(loaded),
+        warnings: loaded.warnings,
+        result: { status: 'bootstrap', config_valid: true, commands_executed: 0 },
+        textBody: `Bootstrap mode: validated ${loaded.configSource} .gstack/port.json schema (not yet on base ref); executed 0 adapter commands.`,
+        repoRoot,
+      });
+    }
+
+    const skipReason = checkSkippedNotInBase(loaded, args, command);
+    if (skipReason) {
+      return emitSuccess({
+        args,
+        command,
+        status: 'skipped_not_in_base',
+        configSource: loaded.configSource,
+        trust: loaded.trust,
+        refs: refsFromLoaded(loaded),
+        warnings: loaded.warnings,
+        result: { status: 'skipped_not_in_base', reason: skipReason },
+        textBody: `Skipped: ${skipReason}`,
+        repoRoot,
+      });
+    }
+
+    return await dispatchLoadedCommand(command, args, repoRoot, loaded, { publicSafe: args.publicSafe, repoRoot });
+  } catch (err) {
+    return handleCliError(err, { args, command, loaded, repoRoot, cwd, renderGateText: renderGateForCmd });
+  }
+}

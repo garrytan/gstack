@@ -1,0 +1,504 @@
+import { PORT_RESULT_CODES, type PortExitCode, type PortResultCode } from '../result-codes-port';
+
+export const PORT_SCHEMA_VERSION = 1 as const;
+export const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+export const HARD_MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_COMMAND_TIMEOUT_MS = 600_000;
+export const MAX_CONFIG_BYTES = 256 * 1024;
+export const MAX_MEMBER_MAP_BYTES = 4 * 1024 * 1024;
+
+export type PortCommandName =
+  | 'init-config'
+  | 'schema'
+  | 'plan'
+  | 'check-slice'
+  | 'status'
+  | 'sync'
+  | 'audit'
+  | 'parity'
+  | 'gaps';
+
+export type PortTrustMode = 'base' | 'worktree';
+export type LineCountMode = 'changed' | 'added';
+export type ConfigProvenance = 'base' | 'candidate';
+
+export interface ResolvedLimits {
+  cap_source_lines: number;
+  line_count_mode: LineCountMode;
+  max_open_slices: number;
+  gap_warn_slices: number;
+  sync_hours: number;
+  ref_stale_hours: number;
+}
+
+export const DEFAULT_LIMITS: ResolvedLimits = {
+  cap_source_lines: 5000,
+  line_count_mode: 'changed',
+  max_open_slices: 4,
+  gap_warn_slices: 2,
+  sync_hours: 4,
+  ref_stale_hours: 12,
+};
+
+export const KNOWN_FUTURE_KEYS: Readonly<Record<string, { minVersion: string; note: string }>> = {
+  shadow_mode: { minVersion: '2.0.0.0', note: 'live dual-run shadow gates are reserved for future releases' },
+  auto_stack: { minVersion: '2.0.0.0', note: 'automatic PR stack creation is handled by gh-stack and /gstack-ship' },
+};
+
+export interface PortPathsConfig {
+  port_paths: string[];
+  port_named_globs?: string[];
+  shared_paths?: string[];
+  test_globs?: string[];
+  fixture_globs?: string[];
+  lockfile_globs?: string[];
+  strict_globs?: string[];
+  binary_source_allow_globs?: string[];
+}
+
+export interface PortLimitsConfig {
+  cap_source_lines?: number;
+  line_count_mode?: LineCountMode;
+  max_open_slices?: number;
+  gap_warn_slices?: number;
+  sync_hours?: number;
+  ref_stale_hours?: number;
+}
+
+export interface PortArmsConfig {
+  reference_arm: string;
+  port_arms: string[];
+}
+
+export interface CiParityConfig {
+  globs: string[];
+  require_per_slice?: boolean;
+  workflow_globs?: string[];
+}
+
+export interface MemberMapEntry {
+  id: string;
+  paths: string[];
+  depends_on?: string[];
+  parity_files?: string[];
+  strict?: boolean;
+  description?: string;
+}
+
+export interface CommandSpec {
+  argv: string[];
+  cwd?: string;
+  timeout_ms?: number;
+  env?: Record<string, string>;
+  bun_config?: string;
+}
+
+export interface PortCommandsConfig {
+  setup_cmd?: CommandSpec;
+  build_cmd?: CommandSpec;
+  deps_cmd?: CommandSpec;
+  parity_test_cmd?: CommandSpec;
+  gap_cmd?: CommandSpec;
+  mutants_cmd?: CommandSpec;
+  env_passthrough?: string[];
+  max_output_bytes?: number;
+  timeout_ms?: number;
+  build_cache_env?: Record<string, string>;
+}
+
+export interface PortAuditConfig {
+  mutants_file?: string;
+  timeout_ms?: number;
+  build_cache_env?: Record<string, string>;
+  arm_env_var?: string;
+}
+
+export interface PortParityConfig {
+  arm_cmd?: CommandSpec;
+  cases_file?: string;
+  line_endings?: 'exact' | 'lf';
+  expiry_warn_days?: number;
+  refusal_pattern?: string;
+  tolerances?: unknown[];
+}
+
+export interface PortGapsConfig {
+  baseline_file?: string;
+  accept_new_rows?: 'never' | 'label' | 'codeowners';
+  accept_known_gap_rows?: 'never' | 'label' | 'codeowners';
+  accept_label?: string;
+}
+
+export interface PortConfig {
+  schema_version: 1;
+  base_branch: string;
+  trunk_branch: string;
+  paths: PortPathsConfig;
+  limits?: PortLimitsConfig;
+  arms?: PortArmsConfig;
+  ci_parity?: CiParityConfig;
+  member_map?: MemberMapEntry[];
+  member_map_file?: string;
+  commands?: PortCommandsConfig;
+  audit?: PortAuditConfig;
+  parity?: PortParityConfig;
+  gaps?: PortGapsConfig;
+}
+
+export interface LoadedPortConfig {
+  mode: 'normal' | 'bootstrap';
+  config: PortConfig;
+  limits: ResolvedLimits;
+  memberMap: MemberMapEntry[];
+  configSource: string;
+  configSha: string;
+  trust: PortTrustMode;
+  effectiveCi: boolean;
+  baseRef: string;
+  baseSha: string;
+  trunkRef: string;
+  trunkSha: string | null;
+  shallow: boolean;
+  warnings: string[];
+}
+
+export interface PortRefs {
+  base: string | null;
+  base_sha: string | null;
+  trunk: string | null;
+  trunk_sha: string | null;
+  shallow: boolean;
+}
+
+export interface GitDiffEntry {
+  path: string;
+  oldPath?: string;
+  status: string;
+  oldMode: string;
+  newMode: string;
+  oldOid: string;
+  newOid: string;
+  added: number;
+  deleted: number;
+  binary: boolean;
+  symlink: boolean;
+}
+
+export interface TreeEntry {
+  path: string;
+  mode: string;
+  type: string;
+  oid: string;
+}
+
+export interface SliceFilePart {
+  path: string;
+  part_id: string;
+  part_index: number;
+  total_parts: number;
+  lines: number;
+  members: string[];
+  ranges: Array<{ start_line: number; end_line: number }>;
+  patch: string;
+  expected_blob_oid?: string;
+  expected_mode?: string;
+}
+
+export interface SliceUnit {
+  id: string;
+  files: string[];
+  file_parts?: SliceFilePart[];
+  deleted_files: string[];
+  source_lines: number;
+  excluded_lines: number;
+  strict: boolean;
+  strict_reasons: string[];
+  depends_on: string[];
+  parity_files: string[];
+}
+
+export interface SliceSpec {
+  index: number;
+  id: string;
+  members: string[];
+  files: string[];
+  file_parts?: SliceFilePart[];
+  deleted_files: string[];
+  source_lines: number;
+  excluded_lines: number;
+  strict: boolean;
+  strict_reasons: string[];
+  depends_on_slices: string[];
+  parity_files: string[];
+  cut_mode: 'base_ancestor_of_trunk' | 'diverged_3way';
+  cut_commands: string[];
+  /** A planned slice is never verified: the plan is static and runs no typecheck, build, or smoke. */
+  verification?: 'unverified';
+}
+
+export interface OversizedScc {
+  members: string[];
+  source_lines: number;
+  cap_source_lines: number;
+  cycle_break: {
+    from: string;
+    to: string;
+    suggestion: string;
+  };
+}
+
+export interface PlanResult {
+  /** The static plan is a draft: no slice is landable until the repository's own checks pass on it. */
+  plan_status: 'draft';
+  merge_base: string;
+  base_is_ancestor_of_trunk: boolean;
+  line_count_mode: LineCountMode;
+  cap_source_lines: number;
+  dep_order: 'full' | 'static' | 'partial_no_exec' | 'none';
+  total_source_lines: number;
+  total_excluded_lines: number;
+  slices: SliceSpec[];
+  oversized_units: Array<{ id: string; source_lines: number; cap_source_lines: number }>;
+  oversized_sccs: OversizedScc[];
+  mixed_strict_sccs?: OversizedScc[];
+  missing_parity_slices: string[];
+  uncountable_sources: string[];
+  warnings?: string[];
+  written_path?: string;
+}
+
+export interface SliceParityArmResult {
+  arm: string;
+  files_requested: string[];
+  files_executed: string[];
+  executed_cases: number;
+  passed_cases: number;
+  skipped_cases: number;
+  failed_cases: number;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface SliceReceipt {
+  schema_version: 1;
+  tree_oid: string;
+  head_oid: string;
+  base_oid: string;
+  required_files: string[];
+  executed_files: string[];
+  arms: string[];
+  executed_cases: number;
+  created_at: string;
+  config_sha: string;
+}
+
+export interface CheckSliceResult {
+  head_ref: string;
+  head_sha: string;
+  tree_oid: string;
+  merge_base: string;
+  cap_source_lines: number;
+  line_count_mode: LineCountMode;
+  source_lines: number;
+  excluded_lines: number;
+  strict: boolean;
+  strict_paths: string[];
+  changed_files: string[];
+  required_parity_files: string[];
+  missing_parity_files: string[];
+  required_arms: string[];
+  missing_arms: string[];
+  uncountable_sources: string[];
+  parity_executed: boolean;
+  arm_results: SliceParityArmResult[];
+  receipt_path?: string;
+  receipt_verified?: boolean;
+}
+
+export interface StatusGapBucket {
+  files: number;
+  source_lines: number;
+  total_lines: number;
+}
+
+export interface StatusSliceProgress {
+  id: string;
+  paths_checked: number;
+  landed: boolean;
+  unlanded_paths: string[];
+}
+
+export interface StatusResult {
+  now_iso: string;
+  base_ahead: number;
+  trunk_ahead: number;
+  gap: {
+    port_paths: StatusGapBucket;
+    port_named_globs: StatusGapBucket;
+    shared_paths: StatusGapBucket;
+  };
+  slices_planned: number | null;
+  slices_landed: number | null;
+  unlanded_slices: number;
+  slice_progress: StatusSliceProgress[];
+  plan_error?: string;
+  open_slices: number | null;
+  max_open_slices: number;
+  open_source: 'local_branches' | 'open_prs_file' | 'gh' | 'unknown';
+  open_cap_cleared: boolean;
+  ref_freshness: 'ok' | 'stale' | 'unknown';
+  sync_lag_hours: number;
+  sync_hours: number;
+  sync_overdue: boolean;
+  overall_status: 'pass' | 'warn' | 'incident';
+  warnings: string[];
+}
+
+export interface SyncConflict {
+  path: string;
+  tier: 1 | 2 | 3 | 4 | 5;
+  tier_label: string;
+  reason: string;
+}
+
+export interface GapRow {
+  path: string;
+  symbol: string;
+  member: string;
+  callee: string;
+  site_id?: string;
+  count: number;
+  status: 'safe' | 'known-gap' | 'refused';
+  cite?: string;
+  reason?: string;
+  extra_columns?: Record<string, string>;
+}
+
+export interface GapDiff {
+  added: GapRow[];
+  increased: Array<{ key: string; before: number; after: number; delta: number; row: GapRow }>;
+  removed: GapRow[];
+  decreased: Array<{ key: string; before: number; after: number; delta: number; row: GapRow }>;
+}
+
+export interface SyncResult {
+  dry_run: boolean;
+  already_up_to_date: boolean;
+  merge_bases: string[];
+  trunk_old: string;
+  base_sha: string;
+  candidate_sha: string | null;
+  conflicts: SyncConflict[];
+  materialized_conflicts: boolean;
+  parity_verified: boolean;
+  arm_results: SliceParityArmResult[];
+  new_gaps: number | 'skipped';
+  gap_diff?: GapDiff;
+  local_ref_state: 'unchanged' | 'updated' | 'raced' | 'checked_out' | 'skipped';
+  remote_ref_state: 'skipped' | 'pushed' | 'rejected';
+  push: 'pushed' | 'skipped' | 'rejected';
+  trunk_checked_out_worktree?: string;
+  ff_command?: string;
+}
+
+export interface MutantSpec {
+  id: string;
+  file: string;
+  description?: string;
+  find?: string;
+  replace?: string;
+  patch?: string;
+  equivalent?: boolean;
+  equivalent_reason?: string;
+  timeout_ms?: number;
+  arm?: string;
+}
+
+export type MutantStatus =
+  | 'caught'
+  | 'survived'
+  | 'unbuildable'
+  | 'timeout'
+  | 'stale'
+  | 'declared_equivalent';
+
+export interface MutantVerdict {
+  id: string;
+  file: string;
+  status: MutantStatus;
+  duration_ms: number;
+  caught_by?: string;
+  detail?: string;
+  exit_code?: number | null;
+}
+
+export interface AuditResult {
+  run_id: string;
+  mode: 'run' | 'list' | 'cleanup';
+  head_sha: string;
+  tree_oid: string;
+  catalog_sha: string;
+  order: 'forward' | 'reverse';
+  resumed_from?: string;
+  journal_path?: string;
+  total: number;
+  reachable: number;
+  caught: number;
+  survived: number;
+  unbuildable: number;
+  timeout: number;
+  stale: number;
+  declared_equivalent: number;
+  reconciled: boolean;
+  verdicts: MutantVerdict[];
+  listed?: Array<{ id: string; file: string; equivalent: boolean; description?: string }>;
+  cleanup?: { cleaned: string[]; skipped_live: string[]; skipped_unrelated: string[] };
+}
+
+export interface PortJsonError {
+  code: PortResultCode;
+  exit_code: PortExitCode;
+  summary: string;
+  detail?: string;
+  fix: string;
+  anchor: string;
+  side_effects: string;
+  recovery: string;
+  max_retries: number;
+}
+
+export interface PortJsonEnvelope {
+  schema_version: 1;
+  command: PortCommandName;
+  ok: boolean;
+  exit_code: number;
+  config_source: string;
+  trust: PortTrustMode;
+  refs: PortRefs;
+  warnings?: string[];
+  result?: unknown;
+  error?: PortJsonError;
+}
+
+export class PortError extends Error {
+  readonly code: PortResultCode;
+  readonly exitCode: PortExitCode;
+  readonly detail?: string;
+  readonly gateResult?: unknown;
+  readonly fixOverride?: string;
+
+  constructor(
+    code: PortResultCode,
+    detail?: string,
+    opts: { gateResult?: unknown; fixOverride?: string } = {},
+  ) {
+    const entry = PORT_RESULT_CODES[code];
+    super(detail ? `${entry.summary} (${detail})` : entry.summary);
+    this.name = 'PortError';
+    this.code = code;
+    this.exitCode = entry.exit_code;
+    this.detail = detail;
+    this.gateResult = opts.gateResult;
+    this.fixOverride = opts.fixOverride;
+  }
+}
