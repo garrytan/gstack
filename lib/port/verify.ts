@@ -275,15 +275,31 @@ function blameImports(ctx: Ctx, ws: WorkSlice, diag: ReadonlyMap<string, string[
   return blamed;
 }
 
-async function bisectCulprit(ctx: Ctx, label: string, prevTree: string, ws: WorkSlice, knownPass: number): Promise<{ culprit: VerifyItem; knownPass: number }> {
+/** Slice items a failing run names, unless the failure is widespread and the named files are only victims. */
+function namedItems(ctx: Ctx, output: string, items: readonly VerifyItem[]): { diag: Map<string, string[]>; named: VerifyItem[] } {
+  const diag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
+  const outside = [...diag.keys()].filter((p) => !items.some((it) => it.path === p)).length;
+  if (outside > Math.max(WIDESPREAD_FILES, 2 * items.length)) return { diag: new Map(), named: [] };
+  return { diag, named: items.filter((it) => diag.has(it.path)) };
+}
+
+/** Halves the slice until a failing prefix names its own items, or one item is left as the cause. */
+async function bisectCulprit(ctx: Ctx, label: string, prevTree: string, ws: WorkSlice, knownPass: number): Promise<{ culprits: VerifyItem[]; knownPass: number }> {
   let lo = Math.min(knownPass, ws.items.length - 1);
   let hi = ws.items.length;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if ((await check(ctx, label + ' bisect ' + mid + '/' + ws.items.length, prevTree, ws.items.slice(0, mid))).ok) lo = mid;
-    else hi = mid;
+    const prefix = ws.items.slice(0, mid);
+    const out = await check(ctx, label + ' bisect ' + mid + '/' + ws.items.length, prevTree, prefix);
+    if (out.ok) {
+      lo = mid;
+      continue;
+    }
+    hi = mid;
+    const named = namedItems(ctx, out.output, prefix).named;
+    if (named.length > 0) return { culprits: named, knownPass: lo };
   }
-  return { culprit: ws.items[hi - 1]!, knownPass: lo };
+  return { culprits: [ws.items[hi - 1]!], knownPass: lo };
 }
 
 function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly VerifyItem[], jumps: ReadonlyMap<string, number>, reason: string, action: 'defer' | 'bisect_defer'): void {
@@ -326,17 +342,14 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
       return;
     }
     ctx.lastDiagnostics = out.stage + '_cmd failed: ' + out.redactedTail;
-    const diag = parseDiagnosticPaths(out.output, ctx.wt, ctx.known);
-    const outside = [...diag.keys()].filter((p) => !ws.items.some((it) => it.path === p)).length;
-    const widespread = outside > Math.max(WIDESPREAD_FILES, 2 * ws.items.length);
-    if (widespread) diag.clear();
+    const diag = namedItems(ctx, out.output, ws.items).diag;
     const pullPlan = planPulls(ctx, index, ws, diag, banned, pullRounds < MAX_PULL_ROUNDS);
     let drops = ws.items.filter((it) => diag.has(it.path) && !pullPlan.rescued.has(it.path));
     for (const it of blameImports(ctx, ws, diag, pullPlan)) if (!drops.includes(it)) drops.push(it);
     let action: 'defer' | 'bisect_defer' = 'defer';
     if (pullPlan.pulls.length === 0 && drops.length === 0) {
       const found = await bisectCulprit(ctx, label, ctx.lastTree, ws, knownPass);
-      drops = [found.culprit];
+      drops = found.culprits;
       knownPass = found.knownPass;
       action = 'bisect_defer';
     }
