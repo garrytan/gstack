@@ -1,12 +1,14 @@
 import { buildCutRecipe } from './plan-scc';
 import { matchesAnyGlob } from './git';
-import { PortError, type PlanResult, type PortPlanHints, type SliceFilePart, type SliceSpec } from './types';
+import { PortError, type LineCountMode, type PlanResult, type PortPlanHints, type SliceFilePart, type SliceSpec } from './types';
+import { synthFilePart, type HunkFile } from './verify-hunks';
 
 export interface VerifyItem {
   key: string;
   path: string;
-  kind: 'file' | 'delete' | 'part';
+  kind: 'file' | 'delete' | 'part' | 'hunk';
   part?: SliceFilePart;
+  hunk?: { file: HunkFile; id: number };
   lines: number;
   excluded: number;
   strict: boolean;
@@ -184,9 +186,35 @@ export function applyPlanHints(slices: WorkSlice[], hints: PortPlanHints | undef
   return notes;
 }
 
+/** File parts for the regions each slice lands, built in slice order so every part applies on the one before it. */
+function synthHunkParts(live: readonly WorkSlice[], lineMode: LineCountMode): Array<{ parts: SliceFilePart[]; hunkLines: number }> {
+  const state = new Map<HunkFile, Set<number>>();
+  const perSlice = live.map((s) => {
+    const byFile = new Map<HunkFile, number[]>();
+    for (const it of s.items) if (it.kind === 'hunk') byFile.set(it.hunk!.file, [...(byFile.get(it.hunk!.file) ?? []), it.hunk!.id]);
+    return [...byFile].map(([hf, ids]) => {
+      const prev = state.get(hf) ?? new Set<number>();
+      const next = new Set([...prev, ...ids]);
+      state.set(hf, next);
+      return synthFilePart(hf, prev, next, lineMode);
+    });
+  });
+  const synthPaths = new Set(perSlice.flat().map((p) => p.path));
+  const all = live.map((s, i) => [...s.items.filter((it) => it.kind === 'part').map((it) => (synthPaths.has(it.path) ? { ...it.part! } : it.part!)), ...perSlice[i]!]);
+  for (const filePath of synthPaths) {
+    const chain = all.flat().filter((p) => p.path === filePath);
+    chain.forEach((p, k) => {
+      p.part_index = k + 1;
+      p.total_parts = chain.length;
+      p.part_id = filePath + (k === chain.length - 1 ? '#part-final' : '#part-' + String(k + 1));
+    });
+  }
+  return all.map((parts, i) => ({ parts, hunkLines: perSlice[i]!.reduce((sum, p) => sum + p.lines, 0) }));
+}
+
 export function rebuildPlanSlices(
   slices: readonly WorkSlice[],
-  ctx: { cutMode: SliceSpec['cut_mode']; mergeBase: string; trunkSha: string },
+  ctx: { cutMode: SliceSpec['cut_mode']; mergeBase: string; trunkSha: string; lineMode: LineCountMode },
 ): SliceSpec[] {
   const live = slices.filter((s) => s.items.length > 0);
   const idOf = (i: number) => 'slice-' + String(i + 1).padStart(2, '0');
@@ -194,10 +222,11 @@ export function rebuildPlanSlices(
   live.forEach((s, i) => {
     if (s.origin && !renamed.has(s.origin.id)) renamed.set(s.origin.id, idOf(i));
   });
+  const allParts = synthHunkParts(live, ctx.lineMode);
   return live.map((s, i) => {
     const files = s.items.filter((it) => it.kind === 'file').map((it) => it.path).sort();
     const deleted = s.items.filter((it) => it.kind === 'delete').map((it) => it.path).sort();
-    const parts = s.items.filter((it) => it.kind === 'part').map((it) => it.part!);
+    const { parts, hunkLines } = allParts[i]!;
     const strictItems = s.items.filter((it) => it.strict);
     const deps = (s.origin?.depends_on_slices ?? [])
       .map((d) => renamed.get(d))
@@ -209,7 +238,7 @@ export function rebuildPlanSlices(
       files,
       ...(parts.length > 0 ? { file_parts: parts } : {}),
       deleted_files: deleted,
-      source_lines: sliceLines(s.items),
+      source_lines: sliceLines(s.items.filter((it) => it.kind !== 'hunk')) + hunkLines,
       excluded_lines: s.items.reduce((sum, it) => sum + it.excluded, 0),
       strict: strictItems.length > 0,
       strict_reasons: [...new Set(strictItems.flatMap((it) => it.strictReasons))].sort(),

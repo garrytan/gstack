@@ -14,6 +14,7 @@ import {
   type PlanVerifySummary,
   type SliceSpec,
 } from './types';
+import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
   applyPlanHints,
   buildWorkSlices,
@@ -31,6 +32,10 @@ import {
 const MAX_PULL_ROUNDS = 4;
 /** Past this many failing files outside the slice, one change broke the build at large: the named files are victims, so only bisecting finds the cause. */
 const WIDESPREAD_FILES = 30;
+/** A file smaller than this is moved whole; cutting it into regions buys nothing. */
+const SPLIT_MIN_LINES = 40;
+/** A name found in more pending regions than this is too common to say which region a failure needs. */
+const MAX_IDENT_HITS = 6;
 const DEFAULT_MAX_RUNS = 400;
 const PATH_RE = /(?:[A-Za-z0-9_@.+~-]+\/)*[A-Za-z0-9_@.+~-]+\.[A-Za-z0-9_]+/g;
 const QUOTED_RE = /['"`]([^'"`\s]{2,200})['"`]/g;
@@ -74,6 +79,7 @@ interface Ctx {
   lastDiagnostics: string;
   setupSig: string | null;
   plan: PlanResult;
+  info: Map<string, PathLineInfo>;
 }
 
 export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_count_mode']): Map<string, PathLineInfo> {
@@ -141,6 +147,17 @@ function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): 
     const res = runGit(ctx.wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
     if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'file part ' + it.key + ' does not apply in this order: ' + res.stderr.trim().slice(0, 300));
   }
+  const byFile = new Map<HunkFile, Set<number>>();
+  for (const it of items) {
+    if (it.kind !== 'hunk') continue;
+    if (!byFile.has(it.hunk!.file)) byFile.set(it.hunk!.file, new Set(it.hunk!.file.landed));
+    byFile.get(it.hunk!.file)!.add(it.hunk!.id);
+  }
+  for (const [hf, ids] of byFile) {
+    const oid = git(ctx, ['hash-object', '-w', '--stdin'], renderHunkFile(hf, ids));
+    git(ctx, ['update-index', '--add', '--cacheinfo', hf.newMode + ',' + oid + ',' + hf.path]);
+    git(ctx, ['--literal-pathspecs', 'checkout-index', '-f', '--', hf.path]);
+  }
   return git(ctx, ['write-tree']);
 }
 
@@ -207,7 +224,7 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
 
 function snapshot(ctx: Ctx): PlanResult {
   const work = ctx.unrepaired.length > 0 ? [...ctx.work, { origin: null, strict: false, items: ctx.unrepaired }] : ctx.work;
-  const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha });
+  const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha, lineMode: ctx.plan.line_count_mode });
   const verified = slices.filter((s) => s.verification === 'verified').length;
   const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length };
   if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
@@ -223,8 +240,13 @@ interface PullPlan {
 
 function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<string, string[]>, banned: ReadonlySet<VerifyItem>, allowPulls: boolean): PullPlan {
   const pending = new Map<string, { item: VerifyItem; at: number }>();
+  const pendingHunks: Array<{ item: VerifyItem; at: number }> = [];
   for (let i = index + 1; i < ctx.work.length; i += 1) {
     for (const it of ctx.work[i]!.items) {
+      if (it.kind === 'hunk') {
+        pendingHunks.push({ item: it, at: i });
+        continue;
+      }
       const prev = pending.get(it.path);
       if (!prev || (it.kind === 'part' && prev.item.kind === 'part' && it.part!.part_index < prev.item.part!.part_index)) pending.set(it.path, { item: it, at: i });
     }
@@ -249,7 +271,30 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
     if (pending.has(failing)) tryPull(failing, pending.get(failing));
     else if (ws.items.some((it) => it.path === failing)) tryPull(failing, pending.get(referencedPaths(failing, lines, pendingPaths)[0] ?? ''));
   }
+  if (allowPulls && pendingHunks.length > 0) pullNamedHunks(ws, diag, pendingHunks, banned, out, room);
   return out;
+}
+
+/** Pulls the pending regions that mention a code name the failure prints, when few enough regions mention it to be a real lead. */
+function pullNamedHunks(ws: WorkSlice, diag: ReadonlyMap<string, string[]>, pendingHunks: ReadonlyArray<{ item: VerifyItem; at: number }>, banned: ReadonlySet<VerifyItem>, out: PullPlan, roomLeft: number): void {
+  const wanted = new Map<string, Set<string>>();
+  for (const [failing, lines] of diag) {
+    for (const name of codeIdentifiers(lines.join('\n'))) wanted.set(name, (wanted.get(name) ?? new Set()).add(failing));
+  }
+  const hits = new Map<string, VerifyItem[]>();
+  for (const { item } of pendingHunks) {
+    for (const name of hunkTokens(item.hunk!.file.hunks[item.hunk!.id]!)) if (wanted.has(name)) hits.set(name, [...(hits.get(name) ?? []), item]);
+  }
+  let room = roomLeft;
+  for (const [name, items] of hits) {
+    if (items.length > MAX_IDENT_HITS) continue;
+    for (const it of items) {
+      if (out.pulls.includes(it) || banned.has(it) || it.strict !== ws.strict || it.lines > room) continue;
+      out.pulls.push(it);
+      room -= it.lines;
+      for (const failing of wanted.get(name)!) out.rescued.add(failing);
+    }
+  }
 }
 
 /** Slice items imported by a failing file the slice does not carry: the change that broke it, sent to land with that file's own change. */
@@ -267,9 +312,14 @@ function blameImports(ctx: Ctx, ws: WorkSlice, diag: ReadonlyMap<string, string[
       continue;
     }
     const at = plan.pendingAt.get(failing);
+    const names = codeIdentifiers((diag.get(failing) ?? []).join('\n'));
     for (const p of referencedPaths(failing, lines, own)) {
       if (at !== undefined) plan.jumps.set(p, Math.max(plan.jumps.get(p) ?? 0, at));
-      for (const it of ws.items) if (it.path === p && !blamed.includes(it)) blamed.push(it);
+      for (const it of ws.items) {
+        if (it.path !== p || blamed.includes(it)) continue;
+        if (it.kind === 'hunk' && !names.some((n) => hunkTokens(it.hunk!.file.hunks[it.hunk!.id]!).has(n))) continue;
+        blamed.push(it);
+      }
     }
   }
   return blamed;
@@ -280,7 +330,47 @@ function namedItems(ctx: Ctx, output: string, items: readonly VerifyItem[]): { d
   const diag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
   const outside = [...diag.keys()].filter((p) => !items.some((it) => it.path === p)).length;
   if (outside > Math.max(WIDESPREAD_FILES, 2 * items.length)) return { diag: new Map(), named: [] };
-  return { diag, named: items.filter((it) => diag.has(it.path)) };
+  const named = items.filter((it) => it.kind !== 'hunk' && diag.has(it.path));
+  const byFile = new Map<HunkFile, VerifyItem[]>();
+  for (const it of items) if (it.kind === 'hunk' && diag.has(it.path)) byFile.set(it.hunk!.file, [...(byFile.get(it.hunk!.file) ?? []), it]);
+  for (const [hf, its] of byFile) {
+    const ids = new Set([...hf.landed, ...its.map((it) => it.hunk!.id)]);
+    const at = new RegExp(hf.path.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&') + '[(:](\\d+)');
+    for (const line of diag.get(hf.path) ?? []) {
+      const m = at.exec(line);
+      const hit = m ? hunkAtLine(hf, ids, Number.parseInt(m[1]!, 10)) : null;
+      const item = hit === null ? undefined : its.find((it) => it.hunk!.id === hit);
+      if (item && !named.includes(item)) named.push(item);
+    }
+  }
+  return { diag, named };
+}
+
+/** Replaces a file's pending change with one item per changed region, so the loop can land the regions in any order. */
+function splitIntoRegions(ctx: Ctx, index: number, filePath: string): number {
+  const pending = ctx.work.slice(index).flatMap((s) => s.items.filter((it) => it.path === filePath));
+  const li = ctx.info.get(filePath);
+  if (!li?.counted || pending.length === 0 || pending.some((it) => (it.kind !== 'file' && it.kind !== 'part') || it.strict || it.group !== undefined)) return 0;
+  const hf = loadHunkFile(ctx.wt, filePath, ctx.lastTree, ctx.post.trunkSha, ctx.plan.line_count_mode);
+  if (!hf) return 0;
+  const ws = ctx.work[index]!;
+  const at = Math.max(0, ws.items.findIndex((it) => it.path === filePath));
+  for (const s of ctx.work.slice(index)) s.items = s.items.filter((it) => it.path !== filePath);
+  const made: VerifyItem[] = hf.hunks.map((h) => ({
+    key: filePath + '#region-' + String(h.id + 1), path: filePath, kind: 'hunk', hunk: { file: hf, id: h.id },
+    lines: h.lines, excluded: 0, strict: false, strictReasons: [], deferrals: 0,
+  }));
+  ws.items.splice(at, 0, ...made);
+  return made.length;
+}
+
+/** Source lines the slice will be counted at once its regions are written as file parts. */
+function countedSliceLines(ctx: Ctx, ws: WorkSlice): number {
+  const byFile = new Map<HunkFile, number[]>();
+  for (const it of ws.items) if (it.kind === 'hunk') byFile.set(it.hunk!.file, [...(byFile.get(it.hunk!.file) ?? []), it.hunk!.id]);
+  let total = sliceLines(ws.items.filter((it) => it.kind !== 'hunk'));
+  for (const [hf, ids] of byFile) total += synthFilePart(hf, hf.landed, new Set([...hf.landed, ...ids]), ctx.plan.line_count_mode).lines;
+  return total;
 }
 
 /** Halves the slice until a failing prefix names its own items, or one item is left as the cause. */
@@ -337,14 +427,20 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
   while (ws.items.length > 0) {
     const out = await check(ctx, label, ctx.lastTree, ws.items);
     if (out.ok) {
+      if (ws.items.length > 1 && countedSliceLines(ctx, ws) > ctx.cap) {
+        placeAtFront(ctx.work, index + 1, [ws.items.pop()!]);
+        continue;
+      }
+      for (const it of ws.items) if (it.kind === 'hunk') it.hunk!.file.landed.add(it.hunk!.id);
       ws.tree = out.tree;
       ctx.lastTree = out.tree;
       return;
     }
     ctx.lastDiagnostics = out.stage + '_cmd failed: ' + out.redactedTail;
-    const diag = namedItems(ctx, out.output, ws.items).diag;
+    const found = namedItems(ctx, out.output, ws.items);
+    const diag = found.diag;
     const pullPlan = planPulls(ctx, index, ws, diag, banned, pullRounds < MAX_PULL_ROUNDS);
-    let drops = ws.items.filter((it) => diag.has(it.path) && !pullPlan.rescued.has(it.path));
+    let drops = found.named.filter((it) => !pullPlan.rescued.has(it.path));
     for (const it of blameImports(ctx, ws, diag, pullPlan)) if (!drops.includes(it)) drops.push(it);
     let action: 'defer' | 'bisect_defer' = 'defer';
     if (pullPlan.pulls.length === 0 && drops.length === 0) {
@@ -360,6 +456,20 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
       for (const it of pullPlan.pulls) pulled.add(it);
       ctx.summary.repairs.push({ slice: label, action: 'pull', items: pullPlan.pulls.map((it) => it.key).slice(0, 40), reason: out.stage + ' failed in ' + [...pullPlan.rescued].slice(0, 5).join(', ') });
       ctx.opts.log?.('verify: ' + label + ' repair pull ' + pullPlan.pulls.length + ' item(s)');
+    }
+    const cut = new Set<string>();
+    for (const it of [...drops]) {
+      if (cut.has(it.path) || it.kind === 'hunk' || it.lines < SPLIT_MIN_LINES || (action !== 'bisect_defer' && it.deferrals < 1)) continue;
+      const made = splitIntoRegions(ctx, index, it.path);
+      if (made === 0) continue;
+      cut.add(it.path);
+      ctx.summary.repairs.push({ slice: label, action: 'split', items: [it.path], reason: 'cut into ' + made + ' regions after ' + out.stage + ' failed' });
+      ctx.opts.log?.('verify: ' + label + ' repair split ' + it.path + ' into ' + made + ' regions');
+    }
+    if (cut.size > 0) {
+      drops = drops.filter((it) => !cut.has(it.path));
+      knownPass = 0;
+      spillOverflow(ctx.work, index, ctx.cap);
     }
     if (drops.length > 0) {
       const firstDrop = Math.min(...drops.map((it) => ws.items.indexOf(it)));
@@ -401,9 +511,10 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
   const hints = post.loaded.config.plan_hints;
   if (!opts.verify && !hints) return plan;
   const cap = plan.cap_source_lines;
-  const work = buildWorkSlices(plan, pathLineInfo(post, plan.line_count_mode));
+  const info = pathLineInfo(post, plan.line_count_mode);
+  const work = buildWorkSlices(plan, info);
   const hintNotes = applyPlanHints(work, hints, cap);
-  const rebuild = { cutMode: post.cutMode, mergeBase: post.mergeBase, trunkSha: post.trunkSha };
+  const rebuild = { cutMode: post.cutMode, mergeBase: post.mergeBase, trunkSha: post.trunkSha, lineMode: plan.line_count_mode };
   if (!opts.verify) {
     const slices = rebuildPlanSlices(work, rebuild);
     return { ...plan, slices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
@@ -412,7 +523,7 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
   const handle = createPrivateWorktree(post.repoRoot, wtParent, post.mergeBase, 'verify');
   const unhook = registerCleanupHook(handle.cleanup);
   const ctx: Ctx = {
-    post, opts, wt: handle.worktreeDir, cap, work, plan,
+    post, opts, wt: handle.worktreeDir, cap, work, plan, info,
     lastTree: '',
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
     summary: { runs: 0, verified_slices: 0, total_slices: work.length, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', repairs: [], hint_notes: hintNotes },

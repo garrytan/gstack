@@ -248,7 +248,7 @@ export interface SliceSpec {
 
 export interface PlanVerifyRepair {
   slice: string;
-  action: 'pull' | 'defer' | 'bisect_defer';
+  action: 'pull' | 'defer' | 'bisect_defer' | 'split';
   items: string[];
   reason: string;
 }

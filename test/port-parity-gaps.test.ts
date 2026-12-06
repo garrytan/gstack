@@ -400,6 +400,26 @@ for (const f of files) {
   fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
     const need = /^need '?([^'\s]+)'? (\w+)$/.exec(line);
     const imp = /^import \{ ([\w, ]+) \} from '(\.[^']+)';$/.exec(line);
+    const impl = /^implements '([^']+)'$/.exec(line);
+    const uses = /^uses '([^']+)' (\w+)$/.exec(line);
+    if (impl || uses) {
+      const iface = path.posix.join(path.posix.dirname(f), (impl ?? uses)[1]);
+      const decl = fs.existsSync(iface) ? fs.readFileSync(iface, 'utf8').split('\n') : [];
+      const has = (kind, name) => decl.includes(kind + ' ' + name);
+      if (uses && !has('member', uses[2])) fail(f, i, "no member '" + uses[2] + "' in '" + uses[1] + "'");
+      if (impl) {
+        const own = fs.readFileSync(f, 'utf8').split('\n');
+        for (const d of decl) {
+          const m = /^member (\w+)$/.exec(d);
+          if (m && !own.some((l) => l.startsWith('def ' + m[1] + ' '))) fail(f, i, "missing member '" + m[1] + "' of '" + impl[1] + "'");
+        }
+        own.forEach((l, j) => {
+          const d = /^def \w+ (\w+)$/.exec(l);
+          if (d && !has('type', d[1])) fail(f, j, "unknown type '" + d[1] + "' of '" + impl[1] + "'");
+        });
+      }
+      return;
+    }
     if (!need && !imp) return;
     const target = path.posix.join(path.posix.dirname(f), need ? need[1] : imp[2] + '.ts');
     if (!fs.existsSync(target)) return fail(f, i, "cannot find module '" + (need ? need[1] : imp[2]) + "'");
@@ -552,6 +572,53 @@ describe('gstack-port plan --verify', () => {
     const actions = plan.verify.repairs.map((x: any) => x.action);
     expect(actions).toContain('bisect_defer');
     expect(actions).not.toContain('pull');
+  });
+
+  test('one interface with three implementations lands region by region where whole files cannot fit the cap', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+    const pad = (tag: string) => Array.from({ length: 6 }, (_, i) => '# ' + tag + ' ' + i).join('\n') + '\n';
+    const seq = (n: number, line: (i: number) => string) => Array.from({ length: n }, (_, i) => line(i + 1)).join('\n') + '\n';
+    const impls = ['src/implA.mod', 'src/implB.mod', 'src/implC.mod'];
+    write(repo, 'src/iface.mod', 'type ItemKind0\n' + pad('types end') + 'member readItem0\n' + pad('members end'));
+    for (const f of impls) write(repo, f, "implements './iface.mod'\ndef readItem0 ItemKind0\n" + pad('impl end'));
+    writeConfig(repo, {
+      limits: { cap_source_lines: 70 },
+      member_map: [
+        { id: 'iface', paths: ['src/iface.mod'] },
+        { id: 'a', paths: ['src/implA.mod'], depends_on: ['iface'] },
+        { id: 'b', paths: ['src/implB.mod'], depends_on: ['a'] },
+        { id: 'c', paths: ['src/implC.mod'], depends_on: ['b'] },
+        { id: 'user', paths: ['src/user.mod'], depends_on: ['c'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/iface.mod', 'type ItemKind0\n' + seq(22, (i) => 'type ItemKind' + i) + pad('types end') + 'member readItem0\n' + seq(22, (i) => 'member readItem' + i) + pad('members end'));
+    for (const f of impls) write(repo, f, "implements './iface.mod'\ndef readItem0 ItemKind0\n" + seq(22, (i) => 'def readItem' + i + ' ItemKind' + i) + pad('impl end'));
+    write(repo, 'src/user.mod', "uses './iface.mod' readItem7\n");
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const draft = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    expect(draft.total_source_lines).toBe(111);
+    const out = path.join(repo, '..', path.basename(repo) + '-plan.json');
+    tempDirs.push(out);
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--write', out]);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.cap_source_lines).toBe(70);
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.source_lines <= 70)).toBe(true);
+    expect(plan.slices.reduce((n: number, s: any) => n + s.source_lines, 0)).toBe(111);
+    expect(plan.verify.repairs.map((x: any) => x.action)).toContain('split');
+    const ifaceParts = plan.slices.flatMap((s: any) => (s.file_parts ?? []).filter((p: any) => p.path === 'src/iface.mod').map((p: any) => [s.id, p.part_id, p.total_parts, p.lines]));
+    expect(ifaceParts).toEqual([['slice-01', 'src/iface.mod#part-1', 2, 22], ['slice-02', 'src/iface.mod#part-final', 2, 22]]);
+    expect(plan.slices.flatMap((s: any) => s.files)).not.toContain('src/iface.mod');
+    const resumed = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.stderr).toContain('resumed 2 already verified slice(s)');
+    expect(resumed.json().result!.verify.runs).toBe(0);
   });
 
   test('smoke_cmd failures are repaired the same way, and consent and config are required', () => {
