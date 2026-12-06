@@ -213,7 +213,7 @@ describe('installed-path gstack-checks (zero node_modules, cross-platform)', () 
         'package.json': JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: 'node --test test/*.test.js', typecheck: 'node scripts/typecheck.js' } }, null, 2) + '\n',
         'scripts/typecheck.js': noisyTypecheck,
         'test/util.test.js': noisyTest,
-        '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [], 'package.json': [] } }, null, 2) + '\n',
+        '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, local: ['free-tests.yml/unit'], dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [], 'package.json': [] } }, null, 2) + '\n',
       },
     });
     repos.push(repo);
