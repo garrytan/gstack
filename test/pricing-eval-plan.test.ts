@@ -16,6 +16,8 @@ import {
   resolveArms, settlePilot, startPilot, estimateTokens, REASONING_OUTPUT_FLOOR, isSmallTierModel,
 } from '../lib/eval-plan';
 import { capyHost, type CapyHost } from './helpers/capy-host';
+import { modelsMain } from '../lib/model-policy-cli';
+import { describeSelection, type ModelSelection } from '../lib/model-policy';
 
 const dirs: string[] = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-eval-plan-')); dirs.push(d); return d; };
@@ -92,13 +94,14 @@ describe('arms', () => {
     expect(added.errors).toEqual([]);
   });
 
-  test('a policy document naming a newly priced model yields that arm', () => {
+  test('a policy document naming a newly priced model yields that arm while skipping read-only audit models', () => {
     const d = tmp();
     const doc = path.join(d, 'MODELS.md');
-    fs.writeFileSync(doc, '- cheap arm: claude-haiku-5-5\n- strong arm: claude-opus-5-5\n');
+    fs.writeFileSync(doc, '- cheap arm: claude-haiku-5-5\n- strong arm: claude-opus-5-5\n- audit only: gemini-4-carbon\n');
     const r = resolveArms({ cwd: d, policyDoc: doc, modelsCli: () => ({ code: 1, stdout: '' }) });
     expect(r.errors).toEqual([]);
     expect(r.arms.map(a => a.model).sort()).toEqual(['claude-haiku-5-5', 'claude-opus-5-5']);
+    expect(hasPricing('gemini-4-carbon')).toBe(true);
   });
 
   test('the eval-arms role is read through the models CLI seam, never the network', () => {
@@ -129,6 +132,13 @@ describe('arms', () => {
       expect(r.arms.map(a => [a.model, a.provider, a.priced])).toEqual([
         ['claude-opus-5-5', 'anthropic', true],
         ['gemini-4-neon', 'google', true],
+      ]);
+      const raw = modelsMain(['resolve', '--role', 'eval-arms', '--json'], host.env, process.platform, host.base);
+      expect(raw.code).toBe(0);
+      const parsed = JSON.parse(raw.stdout) as { selections: ModelSelection[] };
+      expect(parsed.selections.map(s => describeSelection(s))).toEqual([
+        expect.stringContaining('eval-arms via anthropic: claude-opus-5-5'),
+        expect.stringContaining('eval-arms via google: gemini-4-neon'),
       ]);
       const cfgDir = path.join(host.env.GSTACK_STATE_ROOT!); fs.mkdirSync(cfgDir, { recursive: true });
       fs.writeFileSync(path.join(cfgDir, 'config.yaml'), 'model_smart_openai: gpt-6.2-sol\n');

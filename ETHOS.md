@@ -319,7 +319,7 @@ evidence that it helps on frontier models, or with a stated reason, an owner
 and a date by which a fair test will measure it.
 
 A fair test runs Claude Code's own system prompt (the `claude_code` preset,
-not the Agent SDK's stub), on frontier models (today Opus 5.5 and GPT-6.1 Sol,
+not the Agent SDK's stub), on frontier models (today Opus 5.5 and Gemini 4 Neon,
 plus at most one named low-cost model), against a no-gstack arm that is masked
 so it cannot read gstack. A result from the stub, from Haiku or Sonnet alone,
 or from an unmasked arm is a lead, not a verdict.

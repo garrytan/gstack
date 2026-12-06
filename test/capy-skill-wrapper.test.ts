@@ -726,7 +726,7 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     const ethos = fs.readFileSync(path.join(REPO, 'ETHOS.md'), 'utf8');
     const p9 = ethos.slice(ethos.indexOf('## 9. Earn Its Place'), ethos.indexOf('## How They Work Together'));
     expect(p9.length).toBeGreaterThan(200);
-    for (const words of ['only include it if it is beneficial and good', 'claude_code', 'Opus 5.5', 'GPT-6.1 Sol', 'masked', 'Why null?', 'Safety and security guards', 'biggest', 'docs/inventory.md']) expect(p9).toContain(words);
+    for (const words of ['only include it if it is beneficial and good', 'claude_code', 'Opus 5.5', 'Gemini 4 Neon', 'masked', 'Why null?', 'Safety and security guards', 'biggest', 'docs/inventory.md']) expect(p9).toContain(words);
   });
 
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {

@@ -287,9 +287,8 @@ function priceArm(model: string, source: string, provider: string | null, tokens
 export function armsFromPolicyDoc(file: string): string[] {
   const text = fs.readFileSync(file, 'utf8');
   const found = new Set<string>();
-  for (const model of Object.keys(PRICING)) {
-    const re = new RegExp(`(^|[^A-Za-z0-9._-])${model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`, 'm');
-    if (re.test(text)) found.add(model);
+  for (const [model, row] of Object.entries(PRICING)) {
+    if (row.eval_arm !== false && new RegExp(`(^|[^A-Za-z0-9._-])${model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`, 'm').test(text)) found.add(model);
   }
   return [...found];
 }

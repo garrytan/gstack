@@ -103,8 +103,13 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['google/gemini-4-neon', 'particle-1'] })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
-    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual([]);
-    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gpt-6.1-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    // Grandfathered backlog flag alone cannot admit new Sol measurements; only pre-cutoff dated evidence passes.
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-12-06-new-results'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(validateEntry('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })[0]!.message).toContain('claude-opus-5-5 or gemini-4-neon');
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);

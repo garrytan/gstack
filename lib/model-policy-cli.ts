@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider } from './model-catalog';
+import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider, type ModelTier } from './model-catalog';
 import { newestModel } from './model-families';
 import {
   CODEX_MODEL_REPAIR,
@@ -18,6 +18,7 @@ import {
   type ModelPolicyErrorJson,
   type ModelRole,
   type ModelSelection,
+  type TierChoice,
 } from './model-policy';
 import {
   classifyEscalation,
@@ -79,8 +80,10 @@ Roles:
                   provider recommendations are shown. gstack never switches your
                   session's model.
   eval-arms       The arms /eval-plan compares: defaults to the frontier eval
-                  pair (claude-opus-5-5 and gemini-4-neon), honoring explicit
-                  implementation_tier and model_<tier>_<provider> overrides.
+                  pair (claude-opus-5-5 and gemini-4-neon). Anthropic honors
+                  implementation_tier and model_<tier>_claude; the default
+                  Google arm stays on gemini-4-neon unless model_<tier>_openai
+                  is explicitly pinned or --provider openai is passed.
                   Pricing per arm comes from lib/pricing.ts via gstack-eval-plan arms.
   agent           The model you want gstack's working agents (lanes, subagents,
                   reviewers) to run on: your preference, not a gstack policy.
@@ -154,26 +157,39 @@ export function codexEffortSetting(env: StateRootEnv): { value: string | null; s
   return stored ? pick(stored, 'config') : { value: null, source: 'gate-default', valid: true };
 }
 
+const GOOGLE_EVAL_PRICING_URL = 'https://ai.google.dev/gemini-api/docs/pricing';
+const GOOGLE_EVAL_VERIFIED_AT = '2026-12-06';
+
 type EvalGoogleSelection = {
   role: 'eval-arms';
   provider: 'google';
-  tier: 'frontier';
+  tier: ModelTier;
+  tierFrom: TierChoice<ModelTier>;
+  catalog: { tier: ModelTier; provider: 'google'; model: string; verifiedAt: string; sourceUrl: string };
   status: 'selected';
   requestedModel: string;
-  tierFrom: { origin: 'default'; key: 'frontier_models' };
-  modelFrom: { origin: 'catalog'; key: 'neon' };
+  source: { kind: 'catalog'; catalogVersion: number; verifiedAt: string; sourceUrl: string; label: string };
 };
 type CliSelection = ModelSelection | EvalGoogleSelection;
 
-function googleEvalArmSelection(): EvalGoogleSelection {
+function googleEvalArmSelection(config: ModelPolicyConfig): EvalGoogleSelection {
+  const model = newestModel('neon');
+  const tier = config.implementationTier.value;
   return {
     role: 'eval-arms',
     provider: 'google',
-    tier: 'frontier',
+    tier,
+    tierFrom: config.implementationTier,
+    catalog: { tier, provider: 'google', model, verifiedAt: GOOGLE_EVAL_VERIFIED_AT, sourceUrl: GOOGLE_EVAL_PRICING_URL },
     status: 'selected',
-    requestedModel: newestModel('neon'),
-    tierFrom: { origin: 'default', key: 'frontier_models' },
-    modelFrom: { origin: 'catalog', key: 'neon' },
+    requestedModel: model,
+    source: {
+      kind: 'catalog',
+      catalogVersion: MODEL_CATALOG_VERSION,
+      verifiedAt: GOOGLE_EVAL_VERIFIED_AT,
+      sourceUrl: GOOGLE_EVAL_PRICING_URL,
+      label: `R54 frontier eval default (${model}, verified ${GOOGLE_EVAL_VERIFIED_AT})`,
+    },
   };
 }
 
@@ -293,7 +309,7 @@ function renderList(config: ModelPolicyConfig, selections: ModelSelection[], env
 function renderEvalArms(config: ModelPolicyConfig, selections: CliSelection[]): string {
   const choice = config.implementationTier;
   const lines = [`eval-arms: tier ${choice.value} (${choice.origin === 'config' ? `${choice.key} in ${choice.path}` : `default; set ${choice.key}`}) - frontier eval arms; price them with gstack-eval-plan arms`];
-  for (const s of selections) lines.push(`  ${s.provider}: ${s.requestedModel ?? 'host-controlled'}`);
+  for (const s of selections) lines.push(`  ${s.provider}: ${s.requestedModel ?? 'host-controlled'}${s.provider === 'google' ? ' (fixed R54 Google frontier arm)' : ''}`);
   lines.push(`(${OFFLINE_NOTE})`);
   return lines.join('\n') + '\n';
 }
@@ -635,7 +651,7 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
   const errors: CliError[] = [];
   if (command === 'resolve' && role === 'eval-arms') {
     if (providerArg === 'google') {
-      cliSelections.push(googleEvalArmSelection());
+      cliSelections.push(googleEvalArmSelection(config));
     } else if (provider) {
       attempt('implementation', provider, () => resolveImplementationModels({ provider, env, platform, cwd, config }), selections, errors);
       for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
@@ -646,7 +662,7 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
         for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
       } else {
         for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
-        cliSelections.push(googleEvalArmSelection());
+        cliSelections.push(googleEvalArmSelection(config));
       }
     }
   } else {
