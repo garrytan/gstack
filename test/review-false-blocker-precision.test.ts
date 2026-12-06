@@ -2825,8 +2825,27 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(isDocOnlyPath('review/gate-integrity.md')).toBe(false);
     expect(isDocOnlyPath('ship/DRIVER.md')).toBe(false);
     expect(isDocOnlyPath('AGENTS.md')).toBe(false);
+    expect(isDocOnlyPath('docs/mobile/Info.plist')).toBe(false);
+    expect(isDocOnlyPath('docs/sample/App.entitlements')).toBe(false);
+    expect(isDocOnlyPath('docs/sample/PrivacyInfo.xcprivacy')).toBe(false);
     expect(isPureDocsDiff(['./docs/auth.md', 'docs/api/openapi.md'])).toBe(true);
     expect(isPureDocsDiff(['review/references/blocker-gate.md'])).toBe(false);
+    expect(isPureDocsDiff(['docs/mobile/Info.plist'])).toBe(false);
+
+    // Machine-consumed Apple permission configs under docs/ must stay multi-agent (never pure-docs inline)
+    for (const p of ['docs/mobile/Info.plist', 'docs/sample/App.entitlements', 'docs/sample/PrivacyInfo.xcprivacy']) {
+      const appleDoc = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(appleDoc.status, p).toBe(0);
+      expect(JSON.parse(appleDoc.stdout), p).toMatchObject({
+        smallLowRisk: false,
+        reviewMode: 'multi-agent',
+        highRiskTriggers: ['auth/security'],
+      });
+    }
 
     for (const p of ['docs/auth.md', './docs/auth.md', 'docs/migrations/notes.md', 'docs/api/openapi.md', 'docs/role-guide.md', 'docs/session-notes.md']) {
       const cli = spawnSync(
@@ -3184,6 +3203,37 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(codexMissingClaude.status).toBe(0);
     expect(codexMissingClaude.stdout.trim()).toBe('CODEX_MODE: not_installed');
 
+    const codexStaleAbs = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: path.join(enabledRoot, 'missing-claude') },
+    });
+    expect(codexStaleAbs.status).toBe(0);
+    expect(codexStaleAbs.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    const codexDirOverride = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: enabledRoot },
+    });
+    expect(codexDirOverride.status).toBe(0);
+    expect(codexDirOverride.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    if (process.platform !== 'win32') {
+      const nonExec = path.join(enabledRoot, 'non-exec-claude');
+      fs.writeFileSync(nonExec, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      const codexNonExec = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: nonExec },
+      });
+      expect(codexNonExec.status).toBe(0);
+      expect(codexNonExec.stdout.trim()).toBe('CODEX_MODE: not_installed');
+    }
+
     const codexReadyClaude = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
       cwd: ROOT,
       encoding: 'utf8',
@@ -3331,9 +3381,11 @@ describe('/review progressive-disclosure token budget and contract invariants', 
           { kind: 'load', line: 2, skill: 'review', via: 'read' },
           { kind: 'tool_use', line: 3, id: 'c1', name: 'Bash', input: { command: `"${precisionBin}" select --diff-base ${baseSha} --markers` } },
           { kind: 'tool_result', line: 4, id: 'c1', text: selectRes.stdout, isError: false },
+          { kind: 'tool_use', line: 5, id: 'c2', name: 'Bash', input: { command: `"${precisionBin}" preflight --host codex` } },
+          { kind: 'tool_result', line: 6, id: 'c2', text: codexDisabled.stdout, isError: false },
           {
             kind: 'text',
-            line: 5,
+            line: 7,
             text: 'EDGE-CASE AUDIT (inline): No findings.\n\nPre-Landing Review: No issues found.\nGate edits: none detected',
           },
         ],

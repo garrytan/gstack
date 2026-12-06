@@ -398,6 +398,20 @@ function runSelect(args: string[]): void {
   process.stdout.write(JSON.stringify(res) + '\n');
 }
 
+function isExecutableCommand(cmd: string): boolean {
+  if (!cmd) return false;
+  const looksLikePath = path.isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\');
+  if (!looksLikePath) return Boolean(Bun.which(cmd));
+  try {
+    const st = fs.statSync(cmd);
+    if (!st.isFile()) return false;
+    if (process.platform !== 'win32') fs.accessSync(cmd, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function runPreflight(args: string[]): void {
   let host: 'claude' | 'codex' = 'claude';
   for (let i = 0; i < args.length; i++) {
@@ -420,7 +434,8 @@ function runPreflight(args: string[]): void {
       process.stdout.write('CODEX_MODE: under_current_harness\n');
       return;
     }
-    process.stdout.write(resolveClaudeCommand(env) ? 'CODEX_MODE: ready\n' : 'CODEX_MODE: not_installed\n');
+    const resolved = resolveClaudeCommand(env);
+    process.stdout.write(resolved && isExecutableCommand(resolved.command) ? 'CODEX_MODE: ready\n' : 'CODEX_MODE: not_installed\n');
     return;
   }
   if (Boolean(env.CODEX_THREAD_ID) || Boolean(env.CODEX_SANDBOX) || env.GSTACK_ACTIVE_HOST === 'codex') {

@@ -1149,9 +1149,11 @@ function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boole
   return val === true || val === 'true';
 }
 
+const APPLE_SECURITY_CONFIG_PATH = /(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:plist|entitlements|xcprivacy))$/i;
+
 export function isDocOnlyPath(p: string): boolean {
   const norm = p.replace(/^\.\//, '').replace(/\\/g, '/');
-  if (SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm)) return false;
+  if (SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm) || APPLE_SECURITY_CONFIG_PATH.test(norm)) return false;
   return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || /^docs\//i.test(norm);
 }
 
