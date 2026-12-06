@@ -312,12 +312,14 @@ function classifyMutantParityResult(
       /^(?:FAIL|FAILED)\s+\S+|^\(fail\)\s|^[ \t]*---\s+FAIL:\s+\S+|^test\s+\S+\s+\.\.\.\s+FAILED\b|\bAssertionError\b|\bpanicked at\b/m.test(
         combined,
       );
+    const pytestCollectionOnlyError =
+      /\bERROR collecting\b/i.test(combined) &&
+      !/\b[1-9]\d*\s+fail(?:ed|ing)?\b/i.test(combined);
     const hasFailureEvidence = summary.structured
       ? summary.executedCases > 0 && summary.failedCases > 0
       : !zeroTestsCollected &&
-        !isCompileFailureOutput(combined) &&
-        ((summary.executedCases > 0 && summary.failedCases > 0 && !(summary.passedCases === 0 && runnerInfraError)) ||
-          (!runnerInfraError && explicitFailureLine));
+        ((summary.executedCases > 0 && summary.failedCases > 0 && !pytestCollectionOnlyError) ||
+          (!isCompileFailureOutput(combined) && !runnerInfraError && explicitFailureLine));
     if (!hasFailureEvidence) {
       return {
         id: mutant.id,
