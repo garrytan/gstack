@@ -33,4 +33,4 @@ export function newestModel(family: ModelFamily): string {
 }
 
 /** Today's frontier models under test (R54, docs/TESTING_INTERNALS.md#frontier-models-under-test); a small-tier plan is re-costed on these. */
-export const FRONTIER_MODELS = [newestModel('opus'), newestModel('sol')] as const;
+export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')] as const;

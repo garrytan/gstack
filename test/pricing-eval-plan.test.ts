@@ -16,6 +16,8 @@ import {
   resolveArms, settlePilot, startPilot, estimateTokens, REASONING_OUTPUT_FLOOR, isSmallTierModel,
 } from '../lib/eval-plan';
 import { capyHost, type CapyHost } from './helpers/capy-host';
+import { modelsMain } from '../lib/model-policy-cli';
+import { describeSelection, type ModelSelection } from '../lib/model-policy';
 
 const dirs: string[] = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-eval-plan-')); dirs.push(d); return d; };
@@ -42,10 +44,20 @@ describe('lib/pricing', () => {
     for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra']) expect(hasPricing(model)).toBe(true);
   });
 
-  test('claude-haiku-5-5, gpt-6-luna and gemini-4-argon are priced (#3640)', () => {
-    for (const model of ['claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna', 'gemini-4-argon']) expect(hasPricing(model)).toBe(true);
+  test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon, gemini-4-neon, gemini-4-carbon and third-family calibration models are priced', () => {
+    for (const model of [
+      'claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna',
+      'gemini-4-argon', 'gemini-4-neon', 'google/gemini-4-neon', 'gemini-4-carbon', 'google/gemini-4-carbon',
+      'grok-4.7', 'xai/grok-4.7', 'deepseek-v4-pro', 'deepseek/deepseek-v4-pro', 'muse-spark-1.3', 'meta/muse-spark-1.3',
+    ]) expect(hasPricing(model), model).toBe(true);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'claude-haiku-5-5')).toBe(0.6);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'gemini-4-argon')).toBe(24);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'gemini-4-neon')).toBe(18.15);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'google/gemini-4-neon')).toBe(18.15);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'google/gemini-4-carbon')).toBe(24.2);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'xai/grok-4.7')).toBe(8.5);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'deepseek/deepseek-v4-pro')).toBe(5.324);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'meta/muse-spark-1.3')).toBe(5.65);
   });
 });
 
@@ -82,13 +94,52 @@ describe('arms', () => {
     expect(added.errors).toEqual([]);
   });
 
-  test('a policy document naming a newly priced model yields that arm', () => {
+  test('a policy document naming a newly priced model yields that arm while skipping read-only audit models', () => {
     const d = tmp();
     const doc = path.join(d, 'MODELS.md');
-    fs.writeFileSync(doc, '- cheap arm: claude-haiku-5-5\n- strong arm: claude-opus-5-5\n');
+    fs.writeFileSync(doc, '- cheap arm: claude-haiku-5-5\n- strong arm: claude-opus-5-5\n- audit only: gemini-4-carbon\n');
     const r = resolveArms({ cwd: d, policyDoc: doc, modelsCli: () => ({ code: 1, stdout: '' }) });
     expect(r.errors).toEqual([]);
     expect(r.arms.map(a => a.model).sort()).toEqual(['claude-haiku-5-5', 'claude-opus-5-5']);
+    expect(hasPricing('gemini-4-carbon')).toBe(true);
+  });
+
+  test('eval_arm: false models (gemini-4-carbon) are refused across explicit arms, dryRun, and startPilot while remaining priceable for calibration/priceGate', () => {
+    const d = tmp();
+    expect(hasPricing('google/gemini-4-carbon')).toBe(true);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'google/gemini-4-carbon')).toBe(24);
+    for (const bad of ['gemini-4-carbon', 'google/gemini-4-carbon', 'gemini-4-carbon#no-gstack']) {
+      const explicit = resolveArms({ cwd: d, explicit: ['claude-opus-5-5', bad] });
+      expect(explicit.errors.map(e => e.code)).toEqual(['EVAL_MODEL_DENIED']);
+      expect(explicit.errors[0]!.message).toContain(bad);
+    }
+    const viaPolicy = resolveArms({
+      cwd: d,
+      modelsCli: () => ({ code: 0, stdout: JSON.stringify({ selections: [{ provider: 'google', requestedModel: 'gemini-4-carbon', status: 'selected', tier: 'frontier' }] }) }),
+    });
+    expect(viaPolicy.errors.map(e => e.code)).toEqual(['EVAL_MODEL_DENIED']);
+    const rows = path.join(d, 'rows.jsonl');
+    fs.writeFileSync(rows, JSON.stringify({ prompt: 'hello world' }) + '\n');
+    const retry = path.join(d, 'retry.txt');
+    fs.writeFileSync(retry, 'retry\n');
+    const dry = dryRun({ input: rows, arms: ['claude-opus-5-5', 'google/gemini-4-carbon'], retryPrompt: retry });
+    expect(dry.pass).toBe(false);
+    expect(dry.checks.price_table.ok).toBe(true);
+    expect(dry.checks.eval_arms).toEqual({ ok: false, disallowed: ['google/gemini-4-carbon'] });
+    expect(renderDryRun(dry)).toContain('CHECK: eval-arms refused google/gemini-4-carbon');
+    const dryCli = spawnSync(BIN, ['dry-run', '--input', rows, '--arms', 'google/gemini-4-carbon', '--retry-prompt', retry], { cwd: d, encoding: 'utf8', timeout: 30_000 });
+    expect(dryCli.status).toBe(1);
+    expect(dryCli.stderr).toContain('(EVAL_MODEL_DENIED)');
+    const okDry = path.join(d, 'ok-dry.json');
+    fs.writeFileSync(okDry, JSON.stringify(dryRun({ input: rows, arms: ['claude-opus-5-5'], retryPrompt: retry })));
+    const pilotDir = path.join(d, 'pilot-carbon');
+    const pilot = startPilot({ out: pilotDir, cap: 10, n: 1, arms: ['google/gemini-4-carbon'], dryRun: okDry });
+    expect(pilot.error?.code).toBe('EVAL_MODEL_DENIED');
+    expect(fs.existsSync(pilotDir)).toBe(false);
+    const pilotCli = spawnSync(BIN, ['pilot', 'start', '--out', pilotDir, '--cap', '10', '--arms', 'google/gemini-4-carbon', '--dry-run', okDry], { cwd: d, encoding: 'utf8', timeout: 30_000 });
+    expect(pilotCli.status).toBe(3);
+    expect(pilotCli.stderr).toContain('(EVAL_MODEL_DENIED)');
+    expect(fs.existsSync(pilotDir)).toBe(false);
   });
 
   test('the eval-arms role is read through the models CLI seam, never the network', () => {
@@ -108,6 +159,36 @@ describe('arms', () => {
     ]);
     const none = resolveArms({ cwd: d, modelsCli: () => ({ code: 1, stdout: '' }) });
     expect(none.errors.map(e => e.code)).toEqual(['EVAL_ARMS_UNRESOLVED']);
+  });
+
+  test('default unconfigured eval-arms resolution selects Opus 5.5 and Gemini 4 Neon while preserving explicit OpenAI pins', () => {
+    const host = capyHost();
+    try {
+      const r = resolveArms({ cwd: host.base, env: host.env });
+      expect(r.errors).toEqual([]);
+      expect(r.source).toBe('policy:eval-arms');
+      expect(r.arms.map(a => [a.model, a.provider, a.priced])).toEqual([
+        ['claude-opus-5-5', 'anthropic', true],
+        ['gemini-4-neon', 'google', true],
+      ]);
+      const raw = modelsMain(['resolve', '--role', 'eval-arms', '--json'], host.env, process.platform, host.base);
+      expect(raw.code).toBe(0);
+      const parsed = JSON.parse(raw.stdout) as { selections: ModelSelection[]; catalog: { entries: Array<{ provider: string }> } };
+      expect(parsed.selections.map(s => describeSelection(s))).toEqual([
+        expect.stringContaining('eval-arms via anthropic: claude-opus-5-5'),
+        expect.stringContaining('eval-arms via google: gemini-4-neon'),
+      ]);
+      expect(parsed.selections[1]).toMatchObject({ provider: 'google', catalog: null, source: { kind: 'eval-default' } });
+      expect(parsed.catalog.entries.some(e => e.provider === 'google')).toBe(false);
+      const cfgDir = path.join(host.env.GSTACK_STATE_ROOT!); fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'config.yaml'), 'model_smart_openai: gpt-6.2-sol\n');
+      const pinned = resolveArms({ cwd: host.base, env: host.env });
+      expect(pinned.errors).toEqual([]);
+      expect(pinned.arms.map(a => [a.model, a.provider])).toEqual([
+        ['claude-opus-5-5', 'anthropic'],
+        ['gpt-6.2-sol', 'openai'],
+      ]);
+    } finally { host.cleanup(); }
   });
 });
 
@@ -143,7 +224,9 @@ describe('dry run', () => {
     expect(small.checks.frontier).toMatchObject({ ok: false, small_tier: ['claude-haiku-5-5', 'claude-sonnet-5-5#no-gstack'], tier_question: null });
     const avgIn = Math.ceil((estimateTokens('hello world') + estimateTokens('second row')) / 2);
     expect(small.checks.frontier.recost_usd['claude-opus-5-5']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'claude-opus-5-5'));
-    expect(small.checks.frontier.recost_usd['gpt-6.2-sol']).toBeGreaterThan(0);
+    expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'gemini-4-neon'));
+    expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBeGreaterThan(0);
+    expect(small.checks.frontier.recost_usd['gpt-6.2-sol']).toBeUndefined();
     expect(renderDryRun(small)).toContain('CHECK: frontier refused');
     const asked = dryRun({ input: rows, arms: ['claude-haiku-5-5'], retryPrompt: retry, tierQuestion: 'does the diet hold on Haiku' });
     expect(asked.pass).toBe(true);
@@ -151,10 +234,10 @@ describe('dry run', () => {
     const mixed = dryRun({ input: rows, arms: ['claude-opus-5-5', 'claude-sonnet-5-5'], retryPrompt: retry });
     expect(mixed.pass).toBe(true);
     expect(renderDryRun(mixed)).toContain('CHECK: frontier warn');
-    const frontier = dryRun({ input: rows, arms: ['claude-opus-5-5', 'gpt-6.1-sol#no-gstack'], retryPrompt: retry });
+    const frontier = dryRun({ input: rows, arms: ['claude-opus-5-5', 'gemini-4-neon#no-gstack'], retryPrompt: retry });
     expect(frontier.checks.frontier).toMatchObject({ ok: true, small_tier: [] });
     expect(renderDryRun(frontier)).not.toContain('CHECK: frontier');
-    expect(['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6-luna', 'gemini-3.8-flash'].some(isSmallTierModel)).toBe(false);
+    expect(['claude-opus-5-5', 'gemini-4-neon', 'gpt-6.2-sol', 'gpt-6-luna', 'gemini-3.8-flash'].some(isSmallTierModel)).toBe(false);
     const dryFile = (name: string, r: unknown) => { const f = path.join(d, name); fs.writeFileSync(f, JSON.stringify(r)); return f; };
     const swapped = startPilot({ out: path.join(d, 'swapped'), cap: 5, n: 1, arms: ['claude-haiku-5-5'], dryRun: dryFile('frontier.json', frontier) });
     expect(swapped.error?.code).toBe('EVAL_DRY_RUN_FAILED');
@@ -423,6 +506,32 @@ describe('price-gate: binding, pricing and the receipt (bin, simulated Capy host
       inputs: [{ path: 'rows.jsonl', sha256: rowsSha }], total_usd: 6.7, calls: 200, cap_usd: 20, unpriced_override: null,
     });
     expect(typeof receipt.gstack_revision).toBe('string');
+  });
+
+  test('Opus + Neon + Astra judge + recommended calibration labellers and panel models all pass price-gate', () => {
+    const { repo, head, rowsSha } = scratchRepo(host.env);
+    const gate = 'bun run eval:synopsis --questions 50 --arms opus,neon';
+    const rows = [
+      { purpose: 'answer', model: 'anthropic/claude-opus-5-5', calls: 100, in_tokens: 400_000, out_tokens: 200_000, max_out_tokens: 8_192, scope: 'full' as const },
+      { purpose: 'answer', model: 'google/gemini-4-neon', calls: 100, in_tokens: 400_000, out_tokens: 200_000, max_out_tokens: 8_192, scope: 'full' as const },
+      { purpose: 'judge', model: 'openai/gpt-6.2-astra', calls: 100, in_tokens: 300_000, out_tokens: 50_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'xai/grok-4.7', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'deepseek/deepseek-v4-pro', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'meta/muse-spark-1.3', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'google/gemini-4-carbon', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+    ];
+    const file = writePlan(repo, { gate, head, inputs: [{ path: 'rows.jsonl', sha256: rowsSha }], preconditions: ['ANTHROPIC_API_KEY, GEMINI_API_KEY and OPENAI_API_KEY set at run time'], rows });
+    const out = path.join(host.base, 'receipts-neon');
+    const r = runGate(host, repo, ['--plan-file', file, '--gate', gate, '--cap-usd', '30', '--out', out]);
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('GATE_CALLS: purpose=answer model=anthropic/claude-opus-5-5 calls=100 usd=5.6 reservation_usd=0.17984 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=answer model=google/gemini-4-neon calls=100 usd=4.2 reservation_usd=0.13488 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=judge model=openai/gpt-6.2-astra calls=100 usd=4.4 reservation_usd=0.10592 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=xai/grok-4.7');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=deepseek/deepseek-v4-pro');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=meta/muse-spark-1.3');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=google/gemini-4-carbon');
   });
 
   test('--gate-file prices the gate command the agent wrote to a file, byte for byte as --gate does; empty, missing or both refuse', () => {
