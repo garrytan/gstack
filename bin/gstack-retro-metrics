@@ -47,11 +47,13 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 BASE=""
 SINCE="7 days ago"
 UNTIL=""
+AS_OF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base)  BASE="$2"; shift 2 || break ;;
     --since) SINCE="$2"; shift 2 || break ;;
     --until) UNTIL="$2"; shift 2 || break ;;
+    --as-of) AS_OF="$2"; shift 2 || break ;;
     --history) HISTORY=1; shift ;;
     --next)  NEXT_DATE="$2"; shift 2 || break ;;
     *) shift ;;
@@ -506,7 +508,9 @@ _SL_LIB="$_SCRIPT_DIR/../lib/retro-second-look.ts"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _SL_LIB="$(cygpath -m "$_SL_LIB")" ;;
 esac
-if [ -z "$_FR_SINCE" ] || { [ -n "$UNTIL" ] && [ -z "$_FR_UNTIL" ]; }; then
+_SL_OBS=""
+[ -n "$AS_OF" ] && _SL_OBS=$(git rev-parse "--until=$AS_OF" 2>/dev/null | sed -n 's/^--min-age=//p' | head -1)
+if [ -z "$_FR_SINCE" ] || { [ -n "$UNTIL" ] && [ -z "$_FR_UNTIL" ]; } || { [ -n "$AS_OF" ] && [ -z "$_SL_OBS" ]; }; then
   echo "SECOND_LOOK_REVERTS: unavailable (window bounds did not resolve)"
   echo "SECOND_LOOK_FOLLOWUPS_48H: unavailable (window bounds did not resolve)"
 elif ! command -v bun >/dev/null 2>&1; then
@@ -515,7 +519,7 @@ elif ! command -v bun >/dev/null 2>&1; then
 else
   _SL_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_SL_LIB" \
     --ref "$REF" \
-    --since-epoch "$_FR_SINCE" --until-epoch "$_FR_UNTIL" 2>/dev/null) || _SL_OUT=""
+    --since-epoch "$_FR_SINCE" --until-epoch "$_FR_UNTIL" --obs-epoch "$_SL_OBS" 2>/dev/null) || _SL_OUT=""
   case "$_SL_OUT" in
     *SECOND_LOOK_REVERTS:*SECOND_LOOK_FOLLOWUPS_48H:*) printf '%s\n' "$_SL_OUT" ;;
     *)

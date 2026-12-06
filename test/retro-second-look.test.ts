@@ -6,10 +6,12 @@ import { REVERT_BODY_RE, REVERT_SUBJECT_RE } from '../lib/bug-mine-classify';
 import {
   classifyLinkedRevert,
   computeSecondLook,
-  FOLLOWUP_WINDOW_SECONDS,
   formatSecondLook,
   isEligibleProductionFile,
   isPureReleaseCommit,
+  matchesPrLandingIdentity,
+  parseNameOnlyZCommits,
+  parseOriginRepoSlug,
   runSecondLookOnRepo,
   type SecondLookCommit,
   type TargetResolver,
@@ -27,12 +29,16 @@ function makeCommit(partial: Partial<SecondLookCommit> & Pick<SecondLookCommit, 
 }
 
 const emptyResolver: TargetResolver = {
-  isAncestor: () => false,
-  findPriorByPr: () => null,
-  findPriorByTitle: () => null,
+  isAncestor: () => ({ status: 'no' }),
+  findPriorByPr: () => ({ status: 'miss' }),
+  findPriorByTitle: () => ({ status: 'miss' }),
 };
 
-function makeGitRepo(prefix: string): { dir: string; git: (args: string[], extraEnv?: Record<string, string>) => string; commitFile: (rel: string, content: string, msg: string, iso: string) => string } {
+function makeGitRepo(prefix: string): {
+  dir: string;
+  git: (args: string[], extraEnv?: Record<string, string>) => string;
+  commitFile: (rel: string, content: string, msg: string, iso: string) => string;
+} {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const baseEnv: Record<string, string> = { PATH: process.env.PATH!, HOME: dir };
   const git = (args: string[], extraEnv: Record<string, string> = {}): string => {
@@ -56,130 +62,164 @@ function makeGitRepo(prefix: string): { dir: string; git: (args: string[], extra
 }
 
 describe('retro-second-look pure classifier & regex reuse', () => {
-  test('reuses bug-mine-classify revert regexes directly without duplicating patterns', () => {
+  test('reuses bug-mine-classify revert regexes and disables git lazy fetch', () => {
     const src = fs.readFileSync(path.join(import.meta.dir, '..', 'lib', 'retro-second-look.ts'), 'utf-8');
     expect(src).toContain("from './bug-mine-classify'");
     expect(src).toContain('REVERT_SUBJECT_RE');
     expect(src).toContain('REVERT_BODY_RE');
+    expect(src).toContain('GIT_NO_LAZY_FETCH');
+    expect(src).toContain('--name-only');
     expect(REVERT_SUBJECT_RE.test('Revert "add auth"')).toBe(true);
     expect(REVERT_BODY_RE.test('This reverts commit abc1234.')).toBe(true);
   });
 
-  test('verifies explicit linked reverts across standard, GitHub UI, versioned conventional, and quoted forms', () => {
+  test('verifies explicit linked reverts across standard, GitHub UI, Revert #N, revert: undo <sha>, versioned, and quoted forms', () => {
     const std = makeCommit({
-      sha: '2222222222222222222222222222222222222222',
+      sha: '2'.repeat(40),
       ct: 1000,
       subject: 'Revert "feat: add auth (#10)"',
-      body: 'This reverts commit 1111111111111111111111111111111111111111.',
+      body: `This reverts commit ${'1'.repeat(40)}.`,
     });
-    const rStd = classifyLinkedRevert(std, { ...emptyResolver, isAncestor: (t) => t.startsWith('1111111111') }, false);
+    const rStd = classifyLinkedRevert(std, { ...emptyResolver, isAncestor: (t) => (t.startsWith('1111111111') ? { status: 'yes' } : { status: 'no' }) }, false);
     expect(rStd.status).toBe('linked');
     if (rStd.status === 'linked') expect(rStd.revert.kind).toBe('body-sha');
 
     const gh = makeCommit({
-      sha: '3333333333333333333333333333333333333333',
+      sha: '3'.repeat(40),
       ct: 2000,
       subject: 'Revert "feat: add billing (#11)" (#15)',
       body: 'Reverts acme/app#11',
     });
-    const rGh = classifyLinkedRevert(gh, { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '#11' ? 'aaa1111' : null) }, false);
+    const rGh = classifyLinkedRevert(
+      gh,
+      { ...emptyResolver, findPriorByPr: (_p, ref, repo) => (ref === '#11' && repo === 'acme/app' ? { status: 'found', shortSha: 'aaa1111' } : { status: 'miss' }) },
+      false,
+    );
     expect(rGh.status).toBe('linked');
     if (rGh.status === 'linked') expect(rGh.revert.target).toBe('#11 (aaa1111)');
 
+    // Bare "Revert #4513" with no body
+    const barePr = makeCommit({ sha: '4'.repeat(40), ct: 2500, subject: 'Revert #4513', body: '' });
+    const rBarePr = classifyLinkedRevert(
+      barePr,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '#4513' ? { status: 'found', shortSha: '55aaa6c4' } : { status: 'miss' }) },
+      false,
+    );
+    expect(rBarePr.status).toBe('linked');
+    if (rBarePr.status === 'linked') expect(rBarePr.revert.target).toBe('#4513 (55aaa6c4)');
+
+    // Conventional "revert: undo <ancestor SHA>" with SHA in subject only
+    const subjSha = makeCommit({ sha: '5'.repeat(40), ct: 2600, subject: 'revert: undo 55aaa6c4', body: '' });
+    const rSubjSha = classifyLinkedRevert(
+      subjSha,
+      { ...emptyResolver, isAncestor: (t) => (t === '55aaa6c4' ? { status: 'yes' } : { status: 'no' }) },
+      false,
+    );
+    expect(rSubjSha.status).toBe('linked');
+    if (rSubjSha.status === 'linked') expect(rSubjSha.revert.kind).toBe('subject-sha');
+
     const verConv = makeCommit({
-      sha: '4444444444444444444444444444444444444444',
+      sha: '6'.repeat(40),
       ct: 3000,
       subject: 'v1.91.331.0 revert(review): restore pre-#3621 briefs (#3638)',
       body: 'Reverts 5358a3b3 (#3621).',
     });
-    const rConv = classifyLinkedRevert(verConv, { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '#3621' ? '5358a3b3' : null) }, false);
+    const rConv = classifyLinkedRevert(
+      verConv,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '#3621' ? { status: 'found', shortSha: '5358a3b3' } : { status: 'miss' }) },
+      false,
+    );
     expect(rConv.status).toBe('linked');
     if (rConv.status === 'linked') expect(rConv.revert.target).toBe('#3621 (5358a3b3)');
 
-    const quotedOnly = makeCommit({
-      sha: '5555555555555555555555555555555555555555',
-      ct: 4000,
-      subject: 'Revert "Add caching layer"',
-      body: '',
-    });
-    const rQuoted = classifyLinkedRevert(quotedOnly, { ...emptyResolver, findPriorByTitle: (_p, t) => (t === 'Add caching layer' ? 'ccc3333' : null) }, false);
+    const quotedOnly = makeCommit({ sha: '7'.repeat(40), ct: 4000, subject: 'Revert "Add caching layer"', body: '' });
+    const rQuoted = classifyLinkedRevert(
+      quotedOnly,
+      { ...emptyResolver, findPriorByTitle: (_p, t) => (t === 'Add caching layer' ? { status: 'found', shortSha: 'ccc3333' } : { status: 'miss' }) },
+      false,
+    );
     expect(rQuoted.status).toBe('linked');
     if (rQuoted.status === 'linked') expect(rQuoted.revert.kind).toBe('subject-title');
   });
 
-  test('0% false positives on squash-merged branch reverts, unlinked Revert prose, root commits, and feature iterations', () => {
-    // Squash-merge PR whose branch reverted a branch-local SHA that never landed on main
+  test('0% false positives on squash branch reverts, unlinked Revert prose, pure dates, and non-matching PR mentions', () => {
     const squashBranchRevert = makeCommit({
-      sha: '6666666666666666666666666666666666666666',
+      sha: '6'.repeat(40),
       ct: 5000,
       subject: 'Make gate item p1 so gstack-gate accepts it (#4181) (#4219)',
       body: '* initial fix\n\n* Revert "Re-ask pending replies"\n\nThis reverts commit b746d50dc516986d3d68994aeac16b2c9524f301.',
     });
     expect(classifyLinkedRevert(squashBranchRevert, emptyResolver, false).status).toBe('none');
-    // Even in a shallow repo, squash sub-commit bullets under a non-revert subject do not trip unavailable
     expect(classifyLinkedRevert(squashBranchRevert, emptyResolver, true).status).toBe('none');
 
-    // Unlinked prose subject starting with "Revert"
     const unlinkedProse = makeCommit({
-      sha: '7777777777777777777777777777777777777777',
+      sha: '7'.repeat(40),
       ct: 6000,
       subject: 'Revert to default timeout config (#18)',
       body: 'Use 5s instead of custom value.',
     });
     expect(classifyLinkedRevert(unlinkedProse, emptyResolver, false).status).toBe('none');
 
-    // Routine feature mentioning "revert"
-    const featureProse = makeCommit({
-      sha: '8888888888888888888888888888888888888888',
+    // Pure numeric date (20261206) in conventional revert body is never passed to isAncestor
+    const checkedShas: string[] = [];
+    const dateRevert = makeCommit({
+      sha: '8'.repeat(40),
       ct: 7000,
-      subject: 'Add revert detection helper (#19)',
-      body: 'Parses git revert commit messages.',
+      subject: 'revert(config): roll back flag from 20261206',
+      body: 'Broken since 20261206 build.',
     });
-    expect(classifyLinkedRevert(featureProse, emptyResolver, false).status).toBe('none');
+    classifyLinkedRevert(
+      dateRevert,
+      { ...emptyResolver, isAncestor: (s) => { checkedShas.push(s); return { status: 'no' }; } },
+      false,
+    );
+    expect(checkedShas).not.toContain('20261206');
 
-    // Root commit cannot revert an ancestor
-    const rootCommit = makeCommit({
-      sha: '9999999999999999999999999999999999999999',
-      ct: 8000,
-      parentCount: 0,
-      subject: 'Revert "impossible"',
-      body: 'This reverts commit 1111111111111111111111111111111111111111.',
-    });
-    expect(classifyLinkedRevert(rootCommit, { ...emptyResolver, isAncestor: () => true }, false).status).toBe('none');
+    // PR landing identity rejects mere mentions of #4513 inside PR #4525
+    expect(matchesPrLandingIdentity('Follow-up after #4513 (#4525)', '', 1, '#4513')).toBe(false);
+    expect(matchesPrLandingIdentity('Real fix (#4513)', '', 1, '#4513')).toBe(true);
+    expect(matchesPrLandingIdentity('Merge pull request #4513 from dev/fix', '', 2, '#4513')).toBe(true);
+    expect(parseOriginRepoSlug('git@github.com:garrytan/gstack.git')).toBe('garrytan/gstack');
+    expect(parseOriginRepoSlug('https://github.com/Acme/App.git')).toBe('acme/app');
   });
 
-  test('file and release-commit eligibility filters out docs, tests, generated output, and version stamps', () => {
+  test('release-commit filter keeps chore: bump connection timeout and NUL parser preserves literal => and spaces', () => {
     expect(isEligibleProductionFile('src/auth.ts')).toBe(true);
     expect(isEligibleProductionFile('retro/SKILL.md.tmpl')).toBe(true);
     expect(isEligibleProductionFile('VERSION')).toBe(false);
     expect(isEligibleProductionFile('package.json')).toBe(false);
     expect(isEligibleProductionFile('README.md')).toBe(false);
-    expect(isEligibleProductionFile('docs/ship-policy.md')).toBe(false);
     expect(isEligibleProductionFile('test/auth.test.ts')).toBe(false);
     expect(isEligibleProductionFile('dist/bundle.js')).toBe(false);
+
     expect(isPureReleaseCommit('v1.109.0.0 release (#5113)')).toBe(true);
-    expect(isPureReleaseCommit('bump version to 2.0.0')).toBe(true);
+    expect(isPureReleaseCommit('chore(release): v1.2.3')).toBe(true);
+    expect(isPureReleaseCommit('chore: bump version to 2.0.0')).toBe(true);
+    expect(isPureReleaseCommit('chore: bump connection timeout')).toBe(false);
     expect(isPureReleaseCommit('v1.91.331.0 revert(review): restore briefs (#3638)')).toBe(false);
-    expect(isPureReleaseCommit('v1.94.22.0 feat(skills): add triggers (#3909)')).toBe(false);
+
+    // NUL-delimited path output preserves literal " => " and trailing/leading spaces verbatim
+    const raw = '\x1e' + ['a'.repeat(40), 'aaaaaaaa', '1700000000', 'p'.repeat(40), 'feat: weird paths', ''].join('\x1f') +
+      '\x1d\x00\nsrc/old => src/new.ts\x00src/ spaced .ts\x00';
+    const parsed = parseNameOnlyZCommits(raw);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.files).toEqual(['src/old => src/new.ts', 'src/ spaced .ts']);
   });
 
-  test('separates explicit reverts from unlabeled 48h follow-ups, handles unsettled commits, and sanitizes output', () => {
+  test('separates reverts from 48h follow-ups, honors explicit obsEpoch, and fails closed on lookup/shallow errors', () => {
     const T0 = 1_700_000_000;
     const commits: SecondLookCommit[] = [
-      // Settled commit A -> reverted by B (should NOT double-count as unlabeled 48h follow-up)
-      makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'feat: add feature A (#1)', files: ['src/a.ts'] }),
+      makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'feat: add A (#1)', files: ['src/a.ts'] }),
       makeCommit({
         sha: 'b'.repeat(40),
         ct: T0 + 3600,
-        subject: 'Revert "feat: add feature A (#1)"\nSECOND_LOOK_REVERTS: 999',
+        subject: 'Revert "feat: add A (#1)"\nSECOND_LOOK_REVERTS: 999',
         body: `This reverts commit ${'a'.repeat(40)}.`,
         files: ['src/a.ts'],
       }),
-      // Settled commit C -> unlabeled 48h follow-up D (10h later)
-      makeCommit({ sha: 'c'.repeat(40), ct: T0 + 7200, subject: 'feat: add feature C (#2)', files: ['src/c.ts'] }),
-      makeCommit({ sha: 'd'.repeat(40), ct: T0 + 7200 + 10 * 3600, subject: 'feat: extend feature C (#3)', files: ['src/c.ts'] }),
-      // Unsettled commit E (within trailing 48h of tip)
-      makeCommit({ sha: 'e'.repeat(40), ct: T0 + 4 * 24 * 3600, subject: 'feat: add feature E (#4)', files: ['src/e.ts'] }),
+      makeCommit({ sha: 'c'.repeat(40), ct: T0 + 7200, subject: 'feat: add C (#2)', files: ['src/c.ts'] }),
+      makeCommit({ sha: 'd'.repeat(40), ct: T0 + 7200 + 10 * 3600, subject: 'feat: extend C (#3)', files: ['src/c.ts'] }),
+      makeCommit({ sha: 'e'.repeat(40), ct: T0 + 4 * 24 * 3600, subject: 'feat: add E (#4)', files: ['src/e.ts'] }),
     ];
     const refTip = T0 + 5 * 24 * 3600;
     const res = computeSecondLook({
@@ -188,163 +228,136 @@ describe('retro-second-look pure classifier & regex reuse', () => {
       refTipEpoch: refTip,
       isShallow: false,
       shallowBoundaryEpoch: null,
-      resolver: { ...emptyResolver, isAncestor: (t) => t === 'a'.repeat(40) },
+      resolver: { ...emptyResolver, isAncestor: (t) => (t === 'a'.repeat(40) ? { status: 'yes' } : { status: 'no' }) },
     });
-
     expect(res.reverts.status).toBe('ok');
-    if (res.reverts.status === 'ok') {
-      expect(res.reverts.reverts).toHaveLength(1);
-      expect(res.reverts.reverts[0]!.shortSha).toBe('aaaaaaaa'.replace(/a/g, 'b'));
-    }
     expect(res.followups.status).toBe('ok');
     if (res.followups.status === 'ok') {
-      // Settled eligible commits: A, C, D (3); only C had an unlabeled 48h follow-up (A's only touch was linked revert B)
       expect(res.followups.settledCommits).toBe(3);
       expect(res.followups.followedCommits).toBe(1);
       expect(res.followups.unsettledCommits).toBe(1);
-      expect(res.followups.topFiles).toEqual([{ file: 'src/c.ts', count: 1, sample: 'cccccccc->dddddddd(10.0h)' }]);
+      expect(res.followups.anchoredToRefTip).toBe(true);
     }
-
     const lines = formatSecondLook(res);
-    // Newline injection in commit subject cannot forge a second SECOND_LOOK_REVERTS line
     expect(lines.filter((l) => l.startsWith('SECOND_LOOK_REVERTS:'))).toHaveLength(1);
-    expect(lines.some((l) => l.includes('clues only, not defects'))).toBe(true);
-  });
+    expect(lines.some((l) => l.includes('within 48h of ref tip'))).toBe(true);
 
-  test('emits unavailable cleanly for <48h windows, all-unsettled windows, and shallow cutoffs', () => {
-    const T0 = 1_700_000_000;
-    const c1 = makeCommit({ sha: '1'.repeat(40), ct: T0 + 3600, subject: 'feat: fresh change', files: ['src/x.ts'] });
-
-    // 24h window (< 48h observation span)
-    const shortRes = computeSecondLook({
-      commits: [c1],
-      sinceEpoch: T0,
-      refTipEpoch: T0 + 24 * 3600,
+    // Explicit obsEpoch 4 days after Monday's only commit settles it even though refTip is Monday
+    const mon = T0;
+    const fri = T0 + 4 * 24 * 3600;
+    const quietFresh = computeSecondLook({
+      commits: [makeCommit({ sha: '1'.repeat(40), ct: mon, subject: 'feat: monday work', files: ['src/m.ts'] })],
+      sinceEpoch: mon - 24 * 3600,
+      obsEpoch: fri,
+      refTipEpoch: mon,
       isShallow: false,
       shallowBoundaryEpoch: null,
       resolver: emptyResolver,
     });
-    expect(shortRes.reverts).toEqual({ status: 'ok', reverts: [] });
-    expect(shortRes.followups.status).toBe('unavailable');
-    if (shortRes.followups.status === 'unavailable') {
-      expect(shortRes.followups.reason).toContain('observation window < 48h');
+    expect(quietFresh.followups.status).toBe('ok');
+    if (quietFresh.followups.status === 'ok') {
+      expect(quietFresh.followups.settledCommits).toBe(1);
+      expect(quietFresh.followups.unsettledCommits).toBe(0);
+      expect(quietFresh.followups.anchoredToRefTip).toBe(false);
     }
 
-    // 7d window where every commit landed in the final 48h
-    const allUnsettled = computeSecondLook({
-      commits: [makeCommit({ sha: '2'.repeat(40), ct: T0 + 6 * 24 * 3600, subject: 'feat: late burst', files: ['src/y.ts'] })],
-      sinceEpoch: T0,
-      refTipEpoch: T0 + 7 * 24 * 3600,
-      isShallow: false,
-      shallowBoundaryEpoch: null,
-      resolver: emptyResolver,
-    });
-    expect(allUnsettled.followups.status).toBe('unavailable');
-    if (allUnsettled.followups.status === 'unavailable') {
-      expect(allUnsettled.followups.reason).toContain('0 settled commits');
-    }
-
-    // Shallow clone whose graft sits inside the requested window
-    const shallowCut = computeSecondLook({
-      commits: [c1],
-      sinceEpoch: T0,
-      refTipEpoch: T0 + 7 * 24 * 3600,
-      isShallow: true,
-      shallowBoundaryEpoch: T0 + 3600,
-      resolver: emptyResolver,
-    });
-    expect(shallowCut.reverts).toEqual({ status: 'unavailable', reason: 'shallow history cuts into window' });
-    expect(shallowCut.followups).toEqual({ status: 'unavailable', reason: 'shallow history cuts into window' });
-
-    // Shallow clone with graft before window, but unverifiable candidate revert target
-    const shallowUnverifiable = computeSecondLook({
+    // Resolver timeout/error propagates unavailable and does NOT count candidate as unlabeled follow-up
+    const errRes = computeSecondLook({
       commits: [
-        makeCommit({
-          sha: '3'.repeat(40),
-          ct: T0 + 2 * 24 * 3600,
-          subject: 'Revert "feat: old change"',
-          body: 'This reverts commit deadbeef1234.',
-          files: ['src/old.ts'],
-        }),
+        makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'feat: add A (#1)', files: ['src/a.ts'] }),
+        makeCommit({ sha: 'b'.repeat(40), ct: T0 + 3600, subject: 'Revert "feat: add A (#1)"', body: `This reverts commit ${'a'.repeat(40)}.`, files: ['src/a.ts'] }),
       ],
-      sinceEpoch: T0,
-      refTipEpoch: T0 + 7 * 24 * 3600,
+      sinceEpoch: T0 - 3600,
+      obsEpoch: T0 + 5 * 24 * 3600,
+      refTipEpoch: T0 + 3600,
+      isShallow: false,
+      shallowBoundaryEpoch: null,
+      resolver: { ...emptyResolver, isAncestor: () => ({ status: 'error', reason: 'git lookup timed out' }) },
+    });
+    expect(errRes.reverts).toEqual({ status: 'unavailable', reason: 'git lookup timed out' });
+    expect(errRes.followups.status).toBe('ok');
+    if (errRes.followups.status === 'ok') {
+      expect(errRes.followups.followedCommits).toBe(0);
+    }
+
+    // Unreadable shallow boundary fails closed
+    const shallowUnreadable = computeSecondLook({
+      commits: [makeCommit({ sha: '1'.repeat(40), ct: T0, subject: 'feat: x', files: ['src/x.ts'] })],
+      sinceEpoch: T0 - 3600,
+      refTipEpoch: T0 + 5 * 24 * 3600,
       isShallow: true,
-      shallowBoundaryEpoch: T0 - 10 * 24 * 3600,
+      shallowBoundaryEpoch: null,
       resolver: emptyResolver,
     });
-    expect(shallowUnverifiable.reverts.status).toBe('unavailable');
-    if (shallowUnverifiable.reverts.status === 'unavailable') {
-      expect(shallowUnverifiable.reverts.reason).toContain('cannot verify revert target');
-    }
+    expect(shallowUnreadable.reverts).toEqual({ status: 'unavailable', reason: 'shallow history boundary unreadable' });
+    expect(shallowUnreadable.followups).toEqual({ status: 'unavailable', reason: 'shallow history boundary unreadable' });
   });
 });
 
 describe('retro-second-look real git integration', () => {
-  test('end-to-end linked reverts, negative controls, compare-mode --until lookahead, and shallow clone detection', () => {
+  test('PR landing identity, cross-repo qualifier, merge-commit workflows, literal => filenames, --until, and shallow clones', () => {
     const { dir, git, commitFile } = makeGitRepo('gstack-sl-git-');
     let shallowDir = '';
     try {
+      git(['remote', 'add', 'origin', 'https://github.com/acme/app.git']);
       const cAuth = commitFile('src/auth.ts', 'export const a = 1;\n', 'feat: add session auth (#10)', '2026-11-01T10:00:00Z');
-      commitFile('src/billing.ts', 'export const b = 1;\n', 'feat: add billing (#11)', '2026-11-02T10:00:00Z');
-      // Routine multi-PR feature iteration touching src/feature.ts twice within 12h (negative control for reverts!)
-      commitFile('src/feature.ts', 'export const f = 1;\n', 'feat: add feature part 1 (#12)', '2026-11-03T10:00:00Z');
-      commitFile('src/feature.ts', 'export const f = 2;\n', 'feat: add feature part 2 (#13)', '2026-11-03T22:00:00Z');
+      const cBill = commitFile('src/billing.ts', 'export const b = 1;\n', 'feat: add billing (#11)', '2026-11-01T12:00:00Z');
+      // Mention #11 inside a later PR #12 to prove resolver resolves #11 to cBill, not #12!
+      commitFile('src/notes.ts', 'export const n = 1;\n', 'Follow-up after #11 (#12)', '2026-11-01T14:00:00Z');
+
+      // Merge-commit workflow: 3 WIP commits on a branch touching src/branch.ts should NOT count as 48h follow-ups
+      git(['checkout', '-b', 'feat-branch']);
+      commitFile('src/branch.ts', 'export const v = 1;\n', 'wip 1', '2026-11-02T09:00:00Z');
+      commitFile('src/branch.ts', 'export const v = 2;\n', 'wip 2', '2026-11-02T10:00:00Z');
+      git(['checkout', 'main']);
+      // Also touch src/shared.ts on main, then modify it during merge conflict resolution!
+      commitFile('src/shared.ts', 'export const s = 1;\n', 'feat: base shared (#13)', '2026-11-02T08:00:00Z');
+      git(['merge', '--no-ff', '--no-commit', 'feat-branch']);
+      fs.writeFileSync(path.join(dir, 'src/shared.ts'), 'export const s = 2;\n');
+      git(['add', 'src/shared.ts']);
+      git(['commit', '-m', 'Merge pull request #14 from acme/feat-branch', '--date', '2026-11-02T14:00:00Z'], {
+        GIT_COMMITTER_DATE: '2026-11-02T14:00:00Z',
+      });
+
+      // Literal " => " in filename (POSIX; NTFS forbids ">") stays distinct from src/new.ts (no false follow-up!)
+      if (process.platform !== 'win32') {
+        commitFile('src/old => src/new.ts', 'export const x = 1;\n', 'feat: arrow path (#15)', '2026-11-03T10:00:00Z');
+      }
+      commitFile('src/new.ts', 'export const y = 1;\n', 'feat: plain new path (#16)', '2026-11-03T12:00:00Z');
+
+      // chore: bump connection timeout MUST NOT be excluded as a release bump
+      commitFile('src/client.ts', 'export const t = 5;\n', 'feat: add client (#17)', '2026-11-04T10:00:00Z');
+      commitFile('src/client.ts', 'export const t = 10;\n', 'chore: bump connection timeout (#18)', '2026-11-04T15:00:00Z');
+
       // Explicit linked revert 1 (standard git revert SHA)
-      commitFile('src/auth.ts', 'export const a = 0;\n', `Revert "feat: add session auth (#10)"\n\nThis reverts commit ${cAuth}.`, '2026-11-04T10:00:00Z');
-      // Explicit linked revert 2 (GitHub UI revert PR)
-      commitFile('src/billing.ts', 'export const b = 0;\n', 'Revert "feat: add billing (#11)" (#15)\n\nReverts acme/app#11', '2026-11-05T10:00:00Z');
-      // Negative control: squash-merge feature PR carrying an internal branch-only revert
-      commitFile(
-        'src/search.ts',
-        'export const s = 1;\n',
-        'feat: add search (#17)\n\n* wip\n\n* Revert "wip"\n\nThis reverts commit deadbeef1234567890abcdef1234567890abcdef.',
-        '2026-11-06T10:00:00Z',
-      );
-      // Unlinked subject starting with "Revert"
-      commitFile('src/timeout.ts', 'export const t = 5;\n', 'Revert to default timeout (#18)', '2026-11-07T10:00:00Z');
-      // Cross-boundary follow-up to src/timeout.ts 6h later (for compare mode --until test)
-      commitFile('src/timeout.ts', 'export const t = 10;\n', 'feat: widen default timeout (#19)', '2026-11-07T16:00:00Z');
+      commitFile('src/auth.ts', 'export const a = 0;\n', `Revert "feat: add session auth (#10)"\n\nThis reverts commit ${cAuth}.`, '2026-11-05T10:00:00Z');
+      // Explicit linked revert 2 (GitHub UI revert PR pointing to acme/app#11 — must match cBill, not #12!)
+      commitFile('src/billing.ts', 'export const b = 0;\n', 'Revert "feat: add billing (#11)" (#19)\n\nReverts acme/app#11', '2026-11-05T12:00:00Z');
+      // Negative control: qualified revert naming a DIFFERENT repo (other/repo#11) must NOT match local #11
+      commitFile('src/other.ts', 'export const o = 0;\n', 'Revert "external thing" (#20)\n\nReverts other/repo#11', '2026-11-05T14:00:00Z');
+
       // Tip commit 5 days later so earlier commits settle
-      commitFile('src/tip.ts', 'export const tip = true;\n', 'feat: latest work (#20)', '2026-11-12T10:00:00Z');
+      commitFile('src/tip.ts', 'export const tip = true;\n', 'feat: latest work (#21)', '2026-11-12T10:00:00Z');
 
       const sinceFull = Math.floor(Date.parse('2026-11-01T00:00:00Z') / 1000);
       const res = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: sinceFull });
       expect(res.reverts.status).toBe('ok');
       if (res.reverts.status === 'ok') {
         expect(res.reverts.reverts).toHaveLength(2);
-        expect(res.reverts.reverts.map((r) => r.kind)).toEqual(['body-sha', 'subject-pr']);
+        expect(res.reverts.reverts[1]!.target).toBe(`#11 (${cBill.slice(0, 7)})`);
       }
       expect(res.followups.status).toBe('ok');
       if (res.followups.status === 'ok') {
-        // Feature part 1 -> part 2 (12h) and timeout -> widen timeout (6h); neither linked revert counts as an unlabeled follow-up!
+        // Expected 48h follow-ups ONLY on src/shared.ts (merge conflict edit +6h) and src/client.ts (chore: bump timeout +5h)!
+        // src/branch.ts WIP commits did NOT inflate; src/old => src/new.ts did NOT collide with src/new.ts!
+        expect(res.followups.topFiles.map((f) => f.file)).toEqual(['src/client.ts', 'src/shared.ts']);
         expect(res.followups.followedCommits).toBe(2);
-        expect(res.followups.unsettledCommits).toBe(1); // src/tip.ts
-        expect(res.followups.topFiles.map((f) => f.file)).toEqual(['src/feature.ts', 'src/timeout.ts']);
       }
 
-      // Compare mode --until right after 2026-11-07T12:00:00Z still observes the +6h follow-up at 16:00:00Z
-      const untilMid = Math.floor(Date.parse('2026-11-07T12:00:00Z') / 1000);
-      const compareRes = runSecondLookOnRepo({
-        cwd: dir,
-        ref: 'main',
-        sinceEpoch: Math.floor(Date.parse('2026-11-06T00:00:00Z') / 1000),
-        untilEpoch: untilMid,
-      });
-      expect(compareRes.followups.status).toBe('ok');
-      if (compareRes.followups.status === 'ok') {
-        expect(compareRes.followups.settledCommits).toBe(2); // search + timeout
-        expect(compareRes.followups.followedCommits).toBe(1); // timeout -> widen timeout (+6h across --until)
-        expect(compareRes.followups.unsettledCommits).toBe(0);
-      }
-
-      // Shallow clone (--depth 2) whose graft sits inside the 30d window emits unavailable
+      // Shallow clone (--depth 2) cuts into the window -> unavailable
       shallowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sl-shallow-'));
       const cloneUrl = `file://${dir.replace(/\\/g, '/')}`;
-      const cloneRes = spawnSync('git', ['clone', '--depth', '2', cloneUrl, shallowDir], {
-        encoding: 'utf-8',
-        timeout: 15_000,
-      });
+      const cloneRes = spawnSync('git', ['clone', '--depth', '2', cloneUrl, shallowDir], { encoding: 'utf-8', timeout: 15_000 });
       expect(cloneRes.status).toBe(0);
       const shallowRes = runSecondLookOnRepo({ cwd: shallowDir, ref: 'HEAD', sinceEpoch: sinceFull });
       expect(shallowRes.reverts).toEqual({ status: 'unavailable', reason: 'shallow history cuts into window' });

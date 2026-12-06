@@ -246,7 +246,9 @@ describe('gstack-retro-metrics behavior', () => {
     expect(hours).toContain('10=');
     // Changes worth a second look: 0 explicit linked reverts; app.ts touched again 25h later (auth.ts untouched).
     expect(out).toMatch(/^SECOND_LOOK_REVERTS: 0$/m);
-    expect(out).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: 1\/2 \(50%\) settled commits \(unsettled=1; clues only, not defects\)$/m);
+    expect(out).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: 1\/2 \(50%\) settled commits \(unsettled=1 within 48h of ref tip; clues only, not defects\)$/m);
+    const asOfOut = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00', '--as-of', '2026-03-16T23:59:59']);
+    expect(asOfOut).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: 1\/3 \(33%\) settled commits \(unsettled=0; clues only, not defects\)$/m);
     expect(out).toMatch(/^SECOND_LOOK_FOLLOWUP_FILE: 1\|app\.ts\|\w+->\w+\(25\.0h\)$/m);
   });
 

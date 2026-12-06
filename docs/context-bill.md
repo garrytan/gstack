@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.6 KB (~2,202 tok) | 89.0 KB (~21,822 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.2 MB (~307,745 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,695 tok) | 1.1 MB (~279,973 tok) | ~4,419 tok | ~18,630 tok (`/design-review`) | 1.7 MB (~442,100 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 65 | 34.7 KB (~8,897 tok) | 1.2 MB (~301,795 tok) | ~3,598 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~749,845 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,695 tok) | 1.1 MB (~280,036 tok) | ~4,419 tok | ~18,630 tok (`/design-review`) | 1.7 MB (~442,164 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 65 | 34.7 KB (~8,897 tok) | 1.2 MB (~301,858 tok) | ~3,598 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~749,909 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,624 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,695 tok, 75%).
 
@@ -26,7 +26,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 
 |---:|---|---|---:|---:|---:|---:|---:|---:|
 | 1 | `/design-review` | opt-in | 75.1 KB (~18,274 tok) | 1.4 KB (~356 tok) | 76.5 KB (~18,630 tok) | 116.6 KB (~29,152 tok) | ~186,300 tok | ~465,750 tok |
 | 2 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~356 tok) | 54.0 KB (~13,157 tok) | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok |
-| 3 | `/retro` | opt-in | 48.0 KB (~11,682 tok) | 1.4 KB (~356 tok) | 49.4 KB (~12,039 tok) | 56.7 KB (~13,950 tok) | ~120,390 tok | ~300,975 tok |
+| 3 | `/retro` | opt-in | 48.3 KB (~11,746 tok) | 1.4 KB (~356 tok) | 49.6 KB (~12,102 tok) | 56.9 KB (~14,014 tok) | ~121,020 tok | ~302,550 tok |
 | 4 | `/plan-design-review` | opt-in | 47.4 KB (~11,540 tok) | 1.4 KB (~356 tok) | 48.8 KB (~11,896 tok) | 98.3 KB (~24,881 tok) | ~118,960 tok | ~297,400 tok |
 | 5 | `/plan-devex-review` | opt-in | 39.3 KB (~9,565 tok) | 1.4 KB (~356 tok) | 40.7 KB (~9,921 tok) | 118.7 KB (~30,417 tok) | ~99,210 tok | ~248,025 tok |
 | 6 | `/sync-gbrain` | opt-in | 35.1 KB (~8,531 tok) | 1.4 KB (~356 tok) | 36.4 KB (~8,887 tok) | 36.4 KB (~8,887 tok) | ~88,870 tok | ~222,175 tok |
@@ -60,7 +60,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 |---|---|---:|---:|---:|---:|---:|---|
 | `/design-review` | opt-in | 496 B (~124 tok) | 76.5 KB (~18,630 tok); +1.4 KB preamble | 116.6 KB (~29,152 tok); +5 sections | ~186,300 tok | ~465,750 tok | pending counted run |
 | `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,157 tok); +1.4 KB preamble | 54.0 KB (~13,157 tok) | ~131,570 tok | ~328,925 tok | pending counted run |
-| `/retro` | opt-in | 1.0 KB (~259 tok) | 49.4 KB (~12,039 tok); +1.4 KB preamble | 56.7 KB (~13,950 tok); +1 section | ~120,390 tok | ~300,975 tok | pending counted run |
+| `/retro` | opt-in | 1.0 KB (~259 tok) | 49.6 KB (~12,102 tok); +1.4 KB preamble | 56.9 KB (~14,014 tok); +1 section | ~121,020 tok | ~302,550 tok | pending counted run |
 | `/plan-design-review` | opt-in | 420 B (~105 tok) | 48.8 KB (~11,896 tok); +1.4 KB preamble | 98.3 KB (~24,881 tok); +2 sections | ~118,960 tok | ~297,400 tok | pending counted run |
 | `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,921 tok); +1.4 KB preamble | 118.7 KB (~30,417 tok); +2 sections, +1 ref | ~99,210 tok | ~248,025 tok | pending counted run |
 | `/sync-gbrain` | opt-in | 459 B (~115 tok) | 36.4 KB (~8,887 tok); +1.4 KB preamble | 36.4 KB (~8,887 tok) | ~88,870 tok | ~222,175 tok | pending counted run |
