@@ -896,56 +896,45 @@ describe('gstack-bug-mine verify', () => {
   test('preserves POSIX literal backslash filenames without unlinking outside scratch worktree', async () => {
     if (process.platform === 'win32') return;
     const repo = initFixtureRepo('gstack-bm-verify-bslash-');
-    // Plant a symlink sibling in os.tmpdir() matching what a buggy backslash->slash traversal would target.
-    const tmpTarget = path.join(os.tmpdir(), 'gstack-bm-bslash-victim.txt');
-    const tmpLink = path.join(os.tmpdir(), 'gstack-bm-bslash-link.test.cjs');
+    // Plant a symlink sentinel under a per-test temp dir (never touching shared os.tmpdir() names).
+    const guardDir = makeTempDir('gstack-bm-bslash-guard-');
+    const tmpTarget = path.join(guardDir, 'victim.txt');
+    const tmpLink = path.join(guardDir, 'link.test.sh');
     fs.writeFileSync(tmpTarget, 'DO_NOT_UNLINK\n');
-    try { fs.unlinkSync(tmpLink); } catch { /* ignore */ }
     fs.symlinkSync(tmpTarget, tmpLink);
 
-    try {
-      commitFiles(repo, { 'src/calc.cjs': 'exports.add = (a, b) => a - b;\n' }, 'feat: calc');
-      const fixSha = commitFiles(
-        repo,
-        { 'src/calc.cjs': 'exports.add = (a, b) => a + b;\n' },
-        'fix: add instead of subtract',
-      );
+    commitFiles(repo, { 'src/calc.ts': 'export const STATUS = "BUGGY";\n' }, 'feat: calc');
+    const fixSha = commitFiles(
+      repo,
+      { 'src/calc.ts': 'export const STATUS = "FIXED";\n' },
+      'fix: mark calc as FIXED',
+    );
 
-      const weirdName = 'test/a\\..\\..\\..\\..\\gstack-bm-bslash-link.test.cjs';
-      const weirdPath = path.join(repo, weirdName);
-      fs.mkdirSync(path.dirname(weirdPath), { recursive: true });
-      fs.writeFileSync(
-        weirdPath,
-        'const assert = require("node:assert/strict");\nconst { add } = require("../src/calc.cjs");\nassert.equal(add(2, 3), 5);\n',
-      );
+    const weirdName = `test/a\\..\\..\\..\\..\\${path.basename(guardDir)}\\link.test.sh`;
+    const weirdPath = path.join(repo, weirdName);
+    fs.mkdirSync(path.dirname(weirdPath), { recursive: true });
+    fs.writeFileSync(weirdPath, '#!/bin/sh\ngrep -q FIXED src/calc.ts\n');
 
-      const res = await verifyBugTest({
-        repo,
-        commit: fixSha,
-        testArgv: ['node', `./${weirdName}`],
-      });
-      expect(res.verdict).toBe('VERIFIED');
-      expect(res.syncedTestFiles).toEqual([weirdName]);
-      expect(fs.lstatSync(tmpLink).isSymbolicLink()).toBe(true);
-      expect(fs.readFileSync(tmpTarget, 'utf8')).toBe('DO_NOT_UNLINK\n');
+    const res = await verifyBugTest({
+      repo,
+      commit: fixSha,
+      testArgv: ['sh', `./${weirdName}`],
+    });
+    expect(res.verdict).toBe('VERIFIED');
+    expect(res.syncedTestFiles).toEqual([weirdName]);
+    expect(fs.lstatSync(tmpLink).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(tmpTarget, 'utf8')).toBe('DO_NOT_UNLINK\n');
 
-      const rootDotDotName = '..\\..\\root-keep.test.cjs';
-      fs.writeFileSync(
-        path.join(repo, rootDotDotName),
-        'const assert = require("node:assert/strict");\nconst { add } = require("./src/calc.cjs");\nassert.equal(add(2, 3), 5);\n',
-      );
-      const res2 = await verifyBugTest({
-        repo,
-        commit: fixSha,
-        testArgv: ['node', `./${rootDotDotName}`],
-      });
-      expect(res2.verdict).toBe('VERIFIED');
-      expect(res2.syncedTestFiles).toEqual([rootDotDotName]);
-      expect(worktreeCount(repo)).toBe(1);
-    } finally {
-      try { fs.unlinkSync(tmpLink); } catch { /* ignore */ }
-      try { fs.unlinkSync(tmpTarget); } catch { /* ignore */ }
-    }
+    const rootDotDotName = '..\\..\\root-keep.test.sh';
+    fs.writeFileSync(path.join(repo, rootDotDotName), '#!/bin/sh\ngrep -q FIXED src/calc.ts\n');
+    const res2 = await verifyBugTest({
+      repo,
+      commit: fixSha,
+      testArgv: ['sh', `./${rootDotDotName}`],
+    });
+    expect(res2.verdict).toBe('VERIFIED');
+    expect(res2.syncedTestFiles).toEqual([rootDotDotName]);
+    expect(worktreeCount(repo)).toBe(1);
   });
 
   test('reaps detached worker children on normal exit and prepends worktree src/ to PYTHONPATH', async () => {
